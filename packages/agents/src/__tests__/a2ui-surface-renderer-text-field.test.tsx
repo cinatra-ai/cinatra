@@ -13,6 +13,7 @@
 // red-first-expect: This view could not be rendered
 import { createElement, type ComponentType } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { A2UI_BASIC_CATALOG_ID } from "@cinatra-ai/agent-ui-protocol";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { a2uiFieldProblem } from "@cinatra-ai/agent-ui-protocol/surface-reader";
 import type * as Renderer from "../a2ui-surface-renderer";
@@ -32,16 +33,16 @@ async function load(): Promise<Partial<typeof Renderer>> {
 
 type Any = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const SID = "run-4:form";
-const frame = (kind: string, body: Any): Any => ({ kind, surfaceId: SID, message: { version: "v0.9", [kind]: { surfaceId: SID, ...body } } });
-const create = () => frame("createSurface", { catalogId: "cinatra-default" });
+const frame = (kind: string, body: Any): Any => ({ kind, surfaceId: SID, message: { version: "1.0", [kind]: { surfaceId: SID, ...body } } });
+const create = () => frame("createSurface", { catalogId: A2UI_BASIC_CATALOG_ID });
 const comps = (list: Any[]) => frame("updateComponents", { components: list });
 const data = (value: Any) => frame("updateDataModel", { path: "/", value });
 
 const components = (namePath = "/form/name", nameChecks: Any[] = []): Any[] => [
   { id: "root", component: "Column", children: ["name", "note", "count", "go"] },
-  { id: "name", component: "TextField", label: "Zorbel name", value: { path: namePath }, checks: nameChecks },
-  { id: "note", component: "TextField", label: "Plinth note", variant: "longText", value: { path: "/form/note" } },
-  { id: "count", component: "TextField", label: "Zorbel count", variant: "number", value: { path: "/form/count" } },
+  { id: "name", component: "TextField", label: "Zorbel name", value: { "@path": namePath }, "@checks": nameChecks },
+  { id: "note", component: "TextField", label: "Plinth note", variant: "longText", value: { "@path": "/form/note" } },
+  { id: "count", component: "TextField", label: "Zorbel count", variant: "number", value: { "@path": "/form/count" } },
   { id: "go", component: "Button", child: "go-label", variant: "primary", action: { event: { name: "send", context: {} } } },
   { id: "go-label", component: "Text", text: "Send" },
 ];
@@ -132,7 +133,7 @@ describe("a field's problem holds the submit and is shown under the field it nam
   });
 
   it("a required field: the submit is held while it is empty; its own message is shown once the person has given a value", async () => {
-    const required = [{ condition: { call: "required", args: { value: { path: "/form/name" } } }, message: "Fill this in." }];
+    const required = [{ condition: { "@call": "required", args: { value: { "@path": "/form/name" } } }, message: "Fill this in." }];
     await draw(framesOf(formData(), components("/form/name", required)));
     expect(field("Zorbel name").getAttribute("aria-required")).toBe("true");
     expect(sendButton().hasAttribute("disabled")).toBe(true);
@@ -145,7 +146,7 @@ describe("a field's problem holds the submit and is shown under the field it nam
   });
 
   it("the check bound is the reader's: one check past it draws the product's line, at it the field is drawn", async () => {
-    const check = { condition: { call: "length", args: { value: { path: "/form/name" }, max: 9 } }, message: "Nine at most." };
+    const check = { condition: { "@call": "length", args: { value: { "@path": "/form/name" }, max: 9 } }, message: "Nine at most." };
     const Component = await renderer();
     const past = render(createElement(Component, { frames: framesOf(formData(), components("/form/name", Array(9).fill(check))), onAction: vi.fn(), disabled: false }));
     expect(past.container.textContent).toBe("This view could not be rendered");
@@ -156,7 +157,7 @@ describe("a field's problem holds the submit and is shown under the field it nam
   });
 
   it("each field is judged exactly once per render, per field, whatever the number of checks and buttons", async () => {
-    const check = { condition: { call: "length", args: { value: { path: "/form/name" }, max: 90 } }, message: "Ninety at most." };
+    const check = { condition: { "@call": "length", args: { value: { "@path": "/form/name" }, max: 90 } }, message: "Ninety at most." };
     const list = components("/form/name", Array(8).fill(check));
     const buttons = Array.from({ length: 10 }, (_, i) => i);
     list[0]!.children.push(...buttons.map((i) => `b${i}`));
@@ -237,7 +238,7 @@ describe("typed text is kept as a checkbox's value is", () => {
   it("another surface with the same ids and bindings starts from its own model", async () => {
     const { show } = await draw(framesOf());
     type("Zorbel name", "Typed");
-    show(framesOf().map((f) => ({ ...f, surfaceId: "run-4:other", message: { version: "v0.9", [f.kind]: { ...f.message[f.kind], surfaceId: "run-4:other" } } })));
+    show(framesOf().map((f) => ({ ...f, surfaceId: "run-4:other", message: { version: "1.0", [f.kind]: { ...f.message[f.kind], surfaceId: "run-4:other" } } })));
     expect(field("Zorbel name").value).toBe("");
   });
 });

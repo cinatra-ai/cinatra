@@ -3,12 +3,13 @@ import { Redis } from "ioredis";
 import { xaddRunEvent } from "@cinatra-ai/a2a";
 import type { AgentUIAdapter } from "./adapter";
 import {
+  A2UI_ENVELOPE_VERSION,
   A2UI_FRAME_MAX_BYTES,
   a2uiGateSurfaceId,
   a2uiSerialisedBytes,
   type A2UiMessage,
 } from "./a2ui-messages";
-import type { MidRunTranslator } from "./a2ui-translator";
+import { A2UI_DEFAULT_CATALOG_ID, type MidRunTranslator } from "./a2ui-translator";
 import {
   translateChoiceStepToA2Ui,
   translateFormStepToA2Ui,
@@ -89,7 +90,7 @@ function isA2UiFrameAboveBound(message: A2UiMessage): boolean {
 }
 
 /**
- * Publish a single A2UI v0.9 message to the Redis channel for `runId`.
+ * Publish a single A2UI message to the Redis channel for `runId`.
  *
  * Dual-write: durably appends to the unified Redis Streams event log
  * (channel: "a2ui") AND publishes to the A2UI pub/sub channel for
@@ -128,7 +129,7 @@ export async function __disconnectSharedA2UiPublisher(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// A2UiAdapter — implements AgentUIAdapter for A2UI v0.9 protocol.
+// A2UiAdapter — implements AgentUIAdapter for the A2UI protocol (a2ui-messages.ts).
 //
 // Only onRunStarted, onRunFinished, and onStateSnapshot do real work.
 // All other lifecycle methods are no-ops — A2UI is declarative, not
@@ -160,11 +161,10 @@ export class A2UiAdapter implements AgentUIAdapter {
 
   onRunStarted(): void {
     void this.publish({
-      version: "v0.9",
+      version: A2UI_ENVELOPE_VERSION,
       createSurface: {
         surfaceId: this.runId,
-        // catalogId is required per A2UI v0.9 spec.
-        catalogId: "cinatra-default",
+        catalogId: A2UI_DEFAULT_CATALOG_ID,
         sendDataModel: true,
       },
     }).catch(() => {});
@@ -172,7 +172,7 @@ export class A2UiAdapter implements AgentUIAdapter {
 
   onRunFinished(_status: "completed" | "failed" | "stopped", _error?: string): void {
     void this.publish({
-      version: "v0.9",
+      version: A2UI_ENVELOPE_VERSION,
       deleteSurface: { surfaceId: this.runId },
     }).catch(() => {});
   }
@@ -266,10 +266,10 @@ export class A2UiAdapter implements AgentUIAdapter {
       // discipline at the onInterrupt boundary; ordering is enforced inside.
       void (async () => {
         await this.publish({
-          version: "v0.9",
+          version: A2UI_ENVELOPE_VERSION,
           createSurface: {
             surfaceId,
-            catalogId: "cinatra-default",
+            catalogId: A2UI_DEFAULT_CATALOG_ID,
             sendDataModel: true,
           },
         });

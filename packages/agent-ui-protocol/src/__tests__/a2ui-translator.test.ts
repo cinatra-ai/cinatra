@@ -5,7 +5,7 @@ import {
   translateSetupGroupToA2UiMessages,
   A2UI_DEFAULT_CATALOG_ID,
 } from "../a2ui-translator";
-import type { UpdateDataModelMessage, UpdateComponentsMessage } from "../a2ui-messages";
+import { A2UI_BASIC_CATALOG_ID, type UpdateDataModelMessage, type UpdateComponentsMessage } from "../a2ui-messages";
 
 describe("translateHintToA2UiMessages", () => {
   // pure function — no async needed, no external calls
@@ -41,7 +41,7 @@ describe("translateHintToA2UiMessages", () => {
     it("returns updateComponents as first message with correct surfaceId", () => {
       const msgs = translateHintToA2UiMessages("run-001", hint);
       const update = msgs[0] as UpdateComponentsMessage;
-      expect(update.version).toBe("v0.9");
+      expect(update.version).toBe("1.0");
       expect(update.updateComponents.surfaceId).toBe("run-001");
       expect(update.updateComponents.components.length).toBeGreaterThan(0);
     });
@@ -49,7 +49,7 @@ describe("translateHintToA2UiMessages", () => {
     it("returns updateDataModel with rows", () => {
       const msgs = translateHintToA2UiMessages("run-001", hint);
       const dataMsg = msgs[1] as UpdateDataModelMessage;
-      expect(dataMsg.version).toBe("v0.9");
+      expect(dataMsg.version).toBe("1.0");
       expect(dataMsg.updateDataModel.surfaceId).toBe("run-001");
       const val = dataMsg.updateDataModel.value as { rows: unknown[] };
       expect(val.rows).toEqual(hint.rows);
@@ -135,28 +135,29 @@ describe("translateSetupGroupToA2UiMessages", () => {
     expect("updateDataModel" in msgs[2]).toBe(true);
   });
 
-  it("createSurface includes catalogId === 'cinatra-default' and sendDataModel === true", () => {
+  it("createSurface names the spec's basic catalog and sendDataModel === true", () => {
     const msgs = translateSetupGroupToA2UiMessages("surf-1", baseSchema, {}, "rt-1");
     const first = msgs[0] as { createSurface: { catalogId: string; sendDataModel: boolean } };
-    expect(first.createSurface.catalogId).toBe("cinatra-default");
+    expect(first.createSurface.catalogId).toBe(A2UI_DEFAULT_CATALOG_ID);
+    expect(A2UI_DEFAULT_CATALOG_ID).toBe(A2UI_BASIC_CATALOG_ID);
     expect(first.createSurface.catalogId).toBe(A2UI_DEFAULT_CATALOG_ID);
     expect(first.createSurface.sendDataModel).toBe(true);
   });
 
-  it("updateComponents root Column.children orders required fields first, then optional, ending with submit-btn-label + submit-btn", () => {
+  it("updateComponents root Column.children orders required fields first, then optional, ending with submit_label + submit_btn", () => {
     const msgs = translateSetupGroupToA2UiMessages("surf-1", baseSchema, {}, "rt-1");
     const update = msgs[1] as { updateComponents: { components: Array<{ id: string; component: string; children?: string[] }> } };
     const root = update.updateComponents.components.find((c) => c.id === "root");
-    expect(root?.children).toEqual(["title", "field-website", "field-followUp", "field-senderName", "submit-btn-label", "submit-btn"]);
+    expect(root?.children).toEqual(["title", "field_0", "field_1", "field_2", "submit_label", "submit_btn"]);
   });
 
-  it("submit Button has variant 'primary' and action.event.name === 'approve_review_task' with context.reviewTaskId.literal === passed reviewTaskId", () => {
+  it("submit Button has variant 'primary' and action.event.name === 'approve_review_task' with the passed reviewTaskId as a bare constant of its context", () => {
     const msgs = translateSetupGroupToA2UiMessages("surf-1", baseSchema, {}, "rt-42");
     const update = msgs[1] as { updateComponents: { components: Array<Record<string, unknown>> } };
-    const btn = update.updateComponents.components.find((c) => c.id === "submit-btn") as Record<string, unknown>;
+    const btn = update.updateComponents.components.find((c) => c.id === "submit_btn") as Record<string, unknown>;
     expect(btn.variant).toBe("primary");
-    expect(btn.child).toBe("submit-btn-label");
-    expect(btn.action).toMatchObject({ event: { name: "approve_review_task", context: { reviewTaskId: { literal: "rt-42" }, values: { path: "/" } } } });
+    expect(btn.child).toBe("submit_label");
+    expect(btn.action).toMatchObject({ event: { name: "approve_review_task", context: { reviewTaskId: "rt-42", values: { "@path": "/" } } } });
   });
 
   it("excludes x-hidden fields from components AND from root children", () => {
@@ -169,12 +170,11 @@ describe("translateSetupGroupToA2UiMessages", () => {
       required: ["website", "campaignId"],
     };
     const msgs = translateSetupGroupToA2UiMessages("surf-1", schemaWithHidden, {}, "rt-1");
-    const update = msgs[1] as { updateComponents: { components: Array<{ id: string; children?: string[] }> } };
-    const componentIds = update.updateComponents.components.map((c) => c.id);
-    expect(componentIds).toContain("field-website");
-    expect(componentIds).not.toContain("field-campaignId");
+    const update = msgs[1] as { updateComponents: { components: Array<{ id: string; component: string; label?: string; children?: string[] }> } };
+    const fields = update.updateComponents.components.filter((c) => c.component === "TextField");
+    expect(fields.map((c) => [c.id, c.label])).toEqual([["field_0", "Website"]]);
     const root = update.updateComponents.components.find((c) => c.id === "root");
-    expect(root?.children).not.toContain("field-campaignId");
+    expect(root?.children).toEqual(["title", "field_0", "submit_label", "submit_btn"]);
   });
 
   it("updateDataModel.path is '/' and value is the passed currentValues object", () => {

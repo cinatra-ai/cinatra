@@ -3,7 +3,7 @@
 // compiler and reads the product's own A2UI adapter and surface reader; one test
 // runs the check over the real pinned tree (the test of record: this file runs
 // in the root suite, so the recorded list is held there).
-// red-first-expect: to deeply equal []
+// red-first-expect: @example-org/bound-agent: cinatra/oas.json child/ask
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -144,9 +144,9 @@ describe("what is an item", () => {
     // Two made-up translator kinds, registered for this test only, so that it does not depend on what core ships:
     // one whose surface holds catalogue components only, one whose surface holds a component outside the catalogue.
     const surfaceOf = (component) => (surfaceId) => [
-      { version: "v0.9", createSurface: { surfaceId, catalogId: A2UI_DEFAULT_CATALOG_ID, sendDataModel: true } },
-      { version: "v0.9", updateComponents: { surfaceId, components: [{ id: "root", component: "Column", children: ["t"] }, { id: "t", ...component }] } },
-      { version: "v0.9", updateDataModel: { surfaceId, path: "/", value: {} } },
+      { version: "1.0", createSurface: { surfaceId, catalogId: A2UI_DEFAULT_CATALOG_ID, sendDataModel: true } },
+      { version: "1.0", updateComponents: { surfaceId, components: [{ id: "root", component: "Column", children: ["t"] }, { id: "t", ...component }] } },
+      { version: "1.0", updateDataModel: { surfaceId, path: "/", value: {} } },
     ];
     const withKind = {
       ...product,
