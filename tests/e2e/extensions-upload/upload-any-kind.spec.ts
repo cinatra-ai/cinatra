@@ -1192,7 +1192,7 @@ for (const palette of PALETTES) {
         await expect(chosen).toHaveCount(1, { timeout: 60_000 });
         await expect(chosen).toHaveAttribute("data-status", "ok");
         await expect(chosen).toContainText(skillName);
-        await expect(section.locator('[data-slot="scope-skills-error"]')).toHaveCount(0);
+        await expect(section.locator('[data-testid="scope-skills-error"]')).toHaveCount(0);
         await shot(page, `cell4-skill-chosen-${palette}`);
       });
 

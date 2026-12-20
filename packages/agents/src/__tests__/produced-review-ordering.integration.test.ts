@@ -517,22 +517,35 @@ describe.skipIf(!HAS_DB)("cinatra#3007 — the review moment precedes the termin
       expect(finished?.completed_at).not.toBeNull();
     });
 
-    it("EXPIRED: an optional gate that lapses releases the run, though it mints no resume intent", async () => {
-      const { runId, gateId } = await parkOnReview();
+    // cinatra#6437 (maintainer decision of 2026-12-19): an optional review no longer lapses. Past the time a former
+    // expiry named, the maintenance drain resolves nothing, so the run stays parked until a person decides.
+    it("NO EXPIRY: an optional gate and its park past a former expiry stay pending; a later approval completes the run", async () => {
+      const { runId, gateId, ev, taskId } = await parkOnReview();
       await pool(
         `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates" SET expires_at = now() - interval '1 minute' WHERE id = $1`,
         [gateId],
       );
-      // The expiry drain resolves the gate with a bare CAS — no intent is written.
+      // The park's own time too: unanswered beyond the 24 hours an older row was given.
+      await pool(
+        `UPDATE "${q(TEST_SCHEMA)}"."lifecycle_continuation_park" SET ttl_expires_at = now() - interval '1 minute' WHERE run_id = $1`,
+        [runId],
+      );
       await orch.sweepLifecycleGateMaintenance();
-      expect((await readGateRow(gateId))?.status).toBe("resolved");
+      expect((await readGateRow(gateId))?.status).toBe("pending");
+      const parks = await pool(
+        `SELECT status FROM "${q(TEST_SCHEMA)}"."lifecycle_continuation_park" WHERE run_id = $1`,
+        [runId],
+      );
+      expect((parks.rows as Array<{ status: string }>).map((r) => r.status).filter((st) => st === "policy_unresolved")).toEqual([]);
       const intents = await pool(
         `SELECT count(*)::int AS n FROM "${q(TEST_SCHEMA)}"."artifact_review_resume_outbox" WHERE gate_id = $1`,
         [gateId],
       );
       expect((intents.rows[0] as { n: number }).n).toBe(0);
-      // ...so the release drain is the only thing that can reach this run.
+      await resumeDelivery.sweepArtifactReviewResumeIntents();
       expect((await readRun(runId))?.status).toBe("pending_approval");
+      // A person approves, after any length of time: the run goes on.
+      await decide(runId, taskId, "approve", ev);
       await resumeDelivery.sweepArtifactReviewResumeIntents();
       expect((await readRun(runId))?.status).toBe("completed");
     });

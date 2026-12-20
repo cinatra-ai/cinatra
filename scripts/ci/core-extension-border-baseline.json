@@ -238,16 +238,6 @@
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
-      "rule": "pack-flow-shape-in-core",
-      "key": "src/app/api/agents/passthrough/route.ts::email_outreach_context_setup",
-      "reason": "The passthrough's objects_save shaper compares this shape value, which only the email outreach agent's flow names. It is one of the email family's passthrough arms in the route; cinatra#4513 removes it. It stood in the route when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-flow-shape-in-core",
-      "key": "src/app/api/agents/passthrough/route.ts::test_delivery_send",
-      "reason": "The passthrough reshapes the test-delivery send result when the flow asks for this shape value, which only the email test delivery agent's flow names. It is one of the email family's passthrough arms in the route; cinatra#4513 removes it. It stood in the route when this rule landed (cinatra#5354)."
-    },
-    {
       "rule": "pack-identity-outside-product-roots",
       "key": "docker/wayflow/context_subflow_template.json::pack-slug-in-core-json: context-selection-agent (@cinatra-ai/context-selection-agent) at /subflow/$referenced_components/ctx-__SLOT__-context_select_gate/metadata/cinatra/renderer",
       "reason": "The context subflow template the wayflow image loads names the context selection agent's renderer id on its select gate, so the gate is drawn by one agent's screen. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#3470 removes it."
@@ -1017,11 +1007,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "packages/llm/src/tools/skill-delivery.ts::anthropic, gemini, openai (switch cases)",
-      "reason": "standing debt: a closed set of LLM providers for skill delivery; cinatra#5111 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "packages/mcp-server/src/components/mcp-client-manager.tsx::anthropic, gemini, openai (object keys)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
     },
@@ -1104,11 +1089,6 @@
       "rule": "pack-short-name-set-in-core",
       "key": "packages/sdk-extensions/src/llm-provider-contract.ts::anthropic, gemini, openai (object keys)",
       "reason": "standing debt: a closed set of extensions in an SDK contract; cinatra#5128 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/skills/src/injection/index.ts::anthropic, gemini, openai (object keys)",
-      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
     },
     {
       "rule": "pack-short-name-set-in-core",
@@ -3992,18 +3972,8 @@
     },
     {
       "rule": "single-family-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::cta",
-      "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
-    },
-    {
-      "rule": "single-family-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::final-list-review",
       "reason": "A step-screen kind that only the list curator agent uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
-    },
-    {
-      "rule": "single-family-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::list-picker",
-      "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#5291 removes it: the list step is drawn from A2UI data and the list picker code leaves core and the extensions. It stood in the core kind table when this rule landed (cinatra#5364)."
     },
     {
       "rule": "single-family-step-kind-in-core",
@@ -4014,11 +3984,6 @@
       "rule": "single-family-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::send-confirmation",
       "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
-    },
-    {
-      "rule": "single-family-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::wayflow-setup-form",
-      "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it with a generic kind; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
     },
     {
       "rule": "unbounded-port-member",
@@ -4078,11 +4043,6 @@
     {
       "rule": "vendor-short-name-decision-in-core",
       "key": "packages/llm/src/tools/skill-delivery.ts::anthropic vs provider (switch case)",
-      "reason": "Skill delivery branches on one LLM provider by its short name. cinatra#5111 removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
-      "key": "packages/llm/src/tools/skill-delivery.ts::openai vs provider (switch case)",
       "reason": "Skill delivery branches on one LLM provider by its short name. cinatra#5111 removes it."
     },
     {
@@ -4348,11 +4308,6 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/cli/src/dev-repo-sync.mjs::export normalizeGitHubRemote carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/extensions/src/canonical-types.ts::export ExtensionSourceGithub carries github",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
     },
     {
@@ -4657,11 +4612,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "packages/llm/src/index.ts::export OpenAiShellSkillDelivery carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "packages/llm/src/index.ts::export preflightAnthropicSkillSyncSizes carries anthropic",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5117 removes it."
     },
@@ -4868,11 +4818,6 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/llm/src/tools/skill-delivery.ts::export AnthropicContainerSkillDelivery carries anthropic",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/llm/src/tools/skill-delivery.ts::export OpenAiShellSkillDelivery carries openai",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5117 removes it."
     },
     {

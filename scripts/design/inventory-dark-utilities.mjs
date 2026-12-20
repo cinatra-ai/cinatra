@@ -11,7 +11,9 @@
 // COUNTING METHOD (the number in a pull request body is this and nothing else):
 //   - files: every tracked or untracked-but-not-ignored `.tsx` under `src/`
 //     and `packages/` (`git ls-files --cached --others --exclude-standard`),
-//     minus tests: any path with a `__tests__/` segment or a `.test.tsx` name;
+//     minus tests: any path with a `__tests__/` segment or a `.test.tsx` name,
+//     and minus the component files that are the registry files of the stock
+//     style (state `same` in the stock baseline, cinatra#5902);
 //   - comments are removed first: `/* ... */` blocks (JSX `{/* */}` included)
 //     and `//` line comments that are not part of a URL (`://`) and are not
 //     inside a string, so a mention in prose never counts;
@@ -153,11 +155,45 @@ export function listProductionTsx(repoRoot = ROOT) {
     .sort();
 }
 
-/** The inventory: `{ total, files }`, files with a count of zero left out. */
+export const STOCK_BASELINE_REL = "scripts/design/baselines/stock-components.json";
+/** The second directory of stock component files (`check-stock-components`, COPY_DIR_REL). */
+export const STOCK_COPY_DIR_REL = "packages/sdk-ui/src/ui";
+
+/**
+ * The component files that are the registry files of the stock style
+ * (cinatra#5902): `check-stock-components` holds them equal to the registry.
+ * Their `dark:` utilities are the text of the registry, not a choice of this
+ * repository, so the inventory does not count them. The package
+ * `@cinatra-ai/sdk-ui` holds its own files of some of these components, and
+ * the same check holds them equal to the registry. `baseline` is the parsed
+ * stock baseline.
+ */
+export function stockComponentFiles(baseline) {
+  return new Set(
+    Object.entries(baseline?.components ?? {})
+      .filter(([, entry]) => entry?.state === "same")
+      .flatMap(([name]) => [`src/components/ui/${name}.tsx`, `${STOCK_COPY_DIR_REL}/${name}.tsx`]),
+  );
+}
+
+function readStockBaseline(repoRoot) {
+  try {
+    return JSON.parse(readFileSync(join(repoRoot, STOCK_BASELINE_REL), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The inventory: `{ total, files }`, files with a count of zero left out, and
+ * the stock component files left out.
+ */
 export function inventory(repoRoot = ROOT) {
   const files = {};
   let total = 0;
+  const stock = stockComponentFiles(readStockBaseline(repoRoot));
   for (const rel of listProductionTsx(repoRoot)) {
+    if (stock.has(rel)) continue;
     const count = countDarkUtilities(readFileSync(join(repoRoot, rel), "utf8"));
     if (count === 0) continue;
     files[rel] = count;

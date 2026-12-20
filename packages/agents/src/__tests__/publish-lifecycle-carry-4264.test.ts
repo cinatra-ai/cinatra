@@ -11,6 +11,7 @@
 // These cases EXECUTE the publisher: the registry read (pacote) is mocked to
 // say the version is new, the compile is a controlled mock, and the registry
 // write (fetch PUT) is captured.
+// red-first-pin: the publish result names the sha512 of the tarball it sent
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
@@ -413,5 +414,25 @@ describe("publishAgentPackageFromGitDir carries cinatra.lifecycle (cinatra#4264 
     const agentDir = await writeAgentDir({ lifecycle });
     await expect(publishAgentPackageFromGitDir({ agentDir }, CONFIG)).rejects.toThrow(/cinatra\.lifecycle/);
     expect(puts).toHaveLength(0);
+  });
+});
+
+// cinatra#6362: the instance records the integrity the publish returns, and the
+// install admits exactly those bytes, so it must be the sha512 of the tarball
+// this call sent, the same value the packument carries.
+describe("publishAgentPackageFromGitDir returns the integrity of what it published (cinatra#6362)", () => {
+  it("the publish result names the sha512 of the tarball it sent", async () => {
+    const agentDir = await writeAgentDir({});
+    const result = await publishAgentPackageFromGitDir({ agentDir }, CONFIG);
+    expect(puts).toHaveLength(1);
+    const body = puts[0].body as {
+      versions: Record<string, { dist: { integrity: string } }>;
+      _attachments: Record<string, { data: string }>;
+    };
+    const [attachment] = Object.values(body._attachments);
+    const { createHash } = await import("node:crypto");
+    const sent = `sha512-${createHash("sha512").update(Buffer.from(attachment.data, "base64")).digest("base64")}`;
+    expect(result.integrity).toBe(sent);
+    expect(body.versions[PACKAGE_VERSION].dist.integrity).toBe(sent);
   });
 });

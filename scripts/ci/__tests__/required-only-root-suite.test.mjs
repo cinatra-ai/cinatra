@@ -1366,18 +1366,24 @@ describe("the workflow jobs", () => {
   const shardOf = (id) => runs(job(id)).find((r) => r.includes("--run"));
   const nameOf = (id) => header(job(id), "name");
 
-  // The agents job then checks and runs the packages suite the same way (cinatra#5310).
-  const packagesSteps = ["node scripts/ci/required-only-root-suite.mjs --check --suite packages", "node scripts/ci/required-only-root-suite.mjs --run --suite packages"];
+  // The packages suite (cinatra#5310) runs the same way in its own job (cinatra#3477).
+  const PACKAGES = "presence-degraded-packages-suite";
   it.each([
-    [SHARDS[0], "", " --shard 1/2", []],
-    [SHARDS[1], "", " --shard 2/2", []],
-    [ID, " --suite agents", "", packagesSteps],
-  ])("%s prunes like the build job, then checks the list and runs both passes", (id, flag, shard, more) => {
+    [SHARDS[0], "", " --shard 1/2"],
+    [SHARDS[1], "", " --shard 2/2"],
+    [ID, " --suite agents", ""],
+    [PACKAGES, " --suite packages", ""],
+  ])("%s prunes like the build job, then checks the list and runs both passes", (id, flag, shard) => {
     const block = job(id);
     for (const key of ["needs", "if", "runs-on"]) expect(header(block, key), key).toBe(header(build, key));
     expect(block).toMatch(/^          fetch-depth: 0$/m);
-    expect(runs(block)).toEqual([...prune, `node scripts/ci/required-only-root-suite.mjs --check${flag}`, `node scripts/ci/required-only-root-suite.mjs --run${flag}${shard}`, ...more]);
+    expect(runs(block)).toEqual([...prune, `node scripts/ci/required-only-root-suite.mjs --check${flag}`, `node scripts/ci/required-only-root-suite.mjs --run${flag}${shard}`]);
     for (const line of prune) expect(runs(build), line).toContain(line);
+  });
+
+  it("merge-readiness lists the agents and the packages job under the names the workflow produces", () => {
+    const contexts = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url), "utf8")).expected.map((e) => e.context);
+    for (const id of [ID, PACKAGES]) expect(contexts, id).toContain(nameOf(id));
   });
 
   it("the root suite runs in shards 1..n, each exactly once, with one command, one config and one list", () => {

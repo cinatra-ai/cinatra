@@ -11,7 +11,7 @@ import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
 import { types } from "node:util";
-import { and, asc, desc, eq, getTableColumns, gt, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gt, inArray, sql } from "drizzle-orm";
 
 import { pgSchema, text } from "drizzle-orm/pg-core";
 
@@ -42,8 +42,6 @@ export const PUBLISH_DECISION_STATUSES = ["parked", "released", "declined", "exp
 export type PublishDecisionStatus = (typeof PUBLISH_DECISION_STATUSES)[number];
 export type PublishDecisionOutcome = Exclude<PublishDecisionStatus, "parked">;
 
-/** How long a stop waits for a person before the expiry sweep ends it. */
-export const PUBLISH_DECISION_DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
 export const PUBLISH_DECISION_MAX_DUE_PAGE = 1000;
 // Caps. Text is stored as given, never trimmed: an id is matched by equality.
 export const PUBLISH_DECISION_MAX_ID_LENGTH = 256;
@@ -90,7 +88,10 @@ export interface PublishDecisionRow {
   decidedAt: Date | null;
   decisionNote: string | null;
   createdAt: Date;
-  expiresAt: Date;
+  /** null: no expiry. Every decision written since the maintainer decision of 2026-12-19 (cinatra#6437) has none (it is
+   *  stored as `infinity`, the column being NOT NULL): it waits for a person without end. An older row may still carry
+   *  the time its former 24-hour expiry named; nothing reads it. */
+  expiresAt: Date | null;
 }
 
 /** cinatra#5649: the two rules of the review fence a release can pass on (publish-decision-actions.ts reviewFenceBasis). */
@@ -139,7 +140,9 @@ function deserialize(row: StoredRow): PublishDecisionRow {
   // The release basis is read as one of its two values (checked above); a row read without the column carries none.
   // cinatra#5983: the first call's time is not part of the record either: nothing reads it yet.
   const { callsInFlight: _inFlight, releaseBasis: _basis, firstCallAt: _firstCall, ...record } = row;
-  return { ...record, status: row.status, surfacedValues, declaredRows, runGeneration: row.runGeneration ?? null, releasedPauseGeneration,
+  // cinatra#6437: a stored `infinity` (no expiry) reads as an invalid Date from the driver; it is answered as null.
+  const expiresAt = record.expiresAt instanceof Date && Number.isFinite(record.expiresAt.getTime()) ? record.expiresAt : null;
+  return { ...record, expiresAt, status: row.status, surfacedValues, declaredRows, runGeneration: row.runGeneration ?? null, releasedPauseGeneration,
     ...(releaseBasis !== undefined ? { releaseBasis: releaseBasis as PublishReleaseBasis | null } : {}) };
 }
 
@@ -215,7 +218,6 @@ export interface InsertParkedDecisionInput {
   surfacedValues: Record<string, unknown>;
   /** The rows the dispatched plan declares for this node, kept with the decision; null or absent = not recorded. */
   declaredRows?: ReadonlyArray<PublishDeclaredRow> | null;
-  ttlMs?: number;
   /** cinatra#4762: the reset generation of the attempt that reached the stop. The insert lands only while the run is at
    *  it and held at a gate (running or pending_approval), checked under a share lock on the run row in the insert's own
    *  transaction, so a retry's reset cannot land between the check and the insert. A stale attempt inserts nothing and
@@ -256,11 +258,6 @@ export async function insertParkedDecision(input: InsertParkedDecisionInput): Pr
     }
     declared = JSON.stringify(rows);
   }
-  const ttlMs = input.ttlMs ?? PUBLISH_DECISION_DEFAULT_TTL_MS;
-  if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
-    throw new PublishDecisionError("invalid-input", "ttlMs must be a positive finite number");
-  }
-
   const attempt = input.attemptGeneration;
   if (attempt !== undefined && !(Number.isSafeInteger(attempt) && attempt >= 0)) {
     throw new PublishDecisionError("invalid-input", "attemptGeneration must be a safe integer >= 0");
@@ -278,7 +275,10 @@ export async function insertParkedDecision(input: InsertParkedDecisionInput): Pr
       // it never commits between the consumption's read and its write. It does not block a plain status update. With an
       // attempt named, the SHARE lock taken before the insert conflicts with that FOR UPDATE lock in the same way.
       runGeneration: attempt ?? sql`coalesce((select case when live_run.status in ('running', 'pending_approval') then live_run.reset_generation end from ${agentRuns} live_run where live_run.id = ${runId} for key share), -1)`,
-      expiresAt: sql`now() + (${ttlMs} || ' milliseconds')::interval`,
+      // cinatra#6437: no expiry. The decision waits for a person without end, like a review a flow declares. The column
+      // is NOT NULL and stays for expiry schedules defined later, so "none" is stored as `infinity`, a time no clock
+      // reaches; the read answers null for it.
+      expiresAt: sql`'infinity'::timestamptz`,
     })
     .onConflictDoNothing({
       target: [agentRunPublishDecisions.runId, agentRunPublishDecisions.nodeId, agentRunPublishDecisions.gateTaskId],
@@ -311,8 +311,10 @@ export async function insertParkedDecision(input: InsertParkedDecisionInput): Pr
 
 export interface DecideInput {
   from: "parked";
-  to: PublishDecisionOutcome;
-  /** The deciding person for `released` and `declined`; null for the two outcomes no person decides. */
+  /** Never `expired` (cinatra#6437): a decision waits for a person without end, so nothing writes that status any more.
+   *  A row an earlier expiry already closed keeps it. */
+  to: Exclude<PublishDecisionOutcome, "expired">;
+  /** The deciding person for `released` and `declined`; null for `run_ended`, which no person decides. */
   actor: string | null;
   /** Only a decline carries a note. */
   note?: string | null;
@@ -323,7 +325,7 @@ export interface DecideInput {
    *  transaction and stored in the same UPDATE. A release that names none passed on the run's own review. */
   releaseBasis?: PublishReleaseBasis;
   /** Wins only while no newer decision of the same run exists and the row belongs to the run's current attempt, checked in
-   *  the same UPDATE (the expiry's rule): a decision of an ended attempt never stops the attempt a retry started. */
+   *  the same UPDATE: a decision of an ended attempt never stops the attempt a retry started. */
   newestOnly?: boolean;
   /** Wins only while the row belongs to this run, checked in the same UPDATE; a row of another run is not found. */
   ofRun?: string;
@@ -361,7 +363,6 @@ function requireTransition(input: DecideInput): { actor: string | null; note: st
       }
       return { actor, note, pauseGeneration };
     }
-    case "expired":
     case "run_ended":
       if (input.actor !== null || note !== null) {
         throw new PublishDecisionError("invalid-transition", `${input.to} names no person and carries no note`);
@@ -617,27 +618,27 @@ export async function listSettledWithWaitingRun(limit: number, afterId?: string)
   return rows.map((row) => deserialize(row.decision));
 }
 
-/** Open decisions past their expiry, oldest first; one page after the row `afterId` when given. `now` is injectable for
- *  the sweep's tests. */
-export async function listDueParked(limit: number, now?: Date, afterId?: string): Promise<PublishDecisionRow[]> {
+/** cinatra#6437: open decisions that no longer wait for a person, in id order; one page after the row `afterId` when
+ *  given. A decision is no longer waited for when its run is gone or not held (neither pending_approval nor running: the
+ *  run was stopped, cancelled, failed or otherwise left the gate), or when a newer decision of the same run exists (the
+ *  newer one governs the run). No row is listed because of its age: a decision of a held run waits without end. */
+export async function listParkedOfEndedRuns(limit: number, afterId?: string): Promise<PublishDecisionRow[]> {
   if (!Number.isInteger(limit) || limit < 1 || limit > PUBLISH_DECISION_MAX_DUE_PAGE) {
     throw new PublishDecisionError("invalid-input", `limit must be from 1 to ${PUBLISH_DECISION_MAX_DUE_PAGE}`);
   }
   const after = afterId === undefined ? undefined : requireText(afterId, "afterId");
-  if (now !== undefined && !(now instanceof Date && Number.isFinite(now.getTime()))) {
-    throw new PublishDecisionError("invalid-input", "now must be a valid date");
-  }
+  const d = agentRunPublishDecisions;
   const rows = await db
     .select()
-    .from(agentRunPublishDecisions)
+    .from(d)
     .where(
       and(
-        eq(agentRunPublishDecisions.status, "parked"),
-        lte(agentRunPublishDecisions.expiresAt, now ?? sql`now()`),
-        after === undefined ? undefined : sql`(${agentRunPublishDecisions.expiresAt}, ${agentRunPublishDecisions.id}) > (select last_row.expires_at, last_row.id from ${agentRunPublishDecisions} last_row where last_row.id = ${after})`,
+        eq(d.status, "parked"),
+        sql`(not exists (select 1 from ${agentRuns} held_run where held_run.id = ${d.runId} and held_run.status in ('pending_approval', 'running')) or not ${NO_NEWER_DECISION})`,
+        after === undefined ? undefined : gt(d.id, after),
       ),
     )
-    .orderBy(asc(agentRunPublishDecisions.expiresAt), asc(agentRunPublishDecisions.id))
+    .orderBy(asc(d.id))
     .limit(limit);
   return rows.map(deserialize);
 }

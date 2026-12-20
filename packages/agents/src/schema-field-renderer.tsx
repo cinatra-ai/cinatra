@@ -9,9 +9,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -735,13 +735,13 @@ export function SchemaFieldRenderer(props: Props) {
           <SelectTrigger id={`field-${fieldName}`} className="border-line">
             <SelectValue placeholder={placeholder ?? label} />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             {enumValues.map((option, idx) => (
               <SelectItem key={String(option)} value={String(option)}>
                 {enumTitles?.[idx] ?? String(option)}
               </SelectItem>
             ))}
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
         {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
         {callerError ? <p className="text-xs text-destructive">{callerError}</p> : null}

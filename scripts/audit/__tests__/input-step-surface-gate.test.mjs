@@ -3,7 +3,7 @@
 // compiler and reads the product's own A2UI adapter and surface reader; one test
 // runs the check over the real pinned tree (the test of record: this file runs
 // in the root suite, so the recorded list is held there).
-// red-first-expect: pinnedPacks
+// red-first-expect: to deeply equal []
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -303,21 +303,88 @@ describe("the border: a lifecycle pause is no input step, and no step takes a ca
   }, 120_000);
 });
 
-describe("a plain root step is an item: the check does not guess the run's values", () => {
+describe("a plain root step is read through the run's form reader (cinatra#5291)", () => {
   const ITEM = ["@example-org/ask-agent: cinatra/oas.json ask"];
-  /** The steps found for a flow whose one gate asks `properties`. */
-  async function stepsFor(properties, { cinatra = {}, gateInputs = [] } = {}) {
-    const ask = gate("ask", { inputMessageSchema: { type: "object", properties }, ...cinatra });
+  /** The steps found for a flow whose one gate asks `properties` (`schema` adds keys to the step's schema). */
+  async function stepsFor(properties, { cinatra = {}, gateInputs = [], schema = {} } = {}) {
+    const ask = gate("ask", { inputMessageSchema: { type: "object", properties, ...schema }, ...cinatra });
     ask.inputs = gateInputs;
     const r = await check(makeRoot({ packs: { "ask-agent": flow("f", ["ask"], { ask }) } }));
     expect(r.counts, text(r)).not.toBeNull();
     return r.found.steps;
   }
 
-  it("a plain step is an item whatever its fields ask, a text field named output too (its run value may be a long text)", async () => {
-    for (const properties of [{ answer: { type: "string" } }, { output: { type: "string" } }, { answer: { type: "number" } }, {}]) {
+  it("a step of text fields is no item: the run publishes it as a form of catalogue fields", async () => {
+    const forms = [
+      [{ answer: { type: "string" } }, {}],
+      [{ userResponse: { type: "string", title: "Call to action", "x-multiline": true, "x-required": true } }, { title: "Call to action", description: "What should the emails ask the reader to do?", required: ["userResponse"] }],
+      [{ userResponse: { type: "string", title: "Test address", description: "The one email address that receives the test emails.", "x-required": true } }, { required: ["userResponse"] }],
+      [{ note: { type: "string", format: "multiline" }, extra: { type: "string" } }, {}],
+      // A text field named output: the run gives it a text or no value, and the form takes both.
+      [{ output: { type: "string" } }, {}],
+    ];
+    for (const [properties, schema] of forms) {
+      expect(await stepsFor(properties, { schema }), JSON.stringify(properties)).toEqual([]);
+    }
+  }, 120_000);
+
+  it("a step is still an item when its form is not one of catalogue fields, or when the run may change its fields", async () => {
+    const items = [
+      { answer: { type: "number" } },
+      // A yes/no field needs its value given, and the check gives none.
+      { agree: { type: "boolean" } },
+      { answer: { type: "string", enum: ["a", "b"] } },
+      { answer: { type: "string", default: "x" } },
+      { answer: { type: "string", format: "email" } },
+      { answer: { type: "string", "x-renderer": "@example-org/ask-agent:screen" } },
+      // The run adds the person's sender addresses to such a field (enrichSchemaWithResolvedData), and the form reader refuses it.
+      { senderEmail: { type: "string" } },
+      { from: { type: "string", "x-data-source": "@cinatra-ai/email:send-as-aliases" } },
+      {},
+    ];
+    for (const properties of items) {
       expect(await stepsFor(properties), JSON.stringify(properties)).toEqual(ITEM);
     }
+    // A step with no declared schema is drawn from the schema its pause carries, a value of the run.
+    const r = await check(makeRoot({ packs: { "ask-agent": flow("f", ["ask"], { ask: plainGate("ask") }) } }));
+    expect(r.found?.steps, text(r)).toEqual(ITEM);
+  }, 120_000);
+
+  it("a text step that names a screen of its own, or a component outside the catalogue, still fails", async () => {
+    const properties = { answer: { type: "string" } };
+    expect(await stepsFor(properties, { cinatra: { renderer: "@example-org/ask-agent:screen" } })).toEqual(ITEM);
+    // A binding whose translator publishes a component the catalogue does not hold.
+    const withKind = {
+      ...product,
+      translatorKinds: {
+        "made-up-refused-kind": (surfaceId) => [
+          { version: "v0.9", createSurface: { surfaceId, catalogId: A2UI_DEFAULT_CATALOG_ID, sendDataModel: true } },
+          { version: "v0.9", updateComponents: { surfaceId, components: [{ id: "root", component: "Column", children: ["t"] }, { id: "t", component: "Slider", value: 1 }] } },
+          { version: "v0.9", updateDataModel: { surfaceId, path: "/", value: {} } },
+        ],
+      },
+    };
+    const screen = "@example-org/ask-agent:screen";
+    const ask = gate("ask", { renderer: screen, inputMessageSchema: { type: "object", properties } });
+    const r = await runCheck({
+      repoRoot: makeRoot({
+        packs: { "ask-agent": flow("f", ["ask"], { ask }) },
+        manifests: { "ask-agent": { fieldRenderers: [{ id: screen, kind: KNOWN_FIELD_RENDERER_KINDS[0], priority: 50, a2uiTranslator: "made-up-refused-kind" }] } },
+      }),
+      env: envWithoutBase(),
+      product: withKind,
+    });
+    expect(r.found?.steps, text(r)).toEqual(ITEM);
+    expect(r.ok).toBe(false);
+  }, 120_000);
+
+  it("a made-up agent with a plain text step passes; its required text start input stays an item: setup publishes no form", async () => {
+    const ask = gate("ask", { inputMessageSchema: { type: "object", properties: { userResponse: { type: "string", "x-required": true } }, required: ["userResponse"] } });
+    const oas = flow("f", ["ask"], { ask }, { inputs: ["senderEmail"], required: ["senderEmail"] });
+    const r = await check(makeRoot({ packs: { "plain-agent": oas }, list: { startInputs: ["@example-org/plain-agent: cinatra/oas.json senderEmail"] } }));
+    expect(r.found?.steps, text(r)).toEqual([]);
+    expect(r.found.startInputs).toEqual(["@example-org/plain-agent: cinatra/oas.json senderEmail"]);
+    expect(r.ok, text(r)).toBe(true);
   }, 120_000);
 
   it("a choice is not an item when the step's schema also names the choice's rows", async () => {

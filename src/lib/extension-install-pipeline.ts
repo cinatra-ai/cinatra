@@ -22,10 +22,7 @@ import {
   persistAccessDeclarationAtFinalize,
   restorePriorAccessDeclaration,
 } from "@/lib/connector-access-config-host";
-import {
-  persistWidgetAuthTokenKeysAtFinalize,
-  restorePriorWidgetAuthTokenKeys,
-} from "@/lib/extension-install-canonical-row-deps";
+import { captureConnectorConnectionDeclaration, persistWidgetAuthTokenKeysAtFinalize, restorePriorWidgetAuthTokenKeys } from "@/lib/extension-install-canonical-row-deps";
 import {
   enforceAssistantInstallGateInertly,
 } from "@/lib/assistant-declaration-host";
@@ -47,6 +44,7 @@ import { sriForBytes, METADATA_ONLY_STORE_KINDS } from "@/lib/extension-package-
 import {
   trustedActivationHosts,
   allowMarketplaceBootstrapTrust,
+  instanceLocalRegistry,
 } from "@/lib/extension-trust-config";
 import {
   evaluateHostSdkCompat,
@@ -123,7 +121,7 @@ function emitDurableRestoreFailure(
 // needs is on it — INCLUDING the provenance writer, because provenance is the
 // one thing the two roads must record DIFFERENTLY: a registry install records
 // verdaccio provenance with the registry's sha512 SRI, a supplied install
-// records local/github provenance with the content digest. Making the writer
+// records local/git provenance with the content digest. Making the writer
 // part of the acquisition is what keeps a supplied install from having to be
 // dressed as a registry one in order to reach the gates.
 // ---------------------------------------------------------------------------
@@ -305,7 +303,7 @@ export type SuppliedPackageSnapshot = {
    */
   tarball: Uint8Array;
   /**
-   * Honest provenance for the canonical row — `local` or `github`, carrying the
+   * Honest provenance for the canonical row — `local` or `git`, carrying the
    * content digest. This is what gets RECORDED; it is never rewritten into a
    * registry shape.
    */
@@ -396,7 +394,7 @@ export async function installExtensionFromSuppliedSnapshot(
   if (!isSuppliedPackageProvenance(provenance)) {
     throw new Error(
       `[install-pipeline] ${input.packageName}: a supplied install requires complete provenance ` +
-        `(local or github) carrying a well-formed content digest — refusing before any fetch or write.`,
+        `(local or git) carrying a well-formed content digest — refusing before any fetch or write.`,
     );
   }
 
@@ -735,6 +733,7 @@ async function runInstallPipelineCore(
     // where the deployment's host allowlist is the only origin answer).
     ...(operatorSuppliedOrigin ? { operatorSuppliedOrigin: true } : {}),
     trustedActivationHosts: (deps.trustedActivationHosts ?? trustedActivationHosts)(),
+    instanceLocalRegistry: await (deps.instanceLocalRegistry ?? instanceLocalRegistry)({ packageName: input.packageName, version: resolvedVersion, integrity }), // cinatra#6316
     allowMarketplaceBootstrapTrust: (
       deps.allowMarketplaceBootstrapTrust ?? allowMarketplaceBootstrapTrust
     )(),
@@ -989,6 +988,7 @@ async function runInstallPipelineCore(
   const priorWidgetAuthTokenKeys = isUpdate
     ? (await deps.readCurrentWidgetAuthTokenKeys?.(input.packageName, input.orgId)) ?? null
     : null;
+  const connectionDeclaration = await captureConnectorConnectionDeclaration(deps, { packageName: input.packageName, orgId: input.orgId, storeDir: mat.storeDir, isUpdate }); // (g) cinatra#5317: the declared connection fields + their prior, restored on BOTH unwind paths
 
   let grantStatus: "approved" | "pending" = "pending";
   try {
@@ -1139,6 +1139,7 @@ async function runInstallPipelineCore(
       orgId: input.orgId,
       tokenKeys: declaredTokenKeys,
     });
+    await connectionDeclaration.persist(); // the declared connection fields (cinatra#5317), same finalize seam
 
     // FORWARD INSTALL GATE (#180 item 5) — FRESH installs only: with the
     // candidate's edges persisted, refuse to finalize when an
@@ -1322,6 +1323,7 @@ async function runInstallPipelineCore(
             reason,
           }),
       );
+      await connectionDeclaration.restore((reason) => emitDurableRestoreFailure(deps, { packageName: input.packageName, orgId: input.orgId, step: "connection-declaration", scope: "pre-finalize", reason }));
     }
     throw err;
   }
@@ -1496,6 +1498,7 @@ async function runInstallPipelineCore(
         { packageName: input.packageName, orgId: input.orgId, accessDeclaration, isUpdate, prior: priorAccessDeclaration },
         (reason) => recordFailure("access-declaration", reason),
       );
+      await connectionDeclaration.restore((reason) => recordFailure("connection-declaration", reason));
       return failedSteps.length === 0
         ? { complete: true }
         : { complete: false, reason: `failed restore steps: ${failedSteps.join(", ")}` };

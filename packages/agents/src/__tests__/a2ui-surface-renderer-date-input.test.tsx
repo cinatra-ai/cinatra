@@ -88,7 +88,8 @@ const send = () => fireEvent.click(sendButton());
 /** Opens the date input's calendar and returns its day `day`, else its first day. */
 async function open(day?: string) {
   fireEvent.click(trigger());
-  const selector = day === undefined ? `[data-slot="calendar-day"]` : `[data-slot="calendar-day"][data-day="${day}"]`;
+  // The registry calendar names each day cell with `data-day="YYYY-MM-DD"`; the day's control is the button in it.
+  const selector = day === undefined ? `[data-slot="calendar"] td[data-day] button` : `[data-slot="calendar"] td[data-day="${day}"] button`;
   return waitFor(() => {
     const found = document.querySelector<HTMLButtonElement>(selector);
     if (found === null) throw new Error(`no day ${day ?? ""} in the calendar`);
@@ -103,7 +104,7 @@ describe("the date input is drawn with the product's date picker, named by its l
     await draw(framesOf());
     expect(trigger().getAttribute("data-slot")).toBe("date-picker-trigger");
     expect(trigger().textContent).toBe("March 4, 2026");
-    expect((await open("2026-03-04")).getAttribute("aria-pressed")).toBe("true");
+    expect((await open("2026-03-04")).getAttribute("data-selected-single")).toBe("true");
   });
 
   it("an empty value shows the picker's own placeholder", async () => {
@@ -241,7 +242,7 @@ describe("an optional date can be cleared", () => {
     await open();
     append(data(formData("2026-03-10")));
     const day = await waitFor(() => {
-      const found = document.querySelector<HTMLButtonElement>(`[data-slot="calendar-day"][data-day="2026-03-20"]`);
+      const found = document.querySelector<HTMLButtonElement>(`[data-slot="calendar"] td[data-day="2026-03-20"] button`);
       if (found === null) throw new Error("no day 2026-03-20 in the calendar");
       return found;
     });

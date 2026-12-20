@@ -394,21 +394,34 @@ for (const { name: palette, theme } of PALETTES) {
           `${seam("input-otp")} [data-slot="input-otp-separator"]`,
         );
         await expect(separator).toBeVisible();
-        // A DASH: wider than it is tall. A vertical line — what the clause
-        // forbids — would read the other way round.
+        // A DASH: wider than it is tall. A vertical line, which the clause
+        // forbids, reads the other way round.
         //
-        // Measured on the dash ELEMENT. The separator used to render a lucide
-        // MinusIcon, whose box is its 24x24 square viewBox however the glyph
-        // inside it is drawn: that box reads 24x24 whether it holds a dash or a
-        // vertical line, so it could not tell the clause's two halves apart.
-        const dash = separator.locator('[data-slot="input-otp-separator-dash"]');
-        await expect(dash).toBeVisible();
-        const { width, height } = await box(dash);
-        expect(width).toBeGreaterThan(height);
-        // "navy": the dash carries the ink token itself rather than inheriting
-        // whatever colour the surrounding text happens to set.
-        const ink = await style(dash, "background-color");
-        expect(alphaOf(ink)).toBeGreaterThan(0);
+        // The dash is the line of the minus icon of the stock file. The box of
+        // the icon is a square, so the reading is taken on the drawn line: its
+        // length with the round ends, and the width of its stroke as its height.
+        const icon = separator.locator("svg");
+        await expect(icon).toHaveCount(1);
+        await expect(icon).toBeVisible();
+        const drawn = await icon.evaluate((svg: SVGSVGElement) => {
+          const lines = svg.querySelectorAll<SVGGeometryElement>("path, line");
+          const line = lines[0];
+          const scale = svg.getBoundingClientRect().width / svg.viewBox.baseVal.width;
+          const length = line.getBBox();
+          const lineStyle = getComputedStyle(line);
+          const stroke = parseFloat(lineStyle.strokeWidth);
+          return {
+            lines: lines.length,
+            width: (length.width + stroke) * scale,
+            height: (length.height + stroke) * scale,
+            ink: lineStyle.stroke,
+          };
+        });
+        expect(drawn.lines).toBe(1);
+        expect(drawn.height).toBeGreaterThan(0);
+        expect(drawn.width).toBeGreaterThan(drawn.height);
+        // "navy": the line is drawn in the ink of the separator.
+        expect(alphaOf(drawn.ink)).toBeGreaterThan(0);
       });
     });
 

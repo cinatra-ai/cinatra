@@ -119,7 +119,7 @@ describe("a SUPPLIED row carrying a content digest is driven, not refused", () =
   it("passes the row's HONEST provenance through to the entry", async () => {
     rows.mockResolvedValue([
       row({
-        type: "github",
+        type: "git", host: "git.example.test",
         repo: "owner/repo",
         ref: "v1",
         resolvedSha: "b".repeat(40),
@@ -132,10 +132,29 @@ describe("a SUPPLIED row carrying a content digest is driven, not refused", () =
       supplied: { provenance: Record<string, unknown> };
     };
     expect(input.supplied.provenance).toMatchObject({
-      type: "github",
+      type: "git", host: "git.example.test",
       repo: "owner/repo",
       resolvedSha: "b".repeat(40),
       contentDigest: DIGEST,
+    });
+  });
+
+  // red-first-expect: reading 'supplied'
+  it("installs the uploaded bytes that replace the row's version, not the row's own (cinatra#5567)", async () => {
+    rows.mockResolvedValue([
+      row({ type: "local", path: "snapshots/x.tgz", resolvedCommitOrTreeHash: DIGEST, contentDigest: DIGEST }),
+    ]);
+    const suppliedSource = {
+      type: "local" as const,
+      path: "snapshots/new.tgz",
+      resolvedCommitOrTreeHash: "c".repeat(64),
+      contentDigest: "c".repeat(64),
+    };
+    await runHostExtensionInstallAndActivate(PKG, null, "1.1.0", { suppliedSource } as never);
+    expect((readSuppliedSnapshot.mock.calls[0]?.[0] as { path?: string }).path).toBe("snapshots/new.tgz");
+    expect(installFromSupplied.mock.calls[0]?.[0]).toMatchObject({
+      version: "1.1.0",
+      supplied: { provenance: { contentDigest: "c".repeat(64) } },
     });
   });
 
@@ -207,7 +226,7 @@ describe("NO silent widening — every row that exists today keeps its behaviour
   });
 
   it("still refuses a github row with NO content digest", async () => {
-    rows.mockResolvedValue([row({ type: "github", repo: "o/r", ref: "main", resolvedSha: "abc" })]);
+    rows.mockResolvedValue([row({ type: "git", host: "git.example.test", repo: "o/r", ref: "main", resolvedSha: "abc" })]);
     const result = await runHostExtensionInstallAndActivate(PKG, null, "1.0.0");
     expect(result.reason).toBe("non-verdaccio-source");
   });

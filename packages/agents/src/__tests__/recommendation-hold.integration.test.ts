@@ -355,7 +355,7 @@ describe.skipIf(!HAS_DB)("cinatra#2148 — recommendation-hold consistency (real
     expect(park).not.toBeNull();
     // The hold passes NO ttl override, so the store's default TTL applies — the
     // park is genuinely due-able, never open-ended.
-    expect(park!.ttlExpiresAt.getTime()).toBeGreaterThan(Date.now());
+    expect(park!.ttlExpiresAt!.getTime()).toBeGreaterThan(Date.now());
 
     // A LIVE park can never be force-stranded — it must terminate through the
     // sweeper (the S0 forced-strand guard, unchanged by the new call sites).

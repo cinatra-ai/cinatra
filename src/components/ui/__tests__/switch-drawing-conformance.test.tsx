@@ -25,6 +25,8 @@ import { cleanup, render } from "@testing-library/react";
 
 import { Switch } from "@/components/ui/switch";
 
+import { retroRemap } from "./retro-stylesheet-rules";
+
 afterEach(cleanup);
 
 function renderSwitch(checked = false) {
@@ -41,7 +43,9 @@ describe('clause: "indigo when on" / "Indigo for active state"', () => {
   it("fills the track with the primary indigo when the switch is on", () => {
     const { root } = renderSwitch(true);
     expect(root.getAttribute("data-state")).toBe("checked");
-    expect(root.className).toContain("data-[state=checked]:bg-primary");
+    // The stock track reads the on state through the variant `data-checked`
+    // (cinatra#5902); its fill is the primary colour in each pack.
+    expect(root.className.split(/\s+/)).toContain("data-checked:bg-primary");
   });
 });
 
@@ -49,7 +53,12 @@ describe('clause: "surface-muted when off"', () => {
   it("drops the track to the muted surface when the switch is off", () => {
     const { root } = renderSwitch(false);
     expect(root.getAttribute("data-state")).toBe("unchecked");
-    expect(root.className).toContain("data-[state=unchecked]:bg-surface-muted");
+    // The stock track is `bg-input/90` when off. The retro stylesheet gives
+    // that class the muted surface (cinatra#5902).
+    expect(root.className.split(/\s+/)).toContain("data-unchecked:bg-input/90");
+    expect(retroRemap("switch", "data-unchecked:bg-input/90", ':where([data-state="unchecked"])')).toBe(
+      "background-color: var(--surface-muted);",
+    );
   });
 });
 
@@ -97,7 +106,11 @@ describe('FIXED IN LEG 2: clause "control 16-18px"', () => {
     // low: 0.4px is not visible, but the clause names a band and the value
     // sits outside it, so it is recorded rather than waved through.
     const { root } = renderSwitch();
-    expect(root.className).toMatch(/(^|\s)h-(4|\[1\.125rem\])(\s|$)/);
+    // The stock track is 20px high (`data-[size=default]:h-5`). The retro
+    // stylesheet gives that class the 18px of the band (cinatra#5902).
+    expect(root.className.split(/\s+/)).toContain("data-[size=default]:h-5");
+    expect(retroRemap("switch", "data-[size=default]:h-5", '[data-size="default"]')).toBe("height: 1.125rem;");
+    expect(retroRemap("switch", "border-2")).toBe("border-width: 1px;");
   });
 
   it("keeps the thumb at the band's floor", () => {

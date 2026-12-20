@@ -21,7 +21,9 @@
 // They do not measure browser geometry, major-divider height or composition.
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
-import { compileAst } from "tailwindcss";
+import { compile } from "tailwindcss";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { Separator } from "@/components/ui/separator";
 
@@ -33,30 +35,42 @@ function renderSeparator(props: React.ComponentProps<typeof Separator> = {}) {
 }
 
 
-// Compile the actual class list, then match Tailwind's emitted selectors to
-// the real Radix node. A class string alone cannot establish that a utility
-// applies: bare data-horizontal matches [data-horizontal], which Radix omits.
-// This is static selector/declaration coverage, not jsdom layout or a full
-// application cascade. The app has no custom orientation variant aliases.
+/**
+ * The separator is the stock shadcn file (cinatra#5902). The section divider
+ * is no prop of it: a call site sets the attribute and the two classes of the
+ * etched rule, and the host stylesheet draws that rule for each pack.
+ */
+const MAJOR = { "data-major": true, className: "divider-etched bg-transparent" } as React.ComponentProps<typeof Separator>;
+
+/** The state variants of the design package (`data-horizontal`, `data-vertical`). */
+const VARIANTS = [
+  ...readFileSync(resolve(process.cwd(), "packages/design/src/theme.css"), "utf8").matchAll(/@custom-variant [a-z-]+ \{[\s\S]*?\n\}/g),
+].map((block) => block[0]).join("\n");
+
+// Compile the actual class list with the state variants of the design
+// package, then read each declaration whose selector matches the real Radix
+// node. A class string alone cannot establish that a utility applies: without
+// the variant definitions, bare data-horizontal matches [data-horizontal],
+// which Radix omits. A variant of the design package holds its condition in
+// `:where()`, so a call site's literal attribute variant has one more step of
+// specificity and wins. This is static selector/declaration coverage, not
+// jsdom layout or a full application cascade.
 async function matchingUtilities(el: HTMLElement) {
-  const compiler = await compileAst([
-    { kind: "at-rule", name: "@tailwind", params: "utilities", nodes: [] },
-  ]);
-  type AstNode = Parameters<typeof compileAst>[0][number];
-  const declarations: Record<string, string> = {};
-  function visit(nodes: AstNode[], parent = "") {
-    for (const node of nodes) {
-      if (node.kind === "rule") {
-        const selector = parent ? node.selector.replaceAll("&", parent) : node.selector;
-        visit(node.nodes, selector);
-      } else if (node.kind === "at-rule") {
-        visit(node.nodes, parent);
-      } else if (node.kind === "declaration" && parent && el.matches(parent)) {
-        if (node.value !== undefined) declarations[node.property] = node.value;
-      }
+  const compiler = await compile(`${VARIANTS}\n@tailwind utilities;`);
+  const css = compiler.build([...el.classList]);
+  const found: { weight: number; property: string; value: string }[] = [];
+  const RULE = /\.(?:[^\s{\\]|\\.)+ \{\s*(?:&(:where\(([^)]*)\)|(\[[^\]]*\]))\s*\{([^}]*)\}|([^{}]*)\})/g;
+  for (const rule of css.matchAll(RULE)) {
+    const [, nested, where, attribute, nestedBody, flatBody] = rule;
+    if (where !== undefined && !where.split(/,\s*/).some((part) => el.matches(part))) continue;
+    if (attribute !== undefined && !el.matches(attribute)) continue;
+    const weight = nested !== undefined && attribute !== undefined ? 2 : 1;
+    for (const declaration of (nestedBody ?? flatBody).matchAll(/([a-z-]+):\s*([^;]+);/g)) {
+      found.push({ weight, property: declaration[1], value: declaration[2].trim() });
     }
   }
-  visit(compiler.build([...el.classList]));
+  const declarations: Record<string, string> = {};
+  for (const { property, value } of found.sort((a, b) => a.weight - b.weight)) declarations[property] = value;
   return declarations;
 }
 
@@ -86,7 +100,7 @@ describe('clause: "1px low-alpha hairline for rows"', () => {
 
 describe('clause: "paired-line for sections" / "the etched paired-line (the spec\'s signature divider)"', () => {
   it("switches to the etched paired-line when the divider is a SECTION break", () => {
-    const el = renderSeparator({ major: true });
+    const el = renderSeparator(MAJOR);
     expect(el.getAttribute("data-major")).toBe("true");
     expect(el.className).toContain("divider-etched");
   });
@@ -94,14 +108,14 @@ describe('clause: "paired-line for sections" / "the etched paired-line (the spec
   it("drops the single hairline fill when the etched rule takes over", () => {
     // The etched rule paints its own paired lines; leaving `bg-border` on would
     // draw a third line between them.
-    const el = renderSeparator({ major: true });
+    const el = renderSeparator(MAJOR);
     expect(el.className).toContain("bg-transparent");
   });
 
   it("keeps the row hairline and the section rule as two distinct forms", () => {
     const row = renderSeparator().className;
     cleanup();
-    const section = renderSeparator({ major: true }).className;
+    const section = renderSeparator(MAJOR).className;
     expect(row).not.toContain("divider-etched");
     expect(section).toContain("divider-etched");
   });
@@ -154,7 +168,7 @@ describe("orientation binding and existing caller controls", () => {
   });
 
   it.each(["horizontal", "vertical"] as const)("preserves the major %s recipe and caller props", (orientation) => {
-    const el = renderSeparator({ orientation, major: true, id: "major-boundary" });
+    const el = renderSeparator({ ...MAJOR, orientation, id: "major-boundary" });
     expect(el.getAttribute("data-major")).toBe("true");
     expect(el.getAttribute("data-orientation")).toBe(orientation);
     expect(el.id).toBe("major-boundary");

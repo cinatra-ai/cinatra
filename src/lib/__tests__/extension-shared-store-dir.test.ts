@@ -60,6 +60,11 @@ let n = 0;
 beforeAll(async () => {
   work = mkdtempSync(path.join(tmpdir(), "shared-store-"));
   mkdirSync(path.join(work, "package"));
+  // The access declaration of a connector and the definition of an agent (cinatra#5421: the install runs the
+  // manifest rules, which ask for them; the package below is installed as either kind).
+  mkdirSync(path.join(work, "package", "cinatra"));
+  writeFileSync(path.join(work, "package", "cinatra", "config.json"), JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }));
+  writeFileSync(path.join(work, "package", "cinatra", "oas.json"), "{}\n");
   writeFileSync(
     path.join(work, "package", "package.json"),
     JSON.stringify({ name: PKG, version: "1.0.0", cinatra: { kind: "connector" } }),

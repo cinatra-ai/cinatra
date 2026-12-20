@@ -132,8 +132,13 @@ describe("email-outreach-agent - embedded recipients-generate subflow", () => {
 
   it("embedded system prompt rejects the retired all-contacts and segment scopes", () => {
     const system = findOutreachRecipientsGenerateSystem();
-    expect(system).toContain("ONLY type='list' is supported");
+    // Worded as the outreach agent's own list step at its pin (4840232a): the
+    // answer is the ticked lists, and any other scope is refused.
+    expect(system).toContain("Only the list-only recipient scope is supported");
     expect(system).toContain("retired with the lists_* MCP primitives");
+    expect(system).toContain('"error":"unsupported_account_scope"');
+    // The refusal comes before any tool call.
+    expect(system).toContain("and call no tool");
   });
 
   it("embedded system prompt no longer references retired primitives or entity typeHints", () => {

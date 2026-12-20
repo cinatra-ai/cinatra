@@ -33,6 +33,8 @@ import {
 } from "@/components/ui/input-group";
 import { Input } from "@/components/ui/input";
 
+import { retroRemap, retroRemapOn } from "./retro-stylesheet-rules";
+
 afterEach(cleanup);
 
 function renderGroup() {
@@ -55,12 +57,26 @@ function renderGroup() {
   };
 }
 
+/** The three stock classes of the chrome, each with its retro value. */
+const GROUP_CHROME: [string, string][] = [
+  ["bg-input/50", "background-color: var(--surface-strong);"],
+  ["border-transparent", "border-color: var(--input);"],
+  ["rounded-2xl", "border-radius: 7px;"],
+];
+
+/** The stock variant of a group whose control has the focus, outside a popover. */
+const FOCUS =
+  "has-[[data-slot=input-group-control]:focus-visible]:[&:not(:has([popover]_[data-slot=input-group-control]:focus-visible))]";
+
 describe('clause: "surface-strong" / "line-strong border" / "7px radius"', () => {
   it("presents the section's chrome on the GROUP, so the compound control reads as one field", () => {
     const { group } = renderGroup();
-    expect(group.className).toContain("bg-surface-strong");
-    expect(group.className).toContain("border-input");
-    expect(group.className).toContain("rounded-[7px]");
+    // The group is the stock shadcn file (cinatra#5902). The retro stylesheet
+    // gives each of its three stock classes the value of the section.
+    for (const [stock, value] of GROUP_CHROME) {
+      expect(group.className.split(/\s+/), `group is missing ${stock}`).toContain(stock);
+      expect(retroRemap("input-group", stock), `the retro rule of ${stock}`).toBe(value);
+    }
   });
 
   it("carries the same three chrome tokens the plain Input carries", () => {
@@ -69,9 +85,14 @@ describe('clause: "surface-strong" / "line-strong border" / "7px radius"', () =>
     const { group } = renderGroup();
     const { container } = render(<Input aria-label="Plain" />);
     const plain = container.querySelector('[data-slot="input"]') as HTMLElement;
-    for (const token of ["bg-surface-strong", "border-input", "rounded-[7px]"]) {
-      expect(group.className, `group is missing ${token}`).toContain(token);
-      expect(plain.className, `input is missing ${token}`).toContain(token);
+    // The plain input and the group are the stock shadcn files
+    // (cinatra#5902). Each holds the same three stock classes, and the retro
+    // stylesheet gives each class the same value on the two.
+    for (const [stock, value] of GROUP_CHROME) {
+      expect(group.className.split(/\s+/), `group is missing ${stock}`).toContain(stock);
+      expect(plain.className.split(/\s+/), `input is missing ${stock}`).toContain(stock);
+      expect(retroRemap("input", stock), `the retro rule of ${stock} on the input`).toBe(value);
+      expect(retroRemap("input-group", stock), `the retro rule of ${stock} on the group`).toBe(value);
     }
   });
 
@@ -91,21 +112,36 @@ describe('clause: "surface-strong" / "line-strong border" / "7px radius"', () =>
   });
 });
 
+describe("a button in the group: the sizes sm and icon-sm are the default button", () => {
+  it("gives them the corner, the text and the icon of the default size, not those of the small button", () => {
+    // The group passes its own size name to the button as `data-size`. The
+    // retro rules of the small button read that attribute, so the group
+    // states the values of the default button after them.
+    const key = '[data-slot="input-group"] .group\\/button';
+    expect(retroRemapOn(`${key}:is([data-size="sm"], [data-size="icon-sm"])`, "rounded-2xl")).toBe(
+      "border-radius: var(--radius-lg);",
+    );
+    expect(retroRemapOn(`${key}:is([data-size="sm"])`, "text-sm")).toContain("font-size: var(--text-sm);");
+  });
+});
+
 describe('clause: "focus = ring indigo"', () => {
   it("raises the indigo ring on the GROUP when the inner control takes focus", () => {
     const { group } = renderGroup();
-    expect(group.className).toContain(
-      "has-[[data-slot=input-group-control]:focus-visible]:ring-ring/50",
-    );
-    expect(group.className).toContain(
-      "has-[[data-slot=input-group-control]:focus-visible]:border-ring",
-    );
+    // The stock ring is at 30 %. The retro stylesheet gives that class the
+    // half strength of the section (cinatra#5902).
+    const classes = group.className.split(/\s+/);
+    expect(classes).toContain(`${FOCUS}:ring-ring/30`);
+    expect(classes).toContain(`${FOCUS}:border-ring`);
+    expect(
+      retroRemap("input-group", `${FOCUS}:ring-ring/30`, ':has([data-slot="input-group-control"]:focus-visible):not(:has([popover] [data-slot="input-group-control"]:focus-visible))'),
+    ).toBe("--tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);");
   });
 
   it("moves the invalid stroke to the group as well, for the same reason", () => {
     const { group } = renderGroup();
-    expect(group.className).toContain(
-      "has-[[data-slot][aria-invalid=true]]:border-destructive",
+    expect(group.className.split(/\s+/)).toContain(
+      "has-[[data-slot][aria-invalid=true]]:[&:not(:has([popover]_[data-slot][aria-invalid=true]))]:border-destructive",
     );
   });
 });

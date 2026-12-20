@@ -61,6 +61,17 @@ vi.mock("@cinatra-ai/skills", () => ({
   },
 }));
 
+// What each provider's connector declares as its skill delivery transport
+// (cinatra#5112): core routes by this, never by the provider's name.
+const { declarations } = vi.hoisted(() => ({
+  declarations: new Map<string, { kind: "declared"; transport: "hosted_shell" | "system_prompt_inline" | "provider_container" }>([
+    ["openai", { kind: "declared", transport: "hosted_shell" }],
+    ["gemini", { kind: "declared", transport: "system_prompt_inline" }],
+    ["anthropic", { kind: "declared", transport: "provider_container" }],
+  ]),
+}));
+const declarationOf = (provider: string) => declarations.get(provider) ?? { kind: "none" as const };
+
 const { openaiShellSurface } = vi.hoisted(() => ({
   openaiShellSurface: {
     providerId: "openai",
@@ -73,6 +84,9 @@ const { openaiShellSurface } = vi.hoisted(() => ({
 vi.mock("@/lib/llm-provider-surfaces", () => ({
   getLlmProviderAdapterSurface: vi.fn(() => null),
   getLlmSkillDeliveryAdapterSurface: vi.fn(() => null),
+  declaredSkillDeliveryTransport: vi.fn(
+    (providerId: string) => declarations.get(providerId) ?? { kind: "none" },
+  ),
   getLlmProviderSurface: vi.fn((providerId: string) =>
     providerId === "openai" ? openaiShellSurface : null,
   ),
@@ -216,7 +230,9 @@ async function deliverInline(skillIds: readonly string[]) {
 
 /** One route per provider: the inline mechanism through core, every other through its adapter. */
 async function deliverRoute(provider: "openai" | "gemini" | "anthropic", skillIds: readonly string[]) {
-  if (resolveSkillDeliveryMechanism(provider) === "inline") return deliverInline(skillIds);
+  if (resolveSkillDeliveryMechanism(provider, declarationOf(provider)) === "inline") {
+    return deliverInline(skillIds);
+  }
   return selectSkillDeliveryAdapter(provider).deliver({ skillIds: [...skillIds] });
 }
 
@@ -238,21 +254,16 @@ describe("cross-provider router acceptance suite — ONE bundle, all three provi
   // 0. The route table itself
   // =========================================================================
   describe("route table", () => {
-    it("every provider the bundle can reach declares exactly one mechanism", () => {
-      expect(PROVIDER_SKILL_DELIVERY_MECHANISM).toEqual({
-        openai: "tool-mount",
-        gemini: "inline",
-        anthropic: "container",
-      });
-      expect(resolveSkillDeliveryMechanism("openai")).toBe("tool-mount");
-      expect(resolveSkillDeliveryMechanism("gemini")).toBe("inline");
-      expect(resolveSkillDeliveryMechanism("anthropic")).toBe("container");
+    it("every provider the bundle can reach takes exactly one mechanism from its declaration", () => {
+      // Only the container entry stays provider-keyed in core (cinatra#5117).
+      expect(PROVIDER_SKILL_DELIVERY_MECHANISM).toEqual({ anthropic: "container" });
+      expect(resolveSkillDeliveryMechanism("openai", declarationOf("openai"))).toBe("tool-mount");
+      expect(resolveSkillDeliveryMechanism("gemini", declarationOf("gemini"))).toBe("inline");
+      expect(resolveSkillDeliveryMechanism("anthropic", declarationOf("anthropic"))).toBe("container");
     });
 
-    it("an undeclared provider fails closed rather than silently delivering nothing", () => {
-      expect(() => resolveSkillDeliveryMechanism("mistral")).toThrow(
-        /No skill-delivery mechanism is declared/,
-      );
+    it("a provider that declares nothing takes the inline transport", () => {
+      expect(resolveSkillDeliveryMechanism("made-up-provider")).toBe("inline");
     });
   });
 
@@ -637,7 +648,9 @@ describe("cross-provider router acceptance suite — ONE bundle, all three provi
 
       const delivered: Record<string, string[]> = {};
       for (const route of routes) {
-        expect(resolveSkillDeliveryMechanism(route.provider)).toBe(route.mechanism);
+        expect(resolveSkillDeliveryMechanism(route.provider, declarationOf(route.provider))).toBe(
+          route.mechanism,
+        );
         const result = await deliverRoute(route.provider, BUNDLE_IDS);
         delivered[route.provider] = result.exposure.map((e) => e.skillId);
 

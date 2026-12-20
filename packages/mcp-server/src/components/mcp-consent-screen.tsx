@@ -164,7 +164,7 @@ export function McpConsentScreen(props: {
               submitConsent(true);
             }}
             disabled={isPending}
-            className="inline-flex items-center justify-center rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground transition hover:bg-primary/80 disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex items-center justify-center rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground transition hover:bg-primary/[0.8] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isPending ? "Processing…" : "Authorize access"}
           </Button>

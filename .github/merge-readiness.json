@@ -179,7 +179,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": null
+      "timeoutMinutes": 10
     },
     {
       "context": "design suite selection",
@@ -463,7 +463,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 85
+      "timeoutMinutes": 60
     },
     {
       "context": "gates",
@@ -523,7 +523,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 45
+      "timeoutMinutes": 40
     },
     {
       "context": "Perpetual core invariants (loops, ratchets, unit tiers)",
@@ -533,7 +533,37 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 55
+      "timeoutMinutes": 5
+    },
+    {
+      "context": "Perpetual core invariants, gates and pinned unit tiers",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 35
+    },
+    {
+      "context": "Perpetual core invariants, root unit suite shard 1 of 2",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 43
+    },
+    {
+      "context": "Perpetual core invariants, root unit suite shard 2 of 2",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 43
     },
     {
       "context": "Perpetual extension suites (discovery gate shard)",
@@ -573,7 +603,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 67
+      "timeoutMinutes": 61
     },
     {
       "context": "Presence-degraded build (required-only universe)",
@@ -584,6 +614,16 @@
       ],
       "skippable": true,
       "timeoutMinutes": 25
+    },
+    {
+      "context": "Presence-degraded package unit suites (required-only universe)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 35
     },
     {
       "context": "Presence-degraded root integration suites (required-only universe)",
@@ -691,7 +731,7 @@
         "**"
       ],
       "skippable": false,
-      "timeoutMinutes": 45
+      "timeoutMinutes": 40
     },
     {
       "context": "Render-smoke browser e2e",

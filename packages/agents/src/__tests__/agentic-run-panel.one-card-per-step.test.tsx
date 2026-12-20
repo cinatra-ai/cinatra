@@ -204,45 +204,24 @@ describe("the step's page carries one card, and nothing boxed inside it", () => 
 });
 
 /**
- * THE ONE BOX THIS ISSUE DOES NOT TAKE OFF — recorded, not assumed.
+ * THE FIELDS REGION'S PLATE, decided by the ratified drawing (cinatra#6390).
  *
- * An independent review of this change read the xRenderer reading of the same
- * card and asked why the fields region still carries a plate of its own inside
- * the step's card, when item 4's acceptance sentence says "at most one
- * bordered/panel container wraps the step's rendered form".
- *
- * The answer is that the plate is GIVEN, by a different ratified sentence, and
- * this issue does not carry the standing to take it away. The input-hierarchy
- * ruling the card's own map cites decides the treatment per host, and for this
- * host it decides in favour of the box, in its own words: the run page and the
- * review page "already carry it, so nothing moves: the region keeps its own
- * box, its ground and its inset". The map is shared with the review page, so
- * unboxing it here would redraw a second surface that this issue never read.
- *
- * The two boxes this issue DOES name are the ones its grounded context names by
- * their class and their lines — the `rounded-control border border-line`
- * wrappers around the paused gate's content and the failed run's error — and
- * the tests above pin both of them off.
- *
- * So this test pins the boundary rather than a preference: the region's
- * treatment is exactly what the shared map hands out for this host, unchanged
- * by this issue. A later reader who wants the plate gone changes the map, for
- * both surfaces, under the ruling that put it there — and this pin is what
- * tells them so.
+ * The run card and the review page's gate region place the declared fields "in
+ * their own detail region without a second outer box" (lifecycle cards §V.1).
+ * The map is shared by both hosts, so the plate comes off the map for both, and
+ * this pin records that the run card's region draws no box of its own.
  */
-describe("the fields region's own plate is the shared map's answer, untouched here", () => {
-  it("hands the run card the primary treatment, plate and all", async () => {
+describe("the fields region's plate is the shared map's answer: none on a page host", () => {
+  it("hands the run card the primary treatment without a second outer box", async () => {
     const { HITL_FIELDS_REGION_CLASS, hitlFieldPresentationFor } = await import(
       "../agent-hitl-screen-card"
     );
 
     expect(hitlFieldPresentationFor("run_card")).toBe("primary");
-    expect(HITL_FIELDS_REGION_CLASS.primary).toBe(
-      "soft-panel rounded-panel p-4 bg-surface-muted flex flex-col gap-4",
-    );
+    expect(HITL_FIELDS_REGION_CLASS.primary).toBe("flex w-full min-w-0 flex-col gap-4");
   });
 
-  it("gives the same answer to the review page, which is why this issue cannot move it", async () => {
+  it("gives the same answer to the review page, which §V.1 also draws without a second box", async () => {
     const { hitlFieldPresentationFor } = await import("../agent-hitl-screen-card");
 
     expect(hitlFieldPresentationFor("page_gate_region")).toBe(

@@ -41,6 +41,7 @@
     "rgba(0, 0, 0, 0)",
     "bg-black/5",
     "bg-black/10",
+    "bg-black/30",
     "bg-black/50"
   ]
 }

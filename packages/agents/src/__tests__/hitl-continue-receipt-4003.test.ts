@@ -28,6 +28,8 @@ vi.mock("../store", async () => ({
   readAgentRunByTaskId: async () => ({...run, status:ports.status}),
   readAgentTemplateById: async () => ({packageName:"@cinatra-ai/blog-draft-writer", sourceType:"internal"}),
   readRunCoOwners: async () => [],
+  // cinatra#5290: the choice check reads the steps bound to the run; none here.
+  readRunPauseSteps: async () => null,
   writeHitlPrompt: async (input: never) => (await import("../agent-run-hitl-prompts")).writeHitlPrompt(input),
   transitionRunStatus: async (_id: string, _from: string, to: string) => {ports.status=to;},
 }));

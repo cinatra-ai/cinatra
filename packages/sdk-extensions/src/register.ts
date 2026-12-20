@@ -54,8 +54,16 @@ import type { ExtensionHostContext } from "./host-context";
  *   field stays "nothing stated" (cinatra#4515).
  * 2.10.0: added optional `skillDeliveryTransport` on the `cinatra.llmProvider`
  *   block — the transport a provider connector's skills reach the model
- *   through; core reads it before its own provider map (cinatra#5112). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.10.0" as const;
+ *   through; core reads it before its own provider map (cinatra#5112).
+ * 2.11.0: added optional `attachmentInput` on the LLM provider adapter
+ *   (with its check `validateLlmAttachmentInput`) — the files a provider
+ *   takes as attachments, per model; core reads it before its own rules.
+ *   This version also first carries the optional `mediaInput` member of the
+ *   adapter (cinatra#5113).
+ * 2.12.0: added the optional connector manifest field `cinatra.connectionKeys`
+ *   — the keys under which the host stores the connector's connections; checked
+ *   at install, not read yet (cinatra#5317). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.12.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.
