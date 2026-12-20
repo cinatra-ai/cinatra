@@ -20,14 +20,18 @@ The check fails:
 2. a tool whose markings say that it both only reads and destroys
    (`readOnlyHint: true` together with `destructiveHint: true`), whether the
    list holds it or not. A tool that only reads declares
-   `destructiveHint: false`; a tool that writes declares `readOnlyHint: false`.
+   `destructiveHint: false`; a tool that writes declares `readOnlyHint: false`;
+3. a tool whose registrations declare different markings, whether the list
+   holds it or not: a connector module read under several actor conditions
+   (below), or a tool on both extension roads, declares the same five markings
+   on every registration.
 
-It replaces the earlier check of cinatra#6423 that every tool registration of a
-pinned extension states whether it acts outward
-(`scripts/audit/tools-state-outward-gate.mjs`, removed). How the host holds a
-call does not change with this check: core's MCP server does not read the
-markings yet (cinatra#6468), and the `outward` field stays until cinatra#6471
-and cinatra#6435 remove it.
+How the host holds a call does not change with this check: core's MCP server
+does not read the markings yet (cinatra#6468), and the `outward` field still
+decides the hold. So the earlier check of cinatra#6423, that every tool
+registration of a pinned extension states whether it acts outward
+(`scripts/audit/tools-state-outward-gate.mjs`), stays beside this one. It is
+removed by cinatra#6471 and cinatra#6435 once the markings drive the hold.
 
 ```
 pnpm exec vitest run --config vitest.config.ts src/lib/__tests__/tool-markings-gate.test.ts
@@ -68,14 +72,23 @@ boots it:
   of each connector MCP module of the generated manifest
   (`GENERATED_CONNECTOR_MCP_MODULES`), built as the host builds it, owned by the
   package whose manifest record (`STATIC_EXTENSION_MANIFEST`) has that module's
-  folder. Read position: the second argument's `annotations`.
+  folder. Read position: the second argument's `annotations`. The host hands
+  each module its trusted actor resolver, and a module may register a tool only
+  for a signed-in person, or with markings that depend on the person. So each
+  module is built and read once for every condition of that resolver, as the
+  connector census of cinatra#6422 reads them
+  (`src/lib/__tests__/helpers/served-connector-tool-statements.ts`,
+  `CONDITIONS`): no actor, a signed-in user without an organisation, a signed-in
+  user in an organisation. The registrations of all conditions are joined.
 - **Core's tools.** The host's MCP registration pass `registerAllCapabilities`
   (`src/lib/mcp-server.ts`) against a recording server. A registration whose
   name no extension road registered is core's, owned by the root package
   (`cinatra`). Read position: the second argument's `annotations`.
 
-A tool registered more than once is one item: it misses a marking when one of
-its registrations misses it. No word list, no per-extension data in core.
+A tool registered more than once (under several actor conditions, or on both
+extension roads) is one item: it misses a marking when one of its registrations
+misses it, and it fails when two of its registrations declare different
+markings. No word list, no per-extension data in core.
 
 ## The recorded list
 
@@ -110,8 +123,11 @@ connectors.
   the pass; the primitive handler maps (`GENERATED_CONNECTOR_PRIMITIVE_HANDLERS`),
   which carry no registration.
 - A name that core and an extension both register is judged as the extension's.
-- A registration made only under a condition the boot does not meet (a feature
-  flag, a caller-dependent registration) is read as the boot leaves it.
+- A registration made only under a condition the reading does not carry (a
+  platform administrator, a feature flag or an environment variable read at
+  registration time, a condition an extension's own `register(ctx)` reads once
+  at activation, the discovery union for a request that carries a verified
+  agent run) is read as the boot and the three actor conditions leave it.
 
 ## Next stage
 

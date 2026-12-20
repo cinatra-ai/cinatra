@@ -4,7 +4,7 @@
 // The test of record of scripts/audit/outward-tool-publishing-step-connectors-gate.mjs: the
 // rule, the recorded list and the stated limits are written there. This file READS what the
 // host serves and hands it to the rule. It boots the host's own registration in-process, as the
-// check of cinatra#6423 does (src/lib/__tests__/tool-markings-gate.test.ts) and the
+// check of cinatra#6423 does (src/lib/__tests__/extension-tools-state-outward.test.ts) and the
 // tool-name border test do. A static reading of the connectors' files cannot see every
 // registration: they register their tools in a loop over a handler map and spread the
 // statement from a constant chosen by the tool's name, so only the registration the code
