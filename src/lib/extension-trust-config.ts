@@ -133,12 +133,15 @@ export async function recordInstanceLocalPublish(input: {
   version: string;
   integrity: string;
 }): Promise<void> {
-  if (!/^sha512-/.test(input.integrity)) {
+  // cinatra#6400 — the one form the comparison reads: the first sha512 token.
+  const { pickSha512Sri } = await import("@cinatra-ai/registries");
+  const canonical = pickSha512Sri(input.integrity);
+  if (!canonical) {
     throw new Error(`[instance-local-publish] not a sha512 SRI for ${input.packageName}@${input.version}`);
   }
   const { writeMetadataValueIfAbsentToDatabase } = await import("@/lib/database");
   writeMetadataValueIfAbsentToDatabase(instanceLocalPublishKey(input.packageName, input.version), {
-    integrity: input.integrity,
+    integrity: canonical,
     recordedAt: new Date().toISOString(),
   });
 }

@@ -212,21 +212,22 @@ export function pickSha512Sri(sri: string): string | undefined {
 
 /**
  * Whether the integrity a registry lists for a version is the integrity this
- * instance recorded for it. `recorded` must itself be one sha512 SRI token.
- * `presented` is what the registry lists: one SRI, or several space-separated
- * ones, of which the first sha512 token is the one that counts (the value the
- * install pipeline resolves). That token must equal the record exactly, byte
- * for byte: no case folding, no padding repair, no other algorithm.
+ * instance recorded for it. Both sides are read the same way: each may be one
+ * SRI or several space-separated ones, and the first sha512 token of each is
+ * the one that counts (the value the install pipeline resolves). Those two
+ * tokens must be equal, byte for byte: no case folding, no padding repair, no
+ * other algorithm. So a record that was stored with several hashes keeps
+ * matching what the registry lists, and the writer of the record
+ * (`recordInstanceLocalPublish`) stores that one token from now on.
  *
  * Fail-closed: a missing value, an empty string, a value with no sha512 token
- * and any difference at all answer false.
+ * (a bare `sha512-` included) and any difference at all answer false.
  */
 export function sha512SriMatchesRecord(
   recorded: string | null | undefined,
   presented: string | null | undefined,
 ): boolean {
   if (typeof recorded !== "string" || typeof presented !== "string") return false;
-  if (!/^sha512-\S+$/.test(recorded)) return false;
-  const picked = pickSha512Sri(presented);
-  return picked !== undefined && picked === recorded;
+  const recordedToken = pickSha512Sri(recorded);
+  return recordedToken !== undefined && recordedToken === pickSha512Sri(presented);
 }

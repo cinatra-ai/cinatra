@@ -10,6 +10,12 @@
 // sha512 token of what the registry lists and need it to equal the record
 // exactly. Every value refused before is still refused on both roads.
 //
+// Part 1b, the record's form. The writer of the record used to store any value
+// that began with `sha512-`, several hashes included; the comparison reads the
+// first sha512 token of the record and of the listed value alike, so a record
+// that was stored with several hashes keeps matching, and the writer stores
+// that one token from now on.
+//
 // Part 2, the identity. Before: an identity that cannot be read made the rule
 // hold back every version of every registry. After: only versions of the
 // instance's own scope (the scope of its registry setting, when the identity
@@ -53,7 +59,12 @@ vi.mock("@/lib/database", () => ({
   },
 }));
 
-import { instanceLocalRegistry, localRegistryVersionAdmission } from "@/lib/extension-trust-config";
+import {
+  instanceLocalRegistry,
+  localRegistryVersionAdmission,
+  readInstanceLocalPublishIntegrity,
+  recordInstanceLocalPublish,
+} from "@/lib/extension-trust-config";
 
 const RECORD = `sha512-${"A".repeat(86)}==`;
 const OTHER = `sha512-${"B".repeat(86)}==`;
@@ -138,6 +149,56 @@ describe("the listing rule and the pipeline compare through one comparison (cina
 
   it("does not hold back a package of another scope", async () => {
     expect(await admits(FOREIGN, "1.0.0", null)).toBe(true);
+  });
+});
+
+describe("the form of the record (cinatra#6400)", () => {
+  const MULTI = `${RECORD} sha256-AAAA`;
+
+  it("the writer stores the first sha512 token of what it is given", async () => {
+    await recordInstanceLocalPublish({ packageName: OWN, version: "1.0.0", integrity: `sha256-AAAA ${MULTI}` });
+    expect(await readInstanceLocalPublishIntegrity(OWN, "1.0.0")).toBe(RECORD);
+    await recordInstanceLocalPublish({ packageName: OWN, version: "2.0.0", integrity: RECORD });
+    expect(await readInstanceLocalPublishIntegrity(OWN, "2.0.0")).toBe(RECORD);
+  });
+
+  it("the writer still refuses a value with no sha512 digest, a bare prefix included", async () => {
+    for (const integrity of ["", "sha256-AAAA", "sha1-AAAA", "sha512-", "SHA512-AAAA"]) {
+      await expect(recordInstanceLocalPublish({ packageName: OWN, version: "1.0.0", integrity })).rejects.toThrow(/not a sha512 SRI/);
+    }
+    expect(await readInstanceLocalPublishIntegrity(OWN, "1.0.0")).toBeNull();
+  });
+
+  it("the writer still writes a version once: a second publish of the same version keeps the first record", async () => {
+    await recordInstanceLocalPublish({ packageName: OWN, version: "1.0.0", integrity: RECORD });
+    await recordInstanceLocalPublish({ packageName: OWN, version: "1.0.0", integrity: OTHER });
+    expect(await readInstanceLocalPublishIntegrity(OWN, "1.0.0")).toBe(RECORD);
+  });
+
+  it("a record stored earlier with several hashes still matches the identical value the registry lists, on both roads", async () => {
+    record(OWN, "1.0.0", MULTI);
+    expect(await admits(OWN, "1.0.0", MULTI)).toBe(true);
+    // The pipeline hands over the sha512 token it picked from the listed value.
+    expect(await pipelineSays(OWN, "1.0.0", RECORD)).toBe(true);
+  });
+
+  it("a record stored earlier with several hashes matches the sha512 token listed alone, on both roads", async () => {
+    record(OWN, "1.0.0", MULTI);
+    expect(await admits(OWN, "1.0.0", RECORD)).toBe(true);
+    expect(await pipelineSays(OWN, "1.0.0", RECORD)).toBe(true);
+  });
+
+  it("a record stored earlier with several hashes does not match another sha512 digest, on both roads", async () => {
+    record(OWN, "1.0.0", MULTI);
+    expect(await admits(OWN, "1.0.0", `${OTHER} sha256-AAAA`)).toBe(false);
+    expect(await admits(OWN, "1.0.0", OTHER)).toBe(false);
+    expect(await pipelineSays(OWN, "1.0.0", OTHER)).toBe(false);
+  });
+
+  it("a record with no sha512 digest stored by hand matches nothing, not even itself", async () => {
+    record(OWN, "1.0.0", "sha256-AAAA");
+    expect(await admits(OWN, "1.0.0", "sha256-AAAA")).toBe(false);
+    expect(await pipelineSays(OWN, "1.0.0", "sha256-AAAA")).toBe(false);
   });
 });
 
