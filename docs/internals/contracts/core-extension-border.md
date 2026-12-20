@@ -643,13 +643,15 @@ an identifier, a string or a bracketed string. The object is a lookup table at o
 
 - declared: a type declared on the object (`as T`, `satisfies T`, the angle-bracket cast, or the type
   of the `const` or class property it initializes, also through `Object.freeze(...)`) is a table type,
-  `Record<K, V>` or an index signature (also inside `Readonly`, `Partial`, `Required`), whose key type
-  admits an extension's identity: `string`, or a type whose name ends like an identity value
+  `Record<K, V>` or an index signature (also inside `Readonly`, `Partial`, `Required`; every index
+  signature of a type literal is read), whose key type admits an extension's identity: `string`, or a type whose name ends like an identity value
   (`provider`, `connectorId`, `connectorKey`, `slug`, `vendor`, `packageName`, case ignored, so
   `LlmProvider`), or a union holding one of these;
 - looked up: no table type is declared on the object, it initializes a `const` or class property, and
-  the same file reads that name by a computed key that is no string and no tag operand (`NAME[id]`,
-  also `?.[`). A key that is one of the host port names the SDK declares is not read here, because an
+  the same file reads that declaration by a computed key that is no string and no tag operand
+  (`NAME[id]`, for a class property `this.NAME[id]`, also `?.[`). The TypeScript checker resolves the
+  receiver to its declaration within the file, so a parameter or local that shadows the name reads
+  its own declaration, not the table. A key that is one of the host port names the SDK declares is not read here, because an
   object of port builders is looked up by port name.
 
 Not read: an object that `pack-short-name-set-in-core` reports as a closed set, which stays with that
@@ -664,8 +666,8 @@ provider's output schema policy and its skill delivery mechanism, and one connec
 fields.
 
 Stated limits of stage 8: an object returned or passed in place under a function's declared return or
-parameter type, a table looked up in another file or through another name, a name read through
-shadowing, a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
+parameter type, a table looked up in another file or through another name (an alias, another
+object's property), a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
 vendor set are not read. A table whose key type is named against its meaning takes a disguise.
 
 Next stage: the type position (`T["<name>"]`), and the declared identity property of cinatra#5481.

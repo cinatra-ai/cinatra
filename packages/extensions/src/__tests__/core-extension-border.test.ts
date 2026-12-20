@@ -6266,6 +6266,9 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
       "export class G { private readonly table: Record<string, number> = { quill: 1 }; }",
       "export const H = (): unknown => ({ quill: 1 }) as Record<string, number>;",
       "export const I: Record<string | number, number> = { quill: 1 };",
+      "export const J: Required<Record<string, number>> = { quill: 1 };",
+      "export const K = <Record<string, number>>{ quill: 1 };",
+      "export const L: { [n: number]: number; [provider: string]: number } = { quill: 1 };",
     ].join("\n");
     expect(read(text)).toEqual([
       `${RULE} 2 quill vs A (object key)`,
@@ -6277,6 +6280,9 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
       `${RULE} 8 quill vs table (object key)`,
       `${RULE} 9 quill vs Record<string,number> (object key)`,
       `${RULE} 10 quill vs I (object key)`,
+      `${RULE} 11 quill vs J (object key)`,
+      `${RULE} 12 quill vs K (object key)`,
+      `${RULE} 13 quill vs L (object key)`,
     ]);
     // The same in every typed source kind.
     for (const file of ["src/app/x/page.tsx", "src/lib/x.mts", "src/lib/x.cts"]) {
@@ -6293,6 +6299,7 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
       '  ["quill"]: 3,',
       "  quill() { return 4; },",
       "  get relay() { return 5; },",
+      "  set quill(v: number) { void v; },",
       "  other: 6,",
       "};",
     ].join("\n");
@@ -6302,6 +6309,7 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
       `${RULE} 5 quill vs A (object key) (occurrence 2)`,
       `${RULE} 6 quill vs A (object key) (occurrence 3)`,
       `${RULE} 7 relay vs A (object key) (occurrence 2)`,
+      `${RULE} 8 quill vs A (object key) (occurrence 4)`,
     ]);
   });
 
@@ -6312,8 +6320,15 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
       "export const a = (id) => LABELS[id];",
       "const ICONS = Object.freeze({ quill: 1 });",
       "export const b = (o) => ICONS?.[o.connectorId];",
+      "export class C { table = { quill: 1 }; get(id) { return this.table[id]; } }",
+      "export class D { #table = { quill: 1 }; get(id) { return (() => this.#table?.[id])(); } }",
     ].join("\n");
-    const lines = [`${RULE} 1 quill vs LABELS (object key)`, `${RULE} 3 quill vs ICONS (object key)`];
+    const lines = [
+      `${RULE} 1 quill vs LABELS (object key)`,
+      `${RULE} 3 quill vs ICONS (object key)`,
+      `${RULE} 5 quill vs table (object key)`,
+      `${RULE} 6 quill vs #table (object key)`,
+    ];
     for (const file of ["src/lib/x.ts", "src/app/x/page.tsx", "src/lib/x.mts", "src/lib/x.cts", "src/lib/x.js", "src/lib/x.mjs", "src/lib/x.cjs", "src/app/x/page.jsx"]) {
       expect([file, ...read(text, file)]).toEqual([file, ...lines]);
     }
@@ -6341,6 +6356,15 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
       "// export const l: Record<string, number> = { quill: 1 };",
       "export const m = 'export const n: Record<string, number> = { quill: 1 };';",
       "export const n: Record<string, number> = { [String(1)]: 1, [`quill${1}`]: 2 };",
+      // A name that a parameter or a local shadows reads that parameter or local, not the table.
+      "export const q = { quill: 1 };",
+      "export const q1 = (q: Record<string, number>, id: string) => q[id];",
+      "export const q2 = (id: string) => { const q = {} as Record<string, number>; return q[id]; };",
+      // A class property is read through `this` of its own class only.
+      "export class R { table = { quill: 1 }; get(id: string) { const table: Record<string, number> = {}; return table[id]; } }",
+      "export class S { table = { quill: 1 }; get(o: { table: Record<string, number> }, id: string) { return o.table[id]; } }",
+      "export class T { table = { quill: 1 }; get(id: string) { return function (this: { table: Record<string, number> }) { return this.table[id]; }; } }",
+      "export class U { table = { quill: 1 }; other = { local: 1 }; get(id: string) { return this.other[id as 'local']; } }",
     ].join("\n");
     expect(read(text)).toEqual([]);
     // A closed set of two or more short names of two or more packs stays with its rule.
