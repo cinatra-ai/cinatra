@@ -11,6 +11,9 @@ import "server-only";
 // than reaching into the objects registry directly.
 
 import { objectTypeRegistry, matcherManifestRegistry } from "@cinatra-ai/objects";
+// The NARROW sync-adapter registry entry (the same subpath the host objects
+// provider registers through, src/lib/register-objects-provider.ts).
+import { objectSyncAdapterRegistry } from "@cinatra-ai/objects/sync-adapters/registry";
 
 /**
  * Remove every object type the package registered (across all categories),
@@ -21,6 +24,19 @@ import { objectTypeRegistry, matcherManifestRegistry } from "@cinatra-ai/objects
  */
 export function invalidateObjectTypesForPackage(packageName: string): string[] {
   return objectTypeRegistry.removeByPackage(packageName);
+}
+
+/**
+ * Remove every object-sync adapter the package registered (cinatra#6463),
+ * returning the removed adapter ids. Provenance is recorded when an extension
+ * registers an adapter through the objects provider its host context hands it
+ * (src/lib/extension-host-context.ts). Host registrations are never touched.
+ * In-memory only: the projector stops routing rows to a torn-down package's
+ * adapter without a restart, including after a hot update to a version that no
+ * longer registers it.
+ */
+export function invalidateSyncAdaptersForPackage(packageName: string): string[] {
+  return objectSyncAdapterRegistry.removeByPackage(packageName);
 }
 
 /**

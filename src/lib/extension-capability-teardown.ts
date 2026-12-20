@@ -10,7 +10,7 @@ import "server-only";
 // in-process `register(ctx)` channel: { MCP tools, capability providers,
 // ctx.ui surfaces/actions, object types, runtime dashboard cubes/portlet kinds,
 // artifact renderer registrations (semantic detail renderers + representation
-// providers, cinatra#1629) }.
+// providers, cinatra#1629), object-sync adapters (cinatra#6463) }.
 // It ALSO clears the version-keyed serving retention (cinatra#1392 Gap 1) — the
 // SAME four register-channel kinds retained per (packageName, version) for
 // non-default side-by-side serving — in lockstep, so a torn-down package stops
@@ -67,6 +67,7 @@ import { invalidateExtensionUiForPackage, hasExtensionUiForPackage } from "@/lib
 import {
   invalidateObjectTypesForPackage,
   invalidateMatcherManifestForPackage,
+  invalidateSyncAdaptersForPackage,
 } from "@/lib/extension-object-types-teardown";
 import { invalidateArtifactRenderersForPackage } from "@/lib/extension-artifact-renderers-teardown";
 // Runtime dashboard-cube + portlet-kind registries (cinatra#660). These are pure
@@ -107,6 +108,7 @@ export function teardownExtensionCapabilities(packageName: string): {
   removedVersionKeyedServing: string[];
   removedMatcherManifest: boolean;
   removedJobWorkers: string[];
+  removedSyncAdapters: string[];
 } {
   // Capture the void-delete kinds' presence BEFORE invalidating (those
   // `invalidate*` calls return no count of their own, so probe up front).
@@ -142,6 +144,12 @@ export function teardownExtensionCapabilities(packageName: string): {
   // guarded control-plane generation bump below (a matcher-only package that
   // shipped ONLY matchers, no types, still reports a real teardown).
   const removedMatcherManifest = invalidateMatcherManifestForPackage(packageName);
+  // cinatra#6463 — the object-sync adapters the package registered through its
+  // objects provider. Without this a hot update to a version that no longer
+  // registers an adapter left the old adapter routing projection work until a
+  // restart. An adapter is an operator-observable projection route, so it counts
+  // toward the guarded generation bump below.
+  const removedSyncAdapters = invalidateSyncAdaptersForPackage(packageName);
   // Renderer dispatch spine (cinatra#1629): retire the package's semantic detail
   // renderers + representation providers from the two arbitration registries so
   // a torn-down extension stops resolving to a renderer (the floor covers a
@@ -183,7 +191,8 @@ export function teardownExtensionCapabilities(packageName: string): {
     removedCubes.length > 0 ||
     removedPortletKinds.length > 0 ||
     removedMatcherManifest ||
-    removedJobWorkers.length > 0
+    removedJobWorkers.length > 0 ||
+    removedSyncAdapters.length > 0
   ) {
     bumpActivationGeneration("teardown", packageName);
   }
@@ -255,5 +264,6 @@ export function teardownExtensionCapabilities(packageName: string): {
     removedVersionKeyedServing,
     removedMatcherManifest,
     removedJobWorkers,
+    removedSyncAdapters,
   };
 }

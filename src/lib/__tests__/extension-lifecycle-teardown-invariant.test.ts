@@ -75,6 +75,7 @@ import {
   invalidateMatcherManifestForPackage,
 } from "@/lib/extension-object-types-teardown";
 import { objectTypeRegistry, matcherManifestRegistry } from "@cinatra-ai/objects/registry";
+import { objectSyncAdapterRegistry } from "@cinatra-ai/objects/sync-adapters/registry";
 import {
   semanticRendererRegistry,
   representationProviderRegistry,
@@ -100,6 +101,7 @@ afterEach(() => {
   semanticRendererRegistry._clearForTests();
   representationProviderRegistry._clearForTests(true);
   runtimeAssetRegistry._clearForTests();
+  objectSyncAdapterRegistry._clearForTests();
 });
 
 describe("per-kind teardown (a) — ctx.jobs.registerWorker registers a worker the teardown removes", () => {
@@ -266,5 +268,75 @@ describe("per-kind teardown (b) — the teardown hook covers EXACTLY the four re
     expect(ctx.agents).toBeUndefined();
     expect(ctx.artifacts).toBeUndefined();
     expect(ctx.credentials).toBeUndefined();
+  });
+});
+
+describe("per-kind teardown (c) — object-sync adapters an extension registered (cinatra#6463)", () => {
+  const OTHER = "@cinatra-ai/teardown-invariant-other-fixture";
+  const HOST_OBJECTS_INTEGRATION = "@cinatra-ai/host:objects-integration";
+
+  function adapter(id: string) {
+    return {
+      id,
+      targetSystem: "graphiti",
+      displayName: id,
+      supportedTypes: ["@cinatra-ai/entity-contacts:contact"],
+      configSchema: {},
+      export: async () => ({ ok: true }),
+    };
+  }
+
+  /** Register the host objects-integration service the way the host does: a
+   *  provider whose own registerSyncAdapter writes without a package. */
+  function publishHostObjectsIntegration() {
+    registerCapabilityProvider(HOST_OBJECTS_INTEGRATION, {
+      packageName: "@cinatra-ai/host",
+      impl: {
+        getObjectsProvider: () => ({
+          registerSyncAdapter: (a: never) => objectSyncAdapterRegistry.register(a),
+          registerObjectType: () => {},
+        }),
+        lookupCrmProvider: () => null,
+      },
+    });
+  }
+
+  /** What a connector's register(ctx) does: resolve the host service through
+   *  its own context and register an adapter through the objects provider. */
+  function registerThroughContext(packageName: string, id: string) {
+    const ctx = createExtensionHostContext(packageName, ["capabilities"]);
+    const svc = ctx.capabilities.resolveProviders(HOST_OBJECTS_INTEGRATION)[0]?.impl as {
+      getObjectsProvider(): { registerSyncAdapter(a: unknown): void };
+    };
+    svc.getObjectsProvider().registerSyncAdapter(adapter(id));
+  }
+
+  it("an adapter registered by package X is gone after X's teardown (archive, uninstall or hot update); another package's adapter and a host adapter stay", () => {
+    publishHostObjectsIntegration();
+    registerThroughContext(PKG, "x-adapter");
+    registerThroughContext(OTHER, "other-adapter");
+    objectSyncAdapterRegistry.register(adapter("host-adapter") as never);
+    expect(objectSyncAdapterRegistry.getAdapter("x-adapter")).not.toBeNull();
+
+    const result = teardownExtensionCapabilities(PKG);
+
+    expect(result.removedSyncAdapters).toEqual(["x-adapter"]);
+    expect(objectSyncAdapterRegistry.getAdapter("x-adapter")).toBeNull();
+    expect(
+      objectSyncAdapterRegistry.getAdaptersForType("@cinatra-ai/entity-contacts:contact").map((a) => a.id),
+    ).toEqual(["other-adapter", "host-adapter"]);
+  });
+
+  it("a hot update to a version that registers no adapter leaves no adapter of the old version behind", () => {
+    publishHostObjectsIntegration();
+    // The old version registered the adapter in this process.
+    registerThroughContext(PKG, "x-adapter");
+    registerThroughContext(OTHER, "other-adapter");
+    // Hot update: the host tears the old version down before the new version's
+    // register(ctx) runs; the new version registers nothing.
+    teardownExtensionCapabilities(PKG);
+    expect(objectSyncAdapterRegistry.getAdapter("x-adapter")).toBeNull();
+    teardownExtensionCapabilities(OTHER);
+    expect(objectSyncAdapterRegistry.listAll()).toEqual([]);
   });
 });

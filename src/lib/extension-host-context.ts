@@ -120,6 +120,11 @@ import {
 // register completes (and surfaces a failure as a thrown `register-threw`)
 // BEFORE `await server.register(ctx)` resolves.
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
+// The NARROW sync-adapter registry entry (cinatra#6463): an adapter an extension
+// registers through the objects provider its context hands it is recorded with
+// the extension's package, so the teardown removes it (see
+// `withPackageSyncAdapterProvenance` below).
+import { objectSyncAdapterRegistry } from "@cinatra-ai/objects/sync-adapters/registry";
 // Host-owned request/response capture backing `HostLoggerPort.capture` /
 // `captureDirectory` (cinatra#981) — see the module header there for the full
 // rationale (retires extension-side `node:fs` logging).
@@ -702,6 +707,46 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
   });
 }
 
+/**
+ * cinatra#6463 — decorate the resolved objects-integration host service so an
+ * object-sync adapter the extension registers through `getObjectsProvider()`
+ * is recorded with the extension's HOST-INJECTED package name. The extension
+ * teardown (archive, uninstall, hot update) then removes exactly that package's
+ * adapters, the same way it removes its capability providers and object types.
+ * Without it, a hot update to a version that no longer registers an adapter left
+ * the old adapter receiving projection work until a restart. Every other member
+ * of the service and of the provider passes through unchanged; a host-internal
+ * registration (the SDK slot, no package) stays provenance-less.
+ */
+function withPackageSyncAdapterProvenance<P extends CapabilityProviderLike>(
+  packageName: string,
+  providers: readonly P[],
+): P[] {
+  return providers.map((provider) => {
+    const impl = provider.impl;
+    if (typeof impl !== "object" || impl === null) return provider;
+    const getObjectsProvider = (impl as { getObjectsProvider?: unknown }).getObjectsProvider;
+    if (typeof getObjectsProvider !== "function") return provider;
+    const decorated = {
+      ...(impl as Record<string, unknown>),
+      getObjectsProvider: () => {
+        const objects = (getObjectsProvider as () => unknown).call(impl);
+        if (typeof objects !== "object" || objects === null) return objects;
+        return {
+          ...(objects as Record<string, unknown>),
+          registerSyncAdapter: (adapter: unknown) => {
+            objectSyncAdapterRegistry.register(
+              adapter as Parameters<typeof objectSyncAdapterRegistry.register>[0],
+              packageName,
+            );
+          },
+        };
+      },
+    };
+    return { ...provider, impl: decorated };
+  });
+}
+
 /** The SYNC edge-bound substitution over the global registry's resolution. */
 function resolveProvidersEdgeBound(
   packageName: string,
@@ -724,6 +769,9 @@ function resolveProvidersEdgeBound(
   // explicit seam call keeps its scope-aware seed).
   if (capability === NANGO_SYSTEM_CAPABILITY) {
     return withConnectorSaveIdentityRegistration(providers);
+  }
+  if (capability === HOST_CONNECTOR_SERVICE_CAPABILITIES.objectsIntegration) {
+    return withPackageSyncAdapterProvenance(packageName, providers);
   }
   return providers;
 }
