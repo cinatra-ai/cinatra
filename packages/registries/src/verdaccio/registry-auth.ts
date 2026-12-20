@@ -189,3 +189,45 @@ export function createRedactingPacote(impl: PacoteLike): PacoteLike {
     extract: (spec, dest, opts) => guarded(opts, () => impl.extract(spec, dest, opts)),
   };
 }
+
+// ---------------------------------------------------------------------------
+// cinatra#6400 — the ONE comparison of a recorded package integrity with the
+// integrity a registry lists. Pure and dependency-free: the registry client,
+// the host's listing rule and the install pipeline's trust check all go
+// through it, so none of them can disagree about what "the same bytes" means.
+// ---------------------------------------------------------------------------
+
+/**
+ * Pick the `sha512-<base64>` SRI token from a (possibly multi-hash, space-
+ * separated) SRI string. sha512 is the model-B trust root, so the integrity
+ * returned to the installer is always the sha512 token (never sha256). With
+ * several sha512 tokens the first one is taken.
+ */
+export function pickSha512Sri(sri: string): string | undefined {
+  for (const part of sri.trim().split(/\s+/)) {
+    if (/^sha512-.+/.test(part)) return part;
+  }
+  return undefined;
+}
+
+/**
+ * Whether the integrity a registry lists for a version is the integrity this
+ * instance recorded for it. Both sides are read the same way: each may be one
+ * SRI or several space-separated ones, and the first sha512 token of each is
+ * the one that counts (the value the install pipeline resolves). Those two
+ * tokens must be equal, byte for byte: no case folding, no padding repair, no
+ * other algorithm. So a record that was stored with several hashes keeps
+ * matching what the registry lists, and the writer of the record
+ * (`recordInstanceLocalPublish`) stores that one token from now on.
+ *
+ * Fail-closed: a missing value, an empty string, a value with no sha512 token
+ * (a bare `sha512-` included) and any difference at all answer false.
+ */
+export function sha512SriMatchesRecord(
+  recorded: string | null | undefined,
+  presented: string | null | undefined,
+): boolean {
+  if (typeof recorded !== "string" || typeof presented !== "string") return false;
+  const recordedToken = pickSha512Sri(recorded);
+  return recordedToken !== undefined && recordedToken === pickSha512Sri(presented);
+}

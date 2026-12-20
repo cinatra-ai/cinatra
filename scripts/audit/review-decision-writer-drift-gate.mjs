@@ -148,22 +148,15 @@ export const WRITER_ALLOWLIST = new Set([
   "packages/agents/src/lifecycle-repair-store.ts",
 
   // ---------------------------------------------------------------------
-  // Two MAINTENANCE-side transitions, neither of which is a human decision:
+  // One MAINTENANCE-side transition, which is not a human decision: the
+  // reject-tombstone `applied_at` stamp — a guarded, idempotent bookkeeping
+  // UPDATE (`WHERE applied_at IS NULL`) recording that an ALREADY-DECIDED
+  // disposition's tombstone actually ran. It records execution of a decision;
+  // it does not make one. (The optional-gate auto-expiry lapse that also lived
+  // here is gone since cinatra#6437: no gate resolves because of its age. Rows
+  // it resolved keep their synthetic `expiry:<gateId>` fingerprint.)
   //
-  //   (a) optional-gate auto-expiry lapse — a CAS pending -> resolved on an
-  //       EXPIRED gate whose review the policy lattice re-derives as NOT
-  //       org-required (the re-derivation is fail-closed: unresolvable => keep
-  //       blocking). It writes the synthetic `expiry:<gateId>` fingerprint
-  //       precisely so the row is distinguishable forever from a real human
-  //       decision, whose fingerprint is a content hash. A required gate is
-  //       never touched — it stays pending and is surfaced to ops.
-  //
-  //   (b) reject-tombstone `applied_at` stamp — a guarded, idempotent
-  //       bookkeeping UPDATE (`WHERE applied_at IS NULL`) recording that an
-  //       ALREADY-DECIDED disposition's tombstone actually ran. It records
-  //       execution of a decision; it does not make one.
-  //
-  // Both are CAS-disciplined and same-package. Allowlisted as the decision's
+  // CAS-disciplined and same-package. Allowlisted as the decision's
   // maintenance arm.
   "packages/agents/src/lifecycle-review-orchestration-store.ts",
 

@@ -42,6 +42,10 @@ import {
   assertSuppliedInstallAccessTarget,
   resolveSuppliedInstallAccessResource,
 } from "@cinatra-ai/extensions/supplied-install-access";
+import type {
+  SuppliedReplacement,
+  SuppliedReplacementQuestion,
+} from "./supplied-install-replacement";
 import type { SuppliedPackageKind } from "@cinatra-ai/extension-types";
 import { adminFacingSuppliedInstallRefusal } from "./supplied-install-refusal-copy";
 import type { ReloadResult } from "./wayflow-reload-client";
@@ -109,6 +113,8 @@ export type SuppliedInstallResult =
       packageName: string;
       version: string;
       observable: SuppliedInstallObservable;
+      /** The version this install replaced in place (cinatra#5567). */
+      replacedVersion?: string;
       /** Skill installs only: what the upload-consent contract decided. */
       uploadConsent?: SuppliedUploadConsentOutcome;
       /** Non-fatal notices; the install itself succeeded. */
@@ -118,6 +124,13 @@ export type SuppliedInstallResult =
       ok: false;
       error: string;
       stage?: "access" | "access-partial" | "requires-rebuild";
+    }
+  | {
+      /** Another version is installed: nothing was written, the screen asks. */
+      ok: false;
+      error: string;
+      stage: "replace";
+      question: SuppliedReplacementQuestion;
     };
 
 export type SuppliedPreviewResult =
@@ -596,9 +609,36 @@ async function installAtScope(
   session: Awaited<ReturnType<typeof requireAdminSession>>,
   scope: ResolvedScope,
   candidate: Candidate,
+  confirmed?: SuppliedReplacement,
 ): Promise<SuppliedInstallResult> {
   // The fail-closed precondition, for EVERY kind (criterion 13).
   assertSuppliedInstallAccessTarget(candidate.kind, scope.target);
+
+  // ANOTHER VERSION OF IT IS INSTALLED (cinatra#5567): asked, or refused, before
+  // anything is written, the dependencies included.
+  const decide = async () => {
+    const { decideSuppliedReplacement } = await import("./supplied-install-replacement");
+    return decideSuppliedReplacement({
+      ...candidate,
+      contentDigest: String(candidate.provenance.contentDigest ?? ""),
+      orgId: scope.orgId,
+      rowOwnership: scope.rowOwnership,
+      confirmed,
+    });
+  };
+  const decision = await decide();
+  if (decision.answer === "refuse") return { ok: false, error: decision.error };
+  if (decision.answer === "ask") return askToReplace(candidate.packageName, decision.question);
+  if (decision.answer === "replace") {
+    // The installed version keeps its own scope, so the person needs the right to
+    // install THERE, checked by the same rule as a chosen scope.
+    scope = await resolveScope(
+      session,
+      decision.row.organizationId === null
+        ? { level: "workspace", id: scope.orgId }
+        : { level: "organization", id: decision.row.organizationId },
+    );
+  }
 
   const actor: SuppliedInstallActor = {
     actorType: "human",
@@ -630,6 +670,13 @@ async function installAtScope(
   const isSkill = candidate.kind === "skill";
 
   const installUnderLock = async (): Promise<SuppliedInstallResult> => {
+    // Decided again now that no other install can come between.
+    const now = await decide();
+    if (now.answer === "refuse") return { ok: false, error: now.error };
+    if (now.answer === "ask") return askToReplace(candidate.packageName, now.question);
+    const replaced = now.answer === "replace" ? now.row : null;
+    const replacedVersion = replaced ? (replaced.version ?? "0.0.0") : undefined;
+
     // Snapshot BEFORE the install (under the lock): a re-upload over an existing
     // live row must never be uninstalled by the compensation below.
     const preRow = await readInstalledExtensionByIdentity(identity as never);
@@ -673,6 +720,7 @@ async function installAtScope(
         candidate: candidate as never,
         actor,
         rowOwnership: scope.rowOwnership,
+        ...(replaced ? { replaceInstalledRowId: replaced.id } : {}),
       });
     } catch (installErr) {
       // The TYPED requires-rebuild state, surfaced as a state rather than as a
@@ -690,6 +738,23 @@ async function installAtScope(
             `installed at runtime — it becomes available after a base-image rebuild that ` +
             `includes it. A schema-config connector installs here with no rebuild. Nothing ` +
             `was installed.`,
+        };
+      }
+      if (replaced) {
+        const { error } = failure(installErr);
+        const row = await readInstalledExtensionByIdentity(identity as never).catch(() => null);
+        const digestOf = (r: typeof row) =>
+          (r?.source as { contentDigest?: string } | undefined)?.contentDigest;
+        const kept =
+          row?.id === replaced.id &&
+          row.status === replaced.status &&
+          row.version === replaced.version &&
+          digestOf(row) === digestOf(replaced);
+        return {
+          ok: false,
+          error: kept
+            ? `${candidate.packageName} ${candidate.version} could not be installed, so version ${replacedVersion} stays installed. ${withoutServerPaths(error)}`
+            : `${candidate.packageName} ${candidate.version} could not be installed, and version ${replacedVersion} could not be put back completely. Check it in installed extensions. ${withoutServerPaths(error)}`,
         };
       }
       // Everything else travels in the words of whatever refused it: the trust
@@ -797,7 +862,9 @@ async function installAtScope(
       }
     }
 
-    try {
+    // A replaced version keeps the access it had; the scope on the screen is the
+    // question of a first install.
+    if (!replaced) try {
       const { accessKind, resourceId } = await resolveAccessResourceId({
         kind: candidate.kind,
         packageName: candidate.packageName,
@@ -900,6 +967,7 @@ async function installAtScope(
       packageName: candidate.packageName,
       version: candidate.version,
       observable: await resolveInstallObservable(candidate.kind, candidate.packageName),
+      ...(replacedVersion ? { replacedVersion } : {}),
       ...(uploadConsent ? { uploadConsent } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
     };
@@ -1037,6 +1105,18 @@ function withoutServerPaths(message: string): string {
   return message.replace(/(?:\/[\w.@+-]+){2,}\/?/g, "a path on the server");
 }
 
+function askToReplace(
+  packageName: string,
+  question: SuppliedReplacementQuestion,
+): SuppliedInstallResult {
+  return {
+    ok: false,
+    stage: "replace",
+    error: `${packageName} ${question.installedVersion} is installed. Confirm that ${question.uploadedVersion} replaces it.`,
+    question,
+  };
+}
+
 /** The typed `REQUIRES_REBUILD` state a connector handler raises. */
 function isRequiresRebuild(err: unknown): boolean {
   return (
@@ -1113,6 +1193,8 @@ export async function installSuppliedArchiveAction(input: {
   accessTarget?: { level: string; id: string };
   /** The operator's explicit upload consent, when they were asked and ticked it. */
   anthropicUploadConsent?: { granted?: unknown; confirmedClosureDigest?: unknown };
+  /** The person's answer to the replace question, with what they were shown. */
+  replace?: SuppliedReplacement;
 }): Promise<SuppliedInstallResult> {
   const session = await requireAdminSession();
   let scope: ResolvedScope;
@@ -1139,7 +1221,7 @@ export async function installSuppliedArchiveAction(input: {
       ...(input.anthropicUploadConsent
         ? { anthropicUploadConsent: input.anthropicUploadConsent }
         : {}),
-    });
+    }, input.replace);
   } catch (err) {
     return failure(err);
   }
@@ -1263,6 +1345,8 @@ export async function installSuppliedRepositoryAction(input: {
   accessTarget?: { level: string; id: string };
   /** The operator's explicit upload consent, when they were asked and ticked it. */
   anthropicUploadConsent?: { granted?: unknown; confirmedClosureDigest?: unknown };
+  /** The person's answer to the replace question, with what they were shown. */
+  replace?: SuppliedReplacement;
 }): Promise<SuppliedInstallResult> {
   const session = await requireAdminSession();
   let scope: ResolvedScope;
@@ -1285,7 +1369,7 @@ export async function installSuppliedRepositoryAction(input: {
       ...(input.anthropicUploadConsent
         ? { anthropicUploadConsent: input.anthropicUploadConsent }
         : {}),
-    });
+    }, input.replace);
   } catch (err) {
     return failure(err);
   }

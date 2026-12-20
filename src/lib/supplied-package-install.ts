@@ -948,6 +948,8 @@ export async function installSuppliedCandidate(input: {
   candidate: SuppliedInstallCandidate;
   actor: { actorType: "human" | "model" | "system" | "a2a"; source: "ui"; userId?: string; orgId?: string | null };
   rowOwnership: InstallRowOwnership;
+  /** The live row whose version this package replaces (cinatra#5567). */
+  replaceInstalledRowId?: string;
 }): Promise<void> {
   const { candidate } = input;
   // THE PRECONDITION, BEFORE THE DISPATCHER IS REACHED: a refused reference
@@ -978,6 +980,9 @@ export async function installSuppliedCandidate(input: {
       provenance: candidate.provenance,
     } as never,
     input.actor as never,
-    { rowOwnership: input.rowOwnership },
+    {
+      rowOwnership: input.rowOwnership,
+      ...(input.replaceInstalledRowId ? { replaceInstalledRowId: input.replaceInstalledRowId } : {}),
+    },
   );
 }

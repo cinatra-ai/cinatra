@@ -59,14 +59,14 @@ vi.mock("../run-transition", () => ({ transitionRunStatus: storeMock.transitionR
 
 const decisions = vi.hoisted(() => ({
   readLatestDecisionForRun: vi.fn(async (): Promise<unknown> => null),
-  listDueParked: vi.fn(async (): Promise<unknown[]> => []),
+  listParkedOfEndedRuns: vi.fn(async (): Promise<unknown[]> => []),
   listSettledWithWaitingRun: vi.fn(async (): Promise<unknown[]> => []),
   decide: vi.fn(),
 }));
 vi.mock("../publish-decision-store", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   readLatestDecisionForRun: decisions.readLatestDecisionForRun,
-  listDueParked: decisions.listDueParked,
+  listParkedOfEndedRuns: decisions.listParkedOfEndedRuns,
   listSettledWithWaitingRun: decisions.listSettledWithWaitingRun,
   decide: decisions.decide,
 }));
@@ -82,7 +82,7 @@ vi.mock("@cinatra-ai/a2a", () => ({
 }));
 vi.mock("../execution", () => ({ handleWayflowTaskState: handleWayflowTaskStateSpy }));
 
-import { deliverArtifactReviewResumeIntent, sweepExpiredPublishDecisionsOnce } from "../artifact-review-resume-delivery";
+import { deliverArtifactReviewResumeIntent, sweepPublishDecisionsOnce } from "../artifact-review-resume-delivery";
 import type { ResumeIntentRow } from "../artifact-review-gate-store";
 
 function intent(): ResumeIntentRow {
@@ -129,7 +129,7 @@ beforeEach(() => {
       pinnedTargets: [{ artifactId: "post", representationRevisionId: "r1" }] },
   ]);
   decisions.readLatestDecisionForRun.mockResolvedValue(null);
-  decisions.listDueParked.mockResolvedValue([]);
+  decisions.listParkedOfEndedRuns.mockResolvedValue([]);
   decisions.listSettledWithWaitingRun.mockResolvedValue([]);
   storeMock.transitionRunStatus.mockResolvedValue(undefined);
 });
@@ -205,47 +205,53 @@ describe("the resume delivery and a publish decision", () => {
   });
 });
 
-// cinatra#4150: the expiry pass as the resume-delivery loop runs it (the boot wrapper is
-// driven in src/lib/__tests__/publish-expiry-boot-wrapper.test.ts).
-describe("the publish-decision expiry pass of the resume-delivery loop", () => {
-  const expiryLines = (log: { mock: { calls: unknown[][] } }) =>
-    log.mock.calls.map((c) => String(c[0])).filter((line) => line.includes("[publish-decision-expiry]"));
+// cinatra#4150: the publish-decision pass as the resume-delivery loop runs it (the boot wrapper is driven in
+// src/lib/__tests__/publish-expiry-boot-wrapper.test.ts). cinatra#6437: it expires nothing; it closes the open decisions
+// of ended runs and finishes unmade stops.
+// red-first-expect: sweepPublishDecisionsOnce is not a function
+describe("the publish-decision pass of the resume-delivery loop", () => {
+  const passLines = (log: { mock: { calls: unknown[][] } }) =>
+    log.mock.calls.map((c) => String(c[0])).filter((line) => line.includes("[publish-decision-sweep]"));
 
-  it("reads both lists and logs nothing when nothing is due and no stop is unmade", async () => {
+  it("reads both lists, with no clock, and logs nothing when no decision is left behind and no stop is unmade", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     try {
-      await sweepExpiredPublishDecisionsOnce();
-      expect(expiryLines(log)).toEqual([]);
+      await sweepPublishDecisionsOnce();
+      expect(passLines(log)).toEqual([]);
     } finally {
       log.mockRestore();
     }
-    expect(decisions.listDueParked).toHaveBeenCalledWith(50, undefined, undefined);
+    expect(decisions.listParkedOfEndedRuns).toHaveBeenCalledWith(50, undefined);
     expect(decisions.listSettledWithWaitingRun).toHaveBeenCalledWith(50, undefined);
     expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
   });
 
-  it("stops an expired run under the loop's dispatch authority for the run's org, and logs counts only", async () => {
-    decisions.listDueParked.mockResolvedValueOnce([{ id: "d1", runId: "run-1", status: "parked" }]);
-    storeMock.readAgentRunById.mockResolvedValueOnce({ id: "run-1", orgId: "org-1", status: "pending_approval" });
-    decisions.decide.mockResolvedValueOnce({ outcome: "won", decision: { id: "d1", status: "expired" } });
+  it("closes an ended run's decision run_ended, stops a declined run under the loop's dispatch authority, and logs counts only", async () => {
+    decisions.listParkedOfEndedRuns.mockResolvedValueOnce([{ id: "d1", runId: "run-1", status: "parked" }]);
+    decisions.listSettledWithWaitingRun.mockResolvedValueOnce([{ id: "d2", runId: "run-2", status: "declined" }]);
+    storeMock.readAgentRunById
+      .mockResolvedValueOnce({ id: "run-1", orgId: "org-1", status: "stopped" })
+      .mockResolvedValueOnce({ id: "run-2", orgId: "org-2", status: "pending_approval" });
+    decisions.decide.mockResolvedValueOnce({ outcome: "won", decision: { id: "d1", status: "run_ended" } });
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     try {
-      await sweepExpiredPublishDecisionsOnce();
-      expect(expiryLines(log)).toEqual(["[publish-decision-expiry] due=1 expired=1 run_ended=0 lost=0 failed=0 stopped=0"]);
+      await sweepPublishDecisionsOnce();
+      expect(passLines(log)).toEqual(["[publish-decision-sweep] ended=1 run_ended=1 lost=0 failed=0 stopped=1"]);
     } finally {
       log.mockRestore();
     }
-    expect(decisions.decide).toHaveBeenCalledWith("d1", { from: "parked", to: "expired", actor: null, newestOnly: true });
+    expect(decisions.decide).toHaveBeenCalledWith("d1", { from: "parked", to: "run_ended", actor: null });
+    expect(storeMock.transitionRunStatus).toHaveBeenCalledTimes(1);
     const [runId, from, to, , authority] = storeMock.transitionRunStatus.mock.calls[0] as unknown as [
       string, string, string, unknown, { orgId?: string },
     ];
-    expect([runId, from, to]).toEqual(["run-1", "pending_approval", "stopped"]);
-    expect(authority.orgId).toBe("org-1");
+    expect([runId, from, to]).toEqual(["run-2", "pending_approval", "stopped"]);
+    expect(authority.orgId).toBe("org-2");
   });
 
-  it("a pass whose due list cannot be read rejects (the boot wrapper logs it and drains the intents)", async () => {
-    decisions.listDueParked.mockRejectedValueOnce(new Error("db down"));
-    await expect(sweepExpiredPublishDecisionsOnce()).rejects.toThrow("db down");
+  it("a pass whose list cannot be read rejects (the boot wrapper logs it and drains the intents)", async () => {
+    decisions.listParkedOfEndedRuns.mockRejectedValueOnce(new Error("db down"));
+    await expect(sweepPublishDecisionsOnce()).rejects.toThrow("db down");
   });
 });
 
