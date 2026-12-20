@@ -30,7 +30,11 @@ import * as auditModule from "../audit";
 import * as augmentModule from "../inventory-augment";
 import * as extensionRegistryModule from "@/lib/extension-mcp-registry";
 import * as boundary from "../mcp-boundary";
-import { runWithOutwardHoldRelease } from "@/lib/connector-instance-pending-call-store";
+import {
+  computeOutwardTargetFingerprint,
+  computeOutwardToolFingerprint,
+  runWithOutwardHoldRelease,
+} from "@/lib/connector-instance-pending-call-store";
 import { readDeclaredOutward } from "@cinatra-ai/mcp-server/capability-plan";
 import { PENDING_CONFIRMATION_MESSAGE_PREFIX } from "@/lib/connector-instance-mcp-transport";
 
@@ -63,8 +67,23 @@ function call(overrides: Record<string, unknown> = {}) {
     toolArguments: ARGS,
     outwardDeclaration: OUTWARD,
     heldCallOwner: OWNER,
+    registrationGeneration: 7,
     ...overrides,
   } as Parameters<typeof enforceMcpBoundary>[0]);
+}
+
+/** The release the executor opens for the parked call: bound to the park's
+ * owner and declaration and to the registration generation it read. */
+function release(overrides: Record<string, unknown> = {}) {
+  return {
+    pendingCallId: PARKED_ID,
+    toolName: TOOL,
+    args: ARGS,
+    toolFingerprint: computeOutwardToolFingerprint({ name: TOOL, declaredOutward: OUTWARD }),
+    targetFingerprint: computeOutwardTargetFingerprint(OWNER),
+    generation: 7,
+    ...overrides,
+  };
 }
 
 describe("the chat hold of an outward tool call", () => {
@@ -124,7 +143,7 @@ describe("the chat hold of an outward tool call", () => {
   });
 
   it("lets exactly the released call through once, and holds a changed or repeated call again", async () => {
-    await runWithOutwardHoldRelease({ pendingCallId: PARKED_ID, toolName: TOOL, args: ARGS }, async () => {
+    await runWithOutwardHoldRelease(release(), async () => {
       expect(await call({ toolArguments: { ...ARGS, body: "changed" } })).toMatchObject({ reason: "pending_confirmation" });
       expect(await call()).toEqual({ allowed: true });
       expect(await call()).toMatchObject({ reason: "pending_confirmation" });
@@ -194,5 +213,25 @@ describe("the chat hold of an outward tool call", () => {
     expect(hold).not.toContain("OUTWARD_EFFECT_TOOL_NAMES");
     expect(hold).not.toContain("NEVER_ADMITTED_ON_RUN_FRAME");
     for (const name of boundary.OUTWARD_EFFECT_TOOL_NAMES) expect(hold).not.toContain(name);
+  });
+
+  // Review finding 1: the release is bound to the registration the call was
+  // parked against and the one the executor read; a call that would run another
+  // registration under it is refused, never run and never parked again, and the
+  // release is used up.
+  it.each([
+    ["another owner version", { heldCallOwner: { ...OWNER, version: "2.0.0" } }],
+    ["another outward declaration", { outwardDeclaration: { subject: "recipient" } }],
+    ["no outward statement any more", { declaresOutward: false, outwardDeclaration: null }],
+    ["another registration generation", { registrationGeneration: 8 }],
+    ["an unknown registration generation", { registrationGeneration: undefined }],
+  ])("refuses the released call when the registration changed: %s", async (_label, overrides) => {
+    await runWithOutwardHoldRelease(release(), async () => {
+      const d = await call(overrides);
+      expect(d).toMatchObject({ allowed: false, shouldBlock: true, reason: boundary.OUTWARD_HOLD_RELEASE_CHANGED_REASON });
+      // The release is spent: the original registration does not run after it either.
+      expect(await call()).toMatchObject({ reason: "pending_confirmation" });
+    });
+    expect(park.fn).toHaveBeenCalledTimes(1);
   });
 });

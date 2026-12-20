@@ -125,6 +125,10 @@ export type UiMessage = {
   // a parallel wire. The reducer clears it on RESUME and on either terminal, so
   // a persisted turn effectively never carries one.
   interrupt?: HitlInterruptSlice | null;
+  // cinatra#6324: the pending-call ids of the tool calls the server held for
+  // the person's confirmation in this turn (the confirmation interrupts its run
+  // ended on). Absent on every other turn.
+  pendingConfirmationIds?: string[];
   error?: string;
   errorRaw?: string;
   liveStatus?: string;

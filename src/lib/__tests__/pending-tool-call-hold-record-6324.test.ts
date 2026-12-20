@@ -34,6 +34,7 @@ import {
   readPendingCall,
   runWithOutwardHoldRelease,
   takeOutwardHoldRelease,
+  wasOutwardHoldReleaseRefused,
   type ConnectorInstancePendingCallRecord,
   type PendingCallStoreQuery,
 } from "@/lib/connector-instance-pending-call-store";
@@ -136,17 +137,44 @@ describe("parkPendingToolCall", () => {
 });
 
 describe("the single-use release", () => {
+  const REGISTRATION = { owner: OWNER, declaredOutward: OUTWARD, generation: 3 };
+  const RELEASE = {
+    pendingCallId: "cipc_1",
+    toolName: "mail_send",
+    args: ARGS,
+    toolFingerprint: computeOutwardToolFingerprint({ name: "mail_send", declaredOutward: OUTWARD }),
+    targetFingerprint: computeOutwardTargetFingerprint(OWNER),
+    generation: 3,
+  };
+
   it("lets exactly the released call through, once", async () => {
-    await runWithOutwardHoldRelease({ pendingCallId: "cipc_1", toolName: "mail_send", args: ARGS }, async () => {
-      expect(takeOutwardHoldRelease("mail_send", { to: "b@example.com", body: "hi" })).toBeNull();
-      expect(takeOutwardHoldRelease("other_tool", ARGS)).toBeNull();
-      expect(takeOutwardHoldRelease("mail_send", { body: "hi", to: "a@example.com" })).toBe("cipc_1");
-      expect(takeOutwardHoldRelease("mail_send", ARGS)).toBeNull();
+    await runWithOutwardHoldRelease(RELEASE, async () => {
+      expect(takeOutwardHoldRelease("mail_send", { to: "b@example.com", body: "hi" }, REGISTRATION)).toEqual({ kind: "none" });
+      expect(takeOutwardHoldRelease("other_tool", ARGS, REGISTRATION)).toEqual({ kind: "none" });
+      expect(takeOutwardHoldRelease("mail_send", { body: "hi", to: "a@example.com" }, REGISTRATION))
+        .toEqual({ kind: "released", pendingCallId: "cipc_1" });
+      expect(takeOutwardHoldRelease("mail_send", ARGS, REGISTRATION)).toEqual({ kind: "none" });
     });
   });
 
   it("releases nothing outside its scope", () => {
-    expect(takeOutwardHoldRelease("mail_send", ARGS)).toBeNull();
+    expect(takeOutwardHoldRelease("mail_send", ARGS, REGISTRATION)).toEqual({ kind: "none" });
+  });
+
+  // cinatra#6324 review finding 1: the release is bound to the registration.
+  it.each([
+    ["another owner version", { ...REGISTRATION, owner: { ...OWNER, version: "2.0.0" } }],
+    ["another declaration", { ...REGISTRATION, declaredOutward: { subject: "recipient" } }],
+    ["no declaration", { ...REGISTRATION, declaredOutward: null }],
+    ["no owner", { ...REGISTRATION, owner: null }],
+    ["another generation", { ...REGISTRATION, generation: 4 }],
+  ])("refuses the released call on %s and uses the release up", async (_label, registration) => {
+    const release = { ...RELEASE };
+    await runWithOutwardHoldRelease(release, async () => {
+      expect(takeOutwardHoldRelease("mail_send", ARGS, registration)).toEqual({ kind: "registration_changed", pendingCallId: "cipc_1" });
+      expect(takeOutwardHoldRelease("mail_send", ARGS, REGISTRATION)).toEqual({ kind: "none" });
+    });
+    expect(wasOutwardHoldReleaseRefused(release)).toBe(true);
   });
 });
 
@@ -166,9 +194,13 @@ describe("decidePendingCall on a parked tool call", () => {
 
   function makeDeps(overrides: Partial<PendingCallExecutorDeps> = {}) {
     const taken: Array<string | null> = [];
+    const take = (input: { toolName: string; args: Record<string, unknown> }) => {
+      const result = takeOutwardHoldRelease(input.toolName, input.args, { owner: OWNER, declaredOutward: OUTWARD });
+      return result.kind === "released" ? result.pendingCallId : null;
+    };
     const invokeTool = vi.fn<NonNullable<PendingCallExecutorDeps["invokeTool"]>>(async (input) => {
-      taken.push(takeOutwardHoldRelease(input.toolName, input.args));
-      taken.push(takeOutwardHoldRelease(input.toolName, input.args));
+      taken.push(take(input));
+      taken.push(take(input));
       return { sent: true };
     });
     const deps: PendingCallExecutorDeps = {

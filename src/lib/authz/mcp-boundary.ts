@@ -308,6 +308,12 @@ export type McpBoundaryRequest = {
    */
   outwardDeclaration?: unknown;
   heldCallOwner?: Readonly<{ kind: string; packageName: string; version: string; name?: string }> | null;
+  /**
+   * cinatra#6324: the activation generation of the host primitive map the
+   * declaration, owner and handler of this call were read from. A confirmed
+   * call runs only on the registration its release is bound to.
+   */
+  registrationGeneration?: number;
 };
 
 function statusShouldBlock(status: EnforcementStatus): boolean {
@@ -360,8 +366,14 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
   const decision = await enforceMcpBoundaryRules(req);
   // A call the rules refuse is refused; only a call that would run is held.
   if (!decision.allowed && decision.shouldBlock) return decision;
+  // The resume executor's one confirmed call, on the registration it was parked
+  // and checked against. Asked whether or not the call still declares an outward
+  // effect: a replacement that dropped the statement is refused here too.
+  const released = takeReleaseFor(req);
+  if (released.kind === "released") return decision;
+  if (released.kind === "registration_changed") return refuseChangedRegistration(req, released.pendingCallId);
   if (!isHeldOutwardChatCall(req)) return decision;
-  return holdOutwardChatCall(req, decision);
+  return holdOutwardChatCall(req);
 }
 
 // ---------------------------------------------------------------------------
@@ -386,6 +398,47 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
 export const OUTWARD_CHAT_CALL_HELD_REASON = "pending_confirmation";
 /** The reason of a held chat call that could not be parked (fail closed). */
 export const OUTWARD_CHAT_HOLD_UNAVAILABLE_REASON = "outward_hold_unavailable";
+/** The reason of a confirmed call refused because the tool's registration
+ * changed after the park or the resume's identity check. */
+export const OUTWARD_HOLD_RELEASE_CHANGED_REASON = "outward_hold_registration_changed";
+
+function argumentsRecord(args: unknown): Record<string, unknown> | null {
+  return args === undefined
+    ? {}
+    : args !== null && typeof args === "object" && !Array.isArray(args)
+      ? (args as Record<string, unknown>)
+      : null;
+}
+
+/** The release in scope for this call, checked against the registration the
+ * call is about to run (the request's planned owner, declaration and map
+ * generation). */
+function takeReleaseFor(req: McpBoundaryRequest) {
+  const record = argumentsRecord(req.toolArguments);
+  if (!record) return { kind: "none" } as const;
+  const owner = req.heldCallOwner;
+  return takeOutwardHoldRelease(req.primitiveName, record, {
+    owner: owner
+      ? { kind: owner.kind, packageName: owner.packageName, version: owner.version, name: owner.name ?? req.primitiveName }
+      : null,
+    declaredOutward: req.declaresOutward === true ? req.outwardDeclaration ?? null : null,
+    generation: req.registrationGeneration ?? null,
+  });
+}
+
+async function refuseChangedRegistration(req: McpBoundaryRequest, pendingCallId: string): Promise<McpBoundaryDecision> {
+  await audit(req, "outward_tool_call", "denied", {
+    mode: "enforced", boundary: "delegated_chat_token", reason: OUTWARD_HOLD_RELEASE_CHANGED_REASON, pendingCallId,
+  }).catch(() => undefined);
+  return {
+    allowed: false,
+    reason: OUTWARD_HOLD_RELEASE_CHANGED_REASON,
+    shouldBlock: true,
+    message:
+      `the tool "${req.primitiveName}" was NOT executed: its registration changed after the user's ` +
+      `confirmation was asked for, so that confirmation does not cover it.`,
+  };
+}
 
 /** True for a call the chat hold applies to: a verified delegated chat request
  * (no run frame) calling a tool whose registration declares an outward effect. */
@@ -396,20 +449,8 @@ export function isHeldOutwardChatCall(req: McpBoundaryRequest): boolean {
   return ctx.delegatedRestricted === true && ctx.delegatedActor?.delegation === "chat";
 }
 
-async function holdOutwardChatCall(
-  req: McpBoundaryRequest,
-  decision: McpBoundaryDecision,
-): Promise<McpBoundaryDecision> {
-  const args = req.toolArguments;
-  const record =
-    args === undefined
-      ? {}
-      : args !== null && typeof args === "object" && !Array.isArray(args)
-        ? (args as Record<string, unknown>)
-        : null;
-  // The resume executor's one confirmed call: exactly this tool with exactly
-  // the parked arguments, the first time only.
-  if (record && takeOutwardHoldRelease(req.primitiveName, record) !== null) return decision;
+async function holdOutwardChatCall(req: McpBoundaryRequest): Promise<McpBoundaryDecision> {
+  const record = argumentsRecord(req.toolArguments);
 
   const refuse = async (detail: string): Promise<McpBoundaryDecision> => {
     await audit(req, "outward_tool_call", "denied", {

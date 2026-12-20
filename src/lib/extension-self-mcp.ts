@@ -85,6 +85,13 @@ let cached: { generation: number; promise: Promise<Map<string, CapturedHostPrimi
   null;
 
 async function getHandlers(): Promise<Map<string, CapturedHostPrimitive>> {
+  return (await getHandlersAt()).handlers;
+}
+
+/** The map together with the activation generation it was built at
+ * (cinatra#6324: a confirmed held call runs only on the registration its
+ * release is bound to, so the caller names the generation it read). */
+async function getHandlersAt(): Promise<{ handlers: Map<string, CapturedHostPrimitive>; generation: number }> {
   const generation = getActivationGeneration();
   if (!cached || cached.generation !== generation) {
     cached = {
@@ -98,9 +105,9 @@ async function getHandlers(): Promise<Map<string, CapturedHostPrimitive>> {
   // generation, so the resolved map is stale. Rebuild against the current
   // generation rather than returning the stale map (closes the in-flight window).
   if (getActivationGeneration() !== startedAt) {
-    return getHandlers();
+    return getHandlersAt();
   }
-  return handlers;
+  return { handlers, generation: startedAt };
 }
 
 /**
@@ -173,12 +180,15 @@ async function resolveCallerBoundIdentity(
 export async function readCallerBoundToolPlan(primitiveName: string): Promise<{
   dispatchTarget: NonNullable<PlannedPrimitive["dispatchTarget"]>;
   declaredOutward: PlannedPrimitive["declaredOutward"];
+  /** The activation generation of the map this plan was read from. */
+  generation: number;
 } | null> {
-  const captured = (await getHandlers()).get(primitiveName);
+  const { handlers, generation } = await getHandlersAt();
+  const captured = handlers.get(primitiveName);
   if (!captured) return null;
   const identity = await resolveCallerBoundIdentity(captured.planned);
   if (!identity?.dispatchTarget) return null;
-  return { dispatchTarget: identity.dispatchTarget, declaredOutward: identity.declaredOutward };
+  return { dispatchTarget: identity.dispatchTarget, declaredOutward: identity.declaredOutward, generation };
 }
 
 /**
@@ -208,7 +218,9 @@ export async function callHostPrimitive(
   options: CallHostPrimitiveOptions = {},
 ): Promise<unknown> {
   const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
-  const handlers = await getHandlers();
+  // cinatra#6324: the generation is the registration the boundary binds a
+  // confirmed held call to; the handler below comes from this same map.
+  const { handlers, generation: registrationGeneration } = await getHandlersAt();
   const captured = handlers.get(primitiveName);
   if (!captured) {
     throw new Error(
@@ -359,6 +371,7 @@ export async function callHostPrimitive(
           toolArguments: input,
           outwardDeclaration: captured.planned.declaredOutward,
           heldCallOwner,
+          registrationGeneration,
         }),
       });
     } catch (err) {

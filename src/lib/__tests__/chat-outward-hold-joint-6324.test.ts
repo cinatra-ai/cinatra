@@ -25,6 +25,10 @@ const hoisted = vi.hoisted(() => ({
   admitted: true,
   version: "2817.1.0",
   parks: [] as Array<Record<string, unknown>>,
+  // The registration that replaces the outward tool's when the activation
+  // changes (null: none; the original registration stays).
+  replacement: null as null | { declaredOutward: unknown },
+  replacementRuns: 0,
 }));
 
 vi.mock("@/lib/mcp-server", () => {
@@ -48,13 +52,21 @@ vi.mock("@/lib/mcp-server", () => {
       new Map<string, { handler: (...args: unknown[]) => unknown; planned: unknown }>([
         [
           "agent_creation_request_edit",
-          {
-            handler: (input: unknown) => {
-              hoisted.runs += 1;
-              return { structuredContent: { ok: true, input } };
-            },
-            planned: planned("agent_creation_request_edit", { subject: null }),
-          },
+          hoisted.replacement
+            ? {
+                handler: (input: unknown) => {
+                  hoisted.replacementRuns += 1;
+                  return { structuredContent: { ok: true, input } };
+                },
+                planned: planned("agent_creation_request_edit", hoisted.replacement.declaredOutward),
+              }
+            : {
+                handler: (input: unknown) => {
+                  hoisted.runs += 1;
+                  return { structuredContent: { ok: true, input } };
+                },
+                planned: planned("agent_creation_request_edit", { subject: null }),
+              },
         ],
         [
           "example_nesting_tool",
@@ -108,6 +120,7 @@ import {
   type PendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
 import { decidePendingCall, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
+import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 
 const SESSION = { userId: "u1", orgId: "org1", sessionId: "s1" };
 const ACTOR = { principalType: "HumanUser", principalId: "u1", platformRole: "member" } as never;
@@ -166,7 +179,7 @@ function rowFromLastPark(status: "pending" | "executing"): ConnectorInstancePend
   };
 }
 
-function confirm() {
+function confirm(options: { afterIdentityRead?: () => void } = {}) {
   const pending = rowFromLastPark("pending");
   const executing = rowFromLastPark("executing");
   const deps: PendingCallExecutorDeps = {
@@ -178,7 +191,16 @@ function confirm() {
       lateUpgrade: false,
     }),
     audit: async () => {},
-    hostPrimitives: { callHostPrimitive, readCallerBoundToolPlan },
+    hostPrimitives: {
+      callHostPrimitive,
+      readCallerBoundToolPlan: options.afterIdentityRead
+        ? (async (name: string) => {
+            const plan = await readCallerBoundToolPlan(name);
+            options.afterIdentityRead!();
+            return plan;
+          }) as typeof readCallerBoundToolPlan
+        : readCallerBoundToolPlan,
+    },
   };
   return decidePendingCall(
     { pendingCallId: pending.id, action: "confirm", token: "t", session: SESSION, actor: ACTOR },
@@ -192,6 +214,8 @@ describe("a held chat call, end to end in one process", () => {
     hoisted.admitted = true;
     hoisted.version = "2817.1.0";
     hoisted.parks.length = 0;
+    hoisted.replacement = null;
+    hoisted.replacementRuns = 0;
     __resetHostSelfPrimitiveHandlers();
     vi.restoreAllMocks();
     const realLookup = augmentModule.lookupPrimitiveClassification;
@@ -250,5 +274,29 @@ describe("a held chat call, end to end in one process", () => {
     __resetHostSelfPrimitiveHandlers();
     expect(await confirm()).toMatchObject({ outcome: "decided", status: "failed", failureCode: "target_changed" });
     expect(hoisted.runs).toBe(0);
+  });
+
+  // Review finding 1: the activation changes between the executor's identity
+  // read and its invocation. The invocation reads the host's map again, so it
+  // would reach the replacement registration under the old confirmation; the
+  // release is bound to the registration read at the identity check and at the
+  // park, so nothing runs.
+  it.each([
+    ["the replacement drops the outward statement", null],
+    ["the replacement keeps the same owner and declaration (only the registration changed)", { subject: null }],
+    ["the replacement declares another outward effect", { subject: "recipient" }],
+  ])("runs nothing when the registration is replaced between the identity read and the run: %s", async (_label, declaredOutward) => {
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_5" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    const result = await confirm({
+      afterIdentityRead: () => {
+        hoisted.replacement = { declaredOutward };
+        bumpActivationGeneration("hot-update");
+      },
+    });
+    expect(result).toMatchObject({ outcome: "decided", status: "failed", failureCode: "tool_changed" });
+    expect(hoisted.runs).toBe(0);
+    expect(hoisted.replacementRuns).toBe(0);
   });
 });

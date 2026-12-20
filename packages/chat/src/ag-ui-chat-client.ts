@@ -516,6 +516,11 @@ export function projectConversationMessage(
   const carried = {
     ...(state.dataParts.length > 0 ? { dataParts: state.dataParts } : {}),
     ...(state.interrupt ? { interrupt: state.interrupt } : {}),
+    // cinatra#6324: the held tool calls this turn's run ended on (the view
+    // reloads the confirmation cards when they appear).
+    ...(state.confirmationInterruptIds?.length
+      ? { pendingConfirmationIds: state.confirmationInterruptIds }
+      : {}),
   };
   if (opts.slackMode) {
     // cinatra#2825 (S9l) — the lifecycle SLOTS of the trace, and only those.
