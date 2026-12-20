@@ -78,6 +78,20 @@ describe("the conformance harness mount for the artifact-kind cards", () => {
     }
   });
 
+  it("carries the anchor the drawing declares for each card, once, on the element that holds it (cinatra#3092)", () => {
+    const { container } = render(<LifecycleReviewTargetHeaderFixtures />);
+    for (const surface of MANIFEST_SURFACES) {
+      const anchored = container.querySelectorAll(`[data-conformance-id="${surface}"]`);
+      expect(anchored.length, `${surface} is anchored once`).toBe(1);
+      const mount = container.querySelector(`[data-surface-id="${surface}"]`);
+      expect(anchored[0], `${surface}: the anchor is on the mount`).toBe(mount);
+      expect(
+        mount!.querySelector('[data-conformance-id="review-target-header"]'),
+        `${surface}: the anchor holds the header`,
+      ).not.toBeNull();
+    }
+  });
+
   it("lets the PRODUCT word the type tag, from the type id the row carries", () => {
     const { container } = render(<LifecycleReviewTargetHeaderFixtures />);
     for (const fixture of LIFECYCLE_REVIEW_TARGET_HEADER_FIXTURES) {

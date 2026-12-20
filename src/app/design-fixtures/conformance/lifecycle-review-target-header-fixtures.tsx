@@ -95,7 +95,13 @@ function ReviewTargetHeaderFixture({
   const headers = fixture.headers.map((seed) => reviewTargetFixtureHeader(seed, now));
 
   return (
-    <div data-surface-id={fixture.surfaceId} className="flex flex-col gap-2">
+    <div
+      data-surface-id={fixture.surfaceId}
+      // The anchor the drawing declares for this card (cinatra#3092): the
+      // manifest surface id, on the element that holds the card.
+      data-conformance-id={fixture.surfaceId}
+      className="flex flex-col gap-2"
+    >
       {/* The IN-THREAD host. The header is host-independent by design — the same
           reading is drawn on every host the card appears on — and the
           declaration is what makes this mount the in-conversation one. */}

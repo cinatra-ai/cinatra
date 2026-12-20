@@ -1432,6 +1432,7 @@ export function ReviewGateCard({
     targetCount: targetHeaders?.length ?? 0,
     targetDisplay: resolved?.targetDisplay ?? null,
     recordedPrompt: resolved?.recordedPrompt ?? null,
+    targetKindLabel: targetHeaders?.[0]?.typeLabel ?? null,
   });
 
   // THE READING'S ANCHOR HOLDS THE WHOLE READING (cinatra#3033). The drawing
@@ -1464,6 +1465,39 @@ export type ReviewStateAnchorId =
   | "review-card-post-with-featured-image";
 
 /**
+ * THE ANCHOR OF A KIND'S CARD IN A CONVERSATION (cinatra#3092): one card per
+ * artifact kind whose display is a pack's own (`app-lifecycle-cards.html`
+ * §XIII.2 to §XIII.7), each named `review-card-` and the kind, as the drawing
+ * names it: `review-card-cms-page` for the kind the pill reads "CMS page".
+ */
+export type ReviewKindAnchorId = `review-card-${string}`;
+
+/** The longest kind word an anchor is made of; a longer label claims none. */
+const REVIEW_KIND_ANCHOR_MAX = 48;
+
+/**
+ * THE KIND'S WORD AS AN ANCHOR (cinatra#3092). The card names no kind: the
+ * word is the pill's own text, which the host read from the pack's declared
+ * display name, lower-cased with every run of other characters as one hyphen
+ * ("CMS page" is `cms-page`). A label that leaves no letter or digit, or one
+ * longer than the bound, makes no anchor, so an anchor is never a guess.
+ *
+ * STATED LIMIT: the anchor is as good as the pack's declared name. A pack whose
+ * name differs from the drawing's word draws a card with a different anchor,
+ * and the grader then counts the drawing's anchor as absent, which is honest.
+ */
+export function reviewKindAnchor(kindLabel: string | null | undefined): ReviewKindAnchorId | null {
+  if (typeof kindLabel !== "string") return null;
+  const word = kindLabel
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (word === "" || word.length > REVIEW_KIND_ANCHOR_MAX) return null;
+  return `review-card-${word}`;
+}
+
+/**
  * WHICH DRAWN READING THIS CARD IS (cinatra#3033), for the design grader.
  *
  * `app-artifact-review.html` §I.3 draws the run page's review step twice: on
@@ -1483,7 +1517,9 @@ export type ReviewStateAnchorId =
  * display, any display other than the host's markdown or image display (a
  * pack's own renderer, a floor), a picture with no recorded prompt and a post
  * that carries one all claim NO reading: an absent anchor is honest, a wrong
- * one is not. While the answer is loading, and on a settled or absent gate,
+ * one is not. The one exception is the kind's card inside a conversation
+ * (cinatra#3092): a pack's own display there takes the anchor its kind's word
+ * makes (`reviewKindAnchor`), and nowhere else. While the answer is loading, and on a settled or absent gate,
  * nothing is claimed either: the answer carries the display and the prompt only
  * for a `pending` or `restricted` gate.
  *
@@ -1501,13 +1537,22 @@ export function reviewStateAnchor(input: {
   /** The display that draws the one target, as the answer names it. */
   targetDisplay: LifecycleTargetDisplay | null;
   recordedPrompt: string | null;
-}): ReviewStateAnchorId | null {
+  /** The pill's word of the one target, as its header carries it. Read only
+   *  for a card in a conversation drawn by a pack's own display (cinatra#3092). */
+  targetKindLabel?: string | null;
+}): ReviewStateAnchorId | ReviewKindAnchorId | null {
   if (input.state !== "pending" && input.state !== "restricted") return null;
   if (input.targetCount !== 1 || input.targetDisplay === null) return null;
   const prompted = input.recordedPrompt !== null && input.recordedPrompt.trim() !== "";
   const picture = input.targetDisplay === "image" && prompted;
   const post = input.targetDisplay === "markdown" && !prompted;
-  if (input.insideConversation) return picture ? "review-card-post-with-featured-image" : null;
+  if (input.insideConversation) {
+    if (picture) return "review-card-post-with-featured-image";
+    // THE KIND'S CARD (cinatra#3092): the one target is drawn by a pack's own
+    // display, which is what §XIII.2 to §XIII.7 draw. The run page and the
+    // other hosts draw no kind card, so they claim none.
+    return input.targetDisplay === "other" ? reviewKindAnchor(input.targetKindLabel) : null;
+  }
   if (input.host !== "run_card") return null;
   if (picture) return "run-review-step-picture";
   return post ? "run-review-step-post" : null;
