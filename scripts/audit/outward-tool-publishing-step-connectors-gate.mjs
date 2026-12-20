@@ -8,8 +8,7 @@
  * stands only in front of a top-level node that declares `metadata.cinatra.publishes:
  * true`), and does not declare `publishes: false` or the risk class `read_only`. This
  * stage holds the same rule, with the same judgement, for the tools that the pinned
- * CONNECTORS state as outward: every tool registration states whether it acts outward
- * (cinatra#6423), and a tool that states `outward: {}` (or a subject or binding) is
+ * CONNECTORS state as outward: a tool that states `outward: {}` (or a subject or binding) is
  * held behind a person's recorded decision at run time, so a step that names it must be
  * on the publish road too.
  *
@@ -26,7 +25,7 @@
  *     and it runs once for every condition below, the registrations of all of them
  *     joined. It lives in the test of record
  *     src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts, as the reading
- *     of the check of cinatra#6423 does (a static reading of the connectors' files would
+ *     of the tool-markings check of cinatra#6423 does (a static reading of the connectors' files would
  *     guess: they register their tools in a loop over a handler map). A tool is outward
  *     here when a served registration states "acts-outward" and core's outward set
  *     (OUTWARD_EFFECT_TOOL_NAMES) does not already name it (the first stage judges those).
@@ -47,9 +46,10 @@
  *     (the same `scan`; only the set of outward names differs).
  *
  * STATED LIMITS (this stage).
- *   - A tool that states nothing is not seen: it is not outward here. The tools that
- *     state nothing are recorded by the check of cinatra#6423 (scripts/audit/tools-state-outward-gate.recorded.json);
- *     a tool leaves that list by stating `outward`, and then falls under this check.
+ *   - A tool that states nothing is not seen: it is not outward here. The tools without
+ *     the five MCP tool markings are recorded by the check of cinatra#6423
+ *     (scripts/audit/tool-markings-gate.recorded.json); a tool that states `outward` falls
+ *     under this check.
  *   - A tool that states `outward: "none"` and acts outward passes (a deliberate false
  *     statement; the review of the connector covers it).
  *   - The tools of external MCP toolboxes and of published agents, the tools of an
