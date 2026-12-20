@@ -1,13 +1,21 @@
 import "server-only";
 
 import { readAgentContextSlotsFromOas } from "@cinatra-ai/extensions/agent-context-slots-reader";
+import {
+  effectiveAssignmentScopes,
+  resolveAssignmentScopeChain,
+  type AssignmentScopeChainInput,
+} from "@cinatra-ai/agents/effective-assigned-skills";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import { readAssignedContextForAgentScope } from "@/lib/agent-assigned-context-store";
+import { WORKSPACE_SCOPE_SENTINEL } from "@/lib/assignment-scope";
 import { readInstalledOasForPackage, resolveCandidates } from "./context-route-io";
 import {
   computeContextAllocationToken,
   computeContextManifestDigest,
   planContextAllocation,
   type ContextAllocation,
+  type PlannerCandidate,
   type PlannerSlotInput,
 } from "./context-allocation-planner";
 
@@ -109,6 +117,36 @@ export function __clearContextAllocationGateCache(): void {
 }
 
 /**
+ * The context artifacts a person assigned to this agent package, per slot, at
+ * every scope this run belongs to (the scope assignment screen's "Context
+ * artifacts" pane, stored in `agent_assigned_context`).
+ *
+ * The scopes are the run's FROZEN snapshot walked by the same chain the
+ * assigned skills take (project, user, teams, organization, workspace), so a
+ * run reads the assignments of its own scopes and never another scope's.
+ * A read that throws fails the planning, like a resolver fault does.
+ */
+async function readAssignedArtifactsBySlot(
+  agentPackageName: string,
+  assignmentScope: AssignmentScopeChainInput,
+): Promise<Map<string, Set<string>>> {
+  const { snapshot } = resolveAssignmentScopeChain(assignmentScope);
+  const bySlot = new Map<string, Set<string>>();
+  for (const { layer, scopeId } of effectiveAssignmentScopes(snapshot)) {
+    const rows = await readAssignedContextForAgentScope(agentPackageName, {
+      scopeKind: layer,
+      scopeId: layer === "workspace" ? WORKSPACE_SCOPE_SENTINEL : scopeId,
+    });
+    for (const row of rows) {
+      const ids = bySlot.get(row.slotId) ?? new Set<string>();
+      ids.add(row.artifactId);
+      bySlot.set(row.slotId, ids);
+    }
+  }
+  return bySlot;
+}
+
+/**
  * Plan the WHOLE manifest for one gate and content-address the result.
  *
  * Throws whatever the OAS read or the resolver throws. Both routes fail
@@ -126,6 +164,9 @@ export async function planAllocationForGate(
     runId: string;
     trustedSlotPackageName: string;
     projectId: string | undefined;
+    /** The run's frozen assignment scopes (its snapshot and durable
+     *  organization): the scopes whose assigned context this run receives. */
+    assignmentScope: AssignmentScopeChainInput;
   },
   options: { fresh?: boolean } = {},
 ): Promise<GateAllocation> {
@@ -143,11 +184,24 @@ export async function planAllocationForGate(
   }
 
   const inFlight = (async (): Promise<GateAllocation> => {
+    // A manifest that declares no slot takes no context, assigned or not.
+    const assigned =
+      slots.length > 0
+        ? await readAssignedArtifactsBySlot(input.trustedSlotPackageName, input.assignmentScope)
+        : new Map<string, Set<string>>();
     const planned: PlannerSlotInput[] = [];
     for (const slot of slots) {
+      const assignedIds = assigned.get(slot.slotId);
       const candidates = await resolveCandidates({
         actor: input.actor,
-        slot,
+        // An override slot's resolver keeps only its narrowest tier, which
+        // would drop an artifact a person assigned from a broader one before
+        // the planner sees it. The planner applies the override itself, after
+        // the assigned layer is placed first, so a slot that carries an
+        // assignment hands it the whole pool.
+        slot: assignedIds && slot.resolutionMode === "override"
+          ? { ...slot, resolutionMode: "accumulate" }
+          : slot,
         projectId: input.projectId,
         // THE POOL, NOT THE SLOT'S OWN CUT. Each slot's resolver trims to
         // `maxItems` for the per-slot contract the resolve route serves, and
@@ -158,11 +212,19 @@ export async function planAllocationForGate(
         // after the merge and the dedupe, which is the order the rules state.
         applyMaxItems: false,
       });
-      // The resolver emits no assigned/ambient tag today, so every candidate
-      // enters the planner as ambient and the assigned-layer rule is inert until
-      // an assigned context source feeds it. The RULE lives in the planner, not
-      // in its callers, so that day needs no second decision here.
-      planned.push({ slot, candidates });
+      // THE ASSIGNED LAYER (cinatra#6458). A candidate whose artifact a person
+      // assigned to this slot, for a scope this run belongs to, enters the
+      // planner as `assigned`, which places it above everything the resolver
+      // merely discovered. Only a candidate the resolver returned can be
+      // tagged: the assignment never widens what the run's actor may read.
+      planned.push({
+        slot,
+        candidates: assignedIds
+          ? candidates.map((c): PlannerCandidate =>
+              assignedIds.has(c.artifactId) ? { ...c, layer: "assigned" } : c,
+            )
+          : candidates,
+      });
     }
     const allocation = planContextAllocation(planned);
     return { allocation, token: computeContextAllocationToken(allocation) };
