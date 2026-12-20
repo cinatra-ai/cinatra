@@ -636,6 +636,42 @@ function, the type position (`T["<name>"]`), object keys (a position rule first)
 (`list.includes!("<name>")`, `(list.includes)("<name>")`) in the `.includes` readings of stages 5
 and 6, and the declared identity property of cinatra#5481.
 
+Stage 8 (cinatra#5481, stage 6, rule `vendor-short-name-key-in-core`) reads a vendor short name (the
+same derived set) as a key of an object literal that is a lookup table, in a product file of any
+source kind. A key is a written key: a property, a shorthand, a method, a getter or a setter, named by
+an identifier, a string or a bracketed string. The object is a lookup table at one of two positions:
+
+- declared: a type declared on the object (`as T`, `satisfies T`, the angle-bracket cast, or the type
+  of the `const` or class property it initializes, also through `Object.freeze(...)`) is a table type,
+  `Record<K, V>` or an index signature (also inside `Readonly`, `Partial`, `Required`; every index
+  signature of a type literal is read), whose key type admits an extension's identity: `string`, or a type whose name ends like an identity value
+  (`provider`, `connectorId`, `connectorKey`, `slug`, `vendor`, `packageName`, case ignored, so
+  `LlmProvider`), or a union holding one of these;
+- looked up: no table type is declared on the object, it initializes a `const` or class property, and
+  the same file reads that declaration by a computed key that is no string and no tag operand
+  (`NAME[id]`, for a class property `this.NAME[id]`, also `?.[`). The TypeScript checker resolves the
+  receiver to its declaration within the file, so a parameter or local that shadows the name reads
+  its own declaration, not the table. A key that is one of the host port names the SDK declares is not read here, because an
+  object of port builders is looked up by port name.
+
+Not read: an object that `pack-short-name-set-in-core` reports as a closed set, which stays with that
+rule; an object whose declared key type is any other named type, which is core's own vocabulary (on
+main a share network's link and icon, and the host port tier keyed by `HostPortName`); an object
+without a declared table type that its file does not look up by a computed key (on main the host
+context and its port members). The position is read from the code alone; the check names no vendor
+and no word.
+
+It landed with the three tables core held on main, each recorded with its removing issue: one LLM
+provider's output schema policy and its skill delivery mechanism, and one connector's secret config
+fields.
+
+Stated limits of stage 8: an object returned or passed in place under a function's declared return or
+parameter type, a table looked up in another file or through another name (an alias, another
+object's property), a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
+vendor set are not read. A table whose key type is named against its meaning takes a disguise.
+
+Next stage: the type position (`T["<name>"]`), and the declared identity property of cinatra#5481.
+
 ### `unbounded-port-member` (cinatra#4872)
 
 A host port member that takes a FREE NAME together with an UNTYPED PAYLOAD, the shape
