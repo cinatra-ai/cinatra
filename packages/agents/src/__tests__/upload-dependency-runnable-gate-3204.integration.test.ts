@@ -188,7 +188,7 @@ vi.mock("@/lib/supplied-package-install", async (importOriginal) => {
           packageName,
           version: published.version,
           provenance: {
-            type: "github",
+            type: "git", host: "git.example.test",
             repo: `${input.owner}/${input.repo}`,
             ref: input.ref ?? "main",
             resolvedSha: input.pin.resolvedSha,
@@ -557,7 +557,7 @@ describe.skipIf(!HAS_DB)("cinatra#3204 criterion 25 — an uploaded agent with i
     expect(seams.written.indexOf(DEP)).toBeLessThan(seams.written.indexOf(AGENT));
     expect(await canonicalRows([AGENT, DEP])).toEqual([
       expect.objectContaining({ package_name: DEP, status: "active", organization_id: ORG, source_type: "verdaccio" }),
-      expect.objectContaining({ package_name: AGENT, status: "active", organization_id: ORG, source_type: "github" }),
+      expect.objectContaining({ package_name: AGENT, status: "active", organization_id: ORG, source_type: "git" }),
     ]);
 
     await expectAdmittedAndListed();

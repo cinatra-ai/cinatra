@@ -314,7 +314,7 @@ async function resolveAccessResourceId(input: {
     ownerId: string | null;
     packageName: string;
   };
-  provenanceType: "local" | "github";
+  provenanceType: "local" | "git";
 }): Promise<{ accessKind: "agent_template" | "skill_package" | "connector" | "artifact"; resourceId: string }> {
   const resource = resolveSuppliedInstallAccessResource(input.kind);
   if (resource.carrier === "canonical-row") {
@@ -350,7 +350,7 @@ type Candidate = {
   kind: SuppliedPackageKind;
   packageName: string;
   version: string;
-  provenance: { type: "local" | "github" } & Record<string, unknown>;
+  provenance: { type: "local" | "git" } & Record<string, unknown>;
   anthropicUploadConsent?: {
     granted?: unknown;
     confirmedClosureDigest?: unknown;
@@ -382,7 +382,7 @@ type Candidate = {
 /** The package identity the consent grant hangs off, for a skill package. */
 async function suppliedSkillPackageId(
   packageName: string,
-  provenanceType: "local" | "github",
+  provenanceType: "local" | "git",
 ): Promise<string> {
   const { resolveSkillPackageSource } = await import(
     "@cinatra-ai/skills/skill-package-source"
@@ -408,7 +408,7 @@ async function suppliedSkillPackageId(
 async function buildSuppliedConsentPrompt(input: {
   kind: SuppliedPackageKind;
   packageName: string;
-  provenanceType: "local" | "github";
+  provenanceType: "local" | "git";
 }): Promise<SuppliedUploadConsentPrompt | undefined> {
   if (input.kind !== "skill") return undefined;
   const { buildInstallConsentPrompt } = await import(
@@ -438,7 +438,7 @@ async function buildSuppliedConsentPrompt(input: {
 export async function readSuppliedUploadConsentPromptAction(input: {
   kind: string;
   packageName: string;
-  provenanceType?: "local" | "github";
+  provenanceType?: "local" | "git";
 }): Promise<SuppliedUploadConsentPrompt | null> {
   await requireAdminSession();
   try {
@@ -1250,7 +1250,7 @@ export async function installSuppliedArchiveAction(input: {
 async function resolveArchiveTarget(
   repoUrl: string,
   ref?: string,
-): Promise<{ owner: string; repo: string; ref: string | null; archiveUrl: string }> {
+): Promise<{ host: string; owner: string; repo: string; ref: string | null; archiveUrl: string }> {
   const { gitHubArchiveZipUrl, parseGitHubArchiveLink } = await import("@cinatra-ai/skills");
   const link = parseGitHubArchiveLink(repoUrl);
   if (!link) {
@@ -1269,7 +1269,7 @@ async function resolveArchiveTarget(
     ? override.split("/").map(encodeURIComponent).join("/")
     : null;
   const reparsed = typedRef
-    ? parseGitHubArchiveLink(`https://github.com/${link.owner}/${link.repo}/tree/${typedRef}`)
+    ? parseGitHubArchiveLink(`https://${link.host}/${link.owner}/${link.repo}/tree/${typedRef}`)
     : link;
   // A TYPED REF NAMES A REF, NEVER ANOTHER REPOSITORY. The re-parse runs through
   // a URL, and a URL normalizes its own path: a typed "../../evil" would resolve
@@ -1290,6 +1290,7 @@ async function resolveArchiveTarget(
     );
   }
   return {
+    host: resolved.host,
     owner: resolved.owner,
     repo: resolved.repo,
     ref: resolved.ref,
@@ -1317,7 +1318,7 @@ export async function previewSuppliedRepositoryAction(input: {
     const consentPrompt = await buildSuppliedConsentPrompt({
       kind: preview.kind,
       packageName: preview.packageName,
-      provenanceType: "github",
+      provenanceType: "git",
     });
     return {
       ok: true,

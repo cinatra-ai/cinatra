@@ -33,7 +33,7 @@ const localProvenance = {
   contentDigest: DIGEST,
 };
 const githubProvenance = {
-  type: "github" as const,
+  type: "git" as const, host: "git.example.test",
   repo: "owner/repo",
   ref: "v1.0.0",
   resolvedSha: "b".repeat(40),
@@ -226,6 +226,7 @@ describe("the supplied digest is VERIFIED, not believed", () => {
   });
 });
 
+// red-first-expect: requires complete provenance
 describe("honest provenance (criterion 20)", () => {
   it("records LOCAL provenance with the content digest — never a registry row", async () => {
     const writes: Record<string, unknown>[] = [];

@@ -65,14 +65,50 @@ describe("classifyExtensionSource — per source class", () => {
     );
   });
 
-  it("github → github (neither marketplace nor instance)", () => {
+  it("git → git (neither marketplace nor instance), labelled from the row's own host", () => {
     const source: ExtensionSource = {
-      type: "github",
+      type: "git", host: "git.example.test",
       repo: "acme/thing",
       ref: "v1",
       resolvedSha: "abc",
     };
-    expect(classifyExtensionSource(row(source), IDENTITIES).kind).toBe("github");
+    const label = classifyExtensionSource(row(source), IDENTITIES);
+    expect(label.kind).toBe("git");
+    expect(label.label).toBe("from git.example.test");
+    expect(label.tooltip).toContain("git.example.test");
+  });
+
+  it("the label of a git source follows its host, so core holds no host name to show", () => {
+    const at = (host: string) =>
+      classifyExtensionSource(
+        row({ type: "git", host, repo: "acme/thing", ref: "v1", resolvedSha: "abc" }),
+        IDENTITIES,
+      ).label;
+    expect(at("code.example.test")).toBe("from code.example.test");
+    expect(at("other.example.test:8443")).toBe("from other.example.test:8443");
+  });
+
+  it("two spellings of one host read as one label: lower case, default port dropped, other ports kept", () => {
+    const at = (host: string) =>
+      classifyExtensionSource(
+        row({ type: "git", host, repo: "acme/thing", ref: "v1", resolvedSha: "abc" }),
+        IDENTITIES,
+      ).label;
+    expect(at("Code.Example.TEST:443")).toBe("from code.example.test");
+    expect(at("code.example.test:8443")).toBe("from code.example.test:8443");
+  });
+
+  it("a git row that lost its host reads as an unknown source, never as \"from undefined\"", () => {
+    const hostless = { type: "git", repo: "acme/thing", ref: "v1", resolvedSha: "abc" } as unknown as ExtensionSource;
+    const label = classifyExtensionSource(row(hostless), IDENTITIES);
+    expect(label.kind).toBe("unknown");
+    expect(label.label).not.toContain("undefined");
+    expect(label.tooltip).not.toContain("undefined");
+  });
+
+  it("a row still carrying the retired github kind is a first-class unknown, never a wrong claim", () => {
+    const retired = { type: "github", repo: "acme/thing", ref: "v1", resolvedSha: "abc" } as unknown as ExtensionSource;
+    expect(classifyExtensionSource(row(retired), IDENTITIES).kind).toBe("unknown");
   });
 
   it("local (in-tree dev build) → local-build, and NEVER the instance label", () => {
@@ -248,14 +284,14 @@ describe("resolveConfiguredRegistryIdentities", () => {
 });
 
 describe("labels are informational, not trust-bearing (AC1a)", () => {
-  const allKinds = ["marketplace", "instance", "github", "local-build", "bundled", "unknown"] as const;
+  const allKinds = ["marketplace", "instance", "git", "local-build", "bundled", "unknown"] as const;
   const forbidden = /\b(safe|verified|verify|approved|trusted|secure|official)\b/i;
 
   it("no label or tooltip implies safety / verification / approval", () => {
     const sources: Record<(typeof allKinds)[number], InstalledExtension | null> = {
       marketplace: row(verdaccio(MARKETPLACE_URL)),
       instance: row(verdaccio(INSTANCE_URL)),
-      github: row({ type: "github", repo: "a/b", ref: "v1", resolvedSha: "s" }),
+      git: row({ type: "git", host: "git.example.test", repo: "a/b", ref: "v1", resolvedSha: "s" }),
       "local-build": row({ type: "local", path: "/p", resolvedCommitOrTreeHash: "h" }),
       bundled: row({ type: "bundled", packageName: "@cinatra-ai/x", version: "1.0.0" }),
       unknown: null,
