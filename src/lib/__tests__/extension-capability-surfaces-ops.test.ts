@@ -415,7 +415,15 @@ describe("the pinned CRM connector copies no CRM record into the knowledge graph
       },
     ]);
     const { projectObjectToGraphiti } = await import("@cinatra-ai/objects/graphiti-projector");
-    await projectObjectToGraphiti({ objectId: "obj-contact-1", objectVersion: 1, orgId: "org-1" });
+    const result = await projectObjectToGraphiti({ objectId: "obj-contact-1", objectVersion: 1, orgId: "org-1" });
+
+    // The GENERIC projection ran (so the checks below are not vacuous): one
+    // episode, built from what the pointer row itself holds.
+    expect(result.skipped).not.toBe(true);
+    expect(addEp).toHaveBeenCalledTimes(1);
+    const episode = JSON.stringify(addEp.mock.calls[0]);
+    expect(episode).toContain("obj-contact-1");
+    expect(episode).toContain("crm-1");
 
     for (const member of CRM_MEMBERS) {
       expect(crm[member], member).not.toHaveBeenCalled();
