@@ -718,7 +718,9 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
     void ev;
   });
 
-  it("EXPIRY: a due OPTIONAL gate auto-resolves; a due REQUIRED gate keeps blocking (still pending)", async () => {
+  // cinatra#6437 (maintainer decision of 2026-12-19): an automatic review has no expiry. It is created with none and
+  // waits for a person without end, optional or required; nothing counts as approved on its own.
+  it("NO EXPIRY: an automatic review is created with none, and past a former expiry an optional and a required one stay pending", async () => {
     // OPTIONAL (org silent): agent-produced document.
     const optional = await produce("optional-doc");
     await orch.sweepReviewOrchestration();
@@ -739,22 +741,26 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
     const reqGate = await readGate(required.producerRunId!, autoReviewTaskId(required.eventId));
     expect(reqGate).not.toBeNull();
 
-    // Force BOTH gates past their TTL.
+    const created = await pool(
+      `SELECT expires_at FROM "${q(TEST_SCHEMA)}"."artifact_review_gates" WHERE id = ANY($1)`,
+      [[optGate!.id, reqGate!.id]],
+    );
+    expect(created.rows).toEqual([{ expires_at: null }, { expires_at: null }]);
+
+    // A gate an earlier version created carries the time its former seven-day expiry named: put it in the past.
     await pool(
       `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates" SET expires_at = now() - interval '1 hour' WHERE id = ANY($1)`,
       [[optGate!.id, reqGate!.id]],
     );
 
     const maint = await orch.sweepLifecycleGateMaintenance();
-    expect(maint.optionalExpired).toBeGreaterThanOrEqual(1);
-    expect(maint.requiredExpiredBlocked).toBeGreaterThanOrEqual(1);
+    expect(Object.keys(maint).filter((key) => /expired/i.test(key))).toEqual([]);
 
+    // The optional review does not lapse into a release: it stays pending, decided by nobody, and its effect held.
     const optAfter = await readGate(optional.producerRunId!, autoReviewTaskId(optional.eventId));
-    expect(optAfter!.status).toBe("resolved");
-    // An expired optional gate lapses into a release ('approve'); the
-    // `expiry:<gateId>` fingerprint marks it as an auto-expiry resolution.
-    expect(optAfter!.disposition).toBe("approve");
-    expect(optAfter!.fingerprint).toBe(`expiry:${optGate!.id}`);
+    expect(optAfter!.status).toBe("pending");
+    expect(optAfter!.disposition ?? null).toBeNull();
+    expect(optAfter!.fingerprint ?? null).toBeNull();
 
     const reqAfter = await readGate(required.producerRunId!, autoReviewTaskId(required.eventId));
     expect(reqAfter!.status).toBe("pending"); // required stays blocking
@@ -785,8 +791,7 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
         [gate!.id],
       );
 
-      const maint = await orch.sweepLifecycleGateMaintenance();
-      expect(maint.requiredExpiredBlocked).toBeGreaterThanOrEqual(1);
+      await orch.sweepLifecycleGateMaintenance();
 
       const after = await readGate(ev.producerRunId!, autoReviewTaskId(ev.eventId));
       expect(after!.status).toBe("pending");
@@ -830,7 +835,8 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
     return gates;
   }
 
-  it.each(["external_publish", "none"] as const)("EXPIRY (batch, %s): each singleton retains its own requiredness and frozen pin", async destinationClass => {
+  // cinatra#6437: neither class lapses any more; each singleton stays pending with its frozen pin.
+  it.each(["external_publish", "none"] as const)("NO EXPIRY (batch, %s): each singleton stays pending with its frozen pin past a former expiry", async destinationClass => {
     const runId = `run-${randomUUID()}`;
     const events: ArtifactProducedEvent[] = [];
     for (let i = 0; i < 2; i++) events.push(await produce(destinationClass === "none" ? "inside-expiry-batch-doc" : "outward-expiry-batch-doc", {
@@ -845,9 +851,9 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
     await orch.sweepLifecycleGateMaintenance();
     const after = await expectSingletonGates(runId, events);
     for (const gate of after) {
-      expect(gate.status).toBe(destinationClass === "none" ? "resolved" : "pending");
-      expect(gate.disposition).toBe(destinationClass === "none" ? "approve" : null);
-      expect(gate.fingerprint).toBe(destinationClass === "none" ? `expiry:${gate.id}` : null);
+      expect(gate.status).toBe("pending");
+      expect(gate.disposition).toBeNull();
+      expect(gate.fingerprint).toBeNull();
     }
     await orch.sweepLifecycleGateMaintenance();
     expect(await expectSingletonGates(runId, events)).toEqual(after);
@@ -1048,12 +1054,12 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
     // Every gate task names exactly its frozen produced event.
     expect(new Set(gates.map((g) => g.review_task_id))).toEqual(expectedTaskIds);
 
-    // Every gate has one frozen pin and an expiry; all 120 exact revisions are
-    // covered once, disjoint and complete.
+    // Every gate has one frozen pin and no expiry (cinatra#6437); all 120 exact
+    // revisions are covered once, disjoint and complete.
     const coveredKeys = new Set<string>();
     for (const g of gates) {
       expect(g.pinned_targets).toHaveLength(1);
-      expect(g.expires_at).not.toBeNull();
+      expect(g.expires_at).toBeNull();
       for (const t of g.pinned_targets) coveredKeys.add(`${t.artifactId} ${t.representationRevisionId}`);
     }
     expect(coveredKeys.size).toBe(N);
@@ -1172,8 +1178,6 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
     expect(maintSummary).toEqual({
       tombstonesApplied: 0,
       tombstoneFailures: 0,
-      optionalExpired: 0,
-      requiredExpiredBlocked: 0,
       parksReleased: 0,
       parksPolicyUnresolved: 0,
       // cinatra#2047 D-1 added the repair-DELIVERY sub-drain to this pass; it is

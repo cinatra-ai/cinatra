@@ -158,20 +158,16 @@ is false.
 
 ## 5. Gate lifetime
 
-Automatically created review gates carry a seven-day expiry
-(`AUTO_REVIEW_GATE_TTL_MS`). Gates authored by a flow carry no expiry and are
-never touched by the expiry pass.
+A review gate has no expiry: an automatically created gate, like a gate a flow
+declares, waits for a person without end (maintainer decision of 2026-12-19).
+Nothing counts as approved on its own: an optional review stays pending and its
+effect stays held until a person decides, exactly like a required one. Expiry
+schedules may be defined later; none exists now. A gate an earlier version
+resolved when its seven-day expiry passed keeps its synthetic `expiry:<gateId>`
+fingerprint, which tells it apart from a person's decision.
 
-On expiry:
-
-| Gate | Behaviour |
-|---|---|
-| Optional | Lapses into a release: the gate auto-resolves and its held effect flows — a forgotten optional gate cannot pin an effect forever. The resolution carries a synthetic `expiry:<gateId>` fingerprint, so an auto-lapse is always distinguishable from a human decision (whose fingerprint is a content hash). |
-| Required | Stays pending and its effect stays blocked. A required review that expired unactioned is an operational condition, never an automatic release: every such gate the pass picks up is logged by name, and because it is never resolved it is picked up again on subsequent passes. |
-
-A checkpointed run parked behind a gate is released when that gate resolves —
-by a human decision or by the optional-expiry auto-resolve. A park whose policy
-was unevaluable always resumes at its own deadline, leaving the protected effect
+A checkpointed run parked behind a gate is released when that gate resolves by
+a human decision. A park whose policy was unevaluable always resumes at its own deadline, leaving the protected effect
 in a terminal blocked state rather than an abandoned strand; a park that is still
 live may never be torn down without a resolution.
 
