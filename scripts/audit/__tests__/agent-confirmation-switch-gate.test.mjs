@@ -11,7 +11,8 @@ import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { HOLD_FILES, RECORDED_REL, REPO_ROOT, holdReadsOf, runCheck } from "../agent-confirmation-switch-gate.mjs";
+import { HOLD_FILES, RECORDED_REL, REPO_ROOT, holdReadsOf, recordedGrowth, runCheck } from "../agent-confirmation-switch-gate.mjs";
+import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 import { PULL_REQUEST_RUN, envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 const roots = [];
@@ -54,8 +55,11 @@ function treeFiles({ hold = {}, recorded = EMPTY } = {}) {
   };
 }
 
-/** Commit each made-up pack in its own git repository under extensions/example-org/<dir>, pinned in the required lock. */
-function addPacks(at, packs) {
+/**
+ * Commit each made-up pack in its own git repository under extensions/example-org/<dir>, pinned in the required lock.
+ * `devOnly` names packs pinned only for development (the dev lock and `cinatra.devExtensions`) that are not checked out.
+ */
+function addPacks(at, packs, devOnly = []) {
   const pins = [];
   for (const [dir, { oas = flow(), manifest = {} }] of Object.entries(packs)) {
     const name = `@example-org/${dir}`;
@@ -68,19 +72,20 @@ function addPacks(at, packs) {
     pins.push({ packageName: name, resolvedSha: git(base, "rev-parse", "HEAD") });
   }
   writeFile(join(at, "cinatra-required-extensions.lock.json"), { packages: pins });
-  writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: [] });
-  writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: Object.fromEntries(pins.map((p) => [p.packageName, "https://example.invalid/x.git"])) } });
+  const devPins = devOnly.map((dir) => ({ packageName: `@example-org/${dir}`, resolvedSha: "a".repeat(40) }));
+  writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: devPins });
+  writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: Object.fromEntries([...pins, ...devPins].map((p) => [p.packageName, "https://example.invalid/x.git"])) } });
 }
 
-function makeRoot({ packs = { "plain-agent": {} }, ...files } = {}) {
+function makeRoot({ packs = { "plain-agent": {} }, devOnly = [], ...files } = {}) {
   const at = mkdtempSync(join(tmpdir(), "agent-confirmation-switch-"));
   roots.push(at);
   for (const [rel, value] of Object.entries(treeFiles(files))) writeFile(join(at, rel), value);
-  addPacks(at, packs);
+  addPacks(at, packs, devOnly);
   return at;
 }
 
-const check = (opts) => runCheck({ repoRoot: makeRoot(opts), env: envWithoutBase() });
+const check = ({ requiredOnly, ...opts } = {}) => runCheck({ repoRoot: makeRoot(opts), env: envWithoutBase(), requiredOnly });
 const text = (r) => r.lines.join("\n");
 
 // A hold file that reads a made-up key off the agent's flow block.
@@ -104,6 +109,13 @@ describe("the reads of an agent's declarations in a hold file", () => {
     expect(reads("const { quiet, loud: x } = pkg.cinatra;")).toEqual(["cinatra.loud", "cinatra.quiet"]);
   });
 
+  it("finds a key read through a variable that holds the block behind `&&`, and a key named `cinatra` off a block", () => {
+    // red-first-expect: agent-confirmation-switch-gate
+    expect(reads("const block = comp.metadata && comp.metadata.cinatra; const a = block.skipConfirmation;")).toEqual(["cinatra.skipConfirmation"]);
+    expect(reads("const inner = comp.metadata.cinatra.cinatra;")).toEqual(["cinatra.cinatra"]);
+    expect(reads("const c = comp.metadata.cinatra; const inner = c.cinatra;")).toEqual(["cinatra.cinatra"]);
+  });
+
   it("finds a field read off the agent's stored template, also through a variable and the reader's own call", () => {
     // red-first-expect: agent-confirmation-switch-gate
     expect(reads("const t = await readAgentTemplateById(id); if (t?.confirmOff) {}")).toEqual(["template.confirmOff"]);
@@ -114,6 +126,11 @@ describe("the reads of an agent's declarations in a hold file", () => {
 
   it("does not count a promise method on the reader's call, a field that names the agent, or code that reads no declaration", () => {
     expect(reads("const t = await readAgentTemplateById(id).catch(() => null); const n = t?.name; const p = t?.packageName;")).toEqual([]);
+    // red-first-expect: agent-confirmation-switch-gate
+    expect(reads("const pending = readAgentTemplateById(id); const t = await pending.catch(() => null); const n = t?.name;")).toEqual([]);
+    expect(reads("const pending = readAgentTemplateById(id); pending.then(() => 1).finally(() => 2);")).toEqual([]);
+    // Awaited, the variable holds the template: its fields are reads.
+    expect(reads("const pending = readAgentTemplateById(id); const t = await pending; const r = t.publishRows;")).toEqual(["template.publishRows"]);
     expect(reads("if (template.sourceType !== 'internal') throw new Error('x'); const u = template.id;")).toEqual([]);
     expect(reads(NO_READ)).toEqual([]);
     expect(reads("import { x } from '@cinatra-ai/mcp-server/obo-ceiling'; const r = ctx.runId;")).toEqual([]);
@@ -190,25 +207,82 @@ describe("the check over a tree", () => {
 
   it("against the base branch a new entry fails, a removed one passes", () => {
     // red-first-expect: agent-confirmation-switch-gate
-    const files = (recorded) => treeFiles({ hold: { [BOUNDARY]: READS_SKIP }, recorded });
-    const run = (base, head) => {
-      const f = makeFloorRepo({ base: { ...files(base), "scripts/audit/agent-confirmation-switch-gate.mjs": "// the check\n" }, head: files(head) });
+    const files = (recorded, hold = { [BOUNDARY]: READS_SKIP }) => treeFiles({ hold, recorded });
+    const run = (base, head, headHold) => {
+      const f = makeFloorRepo({ base: { ...files(base), "scripts/audit/agent-confirmation-switch-gate.mjs": "// the check\n" }, head: files(head, headHold) });
       roots.push(f.root);
       addPacks(f.root, { "plain-agent": {} });
       return runCheck({ repoRoot: f.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
     };
     const grown = run(EMPTY, { ...EMPTY, holdReads: [SKIP_READ] });
     expect(grown.ok).toBe(false);
-    expect(text(grown)).toContain(`holdReads ${BOUNDARY} :: cinatra.skipConfirmation (new)`);
+    expect(text(grown)).toContain(`holdReads ${BOUNDARY} :: cinatra.skipConfirmation -> skipConfirmation (new)`);
     const held = run({ ...EMPTY, holdReads: [SKIP_READ] }, { ...EMPTY, holdReads: [SKIP_READ] });
     expect(held.ok, text(held)).toBe(true);
+    // The read leaves core's hold and its entry leaves the list: a shrink passes.
+    const removed = run({ ...EMPTY, holdReads: [SKIP_READ] }, EMPTY, {});
+    expect(removed.ok, text(removed)).toBe(true);
+  }, 120_000);
+});
+
+describe("a recorded read keeps its meaning", () => {
+  const ROWS_READ = { file: CARD, read: "template.publishRows", key: "publishRows", issue: "cinatra#2" };
+  const ROWS_AGENT = { pack: "@example-org/rows-agent", file: "cinatra/oas.json", key: "publishRows", issue: "cinatra#2" };
+  const READS_ROWS = "const t = await readAgentTemplateById(id); export const rows = t?.publishRows;\n";
+
+  it("a changed key of a recorded read is a removal plus a new entry against the base", () => {
+    // red-first-expect: agent-confirmation-switch-gate
+    expect(recordedGrowth({ ...EMPTY, holdReads: [ROWS_READ] }, { ...EMPTY, holdReads: [{ ...ROWS_READ, key: "renamedRows" }] })).toEqual([
+      `holdReads ${CARD} :: template.publishRows -> renamedRows (new)`,
+    ]);
+  });
+
+  it("remapping the read and dropping the agent's entry fails: the agent still declares the field the hold reads", () => {
+    // red-first-expect: agent-confirmation-switch-gate
+    const files = (recorded) => treeFiles({ hold: { [CARD]: READS_ROWS }, recorded });
+    const f = makeFloorRepo({
+      base: { ...files({ ...EMPTY, holdReads: [ROWS_READ], agents: [ROWS_AGENT] }), "scripts/audit/agent-confirmation-switch-gate.mjs": "// the check\n" },
+      head: files({ ...EMPTY, holdReads: [{ ...ROWS_READ, key: "renamedRows" }] }),
+    });
+    roots.push(f.root);
+    addPacks(f.root, { "rows-agent": { oas: flow({ publishRows: [{ label: "To", input: "to" }] }) } });
+    const r = runCheck({ repoRoot: f.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`holdReads ${CARD} :: template.publishRows -> renamedRows (new)`);
+    expect(text(r)).toContain("+ @example-org/rows-agent :: cinatra/oas.json :: publishRows");
+  }, 120_000);
+
+  it("a cinatra read must stand for its own key, and a read is recorded once", () => {
+    const wrongKey = check({ recorded: { ...EMPTY, holdReads: [{ ...SKIP_READ, key: "other" }] } });
+    expect(text(wrongKey)).toContain('reads cinatra.skipConfirmation, so its key is "skipConfirmation"');
+    const twice = check({ recorded: { ...EMPTY, holdReads: [{ file: CARD, read: "template.x", key: "x", issue: "cinatra#1" }, { file: CARD, read: "template.x", key: "y", issue: "cinatra#1" }] } });
+    expect(text(twice)).toContain(`records ${CARD} :: template.x a second time`);
+  }, 120_000);
+});
+
+describe("every pinned pack is read", () => {
+  it("a pack pinned only for development that is not checked out fails, by name", () => {
+    // red-first-expect: agent-confirmation-switch-gate
+    const r = check({ devOnly: ["absent-agent"] });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("a pinned pack is not checked out");
+    expect(text(r)).toContain("! @example-org/absent-agent");
+  }, 120_000);
+
+  it("in the tree pruned to the required extensions it is named as not read", () => {
+    const r = check({ devOnly: ["absent-agent"], requiredOnly: true });
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toContain("not read (the tree holds only the required extensions; pinned only for development): @example-org/absent-agent.");
   }, 120_000);
 });
 
 describe("the real tree", () => {
   it("the check passes over core's hold and every pinned agent (the test of record)", () => {
-    const r = runCheck({ repoRoot: REPO_ROOT, env: process.env });
+    // In the tree pruned to the required extensions, the packs pinned only for development are removed on purpose.
+    const requiredOnly = requiredOnlyTree();
+    const r = runCheck({ repoRoot: REPO_ROOT, env: process.env, requiredOnly });
     expect(r.ok, text(r)).toBe(true);
     expect(r.counts.packsRead).toBeGreaterThan(0);
+    if (!requiredOnly) expect(r.counts.packsRead, text(r)).toBe(r.counts.pinned);
   }, 300_000);
 });

@@ -1948,21 +1948,26 @@ agents' declarations of a key that the hold reads. It keeps no word list.
     `packages/agents/src/publish-decision-actions.ts` (the publish hold) and
     `packages/agents/src/publish-decision-card-core.ts` (the publish card). A
     read is a property read, by name or by a string key, off the agent's
-    `cinatra` block (`metadata.cinatra.<key>`, `cinatra.<key>`, a same-file
-    variable that holds the block, a destructuring of it), or off the agent's
+    `cinatra` block (`metadata.cinatra.<key>`, `cinatra.<key>`, any key with
+    `cinatra` included, a same-file variable that holds the block, also through
+    `?:`, `??`, `||` and `&&`, a destructuring of it), or off the agent's
     stored template, which core compiles from the flow and the manifest
     (`template.<field>`, a same-file variable that holds
     `readAgentTemplateById(...)`, that call itself, a destructuring). The
     template fields `id`, `name`, `packageName` and `sourceType` name the
     agent or where it runs and are not items; `then`, `catch` and `finally` on
-    the reader's call read no field.
+    the reader's call, or on a variable that holds the call without an await,
+    read no field.
   - The pinned agents: both extension locks and `cinatra.devExtensions`, each
     pack at its pinned commit: the top-level keys of `package.json#cinatra` and
     the keys of `metadata.cinatra` on every node of each `cinatra/*.json` whose
-    root is a Flow. A key is an item when core's hold reads it: a
-    `cinatra.<key>` read names it; a template field read names the agent key
-    its list entry records (`template.publishingSteps` stands for
-    `publishes`).
+    root is a Flow. A key is an item when core's hold reads it: each read
+    names its own key (a template field by its own name), and a recorded
+    template read also names the agent key its list entry records
+    (`template.publishingSteps` stands for `publishes`). Every pinned pack is
+    read: a pack that is not checked out fails by name. Only the run in the
+    tree pruned to the required extensions (the required-only root suite,
+    through its signal) names a pack pinned only for development as not read.
 - **The list.** `scripts/audit/agent-confirmation-switch-gate.recorded.json`:
   `holdReads` (`{ file, read, key, issue }`) and `agents`
   (`{ pack, file, key, issue }`). On main when the check landed: the publish
@@ -1971,7 +1976,10 @@ agents' declarations of a key that the hold reads. It keeps no word list.
   All are recorded under cinatra#6472, which removes the declared publishing
   steps and core's code that exists only for them. The list only shrinks: an
   item not on it fails, a listed item that is gone fails until its entry is
-  removed, and against the base a new entry fails.
+  removed, and against the base a new entry fails. A hold read is compared
+  with the base together with the agent key it stands for, so a changed
+  meaning is a removal plus a new entry. A `cinatra.<key>` read stands for
+  its own key, and a read is recorded once.
 - **Stated limits.** A read is found in the three files only, in the forms
   above. A value carried from an agent's declaration through another module
   (an argument, a run option, the MCP request frame) into the hold is not
@@ -1991,9 +1999,10 @@ agents' declarations of a key that the hold reads. It keeps no word list.
   `src/lib/extension-host-context.ts`; `packages/agents/src/run-action-decision-consumption.ts`
   and `packages/agents/src/publish-decision-store.ts`, which read the run's
   bound flow.
-- **An absent pack.** A pack pinned only for development that is not checked
-  out is named; a pack of the required lock that is missing is a scanner
-  error.
+- **An absent pack.** A pack of the required lock that is missing is a
+  scanner error. A pack pinned only for development that is missing fails the
+  check by name, except in the required-only root suite, where it is named as
+  not read.
 - **Where it runs.** In the root vitest suite (`pnpm test:root`) through its
   test of record `scripts/audit/__tests__/agent-confirmation-switch-gate.test.mjs`.
   On a pull request's run the list is compared with the base through the floor

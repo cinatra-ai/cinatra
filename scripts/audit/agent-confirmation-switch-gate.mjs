@@ -12,19 +12,26 @@
  *   (a) CORE'S HOLD. The files of the hold (HOLD_FILES) are parsed with the
  *       TypeScript parser. A read of an agent's declaration is a property read
  *       off the agent's `cinatra` block (`metadata.cinatra.<key>`,
- *       `cinatra.<key>`, `cinatra["<key>"]`, a same-file variable that holds the
- *       block, a destructuring of it) or off the agent's stored template, which
- *       core compiles from the flow and the manifest (`template.<field>`, a
- *       same-file variable that holds `readAgentTemplateById(...)`, the call
+ *       `cinatra.<key>`, `cinatra["<key>"]`, any key, `cinatra` included; a
+ *       same-file variable that holds the block, also through `?:`, `??`, `||`
+ *       and `&&`; a destructuring of it) or off the agent's stored template,
+ *       which core compiles from the flow and the manifest (`template.<field>`,
+ *       a same-file variable that holds `readAgentTemplateById(...)`, the call
  *       itself, a destructuring). A template field that only names the agent or
  *       where it runs (IDENTITY_TEMPLATE_FIELDS) decides nothing about a hold and
- *       is not an item. Every other read is an item.
+ *       is not an item; neither is `then`, `catch` or `finally` on the reader's
+ *       call or on a variable that holds the call without an await. Every other
+ *       read is an item.
  *   (b) THE PINNED AGENTS. Every pinned pack (both locks and
  *       `cinatra.devExtensions`), read at the lock's pinned commit: the
  *       top-level keys of `package.json#cinatra` and the keys of
  *       `metadata.cinatra` on every node of each `cinatra/*.json` flow (a file
- *       whose root is a Flow). A key that core's hold reads (the keys of the
- *       items of (a)) is an item: pack, file, key.
+ *       whose root is a Flow). A key that core's hold reads (the name of each
+ *       read of (a), and the agent key a recorded template read stands for) is
+ *       an item: pack, file, key. Every pinned pack must be read: a pack that is
+ *       not checked out fails by name, except in the tree pruned to the required
+ *       extensions (`requiredOnly`), where a pack pinned only for development is
+ *       named as not read.
  *
  * KNOWN CASES. The items on main when the check landed are recorded in
  * RECORDED_REL, each with the issue whose work removes it: core's publish card
@@ -33,7 +40,8 @@
  * it fails, a listed item that is gone fails until its entry is removed, and
  * against the base branch (scripts/audit/lib/floor-base-guard.mjs,
  * AGENT_CONFIRMATION_SWITCH_BASE, else the pull request's base branch) a new
- * entry fails.
+ * entry fails. A hold read is recorded with the agent key it stands for, so a
+ * changed meaning is a removal plus a new entry.
  *
  * STATED LIMITS (review standard: a check catches what an ordinary change does).
  * A read is found in the hold files only, by the forms above. A value carried
@@ -123,16 +131,32 @@ function callsTemplateReader(e) {
   return false;
 }
 
-/** The values an initializer may yield: itself, both arms of a conditional, both sides of `??` and `||`. */
-function yielded(e) {
-  e = unwrap(e);
+const LOGICAL = new Set([ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken]);
+
+/** The values an expression may yield: itself, both arms of a conditional, both sides of `??`, `||` and `&&`. `strip` unwraps each. */
+function yieldedWith(e, strip) {
+  e = strip(e);
   if (!e) return [];
-  if (ts.isConditionalExpression(e)) return [...yielded(e.whenTrue), ...yielded(e.whenFalse)];
-  if (ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || e.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
-    return [...yielded(e.left), ...yielded(e.right)];
-  }
+  if (ts.isConditionalExpression(e)) return [...yieldedWith(e.whenTrue, strip), ...yieldedWith(e.whenFalse, strip)];
+  if (ts.isBinaryExpression(e) && LOGICAL.has(e.operatorToken.kind)) return [...yieldedWith(e.left, strip), ...yieldedWith(e.right, strip)];
   return [e];
 }
+const yielded = (e) => yieldedWith(e, unwrap);
+
+/** Like unwrap, but an `await` stays: what is left of `readAgentTemplateById(...)` without one is a promise. */
+const unwrapKeepAwait = (e) => {
+  while (
+    e &&
+    (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e) ||
+      (ts.isSatisfiesExpression && ts.isSatisfiesExpression(e)) || ts.isTypeAssertionExpression(e))
+  ) e = e.expression;
+  return e;
+};
+/** The reader's call itself, not awaited: a promise of the template. */
+const isReaderPromise = (e) => {
+  e = unwrapKeepAwait(e);
+  return !!e && ts.isCallExpression(e) && callsTemplateReader(e);
+};
 
 /**
  * The reads of an agent's declarations in one hold file: sorted unique strings
@@ -147,6 +171,14 @@ export function holdReadsOf(text, file) {
     if (!e) return false;
     if (ts.isIdentifier(e)) return blockAliases.has(e.text);
     return isAccess(e) && accessName(e) === "cinatra";
+  };
+  // A variable that holds the reader's call without an await holds a promise: its then/catch/finally read no field.
+  const promiseAliases = new Set();
+  const isPromise = (e) => {
+    e = unwrapKeepAwait(e);
+    if (!e) return false;
+    if (ts.isIdentifier(e)) return promiseAliases.has(e.text);
+    return isReaderPromise(e);
   };
   const isTemplate = (e) => {
     e = unwrap(e);
@@ -174,6 +206,10 @@ export function holdReadsOf(text, file) {
         templateAliases.add(d.name.text);
         changed = true;
       }
+      if (!promiseAliases.has(d.name.text) && yieldedWith(d.initializer, unwrapKeepAwait).some(isPromise)) {
+        promiseAliases.add(d.name.text);
+        changed = true;
+      }
     }
   }
   const reads = new Set();
@@ -195,10 +231,11 @@ export function holdReadsOf(text, file) {
   const walk = (n) => {
     if (isAccess(n)) {
       const name = accessName(n);
-      if (name !== null && name !== "cinatra") {
+      if (name !== null) {
+        // Any key read off a recognised block, a key named `cinatra` included.
         if (isBlock(n.expression)) record("cinatra", name);
-        // A promise's own methods on the reader's call (`readAgentTemplateById(...).catch(...)`) read no field.
-        else if (isTemplate(n.expression) && !(PROMISE_METHODS.has(name) && ts.isCallExpression(n.expression))) record("template", name);
+        // A promise's own methods on the reader's call or on a variable that holds it read no field.
+        else if (isTemplate(n.expression) && !(PROMISE_METHODS.has(name) && isPromise(n.expression))) record("template", name);
       }
     }
     ts.forEachChild(n, walk);
@@ -249,8 +286,9 @@ export function scanAgents(root, holdKeys) {
   const required = requiredNames(root);
   const items = [];
   const notRead = [];
-  const counts = { packsRead: 0, flowsRead: 0 };
-  for (const { name, sha } of pinnedPacks(root)) {
+  const packs = pinnedPacks(root);
+  const counts = { pinned: packs.length, packsRead: 0, flowsRead: 0 };
+  for (const { name, sha } of packs) {
     if (!existsSync(join(root, "extensions", name.slice(1)))) {
       if (required.has(name)) throw new ScannerError(`the pack ${name} is pinned by ${REQUIRED_LOCK} and is not checked out`);
       notRead.push(name);
@@ -275,7 +313,10 @@ export function scanAgents(root, holdKeys) {
 // ---------------------------------------------------------------------------
 // THE RECORDED LIST
 
+/** A hold read as the code holds it (file and read). */
 const holdKey = (e) => `${e.file} :: ${e.read}`;
+/** A recorded hold read with its meaning (the agent key it stands for): a changed meaning is a removal plus an addition. */
+const holdEntryKey = (e) => `${e.file} :: ${e.read} -> ${e.key}`;
 const agentKey = (e) => `${e.pack} :: ${e.file} :: ${e.key}`;
 
 /** What is wrong with the shape of the recorded list (one line each). */
@@ -287,7 +328,14 @@ export function dataProblems(recorded) {
   recorded.holdReads.forEach((e, i) => {
     if (!isPlainObject(e) || typeof e.file !== "string" || typeof e.read !== "string" || typeof e.key !== "string") out.push(`holdReads[${i}] needs file, read and key (strings)`);
     else if (!/^(cinatra|template)\.[^.]+$/.test(e.read)) out.push(`holdReads[${i}] read ${JSON.stringify(e.read)} is not cinatra.<key> or template.<field>`);
+    else if (e.read.startsWith("cinatra.") && e.key !== e.read.slice("cinatra.".length)) out.push(`holdReads[${i}] reads ${e.read}, so its key is ${JSON.stringify(e.read.slice("cinatra.".length))}`);
     if (!isPlainObject(e) || typeof e.issue !== "string" || !ISSUE_RE.test(e.issue)) out.push(`holdReads[${i}] names no issue (cinatra#<n>)`);
+  });
+  const seen = new Set();
+  recorded.holdReads.forEach((e, i) => {
+    if (!isPlainObject(e)) return;
+    if (seen.has(holdKey(e))) out.push(`holdReads[${i}] records ${holdKey(e)} a second time`);
+    seen.add(holdKey(e));
   });
   recorded.agents.forEach((e, i) => {
     if (!isPlainObject(e) || typeof e.pack !== "string" || typeof e.file !== "string" || typeof e.key !== "string") out.push(`agents[${i}] needs pack, file and key (strings)`);
@@ -299,7 +347,7 @@ export function dataProblems(recorded) {
 /** The growth of the recorded list against the base's copy: an entry the base does not hold. */
 export function recordedGrowth(base, head) {
   const out = [];
-  for (const [s, keyOf] of [["holdReads", holdKey], ["agents", agentKey]]) {
+  for (const [s, keyOf] of [["holdReads", holdEntryKey], ["agents", agentKey]]) {
     if (isPlainObject(base) && !Array.isArray(base[s])) continue;
     const have = new Set((isPlainObject(base) && Array.isArray(base[s]) ? base[s] : []).map(keyOf));
     for (const e of Array.isArray(head?.[s]) ? head[s] : []) if (!have.has(keyOf(e))) out.push(`${s} ${keyOf(e)} (new)`);
@@ -307,15 +355,18 @@ export function recordedGrowth(base, head) {
   return out.sort();
 }
 
-/** The keys core's hold reads: each `cinatra.<key>` read, and the agent key each recorded template read stands for. */
+/**
+ * The keys core's hold reads: the name of every read (`cinatra.<key>`, and a
+ * template field by its own name), and the agent key each recorded template
+ * read stands for.
+ */
 export function holdKeysOf(found, recorded) {
   const keys = new Set();
   const byRead = new Map(recorded.holdReads.map((e) => [holdKey(e), e.key]));
   for (const f of found) {
-    const [kind, name] = f.read.split(".");
-    if (kind === "cinatra") keys.add(name);
+    keys.add(f.read.slice(f.read.indexOf(".") + 1));
     const listed = byRead.get(holdKey(f));
-    keys.add(listed ?? name);
+    if (listed !== undefined) keys.add(listed);
   }
   return keys;
 }
@@ -323,8 +374,14 @@ export function holdKeysOf(found, recorded) {
 // ---------------------------------------------------------------------------
 // THE CHECK
 
-/** Run the check. Returns `{ ok, lines, counts }`; a failure line starts with `[agent-confirmation-switch] FAIL`. */
-export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
+/**
+ * Run the check. Returns `{ ok, lines, counts }`; a failure line starts with
+ * `[agent-confirmation-switch] FAIL`. Every pinned pack must be read: a pack
+ * that is not checked out fails, by name. Only `requiredOnly` (the caller runs
+ * in the tree pruned to the required extensions, where the packs pinned only
+ * for development are removed on purpose) names those packs as not read instead.
+ */
+export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly = false } = {}) {
   const lines = [];
   const fail = (title, items, mark) => {
     if (!items.length) return;
@@ -383,7 +440,8 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   fail(`a pinned agent declares a key that core's hold reads and that is not on the list. ${WHAT_TO_DO}`, [...foundAgents].filter((k) => !listedAgents.has(k)), "+");
   fail(`a listed read is gone from core's hold (remove its entry from ${RECORDED_REL}; the list only shrinks)`, [...listedHold].filter((k) => !foundHold.has(k)), "-");
   fail(`a listed agent no longer declares the key (remove its entry from ${RECORDED_REL}; the list only shrinks)`, [...listedAgents].filter((k) => !foundAgents.has(k)), "-");
-  if (agents.notRead.length) lines.push(`${TAG} not read (not checked out, pinned only for development): ${agents.notRead.join(", ")}.`);
+  if (agents.notRead.length && requiredOnly) lines.push(`${TAG} not read (the tree holds only the required extensions; pinned only for development): ${agents.notRead.join(", ")}.`);
+  else fail("a pinned pack is not checked out, so its declarations are not read (run `node scripts/ci/sync-dev-extensions.mjs --pinned --shallow`)", agents.notRead, "!");
 
   const ok = guardOk && !lines.some((l) => l.startsWith(`${TAG} FAIL`));
   const counts = { ...agents.counts, holdFiles: HOLD_FILES.length, holdReads: hold.length, agentItems: agents.items.length, recorded: recorded.holdReads.length + recorded.agents.length };
@@ -392,7 +450,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
       `packs read ${counts.packsRead}, flows read ${counts.flowsRead}, declarations of a read key ${counts.agentItems}; recorded ${counts.recorded}. ` +
       `See scripts/audit/extension-coupling-gates.md (${ISSUE}).`,
   );
-  return { ok, lines, counts, hold, agents: agents.items };
+  return { ok, lines, counts, hold, agents: agents.items, notRead: agents.notRead };
 }
 
 /** The items found, as list entries (`--census`); a recorded entry keeps its key and issue. */
