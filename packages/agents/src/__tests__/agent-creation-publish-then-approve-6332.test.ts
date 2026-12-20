@@ -25,6 +25,7 @@ import path from "node:path";
 const state = vi.hoisted(() => ({
   rows: new Map<string, Record<string, unknown>>(),
   metadata: new Map<string, unknown>(),
+  config: {} as Record<string, unknown>,
   seq: 0,
   registryUrl: "",
   token: "fixture-token" as string | null,
@@ -93,10 +94,16 @@ vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
 vi.mock("@/lib/authz/audit", () => ({ logAuditEventStrict: vi.fn(async () => ({ id: "audit" })) }));
 vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/database")>()),
-  readConnectorConfigFromDatabase: vi.fn(() => ({ allowSelfApproval: false })),
+  readConnectorConfigFromDatabase: vi.fn(() => state.config),
   readMetadataValueFromDatabase: vi.fn((k: string, d: unknown) => (state.metadata.has(k) ? state.metadata.get(k) : d)),
   writeMetadataValueIfAbsentToDatabase: vi.fn((k: string, v: unknown) => {
     if (!state.metadata.has(k)) state.metadata.set(k, v);
+  }),
+  readRawMetadataStringFromDatabase: vi.fn((k: string) => (state.metadata.has(k) ? JSON.stringify(state.metadata.get(k)) : null)),
+  compareAndSwapMetadataValueFromDatabase: vi.fn((k: string, v: unknown, expectedRaw: string) => {
+    if (!state.metadata.has(k) || JSON.stringify(state.metadata.get(k)) !== expectedRaw) return false;
+    state.metadata.set(k, v);
+    return true;
   }),
   isAgentCreationPinActive: vi.fn(() => false),
 }));
@@ -335,7 +342,8 @@ describe("agent creation: built in a private folder, published under `proposed`,
     vi.clearAllMocks();
     state.rows.clear();
     state.metadata.clear();
-    // The limits' holds live in this process (a blocked filing keeps its review run).
+    state.config = { allowSelfApproval: false };
+    // The limits' holds live in this process; a refused filing's run is kept in the metadata store.
     globalThis.__cinatraAgentCreationInFlight?.clear();
     state.token = "fixture-token";
     registry.packages.clear();
@@ -462,6 +470,12 @@ describe("agent creation: built in a private folder, published under `proposed`,
   };
   const reviewWith = (report: { blockers?: unknown[]; warnings?: unknown[] }) =>
     reviewMock.handleAgentCreationReview.mockResolvedValue({ blockers: [], warnings: [], suggestions: [], findings: [], ...report } as never);
+  // The refused filings' review runs of one author, as the metadata store keeps them.
+  const blockedRunsOf = (actor: Record<string, unknown>) =>
+    (state.metadata.get(
+      `agent_creation_blocked_review_runs:${JSON.stringify([actor.organizationId, actor.userId])}`,
+    ) ?? []) as string[];
+  const heldCalls = () => globalThis.__cinatraAgentCreationInFlight?.size ?? 0;
 
   it("a proposal whose creation review found a blocker of its fixed rule check is not filed: no row, no notification, nothing published", async () => {
     reviewWith({ blockers: [ruleBlocker] });
@@ -480,6 +494,29 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
     expect(registry.puts).toEqual([]);
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+    // Each refused review run is kept in the shared metadata store, none only in this process.
+    expect(blockedRunsOf(author)).toHaveLength(1);
+    expect(blockedRunsOf(admin)).toHaveLength(1);
+    expect(heldCalls()).toBe(0);
+  });
+
+  it("a refused filing's review run still counts after a restart: the review limit then refuses the next proposal", async () => {
+    state.config = { allowSelfApproval: false, maxReviewsPerAuthorPerWindow: 1 };
+    reviewWith({ blockers: [ruleBlocker] });
+
+    const blocked = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    expect(blocked.code).toBe("review_blocked");
+
+    // A fresh process: no hold of this process is left.
+    globalThis.__cinatraAgentCreationInFlight = undefined;
+    reviewWith({});
+    const next = (await propose(proposal("lantern-notes-agent", "0.1.0"), author)) as Answer & { limit?: string };
+
+    expect(next.code).toBe("agent_creation_limit_reached");
+    expect(next.limit).toBe("maxReviewsPerAuthorPerWindow");
+    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
+    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
+    expect(registry.puts).toEqual([]);
   });
 
   it("a proposal with warnings and review-agent advice only is filed and published", async () => {
@@ -515,6 +552,8 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(state.rows.get(id)!.status).toBe("rejected");
     expect(Object.keys(packument("@fixture-ns/lantern-notes-agent")!.versions)).toEqual(["0.1.0"]);
     expect(createNotificationForRecipient).not.toHaveBeenCalled();
+    expect(blockedRunsOf(author)).toHaveLength(1);
+    expect(heldCalls()).toBe(0);
 
     reviewWith({});
     const edited = await edit("0.2.0");
