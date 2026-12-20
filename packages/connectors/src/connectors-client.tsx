@@ -114,9 +114,12 @@ function PairedConnectorLogo({ brand, icon }: { brand: string; icon: ReactNode }
           `text-muted-foreground` arrow would turn light in the dark palette. */}
       <ArrowLeftRight className="size-4 text-brand-navy/60" aria-hidden="true" />
       {/* Cinatra mark renders in brand mustard (the app-icon treatment) rather
-          than the default ink. `CinatraLogo` fills with currentColor, so the
-          `text-brand-mustard` token is sufficient and stays scoped to the card. */}
-      <CinatraLogo className="size-5 text-brand-mustard" />
+          than the default ink, where the palette defines a real mustard: the
+          retro pack. The neutral packs set `--brand-mustard` to the page's
+          foreground, which is near-white in dark mode, and the tile stays white
+          there, so the mark takes the tile's own navy ink instead, the same ink
+          the arrow beside it uses. `CinatraLogo` fills with currentColor. */}
+      <CinatraLogo className="size-5 text-brand-navy [[data-theme=retro]_&]:text-brand-mustard" />
     </div>
   );
 }
