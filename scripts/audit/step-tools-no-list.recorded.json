@@ -10,23 +10,7 @@
       "issue": "cinatra#6431"
     },
     {
-      "item": "@cinatra-ai/blog-draft-writer-agent: cinatra/oas.json write",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/blog-idea-generator-agent: cinatra/oas.json generate",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/blog-image-prompt-agent: cinatra/oas.json generate",
-      "issue": "cinatra#6431"
-    },
-    {
       "item": "@cinatra-ai/blog-linkedin-publish-agent: cinatra/oas.json publish",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/blog-linkedin-writer-agent: cinatra/oas.json write",
       "issue": "cinatra#6431"
     },
     {
@@ -39,10 +23,6 @@
     },
     {
       "item": "@cinatra-ai/blog-pipeline-agent: cinatra/oas.json blog-linkedin-writer-agent__write",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/code-reviewer-agent: cinatra/oas.json review",
       "issue": "cinatra#6431"
     },
     {
@@ -63,14 +43,6 @@
     },
     {
       "item": "@cinatra-ai/drupal-agent: cinatra/oas.json read_node",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/email-drafting-agent: cinatra/oas.json draft",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/email-follow-up-agent: cinatra/oas.json followup",
       "issue": "cinatra#6431"
     },
     {
@@ -99,22 +71,6 @@
     },
     {
       "item": "@cinatra-ai/media-feed-lister-agent: cinatra/oas.json list",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/media-transcript-agent: cinatra/oas.json call_bridge",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/planner-agent: cinatra/oas.json review",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/security-reviewer-agent: cinatra/oas.json review",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/web-scrape-agent: cinatra/oas.json extract",
       "issue": "cinatra#6431"
     },
     {
