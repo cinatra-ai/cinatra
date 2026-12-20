@@ -5065,6 +5065,76 @@ class PublishGateError(ValueError):
     """A publishing-step declaration the loader refuses to mount."""
 
 
+# cinatra#6415 — a step its agent declared optional (`metadata.cinatra.optional`).
+# The compiler checks the declaration (checkOptionalSteps in packages/agents/src/validate-oas-runtime-invariants.ts);
+# the loader will wrap such a step in the runtime library's catch node (stage
+# 2), using ids and keys with this prefix. Until then it refuses to mount a
+# flow that declares one, so no agent can declare it and silently keep the
+# stop-the-run behaviour.
+OPTIONAL_STEP_ID_PREFIX = "cinatra_optional_"
+_CATCH_NODE_KINDS = ("PluginCatchExceptionNode", "CatchExceptionNode")
+
+
+class OptionalStepError(ValueError):
+    """An optional-step declaration, or a catch construct, the loader refuses to mount."""
+
+
+def _refuse_optional_steps(doc: Any, label: str) -> None:
+    """cinatra#6415 stage 1 — refuse what only the loader's wrapping may write,
+    and every optional-step declaration, before anything else reads the flow.
+
+    Reached only through `_NESTING_KEYS` (a step's payload is never read). Raises
+    `OptionalStepError` with
+      - OPTIONAL_RESERVED: a catch node of the runtime library
+        (PluginCatchExceptionNode, CatchExceptionNode) or an id or a
+        `$referenced_components` key with the reserved prefix (the compiler's
+        OAS-RUNTIME-018);
+      - OPTIONAL_NOT_YET_SUPPORTED: a component that carries
+        `metadata.cinatra.optional` (stage 2 wraps it; until then the flow
+        does not mount).
+    The text names node ids only. Changes nothing.
+    """
+
+    def walk(node: Any, name: Optional[str]) -> None:
+        if isinstance(node, list):
+            for value in node:
+                walk(value, None)
+            return
+        if not isinstance(node, dict):
+            return
+        cid = node.get("id")
+        who = _quote_node_id(name if name is not None else cid)
+        if node.get("component_type") in _CATCH_NODE_KINDS:
+            raise OptionalStepError(
+                f"{label}: OPTIONAL_RESERVED: node {who} is a catch node of the runtime "
+                f"library; a flow does not write one (declare metadata.cinatra.optional on the step)"
+            )
+        for candidate in (name, cid):
+            if isinstance(candidate, str) and candidate.startswith(OPTIONAL_STEP_ID_PREFIX):
+                raise OptionalStepError(
+                    f"{label}: OPTIONAL_RESERVED: node {_quote_node_id(candidate)} uses the "
+                    f"reserved prefix {OPTIONAL_STEP_ID_PREFIX!r}"
+                )
+        meta = node.get("metadata")
+        cinatra = meta.get("cinatra") if isinstance(meta, dict) else None
+        if isinstance(cinatra, dict) and "optional" in cinatra:
+            raise OptionalStepError(
+                f"{label}: OPTIONAL_NOT_YET_SUPPORTED: node {who} declares "
+                f"metadata.cinatra.optional; this runtime does not run optional steps yet, "
+                f"so the flow does not mount"
+            )
+        for key in _NESTING_KEYS:
+            child = node.get(key)
+            if key == "$referenced_components":
+                if isinstance(child, dict):
+                    for entry_name, entry in child.items():
+                        walk(entry, entry_name if isinstance(entry_name, str) else None)
+            else:
+                walk(child, None)
+
+    walk(doc, None)
+
+
 def _quote_node_id(value: Any) -> str:
     """A node id for an error or log text: repr-escaped (one line), cut at 120."""
     if not isinstance(value, str):
@@ -5433,6 +5503,9 @@ def _mount_one_sync(
     composed_sha256: Optional[str] = None
     injection_report: List[Dict[str, Any]] = []
     parsed_doc = json.loads(raw_text)
+    # cinatra#6415 — refuse an optional-step declaration (stage 1) and any catch
+    # construct the flow wrote itself, before any pass reads the document.
+    _refuse_optional_steps(parsed_doc, label)
     if isinstance(parsed_doc, dict):
         composed_doc, injection_report = inject_context_subflows(parsed_doc, label)
         if injection_report:
