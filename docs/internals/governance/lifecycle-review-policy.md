@@ -167,7 +167,8 @@ resolved when its seven-day expiry passed keeps its synthetic `expiry:<gateId>`
 fingerprint, which tells it apart from a person's decision.
 
 A checkpointed run parked behind a gate is released when that gate resolves by
-a human decision. A park whose policy was unevaluable always resumes at its own deadline, leaving the protected effect
+a human decision, after any length of time: a park that waits for a person's
+review decision has no deadline either. A park whose policy was unevaluable always resumes at its own deadline, leaving the protected effect
 in a terminal blocked state rather than an abandoned strand; a park that is still
 live may never be torn down without a resolution.
 
