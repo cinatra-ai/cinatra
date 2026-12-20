@@ -16,10 +16,11 @@ import { planPerArtifactReviewGates } from "@/lib/artifacts/artifact-review-targ
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { readSchemaFieldGate } from "../hitl-gate-submit";
 
-const { onInterruptSpy, gateIndexSpy } = vi.hoisted(() => {
+const { enrichSpy, onInterruptSpy, gateIndexSpy } = vi.hoisted(() => {
+  const enrichSpy = vi.fn(async (schema: unknown) => ({ ...(schema as object) }));
   const onInterruptSpy = vi.fn();
   const gateIndexSpy = vi.fn(async () => 0);
-  return { onInterruptSpy, gateIndexSpy };
+  return { enrichSpy, onInterruptSpy, gateIndexSpy };
 });
 
 vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
@@ -27,6 +28,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   return {
     ...actual,
     publishAgUiEvent: vi.fn(async () => undefined),
+    enrichSchemaWithResolvedData: enrichSpy,
     readLatestAgUiInterrupt: async () => {
       const last = onInterruptSpy.mock.calls.at(-1) as
         | [Record<string, unknown>, string, Record<string, unknown>, string, string?]
@@ -323,6 +325,7 @@ describe("cinatra#5291 — a pause is placed on the step of the node that paused
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.CINATRA_CONTEXT_ATTEST_KEY = KEY;
+    enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
     emitSpy.mockResolvedValue({ ok: true });
     decideSpy.mockImplementation(async (input: { targets: unknown }) => ({ review: true, targets: input.targets, reason: "review the declared work" }));
     storeMock.readRunPauseSteps.mockReset();

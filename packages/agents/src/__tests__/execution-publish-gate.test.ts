@@ -18,6 +18,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
   return {
     ...actual,
+    enrichSchemaWithResolvedData: vi.fn(async (schema: unknown) => ({ ...(schema as object) })),
     readLatestAgUiInterrupt: async () => {
       const last = onInterruptSpy.mock.calls.at(-1) as
         | [Record<string, unknown>, string, Record<string, unknown>, string, string?]

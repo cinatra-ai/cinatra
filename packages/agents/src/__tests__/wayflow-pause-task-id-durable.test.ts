@@ -11,15 +11,17 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // F1 and F2 drive the REAL `handleWayflowTaskState` with the mocks of
 // `wayflow-reentrant-gate-resolution.test.ts`.
 
-const { onInterruptSpy } = vi.hoisted(() => {
+const { enrichSpy, onInterruptSpy } = vi.hoisted(() => {
+  const enrichSpy = vi.fn(async (schema: unknown) => ({ ...(schema as object) }));
   const onInterruptSpy = vi.fn();
-  return { onInterruptSpy };
+  return { enrichSpy, onInterruptSpy };
 });
 
 vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
   return {
     ...actual,
+    enrichSchemaWithResolvedData: enrichSpy,
     // The park seam reads the emitted gate back through this reader before a run
     // may enter `pending_approval`. Serve it from the adapter spy: the suite
     // stays hermetic (no Redis) and still drives the real verification.

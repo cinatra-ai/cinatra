@@ -21,11 +21,12 @@ import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID
 import { GATE_KEYS_NOT_FROM_RUN_INPUTS } from "../gate-keys-not-from-run-inputs";
 import { PAUSE_POLICY_READ_WAITS_MS } from "../orchestrator-gate-predicate";
 
-const { onInterruptSpy, gateIndexSpy, publishSpy } = vi.hoisted(() => {
+const { enrichSpy, onInterruptSpy, gateIndexSpy, publishSpy } = vi.hoisted(() => {
+  const enrichSpy = vi.fn(async (schema: unknown) => ({ ...(schema as object) }));
   const onInterruptSpy = vi.fn();
   const gateIndexSpy = vi.fn(async () => 0);
   const publishSpy = vi.fn(async (..._args: unknown[]) => undefined);
-  return { onInterruptSpy, gateIndexSpy, publishSpy };
+  return { enrichSpy, onInterruptSpy, gateIndexSpy, publishSpy };
 });
 
 vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
@@ -33,6 +34,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   return {
     ...actual,
     publishAgUiEvent: publishSpy,
+    enrichSchemaWithResolvedData: enrichSpy,
     // The park seam reads the emitted gate back through this reader before a run
     // may enter `pending_approval`. Serve it from the adapter spy: the suite
     // stays hermetic (no Redis) and still drives the real verification.
@@ -290,6 +292,7 @@ describe("cinatra#3089 — an embedded review gate's marker follows the verified
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.CINATRA_CONTEXT_ATTEST_KEY = KEY;
+    enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
     emitSpy.mockResolvedValue({ ok: true });
     readGateSpy.mockResolvedValue(null);
     listGatesSpy.mockResolvedValue([]);

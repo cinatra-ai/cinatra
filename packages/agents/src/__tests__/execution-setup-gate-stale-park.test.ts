@@ -90,6 +90,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   return {
     ...actual,
     publishAgUiEvent: vi.fn(async () => undefined),
+    enrichSchemaWithResolvedData: vi.fn(async (schema: unknown) => ({ ...(schema as object) })),
     readLatestAgUiInterrupt: readLatestAgUiInterruptMock,
     DualAdapterDispatch: class MockDualAdapterDispatch {
       onInterrupt = vi.fn();

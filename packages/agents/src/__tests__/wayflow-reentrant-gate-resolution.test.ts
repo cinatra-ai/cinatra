@@ -20,15 +20,17 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // resolver is module-internal); `onInterrupt`'s 2nd arg is the resolved
 // xRenderer id.
 
-const { onInterruptSpy } = vi.hoisted(() => {
+const { enrichSpy, onInterruptSpy } = vi.hoisted(() => {
+  const enrichSpy = vi.fn(async (schema: unknown) => ({ ...(schema as object) }));
   const onInterruptSpy = vi.fn();
-  return { onInterruptSpy };
+  return { enrichSpy, onInterruptSpy };
 });
 
 vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
   return {
     ...actual,
+    enrichSchemaWithResolvedData: enrichSpy,
     // The park seam reads the emitted gate back through this reader before a run
     // may enter `pending_approval`. Serve it from the adapter spy: the suite
     // stays hermetic (no Redis) and still drives the real verification.
@@ -222,6 +224,7 @@ function resolvedRendererFor(callIndex: number): string {
 describe("execution.ts — single re-entrant gate resolution (#1625 contract (1))", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
     a2aMock.rememberWayflowGateTask.mockResolvedValue(undefined);
     a2aMock.getOrAddWayflowRendererGateIndex.mockResolvedValue(0);
     bindTemplate(makeSoleGateTemplate());

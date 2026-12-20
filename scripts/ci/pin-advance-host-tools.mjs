@@ -17,6 +17,16 @@
 // allowlist is read from this tree (in a pull request run, the merge ref), so a
 // change that adds a host tool together with the pin that needs it passes.
 //
+// A tool outside the allowlist that the route serves because its own
+// registration declares `passthroughStep` (cinatra#3745, the route's generic
+// road) is accepted when its name lies under a name prefix
+// (`cinatra.mcpPrimitivePrefixes`) of a connector the pack declares in
+// `cinatra.dependencies`, read from that connector's checkout in this tree; the
+// step-tools check reads a passthrough tool the same way (cinatra#6461). Stated
+// limit: the registration's `passthroughStep` itself is not read, so a name under
+// such a prefix that the connector does not declare for a flow step passes here
+// and is refused by the route.
+//
 // `extension_tool` is on the allowlist; its inner `input.name` is the pack's
 // own declared tool, dispatched against the calling extension's declaration
 // (src/lib/extension-scoped-tools.ts), and is NEVER compared with the host
@@ -390,15 +400,38 @@ export function findingLine({ packageName, tip, nodeId, tool, unreadable }) {
  * Compare one pinned flow's passthrough calls with the allowlist. Returns the
  * sorted host-tool names it calls and one finding per offending node.
  */
-export function hostToolFindings({ packageName, tip, calls, allowlist }) {
+export function hostToolFindings({ packageName, tip, calls, allowlist, connectorPrefixes = [] }) {
   const tools = [...new Set(calls.filter((c) => c.tool !== null).map((c) => c.tool))].sort();
   const findings = [];
+  const underPrefix = (tool) => connectorPrefixes.some((p) => tool.length > p.length && tool.startsWith(p));
   for (const call of calls) {
     if (call.tool !== null && allowlist.has(call.tool)) continue;
+    if (call.tool !== null && underPrefix(call.tool)) continue;
     const finding = { packageName, tip, nodeId: call.nodeId, tool: call.tool, unreadable: call.unreadable };
     findings.push({ ...finding, line: findingLine(finding) });
   }
   return { packageName, tip, tools, findings };
+}
+
+/**
+ * The name prefixes (`cinatra.mcpPrimitivePrefixes`) of the connectors a pack
+ * declares (`cinatra.dependencies` entries of kind "connector"), each read from
+ * that connector's `package.json` in this tree's `extensions/` checkout. A
+ * connector that is not checked out, or declares no prefix, gives none.
+ */
+export function declaredConnectorPrefixes(repoRoot, pkg) {
+  const deps = Array.isArray(pkg?.cinatra?.dependencies) ? pkg.cinatra.dependencies : [];
+  const prefixes = new Set();
+  for (const dep of deps) {
+    if (dep?.kind !== "connector" || typeof dep.packageName !== "string" || !SAFE_SCOPED_PKG_RE.test(dep.packageName)) continue;
+    const [scope, name] = dep.packageName.slice(1).split("/");
+    const file = path.join(repoRoot, "extensions", scope, name, "package.json");
+    if (!existsSync(file)) continue;
+    const declared = readJson(readFileSync(file, "utf8"), `extensions/${scope}/${name}/package.json`)?.cinatra;
+    if (declared?.kind !== "connector" || !Array.isArray(declared.mcpPrimitivePrefixes)) continue;
+    for (const p of declared.mcpPrimitivePrefixes) if (typeof p === "string" && p.length > 0) prefixes.add(p);
+  }
+  return [...prefixes].sort();
 }
 
 /**
@@ -567,7 +600,10 @@ function runBaseForm(args, repoRoot, log) {
       continue;
     }
     const flow = readJson(readFileSync(flowFile, "utf8"), `extensions/${scope}/${name}/cinatra/oas.json`);
-    results.push(hostToolFindings({ packageName, tip: to, calls: collectPassthroughHostTools(flow), allowlist }));
+    const pkgFile = path.join(dir, "package.json");
+    const pkg = existsSync(pkgFile) ? readJson(readFileSync(pkgFile, "utf8"), `extensions/${scope}/${name}/package.json`) : null;
+    const connectorPrefixes = declaredConnectorPrefixes(repoRoot, pkg);
+    results.push(hostToolFindings({ packageName, tip: to, calls: collectPassthroughHostTools(flow), allowlist, connectorPrefixes }));
   }
   for (const { packageName, from } of removed) log(`${PREFIX} ${packageName} (was ${from}) — removed from the lock, not checked`);
   const count = report(results, refusals, log);

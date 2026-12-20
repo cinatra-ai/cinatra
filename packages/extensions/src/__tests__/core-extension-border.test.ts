@@ -7085,7 +7085,9 @@ describe("core/extension border — reversed connector slugs and hand catalog re
       const found = r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
       const entries = doc.entries.filter((x: { rule: string }) => x.rule === rule) as { key: string; reason: string }[];
       expect(doc.rules).toContain(rule);
-      expect(found.length).toBeGreaterThan(0);
+      // The reversed-slug rule's last item, the schema enricher's legacy data-source id, left with
+      // the enricher (cinatra#6461): its list is empty and stays empty. The reader rule still has items.
+      if (rule === READER) expect(found.length).toBeGreaterThan(0);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
     }
