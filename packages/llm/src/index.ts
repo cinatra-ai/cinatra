@@ -452,7 +452,7 @@ import {
   resolveImplicitGlobalProviderOrder,
   resolveMcpToolsForDeclaredIds,
 } from "./registry";
-import { deliverInjectedSkillsInline } from "./tools/skills";
+import { deliverInjectedSkillsInline, inlineSkillReaderShells } from "./tools/skills";
 import { selectSkillDeliveryAdapter } from "./tools/skill-delivery";
 import type { SkillSelectionMode } from "./tools/skill-delivery";
 // The typed injection contract (cinatra#2091, epic #2086 S4). Pure leaf — no
@@ -467,6 +467,7 @@ import {
   injectedSkillMembers,
   isEmptyInjectedSkillSet,
   isInlineSkillMechanism,
+  resolveSkillDeliveryMechanism,
 } from "@cinatra-ai/skills/injection";
 import type {
   InjectedSkillDrop,
@@ -1151,6 +1152,21 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
   const deltaMember = injectedPersonalDelta(input.injectedSkills);
   let personalContext = "";
 
+  // cinatra#6456: skills always reach the step; its tool list governs actions. On the container way
+  // the provider's container brings code execution, an action: a step whose list does not offer
+  // `container_skills` receives its skills as instruction text instead, and a skill reader shell
+  // (which that provider refuses) is always turned into instruction text.
+  const containerWay = deliversSkillsByContainer(input.provider);
+  const containerOffered = stepOffersBuiltinTool(resolveStepToolPolicy(input.stepToolPolicy), "container_skills");
+  let extraTools: LlmTool[] = [...(input.extraTools ?? [])];
+  let readerContext = "";
+  if (containerWay) {
+    const readers = await inlineSkillReaderShells({ tools: extraTools });
+    extraTools = readers.tools;
+    readerContext = readers.systemContext;
+    skillExposure.push(...readers.exposure);
+  }
+
   if (!isEmptyInjectedSkillSet(input.injectedSkills)) {
     // The transport the provider's connector declares, else inline (or the
     // container entry core still keeps, cinatra#5117) (cinatra#5112). An INLINE provider SHORT-CIRCUITS
@@ -1159,7 +1175,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     // skill's reference files are reachable on an inline provider exactly as
     // they are through tool-mount / container delivery.
     const transportDeclaration = declaredSkillDeliveryTransport(input.provider);
-    if (isInlineSkillMechanism(input.provider, transportDeclaration)) {
+    if (isInlineSkillMechanism(input.provider, transportDeclaration) || (containerWay && !containerOffered)) {
       const inline = await deliverInjectedSkillsInline({
         set: input.injectedSkills,
       });
@@ -1232,7 +1248,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
   }
 
   // Merge extraTools (e.g. createWebSearchTool()) into the tools array.
-  const baseTools: LlmTool[] = [...skillTools, ...(input.extraTools ?? [])];
+  const baseTools: LlmTool[] = [...skillTools, ...extraTools];
   // Single MCP injection site. The helper handles Gemini passthrough, MCP
   // dedup, and skipExternalMcpRegistry forwarding internally.
   const allTools = (await injectMcpTools({
@@ -1274,7 +1290,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     outputSchema: input.outputSchema,
   });
   const execTools = restrictStepToolOffers(exec.tools ?? allTools, resolveStepToolPolicy(input.stepToolPolicy)) ?? [];
-  const system = [resolved.system, personalContext, skillContext, exec.systemCue]
+  const system = [resolved.system, personalContext, skillContext, readerContext, exec.systemCue]
     .filter(Boolean)
     .join("\n\n");
 
@@ -2181,6 +2197,19 @@ export function restrictMcpServerOffer<T extends { allowedTools?: string[] | nul
 export type StepToolPolicyInput = { stepToolPolicy?: StepToolOfferPolicy };
 /** The ceiling a call inside a run's request frame gets when its caller brings none: no tool. */
 const RUN_FRAME_WITHOUT_POLICY: StepToolOfferPolicy = Object.freeze({ kind: "declared" as const, tools: Object.freeze([] as string[]) });
+/** cinatra#6456: does the step's policy offer this built-in kind? No policy or an undeclared one offers every kind. */
+export function stepOffersBuiltinTool(policy: StepToolOfferPolicy | undefined, kind: StepBuiltinToolType): boolean {
+  if (!policy || policy.kind === "undeclared") return true;
+  return policy.tools.includes(kind) || policy.builtinTools?.includes(kind) === true;
+}
+/** cinatra#6456: does this provider take skills through its container (the transport its connector declares)? */
+function deliversSkillsByContainer(provider: LlmProvider): boolean {
+  try {
+    return resolveSkillDeliveryMechanism(provider, declaredSkillDeliveryTransport(provider)) === "container";
+  } catch {
+    return false; // a refused declaration fails where the delivery is chosen, as before
+  }
+}
 /** cinatra#3745: the ceiling a model call applies. A caller's policy is used as given. A call that
  * brings none inside a run's request frame (a tool handler's own model call, for example) gets the
  * empty ceiling: it is offered no tool and the file-input and batch roads refuse it. Only a call
@@ -2234,7 +2263,8 @@ export function restrictStepToolOffers(tools: readonly LlmTool[] | undefined,
   const carry = (name: string, builtinKind?: string) => {
     const c = carriers.get(name) ?? { other: 0, builtinKinds: new Map<string, number>() };
     if (builtinKind === undefined) c.other += 1;
-    else c.builtinKinds.set(builtinKind, (c.builtinKinds.get(builtinKind) ?? 0) + 1);
+    // cinatra#6456: several skill reader shells are one surface (the adapters serve them as one reader).
+    else c.builtinKinds.set(builtinKind, builtinKind === "shell" ? 1 : (c.builtinKinds.get(builtinKind) ?? 0) + 1);
     carriers.set(name, c);
   };
   // A name selects one handler when one retained tool carries it. Built-ins of DIFFERENT kinds may
@@ -2248,6 +2278,7 @@ export function restrictStepToolOffers(tools: readonly LlmTool[] | undefined,
     return total === 1 || (c.other === 0 && builtins.every((n) => n === 1));
   };
   const facingNames = new Map<LlmTool, string[]>();
+  let readerCount = 0;
   for (const tool of tools ?? []) {
     let retained: LlmTool | null = null; let key: string;
     if (tool.type === "mcp") {
@@ -2258,7 +2289,10 @@ export function restrictStepToolOffers(tools: readonly LlmTool[] | undefined,
     } else {
       const name = "name" in tool && typeof tool.name === "string" ? tool.name : tool.type;
       const isBuiltin = tool.type !== undefined && STEP_BUILTIN_TOOL_TYPES.includes(tool.type);
-      const builtin = isBuiltin && policy.builtinTools?.includes(tool.type as StepBuiltinToolType) === true;
+      // cinatra#6456: skills always reach the step; the list governs actions. The skill reader shell
+      // (read-only: it reads skill files, it runs no command) passes whatever the list says.
+      const skillReader = tool.type === "shell";
+      const builtin = isBuiltin && (skillReader || policy.builtinTools?.includes(tool.type as StepBuiltinToolType) === true);
       if (!name || !(builtin || intersectStepToolNames([name], policy).length)) continue;
       // Count the tool under EVERY name a provider adapter offers it to the MODEL under (OpenAI sends
       // the skill shell as "skill_file_read", another as "bash", the sandbox is "sandbox_execute"),
@@ -2266,7 +2300,7 @@ export function restrictStepToolOffers(tools: readonly LlmTool[] | undefined,
       const facing = modelFacingToolNames(tool);
       facingNames.set(tool, facing);
       for (const n of facing) carry(n, isBuiltin ? tool.type : undefined);
-      retained = tool; key = isBuiltin ? `builtin:${tool.type}` : `tool:${name}`;
+      retained = tool; key = skillReader ? `builtin:shell#${readerCount++}` : isBuiltin ? `builtin:${tool.type}` : `tool:${name}`;
     }
     if (!retained || ambiguous.has(key)) continue;
     if (offered.has(key)) {

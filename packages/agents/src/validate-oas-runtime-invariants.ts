@@ -696,7 +696,12 @@ function scanForToolboxIdsInSource(
 // A model-bridge ApiNode may carry `metadata.cinatra.tools`: the list of the
 // application's tools the step uses. The list is read by the step's id and
 // validated with the flow. Names are checked for their form only; which names
-// the application serves is decided where the tools are served.
+// the application serves is decided where the tools are served. At run time the
+// list governs the step's actions: it is offered only the tools it names. Skills
+// are not governed by it: every skill of the agent reaches the step, through the
+// read-only skill reader, or as instruction text where the provider would take
+// it through its code-executing container and the list does not name
+// `container_skills` (cinatra#6456).
 // ---------------------------------------------------------------------------
 
 export type StepToolDeclaration =

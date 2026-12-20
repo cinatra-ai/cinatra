@@ -110,10 +110,11 @@ describe("provider-independent declared-tool ceiling",()=>{
   const shell={type:"shell",skills:[{name:"a",description:"a",path:"/skills/a"}]};
   expect(restrictStepToolOffers([shell] as never,SKILL_ONLY)).toEqual([shell]);
  });
- it("the empty ceiling also drops the built-in skill-delivery tools",async()=>{
+ // cinatra#6456: the list governs actions; the read-only skill reader passes, the container skills (code execution) do not.
+ it("the empty ceiling drops the container skills but keeps the skill reader",async()=>{
   await loadPolicy();
   expect(restrictStepToolOffers([{type:"shell",skills:[]},{type:"container_skills",skills:[]}] as never,
-   {kind:"declared",tools:[]})).toBeUndefined();
+   {kind:"declared",tools:[]})).toEqual([{type:"shell",skills:[]}]);
  });
  it("rejects a built-in kind that is a function tool or an MCP server",async()=>{
   await loadPolicy();

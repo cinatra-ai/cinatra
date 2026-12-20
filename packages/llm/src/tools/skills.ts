@@ -1100,3 +1100,46 @@ export async function deliverInjectedSkillsInline(input: {
     dropped: plan.dropped,
   };
 }
+
+/**
+ * cinatra#6456: the skills that skill reader shells carry, as instruction text.
+ * For a provider that refuses a skill reader (the container way: its adapter
+ * fails closed on a skill-bearing shell) the reader shells are taken out of the
+ * tools and each mounted skill is inlined from its own files: its SKILL.md and
+ * the one-hop references it names, under the same budget rule as the injected
+ * set. Other tools are returned unchanged.
+ */
+export async function inlineSkillReaderShells(input: {
+  tools: readonly LlmTool[];
+  budgetBytes?: number;
+}): Promise<{ tools: LlmTool[]; systemContext: string; exposure: SkillExposureEntry[] }> {
+  const readers = input.tools.filter(
+    (t): t is LlmShellTool => t.type === "shell" && (t as LlmShellTool).skills.length > 0,
+  );
+  const tools = input.tools.filter((t) => !readers.includes(t as LlmShellTool));
+  if (readers.length === 0) return { tools, systemContext: "", exposure: [] };
+
+  const budgetBytes = input.budgetBytes ?? resolveInlineSkillBudgetBytes(process.env);
+  const units: InlineExpansionUnit[] = [];
+  for (const staged of readers.flatMap((t) => t.stagedSkills ?? [])) {
+    const files = await staged.resolveFiles();
+    const body = files.find((f) => f.path === "SKILL.md")?.content ?? null;
+    const byPath = new Map(files.map((f) => [f.path, f.content]));
+    const references = body
+      ? extractOneHopReferences(body).flatMap((p) =>
+          byPath.has(p) ? [{ path: p, content: byPath.get(p)! }] : [],
+        )
+      : [];
+    units.push({ skillId: staged.skillId, rank: "declared_dependency", body, references });
+  }
+  const plan = planInlineExpansion({ units, budgetBytes });
+  return {
+    tools,
+    systemContext: plan.systemContext,
+    exposure: plan.includedSkillIds.map((skillId) => ({
+      skillId,
+      deliveryMode: "system_prompt_inline" as const,
+      invocationAttributable: false,
+    })),
+  };
+}
