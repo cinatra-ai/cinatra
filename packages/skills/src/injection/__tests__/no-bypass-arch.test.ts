@@ -153,7 +153,6 @@ describe("skill-injection architecture gate", () => {
     expect(callers.sort()).toEqual(
       [
         "packages/agents/src/agent-creation-review.ts",
-        "packages/agents/src/run-author-agent.ts",
         "src/app/api/auditor/run-skills/route.ts",
         "src/app/api/llm-bridge/route.ts",
       ].sort(),
