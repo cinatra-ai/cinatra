@@ -43,6 +43,7 @@ import "server-only";
 
 import type { ActorContext } from "@/lib/authz/actor-context";
 import type { PlannedPassthroughStep, PlannedPrimitive } from "@cinatra-ai/mcp-server/capability-plan";
+import type { DelegatedChatAdmissionSnapshot } from "@cinatra-ai/mcp-server/delegated-chat-admission";
 import { getActivationGeneration } from "@/lib/extension-activation-generation";
 
 type CapturedMcpToolHandler = (...args: unknown[]) => unknown | Promise<unknown>;
@@ -226,6 +227,11 @@ export async function callHostPrimitive(
 
   const invoke = async () => {
     const ctx = mcpRequestContextStorage.getStore();
+    // cinatra#5365: where the call goes and, on the delegated perimeter, the
+    // snapshot it was admitted under, both handed to the boundary below.
+    let chatTarget: PlannedPrimitive["dispatchTarget"] =
+      captured.planned.identityFailure === null ? captured.planned.dispatchTarget : null;
+    let chatSnapshot: DelegatedChatAdmissionSnapshot | undefined;
     // (a) THE SHARED EVALUATOR — parity with the live transport's registration
     // choke point and call-time guard: the same pure function, the same planned
     // primitive identity, the same immutable request snapshot.
@@ -272,6 +278,8 @@ export async function callHostPrimitive(
         );
       }
       const decision = evaluateDelegatedChatAdmission(identity, admissionSnapshot);
+      chatTarget = identity.dispatchTarget;
+      chatSnapshot = admissionSnapshot;
       if (!decision.allowed) {
         throw new Error(
           `[extension-self-mcp] "${primitiveName}" is not available to delegated chat MCP ` +
@@ -346,6 +354,8 @@ export async function callHostPrimitive(
         delegatedRestricted: !!ctx?.delegatedRestricted,
         // The outward declaration of the captured primitive's planned entry.
         declaresOutward: captured.planned.declaredOutward !== null,
+        dispatchTarget: chatTarget,
+        delegatedChatAdmissionSnapshot: chatSnapshot,
         ...outward,
       });
     } catch (err) {
@@ -445,7 +455,8 @@ export async function callDeclaredStepPrimitive(primitiveName: string, input: un
 
   const { enforceMcpBoundary, RECORDED_DECISION_REQUIRED_REASON } = await import("@/lib/authz/mcp-boundary");
   const decision = await enforceMcpBoundary({ primitiveName, ctx, delegatedRestricted: !!ctx.delegatedRestricted,
-    declaredPassthroughStep: true, declaresOutward: step === "publishing",
+    declaredPassthroughStep: true, declaresOutward: step === "publishing", dispatchTarget: owner,
+    delegatedChatAdmissionSnapshot: ctx.delegatedChatAdmissionSnapshot,
     ...(step === "publishing" ? { outwardOwner: owner, outwardSubject: outward?.subject ?? null, toolArguments: prepared } : {}) });
   if (!decision.allowed) {
     const guarded = `${RECORDED_DECISION_REQUIRED_REASON}:`;
