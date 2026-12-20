@@ -844,6 +844,21 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     expect(await notificationRows(runId)).toHaveLength(0);
   });
 
+  it("cinatra#6437: the wait of a DELETED run ends at the next sweep and its notification row is gone", async () => {
+    const { runId, parkId } = await heldRun();
+    expect(await notificationRows(runId)).toHaveLength(1);
+    await withClient((c) =>
+      c.query(`DELETE FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE id = $1`, [runId]),
+    );
+
+    await parkStore.sweepParks();
+    expect(await parkState(parkId)).toMatchObject({
+      status: "policy_unresolved",
+      hold_notification: "cleared",
+    });
+    expect(await notificationRows(runId)).toHaveLength(0);
+  });
+
   it("the hold helper's release clears too — it INHERITS the primitive", async () => {
     const { runId, parkId } = await heldRun();
     expect(await hold.releaseRecommendationParkForRun(runId)).toBe(true);
