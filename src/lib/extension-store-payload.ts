@@ -19,7 +19,7 @@ import "server-only";
 //
 // THE SUPPLIED ROAD (cinatra#3204 leg 3). A package the operator supplied as a
 // file or pointed at in a repository is on NO registry, so its canonical row
-// records an honest `local` / `github` source rather than a `verdaccio` one.
+// records an honest `local` / `git` source rather than a `verdaccio` one.
 // The import-trust anchor above admits a verdaccio source alone — by design: it
 // is the gate that decides whether a package's code may be IMPORTED into this
 // process, and a supplied package carries no registry attestation to weigh. So
@@ -38,7 +38,7 @@ import "server-only";
 //     widened by this road;
 //   - the row must be LIVE and its source a supplied one carrying a well-formed
 //     content digest (`isSuppliedDigestSource` — the same single predicate the
-//     pipeline gate reads), so a pre-#3204 local/github row keeps exactly the
+//     pipeline gate reads), so a pre-#3204 local/git row keeps exactly the
 //     handling it had;
 //   - the install-op journal must report `finalized` — the identical PRIMARY
 //     trust gate the anchor applies, unchanged;
@@ -162,7 +162,7 @@ export async function resolveFinalizedStorePayload(input: {
  *
  * The version is read from the FINALIZED BYTES rather than from the row. A
  * supplied source carries no version field, so the canonical store floors the
- * row's `version` column to `0.0.0` for every local/github row — comparing a
+ * row's `version` column to `0.0.0` for every local/git row — comparing a
  * handler's requested version against that floor would refuse every supplied
  * install of every version. The manifest inside the digest dir is the version
  * of the exact bytes the pipeline verified and finalized, which is the thing

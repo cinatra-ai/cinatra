@@ -529,7 +529,7 @@ One position check is added: a comparison whose other side is a TAG operand, and
 tag operand, are not read. A tag operand is an identifier or a chain of property accesses whose last
 name is `type` or `kind`, or ends in the camelCase word part `Type` or `Kind` (`source.type`,
 `provenance.type`, `sourceType`, `declaredType`, `sourceKind`). Such a comparison reads the variant of
-a tagged value of core's own; on main it is the install source kind (`github` among `verdaccio`,
+a tagged value of core's own; on main it is the install source kind (`git` among `verdaccio`,
 `local` and `bundled`). The check names no vendor and no source kind: the tag is read from the
 position alone. It landed with the comparisons core's `.ts` files held on LLM providers and one
 connector, each recorded with its removing issue; on main the tag position separates every

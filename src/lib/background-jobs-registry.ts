@@ -233,8 +233,6 @@ type LifecycleReviewOrchestrationSummary = {
 type LifecycleGateMaintenanceSummary = {
   tombstonesApplied: number;
   tombstoneFailures: number;
-  optionalExpired: number;
-  requiredExpiredBlocked: number;
   parksReleased: number;
 };
 
@@ -2374,12 +2372,10 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
           if (
             summary.tombstonesApplied > 0 ||
             summary.tombstoneFailures > 0 ||
-            summary.optionalExpired > 0 ||
-            summary.requiredExpiredBlocked > 0 ||
             summary.parksReleased > 0
           ) {
             console.log(
-              `[lifecycle-gate-maintenance] tombstones=${summary.tombstonesApplied} tombstoneFailures=${summary.tombstoneFailures} optionalExpired=${summary.optionalExpired} requiredExpiredBlocked=${summary.requiredExpiredBlocked} parksReleased=${summary.parksReleased}`,
+              `[lifecycle-gate-maintenance] tombstones=${summary.tombstonesApplied} tombstoneFailures=${summary.tombstoneFailures} parksReleased=${summary.parksReleased}`,
             );
           }
         },

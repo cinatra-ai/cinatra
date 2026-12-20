@@ -1842,7 +1842,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
           createLocalSkillShellTool({
             mountedSkills: [
               {
-                id: skillSlug,
+                // cinatra#6456: the catalog id (attribution and exposure), not the folder slug.
+                id: skillId,
                 name: skillSlug,
                 slug: skillSlug,
                 description: "Agent skill instructions",

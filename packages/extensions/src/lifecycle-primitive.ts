@@ -991,7 +991,7 @@ export async function sourceSwitchExtension(
     const currentIsSupplied = isSuppliedDigestSource(ext.source);
     const currentIsRegistry = (ext.source as { type?: string } | null)?.type === "verdaccio";
     const newIsCheckout =
-      (newSource.type === "local" || newSource.type === "github") &&
+      (newSource.type === "local" || newSource.type === "git") &&
       !isSuppliedDigestSource(newSource);
     if ((currentIsSupplied || currentIsRegistry) && newIsCheckout) {
       throw new LifecycleTransitionError(

@@ -8,6 +8,7 @@ import {
   isAllowedGitRemote,
   redactGitUrl,
   isLocalGitRemote,
+  shallowRemoteRefusal,
 } from "../dev-repo-sync.mjs";
 
 const DEST = "/repo/dev/wordpress-plugin";
@@ -114,6 +115,43 @@ describe("normalizeGitHubRemote — HTTPS ↔ SSH equivalence", () => {
   it("returns null for non-GitHub URLs", () => {
     expect(normalizeGitHubRemote("https://gitlab.com/x/y.git")).toBeNull();
     expect(normalizeGitHubRemote("")).toBeNull();
+  });
+});
+
+describe("the git hosts come from configuration (cinatra#5070)", () => {
+  const MIRROR = ["github.com", "git.mirror.example.test"];
+
+  it("a host named in the configuration is allowed, normalized and plain; another host still is not", () => {
+    expect(isAllowedGitRemote("https://git.mirror.example.test/made-up-org/made-up-pack.git", MIRROR)).toBe(true);
+    expect(isAllowedGitRemote("ssh://git@git.mirror.example.test/made-up-org/made-up-pack.git", MIRROR)).toBe(true);
+    expect(isAllowedGitRemote("git@git.mirror.example.test:made-up-org/made-up-pack.git", MIRROR)).toBe(true);
+    expect(isAllowedGitRemote("https://other.example.test/made-up-org/made-up-pack.git", MIRROR)).toBe(false);
+    expect(normalizeGitHubRemote("https://git.mirror.example.test/Made-Up-Org/Made-Up-Pack.git", MIRROR)).toBe("made-up-org/made-up-pack");
+    expect(normalizeGitHubRemote("git@git.mirror.example.test:made-up-org/made-up-pack.git", MIRROR)).toBe("made-up-org/made-up-pack");
+    expect(shallowRemoteRefusal("https://git.mirror.example.test/made-up-org/made-up-pack.git", MIRROR)).toBeNull();
+    expect(shallowRemoteRefusal("https://user@git.mirror.example.test/made-up-org/made-up-pack.git", MIRROR)).toMatch(/not in a plain form/);
+  });
+
+  it("without configuration the allowed host is the one it always was", () => {
+    expect(isAllowedGitRemote("https://git.mirror.example.test/made-up-org/made-up-pack.git")).toBe(false);
+    expect(normalizeGitHubRemote("https://git.mirror.example.test/made-up-org/made-up-pack.git")).toBeNull();
+    expect(shallowRemoteRefusal("https://github.com/made-up-org/made-up-pack.git")).toBeNull();
+  });
+
+  it("syncOneRepo honours the host of the environment variable and refuses the others", () => {
+    const before = process.env.CINATRA_EXTENSION_GIT_HOSTS;
+    process.env.CINATRA_EXTENSION_GIT_HOSTS = "git.mirror.example.test";
+    try {
+      const deps = makeDeps({ existsPaths: new Set() });
+      syncOneRepo({ ...baseArgs, url: "https://git.mirror.example.test/made-up-org/made-up-pack.git", deps });
+      expect(deps.gitNames.some((n) => n.startsWith("clone"))).toBe(true);
+      expect(() =>
+        syncOneRepo({ ...baseArgs, url: "https://other.example.test/made-up-org/made-up-pack.git", deps: makeDeps({ existsPaths: new Set() }) }),
+      ).toThrow(/not GitHub or a local path/);
+    } finally {
+      if (before === undefined) delete process.env.CINATRA_EXTENSION_GIT_HOSTS;
+      else process.env.CINATRA_EXTENSION_GIT_HOSTS = before;
+    }
   });
 });
 

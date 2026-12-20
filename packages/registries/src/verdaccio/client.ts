@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import * as pacoteModule from "pacote";
 import * as semver from "semver";
-import { createRedactingPacote, registryScopedAuthOptions } from "./registry-auth";
+import { createRedactingPacote, pickSha512Sri, registryScopedAuthOptions } from "./registry-auth";
 import type {
   AgentPackageDetail,
   AgentPackageOrigin,
@@ -70,11 +70,91 @@ export type ExtractedAgentPackage = {
 };
 
 type RegistryPackument = {
-  versions?: Record<string, { deprecated?: string }>;
+  versions?: Record<string, { deprecated?: string; dist?: { integrity?: unknown } }>;
   "dist-tags"?: Record<string, string>;
   /** Full-metadata publish times, keyed by version. */
   time?: Record<string, string>;
 };
+
+// ---------------------------------------------------------------------------
+// cinatra#6332 — which versions a registry LISTING shows and a version
+// RESOLUTION (a range, or a package named without a version) may take.
+//
+// The host registers one admission (`setRegistryVersionAdmission`): for a
+// registry it answers null (every version) or a predicate over one version.
+// The host's answer for its own local registry admits a version of the
+// instance's own scope only when the instance recorded publishing exactly
+// those bytes (the trust record its installers check), so an agent proposal
+// that is not approved yet, or was rejected, is never listed, swept to a
+// catalog, or picked by a range. Everything that lists or resolves over the
+// registry goes through `admittedVersionsOf` below. Without a registration
+// (this package alone, a test) every version is admitted, as before.
+// ---------------------------------------------------------------------------
+export type RegistryVersionAdmission = (version: {
+  packageName: string;
+  version: string;
+  integrity: string | null;
+}) => Promise<boolean>;
+let registryVersionAdmission: ((registryUrl: string) => Promise<RegistryVersionAdmission | null>) | null = null;
+
+/** Register (or clear, with null) the host's version admission. */
+export function setRegistryVersionAdmission(
+  admission: ((registryUrl: string) => Promise<RegistryVersionAdmission | null>) | null,
+): void {
+  registryVersionAdmission = admission;
+}
+
+/**
+ * How a read gets the host's admission for a registry. The host reads the
+ * rule's configuration (the instance identity and its registry setting) each
+ * time it is asked, so a listing asks ONCE (cinatra#6400): the first call asks,
+ * every later call of the same listing takes that answer. Any other read makes
+ * its own lookup.
+ */
+type AdmissionLookup = () => Promise<RegistryVersionAdmission | null>;
+
+function admissionLookupFor(registryUrl: string): AdmissionLookup {
+  let answer: Promise<RegistryVersionAdmission | null> | undefined;
+  return () => {
+    answer ??= registryVersionAdmission ? registryVersionAdmission(registryUrl) : Promise.resolve(null);
+    return answer;
+  };
+}
+
+/** The versions of `packument` a listing may show and a resolution may take. */
+async function admittedVersionsOf(
+  packageName: string,
+  packument: RegistryPackument,
+  config: VerdaccioConfig,
+  lookup: AdmissionLookup = admissionLookupFor(config.registryUrl),
+): Promise<string[]> {
+  const versions = Object.keys(packument.versions ?? {});
+  const admits = await lookup();
+  if (!admits) return versions;
+  const admitted: string[] = [];
+  for (const version of versions) {
+    const integrity = packument.versions?.[version]?.dist?.integrity;
+    if (await admits({ packageName, version, integrity: typeof integrity === "string" ? integrity : null })) {
+      admitted.push(version);
+    }
+  }
+  return admitted;
+}
+
+/** The version a package named without one resolves to: `latest` when it is
+ *  admitted, else the highest admitted version; undefined when none is. */
+async function admittedDefaultVersion(
+  packageName: string,
+  packument: RegistryPackument,
+  config: VerdaccioConfig,
+  lookup?: AdmissionLookup,
+): Promise<string | undefined> {
+  const keys = await admittedVersionsOf(packageName, packument, config, lookup);
+  const latest = packument["dist-tags"]?.latest;
+  if (latest && keys.includes(latest)) return latest;
+  const semverSorted = keys.filter((v) => semver.valid(v)).sort(semver.rcompare);
+  return semverSorted[0] ?? keys.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
+}
 
 function ensureTrailingSlash(url: string): string {
   return url.endsWith("/") ? url : `${url}/`;
@@ -583,18 +663,6 @@ export async function resolveExtensionDistIntegrity(
 }
 
 /**
- * Pick the `sha512-<base64>` SRI token from a (possibly multi-hash, space-
- * separated) SRI string. sha512 is the model-B trust root, so the integrity
- * returned to the installer is always the sha512 token (never sha256).
- */
-function pickSha512Sri(sri: string): string | undefined {
-  for (const part of sri.trim().split(/\s+/)) {
-    if (/^sha512-.+/.test(part)) return part;
-  }
-  return undefined;
-}
-
-/**
  * Best-effort extraction of a sha256 hash (hex) from an SRI string that may carry
  * multiple space-separated hashes (e.g. `sha512-... sha256-...`). Returns the
  * sha256 in hex if present, else undefined. The sha512 stays authoritative.
@@ -920,8 +988,7 @@ export interface PublishedExtensionSummary {
   manifest: Record<string, unknown> | null;
 }
 
-export async function getPublishedExtensionSummary(
-  input: {
+type PublishedExtensionSummaryInput = {
     packageName: string;
     packageVersion?: string;
     /**
@@ -938,10 +1005,23 @@ export async function getPublishedExtensionSummary(
      * the abandoned sockets pile up across renders.
      */
     signal?: AbortSignal;
-  },
+};
+
+export async function getPublishedExtensionSummary(
+  input: PublishedExtensionSummaryInput,
   config?: VerdaccioConfig,
 ): Promise<PublishedExtensionSummary> {
   const resolvedConfig = ensureConfig(config, "getPublishedExtensionSummary");
+  return publishedExtensionSummaryWith(input, resolvedConfig, admissionLookupFor(resolvedConfig.registryUrl));
+}
+
+/** The body of `getPublishedExtensionSummary`, with the admission lookup of the
+ *  caller: a listing passes one lookup for all of its packages (cinatra#6400). */
+async function publishedExtensionSummaryWith(
+  input: PublishedExtensionSummaryInput,
+  resolvedConfig: VerdaccioConfig,
+  lookup: AdmissionLookup,
+): Promise<PublishedExtensionSummary> {
   const packument = (await pacote.packument(
     input.packageName,
     pacoteOptions(resolvedConfig, {
@@ -960,14 +1040,8 @@ export async function getPublishedExtensionSummary(
     }
     resolvedVersion = input.packageVersion;
   } else {
-    const keys = Object.keys(versions);
-    const semverSorted = keys
-      .filter((v) => semver.valid(v))
-      .sort(semver.rcompare);
-    resolvedVersion =
-      packument["dist-tags"]?.latest ??
-      semverSorted[0] ??
-      keys.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
+    // cinatra#6332 — `latest` when it is admitted, else the highest admitted.
+    resolvedVersion = await admittedDefaultVersion(input.packageName, packument, resolvedConfig, lookup);
   }
   const manifest = resolvedVersion ? (versions[resolvedVersion] as Record<string, unknown> | undefined) : undefined;
   // Workflow kind is included in detection.
@@ -1003,7 +1077,8 @@ export async function resolveMaxSatisfyingVersion(
     input.packageName,
     pacoteOptions(resolvedConfig, { fullMetadata: false }),
   )) as RegistryPackument;
-  const versions = Object.keys(packument.versions ?? {});
+  // cinatra#6332 — only admitted versions: a range never lands on an unapproved proposal.
+  const versions = await admittedVersionsOf(input.packageName, packument, resolvedConfig);
   return semver.maxSatisfying(versions, input.range, { includePrerelease: false });
 }
 
@@ -1220,6 +1295,8 @@ async function listExtensionPackagesWithin(
   // Chunks grow geometrically so that case costs a handful of extra round
   // trips, not a serialized per-package walk.
   const fetchTimeoutMs = options.fetchTimeoutMs;
+  // cinatra#6400 — the host's rule is asked once for the whole listing.
+  const admission = admissionLookupFor(resolvedConfig.registryUrl);
   const need = offset + limit;
   const visible: AgentPackageSummary[] = [];
   let cursor = 0;
@@ -1232,9 +1309,10 @@ async function listExtensionPackagesWithin(
     cursor += batch.length;
     const results = await settleWithinBudget(
       batch.map((packageName) =>
-        getPublishedExtensionSummary(
+        publishedExtensionSummaryWith(
           { packageName, ...(fetchTimeoutMs === undefined ? {} : { fetchTimeoutMs }), signal },
           resolvedConfig,
+          admission,
         ).then((summary) => ({ packageName, summary })),
       ),
       remainingBudgetMs(),
@@ -1245,6 +1323,8 @@ async function listExtensionPackagesWithin(
         unhydrated += 1;
         continue;
       }
+      // cinatra#6332 — a package with no admitted version is not listed.
+      if (result.value.summary.resolvedVersion === null) continue;
       const summary = toPackageSummary(
         result.value.packageName,
         result.value.summary,
@@ -1393,8 +1473,16 @@ export async function listAgentPackages(
   const offset = options.offset ?? 0;
   const limit = options.limit ?? 20;
 
+  // cinatra#6332 — each package at its admitted default version; a package
+  // with none is not listed.
+  // cinatra#6400 — the host's rule is asked once for the whole listing.
+  const admission = admissionLookupFor(resolvedConfig.registryUrl);
   const results = await Promise.allSettled(
-    packageNames.map((packageName) => getAgentPackage({ packageName }, resolvedConfig)),
+    packageNames.map(async (packageName) => {
+      const { resolvedVersion } = await publishedExtensionSummaryWith({ packageName }, resolvedConfig, admission);
+      if (!resolvedVersion) throw new Error(`${packageName} has no listed version`);
+      return getAgentPackage({ packageName, packageVersion: resolvedVersion }, resolvedConfig);
+    }),
   );
   const items = results.flatMap((result) =>
     result.status === "fulfilled" ? [result.value] : [],

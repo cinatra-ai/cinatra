@@ -171,7 +171,7 @@ export function versionIdentitySchemaQueries(schemaName: string): { text: string
     // -------------------------------------------------------------------------
     // version: additive nullable first (safe on a populated table), backfilled
     // from the source's own version, then constrained NOT NULL. verdaccio /
-    // bundled sources carry `source.version`; github / local sources carry NONE
+    // bundled sources carry `source.version`; git / local sources carry NONE
     // — the COALESCE floor '0.0.0' for those is LOAD-BEARING (a NULL version
     // could never satisfy the NOT NULL identity column).
     { text: `ALTER TABLE "${q}"."installed_extension" ADD COLUMN IF NOT EXISTS version text` },

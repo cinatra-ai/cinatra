@@ -17,7 +17,17 @@ import {
 
 /** Role names host code may require. Literal role names are HOST-NEUTRAL
  * vocabulary (a role is not a package name). */
-export type KnownAgentRole = "agent-author";
+export type KnownAgentRole = "agent-author" | "agent-lint-policy";
+
+/**
+ * The single claimant package of a role, or null when no present package
+ * claims it. For a caller that keeps a fail-closed road of its own when the
+ * role is not claimed (the creation review's fixed rule check, cinatra#6323).
+ */
+export function findAgentRole(role: KnownAgentRole): string | null {
+  const pkg = GENERATED_AGENT_ROLE_BINDINGS[role];
+  return typeof pkg === "string" && pkg.length > 0 ? pkg : null;
+}
 
 /**
  * Resolve the single claimant package for a role, fail-loud.

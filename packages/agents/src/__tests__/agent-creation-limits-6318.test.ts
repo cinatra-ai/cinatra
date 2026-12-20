@@ -50,7 +50,20 @@ const reviewMock = vi.hoisted(() => ({ handleAgentCreationReview: vi.fn() }));
 vi.mock("../agent-creation-review", () => reviewMock);
 const builderMock = vi.hoisted(() => ({ createAgentBuilderPrimitiveHandlers: vi.fn(() => ({})) }));
 vi.mock("../mcp/handlers", () => builderMock);
-vi.mock("../store", () => ({ readAgentTemplates: vi.fn(async () => ({ items: [] })) }));
+// cinatra#6332 — the package-name check of a build and of an approval; a read
+// that is not set up here refuses, as a failed read does.
+const templateRead = vi.hoisted(() => ({
+  readAgentTemplateByPackageName: vi.fn(async (): Promise<null> => {
+    throw new Error("not read in this test");
+  }),
+}));
+vi.mock("../store", () => ({ readAgentTemplates: vi.fn(async () => ({ items: [] })), ...templateRead }));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ readInstalledExtensionsByPackageName: vi.fn(async () => []) }));
+// The approval reads whether the recorded version is in the registry.
+vi.mock("../verdaccio/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../verdaccio/client")>()),
+  isVersionPublished: vi.fn(async () => true),
+}));
 // The approval path reads the publish destination first; it is configured here.
 vi.mock("@cinatra-ai/extensions/destination-resolver", () => ({
   resolvePublishDestination: vi.fn(async () => ({ token: "registry-token" })),
@@ -421,10 +434,20 @@ describe("cinatra#6318 — limits on agent proposals and their creation reviews"
       reviewReport: { ok: true, blockers: [], warnings: [], reviewRuns: [recent] },
       snapshotHash: "hash-of-snapshot",
       packageName: "@quarry/sable",
+      // cinatra#6332 — the version its build published, so the approval installs it.
+      publishResult: {
+        stage: "proposal",
+        snapshotHash: "hash-of-snapshot",
+        packageName: "@quarry/sable",
+        packageVersion: "0.1.0",
+        integrity: "sha512-c2FibGUtYnl0ZXM=",
+        origin: { destinationId: null, scope: "@quarry", registryUrl: "http://registry.quarry.test" },
+      },
       proposalSnapshot: { oas: proposal.oas, packageJson: proposal.packageJson, skillMd: null },
     });
     h.rows = [waiting, row({ authorId: "user-heron", reviewReport: { reviewRuns: [recent] } })];
     storeMock.readAgentCreationRequestById.mockReturnValue(waiting);
+    templateRead.readAgentTemplateByPackageName.mockResolvedValueOnce(null);
     storeMock.decideAgentCreationRequestCas
       .mockImplementationOnce(() => ({ ...waiting, status: "rejected", decidedBy: "user-heron" }))
       .mockImplementationOnce(() => {
@@ -465,5 +488,51 @@ describe("cinatra#6318 — limits on agent proposals and their creation reviews"
       "reject",
       "approve",
     ]);
+  });
+
+  // cinatra#6332 — the version refusal costs nothing and runs before the limit
+  // check takes its hold, so a refused version holds no slot and no review run.
+  it("a repeated mismatched version is refused each time and leaves the limits unspent; a valid proposal then passes", async () => {
+    h.config = { maxOpenProposalsPerAuthor: 1, maxOpenProposalsPerOrganization: 1, maxReviewsPerAuthorPerWindow: 1 };
+    const mismatched = { ...proposal, packageVersion: "0.3.0" };
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const out = (await handleAgentCreationRequestPropose(
+        call("agent_creation_request_propose", mismatched, member),
+      )) as Answer;
+      expect(out.code).toBe("proposal_version_invalid");
+    }
+    const valid = (await handleAgentCreationRequestPropose(
+      call("agent_creation_request_propose", proposal, member),
+    )) as Answer;
+
+    expect(valid.code).toBeUndefined();
+    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
+    expect(storeMock.createAgentCreationRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("an edit with a version that is not exact is refused each time and leaves the limits unspent; a valid edit then passes", async () => {
+    h.config = { maxOpenProposalsPerAuthor: 1, maxOpenProposalsPerOrganization: 1, maxReviewsPerAuthorPerWindow: 1 };
+    const rejected = row({ id: "req-ember", status: "rejected", reviewReport: { reviewRuns: [] } });
+    h.rows = [rejected];
+    storeMock.readAgentCreationRequestById.mockReturnValue({
+      ...rejected,
+      packageSlug: "tide-notes",
+      proposalSnapshot: { oas: proposal.oas, packageJson: proposal.packageJson, skillMd: null },
+    });
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const out = (await handleAgentCreationRequestEdit(
+        call("agent_creation_request_edit", { id: "req-ember", packageVersion: "0.1" }, member),
+      )) as Answer;
+      expect(out.code).toBe("proposal_version_invalid");
+    }
+    const valid = (await handleAgentCreationRequestEdit(
+      call("agent_creation_request_edit", { id: "req-ember", packageVersion: "0.1.1" }, member),
+    )) as Answer;
+
+    expect(valid.code).toBeUndefined();
+    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
+    expect(storeMock.editRejectedRequest).toHaveBeenCalledTimes(1);
   });
 });

@@ -206,7 +206,7 @@ describe("a GitHub-supplied package of each kind reaches leg 1's entry (criteria
       // digest — and never a registry row.
       expect(writes).toHaveLength(1);
       expect(writes[0].provenance).toEqual({
-        type: "github",
+        type: "git", host: "github.com",
         repo: "acme/pkg",
         ref: "main",
         resolvedSha: COMMIT,
@@ -253,7 +253,7 @@ describe("a GitHub-supplied package of each kind reaches leg 1's entry (criteria
     expect(installed.kind).toBe("connector");
     // THE ROW: honest github provenance, exactly as every other kind records it.
     expect(writes).toHaveLength(1);
-    expect((writes[0].provenance as { type: string }).type).toBe("github");
+    expect((writes[0].provenance as { type: string; host: string })).toMatchObject({ type: "git", host: "github.com" });
     // Admitted for IMPORT, not for privilege: nothing self-granted.
     expect(result.grantStatus).not.toBe("approved");
   });
