@@ -240,10 +240,12 @@ export type HitlFieldPresentation = "subordinate" | "primary";
  * which this region has always used.
  */
 export const HITL_FIELDS_REGION_CLASS: Record<HitlFieldPresentation, string> = {
-  // PRIMARY — byte-for-byte what the run page and the review page draw today.
-  // §I asks for the primary treatment there and they already carry it, so
-  // nothing moves: the region keeps its own box, its ground and its inset.
-  primary: "soft-panel rounded-panel p-4 bg-surface-muted flex flex-col gap-4",
+  // PRIMARY — the run card and the review page's gate region. §V.1 places the
+  // fields "in their own detail region without a second outer box", so the
+  // region draws no box, ground or inset of its own: the host's detail region
+  // is the only frame. The fields keep the primary treatment of §I, because
+  // nothing here gives up their weight (that is the subordinate class below).
+  primary: "flex w-full min-w-0 flex-col gap-4",
   // SUBORDINATE — the region gives up the box and the fill (the class carries
   // the same give-ups down to every field inside it), and the card's own frame
   // around it is unchanged: §I takes the weight off the FIELD, not off the card.

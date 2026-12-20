@@ -3547,7 +3547,7 @@ export function AgenticRunPanel({
           ) : (
             // Fallback: renderer not found in registry.
             <div
-              className="soft-panel rounded-panel p-4 bg-surface-muted"
+              className={HITL_FIELDS_REGION_CLASS[hitlFieldPresentationFor("run_card")]}
               data-conformance-id="hitl-screen-fields"
             >
               <p className="text-sm text-muted-foreground">
