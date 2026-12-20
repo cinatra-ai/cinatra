@@ -62,7 +62,7 @@ export type SwapReconcileOutcome =
  * decision is unit-testable without a DB. Returns the NEW source block to write
  * (or a no-op reason). Only a `verdaccio`-sourced row whose recorded version
  * actually DIFFERS from the concrete new version is flipped:
- *   - a non-verdaccio source (github skill) → no-op (the handler resolved + owns
+ *   - a non-verdaccio source (git skill) → no-op (the handler resolved + owns
  *     its own source identity; there is no registry version to flip);
  *   - a non-concrete new version → no-op (refuse to taint the row with a moving
  *     tag / placeholder);

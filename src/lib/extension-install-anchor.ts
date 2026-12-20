@@ -71,7 +71,7 @@ export type InstallAnchorRow = {
     activeDigest?: string;
     /**
      * The SUPPLIED-package content digest (cinatra#3204) — present only on a
-     * `local` / `github` source written by the supplied install entry. It is
+     * `local` / `git` source written by the supplied install entry. It is
      * what tells a supplied row apart from a pre-#3204 one: a row without it
      * was never driven through the real-integrity pipeline and never anchors.
      */
@@ -390,7 +390,7 @@ export async function resolveInstallAnchor(
   // entry existed (no content digest) still resolves NO anchor, exactly as
   // before. Without this the loader can never import a supplied package, so the
   // one kind whose install exists to run `register(ctx)` could never complete.
-  const operatorSupplied = row.source.type === "local" || row.source.type === "github";
+  const operatorSupplied = row.source.type === "local" || row.source.type === "git";
   if (row.source.type !== "verdaccio" && !operatorSupplied) return null;
   if (operatorSupplied && !row.source.contentDigest) return null;
 

@@ -92,6 +92,7 @@ import {
   type PublishRowsMap,
 } from "./publish-decision-card";
 import { checkRegenerateDeclaration } from "./verdaccio/package-contract";
+import { checkOptionalSteps, readOptionalStepToolReadingsFor, type CompiledOptionalStep } from "./validate-oas-runtime-invariants";
 
 // ---------------------------------------------------------------------------
 // OAS Flow compiler
@@ -819,7 +820,34 @@ function deriveInputMappingTemplateVar(args: {
 // a2uiSurfaceIdOverride is CONSUMED here, never re-emitted downstream.
 // ---------------------------------------------------------------------------
 
-function mergeParentLeafCinatra(
+/**
+ * The agentspec nesting of a property's sub-shape, read in one place: `items` at
+ * the top level or under `json_schema.items`; for an object, `properties` (and
+ * `required`) at the top level or under `json_schema`. The compiled input and
+ * output schemas and the optional-step defaults check (cinatra#6415) read it here.
+ */
+export function readPropertyNesting(prop: {
+  type?: unknown;
+  items?: unknown;
+  properties?: unknown;
+  required?: unknown;
+  json_schema?: { items?: unknown; properties?: unknown; required?: unknown };
+}): { items?: unknown; properties?: Record<string, unknown>; required?: unknown[] } {
+  const out: { items?: unknown; properties?: Record<string, unknown>; required?: unknown[] } = {};
+  const items = prop.items ?? prop.json_schema?.items;
+  if (items) out.items = items;
+  const subProperties = prop.properties ?? prop.json_schema?.properties;
+  const subRequired = prop.required ?? prop.json_schema?.required;
+  // `!Array.isArray` matters: `typeof [] === "object"`, and lifting an array
+  // as `properties` would produce a schema whose sub-fields are index keys.
+  if (prop.type === "object" && subProperties && typeof subProperties === "object" && !Array.isArray(subProperties)) {
+    out.properties = subProperties as Record<string, unknown>;
+    if (Array.isArray(subRequired)) out.required = subRequired;
+  }
+  return out;
+}
+
+export function mergeParentLeafCinatra(
   parentCinatra: Record<string, unknown> | undefined,
   leafCinatra: Record<string, unknown> | undefined,
 ) {
@@ -1420,6 +1448,10 @@ export type CompiledAgentOasStep = {
   // pause can be signed with; a pause signed with this node is placed on this
   // step (placePauseByNode). Absent: the pause is placed by position.
   pauseNode?: string;
+  // cinatra#6415: ONLY on a root step whose node declares `metadata.cinatra.optional`
+  // (checked by checkOptionalSteps): the failures it tolerates and the defaults the
+  // following steps receive. Absent leaves the step byte-identical.
+  optional?: CompiledOptionalStep;
 };
 
 export type CompiledAgentOas = {
@@ -1796,6 +1828,8 @@ export function collectPublishingSteps(
     if (Array.isArray(node.subflows)) {
       for (const s of node.subflows) if (inline(s)) children.push([undefined, s]);
     }
+    // cinatra#6415: the runtime library's catch node holds the wrapped step under `flow`.
+    if (node.component_type === "PluginCatchExceptionNode" && inline(node.flow)) children.push([undefined, node.flow]);
     return children;
   };
   const reservedIdError = (key: string | undefined, node: Record<string, unknown>): string | null => {
@@ -2253,6 +2287,11 @@ export async function compileOasAgentJson(opts: {
   const publishRoutes = checkPublishingCallRoutes(parsed, publishing.steps, globalRegistry);
   if (!publishRoutes.ok) {
     return { ok: false, error: publishRoutes.error };
+  }
+  // cinatra#6415: a step its agent declared optional; every misuse refuses the compile.
+  const optionalSteps = checkOptionalSteps(parsed, await readOptionalStepToolReadingsFor(parsed));
+  if (!optionalSteps.ok) {
+    return { ok: false, error: optionalSteps.error };
   }
   // cinatra#5542: a step that names the passthrough path in any other form is refused, so every reader of a step
   // (this publish check, the artifact collectors, the runtime lint) gives the same answer for every compiled flow.
@@ -2787,6 +2826,11 @@ export async function compileOasAgentJson(opts: {
     throw new Error(`unreachable: unhandled component_type "${String(_exhaustive)}"`);
   });
 
+  expandedEntries.forEach(({ id }, idx) => {
+    const optional = optionalSteps.steps.get(id);
+    if (optional) agentSteps[idx]!.optional = optional;
+  });
+
   // cinatra#6050: the steps after a retry are placed by how many gates the run
   // has shown, and the recorded answers are read in their order. A step that asks
   // on the way back would be asked and answered once more on every retry, and
@@ -2880,7 +2924,8 @@ export async function compileOasAgentJson(opts: {
     // `400 array schema missing items` (observed live in the autonomous
     // chat campaign — Apollo prospecting silently dispatched with empty
     // inputParams and stuck in pending_approval).
-    const items = prop.items ?? prop.json_schema?.items;
+    const nesting = readPropertyNesting(prop);
+    const items = nesting.items;
     // title is the field identifier (camelCase); inputTitles maps it to a human-readable label.
     const displayTitle = startInputTitles[title] ?? title;
     const propShape: Record<string, unknown> = { type, title: displayTitle };
@@ -2894,18 +2939,10 @@ export async function compileOasAgentJson(opts: {
     // sub-fields to build and degrades to ONE free-text box that happily
     // accepts a bare string (cinatra#2484). Lifting the properties is what lets
     // the schema-field renderer build real sub-fields and emit a real object.
-    const subProperties = prop.properties ?? prop.json_schema?.properties;
-    const subRequired = prop.required ?? prop.json_schema?.required;
-    // `!Array.isArray` matters: `typeof [] === "object"`, and lifting an array
-    // as `properties` would produce a schema whose sub-fields are index keys.
-    if (
-      type === "object" &&
-      subProperties &&
-      typeof subProperties === "object" &&
-      !Array.isArray(subProperties)
-    ) {
-      propShape.properties = subProperties;
-      if (Array.isArray(subRequired)) propShape.required = subRequired;
+    // (readPropertyNesting lifts them only for an object, and never an array as `properties`.)
+    if (nesting.properties) {
+      propShape.properties = nesting.properties;
+      if (nesting.required) propShape.required = nesting.required;
     }
     // PRESENTATION HINTS authored on the input's own `json_schema` ride through
     // verbatim. `x-…` is the extension hint namespace: every consumer that does
@@ -2968,7 +3005,7 @@ export async function compileOasAgentJson(opts: {
       const { title, type, format, description } = prop;
       // Same fallback as startInputs above — outputs follow the same
       // agentspec convention (`json_schema.items` or top-level `items`).
-      const items = prop.items ?? prop.json_schema?.items;
+      const items = readPropertyNesting(prop).items;
       const shape: Record<string, unknown> = { type, title };
       if (format) shape.format = format;
       if (description) shape.description = description;
