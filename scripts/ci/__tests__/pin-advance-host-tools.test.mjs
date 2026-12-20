@@ -15,6 +15,7 @@ import {
   changedPins,
   collectPassthroughHostTools,
   hostToolFindings,
+  declaredConnectorPrefixes,
   readPassthroughAllowlist,
 } from "../pin-advance-host-tools.mjs";
 // Imported as a namespace so a missing export fails only the case that reads it.
@@ -337,6 +338,51 @@ describe("hostToolFindings", () => {
     });
     const result = hostToolFindings({ packageName: PACKAGE, tip: TIP, calls, allowlist });
     expect(result.findings.map((f) => [f.nodeId, f.tool])).toEqual([["direct_call", "a_tool_only_the_pack_declares"]]);
+  });
+
+  // cinatra#6461: the route also serves a tool outside its list when the tool's own registration declares
+  // `passthroughStep` (cinatra#3745). Such a tool is accepted when its name lies under a name prefix a
+  // connector the pack declares claims (`cinatra.mcpPrimitivePrefixes`), as the step-tools check reads it.
+  it("accepts a tool under a prefix of a connector the pack declares, and only under it", () => {
+    const calls = collectPassthroughHostTools({
+      $referenced_components: {
+        read: passthroughNode("sender_list", { tool: "made_up_mail_addresses_list", input: {} }),
+      },
+    });
+    const underPrefix = hostToolFindings({ packageName: PACKAGE, tip: TIP, calls, allowlist, connectorPrefixes: ["made_up_mail_"] }).findings;
+    expect(underPrefix.some((f) => f.tool === "made_up_mail_addresses_list")).toBe(false);
+    expect(underPrefix).toEqual([]);
+    for (const connectorPrefixes of [[], ["other_"], ["made_up_mail_addresses_list"]]) {
+      const result = hostToolFindings({ packageName: PACKAGE, tip: TIP, calls, allowlist, connectorPrefixes });
+      expect(result.findings.map((f) => f.nodeId), JSON.stringify(connectorPrefixes)).toEqual(["sender_list"]);
+    }
+  });
+
+  it("reads the prefixes of the connectors a pack declares from their checkouts, and of nothing else", () => {
+    const tree = realpathSync(mkdtempSync(path.join(os.tmpdir(), "pin-advance-6461-")));
+    try {
+      const write = (rel, value) => {
+        mkdirSync(path.dirname(path.join(tree, rel)), { recursive: true });
+        writeFileSync(path.join(tree, rel), JSON.stringify(value));
+      };
+      write("extensions/example-org/mail-connector/package.json", { cinatra: { kind: "connector", mcpPrimitivePrefixes: ["made_up_mail_"] } });
+      write("extensions/example-org/notes-artifact/package.json", { cinatra: { kind: "artifact", mcpPrimitivePrefixes: ["notes_"] } });
+      write("extensions/example-org/quiet-connector/package.json", { cinatra: { kind: "connector" } });
+      const pack = {
+        cinatra: {
+          dependencies: [
+            { packageName: "@example-org/mail-connector", kind: "connector" },
+            { packageName: "@example-org/notes-artifact", kind: "artifact" },
+            { packageName: "@example-org/quiet-connector", kind: "connector" },
+            { packageName: "@example-org/absent-connector", kind: "connector" },
+          ],
+        },
+      };
+      expect(declaredConnectorPrefixes(tree, pack)).toEqual(["made_up_mail_"]);
+      expect(declaredConnectorPrefixes(tree, {})).toEqual([]);
+    } finally {
+      rmSync(tree, { recursive: true, force: true });
+    }
   });
 
   it("refuses an unreadable node rather than passing it", () => {
