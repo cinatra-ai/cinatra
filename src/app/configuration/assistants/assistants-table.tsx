@@ -163,8 +163,7 @@ function TagField({ row }: { row: AssistantAdminRow }) {
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">
-        The tag people type in chat to @-mention this assistant — e.g. @wordpress. Change it any
-        time.
+        The tag people type in chat to @-mention this assistant. Change it any time.
       </p>
     </form>
   );
