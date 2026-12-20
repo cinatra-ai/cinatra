@@ -6451,13 +6451,36 @@ describe("core/extension border — vendor-short-name-key-in-core, stage 7", () 
       `${RULE} 10 quill vs E (object key)`,
       `${RULE} 11 quill vs F (object key)`,
     ]);
-    // A name the file declares twice is not read through either declaration.
-    const twice = [
+  });
+
+  // After the first review: a type name is resolved to its own declaration in scope, and an imported
+  // name is no same-file table.
+  it("resolves a table type name in its own scope; an imported name is no same-file table", () => {
+    const text = [
+      'import type { Table } from "./elsewhere";',
+      "export const K: Table = { quill: 1 };",
+      "export function f() { type Table = Record<string, number>; const inner: Table = { quill: 1 }; return inner; }",
       "type Dup = Record<string, number>;",
-      'namespace N { type ShareNetwork = "quill"; export type Dup = Record<ShareNetwork, number>; }',
-      "export const K: Dup = { quill: 1 };",
+      'namespace N { type ShareNetwork = "quill"; export type Dup = Record<ShareNetwork, number>; export const M: Dup = { quill: 1 }; }',
+      "export const L: Dup = { quill: 1 };",
     ].join("\n");
-    expect(read(twice)).toEqual([]);
+    expect(read(text)).toEqual([`${RULE} 3 quill vs inner (object key)`, `${RULE} 6 quill vs L (object key)`]);
+  });
+
+  // After the first review: each member of a table takes the value type of the index signature that
+  // matches its key kind (a number key the number signature, any other key the string one).
+  it("pairs each member with the index signature of its key kind", () => {
+    const text = [
+      "export const P: { [n: number]: Record<string, number>; [id: string]: { quill: number } } = {",
+      "  0: { quill: 1 },",
+      "  local: { quill: 2 },",
+      "};",
+      "export const Q: { [id: string]: Record<string, number>; [n: number]: { quill: number } } = {",
+      '  "0": { quill: 3 },',
+      "  local: { quill: 4 },",
+      "};",
+    ].join("\n");
+    expect(read(text)).toEqual([`${RULE} 2 quill vs P (object key)`, `${RULE} 7 quill vs Q (object key)`]);
   });
 });
 
@@ -6526,6 +6549,42 @@ describe("core/extension border — vendor-short-name-type-in-core", () => {
     for (const file of ["src/app/x/page.tsx", "src/lib/x.mts", "src/lib/x.cts"]) {
       expect([file, ...read('export type A = { quill: 1 }["quill"];', file)]).toEqual([file, `${RULE} 1 quill vs {quill:1} (indexed access type)`]);
     }
+  });
+
+  // After the first review: in a JavaScript file the types are JSDoc type expressions, read at the same
+  // four positions; a JSDoc comment in a TypeScript file declares no type and is not read.
+  it("reads the same positions in the JSDoc type expressions of a JavaScript file", () => {
+    const text = [
+      "/** @typedef {{ quill: number, relay: number, local: number }} Ctx */",
+      '/** @type {Ctx["quill"]} */',
+      "export const a = 1;",
+      '/** @type {Pick<Ctx, "quill">} */',
+      "export const b = { quill: 1 };",
+      '/** @param {"quill"} provider */',
+      "export function c(provider) { return provider; }",
+      '/** @typedef {"quill"} QuillVendor */',
+      "/**",
+      " * @typedef {Object} Event",
+      ' * @property {"quill"} connectorId',
+      ' * @property {"quill"} source',
+      " */",
+      '/** @type {"quill" | null} */',
+      "export const packageName = null;",
+      '/** @type {Ctx["relay"]} */',
+      "export const d = 1;",
+    ].join("\n");
+    const lines = [
+      `${RULE} 2 quill vs Ctx (indexed access type)`,
+      `${RULE} 4 quill vs Ctx (Pick type argument)`,
+      `${RULE} 6 quill vs provider (identity type)`,
+      `${RULE} 8 quill vs QuillVendor (identity type)`,
+      `${RULE} 11 quill vs connectorId (identity type)`,
+      `${RULE} 14 quill vs packageName (identity type)`,
+    ];
+    for (const file of ["src/lib/x.js", "src/lib/x.mjs", "src/lib/x.cjs", "src/app/x/page.jsx"]) {
+      expect([file, ...read(text, file)]).toEqual([file, ...lines]);
+    }
+    expect(read(text, "src/lib/x.ts")).toEqual([]);
   });
 
   it("passes the neighbours: port names, set members, tags, other generic types, comments and strings, closed sets", () => {

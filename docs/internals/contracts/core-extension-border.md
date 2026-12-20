@@ -685,6 +685,10 @@ also a member of a union, through parentheses) at one of four positions:
   signature, a class property, a parameter, a variable or a type alias, when every member of the
   type other than `null` and `undefined` is a short name (`provider: "<name>"`).
 
+In a JavaScript file the types are JSDoc type expressions, read at the same positions: the three picks
+anywhere in a JSDoc type, and the identity position on `@param`, `@property`, `@typedef` and on `@type`
+over a declaration of one name. A JSDoc comment in a TypeScript file declares no type and is not read.
+
 Not read: a short name that is also a host port name the SDK declares (`ExtensionHostContext["<port>"]`
 picks a port of the host's own port set, as in stages 7 and 8); a union that
 `pack-short-name-set-in-core` reports as a closed set, which stays with that rule; a short name as one
@@ -697,15 +701,18 @@ It landed with the one place core held on main, recorded with its removing issue
 that fixes the provider the knowledge graph service bills against to one LLM provider.
 
 The same stage widens the reading of stage 8, from its review notes: a table type declared through a
-name the file declares (`type M = Record<string, V>`, or an interface with an index signature, both
-without type parameters; a name declared twice in the file is not read through), the key type
-`PropertyKey`, and an object that is the value of a member of a declared table, read with the table's
-value type (the inner table of `Record<string, Record<string, V>>`). Nothing new on main.
+name of the same file (`type M = Record<string, V>`, or an interface with an index signature, both
+without type parameters), resolved to its own declaration in scope by the TypeScript checker over the
+file alone, so an imported name is no same-file table and a local type reads its own declaration; the
+key type `PropertyKey`; and an object that is the value of a member of a declared table, read with the
+value type of the index signature that matches the member's key kind (a number key the `number`
+signature, any other key the `string` one), so the inner table of `Record<string, Record<string, V>>`
+is read too. Nothing new on main.
 
 Stated limits of stage 9: a type argument of any other generic type or of a call (`port<"<name>">()`),
 a type predicate (`x is "<name>"`), a mapped type over a literal key, a template literal type with a
-substitution, a literal type reached through another type name, a table type name declared in another
-file, and names outside the vendor set are not read. An identity value declared under a name that does
+substitution, a literal type reached through another type name, a table type name imported from
+another file, and names outside the vendor set are not read. An identity value declared under a name that does
 not end like one takes a disguise.
 
 Next stage: the declared identity property of cinatra#5481.
