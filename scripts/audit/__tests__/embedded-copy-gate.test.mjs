@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { envWithoutBase, makeFloorRepo, PULL_REQUEST_RUN } from "./floor-base-fixture.mjs";
 
@@ -115,6 +115,8 @@ function makeRoot({ packs, list = [], absent = [], required = [], root }) {
 }
 
 const text = (r) => r.lines.join("\n");
+/** The found items without the content digest a difference's item ends with. */
+const places = (r) => [...r.found.keys()].map((k) => k.replace(/ \(content sha256:[0-9a-f]{12}\)$/, ""));
 const COPY_AT = "@example-org/blog-agent: cinatra/oas.json note-writer-agent-subflow";
 const root = (copy, extra = {}) => makeRoot({ packs: { "note-writer-agent": writerPack(), "blog-agent": outerPack(embedding(copy)) }, ...extra });
 
@@ -127,20 +129,33 @@ describe("an embedded copy equals its source agent's steps at the recorded versi
     expect([...r.found.keys()]).toEqual([]);
   }, 120_000);
 
+  it("a copy that does not prefix its steps is compared as it stands: a prompt or a key that starts with the prefix is not changed", async () => {
+    const step = { ...modelStep("write", `${PREFIX}draft is the name of the draft. Never invent a fact.`), data: { prompt: `${PREFIX}draft is the name of the draft.`, [`${PREFIX}note`]: 1 } };
+    const src = flow([step], { id: "note-writer-agent-flow" });
+    const copy = flow([step], { id: "note-writer-agent-subflow", metadata: { cinatra: { type: "flow", packageName: WRITER, packageVersion: "1.2.0" } } });
+    const r = await check(makeRoot({ packs: { "note-writer-agent": writerPack(src), "blog-agent": outerPack(embedding(copy)) } }));
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.counts.copiesCompared).toBe(1);
+    expect([...r.found.keys()]).toEqual([]);
+    const prefixed = await check(makeRoot({ packs: { "note-writer-agent": writerPack(src), "blog-agent": outerPack(embedding(flow([step], { id: "note-writer-agent-subflow", prefix: PREFIX, metadata: copy.metadata }))) } }));
+    expect(prefixed.ok, text(prefixed)).toBe(true);
+  }, 120_000);
+
   it("a changed copy fails, naming the copy, the step and the place", async () => {
     const r = await check(root(copyOf([modelStep("write", "Write the note.")])));
     expect(r.ok).toBe(false);
-    expect([...r.found.keys()]).toEqual([`${COPY_AT} write /data/prompt`]);
-    expect(text(r)).toContain(`+ ${COPY_AT} write /data/prompt — differs from ${WRITER} 1.2.0`);
+    expect(places(r)).toEqual([`${COPY_AT} write /data/prompt`]);
+    expect([...r.found.keys()][0]).toMatch(/ \(content sha256:[0-9a-f]{12}\)$/);
+    expect(text(r)).toMatch(/\+ .* write \/data\/prompt \(content sha256:[0-9a-f]{12}\) — differs from @example-org\/note-writer-agent 1\.2\.0/);
   }, 120_000);
 
   it("a step on one side only fails as a whole step", async () => {
     const extra = await check(root(copyOf([WRITE, modelStep("polish", "Polish it.")])));
     expect(extra.ok).toBe(false);
-    expect([...extra.found.keys()]).toEqual([`${COPY_AT} polish (whole step)`]);
+    expect(places(extra)).toEqual([`${COPY_AT} polish (whole step)`]);
     const missing = await check(root(copyOf([])));
     expect(missing.ok).toBe(false);
-    expect([...missing.found.keys()]).toEqual([`${COPY_AT} write (whole step)`]);
+    expect(places(missing)).toEqual([`${COPY_AT} write (whole step)`]);
   }, 120_000);
 });
 
@@ -153,7 +168,7 @@ describe("declared differences", () => {
     expect(declared.counts.declared).toBe(1);
     const undeclared = await check(root(copyOf(changed, { embeddedDifferences: [{ step: "write", path: "/data/url", reason: "Another place." }] })));
     expect(undeclared.ok).toBe(false);
-    expect([...undeclared.found.keys()]).toEqual([`${COPY_AT} write /data/prompt`]);
+    expect(places(undeclared)).toEqual([`${COPY_AT} write /data/prompt`]);
     expect(text(undeclared)).toContain(`~ ${COPY_AT} write /data/url`);
   }, 120_000);
 
@@ -171,6 +186,15 @@ describe("declared differences", () => {
     expect(text(bare)).toContain("gives no reason");
     const noPointer = await check(root(copyOf(changed, { embeddedDifferences: [{ step: "write", path: "data.prompt", reason: "The blog voice." }] })));
     expect(text(noPointer)).toContain("has no JSON Pointer path");
+  }, 120_000);
+
+  it("a declared path that is no RFC 6901 pointer (an escape other than ~0 or ~1) fails, also on an equal copy", async () => {
+    const r = await check(root(copyOf([WRITE], { embeddedDifferences: [{ step: "write", path: "/data/~2prompt", reason: "The blog asks for a note in its own voice." }] })));
+    expect(r.ok).toBe(false);
+    expect([...r.found.keys()]).toEqual([`${COPY_AT} (declared differences)`]);
+    expect(text(r)).toContain("has no JSON Pointer path by RFC 6901");
+    const escaped = await check(root(copyOf([{ ...WRITE, data: { "a/b": "x" } }], { embeddedDifferences: [{ step: "write", path: "/data", reason: "The blog keeps its own data." }] })));
+    expect(escaped.ok, text(escaped)).toBe(true);
   }, 120_000);
 
   it("a declaration that covers no difference is named and does not fail", async () => {
@@ -209,8 +233,30 @@ describe("the source record", () => {
   }, 120_000);
 });
 
+describe("a recorded difference binds its content", () => {
+  it("a change beneath a recorded difference is a new item: the record binds the difference's content", async () => {
+    const outputs = (cinatra) => [{ ...WRITE, outputs: [{ title: "note", type: "string", ...(cinatra ? { cinatra } : {}) }] }];
+    const src = flow(outputs(null), { id: "note-writer-agent-flow" });
+    const packs = (cinatra) => ({ "note-writer-agent": writerPack(src), "blog-agent": outerPack(embedding(copyOf(outputs(cinatra)))) });
+    const first = await check(makeRoot({ packs: packs({ artifact: { extension: "@example-org/note-artifact" } }) }));
+    expect(places(first)).toEqual([`${COPY_AT} write /outputs/0/cinatra`]);
+    const recorded = [...first.found.keys()];
+    const same = await check(makeRoot({ packs: packs({ artifact: { extension: "@example-org/note-artifact" } }), list: recorded.map((item) => ({ item, issue: "cinatra#1", followUp: "Declare the difference with its reason." })) }));
+    expect(same.ok, text(same)).toBe(true);
+    const moved = await check(makeRoot({ packs: packs({ artifact: { extension: "@example-org/other-artifact" } }), list: recorded.map((item) => ({ item, issue: "cinatra#1", followUp: "Declare the difference with its reason." })) }));
+    expect(moved.ok).toBe(false);
+    expect(places(moved)).toEqual([`${COPY_AT} write /outputs/0/cinatra`]);
+    expect([...moved.found.keys()]).not.toEqual(recorded);
+    expect(text(moved)).toContain(`  - ${recorded[0]}`);
+  }, 120_000);
+});
+
 describe("the recorded list", () => {
-  const ITEM = `${COPY_AT} write /data/prompt`;
+  let ITEM;
+  beforeAll(async () => {
+    const g = await gate();
+    ITEM = `${COPY_AT} write /data/prompt (content sha256:${g.differenceDigest("Write the note.", WRITE.data.prompt)})`;
+  });
   const entry = (item) => ({ item, issue: "cinatra#1", followUp: "Take the copy from the source again." });
   const changed = () => copyOf([modelStep("write", "Write the note.")]);
 
@@ -270,7 +316,15 @@ describe("the comparison", () => {
     expect(g.differences({ a: 1, b: [1, 2] }, { a: 1, b: [1, 2] })).toEqual([]);
     expect(g.differences({ a: 1, b: [1, 2], c: { d: "x" } }, { a: 2, b: [1, 2, 3], c: { d: "y" }, "e/f": 0 })).toEqual(["/a", "/b", "/c/d", "/e~1f"]);
     expect(g.differences({ a: { b: 1 } }, { a: "text" })).toEqual(["/a"]);
-    expect(g.withoutPrefix({ "p__x": ["p__y", "a p__z"] }, "p__")).toEqual({ x: ["y", "a p__z"] });
+    expect(g.withoutPrefix({ "p__x": ["p__y", "a p__z", "p__w", "p__y and more"] }, "p__", new Set(["x", "y"]))).toEqual({ x: ["y", "a p__z", "p__w", "p__y and more"] });
+    expect(g.isPrefixedCopy({ "p__a": 1, "p__b": 2 }, "p__")).toBe(true);
+    expect(g.isPrefixedCopy({ "p__a": 1, b: 2 }, "p__")).toBe(false);
+    for (const ok of ["", "/", "/a", "/a/0", "/a~0b/c~1d", "/a b"]) expect(g.isJsonPointer(ok), ok).toBe(true);
+    for (const bad of ["a", "/a~", "/a~2b", "/data/~2prompt", "/a/~x"]) expect(g.isJsonPointer(bad), bad).toBe(false);
+    expect(g.valueAt({ "a/b": { "c~d": 1 } }, "/a~1b/c~0d")).toBe(1);
+    expect(g.valueAt({ a: 1 }, "/b")).toBeUndefined();
+    expect(g.differenceDigest({ b: 1, a: 2 }, undefined)).toBe(g.differenceDigest({ a: 2, b: 1 }, undefined));
+    expect(g.differenceDigest(1, 2)).not.toBe(g.differenceDigest(1, 3));
     expect(g.stepPrefix("@example-org/note-writer-agent")).toBe("note-writer-agent__");
   });
 });

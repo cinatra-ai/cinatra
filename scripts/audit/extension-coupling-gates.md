@@ -1947,15 +1947,18 @@ copy records, except for the differences the copy declares, each with its
 reason. The check `scripts/audit/embedded-copy-gate.mjs` reads every pinned
 agent on every change. Findings at the pins when it landed are recorded in
 `scripts/audit/embedded-copy-gate.recorded.json` (`findings`, each
-`{ item, issue, followUp }`, item `<package>: cinatra/oas.json <copy id> <what>`);
-the list may only shrink.
+`{ item, issue, followUp }`, item `<package>: cinatra/oas.json <copy id> <what>`;
+the item of a difference ends with its content, `(content sha256:<12 hex>)`, the
+digest of both sides' values at that place, so a change beneath a recorded
+difference is a new item); the list may only shrink.
 
 - **The declaration, in the embedding agent's own flow.** A copy is a Flow
   object nested in the agent's flow whose `metadata.cinatra` carries the source
   record: `packageName` (the source agent) and `packageVersion` (the version the
   copy was taken from). Its `metadata.cinatra.embeddedDifferences` lists the
   declared differences, each `{ step, path, reason }`: `step` the source step's
-  id, `path` a JSON Pointer inside that step (`""` is the whole step, a step
+  id, `path` a JSON Pointer by RFC 6901 inside that step (the only escapes
+  are `~0` and `~1`; `""` is the whole step, a step
   left out of the copy or added to it; a path covers its subtree), `reason` a
   text that is not empty. The copy may name its steps `<source name>__<step>`
   (the source package's name without its scope).
@@ -1967,15 +1970,20 @@ the list may only shrink.
   (`cinatra.dependencies`, `kind` "agent") and a pack core pins. The recorded
   version is resolved the way core's locks pair a version with a commit: the
   source's pinned commit, whose `package.json` carries the version. The copy's
-  steps (its `$referenced_components`, with the prefix removed from every key
-  and from the start of every text value) are compared as JSON with the
-  source flow's root `$referenced_components`; a difference is named by the
-  JSON Pointer of its first place on each branch. No word list and no
+  steps (its `$referenced_components`) are compared as JSON with the source
+  flow's root `$referenced_components`. When every step key of the copy
+  carries the prefix, a key or a text value that is exactly the prefix plus a
+  step id is read as that id (the positions the embedding renames: step keys,
+  ids, names and references); any other text, a prompt that starts with the
+  prefix included, stays as it is, and a copy without the prefix is compared
+  as it stands. A difference is named by the JSON Pointer of its first place
+  on each branch and bound to its content. No word list and no
   per-extension data in core besides the recorded list.
 - **What fails.** A difference no declaration covers; a recorded version that
   is not the version core pins (the checkouts hold the pinned commit only, so
   it cannot be read: fail closed, the copy is not compared); a source record
-  without a version, with a declaration that cannot be read, or naming a
+  without a version, with a declaration that cannot be read (no step, no
+  reason, or a path that is no RFC 6901 pointer), or naming a
   package that is not a declared agent dependency, not pinned, or not an agent
   with a flow. A declaration that covers no difference is named on the run and
   does not fail.
@@ -1984,7 +1992,9 @@ the list may only shrink.
   of other agents that carry no record yet. Deliberate evasion is outside the
   rule: a copy whose record is removed, or whose step ids are changed so that
   they no longer match the source's, is not compared step by step (a step on
-  one side only is still a difference).
+  one side only is still a difference); a prefixed copy whose step holds both
+  a key `<source name>__<id>` and the key `<id>` reads the two as one key, and
+  one of them is not seen.
 - **Next stage.** The copy's own `inputs`, `outputs`, `start_node`, `nodes`,
   edges and `metadata`; flow files other than `cinatra/oas.json`; a recorded
   tag or commit (only the version is read, against core's pin).

@@ -44,17 +44,24 @@
  *   - THE STEPS. A copy's steps are the entries of its `$referenced_components`;
  *     the source's steps are the entries of the source flow's root
  *     `$referenced_components`. A copy may name its steps
- *     `<source name>__<step>` (the source package's name without its scope):
- *     that prefix is removed from every object key and from the start of every
- *     text value of the copy's steps before they are compared, and nowhere
- *     else. Then each step is compared as JSON (deep equality); a difference is
- *     named by the JSON Pointer of the first place it occurs on each branch (a
- *     key on one side only, a value of another kind, an array of another
- *     length, or another value).
+ *     `<source name>__<step>` (the source package's name without its scope).
+ *     When EVERY key of the copy's `$referenced_components` carries that
+ *     prefix, an object key or a text value of the copy's steps that is
+ *     exactly the prefix plus a step id (of the source, or of the copy's own
+ *     prefixed steps) is read as that id (the
+ *     positions the embedding renames: step keys, ids, names and references);
+ *     any other text, a prompt that starts with the prefix included, stays as
+ *     it is. A copy without the prefix is compared as it stands. Then each
+ *     step is compared as JSON (deep equality); a difference is named by the
+ *     JSON Pointer of the first place it occurs on each branch (a key on one
+ *     side only, a value of another kind, an array of another length, or
+ *     another value) and bound to its content: the first 12 hex digits of the
+ *     sha256 of both sides' values at that place.
  *
  * WHAT FAILS: a difference no declaration covers; a copy whose recorded version
  * cannot be read; a source record without a version, with a declaration that
- * cannot be read, or naming a package that is not a declared agent dependency,
+ * cannot be read (no step, no reason, or a path that is no RFC 6901 JSON
+ * Pointer), or naming a package that is not a declared agent dependency,
  * not pinned by core, or not an agent with a flow. A declaration that covers no
  * difference is named on the run and does not fail.
  *
@@ -62,7 +69,9 @@
  *   - A copy without a source record is not read (see above). Deliberate
  *     evasion is outside the rule: a copy whose record is removed, or whose
  *     step ids are changed so that they no longer match the source's, is not
- *     compared step by step (a step only on one side is still a difference).
+ *     compared step by step (a step only on one side is still a difference);
+ *     a prefixed copy whose step holds both a key `<source name>__<id>` and the
+ *     key `<id>` reads the two as one key, and one of them is not seen.
  *   - Next stage: the copy's own `inputs`, `outputs`, `start_node`, `nodes`
  *     and edges, and its `metadata`, are not compared; flow files other than
  *     `cinatra/oas.json` are not read; a recorded tag or commit is not read
@@ -76,7 +85,9 @@
  * THE LIST. `scripts/audit/embedded-copy-gate.recorded.json`: the findings at
  * the pins when the check landed, each `{ item, issue, followUp }`, sorted by
  * item, with the issue that removes it and the work that does. An item is
- * `<package>: cinatra/oas.json <copy id> <what>`. A finding the list does not
+ * `<package>: cinatra/oas.json <copy id> <what>`; a difference's item ends with
+ * its content `(content sha256:<12 hex>)`, so a change beneath a recorded
+ * difference is a new item (and the old one is gone). A finding the list does not
  * hold fails; a listed item of a pack that was read and is gone fails (remove
  * it); an entry without an issue or a follow-up fails. On a pull request's run
  * the list is compared with the base's copy through the floor base guard
@@ -91,6 +102,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
@@ -131,14 +143,47 @@ export function differences(a, b, at = "") {
   return [at];
 }
 
-/** The copy's value with `prefix` removed from every object key and from the start of every text value. */
-export function withoutPrefix(value, prefix) {
-  const strip = (s) => (s.startsWith(prefix) ? s.slice(prefix.length) : s);
+/**
+ * The copy's value with its renamed step ids read back: an object key or a text
+ * value that is EXACTLY `prefix` + a source step id becomes that id. Nothing
+ * else changes: a prompt or a key that only starts with the prefix stays as it is.
+ */
+export function withoutPrefix(value, prefix, stepIds) {
+  const strip = (s) => (s.startsWith(prefix) && stepIds.has(s.slice(prefix.length)) ? s.slice(prefix.length) : s);
   if (typeof value === "string") return strip(value);
-  if (Array.isArray(value)) return value.map((v) => withoutPrefix(v, prefix));
-  if (isPlainObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [strip(k), withoutPrefix(v, prefix)]));
+  if (Array.isArray(value)) return value.map((v) => withoutPrefix(v, prefix, stepIds));
+  if (isPlainObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [strip(k), withoutPrefix(v, prefix, stepIds)]));
   return value;
 }
+
+/** Whether `copySteps` (the copy's `$referenced_components`) renames every step with `prefix`. */
+export const isPrefixedCopy = (copySteps, prefix) => {
+  const keys = Object.keys(copySteps);
+  return keys.length > 0 && keys.every((k) => k.startsWith(prefix));
+};
+
+/** A JSON Pointer by RFC 6901: "" or "/"-separated tokens whose only escapes are `~0` and `~1`. */
+export const isJsonPointer = (path) => typeof path === "string" && /^(?:\/(?:[^~/]|~[01])*)*$/.test(path);
+
+/** The value at a JSON Pointer, or `undefined` when nothing stands there. */
+export function valueAt(value, pointer) {
+  if (pointer === "") return value;
+  let v = value;
+  for (const raw of pointer.slice(1).split("/")) {
+    const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+    if (v === null || typeof v !== "object" || !Object.hasOwn(v, key)) return undefined;
+    v = v[key];
+  }
+  return v;
+}
+
+/** JSON with every object's keys sorted: one text for one value. */
+const canonical = (v) =>
+  v === undefined ? "absent" : JSON.stringify(v, (_, x) => (isPlainObject(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+
+/** The content of one difference: the first 12 hex digits of the sha256 of both sides' values at its place. */
+export const differenceDigest = (copyValue, sourceValue) =>
+  createHash("sha256").update(`copy ${canonical(copyValue)}\nsource ${canonical(sourceValue)}`).digest("hex").slice(0, 12);
 
 /** The prefix a copy may give its steps: the source package's name without its scope, then `__`. */
 export const stepPrefix = (packageName) => `${packageName.slice(packageName.indexOf("/") + 1)}__`;
@@ -165,7 +210,7 @@ export function readDeclarations(record) {
   for (const e of raw) {
     const what = JSON.stringify(e);
     if (!isPlainObject(e) || typeof e.step !== "string" || e.step === "") return { problem: `a declared difference names no step: ${what}` };
-    if (typeof e.path !== "string" || (e.path !== "" && !e.path.startsWith("/"))) return { problem: `a declared difference has no JSON Pointer path ("" or starting with "/"): ${what}` };
+    if (!isJsonPointer(e.path)) return { problem: `a declared difference has no JSON Pointer path by RFC 6901 ("", or "/"-separated tokens whose only escapes are ~0 and ~1): ${what}` };
     if (typeof e.reason !== "string" || e.reason.trim() === "") return { problem: `a declared difference gives no reason: ${what}` };
     entries.push({ step: e.step, path: e.path });
   }
@@ -176,17 +221,24 @@ const covers = (declared, step, path) => declared.some((d) => d.step === step &&
 
 /**
  * Compare one copy with its source flow. Returns `{ found, unused, steps }`:
- * `found` the undeclared differences as `{ step, path }` (`path` "" for a step
- * on one side only), `unused` the declarations that cover no difference.
+ * `found` the undeclared differences as `{ step, path, digest }` (`path` "" for
+ * a step on one side only; `digest` binds both sides' values at that place),
+ * `unused` the declarations that cover no difference. Step ids are read back
+ * only when the copy renames EVERY step with the prefix; an unprefixed copy is
+ * compared as it stands.
  */
 export function compareCopy(copy, sourceFlow, sourcePackage, declared) {
   const prefix = stepPrefix(sourcePackage);
-  const copySteps = withoutPrefix(isPlainObject(copy.$referenced_components) ? copy.$referenced_components : {}, prefix);
+  const rawCopySteps = isPlainObject(copy.$referenced_components) ? copy.$referenced_components : {};
   const sourceSteps = isPlainObject(sourceFlow?.$referenced_components) ? sourceFlow.$referenced_components : {};
+  // The step ids a prefixed copy renames: the source's and the copy's own (a step it adds).
+  const ids = new Set([...Object.keys(sourceSteps), ...Object.keys(rawCopySteps).map((k) => k.slice(prefix.length))]);
+  const copySteps = isPrefixedCopy(rawCopySteps, prefix) ? withoutPrefix(rawCopySteps, prefix, ids) : rawCopySteps;
   const all = [];
   for (const step of [...new Set([...Object.keys(copySteps), ...Object.keys(sourceSteps)])].sort()) {
-    const paths = Object.hasOwn(copySteps, step) && Object.hasOwn(sourceSteps, step) ? differences(copySteps[step], sourceSteps[step]) : [""];
-    for (const path of paths) all.push({ step, path });
+    const both = Object.hasOwn(copySteps, step) && Object.hasOwn(sourceSteps, step);
+    const paths = both ? differences(copySteps[step], sourceSteps[step]) : [""];
+    for (const path of paths) all.push({ step, path, digest: differenceDigest(valueAt(copySteps[step], path), valueAt(sourceSteps[step], path)) });
   }
   const found = all.filter((d) => !covers(declared, d.step, d.path));
   const unused = declared.filter((d) => !all.some((x) => covers([d], x.step, x.path)));
@@ -297,7 +349,7 @@ export function scan(root) {
       const result = compareCopy(copy, src.flow, source, declarations.entries);
       counts.stepsCompared += result.steps;
       for (const d of result.found) {
-        found.set(`${at} ${d.step} ${d.path === "" ? WHOLE_STEP : d.path}`, d.path === "" ? `the step is on one side only (copy or ${source} ${record.packageVersion})` : `differs from ${source} ${record.packageVersion}`);
+        found.set(`${at} ${d.step} ${d.path === "" ? WHOLE_STEP : d.path} (content sha256:${d.digest})`, d.path === "" ? `the step is on one side only (copy or ${source} ${record.packageVersion})` : `differs from ${source} ${record.packageVersion}`);
       }
       for (const d of result.unused) unused.push(`${at} ${d.step} ${d.path === "" ? WHOLE_STEP : d.path}`);
     }
