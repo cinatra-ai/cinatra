@@ -1433,6 +1433,7 @@ export function ReviewGateCard({
     targetDisplay: resolved?.targetDisplay ?? null,
     recordedPrompt: resolved?.recordedPrompt ?? null,
     targetKindLabel: targetHeaders?.[0]?.typeLabel ?? null,
+    targetDrawnBy: targetHeaders?.[0]?.drawnBy ?? null,
   });
 
   // THE READING'S ANCHOR HOLDS THE WHOLE READING (cinatra#3033). The drawing
@@ -1518,8 +1519,8 @@ export function reviewKindAnchor(kindLabel: string | null | undefined): ReviewKi
  * pack's own renderer, a floor), a picture with no recorded prompt and a post
  * that carries one all claim NO reading: an absent anchor is honest, a wrong
  * one is not. The one exception is the kind's card inside a conversation
- * (cinatra#3092): a pack's own display there takes the anchor its kind's word
- * makes (`reviewKindAnchor`), and nowhere else. While the answer is loading, and on a settled or absent gate,
+ * (cinatra#3092): a pack's own display that REALLY DRAWS the target there takes
+ * the anchor its kind's word makes (`reviewKindAnchor`), and nowhere else. While the answer is loading, and on a settled or absent gate,
  * nothing is claimed either: the answer carries the display and the prompt only
  * for a `pending` or `restricted` gate.
  *
@@ -1540,6 +1541,12 @@ export function reviewStateAnchor(input: {
   /** The pill's word of the one target, as its header carries it. Read only
    *  for a card in a conversation drawn by a pack's own display (cinatra#3092). */
   targetKindLabel?: string | null;
+  /** The renderer the target's display names itself by, as the answer carries
+   *  it beside the header (cinatra#3092). The server reads it only from a pack
+   *  display it mounted from the build map and loaded, so it is the proof that
+   *  a pack's own display draws the target: a generic floor, a display this
+   *  build lacks or needs rebuilt, and a runtime mount all leave it empty. */
+  targetDrawnBy?: string | null;
 }): ReviewStateAnchorId | ReviewKindAnchorId | null {
   if (input.state !== "pending" && input.state !== "restricted") return null;
   if (input.targetCount !== 1 || input.targetDisplay === null) return null;
@@ -1549,9 +1556,17 @@ export function reviewStateAnchor(input: {
   if (input.insideConversation) {
     if (picture) return "review-card-post-with-featured-image";
     // THE KIND'S CARD (cinatra#3092): the one target is drawn by a pack's own
-    // display, which is what §XIII.2 to §XIII.7 draw. The run page and the
-    // other hosts draw no kind card, so they claim none.
-    return input.targetDisplay === "other" ? reviewKindAnchor(input.targetKindLabel) : null;
+    // display, which is what §XIII.2 to §XIII.7 draw. `other` alone does not
+    // say so: the host names a generic floor, a display this build lacks and a
+    // display that needs a rebuild `other` too. A pack's display that was
+    // mounted and loaded names its renderer, and nothing else does, so the
+    // renderer's name is the mark. The run page and the other hosts draw no
+    // kind card, so they claim none.
+    const packDraws =
+      input.targetDisplay === "other" &&
+      typeof input.targetDrawnBy === "string" &&
+      input.targetDrawnBy.trim() !== "";
+    return packDraws ? reviewKindAnchor(input.targetKindLabel) : null;
   }
   if (input.host !== "run_card") return null;
   if (picture) return "run-review-step-picture";

@@ -430,3 +430,52 @@ describe("the wire carries each renderer name beside its header", () => {
     expect(answer!.targetHeaders![0]).toEqual(composed);
   });
 });
+
+describe("only a pack display that is mounted and loaded names its renderer (cinatra#3092)", () => {
+  /** What the card reads to tell a pack's own display from a floor: the answer's
+   *  display family AND the renderer name beside the header. */
+  async function reading() {
+    const read = await readReviewTargetHeadersReading({
+      viewType: "artifact_review_gate",
+      ref: REF,
+      state: PENDING,
+      actorCtx: ACTOR,
+    });
+    return { display: read.onlyTargetDisplay, wire: reviewTargetHeadersWire(read.headers!) };
+  }
+
+  it("a resolved pack renderer is `other` and names its renderer", async () => {
+    seed("@fixture/pages", pageContent("wordpress"));
+    const { display, wire } = await reading();
+    expect(display).toBe("other");
+    expect(wire.targetHeaderRenderers).toEqual([RENDERER]);
+  });
+
+  it.each([
+    ["a generic floor, nothing installed claims the row", { kind: "floor", slot: "detail", packageName: null, reason: "no-display" }],
+    ["a claimant this build does not carry (rebuild needed)", { kind: "floor", slot: "detail", packageName: "@fixture/pages", reason: "requires-rebuild" }],
+  ])("%s is `other` too, and names no renderer", async (_why, mount) => {
+    seed("@fixture/pages", pageContent("wordpress"));
+    resolveMount.mockResolvedValue(mount);
+    const { display, wire } = await reading();
+    expect(display).toBe("other");
+    expect(wire.targetHeaderRenderers).toBeUndefined();
+    expect(buildProps).not.toHaveBeenCalled();
+  });
+
+  it("a runtime mount is `other` and names no renderer", async () => {
+    seed("@fixture/pages", pageContent("wordpress"));
+    resolveMount.mockResolvedValue({ kind: "runtime", slot: "detail", packageName: "@fixture/pages", descriptor: {} });
+    const { display, wire } = await reading();
+    expect(display).toBe("other");
+    expect(wire.targetHeaderRenderers).toBeUndefined();
+  });
+
+  it("a mount that cannot be resolved names no display and no renderer", async () => {
+    seed("@fixture/pages", pageContent("wordpress"));
+    resolveMount.mockRejectedValue(new Error("registry unavailable"));
+    const { display, wire } = await reading();
+    expect(display).toBeNull();
+    expect(wire.targetHeaderRenderers).toBeUndefined();
+  });
+});

@@ -70,6 +70,7 @@ function mockResolve(answer: {
   headers: LifecycleTargetHeader[];
   display?: string;
   recordedPrompt?: string;
+  renderer?: boolean;
 }): void {
   const body = {
     kind: "artifact_review_gate",
@@ -77,7 +78,12 @@ function mockResolve(answer: {
     body: null,
     targetHeaders: answer.headers,
     targetHeadersComplete: true,
-    targetHeaderRenderers: answer.headers.map((h) => (h === CMS_PAGE ? CMS_PAGE_RENDERER : null)),
+    // The renderer is named only by a pack display that was mounted and loaded
+    // (`renderer: false` is a generic floor, an unavailable display or one that
+    // needs a rebuild: the answer says `other` for those too).
+    ...(answer.renderer === false
+      ? {}
+      : { targetHeaderRenderers: answer.headers.map((h) => (h === CMS_PAGE ? CMS_PAGE_RENDERER : null)) }),
     ...(answer.display === undefined ? {} : { targetDisplay: answer.display }),
     ...(answer.recordedPrompt === undefined ? {} : { recordedPrompt: answer.recordedPrompt }),
   };
@@ -122,6 +128,16 @@ describe("the CMS page's card in a conversation", () => {
     expect(anchor.querySelector('[data-conformance-id="review-decision-bar"]')).not.toBeNull();
     // The header keeps its own anchor, which other readings still read.
     expect(container.querySelectorAll('[data-conformance-id="review-target-header"]')).toHaveLength(1);
+  });
+
+  it("claims none for a generic floor, an unavailable display or one that needs a rebuild, though the answer says `other`", async () => {
+    mockResolve({ headers: [CMS_PAGE], display: "other", renderer: false });
+    const { container } = render(thread());
+    await mountedFloor(container);
+    expect(cardAnchors(container)).toEqual([]);
+    // The header and its identity line are still drawn; only the anchor is not.
+    expect(container.querySelector('[data-conformance-id="review-target-header"]')).not.toBeNull();
+    expect(container.querySelector("[data-review-target-drawn-by]")).toBeNull();
   });
 
   it("claims no kind card on the run page, whose drawing has none", async () => {
@@ -204,6 +220,7 @@ describe("reviewStateAnchor — the kind's card in the rule", () => {
     targetDisplay: "other" as const,
     recordedPrompt: null,
     targetKindLabel: "CMS page",
+    targetDrawnBy: "@cinatra-ai/website-artifacts:page-diff",
   };
 
   it("takes a pack's own display, in a conversation, on one target, pending or restricted", () => {
@@ -213,6 +230,10 @@ describe("reviewStateAnchor — the kind's card in the rule", () => {
 
   it("claims nothing else", () => {
     expect(reviewStateAnchor({ ...card, targetKindLabel: null })).toBeNull();
+    // `other` without a renderer is a floor, a missing display or a rebuild.
+    for (const targetDrawnBy of [null, undefined, "", "   "]) {
+      expect(reviewStateAnchor({ ...card, targetDrawnBy })).toBeNull();
+    }
     expect(reviewStateAnchor({ ...card, targetCount: 2 })).toBeNull();
     expect(reviewStateAnchor({ ...card, targetDisplay: null })).toBeNull();
     expect(reviewStateAnchor({ ...card, targetDisplay: "markdown" })).toBeNull();
