@@ -116,6 +116,13 @@ describe("the reads of an agent's declarations in a hold file", () => {
     expect(reads("const c = comp.metadata.cinatra; const inner = c.cinatra;")).toEqual(["cinatra.cinatra"]);
   });
 
+  it("the left side of `&&` makes no alias: a variable that holds a field's value is not the template or the block", () => {
+    // red-first-expect: agent-confirmation-switch-gate
+    expect(reads("const n = template && template.name; n.trim();")).toEqual([]);
+    expect(reads("const rows = template && template.publishRows; const k = rows.length;")).toEqual(["template.publishRows"]);
+    expect(reads("const p = comp.metadata.cinatra && comp.metadata.cinatra.publishes; const k = p.length;")).toEqual(["cinatra.publishes"]);
+  });
+
   it("finds a field read off the agent's stored template, also through a variable and the reader's own call", () => {
     // red-first-expect: agent-confirmation-switch-gate
     expect(reads("const t = await readAgentTemplateById(id); if (t?.confirmOff) {}")).toEqual(["template.confirmOff"]);

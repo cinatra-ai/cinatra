@@ -1950,7 +1950,7 @@ agents' declarations of a key that the hold reads. It keeps no word list.
     read is a property read, by name or by a string key, off the agent's
     `cinatra` block (`metadata.cinatra.<key>`, `cinatra.<key>`, any key with
     `cinatra` included, a same-file variable that holds the block, also through
-    `?:`, `??`, `||` and `&&`, a destructuring of it), or off the agent's
+    `?:`, `??`, `||` and the right side of `&&`, a destructuring of it), or off the agent's
     stored template, which core compiles from the flow and the manifest
     (`template.<field>`, a same-file variable that holds
     `readAgentTemplateById(...)`, that call itself, a destructuring). The

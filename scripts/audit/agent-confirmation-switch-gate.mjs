@@ -14,7 +14,7 @@
  *       off the agent's `cinatra` block (`metadata.cinatra.<key>`,
  *       `cinatra.<key>`, `cinatra["<key>"]`, any key, `cinatra` included; a
  *       same-file variable that holds the block, also through `?:`, `??`, `||`
- *       and `&&`; a destructuring of it) or off the agent's stored template,
+ *       and the right side of `&&`; a destructuring of it) or off the agent's stored template,
  *       which core compiles from the flow and the manifest (`template.<field>`,
  *       a same-file variable that holds `readAgentTemplateById(...)`, the call
  *       itself, a destructuring). A template field that only names the agent or
@@ -131,14 +131,19 @@ function callsTemplateReader(e) {
   return false;
 }
 
-const LOGICAL = new Set([ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken]);
+const EITHER_SIDE = new Set([ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken]);
 
-/** The values an expression may yield: itself, both arms of a conditional, both sides of `??`, `||` and `&&`. `strip` unwraps each. */
+/**
+ * The values an expression may yield: itself, both arms of a conditional, both sides of `??` and `||`, and the
+ * right side of `&&` (its left side passes on only when it is falsy, so it never yields the block or the template).
+ * `strip` unwraps each.
+ */
 function yieldedWith(e, strip) {
   e = strip(e);
   if (!e) return [];
   if (ts.isConditionalExpression(e)) return [...yieldedWith(e.whenTrue, strip), ...yieldedWith(e.whenFalse, strip)];
-  if (ts.isBinaryExpression(e) && LOGICAL.has(e.operatorToken.kind)) return [...yieldedWith(e.left, strip), ...yieldedWith(e.right, strip)];
+  if (ts.isBinaryExpression(e) && EITHER_SIDE.has(e.operatorToken.kind)) return [...yieldedWith(e.left, strip), ...yieldedWith(e.right, strip)];
+  if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return yieldedWith(e.right, strip);
   return [e];
 }
 const yielded = (e) => yieldedWith(e, unwrap);
