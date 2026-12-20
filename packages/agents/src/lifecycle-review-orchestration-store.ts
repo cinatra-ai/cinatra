@@ -9,8 +9,9 @@ import "server-only";
 // This store is the consumer S1 ships: it turns a durable `ArtifactProduced`
 // event into a policy-matched review gate with ZERO agent-side wiring, holds an
 // external artifact's downstream effect until the review decision, resumes a
-// checkpointed producing run when its gate resolves, and expires/dispositions a
-// gate per policy.
+// checkpointed producing run when its gate resolves, and dispositions a gate per
+// policy. A gate waits for a person without end: nothing resolves it on its own
+// (cinatra#6437).
 //
 //   sweepReviewOrchestration      — drain PENDING produced-outbox events: resolve
 //                                   the injected context (artifact type, org
@@ -29,12 +30,10 @@ import "server-only";
 //                                   ungated / non-external artifact flows; an
 //                                   external one is HELD while its gate is pending
 //                                   (fail-closed before orchestration runs).
-//   sweepLifecycleGateMaintenance — the disposition + TTL/expiry + park-release
-//                                   drain: apply reject tombstones to the objects
-//                                   store; expire due auto-gates (optional →
-//                                   auto-resolve+release; required → keep blocking
-//                                   + notify); release checkpointed parks whose
-//                                   auto-gate resolved.
+//   sweepLifecycleGateMaintenance — the disposition + park-release drain: apply
+//                                   reject tombstones to the objects store;
+//                                   release checkpointed parks whose auto-gate
+//                                   resolved.
 //
 // Boot-loaded (route-graph ratchet): the background-job registry never imports
 // this module; the boot system-loops phase registers `sweep*` into a globalThis
@@ -46,7 +45,7 @@ import "server-only";
 // INERT at all three seams.
 // ---------------------------------------------------------------------------
 
-import { and, asc, eq, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { pgSchema, text, timestamp } from "drizzle-orm/pg-core";
 
 import { db, agentBuilderPool } from "./db";
@@ -65,7 +64,7 @@ import {
 } from "./artifact-review-gate-store";
 import { markProducedEventProcessed } from "./lifecycle-produced-outbox-store";
 import { findDeclaredGateForPair, lockProducedEventLink } from "./lifecycle-declared-review-gate";
-import { dispatchAutoGateOpen, dispatchAutoGateResolved } from "./run-wait-notifier";
+import { dispatchAutoGateOpen } from "./run-wait-notifier";
 import { resolveOrgPolicyRule } from "./lifecycle-policy-store";
 import { maybeParkCheckpoint, sweepParks } from "./lifecycle-continuation-park-store";
 
@@ -78,9 +77,6 @@ import {
 } from "@/lib/lifecycle/lifecycle-review-core";
 import { producedEventId } from "@/lib/lifecycle/lifecycle-produced-event";
 import {
-  autoReviewEventId,
-  isAutoReviewTaskId,
-  isBatchAutoReviewTaskId,
   batchPartitionReviewTaskId,
   planReviewForEvent,
   type ProducedEventAxes,
@@ -103,24 +99,17 @@ import type {
   LifecycleCheckpoint,
   LifecycleOriginKind,
 } from "@/lib/lifecycle/lifecycle-policy";
-import { isExternalEffectClass } from "@/lib/lifecycle/lifecycle-policy";
 import type { ContinuationMode } from "@/lib/lifecycle/lifecycle-produced-event";
 
 // ---------------------------------------------------------------------------
 // Config.
 // ---------------------------------------------------------------------------
 
-/** The default lifetime an AUTO-created review gate carries. On expiry an
- * optional gate auto-resolves (releasing its held effect) and a required gate
- * keeps blocking + notifies (ops). The end of the waiting time is not a person's
- * decision, so a gate over an artifact of an outward destination class
- * (`isExternalEffectClass`) counts as required here: it stays pending until a
- * person decides. A gate over an artifact of class `none` lapses as described.
- * Flow-authored gates set NO `expires_at`, so
- * the expiry drain never touches them (its predicate is `expires_at IS NOT
- * NULL`). Seven days: long enough that a human reviewer is the norm, bounded so a
- * forgotten optional gate cannot pin an effect forever. */
-export const AUTO_REVIEW_GATE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+// An AUTO-created review gate carries NO expiry (cinatra#6437, maintainer
+// decision of 2026-12-19): like a gate a flow declares, it waits for a person
+// without end, and nothing counts as approved on its own. Its `expires_at` stays
+// null; the column remains for expiry schedules defined later. A gate an earlier
+// version created keeps the time it was given, and nothing reads it.
 
 /** The synthetic run id an auto-gate carries when the produced event names no
  * producing run (a direct upload). A durable-local upload is `user_provided` /
@@ -395,8 +384,7 @@ async function resolveReviewContext(
     originKind,
   });
   // THE SAME SNAPSHOT the binding was proved against, when the caller has one.
-  // A caller that has not resolved them yet (the expiry re-evaluation paths)
-  // reads them here; a caller mid-decision passes what it already read, so the
+  // A caller that has not resolved them yet reads them here; a caller mid-decision passes what it already read, so the
   // binding and the policy can never answer from two template states.
   const { manifest } =
     declarations ?? (await resolveProducerDeclarations(event.producerRunId));
@@ -460,7 +448,7 @@ function toAxes(row: ProducedEventRow): ProducedEventAxes {
 }
 
 /** The full produced-outbox projection every drain reads (single-sourced so the
- * sweep, the per-run membership fetch, and the expiry re-eval agree). */
+ * sweep and the per-run membership fetch agree). */
 const PRODUCED_OUTBOX_COLUMNS = {
   eventId: artifactProducedOutbox.eventId,
   orgId: artifactProducedOutbox.orgId,
@@ -892,7 +880,6 @@ export async function orchestrateProducedEvent(row: ProducedEventRow): Promise<O
         orgId: row.orgId,
         reviewTaskId: plan.reviewTaskId,
         targets: [{ artifactId: row.artifactId, representationRevisionId: row.representationRevisionId }],
-        expiresAt: new Date(Date.now() + AUTO_REVIEW_GATE_TTL_MS),
         runGeneration: producedGeneration([row]),
       }, tx),
     );
@@ -1512,7 +1499,6 @@ async function orchestrateProducedBatch(
       .map(targets => ({ targets })),
   ];
 
-  const expiresAt = new Date(Date.now() + AUTO_REVIEW_GATE_TTL_MS);
   let anyConflict = false;
   for (const unit of gateUnits) {
     const partition = unit.targets;
@@ -1539,7 +1525,7 @@ async function orchestrateProducedBatch(
         // gate pins it; a member still free waits for the next pass, and the
         // epoch stays open until it is gated.
         const decided = await emitUnderEventLocks(members.map((m) => m.row), (tx) =>
-          emitArtifactReviewGate({ runId, orgId, reviewTaskId, targets: partition, expiresAt, runGeneration: producedGeneration(members.map((m) => m.row)) }, tx),
+          emitArtifactReviewGate({ runId, orgId, reviewTaskId, targets: partition, runGeneration: producedGeneration(members.map((m) => m.row)) }, tx),
         );
         if (decided.kind === "withheld") {
           for (const m of members) {
@@ -1706,14 +1692,12 @@ export { isArtifactEffectHeld, resolveArtifactEffectDisposition } from "./lifecy
 export type { ArtifactEffectDisposition } from "./lifecycle-effect-hold-store";
 
 // ---------------------------------------------------------------------------
-// The disposition + TTL/expiry + park-release maintenance drain.
+// The disposition + park-release maintenance drain.
 // ---------------------------------------------------------------------------
 
 export interface GateMaintenanceSummary {
   tombstonesApplied: number;
   tombstoneFailures: number;
-  optionalExpired: number;
-  requiredExpiredBlocked: number;
   parksReleased: number;
   /** Parks the TTL sweep fail-closed into a terminal `policy_unresolved` block
    * this pass (cinatra#2047 D-7) — the ops-surfaced blocked-effect count. */
@@ -1738,18 +1722,17 @@ export interface GateMaintenanceSummary {
 
 /**
  * The maintenance drain (one pass). FENCED (no-op when the S1 fence is off).
- * Three idempotent sub-drains:
+ * Its first idempotent sub-drains:
  *
  *   1. REJECT TOMBSTONES — apply each pending `artifact_review_dispositions` row
  *      (a review reject) to the objects store via the canonical soft-delete, then
  *      stamp `applied_at`. Per-row isolated; one failure never blocks the rest.
- *   2. EXPIRY — resolve due auto-gates (`expires_at <= now()`, still pending). An
- *      OPTIONAL gate auto-resolves (releasing its held effect); a REQUIRED gate is
- *      LEFT pending (its effect stays blocked) and re-NOTIFIED (a required review
- *      that expired unactioned is a genuine ops alert).
- *   3. PARK RELEASE — release checkpointed review parks whose auto-gate has
- *      RESOLVED (human decision or optional-expiry auto-resolve), so the parked
- *      producing run continues.
+ *   2. PARK RELEASE — release checkpointed review parks whose auto-gate has
+ *      RESOLVED (a human decision), so the parked producing run continues.
+ *
+ * No step resolves a gate because of its age (cinatra#6437): an automatic review
+ * waits for a person without end, an optional one included, and its effect stays
+ * held until then.
  */
 export async function sweepLifecycleGateMaintenance(opts?: {
   limit?: number;
@@ -1757,8 +1740,6 @@ export async function sweepLifecycleGateMaintenance(opts?: {
   const summary: GateMaintenanceSummary = {
     tombstonesApplied: 0,
     tombstoneFailures: 0,
-    optionalExpired: 0,
-    requiredExpiredBlocked: 0,
     parksReleased: 0,
     parksPolicyUnresolved: 0,
     repairsDispatched: 0,
@@ -1772,23 +1753,20 @@ export async function sweepLifecycleGateMaintenance(opts?: {
 
   // 1. Reject-tombstone application.
   await applyPendingTombstones(limit, summary);
-  // 2. Expiry resolution (may auto-resolve optional gates → releases their parks
-  //    in step 3 this same pass).
-  await resolveExpiredAutoGates(limit, summary);
-  // 3. Park release for resolved auto-gates + the TTL fail-close of DUE parks
+  // 2. Park release for resolved auto-gates + the TTL fail-close of DUE parks
   //    (one sweep, both effects — see releaseResolvedAutoGateParks).
   await releaseResolvedAutoGateParks(limit, summary);
-  // 4. Repair DELIVERY (cinatra#2047 defect D-1). A routed `producer_repair` sat
+  // 3. Repair DELIVERY (cinatra#2047 defect D-1). A routed `producer_repair` sat
   //    at `requested` forever because nothing delivered it; this drain dispatches
   //    the typed request to the producing agent (or escalates when there is no
   //    producer to deliver to).
   await dispatchRepairs(summary);
-  // 5. Repair COMPLETION (cinatra#3862 leg 1, the completer of cinatra#3080). A
+  // 4. Repair COMPLETION (cinatra#3862 leg 1, the completer of cinatra#3080). A
   //    dispatched repair whose run has done its producing work gets its
   //    successor gate. Since leg 7 this one completer takes every repair; the
   //    CMS bridge's completion step that ran before it is gone.
   await completeProducerRepairs(summary);
-  // 6. The owed notices of repairs escalated because their run ended with
+  // 5. The owed notices of repairs escalated because their run ended with
   //    nothing (cinatra#5961): each sweep writes those still owed, so one lost to
   //    a process exit or a notifier fault is written by a later pass.
   await sendOwedRepairEndedNotices();
@@ -1905,180 +1883,6 @@ async function applyPendingTombstones(limit: number, summary: GateMaintenanceSum
       );
     }
   }
-}
-
-async function resolveExpiredAutoGates(limit: number, summary: GateMaintenanceSummary): Promise<void> {
-  const due = await db
-    .select({
-      id: artifactReviewGates.id,
-      runId: artifactReviewGates.runId,
-      reviewTaskId: artifactReviewGates.reviewTaskId,
-    })
-    .from(artifactReviewGates)
-    .where(
-      and(
-        eq(artifactReviewGates.status, "pending"),
-        sql`${artifactReviewGates.expiresAt} IS NOT NULL`,
-        lte(artifactReviewGates.expiresAt, sql`now()`),
-      ),
-    )
-    .limit(limit);
-
-  for (const gate of due) {
-    // Only AUTO gates carry an expiry; a flow-authored gate never does. Skip a
-    // non-auto reviewTaskId defensively (it would have no re-evaluable event).
-    if (!isAutoReviewTaskId(gate.reviewTaskId)) continue;
-    const required = await isExpiredGateRequired(gate.reviewTaskId, gate.id);
-    if (required) {
-      // BLOCK + NOTIFY: keep the gate pending so its external effect stays held;
-      // surface the unactioned required review to ops each cycle. This covers an
-      // org-required review and every review of an artifact of an outward
-      // destination class: the end of the waiting time is not a person's
-      // decision, so that review stays pending until a person decides.
-      summary.requiredExpiredBlocked += 1;
-      console.warn(
-        `[lifecycle-gate-maintenance] required review gate ${gate.id} (task=${gate.reviewTaskId}) EXPIRED unactioned — effect remains blocked pending a human decision`,
-      );
-      continue;
-    }
-    // OPTIONAL (destination class `none`, not org-required): auto-resolve (CAS
-    // pending→resolved), releasing the held effect.
-    // The gate's disposition CHECK admits only the terminal 'approve'/'reject';
-    // an expired optional review LAPSES into a release (the effect is permitted to
-    // flow), so it resolves as 'approve'. The synthetic `expiry:<gateId>`
-    // fingerprint is the auditable marker distinguishing an auto-expiry resolution
-    // from a real human decision (whose fingerprint is a content hash) and keeps
-    // the resolved-gate CHECK (disposition + fingerprint + resolved_at) satisfied.
-    const resolved = await db
-      .update(artifactReviewGates)
-      .set({
-        status: "resolved",
-        disposition: "approve",
-        fingerprint: `expiry:${gate.id}`,
-        resolvedAt: sql`now()`,
-      })
-      .where(and(eq(artifactReviewGates.id, gate.id), eq(artifactReviewGates.status, "pending")))
-      .returning({ id: artifactReviewGates.id });
-    if (resolved.length === 1) {
-      summary.optionalExpired += 1;
-      // cinatra#2864 — an EXPIRY is a terminal resolution like any other, so the
-      // gate's open notification goes with it. Without this the bell kept an entry
-      // for every optional review that simply timed out: the row was minted while
-      // the gate was pending, and the only path that cleared it was
-      // `commitReviewDecision`, which an expired gate never reaches. The fence on
-      // the open side cannot help — that row was written truthfully, and it is
-      // this transition that makes it stale.
-      //
-      // The ordering is the same one the decision commit has: the CAS above is a
-      // single statement, so it holds the gate's row lock to completion, and this
-      // clear runs only after it committed. An open racing this expiry therefore
-      // either committed first (and this clear finds its row) or re-evaluates its
-      // guard against the `resolved` row and writes nothing.
-      //
-      // Best-effort, like every other emitter on this seam: a notification can
-      // never fail the maintenance drain that just released a held effect.
-      await dispatchAutoGateResolved({
-        runId: gate.runId,
-        reviewTaskId: gate.reviewTaskId,
-      });
-    }
-  }
-}
-
-/** Re-derive whether an expired auto-gate's REVIEW is REQUIRED, by re-running
- * the pure lattice over the gate's original produced event(s). The end of the
- * waiting time is not a person's decision: an event of an outward destination
- * class (`isExternalEffectClass`) answers required, so its review stays pending
- * until a person decides; an event of class `none` answers from the lattice's
- * org-required outcome. Fail-CLOSED: if the
- * event or its context cannot be resolved, treat the gate as required (keep
- * blocking) rather than risk auto-releasing a required gate.
- *
- * A BATCH partition gate (`lifecycle-review:batch:`) encodes no single event id, so
- * it is re-derived from its PINNED target set: the batch is required iff ANY of its
- * targets is of an outward destination class or ANY of its targets' reviews is
- * org-required (fail-closed — any unresolvable target keeps the
- * whole partition blocking), matching the single-gate posture per target. */
-async function isExpiredGateRequired(reviewTaskId: string, gateId?: string): Promise<boolean> {
-  if (isBatchAutoReviewTaskId(reviewTaskId)) {
-    if (!gateId) return true; // fail-closed: cannot resolve the batch's targets.
-    return isExpiredBatchGateRequired(gateId);
-  }
-  const eventId = autoReviewEventId(reviewTaskId);
-  if (!eventId) return true; // not an auto-gate → fail-closed (should be unreachable).
-  const [row] = await db
-    .select({
-      eventId: artifactProducedOutbox.eventId,
-      orgId: artifactProducedOutbox.orgId,
-      artifactId: artifactProducedOutbox.artifactId,
-      representationRevisionId: artifactProducedOutbox.representationRevisionId,
-      emitter: artifactProducedOutbox.emitter,
-      producerRunId: artifactProducedOutbox.producerRunId,
-      producerAgentId: artifactProducedOutbox.producerAgentId,
-      originKind: artifactProducedOutbox.originKind,
-      destinationClass: artifactProducedOutbox.destinationClass,
-      continuationMode: artifactProducedOutbox.continuationMode,
-      continuationAddress: artifactProducedOutbox.continuationAddress,
-      status: artifactProducedOutbox.status,
-    })
-    .from(artifactProducedOutbox)
-    .where(eq(artifactProducedOutbox.eventId, eventId))
-    .limit(1);
-  if (!row) return true; // fail-closed: unknown provenance → keep blocking.
-  if (isExternalEffectClass(row.destinationClass as DestinationClass)) return true; // outward: a person decides.
-  const context = await resolveReviewContext(row);
-  if (!context.ok) return true; // fail-closed.
-  const plan = planReviewForEvent(toAxes(row), context.ctx);
-  return plan.action === "create-gate" && plan.outcome === "required";
-}
-
-/** Re-derive an expired BATCH partition gate's requiredness from its PINNED target
- * set: required iff ANY target is of an outward destination class (the end of the
- * waiting time is not a person's decision) or ANY target's review is
- * org-required. Fail-CLOSED per target (a
- * missing event, an unresolvable context, or an un-firing re-eval all keep the
- * whole partition blocking) — an all-optional expired batch lapses into a release,
- * exactly like a single optional gate. */
-async function isExpiredBatchGateRequired(gateId: string): Promise<boolean> {
-  const [gate] = await db
-    .select({ pinnedTargets: artifactReviewGates.pinnedTargets })
-    .from(artifactReviewGates)
-    .where(eq(artifactReviewGates.id, gateId))
-    .limit(1);
-  const targets = (gate?.pinnedTargets ?? []) as Array<{
-    artifactId: string;
-    representationRevisionId: string;
-  }>;
-  if (targets.length === 0) return true; // fail-closed: no re-evaluable membership.
-
-  for (const target of targets) {
-    const eventId = producedEventId(target.artifactId, target.representationRevisionId, "artifact_produced");
-    const [row] = await db
-      .select({
-        eventId: artifactProducedOutbox.eventId,
-        orgId: artifactProducedOutbox.orgId,
-        artifactId: artifactProducedOutbox.artifactId,
-        representationRevisionId: artifactProducedOutbox.representationRevisionId,
-        emitter: artifactProducedOutbox.emitter,
-        producerRunId: artifactProducedOutbox.producerRunId,
-        producerAgentId: artifactProducedOutbox.producerAgentId,
-        originKind: artifactProducedOutbox.originKind,
-        destinationClass: artifactProducedOutbox.destinationClass,
-        continuationMode: artifactProducedOutbox.continuationMode,
-        continuationAddress: artifactProducedOutbox.continuationAddress,
-        status: artifactProducedOutbox.status,
-      })
-      .from(artifactProducedOutbox)
-      .where(eq(artifactProducedOutbox.eventId, eventId))
-      .limit(1);
-    if (!row) return true; // fail-closed: a pinned target with no re-derivable event.
-    if (isExternalEffectClass(row.destinationClass as DestinationClass)) return true; // outward: a person decides.
-    const context = await resolveReviewContext(row);
-    if (!context.ok) return true; // fail-closed.
-    const plan = planReviewForEvent(toAxes(row), context.ctx);
-    if (plan.action === "create-gate" && plan.outcome === "required") return true;
-  }
-  return false; // all targets resolved + none required → auto-resolvable.
 }
 
 async function releaseResolvedAutoGateParks(limit: number, summary: GateMaintenanceSummary): Promise<void> {

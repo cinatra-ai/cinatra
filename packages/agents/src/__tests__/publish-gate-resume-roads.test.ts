@@ -187,19 +187,21 @@ describe("the facts the hold rests on", () => {
     expect(hold).toBeLessThan(at(src, "resolveWayflowXRenderer(", branch));
   });
 
-  it("the expiry rides the resume-delivery loop, which reads no feature fence", () => {
+  // cinatra#6437: the sweep no longer expires anything (a decision waits for a person without end); it closes the open
+  // decisions of ended runs and finishes unmade stops, on the same loop.
+  it("the publish-decision sweep rides the resume-delivery loop, which reads no feature fence", () => {
     const src = read("src/lib/boot/phases/system-loops.ts");
     const start = at(src, 'name: "seed-artifact-review-resume-delivery"');
     const end = at(src, 'name: "', start + 10);
     const phase = src.slice(start, end);
-    expect(phase).toContain("sweepExpiredPublishDecisionsOnce()");
-    expect(phase.indexOf("sweepExpiredPublishDecisionsOnce()")).toBeLessThan(
+    expect(phase).toContain("sweepPublishDecisionsOnce()");
+    expect(phase.indexOf("sweepPublishDecisionsOnce()")).toBeLessThan(
       phase.indexOf("sweepArtifactReviewResumeIntents()"),
     );
     expect(phase).not.toMatch(/isLifecycleReviewOrchestrationActive|isReviewActive|Fence\(|fence\(/);
     const delivery = read("packages/agents/src/artifact-review-resume-delivery.ts");
     expect(delivery).not.toMatch(/isLifecycleReviewOrchestrationActive|lifecycle-activation/);
-    expect(delivery).toContain("sweepExpiredPublishDecisions({ authorityFor: mintAgentRunExecutionAuthority })");
+    expect(delivery).toContain("sweepPublishDecisions({ authorityFor: mintAgentRunExecutionAuthority })");
   });
 
   it("no lifecycle moment is written for a publish gate in this part", () => {
