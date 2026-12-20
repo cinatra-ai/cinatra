@@ -351,30 +351,36 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
     const selected = selectionOf(node);
     const optionId = (i: number) => `${elementId}/option-${i}`;
     const detailId = (i: number) => `${optionId(i)}/detail`;
-    // Each option is a row card; a picked row takes the primary border.
+    const titleId = (i: number) => `${optionId(i)}/title`;
+    // Each option is a row card; a picked row takes the primary border. The row
+    // is the label that wraps its control (cinatra#6267), the form an option row
+    // takes so that a conversation's field treatment draws it as an option and
+    // not as a field label (globals.css, `.lifecycle-fields-subordinate label`);
+    // the title keeps the label's own look and slot, and names the control.
     const option = (o: Picker["options"][number], i: number, control: ReactNode) => (
-      <div
+      <label
         key={o.value}
+        htmlFor={optionId(i)}
         className={`flex items-start gap-2.5 rounded-control border px-3 py-2.5 ${selected.includes(o.value) ? "border-primary bg-primary/5" : "border-line bg-surface-strong"}`}
       >
         {control}
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <Label htmlFor={optionId(i)} className="font-semibold text-foreground">
-            {o.label}
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <Label asChild className="font-semibold text-foreground">
+            <span id={titleId(i)}>{o.label}</span>
           </Label>
           {o.detail === null ? null : (
             <span id={detailId(i)} className="font-mono text-fact-line text-muted-foreground">
               {o.detail}
             </span>
           )}
-        </div>
-      </div>
+        </span>
+      </label>
     );
     const described = (o: Picker["options"][number], i: number) => (o.detail === null ? undefined : detailId(i));
     if (!node.multiple) {
       return (
         <RadioGroup key={node.id} className="gap-2" aria-label={node.label ?? undefined} value={selected[0] ?? ""} onValueChange={(v) => pick(node, [v])} disabled={disabled}>
-          {node.options.map((o, i) => option(o, i, <RadioGroupItem id={optionId(i)} value={o.value} aria-describedby={described(o, i)} />))}
+          {node.options.map((o, i) => option(o, i, <RadioGroupItem id={optionId(i)} value={o.value} aria-labelledby={titleId(i)} aria-describedby={described(o, i)} />))}
         </RadioGroup>
       );
     }
@@ -388,6 +394,7 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
               id={optionId(i)}
               checked={selected.includes(o.value)}
               disabled={disabled}
+              aria-labelledby={titleId(i)}
               aria-describedby={described(o, i)}
               onCheckedChange={(on) => pick(node, on === true ? [...selected, o.value] : selected.filter((v) => v !== o.value))}
             />,
