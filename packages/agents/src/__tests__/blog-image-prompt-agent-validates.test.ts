@@ -12,8 +12,8 @@
  * needed — this agent calls no tools), hitlScreens declares the context-selector
  * HITL (from @cinatra-ai/context-selection-agent integration — leaves now ship
  * with 1 HITL by design), the single ApiNode targeting templated
- * /api/llm-bridge with SKILL.md auto-discovery (no skill_source_path field —
- * bridge auto-discovers from agent_id), correct StartNode required+hidden
+ * /api/llm-bridge with its instructions inline in data.system (the package
+ * ships no skill; no skill_source_path field), correct StartNode required+hidden
  * coverage of all 6 inputs, and EndNode shape.
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/blog-image-prompt-agent-validates.test.ts
@@ -131,9 +131,10 @@ describe("blog-image-prompt-agent OAS validates against agent schema and metadat
     expect(apiNode.http_method).toBe("POST");
     const data = apiNode.data as Record<string, unknown>;
     expect(data.agent_id).toBe("blog-image-prompt-agent");
-    // skill_source_path MUST be omitted — bridge auto-discovers from agent_id
-    // via autoDiscoverSkillPath() in src/app/api/llm-bridge/route.ts. Convention:
-    //   <installDir>/cinatra/<agent_id>/skills/<agent_id>/SKILL.md
+    // skill_source_path is omitted, and the package ships no skill of its own:
+    // the bridge's own-skill probe (discoverBridgeSkillPath() in
+    // src/app/api/llm-bridge/route.ts) finds no SKILL.md for this agent; the
+    // instructions are inline in the step's data.system.
     expect(data.skill_source_path).toBeUndefined();
   });
 

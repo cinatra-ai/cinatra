@@ -15,7 +15,8 @@
  *   - OpenAI/gpt-5.5 LLM pair with no capabilityRequired
  *   - 1 HITL by design (context-selector from @cinatra-ai/context-selection-agent integration)
  *   - no toolboxes (no web_search)
- *   - no skill_source_path (autoDiscoverSkillPath via agent_id)
+ *   - no skill_source_path (the package ships no skill; the instructions are
+ *     inline in the step's data.system)
  *   - EndNode declares the structured blog-post outputs (title/excerpt/content+artifact/sourcesUsed/notes)
  * Plus the StartNode invariant (required + hidden cover all 9 inputs).
  *

@@ -11,8 +11,8 @@
  * the OpenAI/gpt-5.5 LLM pair, that toolboxes is UNDEFINED and hitlScreens
  * declares the context-selector HITL (from @cinatra-ai/context-selection-agent
  * integration — leaves now ship with 1 HITL by design), the single ApiNode
- * targeting templated /api/llm-bridge with SKILL.md auto-discovery (no
- * skill_source_path field), correct StartNode required+hidden coverage
+ * targeting templated /api/llm-bridge with its instructions inline in
+ * data.system (the package ships no skill; no skill_source_path field), correct StartNode required+hidden coverage
  * (required=['brief'] + hidden=[10 others]), and EndNode shape with 2 outputs
  * (ideas array of plain strings + notes string) plus correct edge counts.
  * cinatra#3034 re-ratification: the two idea-batch outputs and their two edges
