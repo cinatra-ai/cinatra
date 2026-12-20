@@ -633,8 +633,11 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
   // packages/skills/src/extension-skill-resolver.ts), and mounts that provider's
   // one bundle, only when the step names no `skill_source_path` and the
   // consumer ships no bundle of its own (src/app/api/llm-bridge/route.ts). A
-  // step that declares a tool list, even an empty one, is not offered the
-  // skill. So every one of those facts is pinned here, and the provider is
+  // step that declares a tool list is offered a built-in tool only when the
+  // list names its kind (packages/llm/src/index.ts, STEP_BUILTIN_TOOL_TYPES),
+  // so the step names the kind of the tool that reads the skill and the kind
+  // of the one a provider delivers skills by. So every one of those facts is
+  // pinned here, and the provider is
   // checked by what the bridge needs of it (a pinned one-bundle skill pack),
   // not by a package name: a core test does not name a pinned pack (the
   // core-pack-pin check), and the pack's own tests name it.
@@ -650,10 +653,12 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
     expect(data.agent_id).toBe((stepOf("publish").data as Record<string, unknown>).agent_id);
     expect(data.agent_id).toBe((stepOf("create_draft").data as Record<string, unknown>).agent_id);
     expect(Object.hasOwn(data, "skill_source_path")).toBe(false);
-    // No tool ceiling on the step (a ceiling removes the skill tool), and no
-    // toolbox: the skill is the only thing the model is offered.
+    // The step declares its whole tool offer: exactly the kinds of the built-in
+    // tool that reads the skill and of the one a provider delivers skills by,
+    // and no data tool. No toolbox either: the skill is the only thing the
+    // model is offered.
     const meta = (html.metadata as Record<string, unknown>).cinatra as Record<string, unknown>;
-    expect(Object.hasOwn(meta, "tools")).toBe(false);
+    expect(meta.tools).toEqual(["shell", "container_skills"]);
     expect(data.toolbox_ids).toEqual([]);
     // The approved words are the model's only input, and the HTML its only output.
     expect(titlesOf(html.inputs)).toEqual(["postText"]);
