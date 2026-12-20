@@ -9,11 +9,12 @@
  * This module owns the wire shape AND the STRICT extractor. The author-agent
  * emits a single `{"draft":{…}}` JSON envelope — anything else (prose, code
  * fences, top-level arrays, sibling envelope keys, malformed children) fires
- * the typed-artifact gate (`AuthorDraftExtractionError`) and the dispatch
- * caller (`runAuthorAgent` in `run-author-agent.ts`) propagates it.
+ * the typed-artifact gate (`AuthorDraftExtractionError`); the caller that files
+ * the author run's draft as a proposal (`fileAuthorRunProposal` in
+ * `author-run-proposal.ts`, cinatra#6322) refuses the draft on it.
  *
- * Field shape matches the agent-authoring SKILL.md spec at
- * `extensions/cinatra-ai/author-agent/skills/agent-authoring/SKILL.md`.
+ * Field shape matches the draft contract the author agent states in its flow
+ * and its drafting skill package.
  *
  * Standing invariants:
  *   - The assistant NEVER reinterprets prose into authoring actions —
@@ -57,6 +58,12 @@ export type AuthorDraft = {
   oas: Record<string, unknown>;
   /** Zero or more SKILL.md drafts (co-located under the extension's `skills/`). */
   skills: AuthorDraftSkillFile[];
+  /**
+   * The whole `draft.package` object as the author wrote it (cinatra#6322):
+   * the package file a proposal carries, its `cinatra.dependencies` edges
+   * included. `package` above holds only the fields this gate validated.
+   */
+  packageJson: Record<string, unknown>;
 };
 
 // ---------------------------------------------------------------------------
@@ -338,5 +345,6 @@ export function extractAuthorDraftFromText(text: string): AuthorDraft {
     },
     oas: draft.oas as Record<string, unknown>,
     skills,
+    packageJson: { ...pkg },
   };
 }
