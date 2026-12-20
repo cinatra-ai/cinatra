@@ -3,12 +3,8 @@ import type { Metadata } from "next";
 import { TimezoneControlFixture } from "./run-controls-fixture";
 
 import { PageHeader } from "@/components/page-header";
-import {
-  Tabs,
-  TabsListRow,
-  TabsTrigger,
-  TabsContent,
-} from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 
 export const metadata: Metadata = {
   title: "Design Fixtures — Page-header section rule — Cinatra",
@@ -30,8 +26,8 @@ export const metadata: Metadata = {
  * only ever eyeballed. This fixture mounts the REAL shared chrome the setup
  * pages compose —
  *
- *   • `PageHeader` (divider on) → `<Separator major>` → `.divider-etched`
- *   • `TabsListRow`             → `<Separator major>` → `.divider-etched`
+ *   • `PageHeader` (divider on) → `<Separator data-major>` → `.divider-etched`
+ *   • `TabsListRow`             → `<Separator data-major>` → `.divider-etched`
  *
  * — beside a copy of the app.html reference rule (the exact inline markup from
  * the spec's "Page header" example, spec line 1051). The paired

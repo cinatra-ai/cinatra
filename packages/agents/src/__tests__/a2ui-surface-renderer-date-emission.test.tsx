@@ -18,7 +18,7 @@ import type * as Renderer from "../a2ui-surface-renderer";
 
 // The picker's callback as the renderer last drew it, and the value it was given.
 const picker = vi.hoisted((): { emit: ((day: unknown) => void) | null; value: unknown } => ({ emit: null, value: undefined }));
-vi.mock("@/components/ui/calendar", () => ({
+vi.mock("@/components/ui/date-picker", () => ({
   DatePicker: (props: { value?: unknown; onValueChange?: (day: unknown) => void }) => {
     picker.emit = props.onValueChange ?? null;
     picker.value = props.value;

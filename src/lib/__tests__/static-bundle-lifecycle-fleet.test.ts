@@ -43,6 +43,7 @@ vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
   sourceSwitchExtension: (...args: unknown[]) => sourceSwitchExtension(...args),
   recordExtensionAccessDeclaration: (...args: unknown[]) =>
     recordExtensionAccessDeclaration(...args),
+  recordExtensionConnectorConnectionDeclaration: async () => ({}),
 }));
 vi.mock("@cinatra-ai/extensions/required-in-prod", () => ({
   isPackageRequiredInProd: (pkg: string) => isPackageRequiredInProd(pkg),
@@ -151,6 +152,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
     },
   ],
   GENERATED_EXTENSION_SERVER_ENTRIES: {},
+  GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: {},
 }));
 
 import { staticBundleAnchorSource } from "@cinatra-ai/extensions/static-bundle-anchor";
@@ -209,15 +211,14 @@ describe("the boot seed set follows the image's fleet", () => {
   });
 
   // ── the deployment road ──────────────────────────────────────────────────
-  it("a REQUIRED-only image seeds exactly today's set: the serverEntry package and its required closure", async () => {
+  it("a REQUIRED-only image seeds the serverEntry package, its required closure and every bundled connector (cinatra#5317)", async () => {
     readBundledFleet.mockReturnValue("required");
     const result = await runSeeder();
-    expect(anchoredNames().sort()).toEqual([REQUIRED_DEP, SERVER_ENTRY_CONNECTOR].sort());
-    expect(result.seededLive.sort()).toEqual([REQUIRED_DEP, SERVER_ENTRY_CONNECTOR].sort());
+    expect(anchoredNames().sort()).toEqual([REQUIRED_DEP, SERVER_ENTRY_CONNECTOR, FLEET_CONNECTOR].sort());
+    expect(result.seededLive.sort()).toEqual([REQUIRED_DEP, SERVER_ENTRY_CONNECTOR, FLEET_CONNECTOR].sort());
     expect(anchoredNames()).not.toContain(FLEET_AGENT);
     expect(anchoredNames()).not.toContain(FLEET_ARTIFACT);
     expect(anchoredNames()).not.toContain(FLEET_SKILL);
-    expect(anchoredNames()).not.toContain(FLEET_CONNECTOR);
   });
 
   it("a required-only image never seeds an agent template record", async () => {
@@ -227,12 +228,12 @@ describe("the boot seed set follows the image's fleet", () => {
     expect(result.seededAgentTemplates).toEqual([]);
   });
 
-  it("an image with NO fleet marker is read as required — the seed set is today's", async () => {
+  it("an image with NO fleet marker is read as required — the required seed set", async () => {
     // The reader's own fail-soft default; pinned here at the seeder so a boot
     // can never widen its catalogue because a marker file was unreadable.
     readBundledFleet.mockReturnValue("required");
     await runSeeder();
-    expect(anchoredNames().sort()).toEqual([REQUIRED_DEP, SERVER_ENTRY_CONNECTOR].sort());
+    expect(anchoredNames().sort()).toEqual([REQUIRED_DEP, SERVER_ENTRY_CONNECTOR, FLEET_CONNECTOR].sort());
   });
 
   // ── the preview road ─────────────────────────────────────────────────────

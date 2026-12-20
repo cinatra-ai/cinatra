@@ -35,7 +35,6 @@ import {
 import { ListPickerRenderer } from "../list-picker-renderer";
 import { ContextSelectorRenderer } from "../context-selector-renderer";
 import { CampaignRecipientsReviewRenderer } from "../campaign-recipients-review-renderer";
-import { EmailDraftsReviewRenderer } from "../email-drafts-review-renderer";
 import { CtaRenderer } from "../cta-renderer";
 import { SchemaOnlyFloorRenderer } from "../schema-field-renderer";
 import { GroupedSetupFormRenderer } from "../grouped-setup-form-renderer";
@@ -95,7 +94,10 @@ const PARITY_TABLE: ReadonlyArray<
   // ExtensionFieldRenderer wrapper at priority 90 (both scoped ids load the SAME
   // pack component). Asserted in the migrated-binding it.each + the bare-alias
   // block below, not in this frozen host-component table.
-  ["@cinatra-ai/email-outreach-agent:setup-form", GroupedSetupFormRenderer as never, 60],
+  // The outreach agent's `:setup-form` and `:cta` bindings left its package
+  // with its pin at 4840232a (its start inputs and call-to-action step are now
+  // generic steps); they resolve to no renderer, asserted in their own case
+  // below, so they are not in this table.
   // The non-reviewer campaign-recipients-review gate renderer COMPONENT relocated
   // into @cinatra-ai/email-artifacts (cinatra#1960): the agent-namespaced
   // `:campaign-recipients-review` id + the bare `campaign-recipients-review` alias
@@ -112,7 +114,8 @@ const PARITY_TABLE: ReadonlyArray<
   // agent's own `:output` id carries NO component and KEEPS the host renderer.
   // The follow-up agent's `:output` binding, which no step used, left its
   // package (cinatra#5444); its absence is asserted in its own case below.
-  ["@cinatra-ai/email-drafting-agent:output", EmailDraftsReviewRenderer as never, 80],
+  // The drafting agent's `:output` binding left its package
+  // (email-drafting-agent#61), so it is not in this table.
   // NOTE (cinatra#1796 retirement teardown): the four retiring reviewer bindings
   // (:contacts-output / :drafts-output / :followups-output / :output) and the
   // `@cinatra/email-reviewer-agent:output` legacy-scope alias were DELETED with
@@ -140,8 +143,6 @@ const PARITY_TABLE: ReadonlyArray<
   // @cinatra-ai/email-artifacts (cinatra#1958, S8 successor) — now the
   // ExtensionFieldRenderer wrapper at priority 80. Asserted in the migrated-binding
   // it.each below, not in this frozen host-component table.
-  ["@cinatra-ai/email-outreach-agent:cta", CtaRenderer as never, 90],
-  ["cta", CtaRenderer as never, 90],
   // The terminal schema-field-fallback is the TRUE registry-bypass floor
   // (cinatra#1625, codex 2026-07-20): SchemaOnlyFloorRenderer renders the same
   // schema-driven UI as the raw SchemaFieldRenderer but never re-enters the
@@ -370,6 +371,18 @@ describe("resolution parity with the retired hand map", () => {
     expect(resolveWith("@cinatra-ai/unknown-agent:whatever")).toBeNull();
   });
 
+  it("the outreach agent's retired setup-form and call-to-action ids resolve to NO custom entry", () => {
+    // No pinned pack declares a binding of the call-to-action kind any more,
+    // so its bare alias resolves to nothing either.
+    for (const id of [
+      "@cinatra-ai/email-outreach-agent:setup-form",
+      "@cinatra-ai/email-outreach-agent:cta",
+      "cta",
+    ]) {
+      expect(resolveWith(id), id).toBeNull();
+    }
+  });
+
   it("cinatra#1796: every RETIRED reviewer/auditor binding resolves to NO custom entry", () => {
     // The retirement teardown deleted the reviewer-output dispatcher, the four
     // reviewer bindings that pointed at it, its legacy-scope alias, and the
@@ -491,10 +504,11 @@ describe("kind vocabulary cannot drift", () => {
     expect(Object.keys(bindingKinds).filter((name) => /TRANSLATOR/.test(name))).toEqual([]);
   });
 
-  it("the a2ui translator parity: the three email :output gates carry their kinds", () => {
+  it("the a2ui translator parity: the email :output gates carry their kinds", () => {
     const byId = new Map(GENERATED_FIELD_RENDERER_BINDINGS.map((b) => [b.id, b]));
     expect(byId.get("@cinatra-ai/email-recipient-selection-agent:output")?.a2uiTranslator).toBe("recipients-output");
-    expect(byId.get("@cinatra-ai/email-drafting-agent:output")?.a2uiTranslator).toBe("drafts-output");
+    // The drafting agent's `:output` binding left its package (email-drafting-agent#61).
+    expect(byId.has("@cinatra-ai/email-drafting-agent:output")).toBe(false);
     expect(byId.get("@cinatra-ai/email-delivery-agent:output")?.a2uiTranslator).toBe("send-output");
   });
 });

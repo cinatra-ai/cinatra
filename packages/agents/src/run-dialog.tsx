@@ -96,7 +96,7 @@ export function RunAgentButton({
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel disabled={isPending}>Don&apos;t run</AlertDialogCancel>
-          <AlertDialogAction onClick={handleConfirm} disabled={isPending}>
+          <AlertDialogAction variant="destructive" onClick={handleConfirm} disabled={isPending}>
             Run agent
           </AlertDialogAction>
         </AlertDialogFooter>

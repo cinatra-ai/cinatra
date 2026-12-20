@@ -25,6 +25,8 @@ const PKG = "@cinatra-ai/hot-activate-fixture";
 const OTHER = "@cinatra-ai/other-fixture";
 const VERSION = "1.0.0";
 const REGISTRY = "https://registry.cinatra.ai";
+// The access declaration a connector ships (cinatra#5421: the install runs the manifest rules, which ask for it).
+const ACCESS_DECLARATION = JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } });
 const REGISTER_MJS = `export function register(ctx) { ctx.logger.info("hot-activate fixture registered"); }\n`;
 
 async function packFixture(workDir: string, name: string): Promise<{ bytes: Buffer; integrity: string }> {
@@ -39,6 +41,8 @@ async function packFixture(workDir: string, name: string): Promise<{ bytes: Buff
     }),
   );
   await writeFile(path.join(src, "register.mjs"), REGISTER_MJS);
+  await mkdir(path.join(src, "cinatra"), { recursive: true });
+  await writeFile(path.join(src, "cinatra", "config.json"), ACCESS_DECLARATION);
   const out = path.join(path.dirname(path.dirname(src)), "fixture.tgz");
   await tar.c({ gzip: true, cwd: path.dirname(src), file: out }, ["package"]);
   const bytes = await readFile(out);

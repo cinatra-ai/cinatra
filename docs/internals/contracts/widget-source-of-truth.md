@@ -145,3 +145,34 @@ repos.
   reviewed cleanup PR** (wp#4 acceptance: never a silent delete). The
   plugin/module parity gates (invariant 5 above) keep any install from ever
   referencing the retired paths.
+
+## The widget theme: colours for the chrome (`/embed/widget-theme.css`)
+
+The widget script stays vendored in the CMS packages. Its colours do not: the
+chrome around the frame (the launcher, the panel header, the frame border)
+takes them from the theme of the instance.
+
+- **Source:** `GET /embed/widget-theme.css`, written by
+  `src/lib/embed/widget-theme.ts`. The route is public and reads nothing from
+  the request, so each caller gets the same body.
+- **Format (version 1):** one comment line
+  `/* cinatra-widget-theme format=1 pack=<pack> mode=light */`, then one rule
+  `:root{...}`. The rule holds only the custom properties of
+  `WIDGET_THEME_ROLES` (`--cinatra-widget-*`), each one time, each an opaque
+  `#rrggbb` colour. A translucent token is composited on the server.
+- **A new role:** the application can add a `--cinatra-widget-*` name without
+  a new format version. A consumer leaves out a name it does not know. A
+  change of the grammar, or of the meaning of a name, raises the version, and
+  a consumer refuses a version it does not know.
+- **Who reads it:** the server of the CMS, never the browser. The page of the
+  host makes no request to the instance before the panel opens; that promise of
+  the widget stays. The CMS reads the file with a parser for this exact
+  grammar, keeps the parsed values in its cache, and prints them into its own
+  page. It never prints the text of the response.
+- **When the read fails:** the chrome shows CSS system colours. The widget
+  script and the fallback style sheet hold no colour literal.
+- **Mode:** light only. The frame starts in light on a host page. A change of
+  that rule raises the format version.
+
+This is not a return of the retired bundle routes: the route serves colours,
+never code, and the script is still never loaded from the instance.

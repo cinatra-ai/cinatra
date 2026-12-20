@@ -3706,7 +3706,11 @@ export type CanonicalManifestRow = {
  * status-bleed risk). Given a candidate agent_templates identity and the set
  * of canonical rows for its package, resolve the EFFECTIVE legacy status:
  *   1. EXACT identity match (org_id, owner_level, owner_id, package_name) wins
- *   2. else PLATFORM fallback (org NULL, owner_level=platform, sentinel)
+ *   2. else the fallback that holds for every organization: the WORKSPACE or the
+ *      PLATFORM row (org NULL, sentinel), a live one before an archived one
+ *      (cinatra#5567: a template carries its organization even where the
+ *      installation is workspace-wide, so without the workspace row an archived
+ *      workspace-wide agent read as active and was listed nowhere)
  *   3. else null (no canonical row → caller defaults to "active" grandfather)
  * owner_level/owner_id are normalized to match canonical backfill rules.
  * `locked` collapses to legacy "active" (locked loads like active).
@@ -3726,15 +3730,14 @@ export function pickEffectiveStatusForIdentity(
       r.owner_level === wantLevel &&
       r.owner_id === wantOwnerId,
   );
-  const chosen =
-    exact ??
-    rows.find(
-      (r) =>
-        r.package_name === candidate.packageName &&
-        r.organization_id === null &&
-        r.owner_level === "platform" &&
-        r.owner_id === PLATFORM_OWNER_SENTINEL,
-    );
+  const shared = rows.filter(
+    (r) =>
+      r.package_name === candidate.packageName &&
+      r.organization_id === null &&
+      (r.owner_level === "workspace" || r.owner_level === "platform") &&
+      r.owner_id === PLATFORM_OWNER_SENTINEL,
+  );
+  const chosen = exact ?? shared.find((r) => r.status !== "archived") ?? shared[0];
   return chosen ? toLegacy(chosen.status) : null;
 }
 
@@ -4057,5 +4060,5 @@ export {
 export { bindRunStepToolPolicy, readRunPauseSteps, readRunStepToolPolicy, readCurrentRunStepToolPolicy, verifyRunExecutedSource, isRunExecutedSourceCurrent, withRunActionPolicyTransaction } from "./agent-run-serde";
 export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
 // cinatra#3745: the single-use consumption of a person's decision; its caller is the host's guarded outward run action.
-export { consumeRunActionDecision, readBoundRunActionValues, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
+export { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
 export type { RunStepToolPolicy, StepToolReading } from "./agent-run-serde";

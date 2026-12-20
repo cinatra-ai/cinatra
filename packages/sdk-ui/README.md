@@ -7,7 +7,7 @@ Cinatra-design-strict React composition primitives — the page-chrome layer tha
 - ✓ Page-chrome shell: `<Main>` + `<PageHeader>` + `<PageContent>` — the canonical three-component page wrapper
 - ✓ `<StatusPill>` — ten-state status indicator with built-in icons (running, approved, hold, needs-review, scheduled, queued, idle, archived, failed, declined)
 - ✓ `<ExtensionCard>` — the §V card pattern with drew-palette ground + emblem badge + indicator chip
-- ✓ Extension accent palette helpers — `ACCENT_PALETTE`, `deriveExtensionAccent(seed)`, type-narrowing
+- ✓ Extension accent palette helpers — `ACCENT_PALETTE`, `deriveExtensionAccent(seed)`, type-narrowing. The palette holds token references (`var(--extension-accent-<name>)`, `-foreground`, `-mark`), not colour values: load the token style sheet of the design package from the same release, and the theme pack decides the colours
 - ✓ `cn(...)` class-merge helper (clsx + tailwind-merge)
 - ✓ Background-process modals + status banners
 - ✓ HITL assist field, prompt field, inline page title
@@ -71,6 +71,8 @@ Why this split:
 ### The one deliberately-exported primitive: `Tabs`
 
 `Tabs` is the sole exception, exported from its own `@cinatra-ai/sdk-ui/tabs` subpath. Connector setup pages that ship their own bundled React (github, gmail, google-calendar, wordpress-assistant) all render the SAME design-system tablist — the underline tabs that host each connector's Setup / custom / always-last Help tabs. Here the split logic inverts: a `shadcn add tabs` per extension would create N independently-drifting copies of the one tablist users read as a single component across every connector, which is exactly the drift the split guards against. So this primitive is shared, not copied. It is pure accessible UI infra (Radix tab semantics + the design-system underline) with no connector behaviour, layout, or Help-tab policy — the extension still owns its content and composition.
+
+The four tab components are the stock shadcn file (`src/ui/tabs.tsx`); the subpath module `src/tabs.tsx` adds `TabsListRow`, the tab row with the etched rule. A theme reaches the tabs through the stock classes and the slot names: the retro stylesheet of `@cinatra-ai/design` draws the underline tabs for them.
 
 It ships from a **dedicated subpath** (not the `/marketplace` barrel) on purpose: re-exporting it from `/marketplace` would pull it onto the reachable-module graph of every app route that transitively imports that barrel, tripping the route-graph no-new-rot ratchet. Import it directly:
 

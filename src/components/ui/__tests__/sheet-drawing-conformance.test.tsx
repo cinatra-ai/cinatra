@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 // @vitest-environment jsdom
 //
 // Sheet — the graded checklist for the components drawing's "Dialog / Sheet"
@@ -27,6 +29,16 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
+
+const HOST_CSS = readFileSync(path.join(process.cwd(), "src/app/globals.css"), "utf8");
+const RETRO_CSS = readFileSync(path.join(process.cwd(), "packages/design/src/retro.css"), "utf8");
+const SIDE_PANEL = '[data-slot="sheet-content"]:where([data-side="left"], [data-side="right"])';
+/** The body of a rule of the host stylesheet that holds in each pack. */
+function hostRule(selector: string): string | undefined {
+  const at = HOST_CSS.indexOf(`\n${selector} {`);
+  if (at < 0) return undefined;
+  return HOST_CSS.slice(HOST_CSS.indexOf("{", at) + 1, HOST_CSS.indexOf("}", at)).replace(/\s+/g, " ").trim();
+}
 
 // jsdom ships no ResizeObserver and no DOMRect measurement; Radix's positioning
 // layer calls both. Stubbing them is a test-ENVIRONMENT shim, not a relaxed
@@ -73,9 +85,10 @@ describe('clause: "Overlay top: 4rem so it doesn\'t cover the navbar"', () => {
   it("starts the dim overlay 4rem down, leaving the navbar reachable", () => {
     // `top-16` is 4rem — the clause's value exactly, and the navbar's height.
     const { overlay } = renderSheet();
-    expect(overlay.className).toContain("top-16");
-    expect(overlay.className).toContain("inset-x-0");
-    expect(overlay.className).toContain("bottom-0");
+    // The sheet is the stock shadcn file (cinatra#5902): its scrim covers the
+    // window. The host stylesheet starts it below the app header, in each pack.
+    expect(overlay.className).toContain("inset-0");
+    expect(hostRule('[data-slot="sheet-overlay"]:where([data-state])')).toBe("top: 4rem;");
   });
 });
 
@@ -96,22 +109,30 @@ describe('clause: "right-side sheets sit at full-height"', () => {
     // full height of the region the overlay covers. The sheet spans it from
     // `top-16` to `bottom-0` with no intrinsic height of its own.
     const { content } = renderSheet("right");
-    expect(content.className).toContain("data-[side=right]:top-16");
-    expect(content.className).toContain("data-[side=right]:bottom-0");
-    expect(content.className).not.toMatch(/data-\[side=right\]:h-/);
+    expect(content.className).toContain("data-[side=right]:inset-y-0");
+    expect(hostRule(SIDE_PANEL)).toBe("top: 4rem; height: auto;");
+    // The stock panel states a height (`h-full`). The host rule above sets it
+    // back to auto, so the panel runs from the navbar to the bottom edge.
+    expect(content.className).toContain("data-[side=right]:h-full");
   });
 
   it("gives the left sheet the same treatment, so the pair is symmetrical", () => {
     const { content } = renderSheet("left");
-    expect(content.className).toContain("data-[side=left]:top-16");
-    expect(content.className).toContain("data-[side=left]:bottom-0");
+    expect(content.className).toContain("data-[side=left]:inset-y-0");
+    expect(SIDE_PANEL).toContain('[data-side="left"]');
+    expect(hostRule(SIDE_PANEL)).toBe("top: 4rem; height: auto;");
   });
 });
 
 describe('clause: "etched header rule"', () => {
   it("separates the sheet header with the etched paired-line, not a plain border", () => {
     const { header } = renderSheet();
-    expect(header.className).toContain("divider-etched-after");
+    // The stock header has no divider. The retro stylesheet draws the etched
+    // paired line under it.
+    const etched = RETRO_CSS.match(/\[data-theme="retro"\] \[data-slot="sheet-header"\]::after \{([^}]*)\}/)?.[1] ?? "";
+    expect(header.dataset.slot).toBe("sheet-header");
+    expect(etched).toContain("height: 7px;");
+    expect(etched).toContain("var(--line-strong) 6px");
     expect(header.className).not.toMatch(/(^|\s)border-b(\s|$)/);
   });
 });

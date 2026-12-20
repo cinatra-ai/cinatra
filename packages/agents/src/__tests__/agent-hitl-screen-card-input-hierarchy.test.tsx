@@ -266,13 +266,14 @@ describe("§I — inside a conversation the card's fields are subordinate", () =
 // ---------------------------------------------------------------------------
 
 describe("§I — with no chat box to be subordinate to, the field takes the primary treatment", () => {
-  it.each(PRIMARY_HOSTS)("%s: the region says primary and keeps its box, ground and inset", async (host) => {
+  it.each(PRIMARY_HOSTS)("%s: the region says primary and draws no second outer box (§V.1)", async (host) => {
     const region = await fieldsRegionOn(host);
     expect(region.getAttribute("data-field-presentation")).toBe("primary");
     const classes = classesOf(region);
-    expect(classes, "its own box").toContain("soft-panel");
-    expect(classes, "its own radius").toContain("rounded-panel");
-    expect(classes, "the ground").toContain("bg-surface-muted");
+    expect(classes, "no box of its own").not.toContain("soft-panel");
+    expect(classes, "no radius of its own").not.toContain("rounded-panel");
+    expect(classes, "no ground of its own").not.toContain("bg-surface-muted");
+    expect(classes, "no inset of its own").not.toContain("p-4");
     expect(classes, "the subordinate scope must NOT reach a page host").not.toContain(
       "lifecycle-fields-subordinate",
     );

@@ -44,7 +44,8 @@ import { MarketplaceReadmeMarkdownSection } from "@/components/marketplace-readm
 import { RequiredDependenciesSection } from "@/components/extensions/required-dependencies-section";
 import { summarizeRequiredDependencies } from "@/lib/extension-dependency-ux";
 import { parseManifestDependencyEdges } from "@cinatra-ai/extensions/manifest-dependencies";
-import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
+import { AlertTitle, AlertDescription } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { UploadExtensionScreenBody } from "./upload-extension-screen-body";
 // InstallScopeDialog + server-side picker target builder (shared with the
 // extension marketplace screen — see install-target-picker.ts).
@@ -416,7 +417,7 @@ function RegistryEntryDegradedSections({
           pane), exactly as the healthy detail body behaves. */}
       <MarketplaceReadmeMarkdownSection markdown={readmeMarkdown} />
 
-      <Alert variant="warning">
+      <StatusAlert tone="warning">
         <TriangleAlert />
         <AlertTitle>Install unavailable</AlertTitle>
         <AlertDescription>
@@ -434,7 +435,7 @@ function RegistryEntryDegradedSections({
             marketplace connection.
           </p>
         </AlertDescription>
-      </Alert>
+      </StatusAlert>
     </>
   );
 }

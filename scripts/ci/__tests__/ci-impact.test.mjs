@@ -144,7 +144,8 @@ function evaluate(expression, needs, cancelled = false) {
   return runInNewContext(expression, { needs, always: () => true, cancelled: () => cancelled }, { timeout: 100 });
 }
 const cancellableJobs = ["rbac-authz-unit", "schema-migration-gate", "archive-acceptance-gate",
-  "perpetual-core", "perpetual-extension-suites", "e2e-rbac", "chat-hitl-held-turn-e2e", "image"];
+  "perpetual-core", "perpetual-core-gates", "perpetual-core-root-suite-1", "perpetual-core-root-suite-2",
+  "perpetual-extension-suites", "e2e-rbac", "chat-hitl-held-turn-e2e", "image"];
 const detected = (result, skip = "false") => ({ detect: { result, outputs: { skip, skip_runtime: skip } } });
 
 test("execution jobs stop after cancellation but still admit failed detection for a red guard", () => {

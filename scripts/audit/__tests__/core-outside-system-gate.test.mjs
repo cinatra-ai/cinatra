@@ -403,7 +403,7 @@ describe("the real tree", () => {
       expect(r.ok, r.lines.join("\n")).toBe(true);
       expect(r.counts.dependenciesRead).toBeGreaterThan(0);
       expect(r.counts.dependenciesRecorded).toBe(3);
-      expect(r.counts.hostRecordedEntries).toBe(4);
+      expect(r.counts.hostRecordedEntries).toBe(3);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
     },
     120_000,

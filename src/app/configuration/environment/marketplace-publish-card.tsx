@@ -1,6 +1,7 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Input } from "@/components/ui/input";
 import { readRegistryPolicy } from "@cinatra-ai/extensions/registry-policy";
 
@@ -43,10 +44,10 @@ export async function MarketplacePublishCard() {
       </CardHeader>
       <CardContent className="flex flex-col gap-6">
         {registryPolicy.temporary && (
-          <Alert variant="warning">
+          <StatusAlert tone="warning">
             <AlertTitle>Temporary registry policy</AlertTitle>
             <AlertDescription>{registryPolicy.notice}</AlertDescription>
-          </Alert>
+          </StatusAlert>
         )}
         {status === null ? (
           <UnavailablePane />

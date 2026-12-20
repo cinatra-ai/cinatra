@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@a2a-js/sdk": "protocol",
+    "@base-ui/react": "library",
     "@better-auth/oauth-provider": "library",
     "@better-auth/passkey": "library",
     "@cfworker/json-schema": "library",
@@ -119,6 +120,7 @@
     "pg": "library",
     "radix-ui": "library",
     "react": "library",
+    "react-day-picker": "library",
     "react-dom": "library",
     "react-dropzone": "library",
     "react-grid-layout": "library",

@@ -16,6 +16,7 @@
    katex import above takes the same road). */
 @import "../../packages/design/src/tokens.css";
 @import "../../packages/design/src/theme.css";
+@import "../../packages/design/src/retro.css";
 
 /* The `dark:` variant reads the MODE axis (cinatra#4727): `data-mode="dark"`
    on the root, written by the theme provider. The application no longer sets
@@ -110,14 +111,15 @@
   background-repeat: no-repeat;
 }
 
-/* THE NEUTRAL PACK'S DIVIDER AND TABLE (cinatra#4728). The neutral contract
-   sets `divider-style: hairline` and `table-band: flat`: the etched paired
-   line above is the retro look, and the neutral pack draws the same divider as
-   one hairline. The alternate-row ground of `TableBody` is retro's band; the
-   neutral pack's rows carry no ground and are told apart by their lines. The
-   selector matches every root that is not retro, so an unknown pack falls back
-   to the neutral rules as it falls back to the neutral tokens. These rules sit
-   outside the cascade layers, so they win over the utilities they replace. */
+/* THE NEUTRAL PACK'S DIVIDER (cinatra#4728). The neutral contract sets
+   `divider-style: hairline`: the etched paired line above is the retro look,
+   and the neutral pack draws the same divider as one hairline. The selector
+   matches every root that is not retro, so an unknown pack falls back to the
+   neutral rules as it falls back to the neutral tokens. These rules sit
+   outside the cascade layers, so they win over the utilities they replace.
+   The table needs no rule here: the table is the stock shadcn file, and the
+   alternate-row band of the retro pack is a rule of the retro stylesheet
+   (cinatra#5902). */
 :root:not([data-theme="retro"]) .divider-etched {
   height: 1px;
   background: var(--line);
@@ -125,9 +127,6 @@
 :root:not([data-theme="retro"]) .divider-etched-after::after {
   height: 1px;
   background: var(--line);
-}
-:root:not([data-theme="retro"]) [data-slot="table-body"] > tr:nth-child(even) {
-  background: transparent;
 }
 
 /* Liner-notes utility.
@@ -172,13 +171,14 @@
   }
 }
 
-/* Outline buttons (button or asChild link) — white instead of page background */
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) .bg-background[data-slot="button"],
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="button"].bg-background {
+/* Outline buttons (button or asChild link) — white instead of page background.
+   The retro pack only (cinatra#5927): the default pack draws the stock button. */
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"],
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background {
   background: var(--surface-strong);
 }
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) .bg-background[data-slot="button"]:hover,
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="button"].bg-background:hover {
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"]:hover,
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background:hover {
   background: var(--surface-muted);
 }
 
@@ -193,17 +193,20 @@
 /* Inputs — white surface, remove inner highlight.
    Inputs/textareas inside an InputGroup are excluded; the InputGroup wrapper
    owns one continuous surface across the addon and the input instead. */
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([data-slot="input-group-control"]),
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([data-slot="input-group-control"]),
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) textarea:not([data-slot="input-group-control"]),
 :is(.cinatra, :where(:root:not([data-mode="dark"]))) select,
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) textarea:not([data-slot="input-group-control"]),
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="input-group"],
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="select-trigger"] {
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="input-group"],
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="select-trigger"] {
   background: var(--surface-strong);
   box-shadow: none;
 }
+/* The input, the textarea, the input group and the select are the stock
+   components (cinatra#5927): the rule above holds them in the retro pack
+   only, and the default pack draws their stock ground and ring. */
 
 /* Sidebar header logo + wordmark — burgundy brand mark */
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
   color: var(--logo-color);
 }
 
@@ -457,7 +460,7 @@ body {
   .prose blockquote {
     border-inline-start: 2px solid var(--line-strong);
     padding-inline-start: 0.9em;
-    color: var(--muted);
+    color: var(--muted-foreground);
     margin-block: 0 0.9em;
   }
 
@@ -616,6 +619,7 @@ body {
 [data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-content] {
   flex: 1 1 auto;
   min-width: 0;
+  width: 100%;
 }
 
 /* The ground of selected text is a pack value (cinatra#5613 item 2): the
@@ -644,7 +648,7 @@ body {
   font-weight: 600;
   letter-spacing: var(--kicker-tracking, 0.18em);
   text-transform: uppercase;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .soft-panel {
@@ -656,16 +660,16 @@ body {
   max-width: 1400px;
 }
 
-input:not([data-slot="input-group-control"]),
+:where([data-theme="retro"]) input:not([data-slot="input-group-control"]),
 select,
-textarea:not([data-slot="input-group-control"]) {
+:where([data-theme="retro"]) textarea:not([data-slot="input-group-control"]) {
   box-shadow: var(--control-highlight);
 }
 
 /* InputGroup wrapper owns the Nova top-highlight so the addon + input read as
    one cell. Without this, the inner <input>'s inset highlight would land on
    top of the wrapper's gray border and visually "eat" the top edge. */
-[data-slot="input-group"] {
+:where([data-theme="retro"]) [data-slot="input-group"] {
   box-shadow: var(--control-highlight);
 }
 /* Dark mode drops the highlight through the token (`--control-highlight: none`
@@ -682,11 +686,6 @@ input:focus::placeholder,
 textarea:focus::placeholder {
   color: transparent;
 }
-/* The open list auto-focuses its search row; keep its drawn prompt visible.
-   Ordinary fields retain their existing focus behavior. */
-[data-slot="command-input-wrapper"][data-chrome="flush"] input:focus::placeholder {
-  color: var(--muted-foreground);
-}
 
 /* Chat fenced code blocks — shiki injects its own <pre> without layout classes;
    this rule normalises both the sync cache-hit and the async-hydrated paths. */
@@ -699,13 +698,25 @@ textarea:focus::placeholder {
 }
 
 /* All dialog overlays (including better-auth-ui) start below the sticky navbar */
-[data-slot="dialog-overlay"] {
+[data-slot="dialog-overlay"]:where([data-state]) {
+  top: 4rem;
+}
+[data-slot="alert-dialog-overlay"]:where([data-state]) {
   top: 4rem;
 }
 
+/* Sidebar rail: the rail collapses and expands on a click and does not drag,
+   so the retro pack shows the pointer cursor. The stock file shows resize
+   cursors, and its classes win against each rule in a layer. */
+[data-theme="retro"] [data-slot="sidebar-rail"] {
+  cursor: pointer;
+}
+
 /* When the impersonation banner is active, push the fixed sidebar container
-   below it. The fixed element is data-slot="sidebar-container". */
-[data-slot="sidebar-container"] {
+   below it. The fixed element is data-slot="sidebar-container". This is
+   geometry of the application, so it holds in each pack
+   (host-slot-rules-pack-scope.test.ts). */
+[data-slot="sidebar-container"]:where([data-side]) {
   top: var(--banner-height, 0px) !important;
   height: calc(100svh - var(--banner-height, 0px)) !important;
 }
@@ -854,7 +865,7 @@ textarea:focus::placeholder {
   font-size: var(--badge-text-2xs);
   letter-spacing: var(--badge-tracking);
   text-transform: uppercase;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 /* §I "NO SEND" — the third give-up, where the CARD has taken the send over.
@@ -934,18 +945,20 @@ textarea:focus::placeholder {
    read at the DOM seam in BOTH palettes on the live boot by
    tests/e2e/design/conformance/primitive-wave-leg1.spec.ts.
    ===================================================================== */
-[data-slot="card"] {
+/* The recipe is the retro card (cinatra#5902): the default pack draws the
+   stock corner of the component file. */
+[data-theme="retro"] [data-slot="card"] {
   border-radius: calc(var(--radius) + 2px);
 }
 
-[data-slot="card"] [data-slot="card-header"],
-[data-slot="card"] > img:first-child {
+[data-theme="retro"] [data-slot="card"] [data-slot="card-header"],
+[data-theme="retro"] [data-slot="card"] > img:first-child {
   border-top-left-radius: calc(var(--radius) + 2px);
   border-top-right-radius: calc(var(--radius) + 2px);
 }
 
-[data-slot="card"] [data-slot="card-footer"],
-[data-slot="card"] > img:last-child {
+[data-theme="retro"] [data-slot="card"] [data-slot="card-footer"],
+[data-theme="retro"] [data-slot="card"] > img:last-child {
   border-bottom-left-radius: calc(var(--radius) + 2px);
   border-bottom-right-radius: calc(var(--radius) + 2px);
 }
@@ -997,7 +1010,7 @@ textarea:focus::placeholder {
    DOM seam in BOTH palettes on the live boot by
    tests/e2e/design/conformance/primitive-wave-leg2.spec.ts.
    ===================================================================== */
-[data-slot="table-cell"][class~="p-2"]:not(
+[data-theme="retro"] [data-slot="table-cell"][class~="p-2"]:not(
     [class^="px-"], [class*=" px-"],
     [class^="py-"], [class*=" py-"],
     [class^="pt-"], [class*=" pt-"],
@@ -1013,7 +1026,7 @@ textarea:focus::placeholder {
 /* The checkbox column keeps the primitive's own exception: a cell that holds a
    checkbox drops its trailing padding so the control sits on the column edge.
    Restated here because the seam above outranks the utility that states it. */
-[data-slot="table-cell"][class~="p-2"]:has([role="checkbox"]) {
+[data-theme="retro"] [data-slot="table-cell"][class~="p-2"]:has([role="checkbox"]) {
   padding-right: 0;
 }
 
@@ -1054,7 +1067,7 @@ textarea:focus::placeholder {
    or logical padding utility in every file that mounts a TableCell or a
    TableHead), and the follow-up is a real `padding` declaration on the
    primitive rather than a utility, which needs the vendoring cascade. */
-[data-slot="table-head"][class~="px-2"]:not(
+[data-theme="retro"] [data-slot="table-head"][class~="px-2"]:not(
     [class^="p-"], [class*=" p-"],
     [class^="py-"], [class*=" py-"],
     [class^="pt-"], [class*=" pt-"],
@@ -1073,7 +1086,7 @@ textarea:focus::placeholder {
    and the seam above, being unlayered, outranks the layered utility that
    states it. Without this the two checkbox columns stop sharing an edge: the
    head at 10px, the body cell beneath it at 0. */
-[data-slot="table-head"][class~="px-2"]:has([role="checkbox"]) {
+[data-theme="retro"] [data-slot="table-head"][class~="px-2"]:has([role="checkbox"]) {
   padding-right: 0;
 }
 
@@ -1124,6 +1137,61 @@ textarea:focus::placeholder {
    repainted it neutral — packages/objects/src/screens/sync-adapter-settings-tab.tsx
    draws its Enabled chip `variant="secondary" className="border-success/30 ..."`
    and lost its success stroke. It keeps it now. */
-[data-slot="badge"][data-variant="secondary"][class~="border-transparent"] {
+[data-theme="retro"] [data-slot="badge"][data-variant="secondary"][class~="border-transparent"] {
   border-color: var(--line);
+}
+
+/* Overlay layers of the host. The app chrome has layers above the stock
+   layer of an overlay (z-50), so each overlay has its own layer here, in
+   each pack. A rule of this section holds a z-index and nothing more
+   (host-slot-rules-pack-scope.test.ts). */
+[data-slot="tooltip-content"] {
+  z-index: 210;
+}
+/* A call site with its own layer class keeps it: a rule outside the layers
+   wins against each utility. */
+[data-slot="popover-content"]:not([class*="z-["]) {
+  z-index: 160;
+}
+[data-slot="dropdown-menu-content"]:not([class*="z-["]) {
+  z-index: 160;
+}
+[data-slot="dropdown-menu-sub-content"]:not([class*="z-["]) {
+  z-index: 160;
+}
+[data-slot="select-content"]:not([class*="z-["]) {
+  z-index: 160;
+}
+[data-slot="sidebar-container"] {
+  z-index: 70;
+}
+[data-slot="dialog-overlay"] {
+  z-index: 145;
+}
+[data-slot="dialog-content"] {
+  z-index: 150;
+}
+[data-slot="alert-dialog-overlay"] {
+  z-index: 145;
+}
+[data-slot="alert-dialog-content"] {
+  z-index: 150;
+}
+[data-slot="sheet-overlay"] {
+  z-index: 75;
+}
+[data-slot="sheet-content"] {
+  z-index: 76;
+}
+
+/* Header band of the host. The app header stays bright and in reach while a
+   panel is open: the scrim and a side panel start below it, in each pack. A
+   rule of this section holds the top offset, and for a panel its height, and
+   nothing more (host-slot-rules-pack-scope.test.ts). */
+[data-slot="sheet-overlay"]:where([data-state]) {
+  top: 4rem;
+}
+[data-slot="sheet-content"]:where([data-side="left"], [data-side="right"]) {
+  top: 4rem;
+  height: auto;
 }

@@ -14,5 +14,5 @@ import { Separator } from "@/components/ui/separator";
  * visual rhythm to the content area below.
  */
 export function PageHeaderRule() {
-  return <Separator major decorative className="mt-6" />;
+  return <Separator data-major decorative className="divider-etched bg-transparent mt-6" />;
 }

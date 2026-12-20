@@ -47,6 +47,7 @@ import { parseLlmProvider } from "@cinatra-ai/sdk-extensions";
 import {
   recordActivatedLlmProviderDeclaration,
   clearActivatedLlmProviderDeclarationForPackage,
+  recordRefusedSkillDeliveryTransport,
 } from "@cinatra-ai/agents/llm-provider-policy";
 import { getAppRuntimeMode } from "@/lib/runtime-mode";
 import { assertPrimitiveDeclared, type ConsumesDeclaration } from "@/lib/extension-declared-consumes";
@@ -749,8 +750,23 @@ function recordLlmProviderDeclarationOnAdapterRegister(
   impl: unknown,
   logger: HostLoggerPort,
 ): void {
+  let raw: unknown;
+  // cinatra#5112: a refused block that CARRIES the `skillDeliveryTransport` key
+  // is recorded as refused for the provider the adapter serves, so skill
+  // delivery fails closed instead of falling back to core's provider map. A
+  // refused block without the key keeps its earlier behaviour (nothing recorded).
+  const refuseDeclaredTransport = () => {
+    if (typeof raw !== "object" || raw === null || !Object.prototype.hasOwnProperty.call(raw, "skillDeliveryTransport")) {
+      return;
+    }
+    const adapterProviderId =
+      typeof impl === "object" && impl !== null ? (impl as { providerId?: unknown }).providerId : undefined;
+    const rawProvider = (raw as { provider?: unknown }).provider;
+    const provider =
+      typeof adapterProviderId === "string" ? adapterProviderId : typeof rawProvider === "string" ? rawProvider : undefined;
+    if (provider !== undefined) recordRefusedSkillDeliveryTransport(packageName, provider);
+  };
   try {
-    let raw: unknown;
     if (identity?.llmProviderDeclaration !== undefined) {
       raw = identity.llmProviderDeclaration;
     } else if (Object.prototype.hasOwnProperty.call(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS, packageName)) {
@@ -763,6 +779,7 @@ function recordLlmProviderDeclarationOnAdapterRegister(
     const parsed = parseLlmProvider(raw);
     if (!parsed.ok) {
       clearActivatedLlmProviderDeclarationForPackage(packageName);
+      refuseDeclaredTransport();
       logger.warn(`cinatra.llmProvider not recorded: ${parsed.diagnostic}`);
       return;
     }
@@ -770,6 +787,7 @@ function recordLlmProviderDeclarationOnAdapterRegister(
       typeof impl === "object" && impl !== null ? (impl as { providerId?: unknown }).providerId : undefined;
     if (parsed.declaration.provider !== adapterProviderId) {
       clearActivatedLlmProviderDeclarationForPackage(packageName);
+      refuseDeclaredTransport();
       logger.warn(
         `cinatra.llmProvider not recorded: it declares provider "${parsed.declaration.provider}", ` +
           `but the registered LLM provider adapter serves ${JSON.stringify(adapterProviderId ?? null)}`,
@@ -780,6 +798,7 @@ function recordLlmProviderDeclarationOnAdapterRegister(
   } catch (err) {
     try {
       clearActivatedLlmProviderDeclarationForPackage(packageName);
+      refuseDeclaredTransport();
     } catch {
       // The clear is a Map delete; never let it make activation fail.
     }
@@ -1935,10 +1954,12 @@ export function createNonDefaultVersionHostContext(
 import type { ActionJson } from "@cinatra-ai/sdk-extensions";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
-import { assertRunStepToolAllowed, consumeRunActionDecision, readBoundRunActionValues, readCurrentRunStepToolPolicy,
+import { assertPassthroughStepTool, assertRunStepToolAllowed, consumeRunActionDecision, readBoundRunActionValues,
+  readCurrentRunStepToolPolicy, readReviewedStepArguments,
   RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
-import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, type PlannedOutwardDeclaration }
+import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, type PlannedOutwardDeclaration,
+  type PlannedPassthroughStep }
   from "@cinatra-ai/mcp-server/capability-plan";
 import { isProxy } from "node:util/types";
 
@@ -2038,9 +2059,13 @@ export function runActionRefusalClassCode(err: unknown): string | null {
  * `outward` (host only): the tool's outward declaration as its registration
  * was planned. When it declares `bind` (cinatra#4860), the host fills the
  * call's arguments from the released decision (`fillBoundRunToolArguments`);
- * a tool without `bind` is prepared exactly as before. */
+ * a tool without `bind` is prepared exactly as before.
+ * `passthroughStep` (host only, cinatra#3745): the tool's own declaration, when a flow step calls it without a model.
+ * The step of the bound flow must itself call this tool (`data.tool`), and the arguments of a "publishing" call are
+ * the ones the host builds from the released decision (`readReviewedStepArguments`), never the ones that came in. */
 export async function prepareDeclaredRunToolArguments(toolName: string, args: unknown,
-  options?: { readonly inner?: true; readonly outward?: PlannedOutwardDeclaration | null }): Promise<unknown> {
+  options?: { readonly inner?: true; readonly outward?: PlannedOutwardDeclaration | null;
+    readonly passthroughStep?: PlannedPassthroughStep }): Promise<unknown> {
   const frame = mcpRequestContextStorage.getStore();
   if (!frame?.runId) return args;
   // Capture before the first asynchronous source lookup; the effect and CHECK
@@ -2059,7 +2084,7 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
   // returns the policy bound to them; any failure of that read refuses. A run
   // re-dispatched after this read keeps the same policy byte for byte (a rebind
   // to another graph is refused), so a call admitted here is one its step declares.
-  let policy: unknown;
+  let policy: Awaited<ReturnType<typeof readCurrentRunStepToolPolicy>>;
   try {
     policy = await readCurrentRunStepToolPolicy(frame.runId, frame.orgId, proof);
   } catch {
@@ -2070,8 +2095,29 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
       contextId: proof.contextId, executedSourceSha256: proof.executedSourceSha256,
       stepId: proof.stepId, toolName });
   }
+  if (options?.passthroughStep) {
+    assertPassthroughStepTool(policy.source, proof.stepId, toolName);
+    if (options.passthroughStep === "publishing") {
+      return reviewedPassthroughArguments(frame, frame.runId, frame.orgId, proof, toolName, frozenArguments);
+    }
+  }
   if (bound === null) return frozenArguments;
   return fillBoundRunToolArguments({ frame, proof, toolName, bound });
+}
+
+/** The frozen arguments of a flow step's publishing call, as the host built them from the released decision, with that
+ * decision (cinatra#3745). Only `reviewedPassthroughArguments` adds to it; held weakly. */
+const REVIEWED_STEP_CALLS = new WeakMap<object, string>();
+
+async function reviewedPassthroughArguments(frame: object, runId: string, orgId: string, proof: VerifiedExecutedRunSource,
+  toolName: string, sent: ActionJson): Promise<ActionJson> {
+  const authority = Object.getOwnPropertyDescriptor(frame, "orgWriteAuthority")?.value;
+  if (!authority || typeof authority !== "object") throw new OutwardActionRefusal("action_write_authority_missing");
+  const publishDecisionId = ownString(frame, "verifiedPublishDecisionId");
+  const reviewed = immutableActionJson(await readReviewedStepArguments({ orgId, runId,
+    authority: authority as OrgWriteAuthority, proof, toolName, publishDecisionId, sent }));
+  REVIEWED_STEP_CALLS.set(reviewed as object, publishDecisionId as string);
+  return reviewed;
 }
 
 /** A bound call (cinatra#4860): the tool's declared subject fields and bind, and the call's item and revision. */
@@ -2238,6 +2284,8 @@ export type CheckedOutwardRunAction = Readonly<{
   /** cinatra#5649: the host filled the text the call sends from the item's pinned revision (`bind.revisionText`); only
    * such a call may act on an item a person approved in an earlier run (a run with no review of its own). */
   contentFromRevision?: boolean;
+  /** cinatra#3745: a flow step's own publishing call, with the arguments the host built from the decision. */
+  passthroughStep?: boolean;
 }>;
 
 /** The names of a tool's two input fields that carry its item and revision (the
@@ -2349,8 +2397,11 @@ export function checkOutwardRunAction(input: {
       subject.representationRevisionId !== filled.subject.representationRevisionId)) {
     throw new OutwardActionRefusal("action_bound_argument_refused");
   }
+  const reviewed = input.args && typeof input.args === "object" ? REVIEWED_STEP_CALLS.get(input.args) : undefined;
+  if (reviewed !== undefined && reviewed !== publishDecisionId) throw new OutwardActionRefusal("action_bound_argument_refused");
   return Object.freeze({ orgId, runId, authority: authority as OrgWriteAuthority, proof, action, ownerIdentity, subject,
-    publishDecisionId, perItem: filled !== undefined, contentFromRevision: filled?.contentFromRevision === true });
+    publishDecisionId, perItem: filled !== undefined, contentFromRevision: filled?.contentFromRevision === true,
+    ...(reviewed !== undefined ? { passthroughStep: true } : {}) });
 }
 
 /**
@@ -2375,7 +2426,8 @@ export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction):
     return await consumeRunActionDecision({ orgId: checked.orgId, runId: checked.runId,
       authority: checked.authority, proof: checked.proof, action, subject: checked.subject,
       publishDecisionId: checked.publishDecisionId, ...(checked.perItem ? { perItem: true } : {}),
-      ...(checked.perItem && checked.contentFromRevision ? { contentFromRevision: true } : {}) });
+      ...(checked.perItem && checked.contentFromRevision ? { contentFromRevision: true } : {}),
+      ...(checked.passthroughStep ? { passthroughStep: true } : {}) });
   } catch (err) {
     if (runActionRefusalClassCode(err)) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");

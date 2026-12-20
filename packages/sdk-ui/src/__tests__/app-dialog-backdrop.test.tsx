@@ -1,46 +1,62 @@
-import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-
-// Backdrop-by-default contract for the sdk-ui dialog primitive + AppDialog
-// (cinatra#1500). The sdk-ui `DialogContent` is a copy of the host primitive
-// and must carry the same overlay-by-default behavior + `showOverlay` opt-out.
+// @vitest-environment jsdom
 //
-// AppDialog is the one intentional non-modal case: it runs `modal={false}` and
-// paints its OWN content-area-only scrim (left-64 keeps the sidebar
-// interactive), so it must opt OUT of the default overlay — otherwise it would
-// double-dim and cover the sidebar it deliberately leaves live. These
-// source-text assertions match the project convention for these Radix wrappers
-// (vitest env is node — no DOM render).
+// The backdrop of the sdk-ui dialog and of AppDialog (cinatra#1500).
+//
+// The sdk-ui dialog is the stock shadcn file (cinatra#5902): a modal dialog
+// draws its overlay inside the content portal, with no prop to remember.
+//
+// AppDialog is the one dialog that is not modal: it runs `modal={false}` and
+// draws its own scrim over the content area only (left-64 keeps the sidebar
+// live). The library draws the stock overlay for a modal dialog only, so
+// AppDialog has one backdrop, not two.
+import * as React from "react";
+import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, render } from "@testing-library/react";
 
-const DIALOG_SRC = readFileSync(
-  path.join(__dirname, "..", "ui", "dialog.tsx"),
-  "utf8",
-);
-const APP_DIALOG_SRC = readFileSync(
-  path.join(__dirname, "..", "app-dialog.tsx"),
-  "utf8",
-);
+import { AppDialog } from "../app-dialog";
+import { Dialog, DialogContent, DialogTitle } from "../ui/dialog";
 
-describe("sdk-ui DialogContent — backdrop by default (cinatra#1500)", () => {
-  it("renders DialogOverlay inside the portal by default", () => {
-    expect(DIALOG_SRC).toMatch(/\{showOverlay && <DialogOverlay \/>\}/);
-  });
+afterEach(cleanup);
 
-  it("defaults showOverlay to true and exposes it as a typed opt-out", () => {
-    expect(DIALOG_SRC).toMatch(/showOverlay = true/);
-    expect(DIALOG_SRC).toMatch(/showOverlay\?:\s*boolean/);
+const overlays = () => document.querySelectorAll('[data-slot="dialog-overlay"]');
+const scrims = () => [...document.body.querySelectorAll("div")].filter((el) => el.className.split(/\s+/).includes("bg-black/50"));
+
+describe("sdk-ui DialogContent: backdrop by default (cinatra#1500)", () => {
+  it("draws one overlay for a modal dialog", () => {
+    render(
+      <Dialog open>
+        <DialogContent aria-describedby={undefined}>
+          <DialogTitle>Rename</DialogTitle>
+        </DialogContent>
+      </Dialog>,
+    );
+    expect(document.querySelector('[data-slot="dialog-content"]')).not.toBeNull();
+    expect(overlays()).toHaveLength(1);
   });
 });
 
-describe("AppDialog — non-modal opt-out (cinatra#1500)", () => {
-  it("stays non-modal (modal={false}) with its own content-area scrim", () => {
-    expect(APP_DIALOG_SRC).toMatch(/modal=\{false\}/);
-    expect(APP_DIALOG_SRC).toMatch(/createPortal\(/);
-    expect(APP_DIALOG_SRC).toMatch(/bg-black\/50/);
+describe("AppDialog: not modal, one backdrop (cinatra#1500)", () => {
+  it("draws its own scrim over the content area and no stock overlay", () => {
+    render(
+      <AppDialog open onOpenChange={() => {}} title="Rename">
+        <p>Body</p>
+      </AppDialog>,
+    );
+    expect(document.querySelector('[data-slot="dialog-content"]')).not.toBeNull();
+    expect(overlays()).toHaveLength(0);
+    const own = scrims();
+    expect(own).toHaveLength(1);
+    expect(own[0].className).toContain("md:left-64");
+    expect(own[0].className).toContain("top-16");
   });
 
-  it("opts out of the default DialogContent overlay to avoid a double backdrop", () => {
-    expect(APP_DIALOG_SRC).toMatch(/showOverlay=\{false\}/);
+  it("draws no scrim when it is closed", () => {
+    render(
+      <AppDialog open={false} onOpenChange={() => {}} title="Rename">
+        <p>Body</p>
+      </AppDialog>,
+    );
+    expect(scrims()).toHaveLength(0);
+    expect(overlays()).toHaveLength(0);
   });
 });

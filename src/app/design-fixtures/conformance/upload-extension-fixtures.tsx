@@ -20,6 +20,7 @@
 
 import { useState } from "react";
 
+import { PageContent } from "@/components/page-content";
 import {
   ImportPackageFromGitHubForm,
   type UploadGitHubFormHarness,
@@ -111,12 +112,14 @@ function UploadScreenMount() {
 function UploadGitHubFormMount() {
   return (
     <div data-surface-id="upload-github-form" data-variant="populated">
-      <div className="soft-panel rounded-card px-6 py-5 max-w-2xl">
-        <ImportPackageFromGitHubForm
-          installScope={UPLOAD_CONFORMANCE_INSTALL_SCOPE}
-          harness={{ previewPackage }}
-        />
-      </div>
+      <PageContent>
+        <div className="soft-panel rounded-card px-6 py-5 max-w-2xl">
+          <ImportPackageFromGitHubForm
+            installScope={UPLOAD_CONFORMANCE_INSTALL_SCOPE}
+            harness={{ previewPackage }}
+          />
+        </div>
+      </PageContent>
     </div>
   );
 }
@@ -135,16 +138,18 @@ function UploadResolvedPanelMount() {
       data-variant="populated"
       data-outcome={outcome}
     >
-      <div className="soft-panel rounded-card px-6 py-5 max-w-2xl">
-        <ImportPackageFromGitHubForm
-          installScope={UPLOAD_CONFORMANCE_INSTALL_SCOPE}
-          harness={{
-            initialPreview: UPLOAD_CONFORMANCE_PREVIEW,
-            previewPackage,
-            installPackage: harnessInstall(() => setOutcome("installed")),
-          }}
-        />
-      </div>
+      <PageContent>
+        <div className="soft-panel rounded-card px-6 py-5 max-w-2xl">
+          <ImportPackageFromGitHubForm
+            installScope={UPLOAD_CONFORMANCE_INSTALL_SCOPE}
+            harness={{
+              initialPreview: UPLOAD_CONFORMANCE_PREVIEW,
+              previewPackage,
+              installPackage: harnessInstall(() => setOutcome("installed")),
+            }}
+          />
+        </div>
+      </PageContent>
     </div>
   );
 }

@@ -188,6 +188,7 @@ export type {
 } from "./trigger-infer-side-effects";
 // Trigger gate, schedule, and release job.
 export { runAgentRunTriggerReleaseJob } from "./trigger-release-job";
+export { dropOldWaitingConversations } from "./run-transition";
 export {
   scheduleTrigger,
   cancelTriggerSchedule,

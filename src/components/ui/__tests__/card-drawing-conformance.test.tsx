@@ -188,7 +188,7 @@ describe('clause: "10–12px radius"', () => {
   it("cuts the card two steps above the radius base, not on the shared xl step", () => {
     expect(globals()).toMatch(
       new RegExp(
-        `\\[data-slot="card"\\]\\s*\\{[^}]*border-radius:\\s*${escapeRegExp(CORNER)}\\s*;`,
+        `\\[data-theme="retro"\\] \\[data-slot="card"\\]\\s*\\{[^}]*border-radius:\\s*${escapeRegExp(CORNER)}\\s*;`,
       ),
     );
   });
@@ -200,8 +200,10 @@ describe('clause: "10–12px radius"', () => {
     // specificity with `rounded-xl` instead of outranking it — and it does not
     // reach for `!important`, which would take the corner away from a consumer
     // for good rather than merely stating the default.
-    expect(depthOfBlock('[data-slot="card"]')).toBe(0);
-    const rule = globals().slice(globals().indexOf('[data-slot="card"] {'));
+    // The recipe is the retro card (cinatra#5902): the default pack draws the
+    // stock corner of the component file.
+    expect(depthOfBlock('[data-theme="retro"] [data-slot="card"]')).toBe(0);
+    const rule = globals().slice(globals().indexOf('[data-theme="retro"] [data-slot="card"] {'));
     expect(rule.slice(0, rule.indexOf("}"))).not.toContain("!important");
   });
 
@@ -212,20 +214,20 @@ describe('clause: "10–12px radius"', () => {
     // does. All four sites move together or none of them do.
     const source = globals();
     for (const seam of [
-      '[data-slot="card"] [data-slot="card-header"]',
-      '[data-slot="card"] > img:first-child',
-      '[data-slot="card"] [data-slot="card-footer"]',
-      '[data-slot="card"] > img:last-child',
+      '[data-theme="retro"] [data-slot="card"] [data-slot="card-header"]',
+      '[data-theme="retro"] [data-slot="card"] > img:first-child',
+      '[data-theme="retro"] [data-slot="card"] [data-slot="card-footer"]',
+      '[data-theme="retro"] [data-slot="card"] > img:last-child',
     ]) {
       expect(source, `${seam} is left on the old step`).toContain(seam);
     }
     // …and the seams are cut with the same recipe as the card itself, on the
     // two corners each of them actually owns.
     expect(source).toMatch(
-      /\[data-slot="card"\] \[data-slot="card-header"\],\s*\[data-slot="card"\] > img:first-child \{\s*border-top-left-radius: calc\(var\(--radius\) \+ 2px\);\s*border-top-right-radius: calc\(var\(--radius\) \+ 2px\);/,
+      /\[data-theme="retro"\] \[data-slot="card"\] \[data-slot="card-header"\],\s*\[data-theme="retro"\] \[data-slot="card"\] > img:first-child \{\s*border-top-left-radius: calc\(var\(--radius\) \+ 2px\);\s*border-top-right-radius: calc\(var\(--radius\) \+ 2px\);/,
     );
     expect(source).toMatch(
-      /\[data-slot="card"\] \[data-slot="card-footer"\],\s*\[data-slot="card"\] > img:last-child \{\s*border-bottom-left-radius: calc\(var\(--radius\) \+ 2px\);\s*border-bottom-right-radius: calc\(var\(--radius\) \+ 2px\);/,
+      /\[data-theme="retro"\] \[data-slot="card"\] \[data-slot="card-footer"\],\s*\[data-theme="retro"\] \[data-slot="card"\] > img:last-child \{\s*border-bottom-left-radius: calc\(var\(--radius\) \+ 2px\);\s*border-bottom-right-radius: calc\(var\(--radius\) \+ 2px\);/,
     );
   });
 
@@ -239,7 +241,11 @@ describe('clause: "10–12px radius"', () => {
       join(process.cwd(), "src/components/ui/card.tsx"),
       "utf8",
     );
-    expect(source).not.toContain("--radius");
+    // The file is the registry file of the style (cinatra#5902), which
+    // `scripts/design/check-stock-components.mjs` holds. It states the stock
+    // corner and not the retro recipe.
+    expect(source).toContain("rounded-[min(var(--radius-4xl),24px)]");
+    expect(source).not.toContain(CORNER);
   });
 
   it("lands inside the band under every --radius this product declares", () => {

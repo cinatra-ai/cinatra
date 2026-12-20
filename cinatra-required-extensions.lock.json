@@ -5,9 +5,9 @@
     {
       "packageName": "@cinatra-ai/anthropic-connector",
       "repo": "cinatra-ai/anthropic-connector",
-      "resolvedSha": "a461776d9952f11c62d3b4543f7028ff2b06ede7",
-      "packageVersion": "0.1.5",
-      "treeSha256": "4fe5fc855d317ff9fa22990e614c404e6aa83ceec01d01083d84c6abe87235c8"
+      "resolvedSha": "3f21d0c101ae819052913730d61f44989cdbfd8b",
+      "packageVersion": "0.1.6",
+      "treeSha256": "1c4563ec7a6d67e15fcee3bde601ce85991f32b802519fdd4b132c2c911e9c47"
     },
     {
       "packageName": "@cinatra-ai/audio-artifact",
@@ -89,9 +89,9 @@
     {
       "packageName": "@cinatra-ai/email-connector",
       "repo": "cinatra-ai/email-connector",
-      "resolvedSha": "03681495f987304bda319b07c70a9da941b75c1a",
-      "packageVersion": "0.1.4",
-      "treeSha256": "b312d9e0980f498333ad17d399f6b432faad51a71688f07743bdab2d8a80f5cd"
+      "resolvedSha": "e63f5f1afcf056ee4f7ae8be37a2eb66762806c5",
+      "packageVersion": "0.1.5",
+      "treeSha256": "83d30221f5d7a07b7b787f8ce72044997e8b0a5d37e3cbcef8426217c44da5bf"
     },
     {
       "packageName": "@cinatra-ai/extension-authoring-skill",
@@ -124,9 +124,9 @@
     {
       "packageName": "@cinatra-ai/lint-policy-agent",
       "repo": "cinatra-ai/lint-policy-agent",
-      "resolvedSha": "35714ccffd2fe6f631baf883f2b7da455bd03ec8",
-      "packageVersion": "0.1.0",
-      "treeSha256": "2c190f2ce4b0371b5367ac72bd1ffd06ff226ceccfad88fcfb839899d751e4aa"
+      "resolvedSha": "95d3b9bda3b0f77429c4f2f7fb3bf9ec741a4d08",
+      "packageVersion": "0.1.1",
+      "treeSha256": "48f63d054147375bdcb2dd34d88ec2fce0ac8ecded6a319528365f5ed9def7c5"
     },
     {
       "packageName": "@cinatra-ai/markdown-artifact",
@@ -145,9 +145,9 @@
     {
       "packageName": "@cinatra-ai/openai-connector",
       "repo": "cinatra-ai/openai-connector",
-      "resolvedSha": "7458586182a3a9587cb5a0bcafcd426b8f661747",
-      "packageVersion": "0.1.11",
-      "treeSha256": "ef20821c91a094a211355d17316c40c1c2cbcbc09a90a904b935aff057fa0a22"
+      "resolvedSha": "608bc499c9d20265142a0adb38b604570588846b",
+      "packageVersion": "0.1.12",
+      "treeSha256": "5a94c365fce61601769e4ea34abbffeac7c68388d3f57e812601d8f35e8e33d8"
     },
     {
       "packageName": "@cinatra-ai/pdf-artifact",

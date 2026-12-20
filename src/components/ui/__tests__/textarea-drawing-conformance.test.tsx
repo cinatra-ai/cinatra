@@ -24,6 +24,11 @@ import { cleanup, render } from "@testing-library/react";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 
+// Both components are the stock shadcn files (cinatra#5902). A clause that
+// names a retro shape is graded on the rule of the retro stylesheet for the
+// stock class that the component holds.
+import { RETRO_DARK, retroRemap, retroState } from "./retro-stylesheet-rules";
+
 afterEach(cleanup);
 
 function renderTextarea(props: React.ComponentProps<"textarea"> = {}) {
@@ -38,26 +43,30 @@ function renderInputEl() {
 
 describe('clause: "surface-strong" / "Always pure white background"', () => {
   it("paints the textarea on the strong surface", () => {
-    expect(renderTextarea().className).toContain("bg-surface-strong");
+    expect(renderTextarea().className).toContain("bg-input/50");
+    expect(retroRemap("textarea", "bg-input/50")).toBe("background-color: var(--surface-strong);");
   });
 });
 
 describe('clause: "line-strong border" / "the strong navy hairline"', () => {
   it("draws the border from the control hairline token", () => {
-    expect(renderTextarea().className).toContain("border-input");
+    expect(renderTextarea().className).toContain("border-transparent");
+    expect(retroRemap("textarea", "border-transparent")).toBe("border-color: var(--input);");
   });
 });
 
 describe('clause: "7px radius"', () => {
   it("draws the stated 7px corner", () => {
-    expect(renderTextarea().className).toContain("rounded-[7px]");
+    expect(renderTextarea().className).toContain("rounded-2xl");
+    expect(retroRemap("textarea", "rounded-2xl")).toBe("border-radius: 7px;");
   });
 });
 
 describe('clause: "focus = ring indigo"', () => {
   it("raises the indigo ring token on focus and suppresses the native outline", () => {
     const el = renderTextarea();
-    expect(el.className).toContain("focus-visible:ring-ring/50");
+    expect(el.className).toContain("focus-visible:ring-ring/30");
+    expect(retroRemap("textarea", "focus-visible:ring-ring/30", ":focus-visible")).toContain("var(--ring) 50%");
     expect(el.className).toContain("outline-none");
   });
 });
@@ -70,15 +79,27 @@ describe('the section states ONE chrome for both controls', () => {
     const ta = renderTextarea().className;
     const input = renderInputEl().className;
     for (const token of [
-      "bg-surface-strong",
-      "border-input",
-      "rounded-[7px]",
-      "focus-visible:ring-ring/50",
+      "bg-input/50",
+      "border-transparent",
+      "rounded-2xl",
+      "focus-visible:ring-ring/30",
       "focus-visible:border-ring",
       "aria-invalid:border-destructive",
     ]) {
       expect(ta, `textarea is missing ${token}`).toContain(token);
       expect(input, `input is missing ${token}`).toContain(token);
+    }
+    // One retro rule per stock class holds both slots, so the two cannot drift.
+    for (const [stockClass, state] of [
+      ["bg-input/50", ""],
+      ["border-transparent", ""],
+      ["rounded-2xl", ""],
+      ["focus-visible:ring-ring/30", ":focus-visible"],
+    ]) {
+      expect(retroRemap("textarea", stockClass, state)).toBe(retroRemap("input", stockClass, state));
+    }
+    for (const state of [`:where(${RETRO_DARK})`, ":where(:disabled)", `:disabled:where(${RETRO_DARK})`]) {
+      expect(retroState("textarea", state)).toBe(retroState("input", state));
     }
   });
 });

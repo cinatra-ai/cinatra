@@ -1,5 +1,17 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import type { LlmAttachmentInputSurface } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
 import {
+  CAPABILITY_RULES,
+  resolveAttachmentCapability,
+} from "../attachments/capability-registry";
+import {
+  resolveEntryAttachments,
+  resolveStreamMessageAttachments,
+} from "../attachments/entry-resolve";
+import {
+  decideAttachment,
   resolveAttachments,
   manifestToModelText,
 } from "../attachments/resolve-attachments";
@@ -234,5 +246,213 @@ describe("resolveAttachments", () => {
     expect(text).toMatch(/system note, not user text/);
     expect(text).toMatch(/Do not invent or assume their contents/);
     expect(text).toMatch(/bundle\.zip.*NOT readable/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// cinatra#5113 step 5: the adapter's stated attachment rules
+// (`LlmProviderAdapter.attachmentInput`) decide first; the core rules decide
+// only when an adapter states none.
+// ---------------------------------------------------------------------------
+
+const MB = 1024 * 1024;
+const COMMON_DOC = ["application/pdf", "text/plain", "text/markdown", "text/csv", "application/json"];
+
+// Today's core rules written as the data each provider's adapter will state.
+const TODAY_AS_STATED: Record<string, LlmAttachmentInputSurface> = {
+  openai: {
+    rules: [
+      {
+        modelPrefixes: ["gpt-5", "gpt-4o"],
+        mimeTypes: [...COMMON_DOC, "image/"],
+        maxBytes: 32 * MB,
+        nativeKind: "openai_input_file",
+        cacheTtlMs: 6 * 60 * 60 * 1000,
+      },
+    ],
+  },
+  anthropic: {
+    rules: [
+      {
+        modelPrefixes: ["claude"],
+        mimeTypes: [...COMMON_DOC, "image/"],
+        maxBytes: 32 * MB,
+        nativeKind: "anthropic_document",
+        cacheTtlMs: 6 * 60 * 60 * 1000,
+      },
+    ],
+  },
+  gemini: {
+    rules: [
+      {
+        modelPrefixes: ["gemini"],
+        mimeTypes: [...COMMON_DOC, "image/", "audio/", "video/"],
+        maxBytes: 100 * MB,
+        nativeKind: "gemini_file_data",
+        cacheTtlMs: 47 * 60 * 60 * 1000,
+        providerFileIdIsUrl: true,
+      },
+    ],
+  },
+};
+
+const MODELS = [
+  "gpt-5.5", "GPT-5", "gpt-4o-mini", "Gpt-4O", "gpt-4.1", "gpt-3.5-turbo", "o3", "xgpt-5",
+  "claude-sonnet-4-6", "CLAUDE-3-opus", "claud", "gemini-3.5-flash", "GEMINI-pro", "gem",
+  "some-future-model", "", "Kclaude", "gemİni-pro",
+];
+const MIMES = [
+  "application/pdf", "APPLICATION/PDF", "text/plain", "text/markdown", "text/markdown; charset=utf-8",
+  "text/csv", "application/json", "image/png", "IMAGE/JPEG", "image/svg+xml", "image", "imagex/png",
+  "audio/mpeg", "video/mp4", "application/zip",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "",
+];
+const SIZES = [undefined, 0, 32 * MB, 32 * MB + 1, 100 * MB, 100 * MB + 1];
+
+describe("stated attachment rules (cinatra#5113 step 5)", () => {
+  it("the stated form of today's rules carries the same values as the core rules", () => {
+    for (const core of CAPABILITY_RULES) {
+      const [stated] = TODAY_AS_STATED[core.provider].rules;
+      expect(stated.maxBytes).toBe(core.maxBytes);
+      expect(stated.cacheTtlMs).toBe(core.cacheTtlMs);
+      expect(stated.nativeKind).toBe(core.nativeKind);
+      expect([...stated.mimeTypes]).toEqual(core.mimeAllow);
+    }
+    expect(Object.keys(TODAY_AS_STATED).sort()).toEqual(CAPABILITY_RULES.map((r) => r.provider).sort());
+  });
+
+  it("for every current rule, the stated-data path and the core path give the same decision", () => {
+    let compared = 0;
+    for (const provider of Object.keys(TODAY_AS_STATED)) {
+      for (const model of MODELS) {
+        for (const mime of MIMES) {
+          for (const size of SIZES) {
+            const core = resolveAttachmentCapability({ provider: provider as "openai", model, mime, size });
+            const stated = decideAttachment({ provider, model, mime, size, declared: TODAY_AS_STATED[provider] });
+            if (stated.ingestible) {
+              const { providerFileIdIsUrl, ...rest } = stated;
+              expect(rest).toEqual(core);
+              // The core path's URL rule is "Gemini file references are URLs".
+              expect(providerFileIdIsUrl).toBe(provider === "gemini");
+            } else {
+              expect(stated).toEqual(core);
+            }
+            compared += 1;
+          }
+        }
+      }
+    }
+    expect(compared).toBe(3 * MODELS.length * MIMES.length * SIZES.length);
+  });
+
+  it("without a statement the core rules decide, exactly as before", () => {
+    for (const provider of ["openai", "anthropic", "gemini", "acme-llm"]) {
+      for (const model of MODELS) {
+        for (const mime of MIMES) {
+          expect(decideAttachment({ provider, model, mime, size: 32 * MB + 1 })).toEqual(
+            resolveAttachmentCapability({ provider: provider as "openai", model, mime, size: 32 * MB + 1 }),
+          );
+        }
+      }
+    }
+  });
+
+  it("a statement decides alone, for a provider id core has never heard of", () => {
+    const declared: LlmAttachmentInputSurface = {
+      rules: [{ modelPrefixes: ["acme-"], mimeTypes: ["text/plain"], maxBytes: 10, nativeKind: "acme_part", cacheTtlMs: 0 }],
+    };
+    expect(decideAttachment({ provider: "acme-llm", model: "ACME-1", mime: "text/plain", size: 10, declared })).toEqual({
+      ingestible: true, nativeKind: "acme_part", maxBytes: 10, cacheTtlMs: 0, providerFileIdIsUrl: false,
+    });
+    // A provider the core rules know is still decided by its statement alone.
+    expect(decideAttachment({ provider: "openai", model: "gpt-5.5", mime: "application/pdf", declared }).ingestible).toBe(false);
+    expect(decideAttachment({ provider: "openai", model: "gpt-5.5", mime: "application/pdf", declared: { rules: [] } })).toEqual({
+      ingestible: false, reason: "no capability rule for openai/gpt-5.5",
+    });
+  });
+
+  it("a statement that fails the SDK check hands no file over, with a reason", () => {
+    const d = decideAttachment({
+      provider: "openai", model: "gpt-5.5", mime: "application/pdf",
+      declared: { rules: [{ modelPrefixes: ["gpt-5"], mimeTypes: ["application/pdf"], maxBytes: -1, nativeKind: "k", cacheTtlMs: 0 }] },
+    });
+    expect(d).toEqual({
+      ingestible: false,
+      reason: "the attachment rules stated by openai are not valid: attachmentInput.rules[0].maxBytes must be a positive whole number",
+    });
+  });
+
+  it("the resolver uses the stated native kind, limit and time, and refuses a failed statement before upload", async () => {
+    const providerUpload = vi.fn(async () => ({ providerFileId: "f-1", mime: "application/pdf", sizeBytes: 4096 }));
+    const cachePut = vi.fn(() => {});
+    const declared: LlmAttachmentInputSurface = {
+      rules: [{ modelPrefixes: ["acme-"], mimeTypes: ["application/pdf"], maxBytes: 8192, nativeKind: "acme_part", cacheTtlMs: 1234 }],
+    };
+    const r = await resolveAttachments({
+      attachments: [pdf, zip],
+      provider: "openai",
+      model: "acme-1",
+      ports: { cacheGet: () => null, providerUpload, cachePut },
+      declaredAttachmentInput: declared,
+    });
+    expect(providerUpload).toHaveBeenCalledWith(pdf, "openai", { maxBytes: 8192, nativeKind: "acme_part" });
+    expect(cachePut).toHaveBeenCalledWith(pdf, "openai", { providerFileId: "f-1", mime: "application/pdf", sizeBytes: 4096, ttlMs: 1234 });
+    expect(r.readable).toEqual([{ ref: pdf, nativeKind: "acme_part", providerFileId: "f-1", mime: "application/pdf" }]);
+    expect(r.manifest?.attachedButNotReadable.map((e) => e.ref)).toEqual([zip]);
+
+    const upload2 = vi.fn(async () => ({ providerFileId: "f-2", mime: "application/pdf", sizeBytes: 4096 }));
+    const bad = await resolveAttachments({
+      attachments: [pdf],
+      provider: "openai",
+      model: "acme-1",
+      ports: { cacheGet: () => null, providerUpload: upload2, cachePut },
+      declaredAttachmentInput: { rules: "all" },
+    });
+    expect(upload2).not.toHaveBeenCalled();
+    expect(bad.manifest?.attachedButNotReadable[0]?.reason).toMatch(/^the attachment rules stated by openai are not valid/);
+  });
+
+  it("a stated URL reference decides the cache check, whatever the provider id", async () => {
+    const cached = { providerFileId: "files/plain-id", mime: "application/pdf", sizeBytes: 4096 };
+    const rule = { modelPrefixes: ["m"], mimeTypes: ["application/pdf"], maxBytes: MB, nativeKind: "k", cacheTtlMs: 1 };
+    const run = async (provider: "openai" | "gemini", providerFileIdIsUrl: boolean) => {
+      const providerUpload = vi.fn(async () => ({ providerFileId: "https://x/files/new", mime: "application/pdf", sizeBytes: 4096 }));
+      const r = await resolveAttachments({
+        attachments: [pdf],
+        provider,
+        model: "m-1",
+        ports: { cacheGet: () => cached, providerUpload, cachePut: () => {} },
+        declaredAttachmentInput: { rules: [{ ...rule, providerFileIdIsUrl }] },
+      });
+      return { uploads: providerUpload.mock.calls.length, id: r.readable[0]?.providerFileId };
+    };
+    expect(await run("openai", true)).toEqual({ uploads: 1, id: "https://x/files/new" });
+    expect(await run("gemini", false)).toEqual({ uploads: 0, id: "files/plain-id" });
+  });
+
+  it("both entry resolvers hand the statement to the decision", async () => {
+    const ports = {
+      cacheGet: () => null,
+      providerUpload: async () => ({ providerFileId: "f-9", mime: "application/pdf", sizeBytes: 4096 }),
+      cachePut: () => {},
+    };
+    const declared: LlmAttachmentInputSurface = {
+      rules: [{ modelPrefixes: ["acme-"], mimeTypes: ["application/pdf"], maxBytes: MB, nativeKind: "acme_part", cacheTtlMs: 1 }],
+    };
+    const entry = await resolveEntryAttachments({
+      attachments: [pdf], ports, provider: "openai", model: "acme-1", system: "S", declaredAttachmentInput: declared,
+    });
+    expect(entry.resolvedAttachments).toEqual([{ nativeKind: "acme_part", providerFileId: "f-9", mime: "application/pdf" }]);
+    const stream = await resolveStreamMessageAttachments({
+      messages: [{ role: "user", content: "hi", attachments: [pdf] }],
+      ports, provider: "openai", model: "acme-1", system: "S", declaredAttachmentInput: declared,
+    });
+    expect(stream.messages[0]?.resolvedAttachments).toEqual([{ nativeKind: "acme_part", providerFileId: "f-9", mime: "application/pdf" }]);
+  });
+
+  it("all four orchestration entry points pass the adapter's statement on", () => {
+    const source = readFileSync(resolve(__dirname, "../index.ts"), "utf8");
+    expect(source.match(/declaredAttachmentInput: adapter\.attachmentInput,/g)).toHaveLength(4);
+    expect(source.match(/await resolve(?:Entry|StreamMessage)Attachments\(\{/g)).toHaveLength(4);
   });
 });

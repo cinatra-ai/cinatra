@@ -71,6 +71,7 @@ async function targetFor(repoUrl: string, ref?: string) {
   });
   expect(result.ok).toBe(true);
   return road.previewSuppliedRepositoryArchive.mock.calls.at(-1)![0] as {
+    host: string;
     owner: string;
     repo: string;
     ref: string | null;
@@ -85,6 +86,7 @@ beforeEach(() => {
 describe("the repository action turns the LINK into the archive it will download", () => {
   it("asks for the default branch when the link names no ref", async () => {
     expect(await targetFor("https://github.com/acme/thing")).toEqual({
+      host: "github.com",
       owner: "acme",
       repo: "thing",
       ref: null,
@@ -94,6 +96,7 @@ describe("the repository action turns the LINK into the archive it will download
 
   it("asks for a RELEASE under refs/tags, exactly as the release page named it", async () => {
     expect(await targetFor("https://github.com/acme/thing/releases/tag/v1.2.3")).toEqual({
+      host: "github.com",
       owner: "acme",
       repo: "thing",
       ref: "v1.2.3",
@@ -103,6 +106,7 @@ describe("the repository action turns the LINK into the archive it will download
 
   it("keeps the namespace a direct archive link qualified", async () => {
     expect(await targetFor("https://github.com/acme/thing/archive/refs/heads/main.zip")).toEqual({
+      host: "github.com",
       owner: "acme",
       repo: "thing",
       ref: "refs/heads/main",
@@ -114,11 +118,23 @@ describe("the repository action turns the LINK into the archive it will download
     expect(
       await targetFor("https://github.com/acme/thing/tree/main", "feature/nested-name"),
     ).toEqual({
+      host: "github.com",
       owner: "acme",
       repo: "thing",
       ref: "feature/nested-name",
       archiveUrl: "https://codeload.github.com/acme/thing/zip/feature/nested-name",
     });
+  });
+
+  it("hands the road the host the parser read: the site's own name for every front door of it (cinatra#5070)", async () => {
+    for (const link of [
+      "https://github.com/acme/thing",
+      "https://www.github.com/acme/thing",
+      "https://codeload.github.com/acme/thing/zip/HEAD",
+      "acme/thing",
+    ]) {
+      expect((await targetFor(link)).host, link).toBe("github.com");
+    }
   });
 
   it("refuses a link off the repository host, and a typed ref it cannot fetch, by name", async () => {

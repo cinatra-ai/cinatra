@@ -62,6 +62,9 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
     throw new Error(`The "${providerId}" LLM provider connector is not installed/active`);
   }),
   listLlmProviderSurfaces: vi.fn(() => []),
+  // The provider's connector declares the hosted shell transport (cinatra#5112):
+  // without a declaration it would take the inline transport.
+  declaredSkillDeliveryTransport: vi.fn(() => ({ kind: "declared", transport: "hosted_shell" })),
 }));
 
 vi.mock("@/lib/database", () => ({
