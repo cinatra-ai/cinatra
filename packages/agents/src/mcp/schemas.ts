@@ -771,7 +771,10 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "OAS + package.json as an isolated agent_creation_request row at status 'proposed' " +
       "(an agent package carries no SKILL.md: optional skillMd text is placed into the flow's single " +
       "model step, and refused when that place is not unambiguous) " +
-      "and runs the existing agent_creation_review to populate review_report. For a NON-ADMIN author " +
+      "and runs the existing agent_creation_review to populate review_report. When that review's fixed " +
+      "rule check finds a blocker, nothing is saved and nothing is published: the answer has code " +
+      "'review_blocked' and names the blockers (the review run still counts toward the author's review " +
+      "limit); correct them and propose again. For a NON-ADMIN author " +
       "the proposal NEVER calls live agent_source_* tools or touches agent_templates and queues at " +
       "'proposed'; an admin then reviews + approves at /configuration/agents/approvals, where the gated " +
       "publish runs (private-scoped, under the admin's actor frame). For a platform_admin author the " +
@@ -801,7 +804,10 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_creation_request_edit": {
     description:
       "Author re-snapshots a REJECTED agent creation request and resubmits. Reruns the review and " +
-      "transitions the row back to 'proposed' with a fresh snapshot_hash (the CAS guard is reset).",
+      "transitions the row back to 'proposed' with a fresh snapshot_hash (the CAS guard is reset). " +
+      "When the review's fixed rule check finds a blocker, the edit is not saved: the request stays " +
+      "'rejected', nothing is published, and the answer has code 'review_blocked' and names the " +
+      "blockers (the review run still counts toward the author's review limit).",
     inputSchema: z
       .object({
         id: z.string().describe("agent_creation_request id."),
