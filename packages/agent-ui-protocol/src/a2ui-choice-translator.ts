@@ -4,7 +4,8 @@
 // Pure function. No side effects. No server-only constraint.
 // Builds one surface that asks a question over a list of rows and lets the
 // user pick one or several of them, with the A2UI ChoicePicker.
-// Every text on the choice surface comes from the input; this file adds none.
+// Every text on the choice surface comes from the input; this file adds none but
+// the host's label of a step's Try again (CHOICE_RETRY_LABEL).
 // It also builds the form surface of a plain input step from the step's fields
 // as the host decided them (cinatra#5649, below); its only texts of its own are
 // the host's submit and required messages.
@@ -44,6 +45,9 @@ export const CHOICE_SELECTED_PATH = "/selected";
  */
 export const CHOICE_ROWS_PATH = "/rows";
 
+/** Data-model path of the value a failed read's retry is answered with (cinatra#6050). */
+export const CHOICE_RETRY_PATH = "/retry";
+
 // Keys typed `?: never` are fenced: a caller's object that carries one does not
 // compile, also through an intermediate variable. They are keys an earlier
 // version took or a reader would expect to work; the translator reads none.
@@ -81,6 +85,8 @@ export type ChoiceGateInput = {
   read: "ok" | "failed";
   errorText?: string;
   retryAction?: ChoiceAction;
+  /** The value the retry is answered with (cinatra#6050); read only with a retry action. */
+  retryValue?: string | undefined;
   submitAction: ChoiceAction;
 };
 
@@ -149,12 +155,15 @@ function actionButton(
  *
  * The submit Button's event context carries only `selected` (path `/selected`)
  * and `rows` (path `/rows`), so a consumer can answer `{selected:[{id,title}]}`;
- * the retry Button's context is empty. Both are the spec's DataBinding form.
+ * the retry Button's context carries only `retry` (path `/retry`), the value the
+ * retry is answered with, and is empty when none is given. All are the spec's
+ * DataBinding form.
  * With a picker the minimum is data (`/minSelected`); the consumer enforces it.
  * Data model: with a picker `{ selection, minSelected, read, selected: [], rows }`;
  * with no picker (no rows, or a failed read) only `{ selection, read, rows: [] }`:
  * the step's selection stays so the host words its waiting pill for one pick or
- * several, and it is not a requirement (cinatra#5785).
+ * several, and it is not a requirement (cinatra#5785). A failed read whose retry
+ * has a value also holds it, under `retry` (cinatra#6050).
  */
 export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[] {
   checkChoice(input);
@@ -163,6 +172,7 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
     { id: "question", component: "Text", text: input.question },
   ];
   const rootChildren = ["question"];
+  const retryValue = input.read === "failed" && input.retryAction ? input.retryValue : undefined;
 
   if (input.read === "failed") {
     if (input.errorText !== undefined) {
@@ -170,7 +180,7 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
       rootChildren.push("error");
     }
     if (input.retryAction) {
-      components.push(...actionButton("retry-btn", input.retryAction, "default", {}));
+      components.push(...actionButton("retry-btn", input.retryAction, "default", retryValue === undefined ? {} : { retry: { path: CHOICE_RETRY_PATH } }));
       rootChildren.push("retry-btn");
     }
   } else if (!drawsPicker) {
@@ -211,7 +221,7 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
           row.detail === undefined ? { id: row.id, title: row.title } : { id: row.id, title: row.title, detail: row.detail },
         ),
       }
-    : { selection: input.selection, read: input.read, rows: [] };
+    : { selection: input.selection, read: input.read, rows: [], ...(retryValue === undefined ? {} : { retry: retryValue }) };
 
   return [
     {
@@ -242,6 +252,8 @@ export type ChoiceStepDeclaration = {
   submitLabel: string;
   emptyText: string;
   errorText: string;
+  /** The answer that asks for the list again (cinatra#6050); without it a failed read offers no Try again. */
+  retryValue?: string | undefined;
 };
 
 /** A paused choice step: its declaration and the value of the input it names. */
@@ -252,6 +264,10 @@ export type ChoiceStepPause = {
 
 /** Event name of the submit button on a step's choice surface. */
 export const CHOICE_SUBMIT_EVENT = "submit";
+/** Event name of the retry button on a step's choice surface (cinatra#6050). */
+export const CHOICE_RETRY_EVENT = "retry";
+/** The retry button's text: the host's own word, as the step's error state is specified. */
+export const CHOICE_RETRY_LABEL = "Try again";
 
 /** The rows of a step input, or null (a failed read) for anything but a list of rows with distinct ids. */
 function readStepRows(value: unknown): ChoiceRow[] | null {
@@ -274,7 +290,9 @@ function readStepRows(value: unknown): ChoiceRow[] | null {
  * value of the input its declaration names. A value that is no list of rows
  * (an absent input included) is a failed read. So is a list with fewer rows
  * than the minimum: checkChoice refuses a picker that can never be submitted,
- * and the step then shows its error text instead of nothing.
+ * and the step then shows its error text instead of nothing. A failed read of a
+ * declaration with a retry value also offers Try again, which carries that value
+ * (cinatra#6050); the flow reads the list again, nothing here does.
  */
 export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPause): A2UiMessage[] {
   const { declaration } = pause;
@@ -290,6 +308,9 @@ export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPa
     errorText: declaration.errorText,
     read: rows === null ? "failed" : "ok",
     submitAction: { name: CHOICE_SUBMIT_EVENT, label: declaration.submitLabel },
+    ...(declaration.retryValue === undefined
+      ? {}
+      : { retryAction: { name: CHOICE_RETRY_EVENT, label: CHOICE_RETRY_LABEL }, retryValue: declaration.retryValue }),
   });
 }
 

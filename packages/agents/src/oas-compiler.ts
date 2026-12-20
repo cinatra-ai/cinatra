@@ -74,7 +74,7 @@ import {
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
-import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
+import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, stepFiresRendererGate, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
 import {
   PUBLISH_ROW_COLUMNS_MAX,
   PUBLISH_ROW_FIELD_MAX,
@@ -313,6 +313,65 @@ function readChoiceGateText(doc: unknown): {
   };
   visit(doc);
   return { gates, ids, refs };
+}
+
+/**
+ * cinatra#6050: what keeps a choice's retry value from asking for the list again
+ * (a text), or the ids of the nodes a retry can run on its way back to the gate.
+ * The value is an answer like any other to the flow, so the flow itself must
+ * send it back: the gate's one next node is a BranchingNode that
+ * reads the gate's own answer, maps the value to a branch no other answer takes
+ * (never the default one), and that branch leads to a node that fills the
+ * choice's rows and from there to the gate again. Otherwise Try again would
+ * reach the next node as if it were a pick, or ask the same question again
+ * without reading the list.
+ */
+function readChoiceRetryRoute(
+  root: Record<string, unknown>,
+  components: Record<string, unknown>,
+  gateId: string,
+  choice: CompiledChoiceDeclaration & { retryValue: string },
+): string | string[] {
+  const list = (key: string) => (Array.isArray(root[key]) ? (root[key] as Array<Record<string, unknown>>) : []);
+  const refOf = (v: unknown) => (v as { $component_ref?: string } | null | undefined)?.$component_ref;
+  const control = list("control_flow_connections").map((e) => ({ from: refOf(e.from_node), to: refOf(e.to_node), branch: e.from_branch }));
+  const data = list("data_flow_connections").map((e) => ({ from: refOf(e.source_node), output: e.source_output, to: refOf(e.destination_node), input: e.destination_input }));
+  const reachedFrom = (start: string | undefined): Set<string> => {
+    const seen = new Set<string>();
+    const open = [start];
+    while (open.length > 0) {
+      const id = open.pop();
+      if (id === undefined || seen.has(id)) continue;
+      seen.add(id);
+      // The gate ends the way: what runs after it belongs to the next answer.
+      if (id !== gateId) for (const e of control) if (e.from === id) open.push(e.to);
+    }
+    return seen;
+  };
+
+  const next = control.filter((e) => e.from === gateId).map((e) => e.to);
+  const branching = next.length === 1 && next[0] !== undefined && hasOwn(components, next[0]) ? next[0] : undefined;
+  const node = branching === undefined ? undefined : (components[branching] as { component_type?: unknown; mapping?: unknown } | null);
+  if (branching === undefined || node?.component_type !== "BranchingNode") {
+    return "is not read by a branching step: the one node after this gate must be a BranchingNode";
+  }
+  const answer = (components[gateId] as { outputs?: Array<{ title?: unknown }> }).outputs?.[0]?.title;
+  const read = data.filter((e) => e.to === branching);
+  if (read.length === 0 || read.some((e) => e.from !== gateId || e.output !== answer)) {
+    return `is not read by a branching step: "${branching}" must take its value from this gate's own answer, and from nothing else`;
+  }
+  const mapping = node.mapping !== null && typeof node.mapping === "object" ? (node.mapping as Record<string, unknown>) : {};
+  const branch = hasOwn(mapping, choice.retryValue) ? mapping[choice.retryValue] : undefined;
+  if (typeof branch !== "string" || branch === "default") {
+    return `is routed by no branch: the mapping of "${branching}" must give the value a branch of its own`;
+  }
+  const targets = control.filter((e) => e.from === branching && e.branch === branch).map((e) => e.to);
+  const filling = data.filter((e) => e.to === gateId && e.input === choice.rowsFrom).map((e) => e.from);
+  const again = targets.length === 1 ? reachedFrom(targets[0]) : new Set<string>();
+  if (!filling.some((id) => id !== undefined && again.has(id) && reachedFrom(id).has(gateId))) {
+    return `does not ask for the list again: branch "${branch}" of "${branching}" must lead to the node that fills "${choice.rowsFrom}" and from there back to this gate`;
+  }
+  return [...again].filter((id) => id !== gateId && reachedFrom(id).has(gateId));
 }
 
 /**
@@ -2338,6 +2397,7 @@ export async function compileOasAgentJson(opts: {
   // carries the gate's id under an `id` or `$component_ref` key is refused too
   // (the author renames the gate). Any other choice is a compile error.
   const choiceByNode = new Map<string, { choice: CompiledChoiceDeclaration; gateNode: string }>();
+  const retryWaysBack: Array<{ refused: string; nodes: string[] }> = [];
   const gateText = readChoiceGateText(parsed);
   const rootPositionRefs = readRootPositionRefs(parsed);
   {
@@ -2379,6 +2439,13 @@ export async function compileOasAgentJson(opts: {
         // The runtime hands a gate's input values to the host only in the
         // gate's own message, which it renders only for a gate with this flag.
         return { ok: false, error: `${where("CHOICE_GATE_INPUTS_NOT_SURFACED")} needs metadata.cinatra.surfaceGateInputs to be true (the gate's inputs reach the host only in its own message)` };
+      }
+      const { retryValue } = read.value;
+      if (retryValue !== undefined) {
+        const routed = readChoiceRetryRoute(parsed, localRefs, gateId, { ...read.value, retryValue });
+        const refused = `${where("CHOICE_RETRY_NOT_ROUTED")}.retryValue`;
+        if (typeof routed === "string") return { ok: false, error: `${refused} ${routed}` };
+        retryWaysBack.push({ refused, nodes: routed });
       }
       choiceByNode.set(key, { choice: read.value, gateNode: gateId });
     }
@@ -2714,6 +2781,16 @@ export async function compileOasAgentJson(opts: {
     const _exhaustive: never = handledCompType;
     throw new Error(`unreachable: unhandled component_type "${String(_exhaustive)}"`);
   });
+
+  // cinatra#6050: the steps after a retry are placed by how many gates the run
+  // has shown, and the recorded answers are read in their order. A step that asks
+  // on the way back would be asked and answered once more on every retry.
+  for (const { refused, nodes } of retryWaysBack) {
+    const asking = expandedEntries.find(({ id }, i) => nodes.includes(id) && stepFiresRendererGate(agentSteps[i]!));
+    if (asking) {
+      return { ok: false, error: `${refused} passes the step "${asking.id}", which asks the person again on every retry: the way back to the list must ask nothing` };
+    }
+  }
 
   const steps: CompiledAgentOasStep[] = startNodeStep
     ? [startNodeStep, ...agentSteps]

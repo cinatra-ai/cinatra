@@ -1856,6 +1856,7 @@ async function resolveWayflowXRenderer(
   runId: string,
   taskId: string,
   approvalPolicySteps: Array<{ stepNumber?: number; requiresApproval?: boolean; hitlOwnedBy?: string; xRenderer?: string; gateCount?: number; schema?: Record<string, unknown>; inputMessageSchema?: Record<string, unknown>; skipLlm?: boolean; firesRendererGate?: boolean; artifactReviewTargetsInput?: string; surfaceGateInputKeys?: unknown }>,
+  gateNode: string | null,
 ): Promise<{ xRenderer: string; stepNumber: number | null; schema: Record<string, unknown> | null; artifactReviewTargetsInput: string | null; surfaceGateInputKeys: string[] | null }> {
   const fallback = SCHEMA_FIELD_FALLBACK_RENDERER_ID;
   // cinatra#4457 — a gate the walk below cannot pin to one step withholds every
@@ -1916,9 +1917,8 @@ async function resolveWayflowXRenderer(
   //     is not consulted at all;
   //   • a Redis fault: the reverse-map write below is best-effort, so the sole
   //     renderer resolves even when Redis is unavailable (never `fallback`).
-  // Soundness for MULTI-gate flows is preserved by the compile-time reachability
-  // invariant (validate-oas-runtime-invariants.ts): a re-entrant gate MUST be the
-  // sole renderer gate, so every re-entrant gate that reaches runtime lands here.
+  // In a MULTI-gate flow a repeat visit keeps its place through the node the
+  // runtime signed for the pause (`gateNode`, cinatra#6050).
   if (childSteps.length === 1) {
     const step = childSteps[0]!;
     // Keep the task→run reverse-map current so the resume lookup still resolves
@@ -1944,7 +1944,7 @@ async function resolveWayflowXRenderer(
   // #824: index into the RENDERER-gate sequence (excludes context-selection
   // gates, which are resolved by payload shape and never consume a policy slot),
   // so this stays aligned with `childSteps` even when context gates interleave.
-  const idx = await getOrAddWayflowRendererGateIndex(runId, taskId);
+  const idx = await getOrAddWayflowRendererGateIndex(runId, taskId, gateNode ?? undefined);
 
   // gateCount tells the resolver how many orchestrator-level input-required events
   // a single approval step spans.
@@ -2710,6 +2710,12 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // the renderer resolved. The predicate is the same shape test the renderer
     // branch already runs, asked once and kept.
     const gateAsksForContext = isContextSelectorInterruptPayload(spreadFromOutput);
+    const signedPauseNode = verifyGateNodeClaim({
+      key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
+      contextId: task.contextId ?? run.a2aContextId,
+      taskId: task.id,
+      claim: gateNodeClaim,
+    });
     try {
       if (gateAsksForContext) {
         // cinatra#4457 — a context ask names no step, and a flagged gate can
@@ -2748,7 +2754,10 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             surfaceGateInputKeys: readStoredKeyList(s.surfaceGateInputKeys),
           };
         }
-        const resolved = await resolveWayflowXRenderer(runId, task.id, policySteps);
+        // cinatra#6050: a pause signed with the node of one step is that step's
+        // gate, so a repeat visit (Try again) keeps its place in the count.
+        const isStampedGate = placePauseByNode({ steps: policySteps, verifiedNode: signedPauseNode, positionalStepNumber: null }).kind === "matched";
+        const resolved = await resolveWayflowXRenderer(runId, task.id, policySteps, isStampedGate ? signedPauseNode : null);
         ({ xRenderer: wayflowXRenderer, stepNumber: wayflowStepNumber, schema: wayflowSchema, artifactReviewTargetsInput: wayflowArtifactReviewTargetsInput } =
           resolved);
         // An absent template has no compiled step to say which keys are the
@@ -2791,12 +2800,6 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       wayflowArtifactReviewTargetsInput = null;
       wayflowSurfaceGateInputKeys = templateGateKeys;
     }
-    const signedPauseNode = verifyGateNodeClaim({
-      key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
-      contextId: task.contextId ?? run.a2aContextId,
-      taskId: task.id,
-      claim: gateNodeClaim,
-    });
     // cinatra#5291: a step stamped with the node that paused is this pause's
     // step, whatever its position (a branch may have skipped an earlier gate).
     // A pause or a snapshot without a stamp keeps the position's pick.
