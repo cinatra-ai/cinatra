@@ -102,6 +102,7 @@ export const GATE = "step-tools-provided";
 export const ISSUE = "cinatra#6402";
 export const GATE_REL = "scripts/audit/step-tools-provided-gate.mjs";
 export const LIST_REL = "scripts/audit/step-tools-provided-gate.recorded.json";
+export const INVENTORY_REL = "src/lib/authz/__generated__/inventory.json";
 export const BASE_VAR = "STEP_TOOLS_PROVIDED_BASE";
 export const FLOW_REL = "cinatra/oas.json";
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -109,8 +110,33 @@ const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const ISSUE_RE = /^(?:[a-z0-9._-]+\/)?[a-z0-9._-]+#[1-9][0-9]*$/;
 const UNREADABLE = "<unreadable>";
 const TAG = `[${GATE}]`;
+const MCP_ROADS = new Set(["mcp", "register_ctx"]);
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * The tools core registers on its MCP server: the core rows of the roads "mcp" and "register_ctx" of the generated
+ * inventory. Not read by this check's rule (passthrough steps); kept for the suites that read what the run's MCP
+ * server serves an agent (src/lib/__tests__/lifecycle-settings-take-effect.test.ts).
+ */
+export function readCoreMcpTools(root) {
+  let raw;
+  try {
+    raw = JSON.parse(readFileSync(join(root, INVENTORY_REL), "utf8"));
+  } catch (e) {
+    throw new ScannerError(`cannot read ${INVENTORY_REL}: ${e?.message ?? e}`);
+  }
+  if (!isPlainObject(raw) || !Array.isArray(raw.primitives)) throw new ScannerError(`${INVENTORY_REL} carries no primitives array`);
+  const names = new Set();
+  for (const row of raw.primitives) {
+    if (!isPlainObject(row) || typeof row.primitiveName !== "string" || typeof row.file !== "string" || typeof row.road !== "string") {
+      throw new ScannerError(`${INVENTORY_REL} holds a row without a primitiveName, file and road: ${JSON.stringify(row)}`);
+    }
+    if (MCP_ROADS.has(row.road) && !row.file.startsWith("extensions/")) names.add(row.primitiveName);
+  }
+  if (names.size === 0) throw new ScannerError(`${INVENTORY_REL} records no tool that core registers on its MCP server; refusing to pass vacuously`);
+  return names;
+}
 
 /** The passthrough allow-list of the tree at `root`, through the pin-advance check's reader. */
 function readPassthroughTools(root) {
@@ -176,14 +202,18 @@ const startsWithAny = (tool, prefixes) => prefixes.some((p) => tool.startsWith(p
 
 /**
  * Judge one named tool. Returns null when it is provided, else the reason.
- * `connectors` maps every read connector to its declared prefixes (or null).
+ * `connectors` maps every read connector to its declared prefixes (or null). This check names passthrough tools
+ * only; a `kind: "model"` tool (provided by core's MCP server, `coreMcp`, or a built-in kind) is judged for the
+ * suites that read what the run's MCP server serves an agent.
  */
-export function judgeTool({ tool, reason }, { passthrough, declared, connectors }) {
+export function judgeTool({ kind = "passthrough", tool, reason }, { passthrough, declared, connectors, coreMcp = new Set(), builtinKinds = new Set() }) {
   if (tool === UNREADABLE) return reason;
+  if (kind === "model" && builtinKinds.has(tool)) return null;
   const declaredConnectors = declared.filter((d) => connectors.has(d));
   if (declaredConnectors.some((d) => startsWithAny(tool, connectors.get(d) ?? []))) return null;
-  if (passthrough.has(tool)) return null;
-  const core = "the passthrough allow-list does not carry it";
+  if (kind === "passthrough" && passthrough.has(tool)) return null;
+  if (kind === "model" && coreMcp.has(tool)) return null;
+  const core = kind === "passthrough" ? "the passthrough allow-list does not carry it" : "core does not register it on its MCP server";
   // Only what the check reads: a declared prefix of a connector the agent does not declare matches the name. Who
   // registers the tool is not read (a connector registers in code), so the line names the prefix, not a provider.
   const matching = [...new Set([...connectors].flatMap(([, prefixes]) => (prefixes ?? []).filter((p) => tool.startsWith(p))))].sort();

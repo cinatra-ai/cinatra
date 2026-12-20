@@ -480,7 +480,7 @@ export async function isStoreDirInUse(input: StoreDirUse): Promise<boolean> {
  * The supplied-road provenance writer. Routes through `sourceSwitchExtension` —
  * the ONLY sanctioned provenance writer, the same one the registry road uses —
  * so the row is re-validated on the way in and the lifecycle path is not
- * bypassed. What changes is the source it writes: `local` or `github`, carrying
+ * bypassed. What changes is the source it writes: `local` or `git`, carrying
  * the content digest, plus the store's active digest so the pipeline's
  * finalize-time cross-check has the same basis it has for a registry install.
  */
@@ -508,7 +508,7 @@ async function makeSuppliedProvenanceWriter(): Promise<
     readCurrentSource: async (packageName, orgId) => {
       before = await resolveTarget(packageName, orgId);
       const src = before?.source;
-      if (!before || !src || (src.type !== "local" && src.type !== "github")) return null;
+      if (!before || !src || (src.type !== "local" && src.type !== "git")) return null;
       return {
         registryUrl: "",
         version: before.version ?? "0.0.0",
@@ -540,9 +540,10 @@ async function makeSuppliedProvenanceWriter(): Promise<
       }
       const { sourceSwitchExtension } = await import("@cinatra-ai/extensions/lifecycle-primitive");
       const source =
-        p.provenance.type === "github"
+        p.provenance.type === "git"
           ? {
-              type: "github" as const,
+              type: "git" as const,
+              host: p.provenance.host,
               repo: p.provenance.repo,
               ref: p.provenance.ref,
               resolvedSha: p.provenance.resolvedSha,
@@ -586,7 +587,7 @@ async function makeSuppliedProvenanceWriter(): Promise<
     readActiveDigest: async (packageName, orgId) => {
       const target = await resolveTarget(packageName, orgId);
       const src = target?.source as { type?: string; activeDigest?: string } | undefined;
-      if (!src || (src.type !== "local" && src.type !== "github")) return null;
+      if (!src || (src.type !== "local" && src.type !== "git")) return null;
       return src.activeDigest ?? null;
     },
   };

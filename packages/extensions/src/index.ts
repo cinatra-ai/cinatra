@@ -811,9 +811,10 @@ function resolveRefSourceRoad(ref: PackageRef): RefSourceRoad {
 function suppliedRowSource(ref: PackageRef): InstalledExtension["source"] | null {
   const declared = ref.provenance;
   if (!declared || !isSuppliedPackageProvenance(declared)) return null;
-  if (declared.type === "github") {
+  if (declared.type === "git") {
     return {
-      type: "github",
+      type: "git",
+      host: declared.host,
       repo: declared.repo,
       ref: declared.ref,
       resolvedSha: declared.resolvedSha,
@@ -918,7 +919,7 @@ async function syncCanonicalManifestInstall(
   //
   // cinatra#3204 D2: a ref that DECLARES supplied provenance with a content
   // digest does NOT ride this carve-out. It gets a real canonical row recording
-  // its honest local/github provenance, and the host's supplied pipeline entry
+  // its honest local/git provenance, and the host's supplied pipeline entry
   // drives it through the same gate set a registry install runs.
   const road = resolveRefSourceRoad(ref);
   if (road === "handler-owned") {
@@ -1127,12 +1128,12 @@ async function syncCanonicalManifestInstall(
         ownerId: rowAnchor.ownerId,
         organizationId: rowAnchor.organizationId,
         kind: kind as never,
-        // Supplied local/github provenance has no source.version. Carry the
+        // Supplied local/git provenance has no source.version. Carry the
         // resolved package version independently; versionless references keep
         // the canonical store's existing source-derived floor (cinatra#3693).
         version: ref.version || undefined,
         // HONEST PROVENANCE (cinatra#3204 D2). A supplied package records where
-        // it actually came from — `local` or `github`, carrying the content
+        // it actually came from — `local` or `git`, carrying the content
         // digest over the delivered tree — instead of the synthetic registry row
         // this seam used to write for EVERY install. That row claimed a registry
         // URL the package was never on and an `integrity:"dispatcher-install"`
@@ -1637,7 +1638,7 @@ class ExtensionRegistryImpl {
   // the ref source — no canonical row, no pipeline: the "handler-owned" road in
   // syncCanonicalManifestInstall). A ref DECLARING supplied provenance with a
   // content digest is NOT carved out (cinatra#3204 D2) — it gets a real row with
-  // honest local/github provenance and rides the pipeline.
+  // honest local/git provenance and rides the pipeline.
   // ---------------------------------------------------------------------------
   private async runHostInstall(
     typeId: string,
