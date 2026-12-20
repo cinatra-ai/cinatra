@@ -2,17 +2,8 @@ import "server-only";
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import {
-  scanOasForLiteralSecrets,
-  scanOasForUntrustedUrls,
-  scanOasForLlmBridgeWiring,
-  scanOasForLlmMetadata,
-  scanOasForStartNodeInputsWithoutRequired,
-  scanOasForPackageVersionSync,
-  scanAgentForRequiredLicense,
-  scanOasForArtifactParityFindings,
-  type ReviewFinding,
-} from "@cinatra-ai/agents";
+import type { ReviewFinding } from "@cinatra-ai/agents";
+import { runLintPolicyScan, LINT_POLICY_RULES_RUN } from "@cinatra-ai/agents/mcp-handlers";
 import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 
 /**
@@ -47,6 +38,10 @@ import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
  * goes through that agent via A2A, and the agent's OAS body wraps this
  * endpoint as its single ApiNode. The endpoint exists to expose the TS
  * scanners through the agent's flow graph.
+ *
+ * The scan is `runLintPolicyScan` (cinatra#6323): the SAME function the agent
+ * creation review runs in-process when it runs the agent's scan step, so the
+ * route returns the full fixed rule check, runtime invariants included.
  */
 
 const BodySchema = z.object({
@@ -55,73 +50,6 @@ const BodySchema = z.object({
   packageSlug: z.string().optional(),
   policyVersion: z.string().optional(),
 }).passthrough();
-
-const RULES_RUN = [
-  "literal_secrets_in_oas",
-  "untrusted_external_url",
-  "agent_id_missing_on_llm_bridge",
-  "llm_metadata_drift",
-  "start_node_inputs_without_required",
-  "package_version_drift",
-  "required_license_missing",
-  // cinatra#924 — advisory artifact-parity family (OAS-RUNTIME-009..012).
-  // WARNING-only; never hard-gates a publish (the scanner emits no blockers).
-  "artifact_produces_materialization",
-] as const;
-
-/**
- * Tolerant read of `cinatra.produces` extension ids from a sibling package.json
- * object (mirrors `readAgentProducesFromPackageManifest`; inlined to avoid a new
- * route → @cinatra-ai/extensions import edge). Absent/malformed ⇒ null (the
- * produces-coverage check is then skipped; the other parity checks still run).
- */
-function readProducesExtensions(
-  packageJson: Record<string, unknown> | null,
-): string[] | null {
-  if (packageJson === null) return null;
-  const cinatra = packageJson.cinatra;
-  if (!cinatra || typeof cinatra !== "object") return null;
-  const produces = (cinatra as { produces?: unknown }).produces;
-  if (!Array.isArray(produces)) return null;
-  return produces
-    .map((r) =>
-      r && typeof r === "object" &&
-      typeof (r as { extension?: unknown }).extension === "string"
-        ? (r as { extension: string }).extension
-        : null,
-    )
-    .filter((e): e is string => typeof e === "string" && e.length > 0);
-}
-
-/**
- * The OWNER of each declared object type id, read from the sibling package.json's
- * own `cinatra.produces` entries (cinatra#3597). Each entry pairs the providing
- * `extension` with the `objectTypeId` it provides — the same pairing the claim
- * registry is written from — so a type whose id namespace is not its package
- * name (`@cinatra-ai/linkedin-artifacts` provides `@cinatra-ai/linkedin:post-draft`)
- * is measured against the package that really owns it instead of the package its
- * id looks like. A type the manifest does not pair stays unknown (null), and the
- * scan then reads the id as it always has.
- */
-function readDeclaredTypeOwners(
-  packageJson: Record<string, unknown> | null,
-): Map<string, string> {
-  const owners = new Map<string, string>();
-  if (packageJson === null) return owners;
-  const cinatra = packageJson.cinatra;
-  if (!cinatra || typeof cinatra !== "object") return owners;
-  const produces = (cinatra as { produces?: unknown }).produces;
-  if (!Array.isArray(produces)) return owners;
-  for (const entry of produces) {
-    if (!entry || typeof entry !== "object") continue;
-    const extension = (entry as { extension?: unknown }).extension;
-    const objectTypeId = (entry as { objectTypeId?: unknown }).objectTypeId;
-    if (typeof extension !== "string" || extension.length === 0) continue;
-    if (typeof objectTypeId !== "string" || objectTypeId.length === 0) continue;
-    owners.set(objectTypeId, extension);
-  }
-  return owners;
-}
 
 function asObject(value: string | Record<string, unknown> | undefined): Record<string, unknown> | null {
   if (value === undefined) return null;
@@ -186,34 +114,9 @@ export async function POST(req: Request): Promise<Response> {
 
   const packageJson = asObject(body.packageJson);
 
-  // Collect findings from every scanner. Each scanner is pure
-  // (Record<string, unknown> → ReviewFinding[]); we sequence them
-  // synchronously in-process. The endpoint is the authoritative
+  // The fixed rule check, pure and in-process; the endpoint is the
   // serialization boundary for the policy agent.
-  const findings: ReviewFinding[] = [
-    ...scanOasForLiteralSecrets(oas),
-    ...scanOasForUntrustedUrls(oas),
-    ...scanOasForLlmBridgeWiring(oas),
-    ...scanOasForLlmMetadata(oas),
-    ...scanOasForStartNodeInputsWithoutRequired(oas),
-  ];
-
-  if (packageJson) {
-    findings.push(...scanOasForPackageVersionSync(oas, packageJson));
-    findings.push(...scanAgentForRequiredLicense(packageJson));
-  }
-
-  // cinatra#924 — advisory artifact-parity family (OAS-RUNTIME-009..012).
-  // Runs unconditionally; the produces-coverage check reads sibling
-  // `cinatra.produces` (null when no/ malformed package.json ⇒ that check is
-  // skipped, the rest still run). All findings are WARNING severity.
-  const declaredTypeOwners = readDeclaredTypeOwners(packageJson);
-  findings.push(
-    ...scanOasForArtifactParityFindings(oas, {
-      produces: readProducesExtensions(packageJson),
-      resolveTypeOwner: (typeId) => declaredTypeOwners.get(typeId) ?? null,
-    }),
-  );
+  const findings: ReviewFinding[] = runLintPolicyScan(oas, packageJson);
 
   const stamped = stampSource(findings);
 
@@ -226,7 +129,7 @@ export async function POST(req: Request): Promise<Response> {
   return NextResponse.json({
     ok: true,
     source: "agent-lint-policy" as const,
-    rulesRun: RULES_RUN,
+    rulesRun: LINT_POLICY_RULES_RUN,
     findings: JSON.stringify(stamped),
   });
 }

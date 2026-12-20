@@ -684,7 +684,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
 // sub-agent composition is forbidden.
 "agent_creation_review": {
     description:
-      "Deterministic chat-authoring review primitive. Runs the lint-policy lane and one advisory lane per reviewer agent that declares cinatra.newAgentReview in its manifest, in-process and returns a single bucketed report: { ok, blockers, warnings, suggestions, findings, ranAdvisoryAgents }. The lint lane runs every deterministic scanner (literal credentials, untrusted URLs, /api/llm-bridge wiring, runtime invariants OAS-RUNTIME-001..008). The LLM advisor lanes run in parallel via runDeterministicLlmTask using the reviewer agents' own system prompts (loaded from extensions/cinatra-ai/<slug>/cinatra/oas.json at call time — no hardcoded prompts). Blockers prevent agent_source_compile and agent_source_publish. Replaces the agent-creation-finalizer Flow because A2A for internal sub-agent composition is forbidden per OAS-RUNTIME-008.",
+      "Deterministic chat-authoring review primitive. Runs the lint-policy lane and one advisory lane per reviewer agent that declares cinatra.newAgentReview in its manifest, in-process and returns a single bucketed report: { ok, blockers, warnings, suggestions, findings, ranAdvisoryAgents }. The lint lane runs every deterministic scanner (literal credentials, untrusted URLs, /api/llm-bridge wiring, runtime invariants OAS-RUNTIME-001..008). The LLM advisor lanes run in parallel via runDeterministicLlmTask using the reviewer agents' own system prompts (loaded from extensions/cinatra-ai/<slug>/cinatra/oas.json at call time — no hardcoded prompts). Only the lint lane (and the creation preflight) can report a blocker; a blocker an advisor lane reports is downgraded to a warning. The report this primitive returns gates nothing itself: agent_source_compile and agent_source_publish run the deterministic rule check again on the files and refuse on its blockers, and agent_creation_request_decide refuses to approve a request whose stored report holds a blocker or has no report. Replaces the agent-creation-finalizer Flow because A2A for internal sub-agent composition is forbidden per OAS-RUNTIME-008.",
     inputSchema: z.object({
       oasJson: z
         .string()
@@ -885,7 +885,11 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     description:
       "ADMIN-ONLY decide (CAS on snapshot_hash). Approve dispatches the existing gated publish " +
       "under the approving admin's actor frame (private-scoped, hard-rejects on " +
-      "package-name collision); reject records the reason. Self-approval is disallowed by default " +
+      "package-name collision); reject records the reason. An approve is refused, and nothing is " +
+      "decided, while the request's review report holds a blocker of the fixed rule check (code " +
+      "review_blocked, the blockers named) or the review produced no report (code " +
+      "review_report_missing); warnings of the review agents never refuse. Reject is always " +
+      "allowed. Self-approval is disallowed by default " +
       "(override via connector_config.agent_creation.allowSelfApproval=true). NOT on the " +
       "delegated-chat allowlist by design — admin acts via the /configuration/agents/approvals UI.",
     inputSchema: z

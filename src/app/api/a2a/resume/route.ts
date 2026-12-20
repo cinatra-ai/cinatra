@@ -153,6 +153,17 @@ export async function POST(req: Request): Promise<Response> {
       });
     }
 
+    // cinatra#5290: an answer that does not fit the choice its paused step
+    // declares is the caller's to correct; the refusal says why, and names no run.
+    // cinatra#6390: so is an answer that does not answer the step's declared
+    // decision (missing, blank or not one of its declared answers).
+    if (message.startsWith("Choice answer rejected:") || message.startsWith("Decision answer rejected:")) {
+      return new Response(JSON.stringify({ error: message }), {
+        status: 422,
+        headers: { "Content-Type": "application/json", ...cors },
+      });
+    }
+
     if (message === "Review task has expired") {
       return new Response(JSON.stringify({ error: message }), {
         status: 410,

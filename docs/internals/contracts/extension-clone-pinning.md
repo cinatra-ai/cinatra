@@ -54,6 +54,18 @@ closed on overlap, on a missing pin, and on a stale pin).
   repo slug is validated against the *committed* config URL, not the
   override. An override never unpins.
 
+## Where the source comes from (cinatra#5070)
+
+The two modules that fetch extension source name no host. A lock entry MAY carry
+`archiveHost`: the bare host name (with an optional port) of the server that
+serves the entry's archive, requested over https at
+`https://<archiveHost>/<repo>/tar.gz/<resolvedSha>`. An entry without it uses
+the default archive host written in `packages/cli/src/extension-source-hosts.mjs`,
+so a lock written before the field existed reads as it did. Both lock generators
+keep a field an entry already has. The dev sync accepts the git hosts of the same
+file and the comma-separated names in `CINATRA_EXTENSION_GIT_HOSTS`. The tree hash
+and the pinned commit, not the host, pin the content.
+
 ## Every pin is on its repository's `main`
 
 The step `Extension Pins On Main` in `.github/workflows/gates.yml` fails when a
