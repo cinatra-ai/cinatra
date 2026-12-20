@@ -351,25 +351,19 @@ describe.skipIf(!HAS_DB)("cinatra#2864 — the auto-gate notification is fenced 
   }
 
   // -------------------------------------------------------------------------
-  // THE OTHER TERMINAL RESOLUTIONS — expiry and changes_requested (Codex
+  // THE OTHER TERMINAL RESOLUTION — changes_requested (and, until cinatra#6437, expiry) (Codex
   // convergence rounds 1 and 2). A fence on the OPEN side cannot help either of
   // them: those rows were written truthfully; it is the transition that makes them
   // stale, so the transition must carry the clear.
   // -------------------------------------------------------------------------
 
-  it("EXPIRY clears the row too — a review that merely timed out is still over", async () => {
-    // A gate can reach a terminal state with no reviewer anywhere: the maintenance
-    // drain auto-resolves an OPTIONAL review whose TTL lapsed, releasing the held
-    // effect. That transition never goes through `commitReviewDecision`, so
-    // nothing cleared the row the open had truthfully written, and the bell kept
-    // an entry for a review that was already over. The fence cannot help here —
-    // the row was correct when written; it is the expiry that makes it stale — so
-    // the expiry drain dispatches the clear itself.
+  // cinatra#6437 (maintainer decision of 2026-12-19): a review no longer times out. Past the time a former expiry named,
+  // the maintenance drain resolves nothing, so the review is still open and its entry stays.
+  it("NO EXPIRY: past a former expiry the review is still open, and its entry stays", async () => {
     process.env[LIFECYCLE_REVIEW_ORCHESTRATION_ENV] = "on";
     try {
       const { runId, reviewTaskId } = await producedGate();
 
-      // Force the gate past its TTL and run the real drain.
       await withClient((c) =>
         c.query(
           `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates"
@@ -378,12 +372,9 @@ describe.skipIf(!HAS_DB)("cinatra#2864 — the auto-gate notification is fenced 
           [runId, reviewTaskId],
         ),
       );
-      const summary = await orch.sweepLifecycleGateMaintenance();
-      expect(summary.optionalExpired).toBeGreaterThanOrEqual(1);
-      expect(await gateStatus(runId, reviewTaskId)).toBe("resolved");
-
-      // The entry goes with the review it announced.
-      expect(await notificationRows(runId, reviewTaskId)).toHaveLength(0);
+      await orch.sweepLifecycleGateMaintenance();
+      expect(await gateStatus(runId, reviewTaskId)).toBe("pending");
+      expect(await notificationRows(runId, reviewTaskId)).toHaveLength(1);
     } finally {
       delete process.env[LIFECYCLE_REVIEW_ORCHESTRATION_ENV];
     }

@@ -588,7 +588,7 @@ import {
 } from "./field-renderer-bindings.server";
 // cinatra#5649: the form of a gate as catalogue fields, decided beside the
 // generic schema form's own reading of the gate.
-import { readSchemaFieldGateForm } from "./hitl-gate-submit";
+import { pausedStepSchema, readSchemaFieldGateForm } from "./hitl-gate-submit";
 import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
@@ -1932,7 +1932,7 @@ async function resolveWayflowXRenderer(
     return {
       xRenderer: typeof step.xRenderer === "string" ? step.xRenderer : fallback,
       stepNumber: typeof step.stepNumber === "number" ? step.stepNumber : null,
-      schema: step.schema ?? step.inputMessageSchema ?? null,
+      schema: pausedStepSchema(step),
       artifactReviewTargetsInput:
         typeof step.artifactReviewTargetsInput === "string" ? step.artifactReviewTargetsInput : null,
       surfaceGateInputKeys: readStoredKeyList(step.surfaceGateInputKeys),
@@ -1970,7 +1970,7 @@ async function resolveWayflowXRenderer(
       return {
         xRenderer,
         stepNumber: typeof step.stepNumber === "number" ? step.stepNumber : null,
-        schema: step.schema ?? step.inputMessageSchema ?? null,
+        schema: pausedStepSchema(step),
         artifactReviewTargetsInput:
           typeof step.artifactReviewTargetsInput === "string" ? step.artifactReviewTargetsInput : null,
         surfaceGateInputKeys: readStoredKeyList(step.surfaceGateInputKeys),
@@ -2742,7 +2742,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           soleRendererGate = {
             xRenderer: typeof s.xRenderer === "string" ? s.xRenderer : SCHEMA_FIELD_FALLBACK_RENDERER_ID,
             stepNumber: typeof s.stepNumber === "number" ? s.stepNumber : null,
-            schema: s.schema ?? s.inputMessageSchema ?? null,
+            schema: pausedStepSchema(s),
             artifactReviewTargetsInput:
               typeof s.artifactReviewTargetsInput === "string" ? s.artifactReviewTargetsInput : null,
             surfaceGateInputKeys: readStoredKeyList(s.surfaceGateInputKeys),
@@ -2781,7 +2781,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       const s = pauseStep.step.step as { xRenderer?: unknown; schema?: Record<string, unknown>; inputMessageSchema?: Record<string, unknown>; surfaceGateInputKeys?: unknown };
       wayflowXRenderer = typeof s.xRenderer === "string" ? s.xRenderer : SCHEMA_FIELD_FALLBACK_RENDERER_ID;
       wayflowStepNumber = pauseStep.step.stepNumber;
-      wayflowSchema = s.schema ?? s.inputMessageSchema ?? null;
+      wayflowSchema = pausedStepSchema(s);
       wayflowArtifactReviewTargetsInput = pauseStep.step.targetsInput;
       wayflowSurfaceGateInputKeys = readStoredKeyList(s.surfaceGateInputKeys);
     } else if (pauseStep.kind === "mispicked") {
@@ -2810,7 +2810,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         const s = placed.step as { xRenderer?: unknown; stepNumber?: unknown; schema?: Record<string, unknown>; inputMessageSchema?: Record<string, unknown>; artifactReviewTargetsInput?: unknown; surfaceGateInputKeys?: unknown };
         wayflowXRenderer = typeof s.xRenderer === "string" ? s.xRenderer : SCHEMA_FIELD_FALLBACK_RENDERER_ID;
         wayflowStepNumber = typeof s.stepNumber === "number" ? s.stepNumber : null;
-        wayflowSchema = s.schema ?? s.inputMessageSchema ?? null;
+        wayflowSchema = pausedStepSchema(s);
         wayflowArtifactReviewTargetsInput = typeof s.artifactReviewTargetsInput === "string" ? s.artifactReviewTargetsInput : null;
         wayflowSurfaceGateInputKeys = readStoredKeyList(s.surfaceGateInputKeys);
       } else if (placed.kind === "unplaced") {

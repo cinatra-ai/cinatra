@@ -22,8 +22,9 @@ export function createdAtMicrosSql(column: AnyColumn): SQL<string> {
 
 /**
  * cinatra#4762 — the one rule that tells a gate a person decided from one the system settled. A person's decision
- * resolves its gate with the decision core's sha256 fingerprint (64 lowercase hex characters); the optional review's
- * expiry resolves its gate 'approve' with a synthetic `expiry:<gateId>` fingerprint and no person. The decision-fact
+ * resolves its gate with the decision core's sha256 fingerprint (64 lowercase hex characters); an optional review an
+ * earlier version's expiry resolved carries 'approve' with a synthetic `expiry:<gateId>` fingerprint and no person
+ * (cinatra#6437 removed that expiry; such rows remain, and they are no person's approval). The decision-fact
  * read (readGatePinnedTargets) and the publish gate's approved-review read (approvedReviewPrecedes) both ask this, so
  * they never disagree on what counts as a person's approval.
  */
