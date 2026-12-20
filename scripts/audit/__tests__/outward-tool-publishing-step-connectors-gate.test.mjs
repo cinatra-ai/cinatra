@@ -274,6 +274,32 @@ describe("the recorded list", () => {
     expect(text(missing)).toContain("is pinned by cinatra-required-extensions.lock.json and is not checked out");
   }, 120_000);
 
+  it("an entry recorded with two connectors is compared over the connectors that are present: the full tree and the tree without the optional one both pass", async () => {
+    const B = "@example-org/post-connector-b";
+    const two = { "post-agent": agent(flow([modelStep("send", [OUTWARD])])), "post-connector": connector(), "post-connector-b": connector() };
+    const both = { extension: [{ owner: CONNECTOR, name: OUTWARD, statement: "acts-outward" }, { owner: B, name: OUTWARD, statement: "acts-outward" }] };
+    const onlyA = { extension: [{ owner: CONNECTOR, name: OUTWARD, statement: "acts-outward" }] };
+    const list = [entry("send", OUTWARD, { connector: `${CONNECTOR}, ${B}` })];
+    // The full tree: both connectors register the tool and the entry names both.
+    const full = await check(makeRoot({ packs: two, list }), both);
+    expect(full.ok, text(full)).toBe(true);
+    // The tree without the optional connector B: its share is neither a finding nor a failure; the recorded item stands.
+    const pruned = await check(makeRoot({ packs: two, list, absent: ["post-connector-b"] }), onlyA);
+    expect(pruned.ok, text(pruned)).toBe(true);
+    expect(pruned.notRead).toEqual([B]);
+    expect([...pruned.found.keys()]).toEqual([item("send", OUTWARD)]);
+    // Present connectors are still compared: an entry that leaves out a connector that is present fails, in both trees.
+    const short = [entry("send", OUTWARD, { connector: B })];
+    const wrongFull = await check(makeRoot({ packs: two, list: short }), both);
+    expect(wrongFull.ok).toBe(false);
+    expect(text(wrongFull)).toContain(`~ ${item("send", OUTWARD)} — recorded "${B}", registered by "${CONNECTOR}, ${B}"`);
+    const wrongPruned = await check(makeRoot({ packs: two, list: short, absent: ["post-connector-b"] }), onlyA);
+    expect(wrongPruned.ok).toBe(false);
+    // The present connector stopped registering the tool as outward while B is away: the recorded item is not judged, not "gone".
+    const away = await check(makeRoot({ packs: two, list, absent: ["post-connector-b"] }), { extension: [{ owner: CONNECTOR, name: OUTWARD, statement: "none" }] });
+    expect(away.ok, text(away)).toBe(true);
+  }, 120_000);
+
   it("parses only a sorted list of distinct items", async () => {
     const g = await gate();
     const e = (name) => ({ item: `${AGENT}: cinatra/oas.json ${name} t`, connector: CONNECTOR, issue: "cinatra#1" });

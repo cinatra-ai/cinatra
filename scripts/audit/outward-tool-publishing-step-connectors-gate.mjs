@@ -16,16 +16,32 @@
  * WHAT IT READS (the stated scope of this stage). No word list, no per-extension data
  * and no extension name in core.
  *   - The CONNECTORS' STATEMENTS: a reading handed to this module, `reading.extension`,
- *     one `{ owner, name, statement }` per tool registration of a pinned extension
- *     (`statement`: "acts-outward" | "none" | "unstated", the host's one reader of the
- *     field, `readOutwardStatement` in packages/mcp-server/src/capability-plan.ts). The
- *     reading boots the host's own registration in-process and lives in the test of
- *     record src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts, as the
- *     reading of the check of cinatra#6423 does (a static reading of the connectors'
- *     files would guess: they register their tools in a loop over a handler map). A
- *     tool is outward here when a registration states "acts-outward" and core's outward
- *     set (OUTWARD_EFFECT_TOOL_NAMES) does not already name it (the first stage judges
- *     those).
+ *     one `{ owner, name, statement }` per tool registration of a pinned extension that
+ *     the host SERVES (`statement`: "acts-outward" | "none" | "unstated", the host's one
+ *     reader of the field, `readOutwardStatement` in packages/mcp-server/src/capability-plan.ts).
+ *     The reading is what the host's own registration pass, `registerAllCapabilities`
+ *     (src/lib/mcp-server.ts), registers: the pass itself runs, so its own precedence
+ *     decides (a module's registration claims a name first and a registry registration
+ *     under a claimed name is skipped, so only the registration that is served counts),
+ *     and it runs once for every condition below, the registrations of all of them
+ *     joined. It lives in the test of record
+ *     src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts, as the reading
+ *     of the check of cinatra#6423 does (a static reading of the connectors' files would
+ *     guess: they register their tools in a loop over a handler map). A tool is outward
+ *     here when a served registration states "acts-outward" and core's outward set
+ *     (OUTWARD_EFFECT_TOOL_NAMES) does not already name it (the first stage judges those).
+ *   - THE CONDITIONS READ. The host hands every connector module the trusted actor
+ *     resolver of src/lib/mcp-server.ts (`connectorModuleHostOptions.resolveActor`: the
+ *     subject user and the organisation of the current request), so a module may register
+ *     a tool only for a signed-in actor. The pass therefore runs with no actor, with a
+ *     signed-in user who has no organisation, and with a signed-in user in an
+ *     organisation (the resolver's own shapes, made up), and the registrations are joined.
+ *     Not read: a condition the resolver does not carry (a platform administrator, a
+ *     feature flag or an environment variable read at registration time), the discovery
+ *     union for a request carrying a verified agent run (it adds the retained versions of
+ *     a tool; only the pinned version is read), and a condition read once by an extension's
+ *     own `register(ctx)` at activation (the tools it registers are read as the boot
+ *     leaves them).
  *   - The pinned packs, the agents, the flow, the tools each step names, whether the
  *     step is a publishing step and the step's own word: as the first stage reads them
  *     (the same `scan`; only the set of outward names differs).
@@ -165,11 +181,15 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   if (guard.ok || !guardOk) lines.push(...guard.lines);
   ok &&= guardOk;
 
-  const connectorOf = (item) => connectorTools.get(item.slice(item.lastIndexOf(" ") + 1))?.join(", ") ?? "";
-  const listed = new Set(list.items);
   const skip = new Set(notRead);
+  // The connectors that register the tool of `item` and are on disk; a connector that is not checked out has no share in
+  // the reading, so an entry is compared over the connectors that are present, never over the whole set it was recorded with.
+  const present = (names) => names.filter((c) => !skip.has(c)).join(", ");
+  const connectorOf = (item) => present(connectorTools.get(item.slice(item.lastIndexOf(" ") + 1)) ?? []);
+  const recordedConnectorOf = (item) => present(list.connectors.get(item).split(", "));
+  const listed = new Set(list.items);
   const fresh = [...found.keys()].sort().filter((i) => !listed.has(i));
-  const wrongConnector = [...found.keys()].sort().filter((i) => listed.has(i) && list.connectors.get(i) !== connectorOf(i));
+  const wrongConnector = [...found.keys()].sort().filter((i) => listed.has(i) && recordedConnectorOf(i) !== connectorOf(i));
   const stale = list.items.filter((i) => !found.has(i) && !skip.has(packOf(i)) && !list.connectors.get(i).split(", ").some((c) => skip.has(c)));
   if (fresh.length) {
     lines.push(
@@ -178,7 +198,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
     );
   }
   if (wrongConnector.length) {
-    lines.push(`${TAG} FAIL — recorded items whose connector differs from the one that registers the tool (fix "connector" in ${LIST_REL}):`, ...wrongConnector.map((i) => `  ~ ${i} — recorded "${list.connectors.get(i)}", registered by "${connectorOf(i)}"`));
+    lines.push(`${TAG} FAIL — recorded items whose connector differs from the one that registers the tool (fix "connector" in ${LIST_REL}):`, ...wrongConnector.map((i) => `  ~ ${i} — recorded "${recordedConnectorOf(i)}", registered by "${connectorOf(i)}"`));
   }
   if (stale.length) lines.push(`${TAG} FAIL — recorded items that are gone (remove them from ${LIST_REL}):`, ...stale.map((i) => `  - ${i}`));
   ok &&= fresh.length + wrongConnector.length + stale.length === 0;

@@ -2,23 +2,26 @@
 // second stage; epic cinatra#5056).
 //
 // The test of record of scripts/audit/outward-tool-publishing-step-connectors-gate.mjs: the
-// rule, the recorded list and the stated limits are written there. This file READS the
-// connectors' statements and hands them to the rule: it boots the host's own registration
-// in-process, as the check of cinatra#6423 does (src/lib/__tests__/extension-tools-state-outward.test.ts)
-// and the tool-name border test do. A static reading of the connectors' files cannot see
-// every registration: they register their tools in a loop over a handler map and spread the
+// rule, the recorded list and the stated limits are written there. This file READS what the
+// host serves and hands it to the rule. It boots the host's own registration in-process, as the
+// check of cinatra#6423 does (src/lib/__tests__/extension-tools-state-outward.test.ts) and the
+// tool-name border test do. A static reading of the connectors' files cannot see every
+// registration: they register their tools in a loop over a handler map and spread the
 // statement from a constant chosen by the tool's name, so only the registration the code
 // really makes is read.
 //   1. The boot wiring of src/instrumentation.node.ts (its `@/lib/register-*` imports) runs,
 //      then the boot loader `loadStaticBundleExtensions` activates every extension of the
-//      generated manifest: each `ctx.mcp.registerTool` registration is read from the host
-//      registry (`listExtensionMcpTools`), owned by the package the host recorded for it.
-//   2. Each connector MCP module of the generated manifest (`GENERATED_CONNECTOR_MCP_MODULES`)
-//      is built as the host builds it, and each `registerTool(name, config, ...)` call is
-//      recorded, owned by the package whose manifest record (`STATIC_EXTENSION_MANIFEST`) has
-//      that module's folder.
-//   3. Each registration's statement is read by the host's one reader of the field,
-//      `readOutwardStatement` (packages/mcp-server/src/capability-plan.ts).
+//      generated manifest: each `ctx.mcp.registerTool` registration enters the host registry.
+//   2. The host's registration pass `registerAllCapabilities` (src/lib/mcp-server.ts) runs
+//      against a recording server, so ITS precedence decides which registration is served (a
+//      registry registration under a name a module already claimed is skipped). It runs once
+//      for each condition of the host's trusted actor resolver (no actor; a signed-in user
+//      without an organisation; a signed-in user in an organisation) and the registrations are
+//      joined: a connector module may register a tool only for a signed-in actor.
+//   3. Each served registration's statement is read by the host's one reader of the field,
+//      `readOutwardStatement` (packages/mcp-server/src/capability-plan.ts). The owner of a
+//      module's registration is the package whose manifest record has that module's folder;
+//      the owner of a replayed registration is the package its provenance stamp names.
 // A pack pinned only for development that is not on disk (the tree pruned to the required
 // extensions) is not read; a pack of the required lock that is not on disk fails.
 // Alone: `pnpm exec vitest run --config vitest.config.ts src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts`.
@@ -27,7 +30,7 @@ import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { readOutwardStatement } from "@cinatra-ai/mcp-server/capability-plan";
+import { CONDITIONS, joined, readServedByCondition, type Actor, type ReadTool } from "./helpers/served-connector-tool-statements";
 
 // The boot loader's two lifecycle reads answer "every bundled record is live", as in the
 // tool-name border test; nothing else of the loader is replaced.
@@ -37,11 +40,37 @@ vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
   readEffectiveStatusByPackageNames: async (names: string[]) => new Map(names.map((n) => [n, "active" as const])),
 }));
 
+// The host's trusted actor resolver answers with the condition under test; nothing else of it is replaced.
+// `owners[i]` is the package of the i-th module the host's own loader returns, `owner` the one now registering.
+const run = vi.hoisted(() => ({ actor: null as Actor, owners: [] as string[], owner: undefined as string | undefined }));
+vi.mock("@/lib/extension-host-actor", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  resolveExtensionActorSummary: async () => run.actor,
+}));
+// The host's own loader runs; each module it returns is wrapped so the reading knows which package is registering.
+vi.mock("@/lib/connector-mcp-registration.server", async (importOriginal) => {
+  const real = await importOriginal<{
+    loadConnectorMcpModules: (o?: unknown) => Promise<{ registerCapabilities: (s: unknown) => unknown }[]>;
+  }>();
+  return {
+    ...real,
+    loadConnectorMcpModules: async (options?: unknown) =>
+      (await real.loadConnectorMcpModules(options)).map((mod, i) => ({
+        registerCapabilities: async (server: unknown) => {
+          run.owner = run.owners[i];
+          try {
+            return await mod.registerCapabilities(server);
+          } finally {
+            run.owner = undefined;
+          }
+        },
+      })),
+  };
+});
+
 const REPO_ROOT = path.join(__dirname, "..", "..", "..");
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 
-type Statement = "acts-outward" | "none" | "unstated";
-type ReadTool = { owner: string; name: string; statement: Statement };
 type Reading = { extension: ReadTool[] };
 type Judgement = { ok: boolean; lines: string[]; counts: Record<string, number> | null; found?: Map<string, string>; notRead?: string[] };
 type Gate = {
@@ -58,33 +87,6 @@ async function loadGate(): Promise<Gate> {
   } catch (err) {
     expect.fail(`the outward tool publishing step check (connector stage) does not load: ${(err as Error)?.message ?? err}`);
   }
-}
-
-/** A server that records each `registerTool(name, config, ...)` call and accepts every other call. */
-function recordingServer(onTool: (name: string, config: unknown) => void): never {
-  return new Proxy(
-    {},
-    {
-      get: (_t, prop) => {
-        if (prop === "registerTool") return (name: string, config: unknown) => void onTool(name, config);
-        if (prop === "then") return undefined;
-        return () => undefined;
-      },
-    },
-  ) as never;
-}
-
-/** The registrations one connector MCP module makes, owned by `owner`. */
-async function readModuleTools(owner: string, mod: { registerCapabilities: (server: never) => unknown }): Promise<ReadTool[]> {
-  const tools: ReadTool[] = [];
-  await mod.registerCapabilities(recordingServer((name, config) => tools.push({ owner, name, statement: readOutwardStatement(config).statement })));
-  return tools;
-}
-
-/** The registrations in the host registry (`ctx.mcp.registerTool`), each owned by the package the host recorded. */
-async function readRegistryTools(): Promise<ReadTool[]> {
-  const { listExtensionMcpTools } = await import("@/lib/extension-mcp-registry");
-  return listExtensionMcpTools().map((t) => ({ owner: t.packageName, name: t.name, statement: readOutwardStatement(t).statement }));
 }
 
 /** The pinned packs (both pin files) that are not on disk, and the required ones among them. */
@@ -109,18 +111,19 @@ function moduleOwner(slug: string, manifest: Record<string, { packageName: strin
   return owners[0].packageName;
 }
 
-/** Boot as the host boots, then read every registration of a pinned extension and its statement. */
-async function readAll(): Promise<Reading> {
+/** Boot as the host boots, then read what the host serves, per condition of the actor resolver. */
+async function readAll(): Promise<Record<string, ReadTool[]>> {
   const boot = readFileSync(path.join(REPO_ROOT, "src/instrumentation.node.ts"), "utf8");
   for (const [, spec] of boot.matchAll(/^import\s+"(@\/lib\/register-[^"]+)";/gm)) await import(/* @vite-ignore */ spec);
   const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
   const failed = (await loadStaticBundleExtensions()).filter((r) => r.status === "failed");
   expect(failed.map((r) => r.packageName), "every installed extension activates").toEqual([]);
 
-  const extension = await readRegistryTools();
+  // The package of each module the host's loader returns, in its order (a module whose optional pack is absent is skipped by
+  // the loader, so it is skipped here).
   const { GENERATED_CONNECTOR_MCP_MODULES, STATIC_EXTENSION_MANIFEST } = await import("@/lib/generated/extensions.server");
   const { isDegradedExtensionLoad } = await import("@/lib/extension-load-guard");
-  const hostOptions = { resolveActor: async () => ({ userId: undefined as string | undefined, orgId: undefined as string | undefined }) };
+  run.owners = [];
   for (const [slug, entry] of Object.entries(GENERATED_CONNECTOR_MCP_MODULES)) {
     const owner = moduleOwner(slug, STATIC_EXTENSION_MANIFEST as never);
     const ns = await entry.load();
@@ -128,16 +131,15 @@ async function readAll(): Promise<Reading> {
       if (PINS.missing.includes(owner) && !PINS.missingRequired.includes(owner)) continue;
       throw new Error(`"${slug}": the pinned module did not load (${ns.reason})`);
     }
-    const factory = (ns as Record<string, unknown>)[entry.factory];
-    if (typeof factory !== "function") throw new Error(`"${slug}": "${entry.factory}" is not an exported function`);
-    extension.push(...(await readModuleTools(owner, factory(hostOptions) as { registerCapabilities: (s: never) => unknown })));
+    run.owners.push(owner);
   }
-  return { extension };
+  return readServedByCondition({ setActor: (a) => void (run.actor = a), moduleOwner: () => run.owner });
 }
 
 /** The boot loader activates each extension once per run. */
-let readingRead: Promise<Reading> | undefined;
-const reading = () => (readingRead ??= readAll());
+let readingRead: Promise<Record<string, ReadTool[]>> | undefined;
+const byCondition = () => (readingRead ??= readAll());
+const reading = async (): Promise<Reading> => ({ extension: joined(await byCondition()) });
 
 describe("a step that names a tool a pinned connector states as outward is a publishing step (cinatra#6422, connector stage)", () => {
   it("has every pack of the required lock on disk", () => {
@@ -150,6 +152,12 @@ describe("a step that names a tool a pinned connector states as outward is a pub
     const r = await reading();
     expect(r.extension.length, "the pinned extensions register tools (the reading is not empty)").toBeGreaterThan(0);
     const core = ((await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/outward-tool-publishing-step-gate.mjs")).href)) as unknown as StepGate).readOutwardSet(REPO_ROOT);
+    // A tool a connector registers only for some actor shows as a difference between the conditions; none does at the pins.
+    const per = await byCondition();
+    const names = (label: string) => new Set((per[label] ?? []).map((t) => `${t.owner}: ${t.name}`));
+    const everything = new Set(joined(per).map((t) => `${t.owner}: ${t.name}`));
+    const byActor = [...everything].filter((n) => CONDITIONS.some((c) => !names(c.label).has(n))).sort();
+    console.log(`[outward-tool-publishing-step-connectors] ${everything.size} served extension tool(s) over ${CONDITIONS.length} condition(s); ${byActor.length} register only under some: ${byActor.join(", ") || "none"}`);
     const tools = gate.connectorOutwardTools(r, core);
     // The full tree: the connectors state tools as outward, so a reading that finds none is broken. The tree pruned
     // to the required extensions holds no such connector.
