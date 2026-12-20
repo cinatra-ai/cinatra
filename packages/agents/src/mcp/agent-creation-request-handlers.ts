@@ -19,7 +19,11 @@ import {
   type AgentCreationRequestNotificationState,
 } from "@/lib/agent-creation-requests-store";
 import {
+  compareAndSwapMetadataValueFromDatabase,
   readConnectorConfigFromDatabase,
+  readMetadataValueFromDatabase,
+  readRawMetadataStringFromDatabase,
+  writeMetadataValueIfAbsentToDatabase,
 } from "@/lib/database";
 import { countOtherPlatformAdmins, readUserIsPlatformAdmin } from "@/lib/better-auth-db";
 import { logAuditEventStrict } from "@/lib/authz/audit";
@@ -27,7 +31,7 @@ import {
   AgentApprovalAccessTargetSchema,
   type AgentApprovalAccessDecision,
 } from "../auth-policy-types";
-import { reviewApprovalRefusal } from "../review-merge";
+import { reviewApprovalRefusal, reviewFilingRefusal } from "../review-merge";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -315,6 +319,15 @@ export async function handleAgentCreationRequestPropose(
     };
   }
 
+  // cinatra#6341 — a blocker of the fixed rule check: nothing is saved, no
+  // administrator is asked and nothing is published; the author gets the
+  // blockers. Warnings and the review agents' advice still file.
+  const blocked = reviewFilingRefusal(reviewReport, "proposal");
+  if (blocked) {
+    recordBlockedReviewRun(allowed.ticket, { orgId, authorId: userId });
+    return { ...blocked };
+  }
+
   const saved = recordReviewRun(allowed.ticket, () => createAgentCreationRequest({
     orgId,
     authorId: userId,
@@ -484,6 +497,12 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
   } catch {
     editReviewReport = { reviewError: "edit-time review failed; admin should decide based on the snapshot." };
   }
+  // cinatra#6341 — as at propose: the request stays rejected and nothing is published.
+  const editBlocked = reviewFilingRefusal(editReviewReport, "edit");
+  if (editBlocked) {
+    recordBlockedReviewRun(allowed.ticket, { orgId, authorId: userId });
+    return { ...editBlocked };
+  }
   try {
     // A lost race for the same rejected request throws here; its run stays counted.
     const row = recordReviewRun(allowed.ticket, () => editRejectedRequest({
@@ -570,16 +589,22 @@ function readAllowSelfApproval(): boolean {
 //     slot too.
 //   - A REVIEW is one run of the creation review: one at propose, one per edit.
 //     The row keeps the times of its runs in its review report (`reviewRuns`);
-//     a row written before this rule counts one run at its creation time.
+//     a row written before this rule counts one run at its creation time. A run
+//     whose filing was refused (cinatra#6341: a blocker of the fixed rule
+//     check) has no row: its time is kept in the instance's metadata store,
+//     one entry per author (`recordBlockedReviewRun`), so every server process
+//     counts it and a restart keeps it.
 //
 // The limits are the instance's `agent_creation` setting (the same stored
 // setting as `allowSelfApproval`); a missing or malformed value takes the
 // default below and a value over its ceiling takes the ceiling. The count reads
-// the proposal rows, so no table is added.
+// the proposal rows and the refused runs' metadata entry, so no table is added.
 //
 // This process also keeps a HOLD per call that passed the check (`recordReviewRun`):
 //   - while the call reviews, the hold counts as an open proposal and a run;
 //   - when the row is written, the row holds the run and the hold is removed;
+//   - when the filing is refused for a blocker, the metadata entry holds the
+//     run and the hold is removed;
 //   - when the write throws after the review ran (a database error, or an edit
 //     that lost a race for the same rejected request), the hold stays as a
 //     SPENT run for the review window, so the paid review still counts.
@@ -781,6 +806,7 @@ function checkAgentCreationLimits(input: {
   const since = now.getTime() - windowMs;
   const runs = listAgentCreationRequests({ orgId: input.orgId, authorId: input.authorId, status: "all" })
     .flatMap(reviewRunsOf)
+    .concat(blockedReviewRunsOf(input.orgId, input.authorId))
     .map((r) => Date.parse(r))
     .concat(ownHeld.map((p) => p.at))
     .filter((t) => Number.isFinite(t) && t > since);
@@ -812,6 +838,17 @@ function checkAgentCreationLimits(input: {
 }
 
 /**
+ * End the call's hold without a written record: the review ran, so the hold
+ * stays as a SPENT run for the review window in this process.
+ */
+function spendReviewRun(ticket: string): void {
+  const hold = globalThis.__cinatraAgentCreationInFlight?.get(ticket);
+  if (!hold) return;
+  hold.spent = true;
+  hold.expiresAt = Date.now() + readAgentCreationLimits().reviewWindowMinutes * 60_000;
+}
+
+/**
  * Write the row that records this call's review run, and end the call's hold:
  * removed when the write succeeded (the row now counts the run), kept as a
  * SPENT run for the review window when the write threw (then rethrown).
@@ -824,13 +861,71 @@ function recordReviewRun<T>(ticket: string, write: () => T): T {
     written = true;
     return result;
   } finally {
-    const hold = map?.get(ticket);
-    if (hold && written) {
-      map!.delete(ticket);
-    } else if (hold) {
-      hold.spent = true;
-      hold.expiresAt = Date.now() + readAgentCreationLimits().reviewWindowMinutes * 60_000;
+    if (written) map?.delete(ticket);
+    else spendReviewRun(ticket);
+  }
+}
+
+/** The metadata entry that keeps one author's refused review runs (cinatra#6341). */
+function blockedReviewRunsKey(orgId: string, authorId: string): string {
+  return `agent_creation_blocked_review_runs:${JSON.stringify([orgId, authorId])}`;
+}
+
+function blockedReviewRunsOf(orgId: string, authorId: string): string[] {
+  const runs = readMetadataValueFromDatabase<unknown>(blockedReviewRunsKey(orgId, authorId), []);
+  return Array.isArray(runs) ? runs.filter((r): r is string => typeof r === "string") : [];
+}
+
+/** Concurrent refused runs of one author retry their compare-and-swap this often. */
+const BLOCKED_RUN_WRITE_ATTEMPTS = 8;
+
+/**
+ * Add this run's time to the author's refused review runs: a compare-and-swap
+ * on the shared metadata entry, so a run written by another process is kept.
+ * Runs older than the review window are dropped, and no more runs are kept
+ * than the limit counts.
+ */
+function writeBlockedReviewRun(input: { orgId: string; authorId: string }): void {
+  const key = blockedReviewRunsKey(input.orgId, input.authorId);
+  const limits = readAgentCreationLimits();
+  writeMetadataValueIfAbsentToDatabase(key, []);
+  for (let attempt = 0; attempt < BLOCKED_RUN_WRITE_ATTEMPTS; attempt++) {
+    const raw = readRawMetadataStringFromDatabase(key);
+    if (raw === null) {
+      writeMetadataValueIfAbsentToDatabase(key, []);
+      continue;
     }
+    let stored: unknown;
+    try {
+      stored = JSON.parse(raw);
+    } catch {
+      stored = [];
+    }
+    const now = Date.now();
+    const since = now - limits.reviewWindowMinutes * 60_000;
+    const kept = (Array.isArray(stored) ? stored : []).filter(
+      (r): r is string => typeof r === "string" && Date.parse(r) > since,
+    );
+    const next = [...kept, new Date(now).toISOString()].slice(-limits.maxReviewsPerAuthorPerWindow);
+    if (compareAndSwapMetadataValueFromDatabase(key, next, raw)) return;
+  }
+  throw new Error(`the refused review run could not be recorded after ${BLOCKED_RUN_WRITE_ATTEMPTS} attempts`);
+}
+
+/**
+ * End the hold of a call whose filing was refused for a blocker (cinatra#6341):
+ * no row is written, so the run is written to the shared metadata entry and the
+ * hold is removed. When that write fails, the hold stays as a SPENT run in this
+ * process and the author still gets the blockers.
+ */
+function recordBlockedReviewRun(ticket: string, input: { orgId: string; authorId: string }): void {
+  try {
+    recordReviewRun(ticket, () => writeBlockedReviewRun(input));
+  } catch (err) {
+    console.error(
+      "[agent-creation] the review run of a refused filing is counted in this process only:",
+      err instanceof Error ? err.message : String(err),
+    );
   }
 }
 
