@@ -34,6 +34,7 @@ import {
 // door — see the note there.
 import type { PendingToolConfirmationRow } from "@/lib/chat/pending-tool-call-surface";
 import type { PendingCallDecisionResult } from "@/lib/connector-instance-pending-call-executor";
+import type { UiMessage } from "./types";
 
 /** The widget's door onto the SAME server module the action reaches. */
 const PENDING_CALLS_ROUTE = "/api/chat/pending-tool-calls";
@@ -93,6 +94,28 @@ async function submitDecision(
  * with the canonical constant so the two can never drift.
  */
 export const PENDING_CONFIRMATION_RESULT_PREFIX = "pending_confirmation:";
+
+/**
+ * The cards' refresh signal for a message list: one per turn text and tool
+ * label that carries the parked-call prefix, plus one per held tool call a
+ * turn's run ended on (cinatra#6324: the confirmation interrupts the reducer
+ * keeps as `pendingConfirmationIds`; the live wire carries neither the held
+ * text nor the result label, so this is what moves the signal in a focused
+ * tab). The cards reload whenever it changes.
+ */
+export function pendingConfirmationSignalOf(
+  messages: readonly UiMessage[],
+): number {
+  let parked = 0;
+  for (const message of messages) {
+    if (message.content?.includes(PENDING_CONFIRMATION_RESULT_PREFIX)) parked += 1;
+    parked += message.pendingConfirmationIds?.length ?? 0;
+    for (const part of message.parts ?? []) {
+      if (part.kind === "tool_call" && part.resultLabel?.startsWith(PENDING_CONFIRMATION_RESULT_PREFIX)) parked += 1;
+    }
+  }
+  return parked;
+}
 
 /** Terminal cards stay visible this long after their decision (then only the
  * audit/history retains them — the list itself keeps 30 days server-side). */
