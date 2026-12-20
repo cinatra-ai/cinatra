@@ -1,5 +1,4 @@
-import type { AdapterAttachmentPart, LlmAttachmentRef } from "../types";
-import type { LlmProviderId } from "./capability-registry";
+import type { AdapterAttachmentPart, LlmAttachmentRef, LlmProvider } from "../types";
 import {
   resolveAttachments,
   manifestToModelText,
@@ -79,7 +78,7 @@ export async function resolveStreamMessageAttachments(params: {
     attachments?: LlmAttachmentRef[];
   }>;
   ports: AttachmentResolverPorts | undefined;
-  provider: LlmProviderId;
+  provider: LlmProvider;
   model: string;
   system: string;
   /** The adapter's `attachmentInput` as it stands (cinatra#5113). */
@@ -124,7 +123,7 @@ export async function resolveStreamMessageAttachments(params: {
     }
     // Ports present -- resolve precisely; readable refs become native
     // parts, the manifest's not-readable entries surface their own
-    // per-ref reasons (from the capability registry / upload failures).
+    // per-ref reasons (from the attachment decision / upload failures).
     const r = await resolveAttachments({
       attachments: m.attachments,
       provider: params.provider,
@@ -181,7 +180,7 @@ export async function resolveStreamMessageAttachments(params: {
 export async function resolveEntryAttachments(params: {
   attachments: LlmAttachmentRef[] | undefined;
   ports: AttachmentResolverPorts | undefined;
-  provider: LlmProviderId;
+  provider: LlmProvider;
   model: string;
   system: string;
   /** The adapter's `attachmentInput` as it stands (cinatra#5113). */

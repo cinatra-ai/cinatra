@@ -110,8 +110,10 @@ The ABI is semantic-versioned independently of the npm package version (see
   `validateLlmAttachmentInput`: per model, the file types a provider takes as
   attachments, their size limit, the adapter's own label for the resolved
   file, how long an uploaded file may be reused, and whether the provider's
-  file reference is a URL. Core reads a declared value before its own rules;
-  without one, nothing changes. This version is also the first to carry the
+  file reference is a URL. Core read a declared value before its own rules
+  at first; since core's own rules left (cinatra#5113), the declared value is
+  the only rule, and an adapter without one takes no attachment as a file.
+  This version is also the first to carry the
   optional `mediaInput` member of the adapter (the media types and URL hosts
   a provider accepts as media input), added without a version raise
   (cinatra#5113).
