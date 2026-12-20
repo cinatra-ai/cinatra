@@ -16,7 +16,7 @@ import "server-only";
 // The read-only host tool `email_sender_identities_list` (cinatra#5649; its
 // logic is at the end of this file, and src/lib/connector-inventory-mcp.ts
 // registers it beside the connector inventory read) gives the same addresses
-// to an agent run's flow step that declares it in `metadata.cinatra.tools`. It
+// to an agent run's flow step that calls it. It
 // reads the CAPABILITY, so a step that uses it names no connector. The user is
 // the human subject of the trusted request frame (for an agent run, the run's
 // invoking user from its on-behalf-of token), never a tool input.

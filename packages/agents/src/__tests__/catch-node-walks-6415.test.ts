@@ -125,11 +125,11 @@ describe("cinatra#6415 — the run's step walks read a step wrapped in a catch n
     expect(codes.filter((c) => c === "OAS-RUNTIME-018")).toHaveLength(1);
   });
 
-  it("a tool list on a node inside the wrapped flow that is not a model step is still reported (015)", () => {
+  it("a tool list on a node inside the wrapped flow that is not a model step is tolerated: OAS-RUNTIME-015 is retired", () => {
     const doc = loaderShaped();
     const inner = (doc.$referenced_components as Record<string, Node>)[WRAP]!.flow as Node;
     ((inner.$referenced_components as Record<string, Node>).read_site_start as Node).metadata = { cinatra: { tools: ["web_search"] } };
-    expect(scanOasForRuntimeInvariantFindings(doc).map((f) => f.code)).toContain("OAS-RUNTIME-015");
+    expect(scanOasForRuntimeInvariantFindings(doc).map((f) => f.code)).not.toContain("OAS-RUNTIME-015");
   });
 
   it("a publishes declaration inside a catch node's flow is read, and refused as nested", () => {

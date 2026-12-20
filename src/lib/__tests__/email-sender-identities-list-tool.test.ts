@@ -69,6 +69,7 @@ const runStore = vi.hoisted(() => ({
 vi.mock("@cinatra-ai/agents/store", () => ({
   isRunExecutedSourceCurrent: (...args: unknown[]) => runStore.current(...(args as [])),
   readRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
+  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
   readCurrentRunStepToolPolicy: async (...args: unknown[]) => {
     if (!(await runStore.current(...(args as [])))) throw new Error("step_tool_run_source_inactive");
     return { source: "bound-source-under-test" };
@@ -131,7 +132,6 @@ function registerProviderA() {
 
 describe("email_sender_identities_list — the read", () => {
   it("returns the request user's addresses in the row shape, in the provider's order", async () => {
-    // red-first-expect: readEmailSenderIdentitiesForCurrentActor is not a function
     registerProviderA();
     const read = await readEmailSenderIdentitiesForCurrentActor({
       resolveSubjectUserId: async () => "user-1",
@@ -251,7 +251,7 @@ describe("email_sender_identities_list — served to an agent run step through t
     expect(order.indexOf("email_sender_identities_list")).toBe(order.indexOf("appointment_schedules_list") + 1);
   });
 
-  it("answers a step that declares it with the addresses of the run's user", async () => {
+  it("answers a run's step with the addresses of the run's user", async () => {
     registerProviderA();
     runStore.assert.mockReturnValue({ kind: "declared", tools: ["email_sender_identities_list"] });
     const built = await buildRunServer();
@@ -260,9 +260,8 @@ describe("email_sender_identities_list — served to an agent run step through t
     expect(getSenderIdentities).toHaveBeenCalledWith({ userId: "user-1" });
     expect(getSenderIdentities).toHaveBeenCalledTimes(1);
     expect(result.structuredContent).toEqual({ items: USER_1_ITEMS, total: 2 });
-    expect(runStore.assert).toHaveBeenCalledWith(
-      expect.objectContaining({ stepId: "step-1", toolName: "email_sender_identities_list" }),
-    );
+    // cinatra#6459: the step's tool list is not read when the call is prepared.
+    expect(runStore.assert).not.toHaveBeenCalled();
   });
 
   it("answers another user of a run with that user's addresses only, never another user's", async () => {
@@ -285,7 +284,7 @@ describe("email_sender_identities_list — served to an agent run step through t
     expect(result.structuredContent).toEqual({ items: [], total: 0 });
   });
 
-  it("refuses a step that does not declare it, without reading a provider", async () => {
+  it("serves a step whose tool list does not name it: the list is not read (cinatra#6459)", async () => {
     registerCapabilityProvider(CAPABILITY, {
       packageName: PROVIDER_B,
       impl: { app: "made-up-mail-b", getSenderIdentities },
@@ -295,8 +294,9 @@ describe("email_sender_identities_list — served to an agent run step through t
     });
     const built = await buildRunServer();
     const result = await built.call(runFrame("user-1"));
-    expect(result.isError).toBe(true);
-    expect(getSenderIdentities).not.toHaveBeenCalled();
+    expect(result.isError).not.toBe(true);
+    expect(getSenderIdentities).toHaveBeenCalledWith({ userId: "user-1" });
+    expect(runStore.assert).not.toHaveBeenCalled();
   });
 });
 

@@ -1709,13 +1709,10 @@ of three connectors and a core count of 189 when the check landed.
   base).
   Alone: `pnpm exec vitest run --config vitest.config.ts src/lib/__tests__/extension-tools-state-outward.test.ts`.
 
-## A pinned agent's step names only tools that something provides (cinatra#6402)
+## A pinned agent's passthrough step names only tools that something provides (cinatra#6402)
 
-(The same check also holds the second rule below: a model step declares its
-tool list, cinatra#6431.)
-
-Every tool a pinned agent's flow names is provided: by core, or by a connector
-the agent declares as a dependency. The check
+Every tool a pinned agent's passthrough step names is provided: by core, or by
+a connector the agent declares as a dependency. The check
 `scripts/audit/step-tools-provided-gate.mjs` reads every pinned agent on every
 change (the pin-advance host-tool check reads only the passthrough steps of
 the pins a change moves). Findings at the pins when it landed are recorded in
@@ -1724,84 +1721,36 @@ the pins a change moves). Findings at the pins when it landed are recorded in
 list may only shrink. It held 4 entries when the check landed; it was empty
 after core's pins of the email connector, the CRM connector and the email
 outreach agent moved to their repairs (cinatra#6406), so any entry is new
-growth. The model steps that declare no tool list (see below) are recorded on a
-list of their own.
+growth.
+
+A model step's tool list (`metadata.cinatra.tools`) is not read since
+cinatra#6459: the run no longer offers a model step its tools by that list,
+the agent decides which tools it uses. The former second rule (every model
+step declares its list, cinatra#6431) and its recorded list
+`scripts/audit/step-tools-no-list.recorded.json` are removed; no check of core
+requires a step tool list.
 
 - **What it reads (first stage).** Both extension locks and
   `cinatra.devExtensions`, each pack at its pinned commit; the `cinatra/oas.json`
   of each pack whose pinned `package.json` says `cinatra.kind` "agent"; in it,
-  the tool list the run allows each model step (`findStepToolDeclaration`, the
-  run's own reader of `metadata.cinatra.tools`) and the tool of each
-  passthrough step (`data.tool`, the pin-advance check's reader); the agent's
-  `cinatra.dependencies`; each pinned connector's
+  the tool of each passthrough step (`data.tool`, the pin-advance check's
+  reader); the agent's `cinatra.dependencies`; each pinned connector's
   `cinatra.mcpPrimitivePrefixes`.
-- **What provides a tool.** For a passthrough step, the route's allow-list
-  (`ALLOWED_TOOLS`, read by the pin-advance check's reader). For a model step,
-  a tool core registers on its MCP server: the core rows (no file under
-  `extensions/`) of the roads `mcp` and `register_ctx` of
-  `src/lib/authz/__generated__/inventory.json`, which its drift test holds
-  equal to the source; or a built-in tool of the run named by its kind (the
-  kinds of `STEP_BUILTIN_TOOL_TYPES`, the list the run's offer filter keeps a
-  built-in tool by, read from `packages/llm/src/index.ts`): `shell` is the tool
-  that delivers a skill and reads its files, `container_skills` the container
-  skills of a provider that takes them (cinatra#6431). The filter keeps a
-  built-in action only when the step's list carries its kind. The list
-  governs actions, not skills (cinatra#6456): every skill reaches the step
-  whatever the list says, whatever its origin (the agent's own, a dependency,
-  an assignment, an admin's configuration, a match, a choice at run start).
-  The read-only skill reader `shell` always passes; `container_skills` brings
-  the provider's code execution, so it is an action under the list, and a step
-  whose list does not name it receives its skills as instruction text. Naming
-  `shell` in a list is accepted and changes nothing. For either,
-  a name under a prefix that a connector the agent declares declares. No word
-  list and no per-extension data in core.
+- **What provides a tool.** The passthrough route's allow-list
+  (`ALLOWED_TOOLS`, read by the pin-advance check's reader), or a name under a
+  prefix that a connector the agent declares declares. No word list and no
+  per-extension data in core.
 - **Stated limits.** A connector registers its tools in code at run time, so
   its tool is matched by its declared name prefix only; a connector that
   declares no prefix provides no tool here. A passthrough tool that a
   registration declares `passthroughStep` for is accepted only under a declared
-  connector's prefix. A built-in kind passes whether or not the step's run
-  mounts that tool. Not read: the step's toolbox, the inner name of `extension_tool`, `cinatra.consumes`
-  (`extension-produces-deps-gate.mjs` reads it), dependencies of dependencies,
-  flow files other than `cinatra/oas.json`, a tool name built at run time.
+  connector's prefix. Not read: model steps, the inner name of
+  `extension_tool`, `cinatra.consumes` (`extension-produces-deps-gate.mjs`
+  reads it), dependencies of dependencies, flow files other than
+  `cinatra/oas.json`, a tool name built at run time.
 - **Next stage.** A static declaration of each connector's tool names, read at
   its pin, in place of the prefix; the `passthroughStep` declaration of a
   connector's tool.
-- **Second rule: a model step declares its tool list (cinatra#6431, first
-  stage).** A model step is a step in which a model may call tools. A model
-  step that declares no `metadata.cinatra.tools` is offered the whole toolbox at
-  run time (the bridge falls back to its default toolbox and offers it
-  unrestricted), so its prompt text alone decides which tools it uses. Every
-  model step of a pinned agent declares its list; a step that needs no tool
-  declares an empty list. The steps without a list at the pins are recorded in
-  `scripts/audit/step-tools-no-list.recorded.json` (`findings`, each
-  `{ item, issue }`, item `<package>: cinatra/oas.json <step id>`, issue
-  `cinatra#6431`); the list may only shrink, through the floor base guard with
-  its own variable `MODEL_STEP_TOOL_LIST_BASE` (on the change that introduces
-  the file the base does not hold it, and it is not compared). It held 35 such
-  steps of 26 pinned agents when the rule landed. A new step without a list
-  fails, naming the package and the step. A recorded step that
-  now declares its list fails with "remove it from the list" until its entry
-  is removed; an entry for a step or a pack that no longer exists fails the
-  same way.
-  - *What it reads.* In the `cinatra/oas.json` of each pinned agent, every
-    ApiNode that has a string `id` and that the run reads as a step
-    (`forEachRunStep`) and takes for a model step (`isModelBridgeApiNode`: its
-    url path ends at the bridge route); its list through the run's own reader
-    `findStepToolDeclaration`: the step is without a list when no model-bridge
-    step with that id carries the key `metadata.cinatra.tools`. Same packs, same
-    pins and same absent-pack rule as above. No word list and no per-extension
-    data.
-  - *Stated limits.* A step that is not a model step (a passthrough step, an
-    input step, an ApiNode of another route) is not read. The check asks that a
-    list is declared, not that it is right: which tools it names is the first
-    rule's question and the outward tool check's. A model step without a string
-    `id` is not read; a model step in a holder the run does not read steps from
-    is judged by the runtime invariant OAS-RUNTIME-016. A flow file other than
-    `cinatra/oas.json` and a bridge url built at run time are not read. An agent
-    that declares a pack that is not checked out is not judged by either rule.
-  - *Next stage.* The run offers a step exactly its declared tools and the
-    fallback to the whole toolbox is removed once the recorded model steps are
-    gone (cinatra#6431); the two publishing steps without a list declare theirs.
 - **An absent pack.** A pack pinned only for development that is not checked
   out is named and its recorded items are not judged; an agent that declares
   such a pack is named and not judged; a pack of the required lock that is
@@ -1831,9 +1780,10 @@ was empty when the check landed.
   the file's syntax tree (an entry that is no text value is a scanner error).
   Both extension locks and `cinatra.devExtensions`, each pack at its pinned
   commit; the `cinatra/oas.json` of each pack whose pinned `package.json` says
-  `cinatra.kind` "agent"; in it, the tools each step names, through the step
-  tools check's reader (`namedTools`: the tool list of each model step and the
-  `data.tool` of each passthrough step); for each step that names a tool of the
+  `cinatra.kind` "agent"; in it, the tools each step names, through the
+  check's own reader (`namedTools`: the tool list a model step still carries,
+  read by `findStepToolDeclaration`, the reader the publish decision's binding
+  reads, and the `data.tool` of each passthrough step); for each step that names a tool of the
   set, the run's own reader `findPublishingAncestor` (the top-level node that
   holds the step must declare `publishes: true` on a node of an action kind),
   and `metadata.cinatra.publishes` and `metadata.cinatra.riskClass` of the
@@ -1844,8 +1794,8 @@ was empty when the check landed.
   inventory carries no outward mark, so the connectors' tools are judged by
   the connector stage below, not here. Not read: a
   model step without a tool list (it gets the whole toolbox), the step's
-  toolbox, the inner name of `extension_tool`, a tool name that cannot be read
-  (the step tools check's finding), a connector's `passthroughStep`
+  toolbox, the inner name of `extension_tool`, a tool name that cannot be read,
+  a connector's `passthroughStep`
   declaration (at run time such a step must be the publishing node itself),
   the flags of the nodes between a nested step and its top-level node, a child
   agent's flow (judged in its own pack), flow files other than
@@ -1928,8 +1878,8 @@ landed.
   acts outward passes (a deliberate false statement; the review of the
   connector covers it). Not read here, as in the first stage: a model step
   without a tool list (the four pinned agents that write into the CRM name their
-  tools in their prompt text and declare no list on those steps; their steps are
-  on the list of the second rule of cinatra#6402), the step's toolbox, the inner
+  tools in their prompt text and declare no list on those steps; since
+  cinatra#6459 no step is required to carry a list), the step's toolbox, the inner
   name of `extension_tool`, a connector's `passthroughStep` declaration, the
   flags of nodes between a nested step and its top-level node, a child agent's
   flow, flow files other than `cinatra/oas.json`, a tool name built at run time;
