@@ -45,7 +45,8 @@
     "vendor-short-name-lookup-in-core",
     "vendor-short-name-includes-in-core",
     "vendor-short-name-call-in-core",
-    "vendor-short-name-key-in-core"
+    "vendor-short-name-key-in-core",
+    "vendor-short-name-type-in-core"
   ],
   "entries": [
     {
@@ -6315,6 +6316,11 @@
       "rule": "vendor-short-name-key-in-core",
       "key": "src/lib/connector-config-secret-fields.ts::nango vs SECRET_CONFIG_FIELDS (object key)",
       "reason": "A core table keyed by connector id holds one connector's secret config fields under its short name. cinatra#5067 removes it."
+    },
+    {
+      "rule": "vendor-short-name-type-in-core",
+      "key": "packages/metric-contracts/src/events.ts::openai vs provider (identity type)",
+      "reason": "A core usage event type fixes the provider the knowledge graph service bills against to one LLM provider's short name. cinatra#5372 removes it."
     }
   ]
 }
