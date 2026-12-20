@@ -1726,14 +1726,21 @@ list of their own.
   a tool core registers on its MCP server: the core rows (no file under
   `extensions/`) of the roads `mcp` and `register_ctx` of
   `src/lib/authz/__generated__/inventory.json`, which its drift test holds
-  equal to the source. For either, a name under a prefix that a connector the
-  agent declares declares. No word list and no per-extension data in core.
+  equal to the source; or a built-in tool of the run named by its kind (the
+  kinds of `STEP_BUILTIN_TOOL_TYPES`, the list the run's offer filter keeps a
+  built-in tool by, read from `packages/llm/src/index.ts`): `shell` is the tool
+  that delivers a skill and reads its files, `container_skills` the container
+  skills of a provider that takes them (cinatra#6431). The filter keeps a
+  built-in only when the step's list carries its kind, so a step that declares
+  a list and needs its skill names `shell` (and `container_skills`). For either,
+  a name under a prefix that a connector the agent declares declares. No word
+  list and no per-extension data in core.
 - **Stated limits.** A connector registers its tools in code at run time, so
   its tool is matched by its declared name prefix only; a connector that
   declares no prefix provides no tool here. A passthrough tool that a
   registration declares `passthroughStep` for is accepted only under a declared
-  connector's prefix. Not read: the step's toolbox, the provider's built-in
-  tools, the inner name of `extension_tool`, `cinatra.consumes`
+  connector's prefix. A built-in kind passes whether or not the step's run
+  mounts that tool. Not read: the step's toolbox, the inner name of `extension_tool`, `cinatra.consumes`
   (`extension-produces-deps-gate.mjs` reads it), dependencies of dependencies,
   flow files other than `cinatra/oas.json`, a tool name built at run time.
 - **Next stage.** A static declaration of each connector's tool names, read at
