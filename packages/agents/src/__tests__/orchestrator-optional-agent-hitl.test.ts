@@ -38,7 +38,6 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
   return {
     ...actual,
-    enrichSchemaWithResolvedData: vi.fn(async (s: unknown) => s),
     DualAdapterDispatch: class {
       onInterrupt = vi.fn();
       onText = vi.fn();

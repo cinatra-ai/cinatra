@@ -51,10 +51,9 @@
  * text; a yes/no field only with a given value), the run publishes that form
  * as a surface of catalogue components. The check builds the adapter for a step
  * of a flow (P1 and P2) the same way, with the same reader imported from the
- * same file, so a plain root step of text fields is no item. Before it asks, it
- * applies the run's schema enrichment (`enrichSchemaWithResolvedData`) for a
- * run owner who has a sender address, so a field the run would turn into a list
- * of sender addresses (which the reader refuses) stays an item. A step that
+ * same file, so a plain root step of text fields is no item. The run adds no
+ * options of its own to a field (core's sender fill was removed, cinatra#6461),
+ * so the step's schema is read as the flow declares it. A step that
  * names no renderer is read with the fallback renderer and the compiled schema
  * the run takes (`schema`, else `inputMessageSchema`). A gate of a child flow
  * is drawn by a root step with a renderer of its own (P2), never by the form
@@ -180,9 +179,8 @@
  * the run fall back to the generic schema form, and the check does not see
  * that. A yes/no field is read with no value given, so a step with one counts. The sibling
  * `package.json` the compiler reads is the pack's checkout on disk (in CI a
- * depth-1 checkout at the pinned commit). The schema enrichment setup applies
- * before it asks (`enrichSchemaWithResolvedData`) is not applied to a start
- * input; no start input reaches the form reader. Next stage: a flow file that is a tool's
+ * depth-1 checkout at the pinned commit). No start input reaches the form
+ * reader. Next stage: a flow file that is a tool's
  * flow is read like any other flow file (the check does not tell tool flows
  * apart at the file level).
  *
@@ -231,7 +229,7 @@ const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 /** The product's own functions the check calls. Loaded where the TypeScript sources load (vitest). */
 export async function loadProduct() {
-  const [compiler, binding, ids, adapter, messages, reader, predicate, gateForm, enricher] = await Promise.all([
+  const [compiler, binding, ids, adapter, messages, reader, predicate, gateForm] = await Promise.all([
     import("../../packages/agents/src/oas-compiler.ts"),
     import("../../packages/agents/src/artifact-binding.ts"),
     import("../../packages/agents/src/agent-builder-ids.ts"),
@@ -239,9 +237,8 @@ export async function loadProduct() {
     import("../../packages/agent-ui-protocol/src/a2ui-messages.ts"),
     import("../../packages/agent-ui-protocol/src/a2ui-surface-reader.ts"),
     import("../../packages/agents/src/orchestrator-gate-predicate.ts"),
-    // The run's own reader of a step's form and its own schema enrichment (execution.ts imports both from these files).
+    // The run's own reader of a step's form (execution.ts imports it from this file).
     import("../../packages/agents/src/hitl-gate-submit.ts"),
-    import("../../packages/agent-ui-protocol/src/schema-enricher.ts"),
   ]);
   return {
     compile: compiler.compileOasAgentJson,
@@ -256,7 +253,6 @@ export async function loadProduct() {
     readA2UiSurface: reader.readA2UiSurface,
     stepFiresRendererGate: predicate.stepFiresRendererGate,
     readSchemaFieldGateForm: gateForm.readSchemaFieldGateForm,
-    enrichSchemaWithResolvedData: enricher.enrichSchemaWithResolvedData,
   };
 }
 
@@ -264,33 +260,23 @@ const RUN_ID = "input-step-surface-check";
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 /**
- * A run owner with one sender address, so that the run's schema enrichment
- * (`enrichSchemaWithResolvedData`) changes every field it can change (PLAIN STEPS).
- */
-const ENRICHMENT = Object.freeze({
-  userId: RUN_ID,
-  resolveEmailSendProviders: () => [{ listFromAddresses: async () => [{ email: "sender@example.invalid", displayName: "Sender" }] }],
-});
-
-/**
  * True when the adapter, called as the run calls it with empty run values,
  * publishes a surface the surface reader accepts. `choice` is the compiled
  * declaration or undefined. `step` is true for a step of a flow: the adapter is
- * built with the run's form reader and the schema is enriched first, as the
- * run's mid-run gate does (execution.ts); false for a start input, whose setup
+ * built with the run's form reader, as the run's mid-run gate does
+ * (execution.ts); false for a start input, whose setup
  * adapters are built without the form reader (PLAIN STEPS).
  */
 export async function yieldsCatalogueSurface(product, resolver, { schema, xRenderer, field, choice, step = false }) {
   const rowsVariants = choice
     ? [null, [], Array.from({ length: Math.max(1, choice.minSelected) }, (_, i) => ({ id: `row-${i + 1}`, title: `Row ${i + 1}` }))]
     : [undefined];
-  const drawnSchema = step && isPlainObject(schema) ? await product.enrichSchemaWithResolvedData(schema, ENRICHMENT) : schema;
   for (const [n, rows] of rowsVariants.entries()) {
     // A step of the run pauses as `wayflow-<task>`; only a setup question has the setup prefix.
     const reviewTaskId = step ? `wayflow-gate-${n}` : `gate-${n}`;
     const published = [];
     const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), resolver, step ? product.readSchemaFieldGateForm : undefined);
-    adapter.onInterrupt(drawnSchema ?? { type: "object" }, xRenderer, {}, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined);
+    adapter.onInterrupt(schema ?? { type: "object" }, xRenderer, {}, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined);
     await flush();
     await flush();
     const surfaceId = product.a2uiGateSurfaceId(RUN_ID, reviewTaskId);

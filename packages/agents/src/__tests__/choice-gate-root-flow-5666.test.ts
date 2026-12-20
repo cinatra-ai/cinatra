@@ -13,17 +13,15 @@ import path from "node:path";
 // message, the signed claim on the last agent message) and hand the exact
 // arguments it gives the adapter to the real A2UI adapter. A made-up agent.
 
-const { enrichSpy, onInterruptSpy } = vi.hoisted(() => {
-  const enrichSpy = vi.fn(async (schema: unknown) => ({ ...(schema as object) }));
+const { onInterruptSpy } = vi.hoisted(() => {
   const onInterruptSpy = vi.fn();
-  return { enrichSpy, onInterruptSpy };
+  return { onInterruptSpy };
 });
 
 vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
   return {
     ...actual,
-    enrichSchemaWithResolvedData: enrichSpy,
     // The park seam reads the emitted gate back before the run may park.
     readLatestAgUiInterrupt: async () => {
       const last = onInterruptSpy.mock.calls.at(-1) as
@@ -215,7 +213,6 @@ const gateMessage = (rows: unknown, node = "pick_gate") => ({
 /** Pause the run; return the arguments the handler hands the adapter. */
 async function pauseAt(policy: unknown, message: ReturnType<typeof gateMessage>): Promise<unknown[]> {
   vi.clearAllMocks();
-  enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
   bindPolicy(policy);
   const run = makeRun();
   const task = { id: TASK, contextId: CTX, status: { state: "input-required", message: { parts: [] } }, history: [message] };

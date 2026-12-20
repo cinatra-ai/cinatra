@@ -42,18 +42,16 @@ vi.mock("@/lib/run-selected-skill-revisions", () => ({
 }));
 
 // ---------------------------------------------------------------------------
-// Adapter / enricher mocks — keep real classes, replace the enricher + the
-// dispatcher so the setup-interrupt path runs without real UI transport.
+// Adapter mocks — keep real classes, replace the dispatcher so the
+// setup-interrupt path runs without real UI transport.
 // ---------------------------------------------------------------------------
-const { enrichSpy, onInterruptSpy } = vi.hoisted(() => ({
-  enrichSpy: vi.fn(async (schema: unknown) => ({ ...(schema as object), __enriched: true })),
+const { onInterruptSpy } = vi.hoisted(() => ({
   onInterruptSpy: vi.fn(),
 }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
   return {
     ...actual,
-    enrichSchemaWithResolvedData: enrichSpy,
     // The park seam reads the emitted gate back through this reader before a run
     // may enter `pending_approval`. Serve it from the adapter spy: the suite
     // stays hermetic (no Redis) and still drives the real verification.

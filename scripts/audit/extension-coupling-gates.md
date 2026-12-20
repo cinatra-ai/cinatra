@@ -1567,12 +1567,10 @@ start input name>`).
   drawn by the schema-field fallback renderer whose generic form asks only
   fields the catalogue draws (text, long text; yes/no only with a given value)
   is published as a form of catalogue fields. The check builds the adapter for
-  a step of a flow the same way, after the run's schema enrichment
-  (`enrichSchemaWithResolvedData`, for a run owner with a sender address), so a
-  plain root step of text fields is no item; a number, a list of values, a
-  default, an email format, a field the enrichment turns into sender
-  addresses, a renderer of its own and a step that declares no schema still
-  count. A start input is read without the form reader, as setup's adapters
+  a step of a flow the same way, with the schema the flow declares (the run
+  adds no options of its own since cinatra#6461), so a plain root step of text
+  fields is no item; a number, a list of values, a default, an email format, a
+  renderer of its own and a step that declares no schema still count. A start input is read without the form reader, as setup's adapters
   are built, so a required start input still counts. Stated limit: the check
   gives no run values; a value under a field's own name that is not a text, or
   a text that puts the form's frame above the 1 MiB A2UI frame bound, makes the

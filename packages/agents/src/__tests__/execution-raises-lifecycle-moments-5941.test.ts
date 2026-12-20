@@ -55,8 +55,7 @@ function expectedContextRenderer(): string {
   return CONTEXT_SELECTOR_RENDERER_ID ?? GENERIC_SCHEMA_FORM_RENDERER_ID;
 }
 
-const { enrichSpy, onInterruptSpy } = vi.hoisted(() => ({
-  enrichSpy: vi.fn(async (schema: unknown) => ({ ...(schema as object) })),
+const { onInterruptSpy } = vi.hoisted(() => ({
   onInterruptSpy: vi.fn(),
 }));
 
@@ -64,7 +63,6 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
   return {
     ...actual,
-    enrichSchemaWithResolvedData: enrichSpy,
     // The park seam reads the emitted gate back before the run may park: serve
     // it from the adapter spy, so the real verification runs without Redis.
     readLatestAgUiInterrupt: async () => {
@@ -241,7 +239,6 @@ function bindReviewSeam(): void {
 describe("a WayFlow pause raises core's card at its moment (cinatra#5941)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
     storeMock.transitionRunStatus.mockResolvedValue(undefined);
     bindReviewSeam();
   });
