@@ -55,7 +55,7 @@ export function PublishModal({
         variant="outline"
         size="sm"
         onClick={() => setOpen(true)}
-        className="flex items-center gap-2 text-sm"
+        className="flex items-center gap-2 text-sm!"
       >
         <Upload className="h-4 w-4" />
         Publish to Registry

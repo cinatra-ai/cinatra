@@ -144,7 +144,7 @@ function TraceFilterBar({
       </div>
       <div>
         <Label htmlFor="tf-service" className="text-xs font-medium text-muted-foreground">Service</Label>
-        <NativeSelect id="tf-service" name="service" defaultValue={service ?? "all"} className={FILTER_FIELD_CLASS}>
+        <NativeSelect id="tf-service" name="service" defaultValue={service ?? "all"} className="mt-1 w-40">
           <option value="all">All services</option>
           {services.map((s) => (
             <option key={s} value={s}>{s}</option>

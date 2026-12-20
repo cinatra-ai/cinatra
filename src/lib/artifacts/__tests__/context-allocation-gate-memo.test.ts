@@ -33,6 +33,9 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
 vi.mock("@cinatra-ai/extensions/agent-context-slots-reader", () => ({
   readAgentContextSlotsFromOas: (...a: unknown[]) => readAgentContextSlotsFromOas(...a),
 }));
+vi.mock("@/lib/agent-assigned-context-store", () => ({
+  readAssignedContextForAgentScope: async () => [],
+}));
 
 const { planAllocationForGate, __clearContextAllocationGateCache } = await import(
   "@/lib/artifacts/context-allocation-gate"
@@ -69,6 +72,7 @@ const GATE = {
   runId: "run-1",
   trustedSlotPackageName: "@cinatra-ai/blog-draft-writer-agent",
   projectId: undefined,
+  assignmentScope: { snapshot: null, durableOrgId: "org-1" },
 };
 
 beforeEach(() => {

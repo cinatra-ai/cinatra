@@ -277,7 +277,18 @@ export type CapturedHostPrimitive = {
   handler: CapturedMcpToolHandler;
   /** The planned identity this capture was recorded under. */
   planned: PlannedPrimitive;
+  /** The registration's input schema as it wrote it: this map checks no call against it itself (cinatra#3745). */
+  inputSchema?: unknown;
 };
+
+/** A registration's input schema as it wrote it; undefined when it states none or cannot be read. */
+function readInputSchema(config: unknown): unknown {
+  try {
+    return (config as { inputSchema?: unknown } | null | undefined)?.inputSchema;
+  } catch {
+    return {}; // unreadable: refused as a schema that cannot be asked, never read as no schema
+  }
+}
 
 /** The minimal shape the replay reads off a registered extension tool. */
 export type ReplayedExtensionRegistration = {
@@ -286,6 +297,8 @@ export type ReplayedExtensionRegistration = {
   delegatedChat?: DelegatedChatToolClass;
   /** The registration's outward declaration (cinatra#3745), as the registration wrote it. */
   outward?: HostMcpToolRegistration["outward"];
+  /** The registration's `passthroughStep` as it wrote it (cinatra#3745); only the plan's reader gives it a meaning. */
+  passthroughStep?: unknown;
   /** The loaded identity the registry keeps beside this registration's handler (cinatra#3745). */
   loadedIdentity?: LoadedExtensionIdentity | null;
   /** The registration's handler, present when `registration` is the registry or retained entry itself. */
@@ -335,6 +348,8 @@ export function buildReplayedExtensionToolConfig(
     // agent run's frame exactly as a `(name, config, handler)` registration
     // that declares outward.
     ...(registration.outward !== undefined ? { outward: registration.outward } : {}),
+    // Its `passthroughStep` on the same terms (cinatra#3745).
+    ...(registration.passthroughStep !== undefined ? { passthroughStep: registration.passthroughStep } : {}),
     // An UNVERSIONED registration is stamped with the sentinel below rather
     // than left unstamped. Leaving it unstamped would make it read as a
     // core/bundled host registration and inherit the HOST's identity — and with
@@ -411,7 +426,7 @@ export function createSelfPrimitiveRecordingServer(
       // which package at which version owns it.
       const planned = recorder.record(name, config);
       recorder.markRegistered(planned);
-      handlers.set(name, { handler, planned });
+      handlers.set(name, { handler, planned, inputSchema: readInputSchema(config) });
       return undefined as never;
     },
     registerResource: () => undefined as never,

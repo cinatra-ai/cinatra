@@ -137,3 +137,30 @@ export function agentRunPauseSendAliveSchemaQueries(schemaName: string): { text:
   const s = schemaName.replaceAll('"', '""');
   return [{ text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS pause_send_alive_at timestamptz` }];
 }
+
+// `agent_run_waiting_conversations` (cinatra#5989). Operator-upgrade twin: migrations/core/core__0144.
+//
+// WHAT ONE ROW IS. The paused conversation of ONE run that waits at a question, as the flow runtime serialized it,
+// encrypted (src/lib/instance-secrets.ts). The runtime keeps its conversations in memory only; with this row it goes on
+// from the step that asked after a restart. The host keeps a run's step results anyway once the run ends; this is the
+// same content earlier, and encrypted.
+//
+// HOW LONG IT LIVES. Only while the run waits: the next answer takes it (DELETE ... RETURNING), the transaction that
+// ends or stops the run deletes it, and it goes with its run (ON DELETE CASCADE: a deleted run, an uninstalled agent).
+// The daily retention job removes a row older than the longest age (packages/agents/src/run-transition.ts).
+export function agentRunWaitingConversationSchemaQueries(schemaName: string): { text: string }[] {
+  const s = schemaName.replaceAll('"', '""');
+  return [
+    { text: `CREATE TABLE IF NOT EXISTS "${s}"."agent_run_waiting_conversations" (
+  run_id       text PRIMARY KEY REFERENCES "${s}"."agent_runs"(id) ON DELETE CASCADE,
+  org_id       text NOT NULL,
+  context_id   text NOT NULL,
+  task_id      text NOT NULL,
+  flow_sha256  text NOT NULL,
+  ciphertext   text NOT NULL,
+  iv           text NOT NULL,
+  created_at   timestamptz NOT NULL DEFAULT now()
+)` },
+    { text: `CREATE INDEX IF NOT EXISTS agent_run_waiting_conversations_created_idx ON "${s}"."agent_run_waiting_conversations" (created_at)` },
+  ];
+}

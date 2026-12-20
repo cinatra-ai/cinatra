@@ -10,7 +10,8 @@
  */
 import { useRouter } from "next/navigation";
 
-import { Tabs, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsTrigger } from "@/components/ui/tabs";
 
 const BASE_PATH = "/configuration/artifacts";
 

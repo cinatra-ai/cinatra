@@ -470,6 +470,32 @@ describe("installed list — a marketplace-installed artifact pack (cinatra#3533
   });
 });
 
+describe("an uploaded extension has the version that was installed (cinatra#5567)", () => {
+  // Without a version its own page offers neither Archive nor Force-delete.
+  for (const kind of ["artifact", "connector"] as const) {
+    // red-first-expect: to match object
+    it(`reads the version of an uploaded ${kind} from its installation`, async () => {
+      const packageName = `@quorvane/fennimore-${kind}`;
+      setFixture({
+        rows: [
+          installRow({
+            packageName,
+            kind,
+            version: "1.1.0",
+            source: {
+              type: "local",
+              resolvedCommitOrTreeHash: "a".repeat(64),
+              contentDigest: "a".repeat(64),
+            } as unknown as InstalledExtension["source"],
+          }),
+        ],
+      });
+      const { active } = await load();
+      expect(rowsFor(active, packageName)[0]).toMatchObject({ rawVersion: "1.1.0" });
+    });
+  }
+});
+
 describe("installed card metadata for every registry kind (cinatra#3571)", () => {
   it.each(["agent", "skill", "connector", "artifact"] as const)("draws %s with its declared vendor and installed version", async (kind) => {
     const packageName = `@acme/example-${kind}`;

@@ -70,7 +70,7 @@ interface PageHeaderProps {
    */
   align?: "start" | "center";
   /**
-   * Render an etched paired-line `<Separator major>` beneath the header
+   * Render an etched paired-line `<Separator data-major>` beneath the header
    * block as a section-rule divider. Default ON (owner directive
    * 2026-05-20 — every page chrome carries the section rule beneath its
    * PageHeader); pass `divider={false}` to opt a specific surface out.
@@ -126,7 +126,14 @@ export function PageHeader({
     >
       <div
         className={cn(
-          "flex justify-between gap-4",
+          // Below 640px (`max-sm:`) the row wraps, so the actions slot drops
+          // under the title block when the two do not fit in one row (the
+          // narrow-window rule of the components page). The slot keeps its
+          // `pt-1` (it lines the actions up with the first line of the title
+          // when both fit in one row), so the 8px line gap plus that 4px puts
+          // the dropped actions 12px below the title block. From 640px up
+          // every class is the one the row always had.
+          "flex justify-between gap-4 max-sm:flex-wrap max-sm:gap-y-2",
           centered ? "items-center" : "items-start"
         )}
       >
@@ -165,7 +172,15 @@ export function PageHeader({
           <div
             className={cn(
               "flex shrink-0 items-center gap-3",
-              !centered && "pt-1"
+              !centered && "pt-1",
+              // Below 640px the slot may be narrower than its actions: it
+              // wraps them onto more lines and never extends past the content
+              // width, and a button that alone is wider than that wraps its
+              // label (it keeps its own height as the minimum, so a one-line
+              // button is the size it always was).
+              "max-sm:min-w-0 max-sm:shrink max-sm:flex-wrap",
+              "max-sm:[&>[data-slot=button]]:h-auto max-sm:[&>[data-slot=button]]:min-h-8 max-sm:[&>[data-slot=button]]:max-w-full max-sm:[&>[data-slot=button]]:py-1 max-sm:[&>[data-slot=button]]:text-center max-sm:[&>[data-slot=button]]:whitespace-normal",
+              "max-sm:[&>[data-slot=button][data-size=sm]]:min-h-7"
             )}
           >
             {actions}

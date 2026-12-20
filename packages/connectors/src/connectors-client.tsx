@@ -20,13 +20,10 @@ import { ConnectorBadge } from "./connector-badge";
 import SiWordpress from "@icons-pack/react-simple-icons/icons/SiWordpress.mjs";
 import SiDrupal from "@icons-pack/react-simple-icons/icons/SiDrupal.mjs";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { BoundedDropdownMenuContent } from "@/components/bounded-overlays";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { SegmentedToggleGroup } from "@/components/segmented-toggle-group";
+import { ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   Toolbar,
   ToolbarGroup,
@@ -224,7 +221,7 @@ export function ConnectorsClient({
               state is the SOLID colour with a white icon + label (replacing
               the prior indigo/primary soft-tint selection). Labels stay
               `font-medium` (not bold) in both states. */}
-          <ToggleGroup
+          <SegmentedToggleGroup
             type="single"
             size="sm"
             value={filterType}
@@ -272,7 +269,7 @@ export function ConnectorsClient({
               <Unplug data-icon="inline-start" aria-hidden="true" />
               Disconnected
             </ToggleGroupItem>
-          </ToggleGroup>
+          </SegmentedToggleGroup>
         </ToolbarGroup>
         <ToolbarSeparator />
         <ToolbarGroup>
@@ -355,7 +352,7 @@ export function ConnectorsClient({
                 <SlidersHorizontal className="size-4" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <BoundedDropdownMenuContent align="end">
               <DropdownMenuItem onClick={() => setSort("asc")}>
                 <ArrowUpAZ />
                 <span className="flex-1">Ascending</span>
@@ -366,7 +363,7 @@ export function ConnectorsClient({
                 <span className="flex-1">Descending</span>
                 {sort === "desc" && <Check />}
               </DropdownMenuItem>
-            </DropdownMenuContent>
+            </BoundedDropdownMenuContent>
           </DropdownMenu>
         </ToolbarGroup>
       </Toolbar>

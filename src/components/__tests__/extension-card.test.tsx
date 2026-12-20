@@ -20,7 +20,35 @@ import { ExtensionCard, ExtensionCardListingBanner } from "../extension-card";
 import { ExtensionCard as SDKExtensionCard } from "../../../packages/sdk-ui/src/extension-card";
 import { Avatar, AvatarFallback } from "../ui/avatar";
 import { Avatar as SDKAvatar, AvatarFallback as SDKAvatarFallback } from "../../../packages/sdk-ui/src/ui/avatar";
+// The avatar is the stock shadcn file in the host and in the SDK
+// (cinatra#5902): the accent ground comes from the helper, as at each call site.
+import { avatarAccentProps } from "@/lib/user-avatar";
+import { avatarAccentProps as sdkAvatarAccentProps } from "../../../packages/sdk-ui/src/lib/user-avatar";
 import { compositeOver, contrastAgainst, contrastRatio, parseCssColor } from "@/lib/color-contrast";
+import { ACCENT_PALETTE } from "@/lib/extension-accent";
+import { PACK_MODES, seenAccent } from "@/lib/__tests__/accent-in-pack";
+
+/**
+ * The clay ground as a person sees it. The element names the two clay tokens
+ * (the palette holds no colour value, cinatra#5613). The retro pack gives
+ * them the approved rose and white pair in both modes, at 4.5 to 1 or more.
+ * The default pack gives them the stock grey pair; the palette guard
+ * (src/lib/__tests__/extension-accent-guard.test.ts) records its ratio.
+ */
+function expectClayPair(element: HTMLElement) {
+  expect(element.style.background).toBe(ACCENT_PALETTE.clay.bg);
+  expect(element.style.color).toBe(ACCENT_PALETTE.clay.fg);
+  for (const mode of PACK_MODES) {
+    expect(seenAccent("retro", mode, "clay")).toMatchObject({ bg: "#a2666d", fg: "#ffffff" });
+  }
+  for (const mode of PACK_MODES) {
+    const drawn = seenAccent("retro", mode, "clay");
+    expect(contrastAgainst(drawn.fg, drawn.bg), `retro ${mode}`).toBeGreaterThanOrEqual(4.5);
+    const grey = seenAccent("neutral", mode, "clay");
+    expect(grey.fg, `neutral ${mode}`).toBe(seenAccent("neutral", mode, "red").mark);
+    expect(grey.fg, `neutral ${mode}`).not.toBe(grey.bg);
+  }
+}
 
 const SquareEmblem = () => <svg data-testid="kind-emblem" />;
 
@@ -249,9 +277,7 @@ describe("ExtensionCard rose ground Source contract (cinatra#2851)", () => {
         (element) => element.style.background !== "" && element.textContent?.includes("Rose workspace"),
       );
       expect(band, "the real name belongs to the colored chip/listing banner").toBeDefined();
-      expect(band!.style.background).toBe("rgb(162, 102, 109)");
-      expect(band!.style.color).toBe("rgb(255, 255, 255)");
-      expect(contrastAgainst(band!.style.color, band!.style.background)).toBeGreaterThanOrEqual(4.5);
+      expectClayPair(band!);
       if (mode === "listing") {
         const byline = band!.querySelector<HTMLElement>('[data-testid="rose-byline"]');
         const name = band!.querySelector<HTMLElement>('[data-slot="extension-card-name"]');
@@ -299,7 +325,10 @@ beforeAll(async () => {
 
 function declaredWash(element: Element, palette: "cinatra" | "dark") {
   const matches: string[] = [];
-  for (const rule of accentCss.matchAll(/(\.bg[^{}]+)\s*\{/g)) {
+  // A rule counts only when the utility class starts its selector. A rule of
+  // the retro stylesheet that holds `.bg-primary` inside a longer selector is
+  // a rule for another component, and its cut selector text is not valid.
+  for (const rule of accentCss.matchAll(/^\s*(\.bg[^{}]+)\s*\{/gm)) {
     if (!element.matches(rule[1].trim())) continue;
     // Read the complete generated rule, including Tailwind's @supports
     // colour-mix override. This is a supported-declaration model, not paint.
@@ -342,16 +371,19 @@ describe("app-extensions §IV.3 — clay rest and navy hover in both palettes (c
     const panel = doc.querySelector<HTMLAnchorElement>('a[href="/agents/clay-agent"]')!;
     const name = panel.querySelector<HTMLElement>('[data-slot="extension-card-name"]')!;
     const byline = panel.querySelector<HTMLElement>('[data-testid="clay-byline"]')!;
-    expect(panel.style.background).toBe("rgb(162, 102, 109)");
-    expect(panel.style.color).toBe("rgb(255, 255, 255)");
+    expect(panel.style.background).toBe(ACCENT_PALETTE.clay.bg);
+    expect(panel.style.color).toBe(ACCENT_PALETTE.clay.fg);
+    // The two palettes of this test are the two modes of the retro pack.
+    const drawn = seenAccent("retro", palette === "dark" ? "dark" : "light", "clay");
+    expect(drawn).toMatchObject({ bg: "#a2666d", fg: "#ffffff" });
     expect(name.style.color).toBe("");
     expect(byline.style.color).toBe("");
     expect(name.className).not.toMatch(/\btext-(?:foreground|muted-foreground|background)\b/);
     const wash = panel.querySelector('[data-slot="extension-card-accent-hover"]')!;
     const ink = declaredWash(wash, palette);
     expect(ink).toEqual({ r: 21, g: 33, b: 58, a: 0.05 });
-    const background = parseCssColor(panel.style.background)!;
-    const white = parseCssColor(panel.style.color)!;
+    const background = parseCssColor(drawn.bg)!;
+    const white = parseCssColor(drawn.fg)!;
     expect(contrastRatio(white, background)).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(white, background)).toBeCloseTo(4.5, 1);
     expect(contrastRatio(white, compositeOver(ink, background))).toBeGreaterThanOrEqual(4.8);
@@ -377,7 +409,8 @@ describe("app-extensions §IV.3 — clay rest and navy hover in both palettes (c
     expect(doc.querySelector("a")).toBeNull();
     expect(doc.querySelector(".caller-card")).not.toBeNull();
     expect(doc.querySelector(".bg-muted.text-muted-foreground")).not.toBeNull();
-    expect(html).not.toContain("rgb(162, 102, 109)");
+    // A muted panel names no accent token: not the ground, the ink or the mark.
+    expect(html).not.toContain("--extension-accent-");
   });
 });
 
@@ -392,24 +425,22 @@ describe("SDK consumer ground Source contract (cinatra#2851)", () => {
     const band = Array.from(doc.querySelectorAll<HTMLElement>("[style]")).find(
       (element) => element.style.background !== "" && element.textContent?.includes("SDK clay workspace"));
     expect(band).toBeDefined();
-    expect(band!.style.background).toBe("rgb(162, 102, 109)");
-    expect(band!.style.color).toBe("rgb(255, 255, 255)");
-    expect(contrastAgainst(band!.style.color, band!.style.background)).toBeGreaterThanOrEqual(4.5);
+    expectClayPair(band!);
     expect(doc.querySelector('[data-slot="extension-card"]')?.getAttribute("data-accent")).toBe("clay");
   });
 
   it.each(["host", "SDK"] as const)("%s persisted avatar fallback inherits the approved ground and ordinary-text contrast", (consumer) => {
     const html = renderToStaticMarkup(consumer === "host"
-      ? <Avatar><AvatarFallback accent="clay">RP</AvatarFallback></Avatar>
-      : <SDKAvatar><SDKAvatarFallback accent="clay">RP</SDKAvatarFallback></SDKAvatar>);
+      ? <Avatar><AvatarFallback {...avatarAccentProps("clay")}>RP</AvatarFallback></Avatar>
+      : <SDKAvatar><SDKAvatarFallback {...sdkAvatarAccentProps("clay")}>RP</SDKAvatarFallback></SDKAvatar>);
     const doc: Document = new JSDOM(html).window.document;
     const fallback = doc.querySelector<HTMLElement>('[data-slot="avatar-fallback"]');
     expect(fallback).not.toBeNull();
     expect(fallback!.textContent).toBe("RP");
     expect(fallback!.getAttribute("data-accent")).toBe("clay");
-    expect(fallback!.style.background).toBe("rgb(162, 102, 109)");
-    expect(fallback!.style.color).toBe("rgb(255, 255, 255)");
-    expect(contrastAgainst(fallback!.style.color, fallback!.style.background)).toBeGreaterThanOrEqual(4.5);
-    expect(fallback!.className).not.toMatch(/\bbg-muted\b|\btext-muted-foreground\b/);
+    expectClayPair(fallback!);
+    // The fallback is the stock shadcn file: it keeps its stock classes, and
+    // the accent ground and ink are inline styles, which win against a class.
+    // The lines above read them.
   });
 });

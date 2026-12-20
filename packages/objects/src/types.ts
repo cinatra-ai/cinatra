@@ -1,5 +1,6 @@
 import type { ZodType } from "zod";
 import type { ArtifactUiManifest } from "@cinatra-ai/sdk-extensions/artifact-contract";
+import type { PublishedFieldDeclaration } from "./claims";
 
 // ---------------------------------------------------------------------------
 // Object categories
@@ -279,6 +280,14 @@ export type ObjectTypeDefinition<T = unknown> = {
    * per-org DB-claim arbitration.
    */
   dispositions?: TypeDispositions;
+  /**
+   * The published fields this type DECLARES (cinatra#6401): the fields of its
+   * rows a read returns as the record of where a row was published, read at
+   * registration from the `x-cinatra-published` keyword of the inline schema of
+   * the claim over a type the pack owns (`parseClaimPublishedFields` in
+   * `./claims`). Absent or empty: a read returns none.
+   */
+  publishedFields?: readonly PublishedFieldDeclaration[];
   /**
    * Optional function returning a stable identity key for dedup lookup before
    * Graphiti writes. Return `null` when the data has no natural identifier

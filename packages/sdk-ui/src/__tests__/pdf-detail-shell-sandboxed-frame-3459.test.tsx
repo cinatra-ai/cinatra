@@ -26,6 +26,8 @@ import { renderToStaticMarkup, renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 
 import * as shell from "../artifacts/pdf-detail-shell";
+import { cn } from "../lib/utils";
+import { buttonVariants } from "../ui/button";
 
 type FrameWindow = shell.PdfShellFrameWindow;
 
@@ -380,9 +382,9 @@ describe("the floor offers no download control where a download cannot work", ()
 // layout reading). specs/app-artifact-review.html §XI.4, the floor drawing:
 // straight under the target header, `border-top:1px solid var(--line)`,
 // `padding:22px 14px`, centred, the sentence and the control 10px apart; the
-// sentence `font-size:12px;color:var(--muted)`; the control `btn outline` at
-// `padding:5px 12px;font-size:12px`. No rounded, bordered panel around it - §IV
-// draws no nested body card.
+// sentence `font-size:12px;color:var(--muted)`; the control is the stock outline
+// button in the small size. No rounded, bordered panel around it - §IV draws no
+// nested body card.
 describe("the floor's drawing", () => {
   function drawnFloor(downloadHref: string | null = DOWNLOAD): HTMLElement {
     const host = document.createElement("div");
@@ -424,24 +426,16 @@ describe("the floor's drawing", () => {
     expect(classes).not.toContain("text-sm");
   });
 
-  it("draws the download as the outline button, at the floor's 12px and padding", () => {
+  it("draws the download as the stock outline button in the small size", () => {
     const link = drawnFloor().querySelector("button[data-action]");
     expect(link?.getAttribute("data-href")).toBe(DOWNLOAD);
+    expect(link?.getAttribute("data-slot")).toBe("button");
     const classes = classesOf(link);
-    for (const token of [
-      "inline-flex",
-      "items-center",
-      "border",
-      "border-line-strong",
-      "rounded-[7px]",
-      "bg-surface",
-      "text-foreground",
-      "px-3",
-      "py-[5px]",
-      "text-xs",
-      "font-medium",
-      "gap-[7px]",
-    ]) {
+    // The control is the stock button, so it carries the classes of the
+    // outline variant and the small size, and no class of its own.
+    const stock = cn(buttonVariants({ variant: "outline", size: "sm" })).split(/\s+/).filter(Boolean);
+    expect([...classes].sort()).toEqual([...stock].sort());
+    for (const token of ["inline-flex", "items-center", "border", "border-border", "bg-background", "h-7", "px-3", "font-medium"]) {
       expect(classes).toContain(token);
     }
     // A class no stylesheet defines draws a bare link at the body's size.

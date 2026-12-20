@@ -97,18 +97,20 @@ describe("the tab strip's indigo is a token that is indigo in both themes", () =
   it("--info is the SAME indigo in light and is still a saturated colour in dark", () => {
     expect(token(LIGHT, "info")).toBe("#364e81");
     // Dark restates it rather than aliasing it away.
-    expect(token(DARK, "info")).not.toBe(token(DARK, "accent"));
+    expect(token(DARK, "info")).not.toBe(token(DARK, "primary"));
   });
 
   /**
    * THE MEASUREMENT THAT NAMED THE DEFECT, kept as a test so the reasoning
    * cannot quietly stop being true. `--primary` is NOT usable as an indigo: the
-   * dark theme aliases it to the pale slate `--accent`, which is exactly what
-   * the dark tab strip measured.
+   * dark theme states it as a pale slate, which is exactly what the dark tab
+   * strip measured. `--accent` is the hover ground, so `--primary` does not
+   * read it.
    */
-  it("--primary is NOT indigo in the dark theme — it is the pale accent", () => {
+  it("--primary is NOT indigo in the dark theme: it is a pale slate of its own", () => {
     expect(token(LIGHT, "primary")).toBe("#364e81");
-    expect(token(DARK, "primary")).toBe(token(DARK, "accent"));
+    expect(token(DARK, "primary")).toBe("oklch(0.929 0.013 255.508)");
+    expect(token(DARK, "primary")).not.toBe(token(DARK, "accent"));
     expect(token(DARK, "primary")).not.toBe(token(DARK, "info"));
   });
 });
@@ -118,10 +120,11 @@ describe("the control ground the Code view's editor has to answer", () => {
     // If this rule is ever moved into a cascade layer, or stops being scoped to
     // the theme class, the display's own override can be re-read rather than
     // left as a rule nobody remembers the reason for.
-    // Since cinatra#4728 the light-mode scope is written as
-    // `:is(.cinatra, :where(:root:not([data-mode="dark"])))`, the specificity
-    // the `.cinatra` prefix had.
-    const LIGHT_SCOPE = ':is(.cinatra, :where(:root:not([data-mode="dark"])))';
+    // Since cinatra#4728 the light-mode scope is written with `:is()` and
+    // `:where()`, at the specificity the `.cinatra` prefix had. Since
+    // cinatra#5927 the scope also names the retro pack: the default pack
+    // shows the ground of the stock shadcn field.
+    const LIGHT_SCOPE = ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
     expect(CSS).toContain(`${LIGHT_SCOPE} textarea:not([data-slot="input-group-control"])`);
     const at = CSS.indexOf(`${LIGHT_SCOPE} textarea:not([data-slot="input-group-control"])`);
     const before = CSS.slice(0, at);

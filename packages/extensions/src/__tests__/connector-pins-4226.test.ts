@@ -19,10 +19,11 @@ function shaOf(entries: LockEntry[], packageName: string): string | undefined {
 }
 
 // cinatra#3828: the pin moved to the commit that carries the enforcing conformance caller; it still contains this change.
+// cinatra#5317: it moves again to the commit that declares the connector tool prefixes and connection.
 describe("the Drupal connector pin for the development-site leg (cinatra#4226)", () => {
   it("pins drupal-mcp-connector in the dev lock to a merged commit that contains its development-site leg", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/drupal-mcp-connector")).toBe(
-      "fd76f324851bbce60f7b47cf372fb4646415bd21",
+      "c4e74e01f3e3b2630b71e0a5d93a2310fcfa50a0",
     );
   });
 

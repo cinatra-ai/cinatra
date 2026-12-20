@@ -10,6 +10,10 @@ import * as conformanceRules from "../lib/conformance-rules.mjs";
 import * as gateModule from "../conformance-gate.mjs";
 import * as clientBundle from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 
+// A README that meets the README contract (rule readme.section-contract, cinatra#3828).
+const FIXTURE_README =
+  "# Fixture\n\nA made-up extension package for the tests of the shared conformance check. It reads nothing outside its own folder and does nothing when it runs.\n\n## Works with\n\n- The shared conformance check\n\n## Capabilities\n\n- Stands in for a real extension package\n- Carries only the files a test gives it\n";
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
 
@@ -46,7 +50,7 @@ const CLEAN_CONNECTOR_PKG = {
 function cleanConnectorFiles(overrides = {}) {
   return {
     "package.json": JSON.stringify({ ...CLEAN_CONNECTOR_PKG, ...overrides.pkg }, null, 2),
-    "README.md": "# Fixture Connector\n",
+    "README.md": FIXTURE_README,
     "src/index.ts": overrides.index ?? 'export {};\n',
     "src/register.ts":
       overrides.register ??
@@ -185,7 +189,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
         null,
         2,
       ),
-      "README.md": "# Fixture Artifact\n",
+      "README.md": FIXTURE_README,
       "src/index.ts": "export {};\n",
     });
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
@@ -213,7 +217,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
         null,
         2,
       ),
-      "README.md": "# Fixture Artifact\n",
+      "README.md": FIXTURE_README,
       "src/index.ts": "export {};\n",
     });
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
@@ -343,7 +347,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
         null,
         2,
       ),
-      "README.md": "# Fixture Agent\n",
+      "README.md": FIXTURE_README,
       "src/index.ts": "export {};\n",
     });
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
@@ -390,7 +394,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
         null,
         2,
       ),
-      "README.md": "# Fixture Agent\n",
+      "README.md": FIXTURE_README,
       "src/index.ts": "export {};\n",
       "cinatra/oas.json": JSON.stringify({ ok: true }),
       "agent.json": JSON.stringify({ formatVersion: 1 }),
@@ -416,7 +420,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
         files: pkgFiles,
         cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
       }),
-      "README.md": "# Fixture Agent\n",
+      "README.md": FIXTURE_README,
       ...files,
     });
   const VALID_ASSISTANT_CONFIG = {
@@ -625,7 +629,7 @@ function artifactUiFixture({
   };
   const out = {
     "package.json": JSON.stringify(pkg, null, 2),
-    "README.md": "# Fixture Artifact\n",
+    "README.md": FIXTURE_README,
     "src/index.ts": "export {};\n",
   };
   if (withEntryFile) out[entryFile] = "export default function R() { return null; }\n";
@@ -1131,7 +1135,8 @@ describe("conformance-gate — cinatra.artifact.ui (fail-closed at publish)", ()
     // The generator computes `exportsKey = "./" + entry-without-extension` and
     // refuses to generate without it; the gate must demand the same string, or
     // a package could pass publish and break the build.
-    const gateSrc = readFileSync(resolve(REPO_ROOT, "scripts/extensions/conformance-gate.mjs"), "utf8");
+    // The manifest rules live in the shared rules since cinatra#5421 (the install road runs them too).
+    const gateSrc = readFileSync(resolve(REPO_ROOT, "scripts/extensions/lib/conformance-rules.mjs"), "utf8");
     const genSrc = readFileSync(
       resolve(REPO_ROOT, "scripts/extensions/generate-extension-manifest.mjs"),
       "utf8",
@@ -1486,6 +1491,49 @@ describe("conformance-gate — cinatra.llmProvider derivation + leaf parity (cin
   });
 });
 
+// cinatra#5317: the fields a connector declares about its tools and its
+// connection, cinatra.connectionKeys (ABI 2.12.0) among them, are judged in a
+// connector's own repository by the rule the generator and the install road use.
+function connectorDeclaring(fields) {
+  return cleanConnectorFiles({ pkg: { cinatra: { ...CLEAN_CONNECTOR_PKG.cinatra, ...fields } } });
+}
+const connectionFieldDetails = (result) =>
+  result.blocking.filter((f) => f.rule === "manifest.connector-connection-fields").map((f) => f.detail);
+
+describe("conformance-gate — the declared connection fields of a connector (cinatra#5317)", () => {
+  it("a connector that declares its connection fields and keys conforms", () => {
+    const pkgDir = writeFixture(
+      connectorDeclaring({ mcpPrimitivePrefixes: ["probe_"], connectionConfigurationOnly: false, connectionKeys: ["probeMail", "probeMailOauth"] }),
+    );
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    expect(connectionFieldDetails(result)).toEqual([]);
+    expect(result.conform).toBe(true);
+    rmSync(pkgDir, { recursive: true, force: true });
+  });
+
+  it("flags connection keys that are not a list of unique non-empty strings, with the shared sentence", () => {
+    for (const [connectionKeys, sentence] of [
+      ["probeMail", 'cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is "probeMail".'],
+      [["probeMail", ""], 'cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is ["probeMail",""].'],
+      [["probeMail", "probeMail"], 'cinatra.connectionKeys must name each key once; it is ["probeMail","probeMail"].'],
+    ]) {
+      const pkgDir = writeFixture(connectorDeclaring({ connectionKeys }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(result.conform).toBe(false);
+      expect(connectionFieldDetails(result)).toEqual([sentence]);
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+  });
+
+  it("flags a wrong value of the other declared fields too", () => {
+    const pkgDir = writeFixture(connectorDeclaring({ mcpPrimitivePrefixes: "probe_" }));
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    expect(result.conform).toBe(false);
+    expect(connectionFieldDetails(result)).toHaveLength(1);
+    rmSync(pkgDir, { recursive: true, force: true });
+  });
+});
+
 describe("conformance-gate — cinatra.llmProvider (optional; fail-closed at publish)", () => {
   it("a connector with NO llmProvider block is unaffected (optional — the current fleet state)", () => {
     const pkgDir = writeFixture(cleanConnectorFiles());
@@ -1583,6 +1631,42 @@ describe("conformance-gate — cinatra.llmProvider (optional; fail-closed at pub
     expect(result.conform).toBe(false);
     expect(llmProviderBlockingRules(result)).toContain("manifest.llm-provider-extraneous-key");
     rmSync(pkgDir, { recursive: true, force: true });
+  });
+
+  // cinatra#5112: the optional skill delivery transport.
+  it("derives the transport names from the leaf, never a re-listed copy", () => {
+    const leafSrc = readFileSync(
+      join(REPO_ROOT, "packages/sdk-extensions/src/llm-provider-contract.ts"),
+      "utf8",
+    );
+    for (const name of UI_RULES.llmSkillDeliveryTransports) {
+      expect(leafSrc).toContain(`"${name}"`);
+    }
+    expect([...UI_RULES.llmSkillDeliveryTransports].sort()).toEqual([
+      "hosted_shell",
+      "provider_container",
+      "system_prompt_inline",
+    ]);
+  });
+
+  it("accepts each declared transport name, with no finding", () => {
+    for (const skillDeliveryTransport of UI_RULES.llmSkillDeliveryTransports) {
+      const pkgDir = writeFixture(connectorWithLlmProvider({ ...validLlmProvider, skillDeliveryTransport }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(llmProviderBlockingRules(result)).toEqual([]);
+      expect(result.conform).toBe(true);
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+  });
+
+  it("flags a transport outside the names, and a transport that is not a string", () => {
+    for (const skillDeliveryTransport of ["made_up_transport", 7]) {
+      const pkgDir = writeFixture(connectorWithLlmProvider({ ...validLlmProvider, skillDeliveryTransport }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(result.conform).toBe(false);
+      expect(llmProviderBlockingRules(result)).toEqual(["manifest.llm-provider-skill-delivery-transport"]);
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
   });
 
   it("flags a missing required capability key", () => {
@@ -1831,7 +1915,7 @@ function kindLogoFixture(kind, { logo, extraCinatra = {} } = {}) {
       null,
       2,
     ),
-    "README.md": `# Fixture ${kind}\n`,
+    "README.md": FIXTURE_README,
     "src/index.ts": "export {};\n",
     "logo.svg": FIXTURE_LOGO_SVG,
   };
@@ -2077,7 +2161,7 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
         files: ["cinatra"],
         cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
       }),
-      "README.md": "# Fixture Assistant\n",
+      "README.md": FIXTURE_README,
       "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }),
     });
     const run = spawnSync(
@@ -2102,7 +2186,7 @@ describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
   const fixture = (kind) =>
     writeFixture({
       "package.json": JSON.stringify({ name: `@example-org/made-up-${kind}`, version: "0.0.1", license: "Apache-2.0", files: ["src"], cinatra: { kind, apiVersion: "cinatra.ai/v1", dependencies: [] } }),
-      "README.md": "# Made up\n",
+      "README.md": FIXTURE_README,
       "src/view.tsx": SCREEN,
     });
   const sparseRun = (kind, withParser) => {

@@ -95,6 +95,9 @@ import step_snapshot as _step_snapshot
 # in the image; see regenerate_segment.py for the contract).
 import regenerate_segment as _regenerate_segment
 
+# cinatra#5989: the paused conversation of a waiting run, kept by the host.
+import waiting_conversation as _waiting_conversation
+
 try:  # pragma: no cover — exercised inside the Docker image only
     from wayflowcore.agentserver import A2AServer  # type: ignore[import-not-found]
     from wayflowcore.agentspec import AgentSpecLoader  # type: ignore[import-not-found]
@@ -190,11 +193,13 @@ CINATRA_PUBLISH_DECISION_MESSAGE_KEY = "__cinatra_publish_decision__"
 #: src/lib/agent-run-token.ts (a cross-language ABI with no shared import).
 CINATRA_ANSWER_MESSAGE_KEY = "__cinatra_answer__"
 
-#: cinatra#5989: the data-part key and the one code of a refused answer, read by
-#: the host's handler (packages/agents/src/execution.ts refusedAnswerReason).
-#: MUST equal CINATRA_TASK_REFUSAL_SENTINEL and CONVERSATION_UNKNOWN_REFUSAL there.
+#: cinatra#5989: the data-part key and the two codes of a refused answer, read by
+#: the host (src/lib/agent-run-token.ts refusedAnswerReason).
+#: MUST equal CINATRA_TASK_REFUSAL_SENTINEL, CONVERSATION_UNKNOWN_REFUSAL and
+#: FLOW_CHANGED_REFUSAL there.
 CINATRA_TASK_REFUSAL_SENTINEL = "__cinatra_task_refusal__"
 CONVERSATION_UNKNOWN_REFUSAL = "conversation_unknown"
+FLOW_CHANGED_REFUSAL = "flow_changed"
 
 
 def _is_answer_message(message: Any) -> bool:
@@ -209,7 +214,7 @@ def _is_answer_message(message: Any) -> bool:
     return isinstance(metadata, dict) and metadata.get(CINATRA_ANSWER_MESSAGE_KEY) is True
 
 
-def _conversation_unknown_refusal(task_id: str) -> Dict[str, Any]:
+def _answer_refusal(task_id: str, code: str) -> Dict[str, Any]:
     """The one agent message a refused answer's task is stored with (cinatra#5989)."""
     return {
         "kind": "message",
@@ -218,7 +223,7 @@ def _conversation_unknown_refusal(task_id: str) -> Dict[str, Any]:
         "parts": [
             {
                 "kind": "data",
-                "data": {CINATRA_TASK_REFUSAL_SENTINEL: CONVERSATION_UNKNOWN_REFUSAL},
+                "data": {CINATRA_TASK_REFUSAL_SENTINEL: code},
             }
         ],
     }
@@ -877,7 +882,7 @@ _HOST_ROUTE_WRITTEN_URLS: Dict[str, str] = {
 #: The paths of those routes, lower case, for `_resolved_path`.
 _HOST_ROUTE_PATHS = frozenset(
     url.replace("{{CINATRA_BASE_URL}}", "").lower() for url in _HOST_ROUTE_WRITTEN_URLS
-)
+) | {_waiting_conversation.HOST_PATH}  # cinatra#5989: the service's own call, never a flow's
 
 #: The written `url` of each ApiNode id of the flow text being loaded (set by
 #: `_load_flow_text` around the load only). An id whose nodes write different
@@ -1098,6 +1103,8 @@ async def _load_waiting_conversation(load: Awaitable[Any], assistant: Any) -> An
     url the MOUNTED flow wrote for its id, never one from the stored text, and
     only when its own `url` is still that text with the base URL fill
     (`_record_written_url`); any other step records that it has none.
+    The text never holds a step's `sensitive_headers` either: each step gets the
+    mounted flow's again (cinatra#5989).
     """
     built: List[Any] = []
     mark = _REBUILT_API_CALL_STEPS.set(built)
@@ -1108,7 +1115,44 @@ async def _load_waiting_conversation(load: Awaitable[Any], assistant: Any) -> An
     written = getattr(assistant, "_cinatra_written_api_node_urls", None) or {}
     for step in built:
         _record_written_url(step, written.get(getattr(step, "id", None)))
+    if built:
+        sensitive = _waiting_conversation.sensitive_headers_by_step(
+            assistant, _substitute_placeholders
+        ) or {}
+        for step in built:
+            if getattr(step, "id", None) in sensitive:
+                step.sensitive_headers = dict(sensitive[step.id])
     return conversation
+
+
+async def _take_waiting_conversation(
+    assistant: Any, conversation: Any, tools_dict: Dict[str, Any], task: Dict[str, Any]
+) -> Tuple[Any, str]:
+    """An answer arrived: take the run's conversation from the host, whether or
+    not this process still knows it, so it is kept only while the run waits
+    (cinatra#5989). Return the conversation to go on in (this process's own when
+    it has one) and the refusal code when there is none."""
+    outcome, text = await _waiting_conversation.take(
+        assistant,
+        run_token=_WAYFLOW_RUN_TOKEN.get(),
+        context_id=task.get("context_id", "") or "",
+        task_id=str(task["id"]),
+    )
+    if conversation is not None or text is None:
+        return conversation, (
+            FLOW_CHANGED_REFUSAL if outcome == "changed" else CONVERSATION_UNKNOWN_REFUSAL
+        )
+    try:
+        conversation = await _load_waiting_conversation(
+            _waiting_conversation.load(text, tools_dict), assistant
+        )
+    except Exception as exc:
+        # The type only: a load error's message can quote the conversation.
+        print(
+            f"[agent_loader] kept conversation not loaded "
+            f"({type(exc).__name__}) task={task['id']}"
+        )
+    return conversation, CONVERSATION_UNKNOWN_REFUSAL
 
 
 def _resolved_path(url: str) -> Optional[str]:
@@ -2110,11 +2154,18 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                     self.assistant,
                 )
 
+            _refusal_code = CONVERSATION_UNKNOWN_REFUSAL
+            if _segment_request is None and _is_answer_message(params.get("message")):
+                conversation, _refusal_code = await _take_waiting_conversation(
+                    self.assistant, conversation, tools_dict, task
+                )
+
             # cinatra#5989: an ANSWER (the host marks every resume) for a context
-            # this runtime has no conversation for is refused here, before
-            # anything below could start the flow from its beginning: the
-            # runtime restarted, or the agent was installed again, while the run
-            # waited, and its conversation lived only in memory. The task is
+            # neither this runtime nor the host has a conversation for is refused
+            # here, before anything below could start the flow from its
+            # beginning: the runtime restarted, or the agent was installed
+            # again, while the run waited, and its conversation was not kept, or
+            # the flow that asked is not the one mounted now. The task is
             # stored failed with one agent message carrying the refusal code; the
             # host turns that into the run's failure reason. ONLY "no
             # conversation" is refused: a conversation that exists but is not
@@ -2135,7 +2186,7 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                 await self.storage.update_task(
                     task["id"],
                     state="failed",
-                    new_messages=[_conversation_unknown_refusal(str(task["id"]))],
+                    new_messages=[_answer_refusal(str(task["id"]), _refusal_code)],
                 )
                 return
 
@@ -2331,6 +2382,18 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                 if _snap_recorder is not None:
                     _step_snapshot.attach_step_snapshots(
                         new_a2a_messages, _snap_recorder.snapshots(), str(task["id"])
+                    )
+
+                # cinatra#5989: the host keeps the conversation of a run that
+                # stops at a question, before anyone can answer it.
+                if _segment_request is None and task_state == "input-required":
+                    await _waiting_conversation.keep(
+                        self.assistant,
+                        conversation,
+                        run_token=_run_token or "",
+                        context_id=task.get("context_id", "") or "",
+                        task_id=str(task["id"]),
+                        fill=_substitute_placeholders,
                     )
 
                 # cinatra#4264 B1b: a segment's conversation holds the
@@ -4368,7 +4431,7 @@ class MountedAgent:
         self.fingerprint = fingerprint
         self.server = server
         self.sub_app = sub_app
-        self.stack: Optional[contextlib.AsyncExitStack] = None
+        self.stack: Optional["_AgentLifespan"] = None
         self.mount = mount
         self.selected_source_binding = selected_source_binding
         # cinatra#1194 — mount-time context-subflow injection sidecar. When the
@@ -5002,6 +5065,76 @@ class PublishGateError(ValueError):
     """A publishing-step declaration the loader refuses to mount."""
 
 
+# cinatra#6415 — a step its agent declared optional (`metadata.cinatra.optional`).
+# The compiler checks the declaration (checkOptionalSteps in packages/agents/src/validate-oas-runtime-invariants.ts);
+# the loader will wrap such a step in the runtime library's catch node (stage
+# 2), using ids and keys with this prefix. Until then it refuses to mount a
+# flow that declares one, so no agent can declare it and silently keep the
+# stop-the-run behaviour.
+OPTIONAL_STEP_ID_PREFIX = "cinatra_optional_"
+_CATCH_NODE_KINDS = ("PluginCatchExceptionNode", "CatchExceptionNode")
+
+
+class OptionalStepError(ValueError):
+    """An optional-step declaration, or a catch construct, the loader refuses to mount."""
+
+
+def _refuse_optional_steps(doc: Any, label: str) -> None:
+    """cinatra#6415 stage 1 — refuse what only the loader's wrapping may write,
+    and every optional-step declaration, before anything else reads the flow.
+
+    Reached only through `_NESTING_KEYS` (a step's payload is never read). Raises
+    `OptionalStepError` with
+      - OPTIONAL_RESERVED: a catch node of the runtime library
+        (PluginCatchExceptionNode, CatchExceptionNode) or an id or a
+        `$referenced_components` key with the reserved prefix (the compiler's
+        OAS-RUNTIME-018);
+      - OPTIONAL_NOT_YET_SUPPORTED: a component that carries
+        `metadata.cinatra.optional` (stage 2 wraps it; until then the flow
+        does not mount).
+    The text names node ids only. Changes nothing.
+    """
+
+    def walk(node: Any, name: Optional[str]) -> None:
+        if isinstance(node, list):
+            for value in node:
+                walk(value, None)
+            return
+        if not isinstance(node, dict):
+            return
+        cid = node.get("id")
+        who = _quote_node_id(name if name is not None else cid)
+        if node.get("component_type") in _CATCH_NODE_KINDS:
+            raise OptionalStepError(
+                f"{label}: OPTIONAL_RESERVED: node {who} is a catch node of the runtime "
+                f"library; a flow does not write one (declare metadata.cinatra.optional on the step)"
+            )
+        for candidate in (name, cid):
+            if isinstance(candidate, str) and candidate.startswith(OPTIONAL_STEP_ID_PREFIX):
+                raise OptionalStepError(
+                    f"{label}: OPTIONAL_RESERVED: node {_quote_node_id(candidate)} uses the "
+                    f"reserved prefix {OPTIONAL_STEP_ID_PREFIX!r}"
+                )
+        meta = node.get("metadata")
+        cinatra = meta.get("cinatra") if isinstance(meta, dict) else None
+        if isinstance(cinatra, dict) and "optional" in cinatra:
+            raise OptionalStepError(
+                f"{label}: OPTIONAL_NOT_YET_SUPPORTED: node {who} declares "
+                f"metadata.cinatra.optional; this runtime does not run optional steps yet, "
+                f"so the flow does not mount"
+            )
+        for key in _NESTING_KEYS:
+            child = node.get(key)
+            if key == "$referenced_components":
+                if isinstance(child, dict):
+                    for entry_name, entry in child.items():
+                        walk(entry, entry_name if isinstance(entry_name, str) else None)
+            else:
+                walk(child, None)
+
+    walk(doc, None)
+
+
 def _quote_node_id(value: Any) -> str:
     """A node id for an error or log text: repr-escaped (one line), cut at 120."""
     if not isinstance(value, str):
@@ -5370,6 +5503,9 @@ def _mount_one_sync(
     composed_sha256: Optional[str] = None
     injection_report: List[Dict[str, Any]] = []
     parsed_doc = json.loads(raw_text)
+    # cinatra#6415 — refuse an optional-step declaration (stage 1) and any catch
+    # construct the flow wrote itself, before any pass reads the document.
+    _refuse_optional_steps(parsed_doc, label)
     if isinstance(parsed_doc, dict):
         composed_doc, injection_report = inject_context_subflows(parsed_doc, label)
         if injection_report:
@@ -5548,142 +5684,119 @@ def _mount_one_sync(
     )
 
 
-class _LifecycleLane:
-    """Single-task owner for all child A2AApp lifespan enter/exit operations.
+class _AgentLifespan:
+    """One agent's child A2AApp lifespan, held open by a task of its own.
 
-    Why this exists:
-        wayflowcore's A2AApp lifespan uses anyio internally. anyio binds
-        cancel scopes to the task that enters them — exiting from a
-        different task raises
-        `RuntimeError: Attempted to exit cancel scope in a different task`.
-        A naive design (enter from request handler task, defer close to a
-        new asyncio.create_task) hits this. We funnel all enters and exits
-        through ONE long-lived task so every cancel scope is opened and
-        closed in the same task.
-
-    Public surface:
-        - await lane.start()           — spawn the worker
-        - await lane.enter(agent)      — open the lifespan; agent.stack set on success
-        - await lane.exit(agent)       — close the lifespan; agent.stack set to None
-        - await lane.shutdown()        — close any remaining stacks (parent shutdown)
-
-    Errors from enter/exit propagate to the caller via the result Future.
+    The lifespan is entered and exited inside `_hold`, so every anyio cancel
+    scope it opens (the task manager's, the worker's task group) is opened and
+    closed in that one task, and no other agent's scope is ever nested in it.
     """
 
-    _SENTINEL_SHUTDOWN = object()
+    def __init__(self, agent: "MountedAgent") -> None:
+        self._agent = agent
+        self._opened: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._release = asyncio.Event()
+        self._task: Optional[asyncio.Task] = None
+
+    async def open(self) -> None:
+        """Enter the lifespan; raises what entering it raised.
+
+        The task starts from an empty context, so no value of the request that
+        mounted the agent (a reload) reaches the worker that runs its tasks."""
+        self._task = asyncio.create_task(self._hold(), context=contextvars.Context())
+        await self._opened
+
+    async def close(self) -> None:
+        """Exit the lifespan; raises what exiting it raised."""
+        self._release.set()
+        if self._task is not None:
+            await self._task
+
+    async def _hold(self) -> None:
+        try:
+            async with self._agent.sub_app.router.lifespan_context(
+                self._agent.sub_app
+            ):
+                self._opened.set_result(None)
+                await self._release.wait()
+        except BaseException as exc:
+            if self._opened.done():
+                raise
+            if isinstance(exc, asyncio.CancelledError):
+                self._opened.cancel()
+                raise
+            self._opened.set_exception(exc)
+
+
+class _LifecycleLane:
+    """Owner of all child A2AApp lifespans.
+
+    Why each agent has its own task:
+        wayflowcore's A2AApp lifespan opens anyio cancel scopes (the task
+        manager and the worker's task group). anyio binds a cancel scope to
+        the task that enters it, and a task's scopes must be exited in the
+        reverse order of their entry: exiting one from another task raises
+        `RuntimeError: Attempted to exit cancel scope in a different task`,
+        and exiting one while a scope entered after it in the same task is
+        still open raises `Attempted to exit a cancel scope that isn't the
+        current tasks's current cancel scope` and cancels the scopes entered
+        after it. Agents are closed in any order (an agent is upgraded or
+        removed while agents mounted after it stay), so the lifespans of all
+        agents held in ONE task closed every agent mounted after the closed
+        one: their task managers stopped and each of them answered
+        `TaskManager was not properly initialized.` (500). Each lifespan is
+        therefore entered and exited in a task of its own (`_AgentLifespan`).
+
+    Public surface:
+        - await lane.start()           — accept enters
+        - await lane.enter(agent)      — open the lifespan; agent.stack set on success
+        - await lane.exit(agent)       — close the lifespan; agent.stack set to None
+        - await lane.shutdown()        — close any remaining lifespans (parent shutdown)
+
+    Errors from enter/exit propagate to the caller.
+    """
 
     def __init__(self) -> None:
-        self._queue: Optional[asyncio.Queue] = None
-        self._task: Optional[asyncio.Task] = None
-        # Stacks are tracked by IDENTITY of the MountedAgent object, not by
+        self._started = False
+        # Lifespans are tracked by IDENTITY of the MountedAgent object, not by
         # label. Two MountedAgents for the same label (the "changed" reload
-        # path) get independent stack records, so closing the prior agent's
-        # stack never reaches into the new agent's stack.
-        self._stacks: Dict[int, contextlib.AsyncExitStack] = {}
+        # path) get independent records, so closing the prior agent's
+        # lifespan never reaches into the new agent's.
+        self._stacks: Dict[int, _AgentLifespan] = {}
 
     async def start(self) -> None:
-        if self._task is not None:
-            return
-        self._queue = asyncio.Queue()
-        ready = asyncio.Event()
-        self._task = asyncio.create_task(self._run(ready))
-        await ready.wait()
+        self._started = True
 
     async def shutdown(self) -> None:
-        if self._task is None or self._queue is None:
+        if not self._started:
             return
-        fut: asyncio.Future = asyncio.get_running_loop().create_future()
-        await self._queue.put(("shutdown", None, fut))
-        await fut
-        await self._task
-        self._task = None
-        self._queue = None
+        self._started = False
+        # Close every remaining lifespan in reverse insertion order.
+        for stack_key in list(self._stacks.keys())[::-1]:
+            stack = self._stacks.pop(stack_key, None)
+            if stack is None:
+                continue
+            try:
+                await stack.close()
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f"[agent_loader] lane shutdown: close failed "
+                    f"for {stack_key}: {type(exc).__name__}: {exc}"
+                )
 
     async def enter(self, agent: "MountedAgent") -> None:
-        await self._dispatch("enter", agent)
+        if not self._started:
+            raise RuntimeError("_LifecycleLane not started")
+        stack = _AgentLifespan(agent)
+        await stack.open()
+        self._stacks[id(agent)] = stack
+        agent.stack = stack
 
     async def exit(self, agent: "MountedAgent") -> None:
-        await self._dispatch("exit", agent)
-
-    async def _dispatch(self, op: str, agent: "MountedAgent") -> None:
-        if self._queue is None:
-            raise RuntimeError("_LifecycleLane not started")
-        fut: asyncio.Future = asyncio.get_running_loop().create_future()
-        await self._queue.put((op, agent, fut))
-        await fut
-
-    async def _run(self, ready: asyncio.Event) -> None:
-        assert self._queue is not None
-        ready.set()
-        try:
-            while True:
-                op, agent, fut = await self._queue.get()
-                if op == "shutdown":
-                    # Close every remaining stack in reverse insertion order.
-                    for stack_key in list(self._stacks.keys())[::-1]:
-                        stack = self._stacks.pop(stack_key, None)
-                        if stack is None:
-                            continue
-                        try:
-                            await stack.aclose()
-                        except Exception as exc:  # noqa: BLE001
-                            print(
-                                f"[agent_loader] lane shutdown: aclose failed "
-                                f"for {stack_key}: {type(exc).__name__}: {exc}"
-                            )
-                    if not fut.done():
-                        fut.set_result(None)
-                    return
-                if op == "enter":
-                    try:
-                        stack = contextlib.AsyncExitStack()
-                        child_ctx = agent.sub_app.router.lifespan_context(
-                            agent.sub_app
-                        )
-                        await stack.enter_async_context(child_ctx)
-                        # Key by agent identity, not label, so two
-                        # MountedAgents for the same label (changed reload
-                        # path) get independent records.
-                        self._stacks[id(agent)] = stack
-                        agent.stack = stack
-                        if not fut.done():
-                            fut.set_result(None)
-                    except BaseException as exc:
-                        # Cleanup any partial stack.
-                        try:
-                            await stack.aclose()  # type: ignore[possibly-undefined]
-                        except Exception:
-                            pass
-                        if not fut.done():
-                            fut.set_exception(exc)
-                elif op == "exit":
-                    try:
-                        stack = self._stacks.pop(id(agent), None)
-                        if stack is not None:
-                            await stack.aclose()
-                        agent.stack = None
-                        if not fut.done():
-                            fut.set_result(None)
-                    except Exception as exc:  # noqa: BLE001
-                        if not fut.done():
-                            fut.set_exception(exc)
-                else:
-                    if not fut.done():
-                        fut.set_exception(
-                            RuntimeError(f"_LifecycleLane: unknown op {op!r}")
-                        )
-        except asyncio.CancelledError:
-            # Parent shutdown without graceful drain — close remaining stacks
-            # best-effort still inside this task.
-            for stack_key in list(self._stacks.keys())[::-1]:
-                stack = self._stacks.pop(stack_key, None)
-                if stack is None:
-                    continue
-                try:
-                    await stack.aclose()
-                except Exception:
-                    pass
-            raise
+        stack = self._stacks.pop(id(agent), None)
+        agent.stack = None
+        if stack is not None:
+            await stack.close()
 
 
 async def _enter_lifespan(lane: _LifecycleLane, agent: "MountedAgent") -> None:
@@ -5702,8 +5815,9 @@ async def _deferred_close_via_lane(
     """Sleep then ask the lane to exit each agent's lifespan.
 
     Used after a reload route swap so in-flight requests against the
-    now-replaced sub-app can complete cleanly. All actual stack closes
-    happen in the lane task, avoiding the cross-task cancel-scope error.
+    now-replaced sub-app can complete cleanly. Each lifespan is
+    closed in the task that opened it (`_AgentLifespan`), avoiding the
+    cross-task and out-of-order cancel-scope errors.
     """
     try:
         await asyncio.sleep(delay_seconds)
@@ -5970,8 +6084,8 @@ class MountedAgentRegistry:
             ).isoformat()
 
             # Schedule deferred cleanup AFTER the swap so old mounts are no
-            # longer reachable from new requests. The lane runs the actual
-            # aclose() in its own task (avoids cross-task cancel-scope error).
+            # longer reachable from new requests. Each lifespan is closed in
+            # the task that opened it (`_AgentLifespan`).
             if agents_to_close:
                 asyncio.create_task(
                     _deferred_close_via_lane(

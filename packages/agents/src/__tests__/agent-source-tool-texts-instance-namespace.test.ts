@@ -5,6 +5,8 @@
  * join sites in ../mcp/handlers). The texts a model reads about these tools
  * must say so, and must not name a fixed folder that the code does not use.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 
@@ -58,5 +60,42 @@ describe("source tool texts name the instance namespace folder", () => {
         "the vendor segment this instance publishes under",
       );
     }
+  });
+});
+
+// Every tool of the source pipelines, including the ones that only take a slug.
+const SLUG_TOOLS = Object.keys(AGENT_BUILDER_TOOL_META).filter((n) =>
+  /^(agent|artifact|skill)_source_/.test(n),
+);
+
+describe("source tool texts name no stale folder or issue (cinatra#6312)", () => {
+  it("no text of a source tool says 'under agents/'", () => {
+    expect(SLUG_TOOLS.length).toBeGreaterThan(0);
+    for (const tool of SLUG_TOOLS) {
+      for (const { where, text } of textsOf(tool)) {
+        expect(text, where).not.toMatch(/under agents\//);
+      }
+    }
+  });
+
+  it("the handlers' errors name the instance namespace folder, not cinatra-ai/<slug>, and cite no #162", () => {
+    const src = readFileSync(join(__dirname, "..", "mcp", "handlers.ts"), "utf-8");
+    expect(src).not.toMatch(/not found: cinatra-ai\//);
+    expect(src).not.toMatch(/not found: agents\//);
+    expect(src).not.toMatch(/#162\b/);
+    expect(src).not.toContain("SDK-P0");
+    expect(src).toContain(
+      "package not found: extensions/<instance namespace>/${packageSlug}",
+    );
+  });
+
+  it("the connector refusal names the open connector issues and does not call artifacts declarative only", () => {
+    const src = readFileSync(join(__dirname, "..", "mcp", "handlers.ts"), "utf-8");
+    const start = src.indexOf("Connector authoring is not available");
+    expect(start).toBeGreaterThan(-1);
+    const refusal = src.slice(start, src.indexOf('",', start));
+    expect(refusal).toContain("cinatra#5546");
+    expect(refusal).toContain("cinatra#5574");
+    expect(refusal.toLowerCase()).not.toContain("declarative");
   });
 });

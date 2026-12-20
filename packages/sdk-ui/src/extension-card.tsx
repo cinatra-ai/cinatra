@@ -178,7 +178,7 @@ function ExtensionCardChip({
   indicator?: ExtensionIndicator;
   badges?: React.ReactNode;
 }) {
-  const { bg, fg } = ACCENT_PALETTE[accentColor];
+  const { bg, fg, mark } = ACCENT_PALETTE[accentColor];
   return (
     <div
       className="flex min-h-[150px] flex-col justify-between gap-3 p-[18px]"
@@ -188,7 +188,7 @@ function ExtensionCardChip({
         {/* Emblem badge — white pill, fixed 42px circle */}
         <span
           className="inline-grid h-[42px] w-[42px] shrink-0 place-items-center rounded-full bg-surface-strong shadow-sm"
-          style={{ color: bg }}
+          style={{ color: mark }}
         >
           {emblem}
         </span>
@@ -240,7 +240,7 @@ export function ExtensionCardListingBanner({
   badges?: React.ReactNode;
   className?: string;
 }) {
-  const { bg, fg } = ACCENT_PALETTE[accentColor];
+  const { bg, fg, mark } = ACCENT_PALETTE[accentColor];
   return (
     <div
       data-slot="extension-card-banner"
@@ -253,7 +253,7 @@ export function ExtensionCardListingBanner({
       <span
         data-slot="extension-card-icon"
         className="grid h-[46px] w-[46px] shrink-0 place-items-center overflow-hidden rounded-[11px] bg-surface-strong shadow-sm"
-        style={{ color: bg }}
+        style={{ color: mark }}
       >
         {iconUrl ? (
           // An arbitrary remote marketplace asset host; a sanitized hosted asset

@@ -330,6 +330,8 @@ export type PublishAgentPackageResult = {
   registryUrl: string;
   published: boolean;
   alreadyPublished: boolean;
+  /** cinatra#6316: the sha512 SRI of the tarball this call published (absent when nothing was published). */
+  integrity?: string;
 };
 
 type RegistryPackument = {
@@ -414,10 +416,18 @@ async function registryJson<T>(
 // must not refuse a republish that this function would classify as
 // `alreadyPublished`, because that publish writes nothing and never reaches the
 // DB claim. One oracle, one definition — the preflight asks THIS.
-export async function isVersionPublished(config: VerdaccioConfig, packageName: string, version: string): Promise<boolean> {
+export async function isVersionPublished(
+  config: VerdaccioConfig,
+  packageName: string,
+  version: string,
+  opts: { signal?: AbortSignal } = {},
+): Promise<boolean> {
   // Single packument fetch — eliminates the TOCTOU race from two sequential calls.
   try {
-    const packument = (await pacote.packument(packageName, pacoteOptions(config, { fullMetadata: true }))) as RegistryPackument;
+    const packument = (await pacote.packument(
+      packageName,
+      pacoteOptions(config, { fullMetadata: true, ...(opts.signal ? { signal: opts.signal } : {}) }),
+    )) as RegistryPackument;
     return Boolean(packument.versions?.[version]);
   } catch (error) {
     const status = (error as { statusCode?: number; code?: string }).statusCode;
@@ -534,6 +544,15 @@ export async function publishAgentPackageFromGitDir(
   input: {
     agentDir: string;
     changelog?: string | null;
+    /** cinatra#6332 — the build of an agent proposal: the dist-tag the version
+     *  is published under (default `latest`; a proposal leaves `latest` where
+     *  it is), a bound on the tarball, a signal that ends the registry calls,
+     *  and a step that runs with the tarball's integrity before the registry
+     *  write (the proposal row records it; a throw publishes nothing). */
+    distTag?: string;
+    maxTarballBytes?: number;
+    signal?: AbortSignal;
+    beforeRegistryWrite?: (p: { packageName: string; packageVersion: string; integrity: string }) => Promise<void>;
   },
   config?: VerdaccioConfig,
 ): Promise<PublishAgentPackageResult> {
@@ -570,7 +589,7 @@ export async function publishAgentPackageFromGitDir(
   }
 
   // Overwrite guard — refuse to publish a version that already exists
-  if (await isVersionPublished(resolvedConfig, packageName, packageVersion)) {
+  if (await isVersionPublished(resolvedConfig, packageName, packageVersion, { signal: input.signal })) {
     return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: false, alreadyPublished: true };
   }
 
@@ -986,15 +1005,22 @@ export async function publishAgentPackageFromGitDir(
         .on("error", (err: unknown) => reject(err));
     });
 
+    if (input.maxTarballBytes !== undefined && tarballData.byteLength > input.maxTarballBytes) {
+      throw new Error(
+        `publishAgentPackageFromGitDir: the package ${packageName}@${packageVersion} is ${tarballData.byteLength} bytes, ` +
+          `more than the ${input.maxTarballBytes} bytes allowed`,
+      );
+    }
     const tarballBase64 = tarballData.toString("base64");
     const tarballName = `${packageName}-${packageVersion}.tgz`;
     const tarballShasum = createHash("sha1").update(tarballData).digest("hex");
     const tarballIntegrity = `sha512-${createHash("sha512").update(tarballData).digest("base64")}`;
+    await input.beforeRegistryWrite?.({ packageName, packageVersion, integrity: tarballIntegrity });
 
     const publishBody = {
       _id: packageName,
       name: packageName,
-      "dist-tags": { latest: packageVersion },
+      "dist-tags": { [input.distTag ?? "latest"]: packageVersion },
       versions: {
         [packageVersion]: {
           ...(distManifest as Record<string, unknown>),
@@ -1017,9 +1043,10 @@ export async function publishAgentPackageFromGitDir(
     await registryJson<void>(resolvedConfig, `/${encodeURIComponent(packageName)}`, {
       method: "PUT",
       body: JSON.stringify(publishBody),
+      ...(input.signal ? { signal: input.signal } : {}),
     });
 
-    return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: true, alreadyPublished: false };
+    return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: true, alreadyPublished: false, integrity: tarballIntegrity };
   } catch (error) {
     const message = error instanceof Error ? redactToken(error.message, resolvedConfig.token) : "Verdaccio publish failed.";
     throw new Error(message);
@@ -1200,7 +1227,7 @@ export async function publishExtensionPackageFromDir(
       body: JSON.stringify(publishBody),
     });
 
-    return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: true, alreadyPublished: false };
+    return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: true, alreadyPublished: false, integrity: tarballIntegrity };
   } catch (error) {
     const message = error instanceof Error ? redactToken(error.message, resolvedConfig.token) : "Verdaccio publish failed.";
     throw new Error(message);

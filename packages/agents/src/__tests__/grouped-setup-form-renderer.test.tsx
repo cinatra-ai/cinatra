@@ -136,6 +136,23 @@ vi.mock("lucide-react", () => {
     PanelLeftIcon: make("panel-left"),
     SearchIcon: make("search"),
     XIcon: make("x"),
+    // The icons of the status pill (src/components/ui/status-pill.tsx), which
+    // the stepper panel loads.
+    Archive: make("archive"),
+    CalendarDays: make("calendar-days"),
+    CircleAlert: make("circle-alert"),
+    Play: make("play"),
+    // The icons of the other stock component files and of the panel that
+    // refuses a run, which this list did not hold.
+    CalendarIcon: make("calendar"),
+    ChevronLeftIcon: make("chevron-left"),
+    CircleCheckIcon: make("circle-check"),
+    InfoIcon: make("info"),
+    Lock: make("lock"),
+    MinusIcon: make("minus"),
+    OctagonXIcon: make("octagon-x"),
+    Search: make("search"),
+    TriangleAlertIcon: make("triangle-alert"),
   };
 });
 

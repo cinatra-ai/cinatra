@@ -57,7 +57,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   // ---- the row of #4297 itself --------------------------------------------------------------------------------------
   {
     file: "packages/sdk-ui/src/prompt-field.tsx",
-    tokens: 4,
+    tokens: 3,
     sites: [
       {
         anchor: "onCheckedChange={(checked) => autosave.onToggle?.(checked === true)}",
@@ -83,16 +83,16 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     file: "src/components/ui/checkbox.tsx",
     tokens: 10,
     sites: [
-      { anchor: "data-slot='checkbox'", tag: "CheckboxPrimitive.Root", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: ["{...props}"], fileIncludes: [] },
-      { anchor: "data-slot='checkbox-indicator'", tag: "CheckboxPrimitive.Indicator", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: [], fileIncludes: [] },
+      { anchor: 'data-slot="checkbox"', tag: "CheckboxPrimitive.Root", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'data-slot="checkbox-indicator"', tag: "CheckboxPrimitive.Indicator", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: [], fileIncludes: [] },
     ],
   },
   {
     file: "packages/sdk-ui/src/ui/checkbox.tsx",
     tokens: 10,
     sites: [
-      { anchor: "data-slot='checkbox'", tag: "CheckboxPrimitive.Root", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: ["{...props}"], fileIncludes: [] },
-      { anchor: "data-slot='checkbox-indicator'", tag: "CheckboxPrimitive.Indicator", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: [], fileIncludes: [] },
+      { anchor: 'data-slot="checkbox"', tag: "CheckboxPrimitive.Root", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'data-slot="checkbox-indicator"', tag: "CheckboxPrimitive.Indicator", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: [], fileIncludes: [] },
     ],
   },
   {
@@ -495,6 +495,16 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
+    file: "packages/sdk-ui/src/ui/field.tsx",
+    tokens: 4,
+    // The package copy of the stock field component: the same four layout selectors and the same
+    // two role wrappers as `src/components/ui/field.tsx`.
+    sites: [
+      { anchor: 'data-slot="field"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'data-slot="field-error"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+    ],
+  },
+  {
     file: "src/components/ui/table.tsx",
     tokens: 2,
     mentions: "padding selectors for a table cell that holds a checkbox ([role=checkbox])",
@@ -642,23 +652,70 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
+    file: "packages/sdk-ui/src/ui/input-group.tsx",
+    tokens: 0,
+    sites: [
+      { anchor: 'data-slot="input-group"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+      {
+        anchor: 'data-slot="input-group-addon"',
+        tag: "div",
+        drawn: "no checkbox",
+        effect: "none",
+        reading: ROLE_PASS_THROUGH,
+        tagIncludes: ["onClick={(e) => {", "{...props}"],
+        fileIncludes: [],
+      },
+      { anchor: 'data-slot="input-group-control"', tag: "Input", drawn: "no checkbox", effect: "none", reading: PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+    ],
+  },
+  {
     file: "src/components/ui/sidebar.tsx",
     tokens: 0,
     sites: [{ anchor: 'data-slot="sidebar-input"', tag: "Input", drawn: "no checkbox", effect: "none", reading: PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
+  },
+  {
+    file: "src/components/ui/combobox.tsx",
+    tokens: 0,
+    sites: [
+      {
+        anchor: "render={<InputGroupInput disabled={disabled} />}",
+        tag: "ComboboxPrimitive.Input",
+        drawn: "no checkbox",
+        effect: "none",
+        reading: "the search field of the registry combobox: Base UI's Combobox.Input, which renders a text input with the combobox role through the input group control",
+        tagIncludes: ["{...props}"],
+        fileIncludes: ['import { Combobox as ComboboxPrimitive } from "@base-ui/react"'],
+      },
+      {
+        anchor: 'data-slot="combobox-chip-input"',
+        tag: "ComboboxPrimitive.Input",
+        drawn: "no checkbox",
+        effect: "none",
+        reading: "the search field of the chips variant of the registry combobox: Base UI's Combobox.Input, which renders a text input with the combobox role",
+        tagIncludes: ["{...props}"],
+        fileIncludes: ['import { Combobox as ComboboxPrimitive } from "@base-ui/react"'],
+      },
+    ],
   },
   {
     file: "src/components/ui/command.tsx",
     tokens: 0,
     sites: [
       {
-        anchor: '"w-full bg-transparent text-sm outline-hidden placeholder:text-muted-foreground',
+        anchor: '"w-full text-sm outline-hidden disabled:cursor-not-allowed',
         tag: "CommandPrimitive.Input",
         drawn: "no checkbox",
         effect: "none",
-        reading: "the search field of the command menu: cmdk's Command.Input, which renders a text input",
+        reading: "the second search-field variant of the command menu: cmdk's Command.Input, which renders a text input",
         tagIncludes: ["{...props}"],
         fileIncludes: ['import { Command as CommandPrimitive } from "cmdk"'],
       },
+    ],
+  },
+  {
+    file: "packages/sdk-ui/src/ui/command.tsx",
+    tokens: 0,
+    sites: [
       {
         anchor: '"w-full text-sm outline-hidden disabled:cursor-not-allowed',
         tag: "CommandPrimitive.Input",
@@ -675,13 +732,13 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     tokens: 0,
     sites: [
       {
-        anchor: "data-slot='input-otp'",
+        anchor: 'data-slot="input-otp"',
         tag: "OTPInput",
         drawn: "no checkbox",
         effect: "none",
         reading: "the one-time-code field: input-otp's OTPInput, which renders one text input for the code",
         tagIncludes: ["{...props}"],
-        fileIncludes: ["import { OTPInput, OTPInputContext } from 'input-otp'"],
+        fileIncludes: ['import { OTPInput, OTPInputContext } from "input-otp"'],
       },
       {
         anchor: "inputOTPContext?.slots[index] ?? {}",
@@ -692,7 +749,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
         tagIncludes: [],
         fileIncludes: ["const { char, hasFakeCaret, isActive } = inputOTPContext?.slots[index] ?? {}"],
       },
-      { anchor: "data-slot='input-otp-separator'", tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'data-slot="input-otp-separator"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
     ],
   },
   {
@@ -790,7 +847,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     sites: [
       { anchor: 'data-slot="toolbar"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
       { anchor: 'data-slot="toolbar-child"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
-      { anchor: 'data-slot="toolbar-search-input"', tag: "input", drawn: "no checkbox", effect: "none", reading: PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'type="search"', tag: "InputGroupInput", drawn: "no checkbox", effect: "none", reading: PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
     ],
   },
 
@@ -814,7 +871,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   {
     file: "src/components/ui/alert.tsx",
     tokens: 0,
-    sites: [{ anchor: "data-slot='alert'", tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
+    sites: [{ anchor: 'data-slot="alert"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
   },
   {
     file: "src/components/ui/breadcrumb.tsx",
@@ -826,7 +883,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
-    file: "src/components/ui/button.tsx",
+    file: "src/components/ui/spinner.tsx",
     tokens: 0,
     sites: [{ anchor: 'role="status"', tag: "Loader2Icon", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
   },

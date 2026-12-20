@@ -20,6 +20,14 @@ import { reviewIslandAddressCredential } from "@cinatra-ai/agent-ui-protocol/ren
 
 import { Button } from "@/components/ui/button";
 import { StatusPill } from "@/components/ui/status-pill";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 
 import {
@@ -346,24 +354,24 @@ function listRowValue(row: PublishDecisionCardListRow): ReactElement {
   return (
     <dd className="min-w-0" data-publish-row-kind="list">
       <div className="mt-1 min-w-0 max-w-full overflow-x-auto rounded-card border border-line">
-        <table className="w-full border-collapse text-left text-xs">
-          <thead>
-            <tr className="border-b border-line">
+        <Table className="text-xs">
+          <TableHeader>
+            <TableRow>
               {row.columns.map((column, c) => (
-                <th key={`${c}-${column}`} scope="col" className={`px-2.5 py-1.5 font-normal ${KICK}`}>{column}</th>
+                <TableHead key={`${c}-${column}`} scope="col">{column}</TableHead>
               ))}
-            </tr>
-          </thead>
-          <tbody>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {row.items.map((cells, r) => (
-              <tr key={r} className="border-b border-line last:border-b-0">
+              <TableRow key={r}>
                 {cells.map((cell, c) => (
-                  <td key={c} className="px-2.5 py-1.5 align-top text-foreground">{cell}</td>
+                  <TableCell key={c} className="align-top whitespace-normal">{cell}</TableCell>
                 ))}
-              </tr>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </div>
       {more > 0 ? <p className="mt-1 text-xs text-muted-foreground" data-publish-row-more="">{more} more</p> : null}
     </dd>

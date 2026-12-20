@@ -199,6 +199,9 @@ export async function revalidateOrchestratorStatusAction(
  *   - "race condition — run status changed"
  *   - "resume failed"
  */
+/** The text a resume after a stop sends into the run's context. */
+const STOP_RESUME_TEXT = "[Resumed by operator after stop]";
+
 export async function resumeStoppedOrchestratorAction(
   runId: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -304,6 +307,35 @@ export async function resumeStoppedOrchestratorAction(
     return { ok: false, error: PUBLISH_REVIEW_NOT_APPROVED };
   }
 
+  // cinatra#5290: a run stopped while it waited at a step that declares a choice
+  // still sits at that step in its context, and the resume text below would
+  // answer it with no pick. It is checked as every answer of a paused step is
+  // (the same shared check, on the very text this road sends). A run whose last
+  // task never paused, or whose step was already answered, resumes as before.
+  // A step that still waits for a pick is refused, as the publish gate above:
+  // the run is put back to stopped and nothing is sent. The question cannot be
+  // asked again from here: no edge leads back to `pending_approval` but through
+  // the pause handler, and the step's surface left with the stopped run's
+  // stream. A check that cannot be made refuses the same way.
+  let choiceRefusal: string | null;
+  try {
+    choiceRefusal = claimedRun.a2aTaskId
+      ? await (await import("./run-resume-under-claim")).choiceAnswerRefusalForPause({
+          run: claimedRun,
+          taskId: claimedRun.a2aTaskId,
+          resumeText: STOP_RESUME_TEXT,
+          afterStop: true,
+        })
+      : null;
+  } catch (err) {
+    console.error("[resumeStoppedOrchestratorAction] the paused step's choice could not be checked for run", runId, err);
+    choiceRefusal = "The step this run was stopped at could not be checked, so nothing was resumed. Try the resume again.";
+  }
+  if (choiceRefusal !== null) {
+    await transitionRunStatus(runId, "queued", "stopped", undefined, authority).catch(() => undefined);
+    return { ok: false, error: choiceRefusal };
+  }
+
   // Split try/catch so post-sendTask errors never revert to "stopped"
   // when WayFlow has already accepted the resume message.
   const { createExternalA2AClient } = await import("@cinatra-ai/a2a");
@@ -369,7 +401,7 @@ export async function resumeStoppedOrchestratorAction(
         kind: "message",
         messageId: randomUUID(),
         contextId: run.a2aContextId,
-        parts: [{ kind: "text", text: "[Resumed by operator after stop]" }],
+        parts: [{ kind: "text", text: STOP_RESUME_TEXT }],
         metadata: resumeMetadata,
       },
       configuration: { acceptedOutputModes: ["text"] },

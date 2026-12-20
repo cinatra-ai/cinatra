@@ -26,7 +26,7 @@ import { Loader2, Lock, Trash2 } from "lucide-react";
 
 import { toast } from "@/lib/cinatra-toast";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { userAvatarAccent, userInitials } from "@/lib/user-avatar";
+import { avatarAccentProps, userAvatarAccent, userInitials } from "@/lib/user-avatar";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -36,11 +36,8 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Input } from "@/components/ui/input";
-import {
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
-} from "@/components/ui/popover";
+import { BoundedPopoverContent } from "@/components/bounded-overlays";
+import { Popover, PopoverAnchor } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   AlertDialog,
@@ -347,7 +344,7 @@ export function ResourceOwnershipPanel({
             differently at other cmdk sites, so cmdk-affected sites need to be
             handled holistically.
           */}
-          <PopoverContent
+          <BoundedPopoverContent
             align="start"
             sideOffset={4}
             onOpenAutoFocus={(e) => e.preventDefault()}
@@ -388,12 +385,12 @@ export function ResourceOwnershipPanel({
                 )}
               </CommandList>
             </Command>
-          </PopoverContent>
+          </BoundedPopoverContent>
         </Popover>
       )}
 
       {allOwners.length > 0 ? (
-        <ScrollArea
+        <ScrollArea type="scroll"
           className={allOwners.length > 6 ? "max-h-[280px]" : undefined}
         >
           <ul className="flex flex-col">
@@ -409,7 +406,7 @@ export function ResourceOwnershipPanel({
                 >
                   <Avatar className="h-8 w-8">
                     <AvatarImage src={c.image ?? undefined} alt={c.name} />
-                    <AvatarFallback accent={userAvatarAccent({ id: c.userId })}>
+                    <AvatarFallback {...avatarAccentProps(userAvatarAccent({ id: c.userId }))}>
                       {userInitials(c)}
                     </AvatarFallback>
                   </Avatar>
@@ -489,6 +486,7 @@ export function ResourceOwnershipPanel({
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               onClick={() => {
                 const target = selfRemovalTarget;
                 if (!target) return;

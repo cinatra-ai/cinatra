@@ -19,6 +19,8 @@ import {
   HOST_DESIGN_PRIMITIVES_MODULE,
   missingDesignPrimitiveExports,
 } from "@cinatra-ai/sdk-extensions/design-primitives-contract";
+import { createElement, type ComponentType, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 
 import * as productAlertDialog from "@/components/ui/alert-dialog";
@@ -177,5 +179,35 @@ describe("the contract version is checked at bundle load", () => {
 
   it("FAILS CLOSED on an unreadable declared version", () => {
     expect(() => assertDesignPrimitivesContractServed("^1.0.0")).toThrow(/unreadable/);
+  });
+});
+
+// The stock badge and the stock alert have no status tone (cinatra#5902). A
+// connector package writes `<Badge variant="success">` and
+// `<Alert variant="warning">`, so the served components take the tones.
+describe("the served badge and alert take the status tones of the application", () => {
+  type Toned = ComponentType<{ variant?: string; children?: ReactNode }>;
+  const draw = (component: unknown, variant: string) =>
+    renderToStaticMarkup(createElement(component as Toned, { variant }, "text"));
+
+  it.each(["success", "warning", "info"])("the badge draws the tone %s", (tone) => {
+    const html = draw(HOST_DESIGN_PRIMITIVES.Badge, tone);
+    expect(html).toContain('data-slot="badge"');
+    expect(html).toContain(`data-variant="${tone}"`);
+    expect(html).toContain(`text-${tone}`);
+  });
+
+  it.each(["success", "warning", "info"])("the alert draws the tone %s", (tone) => {
+    const html = draw(HOST_DESIGN_PRIMITIVES.Alert, tone);
+    expect(html).toContain('data-slot="alert"');
+    expect(html).toContain(`data-tone="${tone}"`);
+    expect(html).toContain(`text-${tone}`);
+  });
+
+  it("a stock variant gives the stock drawing", () => {
+    expect(draw(HOST_DESIGN_PRIMITIVES.Badge, "secondary")).toContain('data-variant="secondary"');
+    const alert = draw(HOST_DESIGN_PRIMITIVES.Alert, "destructive");
+    expect(alert).toContain("text-destructive");
+    expect(alert).not.toContain("data-tone");
   });
 });
