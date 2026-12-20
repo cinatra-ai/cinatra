@@ -19,6 +19,7 @@ import { z } from "zod";
 import type { HostMcpToolRegistration, DelegatedChatToolClass } from "@cinatra-ai/sdk-extensions";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import type { LoadedExtensionIdentity } from "@/lib/extension-capabilities-registry";
+import { resolveVersionKeyedMcpTools } from "@/lib/extension-version-keyed-serving";
 import { normalizeDelegatedChatToolClass } from "@cinatra-ai/mcp-server/delegated-chat-tool-policy";
 import {
   CapabilityPlanRecorder,
@@ -226,6 +227,121 @@ export function unmarkEffectiveExtensionMcpToolCollisions(
 export function getEffectiveExtensionMcpTool(name: string): { packageName: string } | undefined {
   const pkg = _effHolder[EFFECTIVE_KEY]?.get(name);
   return pkg ? { packageName: pkg } : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// THE ACCESS CLASS OF AN EXTENSION TOOL (cinatra#5365). A tool an extension
+// registers through `ctx.mcp.registerTool` is in no host table, so the boundary
+// takes its class from the registration itself, and core names no extension
+// tool to classify it:
+//
+//   - its MCP markings: `annotations.readOnlyHint: true` gives `read`; any other
+//     value, an absent or an unreadable marking gives `execute`;
+//   - a class the registration declares in `access` (`read`, `list`, `execute`
+//     or `admin`) is taken only when it is not looser than its markings:
+//     `list` and `read` only on a read-only-marked tool (`list` for a tool that
+//     enumerates), `execute` and `admin` always. A looser or unreadable value
+//     is ignored and the markings decide.
+// ---------------------------------------------------------------------------
+
+export type ExtensionToolAccessClass = "read" | "list" | "execute" | "admin";
+
+const ACCESS_RANK: Record<ExtensionToolAccessClass, number> = { read: 0, list: 0, execute: 1, admin: 2 };
+
+function readField(value: unknown, key: string): unknown {
+  try {
+    return value !== null && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The access class of one registration, from its markings and its declared class. Total: never throws. */
+export function deriveExtensionToolAccessClass(registration: unknown): ExtensionToolAccessClass {
+  const marked: ExtensionToolAccessClass =
+    readField(readField(registration, "annotations"), "readOnlyHint") === true ? "read" : "execute";
+  const declared = readField(registration, "access");
+  if (typeof declared !== "string" || !Object.hasOwn(ACCESS_RANK, declared)) return marked;
+  const declaredClass = declared as ExtensionToolAccessClass;
+  return ACCESS_RANK[declaredClass] >= ACCESS_RANK[marked] ? declaredClass : marked;
+}
+
+/** Where a call of an extension tool goes, as its planned entry resolved it (the plan's dispatch target). */
+export type ExtensionToolTarget = Readonly<{ kind: string; packageName: string; version: string }>;
+
+/**
+ * Every registration `packageName` holds at exactly `version`: the default
+ * registry's entries registered at that version, and the tools a side-by-side
+ * (non-default) activation of that version retained (`extension-version-keyed-
+ * serving`). A version is kept in one of the two; a name in both is read off
+ * the default registry.
+ */
+function registrationsAtVersion(packageName: string, version: string): HostMcpToolRegistration[] {
+  const out = new Map<string, HostMcpToolRegistration>();
+  for (const tool of extensionMcpRegistry.listAll()) {
+    if (tool.packageName === packageName && tool.resolvedVersion === version) out.set(tool.name, tool);
+  }
+  const retained = resolveVersionKeyedMcpTools(packageName, version);
+  if (retained.kind === "serve") {
+    for (const tool of retained.value) if (!out.has(tool.name)) out.set(tool.name, tool);
+  }
+  return [...out.values()];
+}
+
+/**
+ * The registration a call of tool `name` of `packageName` runs (cinatra#5365):
+ * - with no target, the default registry's entry (the default version);
+ * - for a target of the default version, that same entry;
+ * - for a target of another, side-by-side version, the registration of exactly
+ *   that version (the retained one);
+ * - nothing for a target of another package or of the host.
+ */
+export function extensionToolRegistrationFor(
+  name: string,
+  packageName: string,
+  target?: ExtensionToolTarget | null,
+): HostMcpToolRegistration | undefined {
+  if (target && (target.packageName !== packageName || target.kind === "host")) return undefined;
+  if (!target || target.kind === "extension-default") {
+    return extensionMcpRegistry.listAll().find((t) => t.name === name && t.packageName === packageName);
+  }
+  return registrationsAtVersion(packageName, target.version).find((t) => t.name === name);
+}
+
+/**
+ * The access class of the EFFECTIVE extension tool `name` owned by
+ * `packageName`, read off the registration the call runs
+ * (`extensionToolRegistrationFor`). `execute` when there is no such
+ * registration (the class every extension tool had before its markings were read).
+ */
+export function effectiveExtensionToolAccessClass(
+  name: string,
+  packageName: string,
+  target?: ExtensionToolTarget | null,
+): ExtensionToolAccessClass {
+  const registration = extensionToolRegistrationFor(name, packageName, target);
+  return registration ? deriveExtensionToolAccessClass(registration) : "execute";
+}
+
+/**
+ * The chat declarations of the tools one installed package version registered:
+ * every tool of `packageName` registered at exactly `resolvedVersion`, as the
+ * default version or as a side-by-side one, that declares a chat class (`read`,
+ * `discovery` or `dispatch`). A tool without a declared chat class, one that
+ * declines chat (`none`) and an unversioned or other-version registration give
+ * nothing (cinatra#5365).
+ */
+export function installedExtensionChatDeclarations(
+  packageName: string,
+  resolvedVersion: string,
+): { ownerPackage: string; resolvedVersion: string; primitiveName: string; declaredClass: "read" | "discovery" | "dispatch" }[] {
+  const out: { ownerPackage: string; resolvedVersion: string; primitiveName: string; declaredClass: "read" | "discovery" | "dispatch" }[] = [];
+  for (const tool of registrationsAtVersion(packageName, resolvedVersion)) {
+    const declaredClass = tool.delegatedChat;
+    if (declaredClass !== "read" && declaredClass !== "discovery" && declaredClass !== "dispatch") continue;
+    out.push({ ownerPackage: packageName, resolvedVersion, primitiveName: tool.name, declaredClass });
+  }
+  return out;
 }
 
 /** @internal Tests only — clear both the registry and the effective set. */
