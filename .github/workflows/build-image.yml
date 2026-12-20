@@ -82,9 +82,26 @@ permissions:
   contents: read
   packages: write
 
+# A newer run cancels the older one of the same ref EXCEPT on main. A pull
+# request, a merge-queue candidate, a tag and a manual run on another branch keep
+# the group `image-<ref>` with cancelling on: a newer head makes the older run
+# pointless. A push to main takes a group of its own per commit
+# (`image-refs/heads/main-<sha>`) and never cancels: every merge commit's build
+# runs to its end, so the summary jobs of an earlier merge no longer turn red
+# because a later merge cancelled them. Cancelling alone is not enough: with the
+# group `image-refs/heads/main` and `cancel-in-progress: false`, GitHub keeps at
+# most ONE pending run per group and cancels an older pending run when a newer
+# one queues, so a third merge would still drop the second merge's build. A group
+# per commit has nothing to replace. The only runs that share it are runs at the
+# same commit (a push and a manual run), and those queue one behind the other.
+# Builds of several merge commits now run side by side, so the one job that
+# writes the moving image tags, `publish-nonrelease-image`, orders itself: on
+# main it has a group per commit and nothing is ever replaced, every publish
+# pushes its own `:<sha>` tag, and `:latest` / `:main` are moved only by a short
+# last step, and only by the commit that is still the head of main then.
 concurrency:
-  group: image-${{ github.ref }}
-  cancel-in-progress: true
+  group: image-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Execution jobs use !cancelled(): prerequisite failures still reach their red
 # guards, while a newer PR head can stop old builds and suites. Job-level
@@ -4593,6 +4610,16 @@ jobs:
     if: ${{ (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     timeout-minutes: 30
+    # No publish is ever replaced or cancelled. On main the group is per commit
+    # (the same form as the workflow's own group), so publishes of different
+    # commits run side by side and none can displace another: a group keeps one
+    # PENDING run and cancels it when a later-queued run arrives, and "later
+    # queued" is not "newer commit". Only runs at the same commit (a push and a
+    # manual run) share a group and queue one behind the other. Any other ref
+    # keeps one group per ref.
+    concurrency:
+      group: publish-nonrelease-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
@@ -4636,18 +4663,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # On main the build pushes ONLY the immutable `:<sha>` tag. The moving tags
+      # `:main` and `:latest` are written by the last step of this job, never by
+      # the build, so a build that runs for a long time cannot put older code
+      # back under them. A manual run on another branch keeps its branch tag.
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=ref,event=branch
+            type=ref,event=branch,enable=${{ github.ref != 'refs/heads/main' }}
             type=ref,event=pr
             type=ref,event=tag
             type=semver,pattern={{version}}
             type=sha,format=long,prefix=
-            type=raw,value=latest,enable={{is_default_branch}}
 
       # A cache miss can rebuild this image (for example, producer and consumer
       # ran on different hosts). Keep hosted-runner headroom even on that path.
@@ -4729,6 +4759,42 @@ jobs:
             CI=true
             CINATRA_BUILD_CPUS=1
           cache-from: ${{ runner.environment == 'github-hosted' && 'type=gha' || format('type=local,src={0}', env.LOCAL_BUILDX_CACHE_DIR) }}
+
+      # The moving tags, in a short last step. Builds of merge commits run side by
+      # side, so this commit's build may end after a newer commit's. Right before
+      # the write, the head of main is read from the remote: only when this
+      # commit is that head are `:latest` and `:main` pointed at the image just
+      # pushed as `:<sha>` (a retag by manifest, no rebuild: the seconds between
+      # the check and the write, not the length of a build). Why this closes the
+      # order problem: a commit newer than this one can only reach its own
+      # retag after its own build, which takes far longer than those seconds, so
+      # a newer commit's tags are always written after this commit's check and
+      # retag have finished or been skipped; and the publish of an older commit
+      # that ends late skips the moving tags because it is no longer the head.
+      # A head that cannot be read moves nothing and warns (the tags stay as they
+      # are until the next merge); a failing retag fails the step. The limits: a
+      # head whose own build is red moves nothing, and an older commit does not
+      # take over; a manual run on main re-points the tags at a rebuild of the
+      # head, or, when the head has moved on meanwhile, moves nothing.
+      - name: Move the moving tags if this commit is still the head of main
+        id: move-tags
+        if: ${{ github.ref == 'refs/heads/main' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          head=""
+          if ! head="$(git ls-remote origin refs/heads/main | cut -f1)" || [ -z "$head" ]; then
+            note="the head of main could not be read: :latest and :main stay as they are; pushed only :$GITHUB_SHA"
+            echo "::warning::$note"
+          elif [ "$head" != "$GITHUB_SHA" ]; then
+            note="$GITHUB_SHA is no longer the head of main ($head): :latest and :main stay as they are; pushed only :$GITHUB_SHA"
+          else
+            docker buildx imagetools create --tag "$image:latest" --tag "$image:main" "$image:$GITHUB_SHA"
+            note="$GITHUB_SHA is the head of main: :latest and :main now point at $image:$GITHUB_SHA"
+          fi
+          echo "$note"
+          echo "$note" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
       - name: Swap and pressure after the build
         if: ${{ always() && runner.environment == 'github-hosted' }}

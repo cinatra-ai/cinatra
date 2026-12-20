@@ -102,7 +102,8 @@
  * NOT by `scanOasForRuntimeInvariantFindings` above. Unlike the 001..008 mount
  * invariants (all SEVERITY: BLOCKER, aggregated into `validateOasAgentJson`),
  * the parity family is ADVISORY: every finding is SEVERITY: WARNING and the
- * scanner is wired ONLY into `/api/oas-lint/scan-all` (the fleet dashboard).
+ * scanner runs only inside the fixed rule check (`runLintPolicyScan`: the
+ * `/api/oas-lint/scan-all` route and the agent creation review), as warnings.
  * The genuine hard-fail for a NET-NEW malformed binding annotation is owned by
  * the compile/publish gate (oas-compiler.ts step 10b/10c, which already rejects
  * collector errors); Layer 3 only mirrors those as advisory visibility so an
@@ -709,7 +710,7 @@ export type StepToolDeclaration =
 // the url it requests, and the bridge answers it whatever follows the path).
 // `/api/llm-bridge?x=1`, `/api/llm-bridge#a` and `/api/llm-bridge/` are model
 // steps; an ordinary ApiNode such as `/api/llm-bridge/status` is not one.
-function isModelBridgeApiNode(node: Record<string, unknown>): boolean {
+export function isModelBridgeApiNode(node: Record<string, unknown>): boolean {
   return (
     node.component_type === "ApiNode" &&
     typeof node.url === "string" &&
