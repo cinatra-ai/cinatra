@@ -1031,14 +1031,13 @@ async function readBoundRunSource(runId: string, orgId: string,
       policy.declarationSourceSha256 !== attestation.declarationSourceSha256) {
     throw new RunStepToolPolicyRefusal("step_tool_executed_source_mismatch");
   }
-  // Proves the selected compiled step exists and its declaration remains valid.
-  // The step exists: an ApiNode of the bound graph carries that id (cinatra#3745).
+  // Proves the selected compiled step exists: an ApiNode of the bound graph carries that id (cinatra#3745).
+  // The step's tool list (`metadata.cinatra.tools`) is not read here (cinatra#6459).
   const readers = invariantReaders as { hasApiNodeStep?: unknown };
   if (typeof readers.hasApiNodeStep !== "function") throw new RunStepToolPolicyRefusal("step_tool_reader_unavailable");
   if (!text(attestation.stepId) || readers.hasApiNodeStep(parseDocument(policy.source), attestation.stepId) !== true) {
     throw new RunStepToolPolicyRefusal("step_tool_step_unknown");
   }
-  readTrustedStepToolDeclaration(policy.source, attestation.stepId);
   const proof = parseVerifiedExecutedRunSource({ ...attestation, executionAttemptId: row.run.executionAttemptId });
   if (!proof) throw new RunStepToolPolicyRefusal("step_tool_source_proof_invalid");
   return { proof, policy };

@@ -1,5 +1,5 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
-import { verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedStepToolDeclaration } from "@cinatra-ai/agents/store";
+import { verifyRunExecutedSource, readCurrentRunStepToolPolicy } from "@cinatra-ai/agents/store";
 import type { StepToolReading } from "@cinatra-ai/agents/store";
 import "server-only";
 
@@ -1037,15 +1037,15 @@ function toPersonalDelta(
 
 
 /**
- * cinatra#3745: the source and step-tool policy read that comes before EVERY
- * provider call of a run (the text road and each media road). A run-bound
- * call with a verified executing source gets its step's declared policy, read
- * in the same statement that proves that source still current: a run
- * re-dispatched since the entry check is refused, and any failure of that read
- * (a refusal, a malformed declaration, a store error) answers the entry
- * check's fixed 403 `run_source_mismatch`, never its text. A run-bound call
- * without a verified executing source is offered no tool; a call with no
- * resolved run is not restricted.
+ * cinatra#3745: the source read that comes before EVERY provider call of a run
+ * (the text road and each media road). It proves that a run-bound call's
+ * verified executing source is still current: a run re-dispatched since the
+ * entry check is refused, and any failure of that read (a refusal, a store
+ * error) answers the entry check's fixed 403 `run_source_mismatch`, never its
+ * text. Such a call keeps the default offer: a step's tool list in the flow
+ * (`metadata.cinatra.tools`) is not read, the agent decides which tools it
+ * uses (cinatra#6459). A run-bound call without a verified executing source is
+ * offered no tool; a call with no resolved run is not restricted.
  */
 async function readRunPolicyBeforeProvider(
   run: { id: string; orgId?: string | null } | null,
@@ -1054,8 +1054,8 @@ async function readRunPolicyBeforeProvider(
   if (!run) return { refused: null, stepToolPolicy: undefined };
   if (!verifiedExecutedSource) return { refused: null, stepToolPolicy: { kind: "declared", tools: [] } };
   try {
-    return { refused: null, stepToolPolicy: readTrustedStepToolDeclaration((await readCurrentRunStepToolPolicy(run.id,
-      run.orgId!, verifiedExecutedSource)).source, verifiedExecutedSource.stepId) };
+    await readCurrentRunStepToolPolicy(run.id, run.orgId!, verifiedExecutedSource);
+    return { refused: null, stepToolPolicy: { kind: "undeclared" } };
   } catch {
     return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
   }
@@ -2003,10 +2003,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // preferredProvider. When kind === "passthrough", we pass NO
     // preferredProvider / preferredModel so the orchestration helper takes
     // the backward-compatible path.
-    // cinatra#3745: a run-bound model call is offered only the tools its step
-    // declares in the run's bound source, read here, just before the provider
-    // is reached (readRunPolicyBeforeProvider; the media roads above read it
-    // the same way before each of their provider calls).
+    // cinatra#3745: a run-bound model call's source is proven current here,
+    // just before the provider is reached (readRunPolicyBeforeProvider; the
+    // media roads above read it the same way before each of their provider
+    // calls). A verified call keeps the default offer (cinatra#6459).
     const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource);
     if (policyRead.refused) return policyRead.refused;
     const stepToolPolicy = policyRead.stepToolPolicy;
@@ -2263,15 +2263,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
                     (await isInAdminCmsContentEditorPackage(
                       template?.packageName,
                     )),
-                  // cinatra#4150: a step that declares tools gets the tool list
-                  // the server serves this run, so the offer filter keeps the
-                  // server with the declared names it serves. A failed read is
-                  // no tool (fail closed); an undeclared step keeps null.
-                  stepToolPolicy?.kind === "declared" && stepToolPolicy.tools.length > 0
-                    ? await import("@/lib/mcp-server")
-                        .then((m) => m.listAgentRunServedToolNames(runForPorts.id))
-                        .catch(() => [])
-                    : null,
+                  // cinatra#6459: no step tool list is read, so the server keeps
+                  // its normal allowed tools (no list of served names).
+                  null,
                 );
               const oboTool = await buildLlmMcpServerToolForAgentRun(
                 mcpEffectiveProvider as "openai" | "anthropic",

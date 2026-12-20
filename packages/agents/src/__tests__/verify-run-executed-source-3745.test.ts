@@ -105,3 +105,27 @@ describe("verifyRunExecutedSource: the claimed attempt is the run's running atte
     await expect(verifyRunExecutedSource("run", "org", claimed)).resolves.toEqual(claimed);
   });
 });
+
+// cinatra#6459: a step's tool list (`metadata.cinatra.tools`) is no longer read when a run's source is proven. A pinned
+// agent that still carries a list, in any form, is proven exactly like one without it.
+describe("verifyRunExecutedSource: a step's tool list is not read", () => {
+  const boundTo = (tools: unknown) => {
+    const listed = JSON.stringify({
+      component_type: "Flow", id: "flow",
+      $referenced_components: {
+        bridge: { component_type: "ApiNode", id: "step-1", url: "{{CINATRA_BASE_URL}}/api/llm-bridge", metadata: { cinatra: { tools } } },
+      },
+    });
+    const bound = { ...policy, declarationSourceSha256: sha(listed), source: listed };
+    h.row = { run: { id: "run", orgId: "org", status: "running", executionAttemptId: "attempt", a2aContextId: "ctx" },
+      binding: { runId: "run", orgId: "org", executionAttemptId: "attempt", policy: bound } };
+    return { ...claim(), declarationSourceSha256: bound.declarationSourceSha256 };
+  };
+
+  it("proves a step whose list is well formed and a step whose list the old reader refused", async () => {
+    for (const tools of [["example_lookup"], ["Example_Lookup"], "example_lookup", [""]]) {
+      const claimed = boundTo(tools);
+      await expect(verifyRunExecutedSource("run", "org", claimed)).resolves.toEqual({ ...claimed, executionAttemptId: "attempt" });
+    }
+  });
+});

@@ -27,10 +27,11 @@
  *     pinned commit are read.
  *   - An AGENT is a pack whose pinned `package.json` says `cinatra.kind`
  *     "agent". Its flow is `cinatra/oas.json` at the pinned commit.
- *   - WHICH TOOL A STEP NAMES: the step tools check's reader `namedTools`
- *     (scripts/audit/step-tools-provided-gate.mjs): the tool list the run allows
- *     each model step (`findStepToolDeclaration`) and the `data.tool` of each
- *     passthrough step.
+ *   - WHICH TOOL A STEP NAMES: `namedTools` below: the tool list a model step
+ *     still carries (`findStepToolDeclaration`, the reader the publish
+ *     decision's binding reads; the run's offer no longer reads the list,
+ *     cinatra#6459) and the `data.tool` of each passthrough step
+ *     (`collectPassthroughHostTools`, scripts/ci/pin-advance-host-tools.mjs).
  *   - WHETHER IT IS A PUBLISHING STEP: the run's own reader
  *     `findPublishingAncestor` (packages/agents/src/validate-oas-runtime-invariants.ts),
  *     which the decision consumption calls: the top-level node of the flow whose
@@ -54,8 +55,8 @@
  *     pinned connectors state as outward (every tool states it, cinatra#6423).
  *   - A model step without a tool list (it gets the whole toolbox) names no
  *     tool and is not judged; a step's toolbox is not read; a tool whose name
- *     cannot be read is the step tools check's finding, not this one; the inner
- *     name of `extension_tool` is not read.
+ *     cannot be read is not judged; the inner name of `extension_tool` is not
+ *     read.
  *   - A passthrough step on a connector's tool declared `passthroughStep` must
  *     be the publishing node itself at run time; that declaration is in code and
  *     is not read, so such a step is judged by the ancestor rule only.
@@ -99,7 +100,7 @@ import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { ScannerError } from "../extensions/lib/conformance-rules.mjs";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
-import { namedTools } from "./step-tools-provided-gate.mjs";
+import { collectPassthroughHostTools } from "../ci/pin-advance-host-tools.mjs";
 
 export const GATE = "outward-tool-publishing-step";
 export const ISSUE = "cinatra#6422";
@@ -125,6 +126,35 @@ export async function loadProduct() {
     isModelBridgeApiNode: invariants.isModelBridgeApiNode,
     findPublishingAncestor: invariants.findPublishingAncestor,
   };
+}
+
+const UNREADABLE = "<unreadable>";
+
+/**
+ * Every tool a flow names: `{ kind: "model"|"passthrough", stepId, tool }`, distinct by kind, step and tool. A model
+ * step names the tools of the list it carries (`findStepToolDeclaration`, by its id over the run's steps); a
+ * passthrough step names its `data.tool`. A name that cannot be read is `<unreadable>` (never in core's outward set).
+ */
+export function namedTools(product, flow) {
+  const out = [];
+  const seen = new Set();
+  const add = (entry) => {
+    const key = `${entry.kind}\u0000${entry.stepId}\u0000${entry.tool}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(entry);
+  };
+  const ids = new Set();
+  product.forEachRunStep(flow, ({ node, id }) => {
+    if (node.component_type === "ApiNode" && id !== null) ids.add(id);
+  });
+  for (const id of [...ids].sort()) {
+    const reading = product.findStepToolDeclaration(flow, id);
+    if (reading.kind === "declared") for (const tool of reading.tools) add({ kind: "model", stepId: id, tool });
+    else if (reading.kind === "invalid") add({ kind: "model", stepId: id, tool: UNREADABLE });
+  }
+  for (const call of collectPassthroughHostTools(flow)) add({ kind: "passthrough", stepId: call.nodeId, tool: call.tool ?? UNREADABLE });
+  return { tools: out };
 }
 
 /** An expression without parentheses, `as`, `satisfies` and `!`. */

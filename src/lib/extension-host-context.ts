@@ -1954,7 +1954,7 @@ export function createNonDefaultVersionHostContext(
 import type { ActionJson } from "@cinatra-ai/sdk-extensions";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
-import { assertPassthroughStepTool, assertRunStepToolAllowed, consumeRunActionDecision, readBoundRunActionValues,
+import { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues,
   readCurrentRunStepToolPolicy, readReviewedStepArguments,
   RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
@@ -2053,9 +2053,9 @@ export function runActionRefusalClassCode(err: unknown): string | null {
 /** A legacy session has no run declaration. A run frame requires actual signed
  * loader proof and current durable run/attempt/source binding, even for reads.
  * `inner` (host only, set from the guarded call's wrapper, never from a request):
- * an extension module or connector wire call made inside an outer tool whose
- * name the step's declaration already admitted. Its source is still proven; its
- * own name is not the step's tool offer, so the offer check is not repeated.
+ * an extension module or connector wire call made inside an outer tool that
+ * the step called. Its source is still proven. No tool name of any call is
+ * checked against the step's tool list any more (cinatra#6459).
  * `outward` (host only): the tool's outward declaration as its registration
  * was planned. When it declares `bind` (cinatra#4860), the host fills the
  * call's arguments from the released decision (`fillBoundRunToolArguments`);
@@ -2083,17 +2083,13 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
   // cinatra#3745: ONE read proves the proof's attempt and source current and
   // returns the policy bound to them; any failure of that read refuses. A run
   // re-dispatched after this read keeps the same policy byte for byte (a rebind
-  // to another graph is refused), so a call admitted here is one its step declares.
+  // to another graph is refused). The step's tool list (`metadata.cinatra.tools`)
+  // is not read: the agent decides which tools it uses (cinatra#6459).
   let policy: Awaited<ReturnType<typeof readCurrentRunStepToolPolicy>>;
   try {
     policy = await readCurrentRunStepToolPolicy(frame.runId, frame.orgId, proof);
   } catch {
     throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
-  }
-  if (options?.inner !== true) {
-    assertRunStepToolAllowed({ policy,
-      contextId: proof.contextId, executedSourceSha256: proof.executedSourceSha256,
-      stepId: proof.stepId, toolName });
   }
   if (options?.passthroughStep) {
     assertPassthroughStepTool(policy.source, proof.stepId, toolName);

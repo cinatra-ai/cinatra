@@ -255,10 +255,9 @@ describe("the passthrough road's source-bound step", () => {
     expect(h.mintRunWriteAuthorityForMcp).toHaveBeenCalledWith({
       runId: RUN.id, orgId: RUN.orgId, executionAttemptId: VERIFIED_SOURCE.executionAttemptId,
     });
-    // The source is read again as current, and the step's declaration admits the tool.
+    // The source is read again as current; the step's tool list is not read (cinatra#6459).
     expect(h.isRunExecutedSourceCurrent).toHaveBeenCalledWith(RUN.id, RUN.orgId, VERIFIED_SOURCE);
-    expect(h.assertRunStepToolAllowed).toHaveBeenCalledWith({ policy: h.policy, contextId: CTX,
-      executedSourceSha256: SOURCE.executedSourceSha256, stepId: NODE, toolName: RUN_SCOPED_TOOL });
+    expect(h.assertRunStepToolAllowed).not.toHaveBeenCalled();
   });
 
   // (t5)

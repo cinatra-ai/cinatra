@@ -190,15 +190,15 @@ describe("a refused run tool call is answered 403 with a fixed body", () => {
     }
   });
 
-  // (m2)
-  it("a tool the step does not declare", async () => {
+  // (m2) cinatra#6459: a tool that the step's tool list does not name is no refusal any more; the list is not read.
+  it("a tool the step's tool list does not name is served, not refused", async () => {
     h.assertRunStepToolAllowed.mockImplementation(() => {
       throw new h.RunStepToolPolicyRefusal("step_tool_not_declared");
     });
     const res = await POST(makeReq(RUN_SCOPED_TOOL, sourceHeaders()));
-    expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ error: SENTENCE, code: "step_tool_not_declared" });
-    expect(h.observed).toHaveLength(0);
+    expect(res.status).toBe(200);
+    expect(h.observed).toHaveLength(1);
+    expect(h.assertRunStepToolAllowed).not.toHaveBeenCalled();
   });
 
   // (m3)

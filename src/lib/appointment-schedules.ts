@@ -17,8 +17,8 @@ import "server-only";
 //
 // The read-only host tool `appointment_schedules_list` (cinatra#5291; its logic
 // is at the end of this file, and src/lib/connector-inventory-mcp.ts registers
-// it beside the connector inventory read) gives the same rows to an agent run's flow step that declares it
-// in `metadata.cinatra.tools`. It reads the CAPABILITY, so a step that uses it
+// it beside the connector inventory read) gives the same rows to an agent run's flow step that calls it.
+// It reads the CAPABILITY, so a step that uses it
 // names no connector. The user is the human subject of the trusted request
 // frame (for an agent run, the run's invoking user from its on-behalf-of
 // token), never a tool input.

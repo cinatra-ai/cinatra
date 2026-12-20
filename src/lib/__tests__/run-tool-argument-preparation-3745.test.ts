@@ -84,6 +84,22 @@ describe("the run source proof and the step policy are one read", () => {
   });
 });
 
+// cinatra#6459: a step's tool list (`metadata.cinatra.tools`) is no longer read
+// when a run's tool call is prepared: the agent decides which tools it uses.
+describe("a run's tool call is prepared without reading the step's tool list", () => {
+  it("admits a tool that the step's list does not name, and never asks the list", async () => {
+    h.assert.mockImplementation(() => { throw new h.RunStepToolPolicyRefusal("step_tool_not_declared"); });
+    expect(await prepare({ id: "o-1" })).toEqual({ id: "o-1" });
+    expect(h.readCurrent).toHaveBeenCalledWith("run-1", "org-1", SOURCE);
+    expect(h.assert).not.toHaveBeenCalled();
+  });
+
+  it("admits the call of a step that declares no list the same way", async () => {
+    expect(await prepare({ id: "o-2" })).toEqual({ id: "o-2" });
+    expect(h.assert).not.toHaveBeenCalled();
+  });
+});
+
 describe("the argument copy refuses what it cannot copy as plain JSON", () => {
   it("refuses an array whose prototype is not Array.prototype, even an empty one", () => {
     class Inputs extends Array {}

@@ -30,10 +30,10 @@
  * and no machine bearer is minted or bound. A call without a verified source
  * keeps the best-effort machine fallback.
  *
- * The model call of a run-bound step is offered only the tools that step
- * declares in the run's bound source: a verified source-bound call carries the
- * step's reading of that source, a run-bound call without a verified source is
- * offered no tool, and a call without a resolved run carries no step policy.
+ * The model call of a run-bound step with a verified source keeps the default
+ * offer: a step's tool list in the flow (`metadata.cinatra.tools`) is not read
+ * (cinatra#6459). A run-bound call without a verified source is offered no
+ * tool, and a call without a resolved run carries no step policy.
  */
 import { afterAll, describe, it, expect, vi, beforeEach, afterEach, beforeAll } from "vitest";
 import { createHmac } from "node:crypto";
@@ -730,7 +730,7 @@ describe("a source-bound call never gets a machine bearer", () => {
   });
 });
 
-describe("the model bridge offers a run-bound step only the tools it declares", () => {
+describe("the model bridge offers a run-bound step its default tools whatever its flow lists (cinatra#6459)", () => {
   const RUN_BOUND = { "x-cinatra-run-token": RUN_TOKEN, "x-cinatra-a2a-context-id": CTX };
 
   /** The input of the one model call the bridge made. */
@@ -739,18 +739,18 @@ describe("the model bridge offers a run-bound step only the tools it declares", 
     return runResolvedSkillAwareDeterministicLlmTaskMock.mock.calls[0]![0];
   }
 
-  // (b17)
-  it("a verified source-bound call carries the step's reading of the run's bound source", async () => {
+  // (b17) The step's `metadata.cinatra.tools` is not read: the call keeps the default offer.
+  it("a verified source-bound step whose flow lists tools keeps every tool, and its list is not read", async () => {
     readTrustedStepToolDeclarationMock.mockReturnValue({ kind: "declared", tools: ["mail_send"] });
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
     expect(readCurrentRunStepToolPolicyMock).toHaveBeenCalledWith(RUN.id, RUN.orgId, VERIFIED_SOURCE);
-    expect(readTrustedStepToolDeclarationMock).toHaveBeenCalledWith("bound-source-under-test", NODE);
-    expect(dispatchInput().stepToolPolicy).toEqual({ kind: "declared", tools: ["mail_send"] });
+    expect(readTrustedStepToolDeclarationMock).not.toHaveBeenCalled();
+    expect(dispatchInput().stepToolPolicy).toEqual({ kind: "undeclared" });
   });
 
   // (b18)
-  it("a verified source-bound step that declares nothing keeps every tool", async () => {
+  it("a verified source-bound step that lists nothing keeps every tool the same way", async () => {
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
     expect(dispatchInput().stepToolPolicy).toEqual({ kind: "undeclared" });
@@ -774,27 +774,18 @@ describe("the model bridge offers a run-bound step only the tools it declares", 
     return (buildLlmMcpServerToolForAgentRunMock.mock.calls[0] as unknown[])[3];
   }
 
-  // (b19a) cinatra#4150
-  it("a step that declares tools gets the product's tool server with the tool list it serves the run", async () => {
+  // (b19a)
+  it("a step whose flow lists tools keeps the product's tool server without a list and reads none", async () => {
     readTrustedStepToolDeclarationMock.mockReturnValue({ kind: "declared", tools: ["mail_send"] });
     listAgentRunServedToolNamesMock.mockResolvedValue(["mail_send", "other_tool"]);
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
-    expect(await selfServerAllowList()).toEqual(["mail_send", "other_tool"]);
-    expect(listAgentRunServedToolNamesMock).toHaveBeenCalledWith(RUN.id);
+    expect(await selfServerAllowList()).toBeNull();
+    expect(listAgentRunServedToolNamesMock).not.toHaveBeenCalled();
   });
 
-  // (b19b) cinatra#4150
-  it("a failed read of the served list gives the declared step no product tool", async () => {
-    readTrustedStepToolDeclarationMock.mockReturnValue({ kind: "declared", tools: ["mail_send"] });
-    listAgentRunServedToolNamesMock.mockRejectedValue(new Error("registration failed"));
-    const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
-    expect(res.status).toBe(200);
-    expect(await selfServerAllowList()).toEqual([]);
-  });
-
-  // (b19c) cinatra#4150 guard (passes before and after): an undeclared step is unchanged.
-  it("a step that declares nothing keeps the product's tool server without a list and reads none", async () => {
+  // (b19c)
+  it("a step that lists nothing keeps the product's tool server without a list and reads none", async () => {
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
     expect(await selfServerAllowList()).toBeNull();

@@ -67,16 +67,9 @@
  *                     input is present in the compiled schema, so a caller
  *                     that can see it (the `agent_run` tool, chat extraction,
  *                     the API) can still pre-supply it.
- *   OAS-RUNTIME-015 — a model-bridge step's declared tool list. A model-bridge
- *                     ApiNode may carry `metadata.cinatra.tools`: a list of
- *                     distinct lower-case tool names of the application. The
- *                     finding names the node and its path when the list is
- *                     not of that form, when the key sits on a node that is not
- *                     a model-bridge step (the key is read on model-bridge
- *                     steps only), or when two model-bridge steps share one id
- *                     and one of them declares (a declaration is read by the
- *                     step's id). A flow that declares nothing yields no
- *                     finding of this code.
+ *   OAS-RUNTIME-015 — retired (cinatra#6459). A step's tool list
+ *                     (`metadata.cinatra.tools`) is no longer a rule of the
+ *                     flow: the key is tolerated in any form and not reported.
  *   OAS-RUNTIME-016 — a model-bridge step in a holder the run does not read
  *                     steps from (cinatra#4897): an inline `nodes` entry, an
  *                     agent's tools, a tool's flow. The run knows steps only
@@ -227,7 +220,6 @@ export function scanOasForRuntimeInvariantFindings(
   findings.push(...scanForFloatPropertyIntegerDefault(parsed));
   findings.push(...scanForCinatraLlmInSource(parsed));
   findings.push(...scanForToolboxIdsInSource(parsed));
-  findings.push(...scanForStepToolDeclarations(parsed));
   findings.push(...scanForInternalA2aAgentMisuse(parsed));
   findings.push(...scanInputMessageGateMountability(parsed));
   findings.push(...scanReviewStepTargets(parsed));
@@ -691,17 +683,14 @@ function scanForToolboxIdsInSource(
 }
 
 // ---------------------------------------------------------------------------
-// Invariant 15 — a model-bridge step's declared tool list (OAS-RUNTIME-015).
+// A model-bridge step's tool list (formerly OAS-RUNTIME-015).
 //
-// A model-bridge ApiNode may carry `metadata.cinatra.tools`: the list of the
-// application's tools the step uses. The list is read by the step's id and
-// validated with the flow. Names are checked for their form only; which names
-// the application serves is decided where the tools are served. At run time the
-// list governs the step's actions: it is offered only the tools it names. Skills
-// are not governed by it: every skill of the agent reaches the step, through the
-// read-only skill reader, or as instruction text where the provider would take
-// it through its code-executing container and the list does not name
-// `container_skills` (cinatra#6456).
+// A model-bridge ApiNode of an older flow may still carry `metadata.cinatra.tools`.
+// Since cinatra#6459 the list is no rule of the flow (no finding of any form), the
+// run's offer does not read it and the agent decides which tools a step uses.
+// The reader below is kept for the publish decision's binding of an action to its
+// step (run-action-decision-consumption.ts), which reads it until that binding
+// moves to the confirmation of the write itself.
 // ---------------------------------------------------------------------------
 
 export type StepToolDeclaration =
@@ -897,91 +886,6 @@ export function findPublishingAncestor(document: unknown, stepId: string): Publi
     return { kind: "not_publishing", nodeId };
   }
   return { kind: "resolved", nodeId };
-}
-
-function scanForStepToolDeclarations(
-  parsed: Record<string, unknown>,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  const idOf = (node: Record<string, unknown>): string =>
-    typeof node.id === "string" ? node.id : (node.name as string) ?? "<unknown>";
-
-  // (a) a model-bridge step whose declaration is not of the accepted form,
-  // and the ids the model-bridge steps carry.
-  const stepsById = new Map<string, Array<{ path: string; declares: boolean }>>();
-  walkBridgeApiNodes(parsed, (node, path) => {
-    const reading = readStepToolDeclaration(node);
-    if (reading.kind === "invalid") {
-      findings.push({
-        code: "OAS-RUNTIME-015",
-        severity: "blocker",
-        message:
-          `ApiNode "${idOf(node)}" at ${path} targets /api/llm-bridge and its ` +
-          `metadata.cinatra.tools declaration is not accepted: ${reading.reason}. ` +
-          `The form is metadata.cinatra.tools: a list of distinct lower-case ` +
-          `tool names of the application.`,
-        location: path,
-        source: "deterministic",
-      });
-    }
-    if (typeof node.id === "string") {
-      const steps = stepsById.get(node.id) ?? [];
-      steps.push({ path, declares: reading.kind === "declared" });
-      stepsById.set(node.id, steps);
-    }
-  });
-
-  // (b) the key on a node that is not a model-bridge step. The top-level
-  // document is not a step and is left as it is read elsewhere.
-  function walkOtherNodes(node: unknown, path: string, isRoot: boolean): void {
-    if (!isPlainObject(node)) return;
-    if (!isRoot && !isModelBridgeApiNode(node) && carriesStepToolKey(node)) {
-      findings.push({
-        code: "OAS-RUNTIME-015",
-        severity: "blocker",
-        message:
-          `Node "${idOf(node)}" at ${path} carries metadata.cinatra.tools; the ` +
-          `key is read on model-bridge steps only (an ApiNode whose url targets ` +
-          `/api/llm-bridge). Declare the tools on the model-bridge step that uses them.`,
-        location: path,
-        source: "deterministic",
-      });
-    }
-    const refs = node.$referenced_components;
-    if (isPlainObject(refs)) {
-      for (const [k, v] of Object.entries(refs)) {
-        walkOtherNodes(v, `${path}.$referenced_components.${k}`, false);
-      }
-    }
-    if (isPlainObject(node.subflow)) {
-      walkOtherNodes(node.subflow, `${path}.subflow`, false);
-    }
-    if (node.component_type === "ParallelFlowNode" && Array.isArray(node.subflows)) {
-      node.subflows.forEach((inlineFlow, index) => {
-        walkOtherNodes(inlineFlow, `${path}.subflows[${index}]`, false);
-      });
-    }
-  }
-  walkOtherNodes(parsed, "$", true);
-
-  // (c) model-bridge steps that share an id while one of them declares: a
-  // declaration is read by the step's id, so each such step needs its own.
-  for (const [id, steps] of stepsById) {
-    if (steps.length < 2 || !steps.some((s) => s.declares)) continue;
-    findings.push({
-      code: "OAS-RUNTIME-015",
-      severity: "blocker",
-      message:
-        `Model-bridge steps share the id "${id}" (${steps
-          .map((s) => s.path)
-          .join(", ")}) and at least one of them declares metadata.cinatra.tools. ` +
-        `A step's declaration is read by its id, so each model-bridge step that ` +
-        `declares tools carries an id of its own.`,
-      location: steps[0]!.path,
-      source: "deterministic",
-    });
-  }
-  return findings;
 }
 
 // ---------------------------------------------------------------------------
