@@ -53,7 +53,7 @@ describe("declared provenance beats the name shape", () => {
         packageName: "owner/repo",
         version: "1.2.3",
         provenance: {
-          type: "github",
+          type: "git", host: "git.example.test",
           repo: "owner/repo",
           ref: "v1.2.3",
           resolvedSha: "b".repeat(40),
