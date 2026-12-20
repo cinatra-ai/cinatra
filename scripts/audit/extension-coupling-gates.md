@@ -1937,6 +1937,67 @@ landed.
   `OUTWARD_TOOL_PUBLISHING_STEP_CONNECTORS_BASE` names another base). Alone:
   `pnpm exec vitest run --config vitest.config.ts scripts/audit/__tests__/outward-tool-publishing-step-connectors-gate.test.mjs src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts`.
 
+## An embedded copy of another agent's steps equals its source (cinatra#6403)
+
+An agent may carry in its own flow a copy of another agent's flow (the blog
+pipeline runs the draft writer's steps from its own file). An agent's
+instruction text is product behaviour, so the copy must not drift from its
+source: each step of the copy equals the source agent's step at the version the
+copy records, except for the differences the copy declares, each with its
+reason. The check `scripts/audit/embedded-copy-gate.mjs` reads every pinned
+agent on every change. Findings at the pins when it landed are recorded in
+`scripts/audit/embedded-copy-gate.recorded.json` (`findings`, each
+`{ item, issue, followUp }`, item `<package>: cinatra/oas.json <copy id> <what>`);
+the list may only shrink.
+
+- **The declaration, in the embedding agent's own flow.** A copy is a Flow
+  object nested in the agent's flow whose `metadata.cinatra` carries the source
+  record: `packageName` (the source agent) and `packageVersion` (the version the
+  copy was taken from). Its `metadata.cinatra.embeddedDifferences` lists the
+  declared differences, each `{ step, path, reason }`: `step` the source step's
+  id, `path` a JSON Pointer inside that step (`""` is the whole step, a step
+  left out of the copy or added to it; a path covers its subtree), `reason` a
+  text that is not empty. The copy may name its steps `<source name>__<step>`
+  (the source package's name without its scope).
+- **What it reads (first stage).** Both extension locks and
+  `cinatra.devExtensions`, each pack at its pinned commit (git objects only);
+  the `cinatra/oas.json` of each pack whose pinned `package.json` says
+  `cinatra.kind` "agent"; in it, every nested Flow with a source record. The
+  source must be an agent dependency the embedding agent declares
+  (`cinatra.dependencies`, `kind` "agent") and a pack core pins. The recorded
+  version is resolved the way core's locks pair a version with a commit: the
+  source's pinned commit, whose `package.json` carries the version. The copy's
+  steps (its `$referenced_components`, with the prefix removed from every key
+  and from the start of every text value) are compared as JSON with the
+  source flow's root `$referenced_components`; a difference is named by the
+  JSON Pointer of its first place on each branch. No word list and no
+  per-extension data in core besides the recorded list.
+- **What fails.** A difference no declaration covers; a recorded version that
+  is not the version core pins (the checkouts hold the pinned commit only, so
+  it cannot be read: fail closed, the copy is not compared); a source record
+  without a version, with a declaration that cannot be read, or naming a
+  package that is not a declared agent dependency, not pinned, or not an agent
+  with a flow. A declaration that covers no difference is named on the run and
+  does not fail.
+- **Stated limits.** A nested flow without a source record is not read; it is
+  named on the run, and the list holds the email outreach agent's three copies
+  of other agents that carry no record yet. Deliberate evasion is outside the
+  rule: a copy whose record is removed, or whose step ids are changed so that
+  they no longer match the source's, is not compared step by step (a step on
+  one side only is still a difference).
+- **Next stage.** The copy's own `inputs`, `outputs`, `start_node`, `nodes`,
+  edges and `metadata`; flow files other than `cinatra/oas.json`; a recorded
+  tag or commit (only the version is read, against core's pin).
+- **An absent pack.** A pack pinned only for development that is not checked
+  out is named and its recorded items, and those of copies whose source it is,
+  are not judged; a pack of the required lock that is missing is a scanner
+  error.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its
+  test of record `scripts/audit/__tests__/embedded-copy-gate.test.mjs`. On a
+  pull request's run the list is compared with the base through the floor base
+  guard (`GITHUB_BASE_REF`; `EMBEDDED_COPY_BASE` names another base). Alone:
+  `pnpm exec vitest run scripts/audit/__tests__/embedded-copy-gate.test.mjs`.
+
 ## Floors compared with the base branch (cinatra#3832)
 
 A ratchet gate compares a live count or list with a committed floor and fails
