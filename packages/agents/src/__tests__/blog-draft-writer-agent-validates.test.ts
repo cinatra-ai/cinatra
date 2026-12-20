@@ -133,7 +133,6 @@ describe("blog-draft-writer-agent OAS validates against L1, LLM metadata, and St
   // pin that drops, empties, reorders or changes it would change the pauses or the screens while every
   // other check stays green. This test compares the declaration only; that the loader can mount the
   // flow is exercised by the runtime-mount CI job, not here.
-  // red-first-expect: expected [ …(2) ] to deeply equal [ Array(2) ]
   it("declares exactly these context slots (ids, modes and bounds; the accepted artifact types are asserted in the agent's own repository)", () => {
     // The flow's own declaration and the same declaration read through core's reader (a strict schema
     // that adds no default: an absent optional field stays absent), so neither hides a change. The
@@ -203,6 +202,7 @@ describe("blog-draft-writer-agent OAS validates against L1, LLM metadata, and St
     expect(data.skill_source_path).toBeUndefined();
   });
 
+  // red-first-expect: expected undefined to deeply equal []
   it("the write step declares an empty tool list (it is offered no tool; the package ships no skill to keep)", () => {
     const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
     const step = Object.values(refs).find((c) => c.component_type === "ApiNode" && c.id === "write")!;
