@@ -928,8 +928,14 @@ export function gateCarriesPresentationHint(currentValues: unknown): boolean {
 // A schema-drawn gate that asks for fields of its own (cinatra#4244)
 // ---------------------------------------------------------------------------
 
-/** Keys every approval payload carries; a schema naming only these asks nothing. */
-const APPROVAL_BOOKKEEPING_KEYS: ReadonlySet<string> = new Set(["approved", "approvedAt"]);
+/**
+ * Keys every approval payload carries; a schema naming only these asks nothing.
+ * `choiceRetryRecord` is the key a Try again is recorded under
+ * (`CHOICE_RETRY_RECORD_KEY`, orchestrator-gate-predicate.ts, which this module
+ * does not import): a form never draws a field of this name, so no answer of a
+ * form is recorded in the shape of a Try again (cinatra#6050).
+ */
+const APPROVAL_BOOKKEEPING_KEYS: ReadonlySet<string> = new Set(["approved", "approvedAt", "choiceRetryRecord"]);
 
 function isPlainSchemaObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);

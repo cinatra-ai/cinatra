@@ -69,6 +69,7 @@ import {
   forEachHeldValue,
   forEachValueDeep,
   readContextFlows,
+  readContextMarker,
   readFlowControlTopology,
   resolveHeldComponent,
 } from "./artifact-binding";
@@ -1663,14 +1664,18 @@ function contextPauseOfWholeFlow(
   return whole && pauses.length === 1 ? pauses[0]! : null;
 }
 
+// `anyPause`: every InputMessageNode of the flow counts, the host's context pause
+// and a pause with no approval flag included (cinatra#6050: a retry's way back
+// must ask the person nothing, so what is not a renderer gate counts too).
 function subflowFiresNonContextRuntimeGate(
   subflow: Record<string, unknown> | null,
   contextFlows: ReadonlySet<object>,
+  anyPause = false,
 ): boolean {
   if (!subflow) return true;
   const isPause = (node: Record<string, unknown>): boolean =>
     node["component_type"] === "InputMessageNode" &&
-    ((node["metadata"] as { cinatra?: Record<string, unknown> } | undefined)?.cinatra)?.["requiresApproval"] === true;
+    (anyPause || ((node["metadata"] as { cinatra?: Record<string, unknown> } | undefined)?.cinatra)?.["requiresApproval"] === true);
   /** The structural children of a node (NESTING_KEYS), `$referenced_components` by its entries. */
   const children = (node: Record<string, unknown>): unknown[] =>
     NESTING_KEYS.map((key) => (key === "$referenced_components" && node[key] !== null && typeof node[key] === "object" ? Object.values(node[key] as object) : node[key]));
@@ -1679,7 +1684,7 @@ function subflowFiresNonContextRuntimeGate(
   // the compiler reads the whole flow (`contextPauseOfWholeFlow`); every other
   // marked flow is read as firing (fail closed), whatever it holds.
   const contextPauses = new Set<object>();
-  for (const flow of contextFlows) {
+  for (const flow of anyPause ? [] : contextFlows) {
     const pause = contextPauseOfWholeFlow(flow as Record<string, unknown>, isPause);
     if (pause) contextPauses.add(pause);
   }
@@ -2784,11 +2789,33 @@ export async function compileOasAgentJson(opts: {
 
   // cinatra#6050: the steps after a retry are placed by how many gates the run
   // has shown, and the recorded answers are read in their order. A step that asks
-  // on the way back would be asked and answered once more on every retry.
+  // on the way back would be asked and answered once more on every retry, and
+  // would ask before the list is read again. What asks is read from the node, not
+  // from the place it takes in the run's list of shown gates: a step with a
+  // renderer gate (its compiled step), a pause of any kind (a node that is one,
+  // or a flow that holds one), and the host's own context step, which draws no
+  // renderer gate and still pauses for the person.
+  const asksThePerson = (id: string): boolean => {
+    if (expandedEntries.some((entry, i) => entry.id === id && stepFiresRendererGate(agentSteps[i]!))) return true;
+    const node = hasOwn(localRefs, id) ? (localRefs[id] as Record<string, unknown> | null) : null;
+    if (node === null || typeof node !== "object") return false;
+    const holdsAPause = (held: unknown): boolean =>
+      subflowFiresNonContextRuntimeGate(resolveHeldComponent(held, [localRefs]), new Set(), true);
+    switch (node["component_type"]) {
+      case "InputMessageNode":
+        return true;
+      case "FlowNode":
+        return readContextMarker(node) !== null || holdsAPause(node["subflow"]);
+      case "ParallelFlowNode":
+        return !Array.isArray(node["subflows"]) || node["subflows"].some(holdsAPause);
+      default:
+        return false;
+    }
+  };
   for (const { refused, nodes } of retryWaysBack) {
-    const asking = expandedEntries.find(({ id }, i) => nodes.includes(id) && stepFiresRendererGate(agentSteps[i]!));
-    if (asking) {
-      return { ok: false, error: `${refused} passes the step "${asking.id}", which asks the person again on every retry: the way back to the list must ask nothing` };
+    const asking = nodes.find(asksThePerson);
+    if (asking !== undefined) {
+      return { ok: false, error: `${refused} passes the step "${asking}", which asks the person again on every retry: the way back to the list must ask nothing` };
     }
   }
 

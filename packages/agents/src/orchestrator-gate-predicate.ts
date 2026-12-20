@@ -248,16 +248,29 @@ export function readPausedStepChoice(
 export const CHOICE_RETRY_ANSWER_KEY = "choiceRetry";
 
 /**
+ * The key a Try again is recorded under, and no answer of any form is: a record
+ * of this key alone is a Try again. The key is reserved (`hitl-gate-submit.ts`
+ * names it among the approval's own keys), so the generic form never draws a
+ * field of this name and never records an answer under it. The retry's own key
+ * (`CHOICE_RETRY_ANSWER_KEY`) is no mark: a form may name a field so, and records
+ * its one text answer in exactly that shape.
+ */
+export const CHOICE_RETRY_RECORD_KEY = "choiceRetryRecord";
+
+/**
  * cinatra#6050: what Try again sends for the paused step: the declared value as
- * the text the run resumes with, word for word, recorded under a key of its own
- * (`CHOICE_RETRY_ANSWER_KEY`, the key the server's check reads it under).
+ * the text the run resumes with, word for word. The server's check of a choice
+ * answer reads it under `CHOICE_RETRY_ANSWER_KEY`; the answer is recorded under
+ * `CHOICE_RETRY_RECORD_KEY` alone (`readWayflowSubmittedValues` takes the one
+ * key `userResponseFieldName` names).
  */
 export function choiceRetryPayload(retryValue: string): Record<string, unknown> {
   return {
     approved: true,
     approvedAt: new Date().toISOString(),
     userResponse: retryValue,
-    userResponseFieldName: CHOICE_RETRY_ANSWER_KEY,
+    userResponseFieldName: CHOICE_RETRY_RECORD_KEY,
+    [CHOICE_RETRY_RECORD_KEY]: retryValue,
     [CHOICE_RETRY_ANSWER_KEY]: retryValue,
   };
 }
@@ -265,7 +278,7 @@ export function choiceRetryPayload(retryValue: string): Record<string, unknown> 
 /** Whether a recorded answer is a Try again: the step was asked again after it and is answered by a later record. */
 export function isChoiceRetryRecord(submittedValues: Record<string, unknown> | null): boolean {
   const keys = Object.keys(submittedValues ?? {});
-  return keys.length === 1 && keys[0] === CHOICE_RETRY_ANSWER_KEY;
+  return keys.length === 1 && keys[0] === CHOICE_RETRY_RECORD_KEY && typeof submittedValues?.[CHOICE_RETRY_RECORD_KEY] === "string";
 }
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>

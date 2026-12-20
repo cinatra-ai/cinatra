@@ -16,7 +16,8 @@ vi.mock("@/lib/auth-session", () => ({ requireAuthSession: ports.session }));
 vi.mock("../store", () => ({ readAgentRunById: ports.run, readAllHitlPromptsForRun: ports.prompts }));
 
 import { __resetRegistryCacheForTests, compileOasAgentJson } from "../oas-compiler";
-import { choiceDeclarationSchema } from "../orchestrator-gate-predicate";
+import { buildSchemaFieldGatePayload, readSchemaFieldGate, readWayflowSubmittedValues } from "../hitl-gate-submit";
+import { CHOICE_RETRY_ANSWER_KEY, CHOICE_RETRY_RECORD_KEY, choiceDeclarationSchema, choiceRetryPayload, isChoiceRetryRecord } from "../orchestrator-gate-predicate";
 import { buildSubmissionMapByStepIndex } from "../run-actions";
 
 type Ref = { $component_ref: string };
@@ -70,6 +71,27 @@ function addGate(doc: Doc, id: string) {
   };
 }
 
+/** A step on the way back from the branch to the reading step. */
+function routeThrough(doc: Doc, id: string) {
+  edge(doc, "route_again").to_node = ref(id);
+  doc.control_flow_connections.push({ component_type: "ControlFlowEdge", name: `${id}_to_read`, from_node: ref(id), to_node: ref("read_quills") });
+}
+/** A flow that holds the one step `inner`, written as the other test files write theirs. */
+const flowOf = (id: string, inner: Record<string, unknown>) => ({
+  agentspec_version: "26.1.0", component_type: "Flow", id, name: id, metadata: { cinatra: { type: "leaf" } }, inputs: [], outputs: [],
+  start_node: ref(inner.id as string), nodes: [ref(inner.id as string)], control_flow_connections: [], data_flow_connections: [],
+  $referenced_components: { [inner.id as string]: inner },
+});
+/** A pause that is no renderer gate: it carries no renderer and no approval flag, as the host's context pause does. */
+const pauseNode = (id: string) => ({ component_type: "InputMessageNode", id, name: id, inputs: [], outputs: [{ title: id, type: "string" }], metadata: { cinatra: {} } });
+const quietNode = (id: string) => ({ component_type: "ApiNode", id, name: id, inputs: [], outputs: [] });
+/** A FlowNode that holds a flow; `purpose` marks it as the host's context step. */
+function addFlowStep(doc: Doc, id: string, inner: Record<string, unknown>, purpose?: string) {
+  doc.nodes.push(ref(id));
+  doc.$referenced_components[id] = { component_type: "FlowNode", id, name: id, subflow: ref(`${id}_flow`), ...(purpose ? { metadata: { cinatra: { purpose } } } : {}) };
+  doc.$referenced_components[`${id}_flow`] = flowOf(`${id}_flow`, inner);
+}
+
 describe("cinatra#6050: the compiler takes a routed retry value", () => {
   it("the runtime's test runs the same flow and gives the same messages", () => {
     const runtimeCopy = existsSync(RUNTIME_FIXTURE) ? readFileSync(RUNTIME_FIXTURE, "utf8") : "";
@@ -89,6 +111,14 @@ describe("cinatra#6050: the compiler takes a routed retry value", () => {
       addStep(doc, "renew");
       edge(doc, "route_again").to_node = ref("renew");
       doc.control_flow_connections.push({ component_type: "ControlFlowEdge", name: "renew_to_read", from_node: ref("renew"), to_node: ref("read_quills") });
+    });
+    expect(res.ok, res.ok ? "" : res.error).toBe(true);
+  });
+
+  it("takes a way back through a step that holds a flow with no pause", async () => {
+    const res = await compile((doc) => {
+      addFlowStep(doc, "renew", quietNode("renew_call"));
+      routeThrough(doc, "renew");
     });
     expect(res.ok, res.ok ? "" : res.error).toBe(true);
   });
@@ -153,6 +183,38 @@ describe("cinatra#6050: the compiler refuses a retry value no branching step rou
         edge(doc, "route_again").to_node = ref("ask_ink");
         doc.control_flow_connections.push({ component_type: "ControlFlowEdge", name: "ink_to_read", from_node: ref("ask_ink"), to_node: ref("read_quills") });
       }],
+    ["the host's context step is run on the way back", 'passes the step "ask_context", which asks the person again on every retry',
+      (doc) => {
+        addFlowStep(doc, "ask_context", pauseNode("ask_context_pause"), "author-placed-context-resolution-for-madeUpSlot");
+        routeThrough(doc, "ask_context");
+      }],
+    ["a marked context step is run on the way back, whatever its flow holds", 'passes the step "ask_context", which asks the person again on every retry',
+      (doc) => {
+        addFlowStep(doc, "ask_context", quietNode("ask_context_call"), "author-placed-context-resolution-for-madeUpSlot");
+        routeThrough(doc, "ask_context");
+      }],
+    ["a step whose flow holds a pause of any kind is run on the way back", 'passes the step "review", which asks the person again on every retry',
+      (doc) => {
+        addFlowStep(doc, "review", pauseNode("review_pause"));
+        routeThrough(doc, "review");
+      }],
+    ["a pause with no renderer is run on the way back", 'passes the step "wait_here", which asks the person again on every retry',
+      (doc) => {
+        doc.nodes.push(ref("wait_here"));
+        doc.$referenced_components.wait_here = pauseNode("wait_here");
+        routeThrough(doc, "wait_here");
+      }],
+    ["a flow that holds a pause beside others is run on the way back", 'passes the step "parallel", which asks the person again on every retry',
+      (doc) => {
+        doc.nodes.push(ref("parallel"));
+        doc.$referenced_components.parallel = {
+          component_type: "ParallelFlowNode", id: "parallel", name: "parallel",
+          subflows: [ref("parallel_quiet"), ref("parallel_asking")],
+        };
+        doc.$referenced_components.parallel_quiet = flowOf("parallel_quiet", quietNode("parallel_call"));
+        doc.$referenced_components.parallel_asking = flowOf("parallel_asking", pauseNode("parallel_pause"));
+        routeThrough(doc, "parallel");
+      }],
   ])("%s", async (_name, reason, change) => {
     const error = await refusal(change);
     expect(error).toContain(code);
@@ -194,14 +256,53 @@ describe("cinatra#6050: a recorded Try again takes no step's place", () => {
     ports.session.mockResolvedValue({ user: { id: "reader" } });
     ports.run.mockResolvedValue({ id: "run", orgId: "org" });
   });
+  const row = (stepKey: string, submittedValues: Record<string, unknown> | null) => ({ stepKey, submittedValues, schemaSnapshot: null });
+  const policy = [{ stepNumber: 1, xRenderer: "r" }, { stepNumber: 2, xRenderer: "r" }];
+  const places = [{ index: 1, stepNumber: 1 }, { index: 2, stepNumber: 2 }];
+  const shown = async () =>
+    (await buildSubmissionMapByStepIndex("run", "agent", policy, places)).map(([index, entry]) => [index, entry.stepKey]);
+  // What the two roads record of an answer, made by the code that records it.
+  const retryRecord = () => readWayflowSubmittedValues(choiceRetryPayload(RETRY));
+  const formRecord = (field: string, value: string) =>
+    readWayflowSubmittedValues(buildSchemaFieldGatePayload({
+      schema: { type: "object", properties: { [field]: { type: "string" } }, required: [field] },
+      next: { [field]: value },
+    }));
 
   it("the step shows the answer given after it, and the next step its own", async () => {
-    const row = (stepKey: string, submittedValues: Record<string, unknown>) => ({ stepKey, submittedValues, schemaSnapshot: null });
     const pick = row("task-3", { selected: [{ id: "q-2", title: "Swan" }] });
     const next = row("task-4", { note: "ink it" });
-    ports.prompts.mockResolvedValue([row("task-1", { choiceRetry: RETRY }), row("task-2", { choiceRetry: RETRY }), pick, next]);
-    const policy = [{ stepNumber: 1, xRenderer: "r" }, { stepNumber: 2, xRenderer: "r" }];
-    const entries = await buildSubmissionMapByStepIndex("run", "agent", policy, [{ index: 1, stepNumber: 1 }, { index: 2, stepNumber: 2 }]);
-    expect(entries.map(([index, entry]) => [index, entry.stepKey])).toEqual([[1, "task-3"], [2, "task-4"]]);
+    ports.prompts.mockResolvedValue([row("task-1", retryRecord()), row("task-2", retryRecord()), pick, next]);
+    expect(await shown()).toEqual([[1, "task-3"], [2, "task-4"]]);
+  });
+
+  it("the answer of a form whose one field has the retry's key is that step's answer", async () => {
+    // The generic form records a one-field text answer under the field's name, which is also the retry's key.
+    expect(formRecord("choiceRetry", "blue")).toEqual({ choiceRetry: "blue" });
+    ports.prompts.mockResolvedValue([row("task-1", formRecord("choiceRetry", "blue")), row("task-2", { note: "ink it" })]);
+    expect(await shown()).toEqual([[1, "task-1"], [2, "task-2"]]);
+  });
+
+  it("a Try again is recorded under its own key alone, and carries the key the server's check reads", () => {
+    const payload = choiceRetryPayload(RETRY);
+    expect(retryRecord()).toEqual({ [CHOICE_RETRY_RECORD_KEY]: RETRY });
+    expect(payload).toMatchObject({ userResponse: RETRY, [CHOICE_RETRY_ANSWER_KEY]: RETRY });
+    expect(CHOICE_RETRY_RECORD_KEY).not.toBe(CHOICE_RETRY_ANSWER_KEY);
+  });
+
+  it("a form never draws a field of the reserved key, so none of its answers is recorded in the shape of a Try again", () => {
+    const schema = { type: "object", properties: { [CHOICE_RETRY_RECORD_KEY]: { type: "string" }, note: { type: "string" } } };
+    const reading = readSchemaFieldGate(schema);
+    expect(reading.kind === "fields" ? reading.fields : reading.kind).toEqual(["note"]);
+    const payload = buildSchemaFieldGatePayload({ schema, next: { [CHOICE_RETRY_RECORD_KEY]: RETRY, note: "ink it" } });
+    expect(isChoiceRetryRecord(readWayflowSubmittedValues(payload))).toBe(false);
+    const only = buildSchemaFieldGatePayload({ schema: { type: "object", properties: { [CHOICE_RETRY_RECORD_KEY]: { type: "string" } } }, next: { [CHOICE_RETRY_RECORD_KEY]: RETRY } });
+    expect(isChoiceRetryRecord(readWayflowSubmittedValues(only))).toBe(false);
+  });
+
+  it("a Try again is told from the answer of any form by its record, not by a field name", () => {
+    expect(isChoiceRetryRecord(retryRecord())).toBe(true);
+    for (const field of ["choiceRetry", "retry", "note"]) expect(isChoiceRetryRecord(formRecord(field, RETRY)), field).toBe(false);
+    for (const record of [null, {}, { selected: [] }, { note: RETRY }]) expect(isChoiceRetryRecord(record)).toBe(false);
   });
 });

@@ -8,6 +8,8 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 // red-first-expect: a later visit keeps the place of the first
 // red-first-pin: a task already in the list keeps its place, with or without its node
 // red-first-pin: without a node each new task takes the next place
+// red-first-pin: a task asked for with its node and then without it keeps one place
+// red-first-pin: a task first placed without its node gives its place to the node for the next visit
 
 const store = vi.hoisted(() => ({ lists: new Map<string, string[]>(), values: new Map<string, string>(), expired: [] as Array<[string, number]> }));
 vi.mock("ioredis", () => {
@@ -81,5 +83,45 @@ describe("cinatra#6050: the place of a gate that is visited again", () => {
 
   it("without a node each new task takes the next place", async () => {
     expect([await place("t1"), await place("t2"), await place("t3"), await place("t2")]).toEqual([0, 1, 2, 1]);
+  });
+});
+
+describe("cinatra#6050: one task and one node are one place, whichever is known first", () => {
+  it("a task asked for with its node and then without it keeps one place", async () => {
+    // The first visit, and a later one: each is asked for with the node and then without it, as when
+    // a host that checks the node's claim answers again after one that did not.
+    const seen = [
+      await place("t1", "pick"), await place("t1"),
+      await place("t2", "pick"), await place("t2"),
+      await place("t3"),
+    ];
+    expect(seen, "one place for each task").toEqual([0, 0, 0, 0, 1]);
+  });
+
+  it("holds after a restart between the two calls", async () => {
+    await place("t1", "pick");
+    await place("t2", "pick");
+    await restart();
+    const seen = [await place("t1"), await place("t2"), await place("t3", "pick"), await place("t4")];
+    expect(seen, again).toEqual([0, 0, 0, 1]);
+  });
+
+  it("a task first placed without its node gives its place to the node for the next visit", async () => {
+    const seen = [await place("t0"), await place("t1"), await place("t1", "pick"), await place("t2", "pick"), await place("t3")];
+    expect(seen, again).toEqual([0, 1, 1, 1, 2]);
+  });
+
+  it("holds after a restart between the two calls, for a task first placed without its node", async () => {
+    await place("t1");
+    await restart();
+    await place("t1", "pick");
+    await restart();
+    expect([await place("t2", "pick"), await place("t2"), await place("t3")]).toEqual([0, 0, 1]);
+  });
+
+  it("a task keeps its own place when another node already holds a different one", async () => {
+    // t1 was placed without its node; t2 then opened the node's place; t1 comes again with the node.
+    const seen = [await place("t1"), await place("t2", "pick"), await place("t1", "pick"), await place("t3", "pick")];
+    expect(seen).toEqual([0, 1, 0, 1]);
   });
 });

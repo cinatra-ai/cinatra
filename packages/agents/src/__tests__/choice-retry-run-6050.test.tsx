@@ -169,6 +169,7 @@ import { handleWayflowTaskState } from "../execution";
 import { approveReviewTask } from "../hitl-actions";
 import { captureHitlPromptForContinue } from "../agent-run-hitl-prompts";
 import { __resetRegistryCacheForTests, compileOasAgentJson } from "../oas-compiler";
+import { CHOICE_RETRY_RECORD_KEY, isChoiceRetryRecord } from "../orchestrator-gate-predicate";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import type { AgentRunRecord } from "../store";
 
@@ -372,7 +373,9 @@ describe("cinatra#6050: a run whose list read fails", () => {
     await startRun("rows");
     await pressTryAgain();
     expect(vi.mocked(captureHitlPromptForContinue)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(captureHitlPromptForContinue).mock.calls[0]![0]).toMatchObject({ stepKey: "task-1", submittedValues: { choiceRetry: RETRY }, excluded: true });
+    const recorded = vi.mocked(captureHitlPromptForContinue).mock.calls[0]![0];
+    expect(recorded).toMatchObject({ stepKey: "task-1", submittedValues: { [CHOICE_RETRY_RECORD_KEY]: RETRY }, excluded: true });
+    expect(isChoiceRetryRecord(recorded.submittedValues ?? null)).toBe(true);
   });
 
   it("pressed twice, it asks for the list once", async () => {
