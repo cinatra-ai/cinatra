@@ -279,6 +279,8 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
       const { activated, reason } = summarizeActivation(results, i.packageName);
       return reason === undefined ? { activated } : { activated, reason };
     },
+    // cinatra#5365: the chat class each tool of the activated version declared.
+    admitInstalledChatTools: admitInstalledExtensionChatTools,
     // The atomic hot-update activator with durable-rollback-first.
     activateUpdateWithRollback: async (i) => {
       const { hotUpdateWithDurableRollback } = await import("@/lib/extension-runtime-activate");
@@ -295,6 +297,29 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
       console.error(`[operational-event] ${JSON.stringify(event)}`);
     },
   };
+}
+
+/**
+ * cinatra#5365: the production `admitInstalledChatTools`. Records, in the
+ * delegated-chat admission store, the chat class each tool of the activated
+ * version declared on its registration (`installedExtensionChatDeclarations`).
+ * Never throws: a failure leaves the tools unadmitted (the chat is not offered
+ * them) and is reported loudly.
+ */
+export async function admitInstalledExtensionChatTools(input: { packageName: string; version: string }): Promise<void> {
+  const { packageName, version } = input;
+  try {
+    const [{ installedExtensionChatDeclarations }, { replaceDelegatedChatAdmissionsForVersion }] = await Promise.all([
+      import("@/lib/extension-mcp-registry"),
+      import("@/lib/delegated-chat-admission-store"),
+    ]);
+    const ok = await replaceDelegatedChatAdmissionsForVersion(packageName, version,
+      installedExtensionChatDeclarations(packageName, version));
+    if (!ok) console.error(`[extension-install-pipeline] chat admissions of ${packageName}@${version} were NOT recorded`);
+  } catch (err) {
+    console.error(`[extension-install-pipeline] chat admissions of ${packageName}@${version} FAILED:`,
+      err instanceof Error ? err.message : String(err));
+  }
 }
 
 /**

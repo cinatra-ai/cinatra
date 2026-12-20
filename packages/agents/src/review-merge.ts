@@ -120,13 +120,7 @@ export function reviewApprovalRefusal(report: unknown): ReviewApprovalRefusal | 
         "Reject it with a reason; the author can then edit and resubmit it, which runs the review again.",
     };
   }
-  const blockers = (r.blockers as unknown[]).filter(
-    (f): f is ReviewFinding =>
-      !!f &&
-      typeof f === "object" &&
-      (f as ReviewFinding).severity === "blocker" &&
-      BLOCKER_AUTHORIZED_SOURCES.has((f as ReviewFinding).source),
-  );
+  const blockers = fixedRuleBlockersOf(r);
   if (blockers.length === 0) return null;
   const named = blockers.map((b) => `${b.code}: ${b.message}`).join("; ");
   return {
@@ -135,6 +129,47 @@ export function reviewApprovalRefusal(report: unknown): ReviewApprovalRefusal | 
       `This proposal cannot be approved: the fixed rule check of its review found ` +
       `${blockers.length} blocker${blockers.length === 1 ? "" : "s"}: ${named}. ` +
       "Reject it with a reason; the author can then correct the agent and resubmit it.",
+    blockers,
+  };
+}
+
+/** The blockers of the fixed rule check in a review report; a review agent's
+ *  finding is never one of them, whatever severity it names. */
+function fixedRuleBlockersOf(report: unknown): ReviewFinding[] {
+  const found = report && typeof report === "object" ? (report as { blockers?: unknown }).blockers : undefined;
+  if (!Array.isArray(found)) return [];
+  return found.filter(
+    (f): f is ReviewFinding =>
+      !!f &&
+      typeof f === "object" &&
+      (f as ReviewFinding).severity === "blocker" &&
+      BLOCKER_AUTHORIZED_SOURCES.has((f as ReviewFinding).source),
+  );
+}
+
+/**
+ * cinatra#6341 — why a proposal or an edit is not filed: the review that ran
+ * on it found a blocker of the fixed rule check. Null when it may be filed:
+ * warnings and the review agents' advice never stop the filing, and a review
+ * that did not produce a report is left to the approval check above.
+ *
+ * Pure: the caller passes the report of the review it just ran, before it saves.
+ */
+export type ReviewFilingRefusal = { code: "review_blocked"; error: string; blockers: ReviewFinding[] };
+
+export function reviewFilingRefusal(report: unknown, filing: "proposal" | "edit"): ReviewFilingRefusal | null {
+  const blockers = fixedRuleBlockersOf(report);
+  if (blockers.length === 0) return null;
+  const problems = blockers.map((b) => b.message).join("; ");
+  const count = `${blockers.length} problem${blockers.length === 1 ? "" : "s"}`;
+  return {
+    code: "review_blocked",
+    error:
+      filing === "proposal"
+        ? `This agent was not sent for approval. The fixed rule check found ${count} that must be corrected first: ` +
+          `${problems}. Correct the agent and propose it again.`
+        : `This edit was not sent for approval; the request stays rejected. The fixed rule check found ${count} ` +
+          `that must be corrected first: ${problems}. Correct the agent and edit the request again.`,
     blockers,
   };
 }
