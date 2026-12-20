@@ -203,6 +203,15 @@ describe("blog-draft-writer-agent OAS validates against L1, LLM metadata, and St
     expect(data.skill_source_path).toBeUndefined();
   });
 
+  it("the write step declares an empty tool list (it is offered no tool; the package ships no skill to keep)", () => {
+    const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
+    const step = Object.values(refs).find((c) => c.component_type === "ApiNode" && c.id === "write")!;
+    const meta = (step.metadata as Record<string, unknown> | undefined)?.cinatra as
+      | Record<string, unknown>
+      | undefined;
+    expect(meta?.tools).toEqual([]);
+  });
+
   it("StartNode required=['idea'] + hidden covers the other 8 inputs including cinatra_run_id and the Regenerate note (the context steps' own inputs are added by core's loader, not carried here); EndNode declares the structured blog-post outputs (title/excerpt/content+artifact/sourcesUsed/notes); 26 DFE + 23 CFE", () => {
     const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
     const start = refs.start;

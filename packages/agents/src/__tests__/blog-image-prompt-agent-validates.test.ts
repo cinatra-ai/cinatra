@@ -138,6 +138,15 @@ describe("blog-image-prompt-agent OAS validates against agent schema and metadat
     expect(data.skill_source_path).toBeUndefined();
   });
 
+  it("the generate step declares an empty tool list (it is offered no tool; the package ships no skill to keep)", () => {
+    const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
+    const step = Object.values(refs).find((c) => c.component_type === "ApiNode" && c.id === "generate")!;
+    const meta = (step.metadata as Record<string, unknown> | undefined)?.cinatra as
+      | Record<string, unknown>
+      | undefined;
+    expect(meta?.tools).toEqual([]);
+  });
+
   it("StartNode required=['draft'] + hidden covers 5 other inputs incl. cinatra_run_id (the context step's own inputs are added by core's loader, not carried here); covers all 6 inputs", () => {
     const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
     const start = refs.start;
