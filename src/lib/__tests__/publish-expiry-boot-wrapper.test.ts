@@ -1,8 +1,9 @@
-// cinatra#4150: the publish-decision expiry rides the resume-delivery loop. This drives the
+// cinatra#4150: the publish-decision sweep rides the resume-delivery loop. This drives the
 // REAL `seed-artifact-review-resume-delivery` phase of src/lib/boot/phases/system-loops.ts
-// with its dynamic imports mocked, takes the sweep it registers, and runs it: the expiry
+// with its dynamic imports mocked, takes the sweep it registers, and runs it: the publish
 // pass runs first in each cycle, a failed pass is logged by its error name only, and the
-// resume drain still runs after it.
+// resume drain still runs after it. cinatra#6437: that pass expires nothing any more (a
+// publish decision waits for a person without end).
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,7 +19,7 @@ vi.mock("@/lib/background-jobs-registry", () => ({
   registerArtifactReviewResumeDeliveryRunner: h.register,
 }));
 vi.mock("@cinatra-ai/agents/artifact-review-resume-delivery", () => ({
-  sweepExpiredPublishDecisionsOnce: h.expiry,
+  sweepPublishDecisionsOnce: h.expiry,
   sweepArtifactReviewResumeIntents: h.drain,
 }));
 vi.mock("@/lib/background-jobs", async () => {
@@ -59,14 +60,15 @@ beforeEach(() => {
   });
 });
 
-describe("the publish-decision expiry on the resume-delivery loop", () => {
-  it("runs the expiry pass first, then the resume drain, and returns the drain's summary", async () => {
+// red-first-expect: No "sweepExpiredPublishDecisionsOnce" export is defined
+describe("the publish-decision sweep on the resume-delivery loop", () => {
+  it("runs the publish pass first, then the resume drain, and returns the drain's summary", async () => {
     const sweep = await registeredSweep();
     expect(await sweep()).toEqual({ delivered: 0 });
     expect(h.order).toEqual(["expiry", "drain"]);
   });
 
-  it("a failed expiry pass is logged by its error name only, and the resume drain still runs", async () => {
+  it("a failed publish pass is logged by its error name only, and the resume drain still runs", async () => {
     const sweep = await registeredSweep();
     h.expiry.mockImplementationOnce(async () => {
       h.order.push("expiry");
@@ -75,7 +77,7 @@ describe("the publish-decision expiry on the resume-delivery loop", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
       expect(await sweep()).toEqual({ delivered: 0 });
-      expect(error).toHaveBeenCalledWith("[publish-decision-expiry] pass failed:", "TypeError");
+      expect(error).toHaveBeenCalledWith("[publish-decision-sweep] pass failed:", "TypeError");
       expect(error.mock.calls.flat().map(String).join("\n")).not.toMatch(/db down|run-1/);
     } finally {
       error.mockRestore();

@@ -92,14 +92,15 @@ export async function instanceLocalRegistry(
     if (!marketplaceHost) return null;
     const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
     const { readInstanceIdentity } = await import("@/lib/instance-identity-store");
-    const { FIRST_PARTY_PACKAGE_SCOPE } = await import("@cinatra-ai/registries");
+    const { FIRST_PARTY_PACKAGE_SCOPE, sha512SriMatchesRecord } = await import("@cinatra-ai/registries");
     const host = registryHostOf((await loadVerdaccioConfigForServer()).registryUrl);
     if (!host || host === marketplaceHost) return null;
     const identity = readInstanceIdentity() as { vendorName?: string; instanceNamespace?: string } | null;
     const segment = identity?.vendorName ?? identity?.instanceNamespace ?? null;
     if (!segment || !/^[a-z0-9][a-z0-9._-]*$/i.test(segment) || `@${segment}` === FIRST_PARTY_PACKAGE_SCOPE) return null;
     const recorded = await readInstanceLocalPublishIntegrity(probe.packageName, probe.version);
-    return { host, scope: `@${segment}`, publishedByThisInstance: recorded !== null && recorded === probe.integrity };
+    // cinatra#6400 — the same comparison the listing rule makes.
+    return { host, scope: `@${segment}`, publishedByThisInstance: sha512SriMatchesRecord(recorded, probe.integrity) };
   } catch {
     return null;
   }
@@ -132,12 +133,15 @@ export async function recordInstanceLocalPublish(input: {
   version: string;
   integrity: string;
 }): Promise<void> {
-  if (!/^sha512-/.test(input.integrity)) {
+  // cinatra#6400 — the one form the comparison reads: the first sha512 token.
+  const { pickSha512Sri } = await import("@cinatra-ai/registries");
+  const canonical = pickSha512Sri(input.integrity);
+  if (!canonical) {
     throw new Error(`[instance-local-publish] not a sha512 SRI for ${input.packageName}@${input.version}`);
   }
   const { writeMetadataValueIfAbsentToDatabase } = await import("@/lib/database");
   writeMetadataValueIfAbsentToDatabase(instanceLocalPublishKey(input.packageName, input.version), {
-    integrity: input.integrity,
+    integrity: canonical,
     recordedAt: new Date().toISOString(),
   });
 }
@@ -154,18 +158,33 @@ export async function readInstanceLocalPublishIntegrity(packageName: string, ver
  * version RESOLUTION takes (registered with the registry client by
  * `@/lib/verdaccio-config`). For the instance's own local registry, a version
  * of the instance's own scope is admitted only when this instance recorded
- * publishing exactly those bytes: the record the installers check. An agent
+ * publishing exactly those bytes: the record the installers check, compared
+ * the way they compare it (`sha512SriMatchesRecord`, cinatra#6400). An agent
  * proposal that is not approved, or was rejected, has no record, so it is not
  * listed, not swept to a catalog and not picked by a range. Any other registry,
  * and any other scope, is not filtered here. Fail-closed: a failure to read the
- * identity, the registry setting or the record admits no version of the own
- * scope.
+ * record admits no version of the own scope.
+ *
+ * An unreadable identity (cinatra#6400). The scope of the instance's own
+ * packages is the identity's, and nothing else states it: the registry
+ * setting's `packageScope` is the instance's own scope only when it is built
+ * from the identity, and on the one road where the setting is readable without
+ * the identity (the registry address set in the environment) it describes the
+ * credential in the environment, which may name any scope. So the scope is not
+ * guessed. What is held back instead is the instance's OWN REGISTRY, whole:
+ *   - when the registry setting can still be read (the environment road), its
+ *     address is the own registry: every version of that registry is held back,
+ *     whatever its scope, and any other registry is not filtered;
+ *   - when the setting cannot be read either (the address is stored with the
+ *     identity), nothing says which registry is the own one: every version of
+ *     the registry asked about is held back.
  */
 export async function localRegistryVersionAdmission(
   registryUrl: string,
 ): Promise<((v: { packageName: string; version: string; integrity: string | null }) => Promise<boolean>) | null> {
-  const refuseOwnScope = async () => false;
-  let ownScope: string;
+  const refuseAll = async () => false;
+  let ownScope: string | null = null; // from the identity
+  let identityReadable = true;
   try {
     const { readInstanceIdentity } = await import("@/lib/instance-identity-store");
     const identity = readInstanceIdentity() as { vendorName?: string; instanceNamespace?: string } | null;
@@ -173,7 +192,7 @@ export async function localRegistryVersionAdmission(
     if (!segment) return null; // no scope of its own: nothing of this instance is published
     ownScope = `@${segment}/`;
   } catch {
-    return refuseOwnScope;
+    identityReadable = false;
   }
   try {
     const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
@@ -184,11 +203,14 @@ export async function localRegistryVersionAdmission(
     if (typeof code === "string" && REGISTRY_NOT_CONFIGURED_CODES.has(code)) return null;
     // Cannot tell whether this registry is the local one: fail closed for the own scope.
   }
+  // The registry asked about is the own one (or cannot be told apart from it).
+  if (!identityReadable || ownScope === null) return refuseAll;
+  const own = ownScope;
+  const { sha512SriMatchesRecord } = await import("@cinatra-ai/registries");
   return async ({ packageName, version, integrity }) => {
-    if (!packageName.startsWith(ownScope)) return true;
+    if (!packageName.startsWith(own)) return true;
     try {
-      const recorded = await readInstanceLocalPublishIntegrity(packageName, version);
-      return recorded !== null && recorded === integrity;
+      return sha512SriMatchesRecord(await readInstanceLocalPublishIntegrity(packageName, version), integrity);
     } catch {
       return false;
     }
