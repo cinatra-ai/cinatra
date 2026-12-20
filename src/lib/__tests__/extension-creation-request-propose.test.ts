@@ -31,15 +31,23 @@ vi.mock("../../../packages/agents/src/mcp/handlers", () => ({
 }));
 
 // The Postgres store's queries are recorded, not run, so their scoping can be read.
-const sql = vi.hoisted(() => ({ calls: [] as { text: string; values: unknown[] }[] }));
+// A test may give the rows a query answers (`respond`); otherwise it answers none.
+const sql = vi.hoisted(() => ({
+  calls: [] as { text: string; values: unknown[] }[],
+  respond: null as null | ((text: string, values: unknown[]) => unknown[] | undefined),
+}));
 vi.mock("@/lib/db/pooled", () => ({
   getPooledDb: () => ({
     query: async (text: string, values: unknown[]) => {
       sql.calls.push({ text, values });
-      return { rows: [] };
+      return { rows: sql.respond?.(text, values) ?? [] };
     },
   }),
 }));
+
+// The registry's other registrations (published agents as tools, discovery) are not under test here.
+vi.mock("../../../packages/agents/src/mcp/agent-tools-registry", () => ({ registerPublishedAgentTools: async () => {} }));
+vi.mock("../../../packages/agents/src/mcp/discovery", () => ({ registerAgentBuilderDiscovery: () => {} }));
 
 type File = { path: string; content: string };
 type Row = Record<string, unknown> & { id: string; orgId: string; authorId: string; kind: string; status: string; files: File[] };
@@ -48,6 +56,8 @@ type Handler = (req: { primitiveName: string; input: unknown; actor: Record<stri
 const NAMES = ["artifact", "skill"].flatMap((k) => ["propose", "edit", "list", "get"].map((v) => `${k}_creation_request_${v}`));
 
 let rows: Row[];
+/** Runs in the stand-in store right before a write (another call writing meanwhile). */
+let beforeWrite: (() => void) | null;
 let handlers: Record<string, Handler>;
 
 /** A delegated chat member, as the tool server's actor envelope carries one. */
@@ -99,18 +109,30 @@ async function loadHandlers(): Promise<Record<string, Handler>> {
     mod = null;
   }
   expect(mod?.createExtensionCreationRequestHandlers, "the proposal tools of artifact types and skill packages").toBeTypeOf("function");
+  type Limits = { perAuthor: number; perOrganization: number };
+  const countOpen = async (q: { orgId: string; kind: string; authorId?: string }) =>
+    rows.filter((r) => r.orgId === q.orgId && r.kind === q.kind && r.status === "proposed" && (!q.authorId || r.authorId === q.authorId)).length;
+  // As the Postgres store: the write that opens a proposal counts in the same step.
+  const underLimits = async (q: { orgId: string; kind: string; authorId: string; limits: Limits }) =>
+    (await countOpen(q)) < q.limits.perAuthor && (await countOpen({ orgId: q.orgId, kind: q.kind })) < q.limits.perOrganization;
   const store = {
-    create: async (input: Record<string, unknown>) => {
-      const row = { ...input, id: `req-${rows.length + 1}`, status: "proposed" } as Row;
+    create: async (input: Row & { limits: Limits }) => {
+      beforeWrite?.();
+      if (!(await underLimits(input))) return null;
+      const { limits: _limits, ...rest } = input;
+      const row = { ...rest, id: `req-${rows.length + 1}`, status: "proposed" } as Row;
       rows.push(row);
       return row;
     },
+    countOpen,
     readById: async (id: string, orgId: string, kind: string) => rows.find((r) => r.id === id && r.orgId === orgId && r.kind === kind) ?? null,
-    list: async (q: { orgId: string; kind: string; authorId?: string }) =>
-      rows.filter((r) => r.orgId === q.orgId && r.kind === q.kind && (!q.authorId || r.authorId === q.authorId)),
-    editRejected: async (input: Row) => {
+    list: async (q: { orgId: string; kind: string; authorId?: string; limit: number; offset: number }) => {
+      const all = rows.filter((r) => r.orgId === q.orgId && r.kind === q.kind && (!q.authorId || r.authorId === q.authorId)).reverse();
+      return { rows: all.slice(q.offset, q.offset + q.limit), total: all.length };
+    },
+    editRejected: async (input: Row & { limits: Limits }) => {
       const row = rows.find((r) => r.id === input.id && r.status === "rejected" && r.authorId === input.authorId);
-      if (!row) return null;
+      if (!row || !(await underLimits(input))) return null;
       Object.assign(row, { files: input.files, status: "proposed" });
       return row;
     },
@@ -119,6 +141,8 @@ async function loadHandlers(): Promise<Record<string, Handler>> {
 }
 
 beforeEach(() => {
+  sql.respond = null;
+  beforeWrite = null;
   rows = [];
   handlers = {};
   liveTools.created = 0;
@@ -189,7 +213,7 @@ describe("cinatra#6304 — proposing an artifact type or a skill package from th
     const id = rows[0]!.id;
 
     const mine = await call("skill_creation_request_list", {});
-    expect(((mine.structuredContent as { requests: { id: string; filePaths: string[] }[] }).requests).map((r) => [r.id, r.filePaths.length])).toEqual([[id, 3]]);
+    expect((mine.items as { id: string; filePaths: string[] }[]).map((r) => [r.id, r.filePaths.length])).toEqual([[id, 3]]);
     expect((await call("skill_creation_request_get", { id: rows[1]!.id })).error).toBe("forbidden — not your request");
     expect((await call("artifact_creation_request_get", { id })).error).toMatch(/not found/);
 
@@ -245,6 +269,10 @@ describe("cinatra#6304 — the file set of a proposal is untrusted input (securi
     expect(await refusal("skill_creation_request_propose", plus({ path: "notes/nul.md", content: "a\u0000b" }))).toEqual(["proposal.content-invalid"]);
     expect(await refusal("skill_creation_request_propose", plus({ path: "notes/half.md", content: "a\ud800b" }))).toEqual(["proposal.content-invalid"]);
     expect(await refusal("skill_creation_request_propose", plus({ path: "notes/tab\tname.md", content: "x" }))).toEqual(["proposal.path-invalid"]);
+    // Every control character: DELETE and the C1 controls too.
+    for (const c of ["\u007f", "\u0080", "\u0085", "\u009b", "\u009f"]) {
+      expect(await refusal("skill_creation_request_propose", plus({ path: `notes/a${c}b.md`, content: "x" })), JSON.stringify(c)).toEqual(["proposal.path-invalid"]);
+    }
     expect(rows).toEqual([]);
   });
 
@@ -296,18 +324,47 @@ describe("cinatra#6304 — the file set of a proposal is untrusted input (securi
       store = null;
     }
     expect(store?.readExtensionCreationRequestById, "the proposal store").toBeTypeOf("function");
+    const limits = { perAuthor: 5, perOrganization: 25 };
     await store!.readExtensionCreationRequestById!("req-1", "org-example", "skill");
-    await store!.listExtensionCreationRequests!({ orgId: "org-example", kind: "artifact", authorId: "user-member" });
+    await store!.listExtensionCreationRequests!({ orgId: "org-example", kind: "artifact", authorId: "user-member", limit: 20, offset: 40 });
     await store!.editRejectedExtensionCreationRequest!({
-      id: "req-1", orgId: "org-example", kind: "skill", authorId: "user-member", packageName: "@example/x", packageVersion: "0.1.0", files: [],
+      id: "req-1", orgId: "org-example", kind: "skill", authorId: "user-member", packageName: "@example/x", packageVersion: "0.1.0", files: [], limits,
     });
-    const [read, list, edit] = sql.calls;
+    const [read, list, listCount, edit] = sql.calls;
     expect(read!.text).toMatch(/WHERE id = \$1 AND org_id = \$2 AND kind = \$3$/);
     expect(read!.values).toEqual(["req-1", "org-example", "skill"]);
     expect(list!.text).toMatch(/WHERE org_id = \$1 AND kind = \$2 AND author_id = \$3 /);
     expect(list!.values.slice(0, 3)).toEqual(["org-example", "artifact", "user-member"]);
+    // A page and the total, so every row stays reachable.
+    expect(list!.text).toMatch(/ORDER BY created_at DESC, id DESC LIMIT \$4 OFFSET \$5$/);
+    expect(list!.values.slice(3)).toEqual([20, 40]);
+    expect(listCount!.text).toMatch(/^SELECT count\(\*\) AS count FROM .* WHERE org_id = \$1 AND kind = \$2 AND author_id = \$3$/);
     expect(edit!.text).toMatch(/WHERE id = \$1 AND org_id = \$2 AND kind = \$3 AND author_id = \$4 AND status = 'rejected'/);
     expect(edit!.values.slice(0, 4)).toEqual(["req-1", "org-example", "skill", "user-member"]);
+    // Reopening counts the open proposals of the author and of the organization in the same statement.
+    expect(edit!.text).toMatch(/AND author_id = \$4 AND status = 'proposed'\) < \$10\s+AND \(SELECT count\(\*\) FROM .* WHERE org_id = \$2 AND kind = \$3 AND status = 'proposed'\) < \$11/);
+    expect(edit!.values.slice(9)).toEqual([5, 25]);
+  });
+
+  it("the Postgres store writes a new proposal only under the open limits, counted in the same statement", async () => {
+    sql.calls = [];
+    const store = (await import("@/lib/extension-creation-request-store")) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    expect(store.countOpenExtensionCreationRequests, "the open count").toBeTypeOf("function");
+    const created = await store.createExtensionCreationRequest!({
+      orgId: "org-example", authorId: "user-member", kind: "skill", packageName: "@example/x", packageVersion: "0.1.0", files: [],
+      limits: { perAuthor: 5, perOrganization: 25 },
+    });
+    // The recording pool returns no row: the limit held, nothing was written.
+    expect(created).toBeNull();
+    await store.countOpenExtensionCreationRequests!({ orgId: "org-example", kind: "skill", authorId: "user-member" });
+    const [insert, count] = sql.calls;
+    expect(insert!.text).toMatch(/^INSERT INTO .*\nSELECT /);
+    expect(insert!.text).toMatch(/WHERE org_id = \$2 AND kind = \$4 AND author_id = \$3 AND status = 'proposed'\) < \$10/);
+    expect(insert!.text).toMatch(/WHERE org_id = \$2 AND kind = \$4 AND status = 'proposed'\) < \$11/);
+    expect(insert!.values.slice(1, 4)).toEqual(["org-example", "user-member", "skill"]);
+    expect(insert!.values.slice(9)).toEqual([5, 25]);
+    expect(count!.text).toMatch(/WHERE org_id = \$1 AND kind = \$2 AND author_id = \$3 AND status = 'proposed'$/);
+    expect(count!.values).toEqual(["org-example", "skill", "user-member"]);
   });
 });
 
@@ -370,7 +427,8 @@ describe("cinatra#6304 — the proposed package.json cannot make npm read outsid
     for (const name of ["@example/made-up\u0000skill", "../made-up", "Made-Up", "@example/" + "a".repeat(220)]) {
       expect(await refusal("skill_creation_request_propose", skillWith((p) => { p.name = name; })), name.slice(0, 30)).toContain("proposal.package-name-invalid");
     }
-    for (const version of ["0.1.0\u0000", "^1.0.0", "latest", "1.0.0-" + "a".repeat(70)]) {
+    // The agent road's rule, semver.valid(version) === version: no leading zero, no `v`, no `=`.
+    for (const version of ["0.1.0\u0000", "^1.0.0", "latest", "1.0.0-" + "a".repeat(70), "01.0.0", "1.01.0", "1.0.0-01", "v" + "1.0.0", "=1.0.0"]) {
       expect(await refusal("skill_creation_request_propose", skillWith((p) => { p.version = version; })), version.slice(0, 20)).toEqual(["proposal.package-version-invalid"]);
     }
     expect(rows).toEqual([]);
@@ -392,5 +450,138 @@ describe("cinatra#6304 — the proposed package.json cannot make npm read outsid
     for (const p of ["notes/.npmrc.", "notes/x ", "notes/a:b.md"]) {
       expect(await refusal("skill_creation_request_propose", [...skillFiles(), { path: p, content: "x" }]), p).toEqual(["proposal.path-invalid"]);
     }
+  });
+});
+
+describe("cinatra#6304 — the proposals are bounded and the list pages (first review of #6501)", () => {
+  /** A stored proposal of `kind`, written straight into the stand-in store. */
+  const seed = (n: number, over: Partial<Row>) => {
+    for (let i = 0; i < n; i++) {
+      rows.push({ id: `seed-${rows.length + 1}`, orgId: "org-example", authorId: "user-member", kind: "skill", status: "proposed", files: skillFiles(), ...over });
+    }
+  };
+
+  it("an author has at most 5 open proposals of a kind, an administrator included; a decision frees a slot", async () => {
+    handlers = await loadHandlers();
+    for (let i = 0; i < 5; i++) {
+      const ok = await call("skill_creation_request_propose", { files: skillFiles() });
+      expect(ok.error, JSON.stringify(ok)).toBeUndefined();
+    }
+    const over = await call("skill_creation_request_propose", { files: skillFiles() });
+    expect([over.code, over.limit, over.max]).toEqual(["extension_creation_limit_reached", "maxOpenProposalsPerAuthor", 5]);
+    expect(rows).toHaveLength(5);
+    // The other kind is its own count.
+    expect((await call("artifact_creation_request_propose", { files: artifactFiles() })).error).toBeUndefined();
+    // An administrator is bound the same way.
+    seed(5, { authorId: "user-admin" });
+    const admin = { ...member("user-admin"), platformRole: "platform_admin" };
+    expect((await call("skill_creation_request_propose", { files: skillFiles() }, admin)).limit).toBe("maxOpenProposalsPerAuthor");
+    // A decision on an open proposal frees its slot.
+    rows[0]!.status = "rejected";
+    expect((await call("skill_creation_request_propose", { files: skillFiles() })).error).toBeUndefined();
+  });
+
+  it("an organization has at most 25 open proposals of a kind", async () => {
+    handlers = await loadHandlers();
+    for (let a = 0; a < 5; a++) seed(5, { authorId: `user-${a}` });
+    const over = await call("skill_creation_request_propose", { files: skillFiles() });
+    expect([over.code, over.limit, over.max]).toEqual(["extension_creation_limit_reached", "maxOpenProposalsPerOrganization", 25]);
+    expect(rows).toHaveLength(25);
+    // Another organization is not counted.
+    expect((await call("skill_creation_request_propose", { files: skillFiles() }, { ...member(), orgId: "org-other" })).error).toBeUndefined();
+  });
+
+  it("the edit that reopens a rejected proposal takes a slot, so it is bound too", async () => {
+    handlers = await loadHandlers();
+    seed(1, { status: "rejected" });
+    seed(5, {});
+    const answer = await call("skill_creation_request_edit", { id: "seed-1", files: skillFiles() });
+    expect([answer.code, answer.limit]).toEqual(["extension_creation_limit_reached", "maxOpenProposalsPerAuthor"]);
+    expect(rows[0]!.status).toBe("rejected");
+  });
+
+  it("a write that loses the last slot to another call during the file check is refused by name", async () => {
+    handlers = await loadHandlers();
+    seed(4, {});
+    // The count before the file check sees 4; the write then sees 5, as when another call wrote meanwhile.
+    beforeWrite = () => {
+      beforeWrite = null;
+      seed(1, {});
+    };
+    const answer = await call("skill_creation_request_propose", { files: skillFiles() });
+    expect([answer.code, answer.limit]).toEqual(["extension_creation_limit_reached", "maxOpenProposalsPerAuthor"]);
+    expect(rows).toHaveLength(5);
+  });
+
+  it("the list pages until every proposal was read", async () => {
+    handlers = await loadHandlers();
+    seed(45, { status: "approved" });
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const page = await call("skill_creation_request_list", { limit: 20, ...(cursor ? { cursor } : {}) });
+      expect(page.total).toBe(45);
+      seen.push(...(page.items as { id: string }[]).map((r) => r.id));
+      cursor = page.nextCursor as string | undefined;
+      pages++;
+    } while (cursor && pages < 10);
+    expect(pages).toBe(3);
+    expect(new Set(seen).size).toBe(45);
+    // Without a limit a page holds 20 and names the next one.
+    const first = await call("skill_creation_request_list", {});
+    expect([(first.items as unknown[]).length, typeof first.nextCursor]).toEqual([20, "string"]);
+    await expect(call("skill_creation_request_list", { limit: 101 })).rejects.toThrow();
+  });
+});
+
+describe("cinatra#6304 — the proposal tools through the live tool registry (first review of #6501)", () => {
+  it("are registered with their outward statement, reach the Postgres store, and wrap their answer once", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    const { registerAgentBuilderPrimitives } = await import("../../../packages/agents/src/mcp/registry");
+    const tools = new Map<string, { meta: { outward?: unknown }; cb: (input: unknown) => Promise<unknown> }>();
+    const server = {
+      registerTool: (name: string, meta: { outward?: unknown }, cb: (input: unknown) => Promise<unknown>) => {
+        tools.set(name, { meta, cb });
+      },
+      registerResource: () => undefined,
+      registerPrompt: () => undefined,
+      registerScreen: () => undefined,
+    };
+    await registerAgentBuilderPrimitives(server as never);
+    for (const name of NAMES) expect(tools.get(name)?.meta.outward, name).toBe("none");
+
+    sql.calls = [];
+    sql.respond = (text, values) => {
+      if (text.startsWith("SELECT count(*)")) return [{ count: "0" }];
+      if (!text.startsWith("INSERT")) return undefined;
+      const at = "2026-12-20T00:00:00.000Z";
+      return [{
+        id: values[0], org_id: values[1], author_id: values[2], kind: values[3], package_name: values[4], package_version: values[5],
+        status: "proposed", files: JSON.parse(values[6] as string), snapshot_hash: values[7], review_report: null,
+        decided_by: null, decided_at: null, rejection_reason: null, created_at: at, updated_at: at,
+      }];
+    };
+    const frame = { userId: "user-member", orgId: "org-example", orgRole: "member", delegatedRestricted: true };
+    const run = (name: string, input: unknown) =>
+      new Promise<Record<string, unknown>>((resolve, reject) => {
+        mcpRequestContextStorage.run(frame as never, () => {
+          tools.get(name)!.cb(input).then((r) => resolve(r as Record<string, unknown>), reject);
+        });
+      });
+
+    const result = await run("skill_creation_request_propose", { files: skillFiles() });
+    const structured = result.structuredContent as Record<string, unknown>;
+    expect(Object.keys(structured)).toEqual(["request"]);
+    expect((structured.request as { packageName: string; authorId: string; orgId: string })).toMatchObject({
+      packageName: "@example/made-up-count-skill",
+      authorId: "user-member",
+      orgId: "org-example",
+    });
+    expect(JSON.parse((result.content as { text: string }[])[0]!.text)).toEqual(structured);
+    expect(sql.calls.some((c) => c.text.startsWith("INSERT INTO"))).toBe(true);
+
+    const list = await run("skill_creation_request_list", {});
+    expect(list.structuredContent).toEqual({ items: [], total: 0 });
   });
 });

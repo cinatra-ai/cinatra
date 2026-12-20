@@ -107,7 +107,7 @@ export class MaterializationPlanError extends Error {
 export const NPM_PACKAGE_NAME_RE = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
 
 /** Exact published version: plain semver, no ranges/tags (locked plan). */
-export const EXACT_VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-.]+)?(\+[0-9A-Za-z-.]+)?$/;
+const EXACT_VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-.]+)?(\+[0-9A-Za-z-.]+)?$/;
 
 /**
  * STRICT single-sha512 SRI (review r0 finding 1): exactly `sha512-` + the

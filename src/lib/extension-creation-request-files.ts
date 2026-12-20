@@ -7,7 +7,7 @@ import path from "node:path";
 import { readKindRoleFindingsFromStore } from "@/lib/extension-kind-role-install-gate";
 import { readSkillPackagingSignalsFromStore } from "@/lib/skill-packaging-install-gate";
 import { ScannerError } from "../../scripts/extensions/lib/conformance-rules.mjs";
-import { EXACT_VERSION_RE, NPM_PACKAGE_NAME_RE } from "@/lib/extension-materialization-plan-core";
+import { NPM_PACKAGE_NAME_RE } from "@/lib/extension-materialization-plan-core";
 import type { ExtensionCreationRequestKind, ProposedFile } from "@/lib/extension-creation-request-store";
 
 // ---------------------------------------------------------------------------
@@ -183,7 +183,7 @@ function pathRefusal(p: unknown): ProposalRefusal | null {
   if (p.startsWith("/") || /^[A-Za-z]:/.test(p)) {
     return { rule: R.pathAbsolute, file: p, detail: "a path is relative to the package root" };
   }
-  if (p.includes("\\") || /[\u0000-\u001f]/.test(p) || UNSTORABLE_TEXT.test(p)) {
+  if (p.includes("\\") || /[\u0000-\u001f\u007f-\u009f]/.test(p) || UNSTORABLE_TEXT.test(p)) {
     return { rule: R.pathInvalid, file: p, detail: "a path uses `/` and holds no backslash, control character or lone surrogate" };
   }
   const segments = p.split("/");
@@ -221,10 +221,20 @@ function bounded(refusals: ProposalRefusal[]): ProposalRefusal[] {
   ];
 }
 
+/**
+ * The version rule, given by the caller: the agent road's own rule,
+ * `semver.valid(version) === version` (an exact semantic version written in
+ * its canonical form, so a leading zero or a `v` in front is refused). The caller passes
+ * it because the semver package is a dependency of the agents package, not of
+ * the application root.
+ */
+export type ProposalVersionRule = { isExactVersion: (version: string) => boolean };
+
 /** The payload rules (layer 1). Pure; reads nothing from disk. */
 export function checkProposalPayload(
   kind: ExtensionCreationRequestKind,
   files: readonly ProposedFile[],
+  rules: ProposalVersionRule,
 ): ProposalFilesVerdict {
   const R = PROPOSAL_FILE_RULES;
   const L = PROPOSAL_FILE_LIMITS;
@@ -298,7 +308,7 @@ export function checkProposalPayload(
   if (m.name.length > 214 || !NPM_PACKAGE_NAME_RE.test(m.name)) {
     fieldRefusals.push({ rule: R.packageNameInvalid, file: "package.json", detail: "`name` is an npm package name (lower case, at most 214 characters, optionally scoped)" });
   }
-  if (m.version.length > 64 || !EXACT_VERSION_RE.test(m.version)) {
+  if (m.version.length > 64 || !rules.isExactVersion(m.version)) {
     fieldRefusals.push({ rule: R.packageVersionInvalid, file: "package.json", detail: "`version` is an exact semantic version of at most 64 characters" });
   }
   const record = m as Record<string, unknown>;
@@ -331,8 +341,9 @@ export function checkProposalPayload(
 export async function checkProposedFiles(
   kind: ExtensionCreationRequestKind,
   files: readonly ProposedFile[],
+  rules: ProposalVersionRule,
 ): Promise<ProposalFilesVerdict> {
-  const payload = checkProposalPayload(kind, files);
+  const payload = checkProposalPayload(kind, files, rules);
   if (!payload.ok) return payload;
   const dir = await mkdtemp(path.join(tmpdir(), "cinatra-proposal-"));
   try {
