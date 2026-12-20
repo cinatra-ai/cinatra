@@ -26,12 +26,22 @@
 // selects every family. The selection runs over a VIRTUAL repo (the shape of
 // design-select.test.mjs).
 
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { COMPARISON_TOOLING, REPO_ROOT, buildFamilies, selectFamilies, wideningRuleFor } from "../design-select.mjs";
+import {
+  COMPARISON_TOOLING,
+  REPO_ROOT,
+  buildFamilies,
+  discoverSpecFiles,
+  selectFamilies,
+  wideningRuleFor,
+} from "../design-select.mjs";
+
+// The real-repository cases walk every family once (about 35 s).
+vi.setConfig({ testTimeout: 180_000 });
 
 // Only "@/*" is a tsconfig alias here: every workspace package import resolves
 // through the package's own package.json, never through a tsconfig path.
@@ -312,5 +322,98 @@ describe("cinatra#6443: the two controls", () => {
     const result = select([]);
     expect(result.mode).toBe("all");
     expect(result.specs).toEqual(SPECS);
+  });
+});
+
+// A family that opens a sample page by a path it BUILDS (the review of #6445):
+// `${HARNESS_PATH}/upload` names no route literal, so the page is reached only
+// because every sample page is a root.
+const BUILT_PATH = {
+  ...REPO,
+  "tests/e2e/design/conformance/gamma.spec.ts": `
+    import { test } from "@playwright/test";
+    import { HARNESS_PATH } from "./contract";
+    test("gamma", async ({ page }) => { await page.goto(\`\${HARNESS_PATH}/upload\`); });
+  `,
+  "tests/e2e/design/conformance/contract.ts": 'export const HARNESS_PATH = "/design-fixtures/gamma";',
+  "src/app/design-fixtures/gamma/page.tsx": "export default function Page() { return null; }",
+  "src/app/design-fixtures/gamma/upload/page.tsx": `
+    import { UploadBody } from "@cinatra-ai/agents/upload-body";
+    export default function Page() { return <UploadBody />; }
+  `,
+  "src/app/design-fixtures/gamma/upload/__tests__/page.test.tsx": "export {};",
+  "packages/agents/package.json": JSON.stringify({
+    name: "@cinatra-ai/agents",
+    exports: { ".": "./src/index.ts", "./card": "./src/card.tsx", "./upload-body": "./src/upload-body.tsx" },
+  }),
+  "packages/agents/src/upload-body.tsx": 'import { ImportForm } from "./import-form";\nexport const UploadBody = () => <ImportForm />;',
+  "packages/agents/src/import-form.tsx": "export const ImportForm = () => null;",
+  "src/proxy.ts": 'import { guard } from "@/lib/route-guard";\nexport default guard;',
+  "src/lib/route-guard.ts": "export const guard = () => null;",
+};
+const BUILT_SPECS = [...SPECS, "tests/e2e/design/conformance/gamma.spec.ts"];
+const selectBuilt = (changedFiles) =>
+  selectFamilies({ changedFiles, ...buildFamilies({ specFiles: BUILT_SPECS, io: makeIo(BUILT_PATH) }) });
+
+describe("cinatra#6443: every design sample page is a root of the reach", () => {
+  it("selects every family for each file drawn only on a page opened by a path built from a constant plus a suffix", () => {
+    for (const file of [
+      "packages/agents/src/upload-body.tsx",
+      "packages/agents/src/import-form.tsx",
+    ]) {
+      const result = selectBuilt([file]);
+      expect(result.mode, file).toBe("all");
+      expect(result.summary, file).toContain(file);
+    }
+  });
+
+  it("keeps the attribution of a file a family's own route reaches", () => {
+    expect(selectBuilt(["src/lib/other.tsx"]).specs).toEqual(["tests/e2e/design/beta.spec.ts"]);
+    // The sample page itself sits below the route the family drives.
+    expect(selectBuilt(["src/app/design-fixtures/gamma/upload/page.tsx"]).specs).toEqual([
+      "tests/e2e/design/conformance/gamma.spec.ts",
+    ]);
+  });
+
+  it("selects every family for an app-wide entry Next loads by name, and for what it imports", () => {
+    for (const file of ["src/proxy.ts", "src/lib/route-guard.ts"]) {
+      expect(selectBuilt([file]).mode, file).toBe("all");
+    }
+  });
+
+  it("does not root a test file under the sample routes", () => {
+    expect(selectBuilt(["src/app/design-fixtures/gamma/upload/__tests__/page.test.tsx"]).mode).toBe("none");
+  });
+});
+
+describe("cinatra#6443: THIS repo's sample pages", () => {
+  let walked = null;
+  const real = () => (walked ??= buildFamilies({ specFiles: discoverSpecFiles() }));
+  const pagesBelow = (dir) =>
+    readdirSync(join(REPO_ROOT, dir), { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory()
+        ? entry.name === "__tests__"
+          ? []
+          : pagesBelow(`${dir}/${entry.name}`)
+        : /^page\.[cm]?[jt]sx?$/.test(entry.name)
+          ? [`${dir}/${entry.name}`]
+          : [],
+    );
+
+  it("reaches every sample page by a family or as a root of the sample reach", () => {
+    const { families, samples, unresolved } = real();
+    expect(unresolved).toEqual([]);
+    const pages = pagesBelow("src/app/design-fixtures");
+    expect(pages.length).toBeGreaterThan(10);
+    const outside = pages.filter((page) => ![...families.values()].some((files) => files.has(page)) && !samples.has(page));
+    expect(outside).toEqual([]);
+  });
+
+  it("selects every family for the two package files drawn on the upload sample page", () => {
+    const walk = real();
+    for (const file of ["packages/agents/src/upload-extension-screen-body.tsx", "packages/agents/src/import-form.tsx"]) {
+      const result = selectFamilies({ changedFiles: [file], ...walk });
+      expect(result.mode, file).toBe("all");
+    }
   });
 });

@@ -34,6 +34,12 @@
 // The scripts the comparison job itself runs (to build, seed and boot what it
 // compares) and every module they import run every family as well.
 //
+// Every design sample page is a root of the reach, named by a family's route
+// literal or not, and so are the entries Next loads by name for every page
+// (proxy, middleware, instrumentation, the app's not-found, error and loading
+// files). A file reached only from those runs every family; a file a family
+// reaches keeps its attribution.
+//
 // A file that a family's graph reaches is never read as drawing nothing.
 //
 // A FALSE NEGATIVE — a family the diff really touches, not run — is the only
@@ -602,6 +608,40 @@ const leavesIn = (dir, io, names = ROUTE_LEAF_NAMES) => {
   return files;
 };
 
+// The entries Next loads by name for every page, which nothing imports.
+const APP_WIDE_ENTRIES = [
+  "src/proxy",
+  "src/middleware",
+  "src/instrumentation",
+  "src/instrumentation.node",
+  "src/instrumentation.edge",
+  `${APP_DIR}/not-found`,
+  `${APP_DIR}/global-error`,
+  `${APP_DIR}/error`,
+  `${APP_DIR}/loading`,
+  `${APP_DIR}/template`,
+];
+
+/** Every source file below a directory, at any depth; tests and test fixtures left out. */
+const sourceFilesBelow = (dir, io) => {
+  const files = [];
+  for (const entry of io.list?.(dir) ?? []) {
+    const path = `${dir}/${entry.name}`;
+    if (TEST_OR_FIXTURE.test(entry.directory ? `${path}/` : path)) continue;
+    if (entry.directory) files.push(...sourceFilesBelow(path, io));
+    else if (ROUTE_LEAF_EXTENSIONS.some((ext) => entry.name.endsWith(ext))) files.push(path);
+  }
+  return files;
+};
+
+/** The roots of the sample reach: every file under the sample routes, the layouts above them, the app-wide entries. */
+export function sampleRoots(io = defaultIo) {
+  const entries = APP_WIDE_ENTRIES.flatMap((base) =>
+    ROUTE_LEAF_EXTENSIONS.map((ext) => `${base}${ext}`).filter((file) => io.exists(file)),
+  );
+  return [...sourceFilesBelow(`${APP_DIR}${FIXTURE_ROUTE_ROOT}`, io), ...routeFiles(FIXTURE_ROUTE_ROOT, io), ...entries];
+}
+
 /** Every route/page implementation below a directory, dynamic segments included. */
 const leavesBelow = (dir, io, depth = 0) => {
   const files = [];
@@ -690,7 +730,14 @@ export function buildFamilies({ specFiles, io = defaultIo }) {
   // What the comparison job itself runs, and every module that reaches by
   // import (cinatra#6443): a node process, so imports only, no route literals.
   const tooling = walk(COMPARISON_TOOLING);
-  return { families, routes: familyRoutes, unresolved, tooling };
+  // EVERY design sample page is a root, whether or not a family's route literal
+  // names it (the review of #6445): a family can open a page by a path it builds
+  // at run time (`${HARNESS_PATH}/upload`), which no literal shows. So every file
+  // under the sample routes, the layouts above them, and the entries Next loads
+  // by name for every page are walked too; a changed file reached only from
+  // these runs every family, because it cannot be attributed to one.
+  const samples = walk(sampleRoots(io), new Set());
+  return { families, routes: familyRoutes, unresolved, tooling, samples };
 }
 
 /**
@@ -1019,6 +1066,7 @@ export function selectFamilies({
   unresolved = [],
   lockReading = null,
   tooling = new Set(),
+  samples = new Set(),
 }) {
   // An unresolved in-repo import means the walk does not know where that edge
   // went — so it cannot know that ANY changed file is outside the graph, not
@@ -1034,6 +1082,8 @@ export function selectFamilies({
   }
 
   const inAnyFamily = (path) => [...families.values()].some((files) => files.has(path));
+  // Reached by a family, or only from a sample page or an app-wide entry.
+  const reachedAny = (path) => inAnyFamily(path) || samples.has(path);
   // The lock evidence is read once per lock; a reading that throws is a doubt.
   const lockAnswers = new Map();
   const readLock = (lock) => {
@@ -1051,7 +1101,7 @@ export function selectFamilies({
   const quiet = new Map();
   const judged = [];
   for (const path of changedFiles) {
-    const rule = drawsNothingRule(path, { inAnyFamily, readLock });
+    const rule = drawsNothingRule(path, { inAnyFamily: reachedAny, readLock });
     if (rule) quiet.set(rule, (quiet.get(rule) ?? 0) + 1);
     else judged.push(path);
   }
@@ -1066,7 +1116,7 @@ export function selectFamilies({
   if (changedFiles.length === 0) {
     return allResult(families, "design suite: running ALL families — the change lists no files");
   }
-  const reached = inAnyFamily;
+  const reached = reachedAny;
   const runByComparison = judged.find((path) => tooling.has(path));
   if (runByComparison !== undefined) {
     return withNote(
@@ -1077,7 +1127,7 @@ export function selectFamilies({
       ),
     );
   }
-  const uiFiles = judged.filter((path) => isUiPath(path, { reached }) || inAnyFamily(path));
+  const uiFiles = judged.filter((path) => isUiPath(path, { reached }) || reachedAny(path));
   // A file outside every graph and every rule whose kind this selector does not
   // know cannot be shown to draw nothing (cinatra#6443).
   const unknown = judged.find((path) => !uiFiles.includes(path) && fileKind(path) === null);
@@ -1136,6 +1186,15 @@ export function selectFamilies({
       }
     }
     if (matched) continue;
+    if (samples.has(path)) {
+      return withNote(
+        allResult(
+          families,
+          `design suite: running ALL families — ${path} is reached only from a design sample page or an ` +
+            "app-wide entry that no family's route literal names, so it cannot be attributed",
+        ),
+      );
+    }
     // A file the graph cannot reach but that still belongs to the suite: a
     // corpus/golden/asset read at RUNTIME, not imported. Locality decides —
     // every spec at or below its own directory — and a file with no spec below
@@ -1566,7 +1625,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
       : null;
 
   const specFiles = discoverSpecFiles();
-  const { families, routes, unresolved, tooling } = buildFamilies({ specFiles });
+  const { families, routes, unresolved, tooling, samples } = buildFamilies({ specFiles });
   const diff = hypothetical
     ? { mode: "diff", files: hypothetical, reason: `--changed ${hypothetical.join(" ")}` }
     : resolveChangedFiles({ env });
@@ -1577,7 +1636,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   const result =
     diff.mode === "all"
       ? allResult(families, `design suite: running ALL families — ${diff.reason}`)
-      : selectFamilies({ changedFiles: diff.files, families, routes, unresolved, lockReading, tooling });
+      : selectFamilies({ changedFiles: diff.files, families, routes, unresolved, lockReading, tooling, samples });
 
   printPlan(result, diff, env);
 
