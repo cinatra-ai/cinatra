@@ -23,7 +23,7 @@
     "./access/scope": "./src/access/scope.ts",
     "./access/containment": "./src/access/containment.ts",
     "./icons": "./src/icons.tsx",
-    "./tabs": "./src/ui/tabs.tsx",
+    "./tabs": "./src/tabs.tsx",
     "./section-header": "./src/section-header.tsx",
     "./nango": "./src/nango.ts",
     "./toast": "./src/toast.ts",

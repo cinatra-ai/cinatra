@@ -16,6 +16,7 @@ import { ArrowRight, Check, SlidersHorizontal, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { FieldError } from "@/components/ui/field";
 import {
   Sheet,
   SheetContent,
@@ -1500,9 +1501,7 @@ export function RunRecommendationChipRow({
       ) : null}
 
       {error ? (
-        <p className="text-xs text-destructive" role="alert">
-          {error}
-        </p>
+        <FieldError className="text-xs">{error}</FieldError>
       ) : null}
 
       {/* CONTINUE, BENEATH THE LIST — the one control that records the selection
@@ -1837,9 +1836,7 @@ export function RunRecommendationChipRow({
       ) : null}
 
       {error ? (
-        <p className="text-xs text-destructive" role="alert">
-          {error}
-        </p>
+        <FieldError className="text-xs">{error}</FieldError>
       ) : null}
 
       {/* ADJUST opens THIS skill's panel: what it was scored on, and the one

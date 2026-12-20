@@ -64,21 +64,46 @@ const SIDEBAR_Z = zIndexOf(
  * the number no scrim or dialog panel may reach, or a select opened from
  * inside a dialog would render behind it.
  */
-const POPOVER_Z = zIndexOf(
-  slotClasses(read("src/components/ui/popover.tsx"), "popover-content"),
-  "the portalled popover content",
-);
+// The popover is the stock shadcn file (cinatra#5902). Its layer above the
+// app chrome is a rule of the host stylesheet, which holds in each pack.
+const POPOVER_Z = (() => {
+  const layer = read("src/app/globals.css").match(
+    /\n\[data-slot="popover-content"\]:not\(\[class\*="z-\["\]\) \{\s*z-index: (\d+);\s*\}/,
+  );
+  if (!layer) throw new Error("src/app/globals.css holds no layer rule for the portalled popover content");
+  return Number(layer[1]);
+})();
 
 /** The three modal families that paint a dim scrim below the navbar. */
+/**
+ * The classes of a stock slot as the host stylesheet changes them: the layer
+ * rule replaces the stock layer, and the header band rule starts the slot
+ * one navbar down. Both rules are outside the cascade layers, so they win
+ * against the stock utilities.
+ */
+function withHostRules(classes: string, slot: string): string {
+  const css = read("src/app/globals.css");
+  const layer = css.match(new RegExp(`\\n\\[data-slot="${slot}"\\] \\{\\s*z-index: (\\d+);\\s*\\}`));
+  const band = css.match(new RegExp(`\\n\\[data-slot="${slot}"\\]:where\\([^{]*\\) \\{\\s*top: 4rem;`));
+  let out = classes;
+  if (layer) out = out.replace(/(^|\s)z-50(?=\s|$)/, `$1z-[${layer[1]}]`);
+  if (band) out = out.replace(/(^|\s)inset-0(?=\s|$)/, "$1inset-x-0 bottom-0 top-16");
+  return out;
+}
+
 const MODALS = [
-  { name: "Dialog", file: "dialog.tsx", overlay: "dialog-overlay", content: "dialog-content" },
+  // The dialog is the stock shadcn file too (`host: true`).
+  { name: "Dialog", file: "dialog.tsx", overlay: "dialog-overlay", content: "dialog-content", host: true },
   {
     name: "AlertDialog",
     file: "alert-dialog.tsx",
     overlay: "alert-dialog-overlay",
     content: "alert-dialog-content",
+    host: true,
   },
-  { name: "Sheet", file: "sheet.tsx", overlay: "sheet-overlay", content: "sheet-content" },
+  // The sheet is the stock shadcn file (cinatra#5902): the host stylesheet
+  // holds its layers and its start below the app header (`host: true`).
+  { name: "Sheet", file: "sheet.tsx", overlay: "sheet-overlay", content: "sheet-content", host: true },
 ] as const;
 
 describe("the sidebar's own stacking level is the number to beat", () => {
@@ -89,10 +114,12 @@ describe("the sidebar's own stacking level is the number to beat", () => {
 
 describe.each(MODALS)(
   'clause: "the overlay dims everything below the 4rem navbar" — $name',
-  ({ file, overlay, content }) => {
+  (modal) => {
+    const { file, overlay, content } = modal;
     const source = readFileSync(path.join(UI, file), "utf8");
-    const overlayClasses = slotClasses(source, overlay);
-    const contentClasses = slotClasses(source, content);
+    const fromHost = "host" in modal && modal.host;
+    const overlayClasses = fromHost ? withHostRules(slotClasses(source, overlay), overlay) : slotClasses(source, overlay);
+    const contentClasses = fromHost ? withHostRules(slotClasses(source, content), content) : slotClasses(source, content);
 
     it("leaves the navbar bright: the scrim starts one navbar down", () => {
       expect(overlayClasses).toContain("top-16");

@@ -41,6 +41,7 @@ import "server-only";
 // carry richer caller context (surface, decidedBy, failureCode) and are written
 // by the PR-3 hook and PR-4 executor/action callers per the §7.3 taxonomy.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { getPooledDb } from "@/lib/db/pooled";
 import { logAuditEvent } from "@/lib/authz/audit";
@@ -96,8 +97,23 @@ export type PendingCallStatus =
   | "expired";
 
 /** The park-TRIGGER reason: an annotation `destructive` verdict, or a
- * floor-only (known-destructive-name) trigger on an otherwise weak annotation. */
-export type PendingCallDerivedClass = "destructive" | "floor";
+ * floor-only (known-destructive-name) trigger on an otherwise weak annotation;
+ * `outward` for a plain tool call whose registration declares an outward effect
+ * (cinatra#6324). */
+export type PendingCallDerivedClass = "destructive" | "floor" | "outward";
+
+/** What the row holds (cinatra#6324): a connector-instance call, or a plain tool
+ * call of the host's MCP surface. */
+export type PendingCallCallKind = "connector_instance" | "tool";
+
+/** The planned owner of a plain tool call: the dispatch target its registration
+ * planned (who serves the tool, at which version). */
+export type PendingToolCallOwner = {
+  kind: string;
+  packageName: string;
+  version: string;
+  name: string;
+};
 
 export type ConnectorInstanceConfirmationPolicyMode = "default" | "disabled";
 
@@ -106,6 +122,8 @@ export type ConnectorInstanceConfirmationPolicyMode = "default" | "disabled";
  * card's history. */
 export type ConnectorInstancePendingCallRecord = {
   id: string;
+  /** Absent reads as `connector_instance`, the only kind before cinatra#6324. */
+  callKind?: PendingCallCallKind;
   connectorKey: string;
   instanceId: string;
   serverId: string;
@@ -222,6 +240,27 @@ export function computeToolFingerprint(input: {
       inputSchema: input.inputSchema ?? null,
       rawAnnotations: input.rawAnnotations ?? null,
     }),
+  );
+  return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
+/** Park-time TOOL fingerprint of a plain tool call (cinatra#6324): sha256 over
+ * the canonical `{name, outward}`. The resume recomputes it from the tool's
+ * CURRENT planned declaration and refuses `tool_changed` when the tool no longer
+ * declares the same outward effect. */
+export function computeOutwardToolFingerprint(input: { name: string; declaredOutward: unknown }): string {
+  const canonical = JSON.stringify(
+    canonicalize({ name: input.name, outward: input.declaredOutward ?? null }),
+  );
+  return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
+/** Park-time TARGET fingerprint of a plain tool call (cinatra#6324): sha256 over
+ * the canonical planned owner `{kind, packageName, version, name}`. Another
+ * owner or another version of it at resume refuses `target_changed`. */
+export function computeOutwardTargetFingerprint(owner: PendingToolCallOwner): string {
+  const canonical = JSON.stringify(
+    canonicalize({ kind: owner.kind, packageName: owner.packageName, version: owner.version, name: owner.name }),
   );
   return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
@@ -352,10 +391,12 @@ const PENDING_CALL_COLUMNS = `id, connector_key, instance_id, server_id, tool_na
       args, args_hash, args_bytes, args_preview, tool_fingerprint, target_fingerprint,
       derived_class, surface, user_id, org_id, primitive_name, intent, causation,
       context, status, failure_code, result_summary, decided_by, decided_at,
-      consumed_at, executing_deadline, executed_at, expires_at, created_at, updated_at`;
+      consumed_at, executing_deadline, executed_at, expires_at, created_at, updated_at,
+      call_kind`;
 
 type PendingCallRow = {
   id: string;
+  call_kind?: string | null;
   connector_key: string;
   instance_id: string;
   server_id: string;
@@ -398,6 +439,9 @@ function toIsoOrNull(value: string | Date | null | undefined): string | null {
 function rowToPendingCallRecord(row: PendingCallRow): ConnectorInstancePendingCallRecord {
   return {
     id: row.id,
+    // Only the exact `tool` reads as a tool call; anything else is the connector
+    // call every row was before cinatra#6324.
+    callKind: row.call_kind === "tool" ? "tool" : "connector_instance",
     connectorKey: row.connector_key,
     instanceId: row.instance_id,
     serverId: row.server_id,
@@ -554,20 +598,134 @@ export async function parkPendingCall(
   input: ParkPendingCallInput,
   deps?: PendingCallStoreDeps,
 ): Promise<ParkPendingCallResult> {
-  const { transaction, query, pendingCallTable, audit } = resolveDeps(deps);
-
   const { hash: argsHash, bytes: argsBytes } = computeArgsDigest(input.args);
   if (argsBytes > ARGS_MAX_BYTES) {
     return { outcome: "args_too_large", argsBytes };
   }
-  const argsPreview = redactArgsPreview(input.args);
-  const toolFingerprint = computeToolFingerprint({
-    name: input.toolName,
-    serverId: input.serverId,
-    inputSchema: input.inputSchema,
-    rawAnnotations: input.rawAnnotations,
-  });
-  const targetFingerprint = computeTargetFingerprint(input.endpointUrl);
+  return parkPreparedRow(
+    {
+      callKind: "connector_instance",
+      connectorKey: input.connectorKey,
+      instanceId: input.instanceId,
+      serverId: input.serverId,
+      toolName: input.toolName,
+      args: input.args,
+      argsHash,
+      argsBytes,
+      argsPreview: redactArgsPreview(input.args),
+      toolFingerprint: computeToolFingerprint({
+        name: input.toolName,
+        serverId: input.serverId,
+        inputSchema: input.inputSchema,
+        rawAnnotations: input.rawAnnotations,
+      }),
+      targetFingerprint: computeTargetFingerprint(input.endpointUrl),
+      derivedClass: input.derivedClass,
+      surface: input.surface,
+      userId: input.userId,
+      orgId: input.orgId,
+      primitiveName: input.primitiveName ?? null,
+      intent: input.intent ?? null,
+      causation: input.causation ?? null,
+      context: input.context ?? null,
+    },
+    deps,
+  );
+}
+
+export type ParkPendingToolCallInput = {
+  toolName: string;
+  /** FULL execution args (persisted while actionable; nulled at terminalization). */
+  args: Record<string, unknown>;
+  /** The dispatch target the tool's registration planned. */
+  owner: PendingToolCallOwner;
+  /** The tool's planned outward declaration (never null for a held call). */
+  declaredOutward: unknown;
+  surface: string;
+  userId: string;
+  orgId: string;
+  intent?: string | null;
+  causation?: string | null;
+  /** Forensics/correlation only. */
+  context?: Record<string, unknown> | null;
+};
+
+/**
+ * Park a plain tool call pending confirmation (cinatra#6324) — the same record,
+ * transaction, dedup arbiter, cap and size cap as a destructive connector call.
+ * The connector-shaped key columns carry the planned owner: `connector_key` the
+ * owning package, `instance_id` `tool:<version>`, `server_id` `tool:<kind>`;
+ * the fingerprints bind the outward declaration and the owner (see
+ * `computeOutwardToolFingerprint` / `computeOutwardTargetFingerprint`).
+ */
+export async function parkPendingToolCall(
+  input: ParkPendingToolCallInput,
+  deps?: PendingCallStoreDeps,
+): Promise<ParkPendingCallResult> {
+  const { hash: argsHash, bytes: argsBytes } = computeArgsDigest(input.args);
+  if (argsBytes > ARGS_MAX_BYTES) {
+    return { outcome: "args_too_large", argsBytes };
+  }
+  return parkPreparedRow(
+    {
+      callKind: "tool",
+      connectorKey: input.owner.packageName,
+      instanceId: `tool:${input.owner.version}`,
+      serverId: `tool:${input.owner.kind}`,
+      toolName: input.toolName,
+      args: input.args,
+      argsHash,
+      argsBytes,
+      argsPreview: redactArgsPreview(input.args),
+      toolFingerprint: computeOutwardToolFingerprint({ name: input.toolName, declaredOutward: input.declaredOutward }),
+      targetFingerprint: computeOutwardTargetFingerprint(input.owner),
+      derivedClass: "outward",
+      surface: input.surface,
+      userId: input.userId,
+      orgId: input.orgId,
+      primitiveName: input.toolName,
+      intent: input.intent ?? null,
+      causation: input.causation ?? null,
+      context: input.context ?? null,
+    },
+    deps,
+  );
+}
+
+/** One row ready to park: every column the park writes, digests computed. */
+type PreparedParkRow = {
+  callKind: PendingCallCallKind;
+  connectorKey: string;
+  instanceId: string;
+  serverId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  argsHash: string;
+  argsBytes: number;
+  argsPreview: string;
+  toolFingerprint: string;
+  targetFingerprint: string;
+  derivedClass: PendingCallDerivedClass;
+  surface: string;
+  userId: string;
+  orgId: string;
+  primitiveName: string | null;
+  intent: string | null;
+  causation: string | null;
+  context: Record<string, unknown> | null;
+};
+
+/** The park transaction shared by both kinds (see `parkPendingCall`). */
+async function parkPreparedRow(
+  input: PreparedParkRow,
+  deps?: PendingCallStoreDeps,
+): Promise<ParkPendingCallResult> {
+  // The column carries no database CHECK; the value is checked here, the one writer.
+  if (input.callKind !== "connector_instance" && input.callKind !== "tool") {
+    throw new Error(`parkPendingCall: unknown call kind ${JSON.stringify(input.callKind)}`);
+  }
+  const { transaction, query, pendingCallTable, audit } = resolveDeps(deps);
+  const { argsHash, argsBytes, argsPreview, toolFingerprint, targetFingerprint } = input;
 
   // The full dedup key (arbiter + collapse) and cap key (advisory lock + count).
   const dedupKey = [
@@ -639,12 +797,12 @@ export async function parkPendingCall(
          id, connector_key, instance_id, server_id, tool_name,
          args, args_hash, args_bytes, args_preview, tool_fingerprint, target_fingerprint,
          derived_class, surface, user_id, org_id, primitive_name, intent, causation,
-         context, status, expires_at, created_at, updated_at
+         context, status, expires_at, created_at, updated_at, call_kind
        ) VALUES (
          $1, $2, $3, $4, $5,
          $6::jsonb, $7, $8, $9, $10, $11,
          $12, $13, $14, $15, $16, $17, $18,
-         $19::jsonb, 'pending', now() + make_interval(secs => $20), now(), now()
+         $19::jsonb, 'pending', now() + make_interval(secs => $20), now(), now(), $21
        )
        ON CONFLICT (org_id, connector_key, instance_id, server_id, user_id, surface, tool_name, args_hash)
          WHERE status = 'pending'
@@ -671,6 +829,7 @@ export async function parkPendingCall(
         input.causation ?? null,
         input.context ? JSON.stringify(input.context) : null,
         EXPIRY_SECONDS,
+        input.callKind,
       ],
     );
     if (inserted[0]) {
@@ -987,4 +1146,60 @@ export async function setConfirmationPolicy(
       updatedBy: input.updatedBy,
     },
   });
+}
+
+// ---------------------------------------------------------------------------
+// The single-use release of a held outward tool call (cinatra#6324).
+//
+// A chat call of a tool whose registration declares an outward effect is held
+// in the pending-call record until the person confirms it. On the confirmation
+// the resume executor runs the PARKED arguments itself, inside
+// `runWithOutwardHoldRelease`. The hold asks `takeOutwardHoldRelease` before it
+// parks a call: the answer is the released pending-call id for exactly the
+// released tool with exactly the released arguments, the first time only, and
+// null for every other call — another tool, changed arguments, a second call,
+// or any call outside the executor's scope. A null answer parks the call again,
+// so a change of arguments needs a new confirmation.
+//
+// The release lives in its own async scope, never on the MCP request frame, so
+// no caller-built frame can carry one. Kept in this store module (already
+// reached by the routes that reach the executor) so it adds no route module.
+// ---------------------------------------------------------------------------
+
+type ReleaseState = {
+  readonly pendingCallId: string;
+  readonly toolName: string;
+  readonly argsHash: string;
+  used: boolean;
+};
+
+const releaseStorage = new AsyncLocalStorage<ReleaseState>();
+
+/** Run `fn` with the release of one confirmed pending call in scope. */
+export function runWithOutwardHoldRelease<T>(
+  release: { pendingCallId: string; toolName: string; args: Record<string, unknown> },
+  fn: () => Promise<T>,
+): Promise<T> {
+  const state: ReleaseState = {
+    pendingCallId: release.pendingCallId,
+    toolName: release.toolName,
+    argsHash: computeArgsDigest(release.args).hash,
+    used: false,
+  };
+  return releaseStorage.run(state, fn);
+}
+
+/**
+ * Use up the release in scope for this call. Returns the released pending-call
+ * id when the call is exactly the released one and the release is unused;
+ * otherwise null.
+ */
+export function takeOutwardHoldRelease(toolName: string, args: unknown): string | null {
+  const state = releaseStorage.getStore();
+  if (!state || state.used || state.toolName !== toolName) return null;
+  const record =
+    args !== null && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
+  if (!record || computeArgsDigest(record).hash !== state.argsHash) return null;
+  state.used = true;
+  return state.pendingCallId;
 }

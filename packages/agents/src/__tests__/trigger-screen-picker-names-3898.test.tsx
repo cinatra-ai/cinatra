@@ -71,7 +71,10 @@ for (const readOnly of [false, true]) {
           // named picker from hiding behind the checks for its neighbours.
           expect(screen.getAllByRole("combobox")).toHaveLength(Object.keys(expected).length);
           for (const [name, value] of Object.entries(expected)) {
-            expect(screen.getByRole("combobox", { name }).textContent).toBe(value);
+            // A select trigger shows its value as text; the time zone field is
+            // the registry combobox, a text field, and shows it as its value.
+            const picker = screen.getByRole("combobox", { name });
+            expect(picker instanceof HTMLInputElement ? picker.value : picker.textContent).toBe(value);
           }
         });
       });

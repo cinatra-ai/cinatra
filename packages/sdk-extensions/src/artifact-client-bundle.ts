@@ -86,7 +86,7 @@ export const HOST_DASHBOARD_COMPOSITION_MODULE = "@cinatra-ai/sdk-dashboard/comp
  * may lack (see {@link checkDesignPrimitivesContract}). The SDK states that
  * range as `cinatra.hostServedPeers` in its package.json.
  */
-export const HOST_DESIGN_PRIMITIVES_CONTRACT_VERSION = "1.1.0";
+export const HOST_DESIGN_PRIMITIVES_CONTRACT_VERSION = "1.2.0";
 
 /** The MAJOR of {@link HOST_DESIGN_PRIMITIVES_CONTRACT_VERSION} — the single
  * number the load-time fail-closed check compares on. */
@@ -105,16 +105,19 @@ export const HOST_DESIGN_PRIMITIVES_CONTRACT_MAJOR = 1;
  * link.tsx and text-link.tsx. Those are NOT product primitives: they are the
  * extensions' OWN components, and no such file exists under
  * src/components/ui/, so the host cannot and does not serve them. The
- * product's AlertDialog joins the shared contract in version 1.1.0.
+ * product's AlertDialog joins the shared contract in version 1.1.0. Version
+ * 1.2.0 adds AlertAction and AlertDialogMedia: the two exports that the stock
+ * shadcn files of alert and alert-dialog hold and the earlier files did not.
  *
  * Adding a name here is a MINOR bump; removing or renaming one is a MAJOR.
  */
 export const HOST_DESIGN_PRIMITIVES_EXPORTS = Object.freeze([
-  // alert
+  // alert (AlertAction added in 1.2.0)
   "Alert",
+  "AlertAction",
   "AlertDescription",
   "AlertTitle",
-  // alert-dialog (added in 1.1.0)
+  // alert-dialog (added in 1.1.0; AlertDialogMedia added in 1.2.0)
   "AlertDialog",
   "AlertDialogAction",
   "AlertDialogCancel",
@@ -122,6 +125,7 @@ export const HOST_DESIGN_PRIMITIVES_EXPORTS = Object.freeze([
   "AlertDialogDescription",
   "AlertDialogFooter",
   "AlertDialogHeader",
+  "AlertDialogMedia",
   "AlertDialogOverlay",
   "AlertDialogPortal",
   "AlertDialogTitle",

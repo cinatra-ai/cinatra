@@ -82,6 +82,8 @@ export async function resolveStreamMessageAttachments(params: {
   provider: LlmProviderId;
   model: string;
   system: string;
+  /** The adapter's `attachmentInput` as it stands (cinatra#5113). */
+  declaredAttachmentInput?: unknown;
 }): Promise<{ messages: SanitizedStreamMessage[]; system: string }> {
   // Fast path -- no attachments anywhere => byte-identical (sanitized
   // messages still strip any caller-smuggled resolvedAttachments).
@@ -128,6 +130,7 @@ export async function resolveStreamMessageAttachments(params: {
       provider: params.provider,
       model: params.model,
       ports: params.ports,
+      declaredAttachmentInput: params.declaredAttachmentInput,
     });
     sanitized.push({
       role: "user",
@@ -181,6 +184,8 @@ export async function resolveEntryAttachments(params: {
   provider: LlmProviderId;
   model: string;
   system: string;
+  /** The adapter's `attachmentInput` as it stands (cinatra#5113). */
+  declaredAttachmentInput?: unknown;
 }): Promise<{ resolvedAttachments?: AdapterAttachmentPart[]; system: string }> {
   // (1) No attachments -- byte-identical no-op for legacy callers.
   if (!params.attachments?.length) {
@@ -211,6 +216,7 @@ export async function resolveEntryAttachments(params: {
     provider: params.provider,
     model: params.model,
     ports: params.ports,
+    declaredAttachmentInput: params.declaredAttachmentInput,
   });
   // Drop the resolver's `ref` -- the adapter only needs the native triple.
   const resolvedAttachments =

@@ -21,6 +21,10 @@ import { fileURLToPath } from "node:url";
 import { runConformanceGate, checkConnectorArtifactBorder } from "../conformance-gate.mjs";
 import { loadLiveRules } from "../lib/conformance-rules.mjs";
 
+// A README that meets the README contract (rule readme.section-contract, cinatra#3828).
+const FIXTURE_README =
+  "# Fixture\n\nA made-up extension package for the tests of the shared conformance check. It reads nothing outside its own folder and does nothing when it runs.\n\n## Works with\n\n- The shared conformance check\n\n## Capabilities\n\n- Stands in for a real extension package\n- Carries only the files a test gives it\n";
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
 
@@ -74,7 +78,7 @@ function connector({ name, cinatra, register, extra } = {}) {
   };
   return writeTree("connector-artifact-border-", {
     "package.json": JSON.stringify(pkg, null, 2),
-    "README.md": "# Fixture Connector\n",
+    "README.md": FIXTURE_README,
     "src/index.ts": "export {};\n",
     "src/register.ts": register ?? CLEAN_REGISTER,
     "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }, null, 2),

@@ -337,7 +337,7 @@ describe("cinatra#4265 — the picker's rows at 13px and section labels in 10px 
     for (const row of rows(dialog)) {
       // cmdk stamps data-selected="false" on every other row; the shared
       // CommandItem tints on the attribute's presence, so the row clears it.
-      expect(row.classList.contains("data-selected:bg-transparent")).toBe(true);
+      expect(row.classList.contains("data-[selected]:bg-transparent")).toBe(true);
       expect(row.classList.contains("data-[selected=true]:bg-primary/5!")).toBe(true);
       // No static background: a row with no selection variant draws no tint.
       expect([...row.classList].filter((c) => c.startsWith("bg-"))).toEqual([]);

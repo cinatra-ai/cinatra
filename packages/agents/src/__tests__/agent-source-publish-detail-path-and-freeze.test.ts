@@ -71,6 +71,11 @@ vi.mock("@/lib/verdaccio-config", () => ({
   })),
 }));
 
+// The claim preflight reads the database as soon as a package.json stands on disk.
+vi.mock("../agent-template-identity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agent-template-identity")>()),
+  preflightAgentPublishClaim: vi.fn(async () => null),
+}));
 vi.mock("../install-from-package", () => ({ installAgentFromPackage: vi.fn(async () => undefined) }));
 
 // Mock triggerWayflowReload so publish-handler tests can assert
@@ -194,6 +199,19 @@ vi.mock("../store", () => ({
   setAgentTemplatePackageName: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
   resolveRunCoOwnerUserIds: vi.fn(async () => []),
+  readAgentTemplateByPackageName: vi.fn(async () => null),
+}));
+// cinatra#6316: a package published to the private destination installs
+// through the shared install road; that road is replaced here.
+const { mockInstallExtensionWithDependencies } = vi.hoisted(() => ({
+  mockInstallExtensionWithDependencies: vi.fn(async () => ({})),
+}));
+vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: vi.fn(async () => []),
+}));
+vi.mock("@/lib/extension-install-batch", () => ({
+  installExtensionWithDependencies: mockInstallExtensionWithDependencies,
 }));
 vi.mock("@cinatra-ai/mcp-client", () => ({
   invokePrimitive: vi.fn(),
@@ -202,6 +220,8 @@ vi.mock("@cinatra-ai/mcp-client", () => ({
 }));
 
 import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
+import { resolvePublishDestination } from "@cinatra-ai/extensions/destination-resolver";
+import { updateAgentTemplateOrigin } from "../store";
 
 const TEST_SLUG = "source-publish-freeze-test";
 let tmpRoot: string;
@@ -389,6 +409,69 @@ describe("agent_source_publish — detailPath + freeze-on-publish wiring", () =>
   });
 });
 
+// cinatra#6177 — the instance identity names the package in the file writer; the
+// publisher sends that name, and the recorded origin must carry its scope. Both
+// handlers are real; the publisher answers with the name it finds on disk.
+describe("agent_source_write_files → agent_source_publish — one name", () => {
+  it.each([
+    ["equal to the namespace", "@acme"],
+    ["different from the namespace", "@other"],
+    ["of the build default", "@cinatra-ai"],
+  ])("records the published scope when the registry config has a scope %s", async (_case, packageScope) => {
+    mockReadInstanceIdentity.mockReturnValue({ instanceNamespace: "acme" });
+    try {
+      const handlers = createAgentBuilderPrimitiveHandlers();
+      const { actor, mode } = buildSourcePublishRequest();
+      const oas = await fs.readFile(path.join(tmpRoot, "cinatra-ai", TEST_SLUG, "cinatra", "oas.json"), "utf8");
+      const written = await handlers["agent_source_write_files"]({
+        primitiveName: "agent_source_write_files",
+        input: {
+          packageSlug: TEST_SLUG,
+          packageJson: JSON.stringify({ name: "@proposed/x", version: "0.1.0", license: "MIT" }),
+        },
+        actor,
+        mode,
+      } as never);
+      expect(written).not.toHaveProperty("error");
+      await fs.writeFile(path.join(tmpRoot, "acme", TEST_SLUG, "cinatra", "oas.json"), oas);
+
+      vi.mocked(resolvePublishDestination).mockResolvedValueOnce({
+        registryUrl: "http://127.0.0.1:4873",
+        uiUrl: "http://127.0.0.1:4873",
+        token: "ci-test-token",
+        packageScope,
+      });
+      mockPublishAgentPackageFromGitDir.mockImplementationOnce(async ({ agentDir }: { agentDir: string }) => {
+        const { name } = JSON.parse(await fs.readFile(path.join(agentDir, "package.json"), "utf8"));
+        return { packageName: name, packageVersion: "0.1.0", registryUrl: "http://127.0.0.1:4873", published: true, alreadyPublished: false };
+      });
+      vi.mocked(updateAgentTemplateOrigin).mockClear();
+      const result = (await getSourcePublishHandler()(buildSourcePublishRequest())) as { packageName?: string };
+
+      expect(result.packageName).toBe(`@acme/${TEST_SLUG}`);
+      expect(vi.mocked(updateAgentTemplateOrigin).mock.calls[0]?.slice(0, 2)).toMatchObject([
+        `@acme/${TEST_SLUG}`,
+        { packageName: `@acme/${TEST_SLUG}`, scope: "@acme", visibility: "private" },
+      ]);
+    } finally {
+      mockReadInstanceIdentity.mockReturnValue(null);
+    }
+  });
+
+  it("keeps the scope of the config for a package of another namespace", async () => {
+    mockPublishAgentPackageFromGitDir.mockResolvedValueOnce({
+      packageName: `@someone/${TEST_SLUG}`,
+      packageVersion: "0.1.0",
+      registryUrl: "http://127.0.0.1:4873",
+      published: true,
+      alreadyPublished: false,
+    });
+    vi.mocked(updateAgentTemplateOrigin).mockClear();
+    await getSourcePublishHandler()(buildSourcePublishRequest());
+    expect(vi.mocked(updateAgentTemplateOrigin).mock.calls[0]?.[1]).toMatchObject({ scope: "@cinatra" });
+  });
+});
+
 // ---------------------------------------------------------------------------
 // agent_registry_publish — symmetric coverage.
 //
@@ -571,6 +654,14 @@ describe("agent_source_publish — reload wiring", () => {
     expect(result.published).toBe(true);
     expect(result.installedPendingReload).toBeUndefined();
     expect(result.wayflowReload?.ok).toBe(true);
+    // cinatra#6316: the private publish installs through the shared install road.
+    expect(mockInstallExtensionWithDependencies).toHaveBeenCalledWith(
+      expect.objectContaining({
+        packageName: `@cinatra/${TEST_SLUG}`,
+        version: "0.1.0",
+        allowedRootKinds: ["agent"],
+      }),
+    );
   });
 
   it("surfaces installedPendingReload:true when reload fails (publish stays durable)", async () => {

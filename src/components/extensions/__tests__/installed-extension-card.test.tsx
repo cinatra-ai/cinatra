@@ -74,8 +74,9 @@ describe("InstalledExtensionCard — §VI archived treatment", () => {
     const html = render(true);
     expect(html).toContain("data-archived");
     expect(html).toContain("data-muted");
-    // The accent hex must not paint the archived banner or tile.
-    expect(html).not.toContain(ACCENT_PALETTE.green.bg);
+    // No accent token may paint the archived banner or tile: not the ground,
+    // the ink or the mark.
+    expect(html).not.toContain("--extension-accent-");
     expect(html).toContain("bg-muted");
   });
 
@@ -577,11 +578,11 @@ describe("InstalledExtensionCard — post-install needs-review strip", () => {
     // Distinct cannot-run marker — NOT the archived lifecycle marker.
     expect(html).toContain("data-needs-review");
     expect(html).not.toContain("data-archived");
-    // Greyed treatment reused: muted mark + muted zones (opacity-70), and the
-    // accent hex must not paint the greyed banner/tile.
+    // Greyed treatment reused: muted mark + muted zones (opacity-70), and no
+    // accent token may paint the greyed banner or tile.
     expect(html).toContain("data-muted");
     expect(html).toContain("opacity-70");
-    expect(html).not.toContain(ACCENT_PALETTE.green.bg);
+    expect(html).not.toContain("--extension-accent-");
   });
 
   it("omits the strip and keeps the active treatment when nothing is unconfigured", () => {

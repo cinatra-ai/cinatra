@@ -391,7 +391,7 @@ function ModalBody({ card, detail }: { card: MarketplaceCardData; detail: Market
               Changelog
             </TabsTrigger>
           </TabsList>
-          <Separator major decorative className="mb-2.75" />
+          <Separator data-major decorative className="divider-etched bg-transparent mb-2.75" />
         </div>
 
         <TabsContent value="details">
@@ -452,7 +452,7 @@ function ModalHero({
   iconUrl: string | null;
 }) {
   const accent = deriveExtensionAccent(card.packageName);
-  const { bg } = ACCENT_PALETTE[accent];
+  const { mark } = ACCENT_PALETTE[accent];
 
   return (
     // 0.5.0 §II hero row: 18px gap, the name + byline block CENTRED vertically
@@ -463,7 +463,7 @@ function ModalHero({
       <div
         data-slot="marketplace-modal-tile"
         className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-[15px] border border-line bg-surface-strong shadow-sm"
-        style={iconUrl ? undefined : { color: bg }}
+        style={iconUrl ? undefined : { color: mark }}
       >
         {iconUrl ? (
           // eslint-disable-next-line @next/next/no-img-element -- sanitized hosted raster URL from the marketplace card model.
@@ -496,7 +496,7 @@ function ModalHero({
           kindSlug={card.kindSlug}
           kindLabel={detail.kindLabel}
           vendor={detail.vendor}
-          accentColor={bg}
+          accentColor={mark}
           packageName={detail.packageName}
         />
       </div>
@@ -579,7 +579,7 @@ function DependenciesSection({ dependencies }: { dependencies: MarketplaceDetail
                 className="mt-0.5 shrink-0"
                 // The dependency's own stable accent colours its emblem —
                 // the same accent system the browse cards / detail hero use.
-                style={{ color: ACCENT_PALETTE[deriveExtensionAccent(dep.packageName)].bg }}
+                style={{ color: ACCENT_PALETTE[deriveExtensionAccent(dep.packageName)].mark }}
               >
                 {extensionKindEmblem(dependencyEmblemKind(dep.kind), "size-3.5")}
               </span>

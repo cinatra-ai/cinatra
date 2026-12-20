@@ -14,7 +14,8 @@ import "server-only";
 //   sweepParks — the resume sweeper. Releases parks whose linked decision
 //     RESOLVED (release/skip) and TTL-fail-closes the rest of the DUE parks into a
 //     terminal `policy_unresolved` block on the protected effect (always-resume;
-//     never an indefinite strand). Ops-surfaced. THE one primitive through which a
+//     never an indefinite strand). A REVIEW park waits for a person's review
+//     decision and has no expiry (cinatra#6437): it is never TTL-fail-closed. Ops-surfaced. THE one primitive through which a
 //     park leaves `parked`, so it is also where a recommendation hold's human-wait
 //     notification is cleared (cinatra#2835).
 //   strandPark — the forced-strand GUARD: refuses to tear down a still-parked
@@ -51,10 +52,19 @@ export class ContinuationParkError extends Error {
 
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000; // 24h
 
+/** cinatra#6437 (maintainer decision of 2026-12-19): the checkpoint whose park
+ * waits for a person's review decision. Such a park has no expiry: it waits
+ * without end, like the review gate it belongs to, and the sweeper never
+ * TTL-fail-closes it. Expiry schedules may be defined later; none now. Other
+ * checkpoints keep their TTL. */
+const REVIEW_CHECKPOINT = "review";
+
 export interface MaybeParkInput {
   runId: string;
   eventId: string;
   policyDecisionId?: string | null;
+  /** An explicit TTL. Absent: the 24-hour default, except for a review park,
+   * which has none (cinatra#6437). */
   ttlMs?: number;
 }
 
@@ -85,6 +95,10 @@ export async function maybeParkCheckpoint(
   // Floor at 1ms only — a sub-second TTL is the caller's explicit choice; the
   // floor exists solely to bar a zero/negative interval.
   const ttlMs = Math.max(1, input.ttlMs ?? DEFAULT_TTL_MS);
+  // cinatra#6437: a review park with no explicit TTL has no expiry. The column is
+  // NOT NULL and stays for expiry schedules defined later, so "none" is stored as
+  // `infinity`, a time no clock reaches.
+  const noExpiry = input.ttlMs === undefined && outcome.checkpoint === REVIEW_CHECKPOINT;
 
   // Retry once. An insert-conflict means a park already exists for this
   // (run, event, checkpoint) — normally we return it (idempotent). But that park
@@ -104,7 +118,7 @@ export async function maybeParkCheckpoint(
         protectedEffect: outcome.protectedEffect,
         reevaluationIntent: outcome.reevaluationIntent,
         status: "parked",
-        ttlExpiresAt: sql`now() + (${ttlMs} || ' milliseconds')::interval`,
+        ttlExpiresAt: noExpiry ? sql`'infinity'::timestamptz` : sql`now() + (${ttlMs} || ' milliseconds')::interval`,
       })
       .onConflictDoNothing({
         target: [
@@ -153,7 +167,8 @@ export interface ParkRow {
   /** cinatra#2835 — what this park owes the notification feed. See
    * `HoldNotificationState`; only a recommendation hold ever leaves `none`. */
   holdNotification: HoldNotificationState;
-  ttlExpiresAt: Date;
+  /** null: no expiry (a review park, cinatra#6437; stored as `infinity`). */
+  ttlExpiresAt: Date | null;
   resolvedAt: Date | null;
 }
 
@@ -195,7 +210,10 @@ export interface SweepParksResult {
  *      whose decision resolves skip is released by the sweeper" path.
  *   2. TTL FAIL-CLOSE — the remaining DUE parks (ttl_expires_at <= now) always
  *      resume into a terminal `policy_unresolved` block on the protected effect
- *      (ops-surfaced). This is the ONLY path that blocks an effect.
+ *      (ops-surfaced). This is the ONLY path that blocks an effect. A REVIEW park
+ *      is never due (cinatra#6437): it waits for a person's review decision without
+ *      end, whatever time an older row's TTL named, so a person's approval after
+ *      any length of time still releases it through step 1.
  *
  * The `resolvePark` pure transition dictates the terminal status + whether the
  * effect blocks; the store applies it.
@@ -277,6 +295,7 @@ export async function sweepParks(input: SweepParksInput = {}): Promise<SweepPark
       and(
         eq(lifecycleContinuationPark.status, "parked"),
         lte(lifecycleContinuationPark.ttlExpiresAt, sql`now()`),
+        ne(lifecycleContinuationPark.checkpoint, REVIEW_CHECKPOINT),
       ),
     )
     .limit(limit);
@@ -967,7 +986,8 @@ function toParkRow(r: typeof lifecycleContinuationPark.$inferSelect): ParkRow {
     reevaluationIntent: r.reevaluationIntent,
     status: r.status as ParkRow["status"],
     holdNotification: r.holdNotification as HoldNotificationState,
-    ttlExpiresAt: r.ttlExpiresAt,
+    // cinatra#6437: a stored `infinity` (no expiry) reads as an invalid Date from the driver; it is answered as null.
+    ttlExpiresAt: r.ttlExpiresAt instanceof Date && Number.isFinite(r.ttlExpiresAt.getTime()) ? r.ttlExpiresAt : null,
     resolvedAt: r.resolvedAt,
   };
 }

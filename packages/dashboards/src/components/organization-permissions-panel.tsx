@@ -75,7 +75,7 @@ export function OrganizationPermissionsPanel({
     >
       <Card className="border-line bg-surface backdrop-blur-none">
         <CardHeader>
-          <CardTitle className="text-base">Access model</CardTitle>
+          <CardTitle className="text-base/6">Access model</CardTitle>
           <CardDescription>
             Who can access {orgName || "this organization"} is derived from its
             membership records — the same source the organizations analytics and
@@ -97,7 +97,7 @@ export function OrganizationPermissionsPanel({
 
       <Card className="border-line bg-surface backdrop-blur-none">
         <CardHeader>
-          <CardTitle className="text-base">
+          <CardTitle className="text-base/6">
             Members
             <span className="ml-2 text-sm font-normal tabular-nums text-muted-foreground">
               {memberCount}
@@ -130,7 +130,7 @@ export function OrganizationPermissionsPanel({
 
       <Card className="border-line bg-surface backdrop-blur-none">
         <CardHeader>
-          <CardTitle className="text-base">
+          <CardTitle className="text-base/6">
             Teams
             <span className="ml-2 text-sm font-normal tabular-nums text-muted-foreground">
               {teamCount}

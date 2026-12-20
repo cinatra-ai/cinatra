@@ -163,6 +163,7 @@ describe("cinatra#3471 slice 2 — the LOAD-BOUNDARY conformance (the convergenc
     "AlertDialogDescription",
     "AlertDialogFooter",
     "AlertDialogHeader",
+    "AlertDialogMedia",
     "AlertDialogOverlay",
     "AlertDialogPortal",
     "AlertDialogTitle",

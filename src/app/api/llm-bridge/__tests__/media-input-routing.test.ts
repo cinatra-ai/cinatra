@@ -11,7 +11,9 @@
  *   6. UNSUPPORTED-MIME-400          — application/pdf → MEDIA-MIME-UNSUPPORTED.
  *   7. OVERSIZED-VIA-STREAM          — no Content-Length, 11 MB streamed → MEDIA-SIZE-EXCEEDED.
  *   8. OVERSIZED-VIA-CONTENT-LENGTH  — fast-path Content-Length > 10 MB → 413.
- *   9. EMPTY-KIND-NORMALIZES         — kind:"" → undefined → file branch runs.
+ *   9. EMPTY-KIND-NORMALIZES         — kind:"" is accepted → file branch runs.
+ *      KIND-IS-NOT-READ               — any or no `kind` is accepted and the
+ *      road is chosen by the adapter's stated hosts only.
  *  10. CAPABILITY-MISMATCH-IGNORES-MEDIA — non-media_input capability silently
  *      drops body.media; text dispatch runs.
  *
@@ -749,7 +751,7 @@ describe("/api/llm-bridge media-input branch", () => {
   // -------------------------------------------------------------------------
   // 9. EMPTY-KIND-NORMALIZES
   // -------------------------------------------------------------------------
-  it("EMPTY-KIND-NORMALIZES: kind:\"\" normalized to undefined → file branch runs", async () => {
+  it("EMPTY-KIND-NORMALIZES: kind:\"\" is accepted → file branch runs", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       streamingResponse([512], { "content-type": "audio/mpeg" }),
     );
@@ -767,15 +769,57 @@ describe("/api/llm-bridge media-input branch", () => {
       );
 
       // If the empty kind blew up the Zod schema → 400; the test would fail
-      // here. A successful 200 + uploadFile invocation proves preprocess
-      // normalized "" → undefined and the file branch ran (kind !== 'youtube',
-      // host is not YouTube, → file path).
+      // here. A successful 200 + uploadFile invocation proves "" is accepted
+      // and the file branch ran (host is not a stated host → file path).
       expect(res.status).toBe(200);
       expect(adapterMock.uploadFile).toHaveBeenCalledTimes(1);
     } finally {
       fetchSpy.mockRestore();
     }
   });
+
+  // -------------------------------------------------------------------------
+  // 9b. KIND-IS-NOT-READ
+  // -------------------------------------------------------------------------
+  it.each([
+    ["omitted", undefined],
+    ["empty", ""],
+    ["null", null],
+    ["a former value", "video"],
+    ["a made-up value", "anything-at-all"],
+  ])(
+    "KIND-IS-NOT-READ: a request with kind %s is accepted; a stated host is read natively, any other URL is fetched and uploaded",
+    async (_label, kind) => {
+      const media = (url: string) => (kind === undefined ? { url } : { url, kind });
+      const cinatra_llm = { preferredProvider: "gemini", capabilityRequired: "media_input" };
+
+      // A stated host: handed to the provider, nothing fetched, whatever `kind` says.
+      const pageSpy = spyFetchPage();
+      const nativeRes = await POST(
+        makeReq({ user: "transcribe", cinatra_llm, media: media(`https://${STATED_HOSTS[0]}/watch?v=abc`) }),
+      );
+      const nativeFetches = pageSpy.mock.calls.length;
+      pageSpy.mockRestore();
+      expect(nativeRes.status).toBe(200);
+      expect(nativeFetches).toBe(0);
+      expect(adapterMock.generate).toHaveBeenCalledTimes(1);
+      expect(adapterMock.uploadFile).not.toHaveBeenCalled();
+
+      // Any other host: fetched and uploaded, even when `kind` is a former value.
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+        streamingResponse([512], { "content-type": "audio/mpeg" }),
+      );
+      try {
+        const fileRes = await POST(
+          makeReq({ user: "transcribe", cinatra_llm, media: media("https://example.com/clip.mp3") }),
+        );
+        expect(fileRes.status).toBe(200);
+        expect(adapterMock.uploadFile).toHaveBeenCalledTimes(1);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    },
+  );
 
   // -------------------------------------------------------------------------
   // 10. CAPABILITY-MISMATCH-IGNORES-MEDIA

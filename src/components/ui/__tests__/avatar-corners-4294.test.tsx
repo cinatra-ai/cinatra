@@ -5,34 +5,27 @@
 //   pnpm exec vitest run src/components/ui/__tests__/avatar-corners-4294.test.tsx
 //
 // The drawing (specs/app-components.html, Avatar) gives avatars as "36–40px
-// square" boxes, and its four examples draw 8px corners. The app avatar
-// (src/components/ui/avatar.tsx) takes the corner strings `rounded-[8px]`,
-// `after:rounded-[inherit]` and `rounded-[inherit]` (cinatra#4083). Before
-// this change the shared UI package's avatar (packages/sdk-ui/src/ui/avatar.tsx)
-// drew circles, and three owner lists added a circle class of their own:
-// the shared permissions panel's member list, the app's resource ownership
-// panel and the app's draft permissions form.
+// square" boxes, and its four examples draw 8px corners. Before cinatra#4294
+// the avatar of the shared UI package drew circles under the retro pack, and
+// three owner lists added a circle class of their own: the shared permissions
+// panel's member list, the app's resource ownership panel and the app's draft
+// permissions form.
 //
-// HOW THE CORNER IS READ. jsdom generates no Tailwind utilities, so
-// `getComputedStyle` cannot read a corner. This file compiles each rendered
-// element's own class list with Tailwind (`compileAst`, as
-// src/components/ui/__tests__/separator-drawing-conformance.test.tsx does)
-// and keeps the `border-radius` declarations whose rule selector matches the
-// real element (`Element.matches`; a `::after` selector is matched on its
-// element). It then resolves the corner: an inline `border-radius` wins over
-// a class, `inherit` takes the parent's resolved corner (the parent of a
-// `::after` box is its own element), and no declaration gives the initial
-// `0px`. Two limits: the condition of an at-rule (`@media`, `@supports`) is
-// not checked, so a declaration inside one counts as applying; and when two
-// matching declarations remain, the one compiled last wins, not the one of
-// higher specificity. On the slots this file reads, no corner class carries
-// an at-rule variant, and `cn` leaves at most one corner class for the box
-// and one for its `::after`. It reads the utility layer only, not browser
-// paint.
+// The app avatar and the avatar of the shared UI package are the stock shadcn
+// file now (cinatra#5902). The stock corner is `rounded-full`, which the
+// default pack draws. The retro stylesheet gives that stock class the 8px
+// corner of the drawing. Its rule matches the stock run of classes only: a
+// call site that sets `rounded-full` itself moves the class out of the run,
+// and keeps its circle.
+//
+// HOW THE CORNER IS READ. jsdom generates no utilities and loads no
+// stylesheet. So this file reads two facts: the class list of the real
+// rendered element, and the rule of the retro stylesheet for the stock class
+// (`retroRemapOnRun`: the declarations and the runs of classes that the rule
+// matches). An element has the retro corner when its class list holds a run.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
-import { compileAst } from "tailwindcss";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
@@ -51,7 +44,8 @@ import {
 import {
   PermissionsPanel,
   type OwnerView as PanelOwnerView,
-} from "@cinatra-ai/sdk-ui/permissions-panel";
+} from "../../../../packages/sdk-ui/src/permissions-panel";
+import { retroRemapOnRun } from "./retro-stylesheet-rules";
 import {
   ResourceOwnershipPanel,
   type OwnerView as AppOwnerView,
@@ -72,57 +66,15 @@ if (typeof globalThis.ResizeObserver === "undefined") {
   } as unknown as typeof ResizeObserver;
 }
 
-type AstNode = Parameters<typeof compileAst>[0][number];
-type Corners = { own?: string; after?: string };
+const CORNER = {
+  root: retroRemapOnRun("avatar", "rounded-full"),
+  fallback: retroRemapOnRun("avatar-fallback", "rounded-full"),
+  image: retroRemapOnRun("avatar-image", "rounded-full"),
+};
 
-const PSEUDO_AFTER = /::?after$/;
-
-/** The `border-radius` declarations of the element's own utilities, for the box and for its `::after`. */
-async function cornerDeclarations(el: Element): Promise<Corners> {
-  const compiler = await compileAst([
-    { kind: "at-rule", name: "@tailwind", params: "utilities", nodes: [] },
-  ]);
-  const corners: Corners = {};
-  function visit(nodes: AstNode[], parent = "") {
-    for (const node of nodes) {
-      if (node.kind === "rule") {
-        const selector = parent ? node.selector.replaceAll("&", parent) : node.selector;
-        visit(node.nodes, selector);
-      } else if (node.kind === "declaration") {
-        if (parent && node.property === "border-radius" && node.value !== undefined) {
-          const isAfter = PSEUDO_AFTER.test(parent);
-          const base = parent.replace(PSEUDO_AFTER, "");
-          if (base && el.matches(base)) {
-            if (isAfter) corners.after = node.value;
-            else corners.own = node.value;
-          }
-        }
-      } else if ("nodes" in node) {
-        // at-rules (`@layer`, `@property`) and Tailwind's context wrappers.
-        visit(node.nodes, parent);
-      }
-    }
-  }
-  visit(compiler.build([...el.classList]));
-  return corners;
-}
-
-/** The element's resolved corner radius (or its `::after` box's), read as described in the header. */
-async function cornerRadius(el: Element, pseudo?: "after"): Promise<string> {
-  const decls = await cornerDeclarations(el);
-  if (pseudo === "after") {
-    const value = decls.after;
-    if (value === undefined) return "0px";
-    return value === "inherit" ? cornerRadius(el) : value;
-  }
-  const inline = (el as HTMLElement).style?.borderRadius;
-  if (inline) return inline;
-  const value = decls.own;
-  if (value === undefined) return "0px";
-  if (value === "inherit") {
-    return el.parentElement ? cornerRadius(el.parentElement) : "0px";
-  }
-  return value;
+/** The retro corner rule of the slot matches the element: its class list holds a stock run. */
+function takesRetroCorner(el: Element, slot: keyof typeof CORNER): boolean {
+  return CORNER[slot].runs.some((run) => el.className.includes(run));
 }
 
 /** The corner utilities of a class list, in order, with any variant prefix kept. */
@@ -149,21 +101,28 @@ function slots(container: HTMLElement) {
   };
 }
 
-describe("the shared UI package's avatar draws the drawing's 8px corners (cinatra#4294)", () => {
-  it("reads 8px on the box, on its border (::after) and on the fallback", async () => {
+describe("the retro stylesheet draws the drawing's 8px corners (cinatra#4294)", () => {
+  it("gives the stock corner of each slot the corner of the drawing", () => {
+    expect(CORNER.root.declarations).toBe("border-radius: 8px;");
+    expect(CORNER.fallback.declarations).toBe("border-radius: inherit;");
+    expect(CORNER.image.declarations).toBe("border-radius: inherit;");
+  });
+});
+
+describe("the shared UI package's avatar is the app avatar (cinatra#4294)", () => {
+  it("takes the retro corner on the box and on the fallback", () => {
     const { container } = render(
       <SharedAvatar>
-        <SharedAvatarFallback accent="plum">AL</SharedAvatarFallback>
+        <SharedAvatarFallback>AL</SharedAvatarFallback>
       </SharedAvatar>,
     );
     const { root, fallback } = slots(container);
     expect(fallback).not.toBeNull();
-    expect(await cornerRadius(root)).toBe("8px");
-    expect(await cornerRadius(root, "after")).toBe("8px");
-    expect(await cornerRadius(fallback!)).toBe("8px");
+    expect(takesRetroCorner(root, "root")).toBe(true);
+    expect(takesRetroCorner(fallback!, "fallback")).toBe(true);
   });
 
-  it("reads 8px on the real loaded image", async () => {
+  it("takes the retro corner on the real loaded image", () => {
     vi.stubGlobal("Image", loadedImagePort);
     const { container } = render(
       <SharedAvatar>
@@ -173,7 +132,7 @@ describe("the shared UI package's avatar draws the drawing's 8px corners (cinatr
     );
     const { image } = slots(container);
     expect(image).not.toBeNull();
-    expect(await cornerRadius(image!)).toBe("8px");
+    expect(takesRetroCorner(image!, "image")).toBe(true);
   });
 
   it("uses the same corner strings as the app avatar on every slot", () => {
@@ -193,9 +152,9 @@ describe("the shared UI package's avatar draws the drawing's 8px corners (cinatr
       ).container,
     );
     expect(cornerClasses(shared.root)).toEqual(cornerClasses(app.root));
-    expect(cornerClasses(shared.root)).toEqual(["rounded-[8px]", "after:rounded-[inherit]"]);
+    expect(cornerClasses(shared.root)).toEqual(["rounded-full", "after:rounded-full"]);
     expect(cornerClasses(shared.fallback!)).toEqual(cornerClasses(app.fallback!));
-    expect(cornerClasses(shared.fallback!)).toEqual(["rounded-[inherit]"]);
+    expect(cornerClasses(shared.fallback!)).toEqual(["rounded-full"]);
 
     const sharedImage = slots(
       render(
@@ -214,40 +173,42 @@ describe("the shared UI package's avatar draws the drawing's 8px corners (cinatr
     expect(sharedImage).not.toBeNull();
     expect(appImage).not.toBeNull();
     expect(cornerClasses(sharedImage!)).toEqual(cornerClasses(appImage!));
-    expect(cornerClasses(sharedImage!)).toEqual(["rounded-[inherit]"]);
+    expect(cornerClasses(sharedImage!)).toEqual(["rounded-full"]);
   });
 
-  it("still lets a caller's own corner class win, so a caller circle would show", async () => {
+  it("still lets a caller's own corner class win, so a caller circle would show", () => {
     // The pin that makes the three caller cases below meaningful: a caller's
-    // `rounded-full` replaces the default corner, so a list that keeps one
-    // draws a circle whatever the primitive says.
+    // `rounded-full` moves the class to the end of the list and out of the
+    // stock run, so the retro rule does not match and the list draws a
+    // circle whatever the stylesheet says.
     const { container } = render(
       <SharedAvatar className="rounded-full">
         <SharedAvatarFallback>AL</SharedAvatarFallback>
       </SharedAvatar>,
     );
     const { root } = slots(container);
-    expect(cornerClasses(root)).not.toContain("rounded-[8px]");
-    expect(await cornerRadius(root)).not.toBe("8px");
+    expect(cornerClasses(root)).toContain("rounded-full");
+    expect(takesRetroCorner(root, "root")).toBe(false);
   });
 });
 
 const ADA = { userId: "user-ada", name: "Ada Lovelace", email: "ada@example.com", image: null };
 const GRACE = { userId: "user-grace", name: "Grace Hopper", email: "grace@example.com", image: null };
 
-/** Every avatar box in the container, with its fallback: each reads 8px and keeps the size the list sets. */
-async function expectEveryAvatarSquareCornered(container: HTMLElement, expectedCount: number) {
+/** Every avatar box in the container, with its fallback: each takes the retro corner and keeps the size the list sets. */
+function expectEveryAvatarSquareCornered(container: HTMLElement, expectedCount: number) {
   const roots = [...container.querySelectorAll<HTMLElement>('[data-slot="avatar"]')];
   expect(roots).toHaveLength(expectedCount);
   for (const root of roots) {
-    expect(root.classList.contains("rounded-full")).toBe(false);
     expect(root.classList.contains("h-8")).toBe(true);
     expect(root.classList.contains("w-8")).toBe(true);
-    expect(await cornerRadius(root)).toBe("8px");
-    expect(await cornerRadius(root, "after")).toBe("8px");
+    // The list adds no corner class of its own: the stock corner stays in
+    // its run, so the retro rule matches.
+    expect(cornerClasses(root)).toEqual(["rounded-full", "after:rounded-full"]);
+    expect(takesRetroCorner(root, "root")).toBe(true);
     const fallback = root.querySelector<HTMLElement>('[data-slot="avatar-fallback"]');
     expect(fallback).not.toBeNull();
-    expect(await cornerRadius(fallback!)).toBe("8px");
+    expect(takesRetroCorner(fallback!, "fallback")).toBe(true);
   }
 }
 
@@ -308,15 +269,15 @@ function avatarRootClassSets(container: HTMLElement): string[][] {
 }
 
 describe("the owner lists add no circle of their own (cinatra#4294)", () => {
-  it("the shared permissions panel's member list (packages/sdk-ui/src/permissions-panel.tsx)", async () => {
-    await expectEveryAvatarSquareCornered(renderSharedPanel(), 2);
+  it("the shared permissions panel's member list (packages/sdk-ui/src/permissions-panel.tsx)", () => {
+    expectEveryAvatarSquareCornered(renderSharedPanel(), 2);
   });
 
-  it("the app's resource ownership panel (src/components/resource-ownership-panel.tsx)", async () => {
-    await expectEveryAvatarSquareCornered(renderOwnershipPanel(), 2);
+  it("the app's resource ownership panel (src/components/resource-ownership-panel.tsx)", () => {
+    expectEveryAvatarSquareCornered(renderOwnershipPanel(), 2);
   });
 
-  it("the app's draft permissions form (src/components/permissions-form-draft.tsx)", async () => {
+  it("the app's draft permissions form (src/components/permissions-form-draft.tsx)", () => {
     const { container } = render(
       <PermissionsFormDraft
         value={{
@@ -334,21 +295,20 @@ describe("the owner lists add no circle of their own (cinatra#4294)", () => {
         showAccess={false}
       />,
     );
-    await expectEveryAvatarSquareCornered(container, 2);
+    expectEveryAvatarSquareCornered(container, 2);
   });
 });
 
 describe("the shared member list and the app's ownership panel draw one Avatar root (cinatra#4294)", () => {
   it("the merged class set of each Avatar root is the same in both lists", () => {
-    // packages/sdk-ui/src/permissions-panel.tsx pins `size-9` on its member
-    // Avatar so that this set equals the app's (the shared Avatar defaults to
-    // `size-8`, the app's to `size-9`). Only the root is compared.
+    // Both lists set `h-8 w-8` on the stock avatar and nothing more. Only the
+    // root is compared.
     const shared = avatarRootClassSets(renderSharedPanel());
     const app = avatarRootClassSets(renderOwnershipPanel());
     expect(shared).toHaveLength(2);
     expect(app).toHaveLength(2);
     expect(shared).toEqual(app);
-    expect(shared[0]).toContain("size-9");
-    expect(shared[0]).not.toContain("size-8");
+    expect(shared[0]).toContain("h-8");
+    expect(shared[0]).not.toContain("size-9");
   });
 });

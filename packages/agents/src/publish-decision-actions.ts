@@ -1,8 +1,9 @@
 import "server-only";
 
 // publish-decision-actions (cinatra#4150): a run the flow runtime stops at a publish gate parks
-// on its decision record and on nothing else. "Do not publish" and the 24-hour expiry end it
-// stopped. Every resume road refuses a run whose newest decision is not released.
+// on its decision record and on nothing else. "Do not publish" ends it stopped; nothing ends it on
+// its own (cinatra#6437: a decision waits for a person without end). Every resume road refuses a
+// run whose newest decision is not released.
 
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
@@ -15,7 +16,7 @@ import {
   decide,
   endPublishCall,
   insertParkedDecision,
-  listDueParked,
+  listParkedOfEndedRuns,
   listSettledWithWaitingRun,
   publishCardRowsOf,
   publishDecisionItemsShown,
@@ -76,7 +77,7 @@ export const PUBLISH_DECISION_TOO_LARGE = "publish_decision_too_large";
 export const PUBLISH_SURFACED_VALUES_MAX_BYTES = 64 * 1024;
 const PUBLISH_DECISION_UNRECORDED_TEXT = "publish_decision_unrecorded: the publish decision could not be recorded";
 const PUBLISH_RESUME_FAILED = "publish_resume_failed";
-const EXPIRY_PAGE = 50;
+const SWEEP_PAGE = 50;
 
 /** A resume of a run held at a publish decision. The text names no run, step or value. */
 export class PublishDecisionRequiredError extends Error {
@@ -555,7 +556,7 @@ async function declineWith(access: DecisionAccess, input: DecideInput & { note?:
     const target = answerTarget(run.id, open, input.decisionId);
     const answer = await decide(target.id, { from: "parked", to: "declined", actor: deciderId, note, ...target.guard });
     if (answer.outcome === "lost") return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: answer.currentStatus };
-    // false: the run is not waiting at the gate. A fault here, or a run still running, leaves the stop to the expiry pass.
+    // false: the run is not waiting at the gate. A fault here, or a run still running, leaves the stop to the sweep.
     return { ok: true, runStopped: await stopHeldRun(run.id, "pending_approval", authority) };
   } catch (err) {
     throw opaque(err);
@@ -1172,36 +1173,39 @@ export async function publishCallAllowed(
   }
 }
 
-export interface PublishExpirySweepSummary {
-  due: number;
-  expired: number;
+export interface PublishDecisionSweepSummary {
+  /** Open decisions no longer waited for (their run ended, or a newer decision of the run governs it), seen this pass. */
+  ended: number;
+  /** Of those, the ones closed run_ended by this pass. */
   runEnded: number;
   lost: number;
   failed: number;
-  stopped: number; // runs a decline or an expiry decided but did not stop, stopped by this pass
+  stopped: number; // runs a decline decided but did not stop, stopped by this pass
 }
 
 /**
- * The 24-hour expiry. It reads the due open decisions page by page to the end, so a row that keeps failing never hides the
- * next. A due row closes with no person: `expired` when its run is held (pending_approval, or running when a hold wrote
- * its row but not its move) and the row is still the run's newest decision, checked in the same write, and the run then
- * moves from that status to stopped; else `run_ended`. Then it reads, page by page to the end, every held run whose newest
- * decision is declined or expired (a fault or a crash between the decision write and the run move), reads that run's
- * newest decision again, and moves the run to stopped while the listed row is still the newest. A row whose write or stop
- * faults is counted failed and tried again next pass. No row resumes a run; no feature fence is read. `authorityFor` is
- * the caller's dispatch authority for the run's org; `now` is the clock the tests inject.
+ * The publish-decision sweep (cinatra#4150; cinatra#6437 removed its 24-hour expiry: a decision waits for a person
+ * without end, and no pass ends one because of its age). It reads, page by page to the end, so a row that keeps failing
+ * never hides the next:
+ *   1. every open decision that is no longer waited for (listParkedOfEndedRuns: its run is gone or not held, or a newer
+ *      decision of the run governs it). The run is read again: a run held at that very decision (the newest decision of
+ *      its current attempt) is left alone; any other row closes run_ended with no person, and its run is not moved;
+ *   2. every held run whose newest decision is declined, or expired by an earlier version (a fault or a crash between
+ *      the decision write and the run move): it reads that run's newest decision again and moves the run to stopped
+ *      while the listed row is still the newest.
+ * A row whose write or stop faults is counted failed and tried again next pass. No row resumes a run; no feature fence is
+ * read. `authorityFor` is the caller's dispatch authority for the run's org.
  */
-export async function sweepExpiredPublishDecisions(opts: {
+export async function sweepPublishDecisions(opts: {
   authorityFor: (orgId: string) => OrgWriteAuthority;
   limit?: number;
-  now?: Date;
-}): Promise<PublishExpirySweepSummary> {
-  const summary: PublishExpirySweepSummary = { due: 0, expired: 0, runEnded: 0, lost: 0, failed: 0, stopped: 0 };
+}): Promise<PublishDecisionSweepSummary> {
+  const summary: PublishDecisionSweepSummary = { ended: 0, runEnded: 0, lost: 0, failed: 0, stopped: 0 };
   const fault = (err: unknown) => {
     summary.failed += 1;
-    console.error(`[publish-decision-expiry] a decision was not closed this pass: ${nameOf(err)}`);
+    console.error(`[publish-decision-sweep] a decision was not closed this pass: ${nameOf(err)}`);
   };
-  const limit = opts.limit ?? EXPIRY_PAGE;
+  const limit = opts.limit ?? SWEEP_PAGE;
   const eachRow = async (read: (after?: string) => Promise<PublishDecisionRow[]>, visit: (row: PublishDecisionRow) => Promise<void>) => {
     for (let after: string | undefined = undefined; ;) {
       const page = await read(after);
@@ -1210,22 +1214,16 @@ export async function sweepExpiredPublishDecisions(opts: {
       after = page[page.length - 1]!.id;
     }
   };
-  await eachRow((after) => listDueParked(limit, opts.now, after), async (row) => {
-    summary.due += 1;
+  await eachRow((after) => listParkedOfEndedRuns(limit, after), async (row) => {
+    summary.ended += 1;
     const run = await readAgentRunById(row.runId);
-    const held = heldStatusOf(run?.status);
-    let answer = await decide(row.id, held ? { from: "parked", to: "expired", actor: null, newestOnly: true } : { from: "parked", to: "run_ended", actor: null });
-    let ended = !held;
-    if (held && answer.outcome === "lost" && answer.currentStatus === "parked") { // a newer decision governs the run
-      answer = await decide(row.id, { from: "parked", to: "run_ended", actor: null });
-      ended = true;
+    if (run && heldStatusOf(run.status)) {
+      const newest = await readLatestDecisionForRun(run.id);
+      if (newest?.id === row.id) return; // the run is held at this decision again: it waits for a person
     }
+    const answer = await decide(row.id, { from: "parked", to: "run_ended", actor: null });
     if (answer.outcome === "lost") summary.lost += 1;
-    else if (ended || !held || !run) summary.runEnded += 1;
-    else {
-      await stopHeldRun(run.id, held, opts.authorityFor(run.orgId)); // a stale answer: the run left meanwhile
-      summary.expired += 1;
-    }
+    else summary.runEnded += 1;
   });
   // The store lists only the newest decision of each run; a newer one written since is read again before the stop.
   await eachRow((after) => listSettledWithWaitingRun(limit, after), async (row) => {

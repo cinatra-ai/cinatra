@@ -84,7 +84,8 @@ describe("cinatra#5714 — /connectors: the logo tile is white in both palettes"
     const tokens = readFileSync(path.join(root, "packages/design/src/tokens.css"), "utf8");
     const theme = readFileSync(path.join(root, "packages/design/src/theme.css"), "utf8");
     const values = [...tokens.matchAll(/--logo-tile:\s*([^;]+);/g)].map((m) => m[1].trim());
-    expect(values).toEqual(["#ffffff", "#ffffff", "#ffffff", "#ffffff"]);
+    // The retro blocks write the white as a hex value, the default blocks as the shadcn value (cinatra#5902).
+    expect(values).toEqual(["#ffffff", "#ffffff", "oklch(1 0 0)", "oklch(1 0 0)"]);
     expect(theme).toMatch(/--color-logo-tile:\s*var\(--logo-tile\);/);
   });
 });

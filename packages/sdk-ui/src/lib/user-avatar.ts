@@ -23,6 +23,7 @@
  */
 
 import {
+  ACCENT_PALETTE,
   asExtensionAccent,
   deriveExtensionAccent,
   type ExtensionAccent,
@@ -74,4 +75,22 @@ export function userInitials(user: UserAvatarSource, fallback = "?"): string {
   const local = (user.email ?? "").trim().split("@")[0] ?? "";
   const fromEmail = initialsOf(local.split(/[._+-]+/));
   return fromEmail || fallback;
+}
+
+/**
+ * The props that paint an avatar fallback in an accent: the ground and the
+ * text colour of the palette, and the name of the accent. The app's avatar is
+ * the stock shadcn file (cinatra#5902) and has no accent prop, so a call site
+ * spreads these props on `AvatarFallback`. No accent gives no props: the
+ * fallback keeps its muted ground.
+ */
+export function avatarAccentProps(accent: ExtensionAccent | null | undefined): {
+  "data-accent"?: ExtensionAccent;
+  style?: { background: string; color: string };
+} {
+  if (!accent) return {};
+  return {
+    "data-accent": accent,
+    style: { background: ACCENT_PALETTE[accent].bg, color: ACCENT_PALETTE[accent].fg },
+  };
 }

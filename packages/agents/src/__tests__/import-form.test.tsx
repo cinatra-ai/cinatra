@@ -363,3 +363,86 @@ describe("a completed install navigates to where the kind lives", () => {
     expect(screen.getByTestId("extension-install-panel-picker")).toBeTruthy();
   });
 });
+
+// cinatra#5567: the server asks whether the installed version is to be replaced;
+// the screen puts the question, sends the answer with what the person was shown,
+// and stays as it is when nothing was installed.
+describe("another version of an installed extension", () => {
+  const ASK = {
+    ok: false,
+    stage: "replace",
+    error: "asked",
+    question: { installedVersion: "1.0.0", uploadedVersion: "1.1.0", contentDigest: "d".repeat(64) },
+  };
+  const REPLACED = {
+    ok: true,
+    kind: "agent",
+    packageName: "@acme/thing-agent",
+    version: "1.1.0",
+    replacedVersion: "1.0.0",
+    observable: { label: "See it in the agents list", href: "/agents" },
+  };
+  const sent = (call: number) =>
+    (actions.installSuppliedArchiveAction.mock.calls as unknown as Record<string, unknown>[][])[call]?.[0];
+
+  async function uploadAnswered(...answers: unknown[]) {
+    for (const answer of answers) {
+      actions.installSuppliedArchiveAction.mockResolvedValueOnce(answer as never);
+    }
+    render(<ImportAgentForm installScope={INSTALL_SCOPE} />);
+    fireEvent.change(fileInput(), { target: { files: [agentZip()] } });
+    await waitFor(() => expect(screen.getByTestId("extension-install-panel-submit")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("extension-install-panel-submit"));
+    await waitFor(() => expect(actions.installSuppliedArchiveAction).toHaveBeenCalled());
+  }
+  const asks = (title: string) =>
+    waitFor(() => expect(screen.queryByRole("alertdialog")?.textContent ?? "").toContain(title));
+
+  // red-first-expect: to contain 'Replace version 1.0.0 with 1.1.0?'
+  it("asks, and replaces it with the version and the file the person was shown", async () => {
+    await uploadAnswered(ASK, REPLACED);
+    await asks("Replace version 1.0.0 with 1.1.0?");
+    expect(toastState.error).not.toHaveBeenCalled();
+    expect(sent(0)).not.toHaveProperty("replace");
+
+    fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+    await waitFor(() => expect(routerState.push).toHaveBeenCalledWith("/agents"));
+    expect(sent(1)).toEqual({
+      ...sent(0),
+      replace: { installedVersion: "1.0.0", contentDigest: "d".repeat(64) },
+    });
+    expect(toastState.success).toHaveBeenCalledWith(
+      "Replaced @acme/thing-agent 1.0.0 with 1.1.0 — see it in the agents list",
+    );
+  });
+
+  // red-first-expect: to contain 'Replace version 1.0.0 with 1.1.0?'
+  it("Cancel installs nothing and keeps the panel", async () => {
+    await uploadAnswered(ASK);
+    await asks("Replace version 1.0.0 with 1.1.0?");
+    fireEvent.click(screen.getAllByRole("button", { name: "Cancel" }).at(-1)!);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(actions.installSuppliedArchiveAction).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("extension-install-panel-picker")).toBeTruthy();
+  });
+
+  // red-first-expect: to contain 'Replace version 1.0.0 with 1.1.0?'
+  it("a failed replacement closes the question, says why on the toast, and keeps the panel", async () => {
+    await uploadAnswered(ASK, { ok: false, error: "version 1.0.0 stays installed." });
+    await asks("Replace version 1.0.0 with 1.1.0?");
+    fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+    await waitFor(() => expect(toastState.error).toHaveBeenCalledWith("version 1.0.0 stays installed."));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(routerState.push).not.toHaveBeenCalled();
+    expect(screen.getByTestId("extension-install-panel-picker")).toBeTruthy();
+  });
+
+  // red-first-expect: to contain 'Replace version 1.0.0 with 1.1.0?'
+  it("asks again when the installed version changed in between", async () => {
+    await uploadAnswered(ASK, { ...ASK, question: { ...ASK.question, installedVersion: "1.0.5" } });
+    await asks("Replace version 1.0.0 with 1.1.0?");
+    fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+    await asks("Replace version 1.0.5 with 1.1.0?");
+    expect(routerState.push).not.toHaveBeenCalled();
+  });
+});

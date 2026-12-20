@@ -1,0 +1,219 @@
+{
+  "_doc": "Written by scripts/design/check-stock-components.mjs --write; never hand-edited. For each component of the registry style (`style` on an entry: the component comes from that style, see the list STYLE_OF in the script; `origin` on an entry: the component is a community file, see the list COMMUNITY): the hash of the registry source as read, the hash of its body in the application's form, and whether the application's file has that body (`own`: the application builds the component itself, see the list OWN in the script).",
+  "style": "radix-rhea",
+  "registry": "https://ui.shadcn.com/r/styles/radix-rhea/<name>.json",
+  "components": {
+    "accordion": {
+      "source": "961db817fecfa2af9e680ecf7521a6074e30904b38c29c301dd4b10d71fbbe2b",
+      "body": "97310fdd48726ce6e3f912414bed40e976d078e012fd8645b67eb06ca7478c95",
+      "state": "same"
+    },
+    "alert-dialog": {
+      "source": "9691219f285bcb490b89a5372cafa8acfec513db364978e1489d2163fcb57c86",
+      "body": "3a679f313ba03fb2b28d6179fd5c46bc5329c745100d5417a2a8343d56a673ed",
+      "state": "same"
+    },
+    "alert": {
+      "source": "7714c2755858297a65dbadc91e3ab3a425b6ec1c34fdfa590a46d40f91a72e50",
+      "body": "f7a47e1545317909ce33d6bb26def0775f14b7089fa3da8533967885fe2346e8",
+      "state": "same"
+    },
+    "avatar": {
+      "source": "036b8f39d9f42962a9eedd097103c90450d58a50ea55c693896c4cea4b5953a4",
+      "body": "4a607666737bf4ae1ba971bab0e012dc368d557b18419d5eef2da26f6b8de7ed",
+      "state": "same"
+    },
+    "badge": {
+      "source": "59cf3bc34b67c284188ef6ae64ca45d283b7442e897f0b0a1c1eca4a99e9a996",
+      "body": "4d8f7f05ff76462dc9199fc17a238d4ccf2180cffedf350842fc24c8b4e13bd8",
+      "state": "same"
+    },
+    "breadcrumb": {
+      "source": "e55a96b101bce7cf60919c9cc478ecfd6c6e66abcf85bb90afb0425b12f1b624",
+      "body": "2f31b70dae233ddec2c14a35e0949db7b0986d75d0eea394a180b461b3311ffc",
+      "state": "same"
+    },
+    "button": {
+      "source": "e0955d0d6fce129d99ec9ef237af6ab1dc104b1915a63d7fc7b1939a6b7017e8",
+      "body": "a92c79af2f0e585772cc810d4d1eebe5a556e4faac5bfaae905c27b15d12d2e2",
+      "state": "same"
+    },
+    "calendar": {
+      "source": "9fc6c0d12f36b70a6103599d4a98ef5fe3f9ae2646b3155b4d18f0d152a66d7e",
+      "body": "0bdd8cf838f0a50cfe86c06a1e87cab36727c3b23ffe4753e9d420f24f7ed39a",
+      "state": "same"
+    },
+    "card": {
+      "source": "e2ccbedbce03b11f75a34c37b29330624c79810a3a26cb55ff67e16082b76e80",
+      "body": "eb42a5fa0d691cf0170ef3143e607ceb40a4cbe86da0d4d608a0ad61d15b85a6",
+      "state": "same"
+    },
+    "checkbox": {
+      "source": "c649e637903e3bd2699b94be48d78c69b21b33ff249442fc046673618a1dd345",
+      "body": "406affc7f6048fb930b43682eb4955b4c16ad5a6b354a5448c0d0d32d03ab011",
+      "state": "same"
+    },
+    "collapsible": {
+      "source": "c6598e5584f4258b5d9fefadbc5ad6a66888ad58729f4b634a0bb2d9c513188b",
+      "body": "45467b940c8420535d4d38db11c83cd4988bba49fd0993a01bd623d311231d24",
+      "state": "same"
+    },
+    "combobox": {
+      "source": "780a702382d00b809e0b2a23e92728eb4ded9a544c67cdb5ed6dc54ca6525b88",
+      "body": "70ecb5cdb0d71ba62dd429c1b579fe2055c455badffaa36e41eb8aa213e4ffa4",
+      "state": "same"
+    },
+    "command": {
+      "source": "8f330fd54c87e210b1cd1b9e44dbf1d0ddf15fe5ba3bbc7eaaf435b9ad14a344",
+      "body": "35a886bc9f6f4d67e44c0fde1cbf98e6ce9e536bd3982ba7a4865ee06c32e7f2",
+      "state": "same"
+    },
+    "dialog": {
+      "source": "05de3a797caf669b1807dfaaf2ce8c8aa15cddf47f7b3c7a39bdd9a6dd5d1c3c",
+      "body": "63ed290cb3cbbb132d5b5acc2ee1cb5e3051a733f18dea5cfca1420d95b7a515",
+      "state": "same"
+    },
+    "dropdown-menu": {
+      "source": "c38c746c16e948fa60bd92ab9cc3f2be276905b1865e5eeb3d003292d47d707d",
+      "body": "cf3ef0446afdc8efdb9b7be564cebb48bb588a966d600b85eb503f44c0474d5b",
+      "state": "same"
+    },
+    "dropzone": {
+      "source": "eb199212923431dc7337d67f80e5ed1943e99df238cdfe06fabde69a89e91a7f",
+      "body": "89383d64bc641a152504949428b894e7efd8909ded4b2952dfce278263ccda0c",
+      "state": "same",
+      "origin": "https://github.com/janglad/shadcn-dropzone/blob/e920219ab54bd537d59a3fb00be0382f567d27b4/components/dropzone.tsx"
+    },
+    "empty": {
+      "source": "df3711e509e2d0916c6f8f1f94b83a1d8c2718cdf22deab77624a662cc357964",
+      "body": "d5928e54b27f553da695d3c76468b73722651857b2cf5534d1216cb05df5d539",
+      "state": "same"
+    },
+    "field": {
+      "source": "3eb159fced426e61f6e9ac2e7d1d4231756338922a4dd1c866eb88a3059b4fb9",
+      "body": "4c9c81f020e74c9f85ac4267896374b1d2df27e0871ee787dd6abf805ad6c7a1",
+      "state": "same"
+    },
+    "form": {
+      "source": "dfa22e6614b807df60bbe7e40dd44ef74cf894b358f37c3ed356ebbeef9b4599",
+      "body": "3bdeb2fcdfc237d3d9af50d5fdda22d27cb644c062960f0eeb3e2192282bee90",
+      "state": "same",
+      "style": "new-york-v4"
+    },
+    "input-group": {
+      "source": "60293337cac23b79d0bab2e75fc12bb94f3cb2f9d4f9ce9b149309f017e13a7a",
+      "body": "dd0fa19b55e069533adc9ad8defdfbaa4a9cee9c24486674e9e81614d4facd0c",
+      "state": "same"
+    },
+    "input-otp": {
+      "source": "9ac5e42adbc70f97761f6e06f8b19267b0d88eceb92c6f3d85dadd92cf3b3da3",
+      "body": "ca44bc8a48607886ea754f2af9327a5ac5ce833310eb5c2c5b802abd64e22259",
+      "state": "same"
+    },
+    "input": {
+      "source": "81e7f0a93fa8543cc21699ffa0b4c48b8d640c2ba9b0fa4380fcf97c7baec132",
+      "body": "c6dc36dd86767062709d78a13798f5c054fd96bc009d198e855367ee190f58c7",
+      "state": "same"
+    },
+    "label": {
+      "source": "344bde38b8531615dbf8e14af3895517c24d8ef6ce56ddeda7e2e6fe4b5d0c00",
+      "body": "54d223a191e571fcf394c061ba045f9d31c0bd2ad1a9e6a0ab196211748d3f2e",
+      "state": "same"
+    },
+    "native-select": {
+      "source": "a294de971ec2f7546bc4e17d8aa51069f33de7db2e00e01d4c546cd9ba9d37fb",
+      "body": "eceb2b70896b2a9a6d84c188358e30d5d4cb9cf12b3b07043e7adc01bcb10a3d",
+      "state": "same"
+    },
+    "pagination": {
+      "source": "a2356c30020e1716a8ce607139dc15e08b3daa038371719944a3dd1bb19feb28",
+      "body": "c992e00f2016c66233b6d8a44f6beb71fc11b9e1699b53f43fb1b292ddf524ca",
+      "state": "same"
+    },
+    "popover": {
+      "source": "5caa97cf800d31fc14e8af26eeaff6d22c6c52ace48c4aecbb5fa581d67185b2",
+      "body": "774dafa90383df59a2c6b748e41c6d4188dcaebba04e2a092859bf66b5cd2d9f",
+      "state": "same"
+    },
+    "radio-group": {
+      "source": "c9226fa1107d9f51ad3b0617c0d8a6e3b04b9247db7eadc4b45699b5fbef32dd",
+      "body": "421995a53c6b1afadd2b80925076901dc9852878359f805ca3f02009bf920f31",
+      "state": "same"
+    },
+    "scroll-area": {
+      "source": "436777583f300e9fb0ca9df97ce9d1ca45443b7513273f39d27c6183b99db396",
+      "body": "9a9e771493c911f39fbed0470605e23ca8f4f99ccd8f03eeabe664be9fe74535",
+      "state": "same"
+    },
+    "select": {
+      "source": "bd0017c5bd3f58b54b1e7920b8c4e42cc91855a641f449c8e9e94ca32ff02de6",
+      "body": "c428e0c5809a93b93b845cabbf1825a1296b8be4c7f67adc3a8527a7f7275931",
+      "state": "same"
+    },
+    "separator": {
+      "source": "b5b5460e5337c2d5f361c1512001615b2e5eacb38c7449a4418bb9ddb47c4bba",
+      "body": "adc946c262216b13904a4f21314985e47cce062d13732be1db87fbb73b4cda4d",
+      "state": "same"
+    },
+    "sheet": {
+      "source": "8933b312f93f14cfe8578d86f8b9d8dd4dac4af6cdda52e6651c399c5c4bfbdd",
+      "body": "58acbeed5fcd10e5e42f6a77d65c335827df7c96414ca4d86833c89760db1516",
+      "state": "same"
+    },
+    "sidebar": {
+      "source": "f3f59b6cc1559eb5d633ba98e171b97d8c9b18171dc50432a842cca9e9c756d8",
+      "body": "354f807c87fdf3f0c384f4300f1793af1052b8c51b62846870f91eef5ea4bb16",
+      "state": "same"
+    },
+    "skeleton": {
+      "source": "e8939f7b3224376e077e427152e5bf6834511f6d6dbaa20b19ce3cfa7971e216",
+      "body": "a0f7c2f30c4bd8835334b28e25061494ae6505d337ff59f32dc5442cef945f55",
+      "state": "same"
+    },
+    "sonner": {
+      "source": "d5178ce4c7834d3f46d261698395b498b8f45fef29975585df7e26cb43aa3cc7",
+      "body": "6f8ecf0f313772ee86e6b49f25dad2c89c13d4e71c45d3dab13a60ca90ca3fe2",
+      "state": "same"
+    },
+    "spinner": {
+      "source": "494f71fd2733709d0e43be44e3353d9df215b370137af0195251cbdfdcc9e17b",
+      "body": "c37d685a869c48558bc0df7996e7d229fa751a9a9c29c93a8d4b838d4f4917df",
+      "state": "same"
+    },
+    "switch": {
+      "source": "fecd27181972b28b93f495548ae7fea141c466cdca3b0dd61da251c1514de4ad",
+      "body": "b0d4adbdb056efb73b0b2ca7983f92c6da68d93357824e8776f5c1b1151fcc93",
+      "state": "same"
+    },
+    "table": {
+      "source": "749b0501e97591f8d7c9ef81366d636e4b47857a15a28e6cf3b87841232e74bf",
+      "body": "d3d5ffb8df90c0a0ea4fba157be94527d58659647c412b9161b54e9442cc80a5",
+      "state": "same"
+    },
+    "tabs": {
+      "source": "732bb408b30cb822a5e02bc24936413a6ab00ec3103a18b0c9bf7bc3cc8c0f31",
+      "body": "92579208e94847145af12f3410e198249be41c26dd254f0d1062fa7499e097d2",
+      "state": "same"
+    },
+    "textarea": {
+      "source": "0e88eb30a23efc04af6fdc545ed775e5ef6d85ada9e9430720ee47b1555c75e8",
+      "body": "530edc12cb6fc6487dd1f17308c49c40cb731ee30dc9f1f7e13e19aa1eea6d87",
+      "state": "same"
+    },
+    "toggle-group": {
+      "source": "fd68bb0f9f9503ff03632ba4b2bf371b09aff6e618d8a7eefcbe2052c994a583",
+      "body": "3d96bdf9175751f8ce7a84353cdb54ff25029e5f35ff16779229c3d5ea482f8a",
+      "state": "same"
+    },
+    "toggle": {
+      "source": "00c6d0fb3156e338674ab9983349e8c682e515423fbdda14b95d81aa959811ed",
+      "body": "8f5f9e02444ea2e05182350e7f05acf1c5f37b9cdd61ab7c5aa44ebc926cc2ae",
+      "state": "same"
+    },
+    "tooltip": {
+      "source": "d3cf635e9d0b386789f36e1609099e41b4e8a8233e9c103d0adedb2ee040b887",
+      "body": "03ef3971311493a3b024467621dd6a2dd34803bbfaf06673638113d7e44fccb4",
+      "state": "same"
+    }
+  }
+}

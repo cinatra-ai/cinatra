@@ -1,9 +1,122 @@
+import type { LlmAttachmentRule } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
+// The check is imported from the SDK module the provider registry already
+// loads (the adapter contract re-exports it), so the routes reach no further
+// module (route-graph ratchet).
+import { validateLlmAttachmentInput } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import type { LlmAttachmentRef, LlmAttachmentManifest } from "../types";
 import {
   resolveAttachmentCapability,
   type LlmProviderId,
-  type AttachmentNativeKind,
 } from "./capability-registry";
+
+// ---------------------------------------------------------------------------
+// The attachment decision (cinatra#5113). PURE: no I/O. The provider id and
+// the native kind are opaque strings here: this decision names no provider
+// and interprets no native kind.
+//
+// An adapter that states `attachmentInput` is decided by its rules alone,
+// after the SDK's check (a value that fails it hands no attachment to the
+// provider as a file). An adapter that states nothing is decided by the core
+// rules of `capability-registry.ts`, as before; those leave once the provider
+// connectors state theirs (later steps of cinatra#5113).
+// ---------------------------------------------------------------------------
+
+export type AttachmentDecision =
+  | {
+      ingestible: true;
+      nativeKind: string;
+      maxBytes: number;
+      cacheTtlMs: number;
+      /**
+       * Set only when the decision came from rules the adapter stated: whether
+       * the provider's file reference is a URL. Absent on the core-rules path.
+       */
+      providerFileIdIsUrl?: boolean;
+    }
+  | { ingestible: false; reason: string };
+
+export type AttachmentDecisionInput = {
+  provider: string;
+  model: string;
+  mime: string;
+  /** Omitted ⇒ the size check is skipped (the caller still caps the blob). */
+  size?: number;
+};
+
+/** Lowercase the letters A-Z only: the case folding a `/^…/i` pattern without
+ *  the `u` flag applies to an ASCII pattern. */
+function foldAsciiCase(value: string): string {
+  return value.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
+function mimeAccepted(accepted: readonly string[], mime: string): boolean {
+  const m = mime.toLowerCase();
+  return accepted.some((a) =>
+    a.endsWith("/") ? m.startsWith(a.toLowerCase()) : m === a.toLowerCase(),
+  );
+}
+
+/**
+ * The decision by rules already checked by `validateLlmAttachmentInput`. The
+ * reasons have the same wording as the core rules give.
+ */
+export function decideAttachmentByRules(
+  rules: readonly LlmAttachmentRule[],
+  input: AttachmentDecisionInput,
+): AttachmentDecision {
+  const model = foldAsciiCase(input.model);
+  const rule = rules.find((r) => r.modelPrefixes.some((p) => model.startsWith(p)));
+  if (!rule) {
+    return {
+      ingestible: false,
+      reason: `no capability rule for ${input.provider}/${input.model}`,
+    };
+  }
+  if (!mimeAccepted(rule.mimeTypes, input.mime)) {
+    return {
+      ingestible: false,
+      reason: `mime ${input.mime} is not natively ingestible by ${input.provider}/${input.model}`,
+    };
+  }
+  if (typeof input.size === "number" && input.size > rule.maxBytes) {
+    return {
+      ingestible: false,
+      reason: `attachment ${input.size} bytes exceeds the ${rule.maxBytes}-byte limit for ${input.provider}`,
+    };
+  }
+  return {
+    ingestible: true,
+    nativeKind: rule.nativeKind,
+    maxBytes: rule.maxBytes,
+    cacheTtlMs: rule.cacheTtlMs,
+    providerFileIdIsUrl: rule.providerFileIdIsUrl === true,
+  };
+}
+
+/**
+ * The attachment decision for one file. `declared` is the adapter's
+ * `attachmentInput` as it stands (`undefined` when the adapter states none).
+ */
+export function decideAttachment(
+  input: AttachmentDecisionInput & { declared?: unknown },
+): AttachmentDecision {
+  const { declared, ...file } = input;
+  if (declared === undefined) {
+    // The core rules know a closed set of ids; any other id finds no rule.
+    return resolveAttachmentCapability({
+      ...file,
+      provider: file.provider as LlmProviderId,
+    });
+  }
+  const checked = validateLlmAttachmentInput(declared);
+  if (!checked.ok) {
+    return {
+      ingestible: false,
+      reason: `the attachment rules stated by ${file.provider} are not valid: ${checked.problems[0]}`,
+    };
+  }
+  return decideAttachmentByRules(checked.value.rules, file);
+}
 
 // Orchestration-layer attachment resolver. PURE control flow with INJECTED
 // ports (no @/lib, no provider SDK, no fs): cache-first provider-file
@@ -12,7 +125,8 @@ import {
 
 export type ResolvedAttachmentPart = {
   ref: LlmAttachmentRef;
-  nativeKind: AttachmentNativeKind;
+  /** The adapter's own label for the file (opaque to core). */
+  nativeKind: string;
   providerFileId: string;
   mime: string;
 };
@@ -49,7 +163,7 @@ export type AttachmentResolverPorts = {
   providerUpload: (
     ref: LlmAttachmentRef,
     provider: LlmProviderId,
-    capability: { maxBytes: number; nativeKind: AttachmentNativeKind },
+    capability: { maxBytes: number; nativeKind: string },
   ) => Promise<{ providerFileId: string; mime: string; sizeBytes: number }>;
   /** Persist the provider file id (with the capability TTL). */
   cachePut: (
@@ -83,6 +197,11 @@ export async function resolveAttachments(input: {
   provider: LlmProviderId;
   model: string;
   ports: AttachmentResolverPorts;
+  /**
+   * The adapter's `attachmentInput` as it stands (cinatra#5113). Stated ⇒ it
+   * alone decides; absent ⇒ the core rules decide, as before.
+   */
+  declaredAttachmentInput?: unknown;
 }): Promise<ResolvedAttachments> {
   const refs = input.attachments ?? [];
   if (refs.length === 0) return { readable: [], manifest: null };
@@ -91,11 +210,12 @@ export async function resolveAttachments(input: {
   const notReadable: LlmAttachmentManifest["attachedButNotReadable"] = [];
 
   for (const ref of refs) {
-    const cap = resolveAttachmentCapability({
+    const cap = decideAttachment({
       provider: input.provider,
       model: input.model,
       mime: ref.mime,
       size: ref.size,
+      declared: input.declaredAttachmentInput,
     });
     if (!cap.ingestible) {
       notReadable.push({
@@ -125,12 +245,15 @@ export async function resolveAttachments(input: {
       // correct metadata.
       const sizeOk = cacheHitRaw.sizeBytes <= cap.maxBytes;
       const mimeOk = cacheHitRaw.mime === ref.mime;
-      // Gemini cache rows must hold the provider file URI. Any Gemini
-      // cached id without a URI scheme is treated as a miss.
-      const geminiUriOk =
-        input.provider !== "gemini" ||
+      // A provider whose file reference is a URL must find a URL in the
+      // cache row; a cached id without a URI scheme is treated as a miss.
+      // Stated rules say so themselves; without them the core rule holds:
+      // Gemini cache rows must hold the provider file URI.
+      const urlRequired = cap.providerFileIdIsUrl ?? input.provider === "gemini";
+      const uriOk =
+        !urlRequired ||
         /^[a-z][a-z0-9+.-]*:\/\//i.test(cacheHitRaw.providerFileId);
-      if (sizeOk && mimeOk && geminiUriOk) {
+      if (sizeOk && mimeOk && uriOk) {
         providerFileId = cacheHitRaw.providerFileId;
         authoritativeMime = cacheHitRaw.mime;
       }

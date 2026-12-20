@@ -48,6 +48,11 @@ async function openModal(page: Page, testId: string) {
   // The injected fixture loader resolves immediately; wait for the hero so
   // every assertion below runs against the loaded body, not the spinner.
   await expect(modal.locator(HERO)).toBeVisible();
+  // The stock dialog opens with a short zoom. Wait for it to end, so that
+  // each measurement reads the dialog at rest, as the user sees it.
+  await modal.evaluate(async (el) => {
+    await Promise.allSettled(el.getAnimations().map((a) => a.finished));
+  });
   return modal;
 }
 

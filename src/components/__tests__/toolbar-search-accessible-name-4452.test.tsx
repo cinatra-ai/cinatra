@@ -4,9 +4,9 @@
  *
  *   pnpm vitest run --config vitest.config.ts src/components/__tests__/toolbar-search-accessible-name-4452.test.tsx
  *
- * `ToolbarSearchInput` draws a search pill: a `<label>` holding a decorative
- * (aria-hidden) glass and an `<input type="search">`. The label has no text,
- * so the input takes no name from it, and a placeholder is a fallback some
+ * `ToolbarSearchInput` draws a search pill: the stock input group holding a
+ * decorative (aria-hidden) glass and an `<input type="search">`. The group has
+ * no text, so the input takes no name from it, and a placeholder is a fallback some
  * assistive technology drops. The marketplace, model pricing and All Agents
  * fields passed no `aria-label`, so a screen reader moving focus into one of
  * them reported a search box with an empty name.

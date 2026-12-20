@@ -10,9 +10,9 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectGroup,
   SelectItem,
   SelectTrigger,
@@ -55,7 +55,7 @@ export function NewTeamForm({ organizations, initialError }: NewTeamFormProps) {
             <SelectTrigger className="w-full">
               <SelectValue placeholder="Select an organization" />
             </SelectTrigger>
-            <SelectContent>
+            <BoundedSelectContent>
               <SelectGroup>
                 {organizations.map((organization) => (
                   <SelectItem key={organization.id} value={organization.id}>
@@ -63,7 +63,7 @@ export function NewTeamForm({ organizations, initialError }: NewTeamFormProps) {
                   </SelectItem>
                 ))}
               </SelectGroup>
-            </SelectContent>
+            </BoundedSelectContent>
           </Select>
         </Field>
 
