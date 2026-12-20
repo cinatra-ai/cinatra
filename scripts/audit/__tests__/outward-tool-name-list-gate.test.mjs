@@ -12,6 +12,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { PULL_REQUEST_RUN, envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
 
+// Before the check exists, each test fails because its module is missing:
+// red-first-expect: Cannot find module '/scripts/audit/outward-tool-name-list-gate.mjs'
 const load = () => import("../outward-tool-name-list-gate.mjs");
 const RECORDED = "scripts/audit/outward-tool-name-list-gate.recorded.json";
 const GATE = "scripts/audit/outward-tool-name-list-gate.mjs";
