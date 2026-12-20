@@ -396,3 +396,65 @@ describe("mergeNewAgentReviewDeclarations (cinatra.newAgentReview)", () => {
     );
   });
 });
+
+// cinatra#6305: a reviewer agent's declaration names the kinds of new package
+// it reviews. Proven with made-up agents of scope example-org only.
+describe("mergeNewAgentReviewDeclarations: the kinds a reviewer reviews (cinatra#6305)", () => {
+  const merge = (decls) => {
+    expect(bindingKinds.mergeNewAgentReviewDeclarations).toBeTypeOf("function");
+    return bindingKinds.mergeNewAgentReviewDeclarations(decls);
+  };
+  const STYLE = "@example-org/style-check-agent";
+
+  it("names agent, artifact and skill as the kinds, in that order", () => {
+    expect(bindingKinds.CREATION_REVIEW_KINDS).toEqual(["agent", "artifact", "skill"]);
+  });
+
+  it("lists a declared agent with the kinds it reviews", () => {
+    expect(
+      merge([{ packageName: STYLE, kind: "agent", newAgentReview: { lane: "style-check", kinds: ["artifact", "skill"] } }]),
+    ).toEqual({
+      reviewers: [{ lane: "style-check", packageName: STYLE, skipOneStepFlow: false, kinds: ["artifact", "skill"] }],
+      errors: [],
+    });
+  });
+
+  it("writes the kinds in their canonical order whatever the declared order", () => {
+    const { reviewers, errors } = merge([
+      { packageName: STYLE, kind: "agent", newAgentReview: { lane: "style-check", kinds: ["skill", "agent", "artifact"] } },
+    ]);
+    expect(errors).toEqual([]);
+    expect(reviewers[0].kinds).toEqual(["agent", "artifact", "skill"]);
+  });
+
+  it("leaves kinds out when the declaration states none (agent only, as before)", () => {
+    const { reviewers } = merge([{ packageName: STYLE, kind: "agent", newAgentReview: { lane: "style-check" } }]);
+    expect(reviewers).toEqual([{ lane: "style-check", packageName: STYLE, skipOneStepFlow: false }]);
+    expect(Object.keys(reviewers[0])).not.toContain("kinds");
+  });
+
+  it.each([
+    ["not an array", "artifact", /kinds must be a non-empty array/],
+    ["an empty array", [], /kinds must be a non-empty array/],
+    ["null", null, /kinds must be a non-empty array/],
+    ["an unknown kind", ["connector"], /kinds names "connector", which is not one of "agent", "artifact", "skill"/],
+    ["a kind that is not a string", [1], /kinds names 1, which is not one of/],
+    ["a kind named twice", ["skill", "skill"], /kinds names "skill" more than once/],
+  ])("refuses a malformed kinds: %s", (_label, kinds, message) => {
+    const { reviewers, errors } = merge([
+      { packageName: STYLE, kind: "agent", newAgentReview: { lane: "style-check", kinds } },
+    ]);
+    expect(reviewers).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(`${STYLE} cinatra.newAgentReview`);
+    expect(errors[0]).toMatch(message);
+  });
+
+  it("still refuses one lane declared by two agents when their kinds differ", () => {
+    const { errors } = merge([
+      { packageName: STYLE, kind: "agent", newAgentReview: { lane: "style-check", kinds: ["agent"] } },
+      { packageName: "@example-org/cost-check-agent", kind: "agent", newAgentReview: { lane: "style-check", kinds: ["skill"] } },
+    ]);
+    expect(errors.join("\n")).toMatch(/lane "style-check" declared by BOTH/);
+  });
+});

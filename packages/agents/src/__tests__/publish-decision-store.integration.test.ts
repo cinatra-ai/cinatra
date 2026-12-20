@@ -175,34 +175,40 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     expect(await store.readOpenDecisionForRun(input.runId)).toBeNull();
     const read = await store.readDecisionForRunNode(input.runId, input.nodeId);
     expect(read).toMatchObject({ status: "declined", decidedBy: "person-1", decisionNote: "no" });
-    expect(await store.decide(decision.id, { from: "parked", to: "expired", actor: null })).toEqual({
+    expect(await store.decide(decision.id, { from: "parked", to: "run_ended", actor: null })).toEqual({
       outcome: "lost",
       currentStatus: "declined",
     });
   });
 
-  it("the due list holds only open rows past their expiry, oldest first", async () => {
-    const a = park();
-    const b = park();
-    const notDue = park();
-    const settled = park();
-    const rowA = (await store.insertParkedDecision(a)).decision;
-    const rowB = (await store.insertParkedDecision(b)).decision;
-    const rowNotDue = (await store.insertParkedDecision(notDue)).decision;
-    const rowSettled = (await store.insertParkedDecision(settled)).decision;
-    await store.decide(rowSettled.id, { from: "parked", to: "declined", actor: "person-1" });
-    await admin.query(`UPDATE ${TABLE} SET expires_at = now() - interval '1 hour' WHERE id = $1`, [rowA.id]);
-    await admin.query(`UPDATE ${TABLE} SET expires_at = now() - interval '2 hours' WHERE id = $1`, [rowB.id]);
-    await admin.query(`UPDATE ${TABLE} SET expires_at = now() - interval '3 hours' WHERE id = $1`, [rowSettled.id]);
+  // cinatra#6437 (maintainer decision of 2026-12-19): a decision has no expiry. A new row stores infinity (the column is
+  // NOT NULL and stays for expiry schedules defined later), which the store reads as none; the sweep's list reads no
+  // clock: an open decision of a held run is never listed, whatever its age or the time an older row's expiry named.
+  it("a new decision has no expiry, and the sweep's list holds only open rows no held run waits at", async () => {
+    const heldRun = await seedRun(`run-${randomUUID()}`, "pending_approval");
+    const held = (await store.insertParkedDecision(park({ runId: heldRun }))).decision;
+    expect(held.expiresAt).toBeNull();
+    expect((await admin.query(`SELECT expires_at = 'infinity'::timestamptz AS none FROM ${TABLE} WHERE id = $1`, [held.id])).rows[0])
+      .toEqual({ none: true });
+    // Thirty days old, with the time a former 24-hour expiry named long past: still not listed.
+    await admin.query(`UPDATE ${TABLE} SET created_at = now() - interval '30 days', expires_at = now() - interval '29 days' WHERE id = $1`, [held.id]);
+    const runningRun = await seedRun(`run-${randomUUID()}`, "running");
+    const running = (await store.insertParkedDecision(park({ runId: runningRun }))).decision;
+    const stoppedRun = await seedRun(`run-${randomUUID()}`, "stopped");
+    const stopped = (await store.insertParkedDecision(park({ runId: stoppedRun }))).decision;
+    const noRun = (await store.insertParkedDecision(park())).decision;
+    const governedRun = await seedRun(`run-${randomUUID()}`, "pending_approval");
+    const older = (await store.insertParkedDecision(park({ runId: governedRun }))).decision;
+    await admin.query(`UPDATE ${TABLE} SET created_at = now() - interval '1 hour' WHERE id = $1`, [older.id]);
+    const newer = (await store.insertParkedDecision(park({ runId: governedRun, gateTaskId: "task-2" }))).decision;
+    const settledRun = await seedRun(`run-${randomUUID()}`, "stopped");
+    const settled = (await store.insertParkedDecision(park({ runId: settledRun }))).decision;
+    await store.decide(settled.id, { from: "parked", to: "declined", actor: "person-1" });
 
-    const ids = (await store.listDueParked(1000)).map((r) => r.id);
-    expect(ids.indexOf(rowB.id)).toBeGreaterThanOrEqual(0);
-    expect(ids.indexOf(rowB.id)).toBeLessThan(ids.indexOf(rowA.id));
-    expect(ids).not.toContain(rowNotDue.id);
-    expect(ids).not.toContain(rowSettled.id);
-
-    const later = new Date(rowNotDue.expiresAt.getTime() + 1000);
-    expect((await store.listDueParked(1000, later)).map((r) => r.id)).toContain(rowNotDue.id);
+    const ids = (await store.listParkedOfEndedRuns(1000)).map((r) => r.id);
+    for (const id of [stopped.id, noRun.id, older.id]) expect(ids).toContain(id);
+    for (const id of [held.id, running.id, newer.id, settled.id]) expect(ids).not.toContain(id);
+    expect((await store.readOpenDecisionForRun(heldRun))?.id).toBe(held.id);
   });
 
   it("the database refuses a status outside the closed set", async () => {
@@ -286,13 +292,15 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
       await admin.query(`INSERT INTO ${RUNS} (id, template_id, org_id, status, input_params) VALUES ($1, $2, 'org-4150', $3, '{}')`, [id, `tpl-${randomUUID()}`, status]);
       return id;
     };
-    const settle = async (runId: string, to: "declined" | "expired" | "released" | "run_ended" | null) => {
+    const settle = async (runId: string, to: "declined" | "released" | "run_ended" | null) => {
       const { decision } = await store.insertParkedDecision(park({ runId, gateTaskId: `task-${randomUUID()}` }));
       if (to) await store.decide(decision.id, to === "declined" || to === "released" ? { from: "parked", to, actor: "user-1" } : { from: "parked", to, actor: null });
       return decision.id;
     };
     const declinedWaiting = await settle(await run("pending_approval"), "declined");
-    const expiredWaiting = await settle(await run("pending_approval"), "expired");
+    // A row an earlier version's expiry closed (nothing writes the status since cinatra#6437).
+    const expiredWaiting = await settle(await run("pending_approval"), null);
+    await admin.query(`UPDATE ${TABLE} SET status = 'expired', decided_at = now() WHERE id = $1`, [expiredWaiting]);
     const declinedRunning = await settle(await run("running"), "declined");
     const declinedStopped = await settle(await run("stopped"), "declined");
     const releasedWaiting = await settle(await run("pending_approval"), "released");
@@ -319,30 +327,29 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     }
     expect(paged).toEqual(ids);
   });
-  it("cinatra#4150 PR 3a, pre-review 3: an expiry write with newestOnly loses to a newer decision of the same run", async () => {
+  it("cinatra#4150 PR 3a, pre-review 3: a newestOnly write loses to a newer decision of the same run", async () => {
     const input = park();
     await seedRun(input.runId);
     const older = (await store.insertParkedDecision(input)).decision;
     const newer = (await store.insertParkedDecision({ ...input, gateTaskId: "task-2" })).decision;
     await admin.query(`UPDATE ${TABLE} SET created_at = now() - interval '1 hour' WHERE id = $1`, [older.id]);
-    expect(await store.decide(older.id, { from: "parked", to: "expired", actor: null, newestOnly: true })).toEqual({
+    expect(await store.decide(older.id, { from: "parked", to: "run_ended", actor: null, newestOnly: true })).toEqual({
       outcome: "lost",
       currentStatus: "parked",
     });
-    expect((await store.decide(newer.id, { from: "parked", to: "expired", actor: null, newestOnly: true })).outcome).toBe("won");
+    expect((await store.decide(newer.id, { from: "parked", to: "run_ended", actor: null, newestOnly: true })).outcome).toBe("won");
     expect((await store.decide(older.id, { from: "parked", to: "run_ended", actor: null })).outcome).toBe("won");
   });
 
-  it("cinatra#4150 PR 3a, pre-review 3: the due list is read page by page after the last row, each row once, oldest first", async () => {
-    for (const hours of [5, 6, 7]) {
-      const { decision } = await store.insertParkedDecision(park());
-      await admin.query(`UPDATE ${TABLE} SET expires_at = now() - ($2 || ' hours')::interval WHERE id = $1`, [decision.id, String(hours)]);
-    }
-    const all = (await store.listDueParked(1000)).map((r) => r.id);
+  it("cinatra#4150 PR 3a, pre-review 3: the sweep's list is read page by page after the last row, each row once, in id order", async () => {
+    // The list reads every open row of the table; the rows earlier cases made unreadable on purpose are closed first.
+    await admin.query(`UPDATE ${TABLE} SET status = 'run_ended' WHERE status = 'parked' AND surfaced_values = '{nope'`);
+    for (let n = 0; n < 3; n += 1) await store.insertParkedDecision(park());
+    const all = (await store.listParkedOfEndedRuns(1000)).map((r) => r.id);
     expect(all.length).toBeGreaterThanOrEqual(3);
     const paged: string[] = [];
-    for (let after: string | undefined = undefined, n = 0; n < 200; n += 1) {
-      const page = (await store.listDueParked(2, undefined, after)).map((r) => r.id);
+    for (let after: string | undefined = undefined, n = 0; n < 500; n += 1) {
+      const page = (await store.listParkedOfEndedRuns(2, after)).map((r) => r.id);
       paged.push(...page);
       if (page.length < 2) break;
       after = page[page.length - 1];
@@ -885,13 +892,13 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     expect(await rowOf(open.id)).toEqual(before);
   });
 
-  it("round 20, finding 3: the expiry never stops a newer attempt over an earlier generation's open row", async () => {
+  it("round 20, finding 3: a newest-only write never stops a newer attempt over an earlier generation's open row", async () => {
     const runId = await seedRun(`run-${randomUUID()}`, "running");
     const stale = await parkAt(runId, "stale");
     // A row an earlier attempt left open: the run is at a newer generation, held at an ordinary gate, and the row is due.
     await admin.query(`UPDATE ${RUNS_TABLE} SET reset_generation = 1, status = 'pending_approval' WHERE id = $1`, [runId]);
     await admin.query(`UPDATE ${TABLE} SET expires_at = now() - interval '1 hour' WHERE id = $1`, [stale.id]);
-    expect(await store.decide(stale.id, { from: "parked", to: "expired", actor: null, newestOnly: true })).toEqual({
+    expect(await store.decide(stale.id, { from: "parked", to: "run_ended", actor: null, newestOnly: true })).toEqual({
       outcome: "lost",
       currentStatus: "parked",
     });
@@ -1015,7 +1022,7 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     // The run retried before the upgrade is no longer held by its failed attempt's rows (the wedge), nor stopped by the
     // expiry over its stale open row; the next stop of a retried run is its current one.
     expect(await store.readLatestDecisionForRun(retried, { orEarlierAttempt: true })).toMatchObject({ current: false });
-    expect(await store.decide(retriedParked, { from: "parked", to: "expired", actor: null, newestOnly: true })).toEqual({
+    expect(await store.decide(retriedParked, { from: "parked", to: "run_ended", actor: null, newestOnly: true })).toEqual({
       outcome: "lost",
       currentStatus: "parked",
     });
