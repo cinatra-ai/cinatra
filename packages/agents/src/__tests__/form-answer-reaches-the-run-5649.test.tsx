@@ -41,6 +41,14 @@ const flow = vi.hoisted(() => ({
 const gateRow = vi.hoisted(() => ({
   current: null as null | { xRenderer: string; inputSchema: unknown; values: unknown; materializedAt: string },
 }));
+// The run's latest interrupt, which the server reads when no gate row was written (requireAnswerToPausedGate).
+const interrupt = vi.hoisted(() => ({
+  current: null as null | { xRenderer: string; schema: Record<string, unknown>; values: Record<string, unknown>; reviewTaskId: string },
+}));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  readLatestAgUiInterrupt: async () => interrupt.current,
+}));
 const RUN = vi.hoisted(() => ({
   id: "run-1",
   templateId: "tpl-1",
@@ -338,6 +346,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  interrupt.current = null;
   cleanup();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
@@ -573,6 +582,60 @@ describe("the server never turns a missing answer into an approval", () => {
     ).rejects.toThrow(/no answer arrived/);
     const note = { userResponse: undefined, approvalNote: "reject" };
     expect(await requireAnswerToPausedGate(RUN.id, TASK, note)).toBe(note);
+  });
+
+  // cinatra#6168: the component a question names is the renderer the gate STORES, as the screens read it (a compiled gate keeps it
+  // beside its schema), not only the schema's own key; the fallback's id names no component, it is the app's own form.
+  it("a question whose stored component answers with a press keeps its plain approve, though its schema names none", async () => {
+    ask(ABSENT, DECISION);
+    expect(await approveReviewTask(TASK, PRESS)).toEqual({ ok: true });
+    expect(sentText()).toBe(MARKER);
+  });
+
+  it("a form the fallback draws is refused a bare press, though its normalised schema names the fallback in its own key", async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { ...DECISION, "x-renderer": SCHEMA_FIELD_FALLBACK_RENDERER_ID });
+    await refused(PRESS);
+  });
+
+  describe("the question read from the run's latest interrupt, where no gate row was written", () => {
+    const readFromInterrupt = (xRenderer: string, schema: Record<string, unknown>) => {
+      gateRow.current = null;
+      interrupt.current = { xRenderer, schema, values: {}, reviewTaskId: TASK };
+    };
+
+    it("a stored component keeps its plain press, though the schema names none", async () => {
+      readFromInterrupt(ABSENT, DECISION);
+      const press = { ...PRESS };
+      expect(await requireAnswerToPausedGate(RUN.id, TASK, press)).toBe(press);
+    });
+
+    it("a fallback form refuses a bare press, though the schema names the fallback in its own key", async () => {
+      readFromInterrupt(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { ...DECISION, "x-renderer": SCHEMA_FIELD_FALLBACK_RENDERER_ID });
+      await expect(requireAnswerToPausedGate(RUN.id, TASK, PRESS)).rejects.toThrow(/no answer arrived/);
+    });
+  });
+
+  // The approval marker is no answer in any field that can carry one: the resume text is the note when the text is blank.
+  it.each<[string, unknown]>([
+    ["the marker as the note", { ...PRESS, approvalNote: MARKER }],
+    ["the marker as a padded note", { approvalNote: `  ${MARKER}\n` }],
+    ["the marker as the note beside a blank text", { userResponse: "  ", approvalNote: MARKER }],
+  ])("refuses a form with a required field: %s", async (_what, values) => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, DECISION);
+    await refused(values);
+  });
+
+  it("the resume tool refuses the marker as its note", async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, DECISION);
+    await expect(
+      requireAnswerToPausedGate(RUN.id, TASK, { userResponse: undefined, approvalNote: MARKER }),
+    ).rejects.toThrow(/no answer arrived/);
+  });
+
+  it("a question without fields keeps its plain approve when the note is the marker", async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, {});
+    expect(await approveReviewTask(TASK, { ...PRESS, approvalNote: MARKER })).toEqual({ ok: true });
+    expect(sentText()).toBe(MARKER);
   });
 
   it("files join the answer, and never the approval marker in its place", () => {

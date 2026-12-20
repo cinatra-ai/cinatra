@@ -1574,9 +1574,19 @@ const declaresNoField = (schema: unknown): boolean => {
   return kind === "not-object" || kind === "bare";
 };
 
-/** Whether the question names a component of its own to draw it; without one it is drawn as a form of its fields. */
-const namesItsComponent = (schema: unknown): boolean =>
-  isPlainSchemaObject(schema) && isText(ownValue(schema, "x-renderer"));
+/**
+ * Whether the question names a component of its own to draw it; without one it is drawn as a form of its fields.
+ * The renderer is the one the gate STORES (`xRenderer`, as the screens read it: a compiled gate keeps it beside its
+ * schema), else the schema's own `x-renderer`. The schema-field fallback is the app's own form of the declared
+ * fields, not a component of the question's own, though a normalised schema names it in its key (cinatra#6168).
+ */
+const namesItsComponent = (schema: unknown, xRenderer?: unknown): boolean => {
+  const named = isText(xRenderer) ? xRenderer : isPlainSchemaObject(schema) ? ownValue(schema, "x-renderer") : undefined;
+  return isText(named) && !isSchemaFieldFallbackRenderer(named);
+};
+
+/** Words that answer: text that is not blank and is not the approval marker (the resume text of a press with no answer). */
+const isAnswerText = (v: unknown): v is string => isText(v) && v.trim() !== APPROVAL_MARKER;
 
 /**
  * What the form drawn in a component's place holds when the page's own Continue
@@ -1661,11 +1671,12 @@ export function carryGateAnswer(args: {
 
 /**
  * The server's side of the same rule: the values to resume a gate with, or
- * `GateAnswerMissingError`. `schema` is the question the server stored at the
- * pause, never the caller's copy.
+ * `GateAnswerMissingError`. `schema` and `xRenderer` are the question the server
+ * stored at the pause (the gate's own renderer, else the one its schema names),
+ * never the caller's copy.
  *
  *  - Words (`userResponse`, or an `approvalNote`) are an answer. The approval
- *    marker, alone or beside attachments, is not.
+ *    marker is not, in either field, alone or beside attachments.
  *  - Values that hold an answer to a declared field, without words, are refused
  *    on every gate: the answer would be lost and the marker sent in its place.
  *    So is a value that is not an object on a question without fields: it can
@@ -1682,12 +1693,12 @@ export function carryGateAnswer(args: {
  *    not counted among the fields a press must answer: a press without its
  *    answer is refused where the decision is checked, with that check's reason.
  */
-export function requireGivenAnswer(schema: unknown, values: unknown): unknown {
+export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?: unknown): unknown {
   const given = isPlainSchemaObject(values) ? values : {};
   const envelope = typeof given.userResponse === "string" ? tryParseWrappedUserResponse(given.userResponse) : null;
   const words = envelope === null ? given.userResponse : envelope.text;
-  if (isText(words) && words.trim() !== APPROVAL_MARKER) return values;
-  if (!isText(words) && isText(given.approvalNote)) return values;
+  if (isAnswerText(words)) return values;
+  if (!isText(words) && isAnswerText(given.approvalNote)) return values;
   const { userResponse: _marker, ...answer } = given;
   void _marker;
   let carried: unknown;
@@ -1699,7 +1710,7 @@ export function requireGivenAnswer(schema: unknown, values: unknown): unknown {
   if (isText(carried)) throw new GateAnswerMissingError();
   const oneValue = asksForOneValue(schema);
   if ((oneValue || declaresNoField(schema)) && !isPlainSchemaObject(values) && !isBlankRendererValue(values)) throw new GateAnswerMissingError();
-  if (namesItsComponent(schema)) return values;
+  if (namesItsComponent(schema, xRenderer)) return values;
   if (oneValue && (schema as Record<string, unknown>)["x-required"] === true) throw new GateAnswerMissingError();
   const reading = readSchemaFieldGate(schema);
   if (reading.kind === "malformed") throw new GateAnswerMissingError();
