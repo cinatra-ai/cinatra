@@ -517,24 +517,23 @@ describe.skipIf(!HAS_DB)("cinatra#3007 — the review moment precedes the termin
       expect(finished?.completed_at).not.toBeNull();
     });
 
-    it("EXPIRED: an optional gate that lapses releases the run, though it mints no resume intent", async () => {
+    // cinatra#6437 (maintainer decision of 2026-12-19): an optional review no longer lapses. Past the time a former
+    // expiry named, the maintenance drain resolves nothing, so the run stays parked until a person decides.
+    it("NO EXPIRY: an optional gate past a former expiry stays pending, and its run stays parked", async () => {
       const { runId, gateId } = await parkOnReview();
       await pool(
         `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates" SET expires_at = now() - interval '1 minute' WHERE id = $1`,
         [gateId],
       );
-      // The expiry drain resolves the gate with a bare CAS — no intent is written.
       await orch.sweepLifecycleGateMaintenance();
-      expect((await readGateRow(gateId))?.status).toBe("resolved");
+      expect((await readGateRow(gateId))?.status).toBe("pending");
       const intents = await pool(
         `SELECT count(*)::int AS n FROM "${q(TEST_SCHEMA)}"."artifact_review_resume_outbox" WHERE gate_id = $1`,
         [gateId],
       );
       expect((intents.rows[0] as { n: number }).n).toBe(0);
-      // ...so the release drain is the only thing that can reach this run.
-      expect((await readRun(runId))?.status).toBe("pending_approval");
       await resumeDelivery.sweepArtifactReviewResumeIntents();
-      expect((await readRun(runId))?.status).toBe("completed");
+      expect((await readRun(runId))?.status).toBe("pending_approval");
     });
 
     it("CANCELLED WHILE PARKED: a stop wins, and the release never resurrects the run", async () => {
