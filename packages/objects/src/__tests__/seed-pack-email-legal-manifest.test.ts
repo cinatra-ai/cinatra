@@ -36,9 +36,9 @@ import { emailArtifactsManifest } from "../../../../extensions/cinatra-ai/email-
 import { parseArtifactObjectTypeClaims } from "../claims";
 
 // The decision reads the attachment rules each provider connector's adapter
-// states (cinatra#5113: core holds no rule of its own), here the records of
-// those statements. Leaf imports avoid the heavy @cinatra-ai/llm barrel, which
-// the root vitest alias points at actor-context.ts.
+// states (cinatra#5113: core holds no rule of its own), here read from the
+// pinned connectors' adapter modules. Leaf imports avoid the heavy
+// @cinatra-ai/llm barrel, which the root vitest alias points at actor-context.ts.
 import { decideAttachment } from "../../../llm/src/attachments/resolve-attachments";
 import { statedAttachmentInput } from "../../../llm/src/__tests__/helpers/provider-attachment-statements";
 

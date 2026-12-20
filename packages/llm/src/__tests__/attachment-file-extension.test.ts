@@ -5,11 +5,11 @@ import {
   extensionForIngestibleMime,
   filenameExtensionMatchesMime,
 } from "../attachments/resolve-attachments";
-import { STATED_PROVIDERS, statedAttachmentInput } from "./helpers/provider-attachment-statements";
+import { AVAILABLE_PROVIDERS, lacksOptionalConnector, statedAttachmentInput } from "./helpers/provider-attachment-statements";
 
 // Capability matrix snapshot, decided through the attachment rules the provider
-// connectors state (cinatra#5113: core holds no rule of its own), as recorded
-// in helpers/provider-attachment-statements.
+// connectors state (cinatra#5113: core holds no rule of its own), read from the
+// pinned connectors' adapter modules (helpers/provider-attachment-statements).
 // Pure + deterministic. Decision A: PDF/image/text broadly ingestible; Office/
 // archive NOT (no extraction path); size + unknown model → structured reason,
 // never a silent yes.
@@ -38,13 +38,13 @@ describe("attachment decisions through the provider connectors' statements", () 
     }
   });
 
-  it("Gemini ingests audio/video; nativeKind gemini_file_data", () => {
+  it.skipIf(lacksOptionalConnector("gemini"))("Gemini ingests audio/video; nativeKind gemini_file_data", () => {
     const v = decide("gemini", "gemini-3.5-flash", "video/mp4");
     expect(v).toMatchObject({ ingestible: true, nativeKind: "gemini_file_data" });
   });
 
   it("Office/zip is NEVER natively ingestible (no extraction path)", () => {
-    for (const provider of STATED_PROVIDERS) {
+    for (const provider of AVAILABLE_PROVIDERS) {
       const d = decide(
         provider,
         provider === "openai"
@@ -67,7 +67,7 @@ describe("attachment decisions through the provider connectors' statements", () 
   });
 
   it("every provider statement passes the SDK check and every rule has a native kind", () => {
-    for (const provider of STATED_PROVIDERS) {
+    for (const provider of AVAILABLE_PROVIDERS) {
       const checked = validateLlmAttachmentInput(statedAttachmentInput(provider));
       expect(checked.ok, provider).toBe(true);
       if (!checked.ok) continue;

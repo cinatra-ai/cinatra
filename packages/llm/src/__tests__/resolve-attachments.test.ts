@@ -12,7 +12,13 @@ import {
   manifestToModelText,
 } from "../attachments/resolve-attachments";
 import type { LlmAttachmentRef } from "../types";
-import { STATED_PROVIDERS, statedAttachmentInput } from "./helpers/provider-attachment-statements";
+import {
+  AVAILABLE_PROVIDERS,
+  STATED_PROVIDERS,
+  lacksOptionalConnector,
+  pinnedAttachmentStatement,
+  statedAttachmentInput,
+} from "./helpers/provider-attachment-statements";
 
 // Resolver and manifest degradation core.
 
@@ -49,7 +55,7 @@ describe("resolveAttachments", () => {
     expect(r.manifest).toBeNull();
   });
 
-  it("legacy Gemini cache value `files/<id>` is treated as a MISS (self-heal)", async () => {
+  it.skipIf(lacksOptionalConnector("gemini"))("legacy Gemini cache value `files/<id>` is treated as a MISS (self-heal)", async () => {
     const providerUpload = vi.fn(async () => ({ providerFileId: "https://gen/v1beta/files/fresh", mime: "application/pdf", sizeBytes: 4096 }));
     const cachePut = vi.fn(() => {});
     const r = await resolveAttachments({
@@ -67,7 +73,7 @@ describe("resolveAttachments", () => {
     });
   });
 
-  it("a proper Gemini URI cache value is still honored (no re-upload)", async () => {
+  it.skipIf(lacksOptionalConnector("gemini"))("a proper Gemini URI cache value is still honored (no re-upload)", async () => {
     const providerUpload = vi.fn(async () => ({ providerFileId: "should-not-be-called", mime: "application/pdf", sizeBytes: 4096 }));
     const r = await resolveAttachments({
       attachments: [pdf],
@@ -188,7 +194,7 @@ describe("resolveAttachments", () => {
     expect(r.manifest?.attachedButNotReadable[0]?.reason).toMatch(/not natively ingestible/);
   });
 
-  it("provider upload failure degrades that attachment to the manifest (turn proceeds)", async () => {
+  it.skipIf(lacksOptionalConnector("gemini"))("provider upload failure degrades that attachment to the manifest (turn proceeds)", async () => {
     const r = await resolveAttachments({
       attachments: [pdf],
       provider: "gemini",
@@ -267,12 +273,15 @@ const COMMON_DOC = ["application/pdf", "text/plain", "text/markdown", "text/csv"
 
 // The rules core held until cinatra#5113 moved them into the provider
 // connectors (they were `packages/llm/src/attachments/capability-registry.ts`).
-// Kept here only as the record the pinned connectors' statements must decide
-// exactly like; nothing outside this test reads them.
+// Kept here only as the record the pinned connectors' statements are compared
+// with, field by field and by decision; nothing outside this test reads them.
+// `modelPrefixes` is `modelPattern` written as the prefixes a statement names
+// (a test below keeps the two forms equal).
 const REMOVED_CORE_RULES = [
   {
     provider: "openai",
     modelPattern: /^gpt-(5|4o)/i,
+    modelPrefixes: ["gpt-5", "gpt-4o"],
     mimeAllow: [...COMMON_DOC, "image/"],
     maxBytes: 32 * MB,
     nativeKind: "openai_input_file",
@@ -281,6 +290,7 @@ const REMOVED_CORE_RULES = [
   {
     provider: "anthropic",
     modelPattern: /^claude/i,
+    modelPrefixes: ["claude"],
     mimeAllow: [...COMMON_DOC, "image/"],
     maxBytes: 32 * MB,
     nativeKind: "anthropic_document",
@@ -289,6 +299,7 @@ const REMOVED_CORE_RULES = [
   {
     provider: "gemini",
     modelPattern: /^gemini/i,
+    modelPrefixes: ["gemini"],
     mimeAllow: [...COMMON_DOC, "image/", "audio/", "video/"],
     maxBytes: 100 * MB,
     nativeKind: "gemini_file_data",
@@ -328,27 +339,46 @@ const MIMES = [
 const SIZES = [undefined, 0, 32 * MB, 32 * MB + 1, 100 * MB, 100 * MB + 1];
 
 describe("stated attachment rules (cinatra#5113)", () => {
-  // The statements: records of what each provider connector's adapter states
-  // (helpers/provider-attachment-statements; each connector's own test proves
-  // its adapter states exactly that).
-  it("each provider's statement carries the rule core held for that provider", () => {
+  it("the removed rules' two forms of the model rule agree", () => {
     for (const core of REMOVED_CORE_RULES) {
-      const statement = statedAttachmentInput(core.provider);
-      expect(statement.rules).toHaveLength(1);
-      const [stated] = statement.rules;
+      for (const model of MODELS) {
+        const byPrefix = core.modelPrefixes.some((prefix) => model.toLowerCase().startsWith(prefix));
+        expect(byPrefix, `${core.provider}/${model}`).toBe(core.modelPattern.test(model));
+      }
+    }
+  });
+
+  // The statements are read from the pinned connectors' adapter modules
+  // (helpers/provider-attachment-statements): what an adapter really exports.
+  // A different limit, media type, prefix, native kind, time or URL flag fails here.
+  for (const core of REMOVED_CORE_RULES) {
+    it.skipIf(lacksOptionalConnector(core.provider))(`the pinned ${core.provider} adapter states the rule core held for that provider`, () => {
+      const pinned = pinnedAttachmentStatement(core.provider);
+      expect(
+        pinned.statedByAdapter,
+        `${pinned.adapterFile} must state its exported ${pinned.exportName} as its attachmentInput`,
+      ).toBe(true);
+      expect(pinned.attachmentInput.rules, pinned.adapterFile).toHaveLength(1);
+      const [stated] = pinned.attachmentInput.rules;
       expect(stated.maxBytes).toBe(core.maxBytes);
       expect(stated.cacheTtlMs).toBe(core.cacheTtlMs);
       expect(stated.nativeKind).toBe(core.nativeKind);
-      expect([...stated.mimeTypes]).toEqual(core.mimeAllow);
+      expect([...stated.mimeTypes].sort()).toEqual([...core.mimeAllow].sort());
+      expect([...stated.modelPrefixes].map((prefix) => prefix.toLowerCase()).sort()).toEqual([...core.modelPrefixes].sort());
       // Core's former URL rule: only the Gemini file reference is a URL.
       expect(stated.providerFileIdIsUrl === true).toBe(core.provider === "gemini");
-    }
+    });
+  }
+
+  it("every provider core had a rule for has a pinned connector to read, unless the tree is presence-degraded", () => {
     expect([...STATED_PROVIDERS].sort()).toEqual(REMOVED_CORE_RULES.map((r) => r.provider).sort());
+    expect(AVAILABLE_PROVIDERS.length).toBeGreaterThanOrEqual(1);
+    for (const provider of AVAILABLE_PROVIDERS) expect(pinnedAttachmentStatement(provider).attachmentInput.rules.length).toBeGreaterThan(0);
   });
 
-  it("through each provider's statement, every decision equals the removed core rules' decision", () => {
+  it("through each pinned provider's statement, every decision equals the removed core rules' decision", () => {
     let compared = 0;
-    for (const provider of STATED_PROVIDERS) {
+    for (const provider of AVAILABLE_PROVIDERS) {
       const declared = statedAttachmentInput(provider);
       for (const model of MODELS) {
         for (const mime of MIMES) {
@@ -367,7 +397,7 @@ describe("stated attachment rules (cinatra#5113)", () => {
         }
       }
     }
-    expect(compared).toBe(3 * MODELS.length * MIMES.length * SIZES.length);
+    expect(compared).toBe(AVAILABLE_PROVIDERS.length * MODELS.length * MIMES.length * SIZES.length);
   });
 
   it("an adapter that states nothing accepts no attachment: core holds no rule of its own", () => {
