@@ -1731,8 +1731,14 @@ list of their own.
   built-in tool by, read from `packages/llm/src/index.ts`): `shell` is the tool
   that delivers a skill and reads its files, `container_skills` the container
   skills of a provider that takes them (cinatra#6431). The filter keeps a
-  built-in only when the step's list carries its kind, so a step that declares
-  a list and needs its skill names `shell` (and `container_skills`). For either,
+  built-in action only when the step's list carries its kind. The list
+  governs actions, not skills (cinatra#6456): every skill reaches the step
+  whatever the list says, whatever its origin (the agent's own, a dependency,
+  an assignment, an admin's configuration, a match, a choice at run start).
+  The read-only skill reader `shell` always passes; `container_skills` brings
+  the provider's code execution, so it is an action under the list, and a step
+  whose list does not name it receives its skills as instruction text. Naming
+  `shell` in a list is accepted and changes nothing. For either,
   a name under a prefix that a connector the agent declares declares. No word
   list and no per-extension data in core.
 - **Stated limits.** A connector registers its tools in code at run time, so

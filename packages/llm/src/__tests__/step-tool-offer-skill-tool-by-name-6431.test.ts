@@ -1,15 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
-// cinatra#6431: a model step that declares its tool list keeps its skill only by naming the built-in tool that
-// delivers it. The skill tools are built-in tools without a name of their own (the skill shell `{ type: "shell" }`,
-// the container skills `{ type: "container_skills" }`); the run's offer filter keeps such a tool when the step's
-// list carries its KIND, and only then. These cases pin that reading of the real filter; the run passes the step's
+// cinatra#6431, as changed by cinatra#6456: the step's list governs actions, not skills. The skill reader shell
+// (`{ type: "shell" }`, read-only) passes whatever the list says; the container skills (`{ type:
+// "container_skills" }`, which bring the provider's code execution) are an action the filter keeps only when the
+// step's list carries that KIND. These cases pin that reading of the real filter; the run passes the step's
 // list as `{ kind: "declared", tools }` (src/app/api/llm-bridge/route.ts, readRunPolicyBeforeProvider).
 // red-first-pin: a list that names shell and a data tool is offered exactly the skill shell and that data tool
 // red-first-pin: a list that names container_skills keeps the container skills
-// red-first-pin: an empty list is offered nothing, the skill tools included
 // red-first-pin: a step that declares nothing is offered what it is offered today
-// red-first-pin: a name that is no offered tool is offered nothing, as today
-// red-first-pin: a list that names only the model-facing name skill_file_read does not keep the skill shell
 vi.mock("../registry", () => ({}));
 vi.mock("../mcp-access", () => ({}));
 vi.mock("../tools/skills", () => ({}));
@@ -38,9 +35,9 @@ describe("a step's tool list can carry the skill tool by its kind (cinatra#6431)
     expect(restrictStepToolOffers(offered as never, { kind: "declared", tools: ["shell", "container_skills"] })).toEqual([skillShell, container]);
   });
 
-  it("an empty list is offered nothing, the skill tools included", async () => {
+  it("an empty list is offered no action, only the skill reader", async () => {
     await load();
-    expect(restrictStepToolOffers(offered as never, { kind: "declared", tools: [] })).toBeUndefined();
+    expect(restrictStepToolOffers(offered as never, { kind: "declared", tools: [] })).toEqual([skillShell]);
   });
 
   it("a step that declares nothing is offered what it is offered today", async () => {
@@ -48,14 +45,14 @@ describe("a step's tool list can carry the skill tool by its kind (cinatra#6431)
     expect(restrictStepToolOffers(offered as never, { kind: "undeclared" })).toEqual(offered);
   });
 
-  it("a name that is no offered tool is offered nothing, as today", async () => {
+  it("a name that is no offered tool adds nothing to the skill reader", async () => {
     await load();
-    expect(restrictStepToolOffers(offered as never, { kind: "declared", tools: ["example_missing"] })).toBeUndefined();
+    expect(restrictStepToolOffers(offered as never, { kind: "declared", tools: ["example_missing"] })).toEqual([skillShell]);
     expect(restrictStepToolOffers(offered as never, { kind: "declared", tools: ["example_missing", "shell"] })).toEqual([skillShell]);
   });
 
-  it("a list that names only the model-facing name skill_file_read does not keep the skill shell", async () => {
+  it("a list that names only the model-facing name skill_file_read changes nothing for the skill reader", async () => {
     await load();
-    expect(restrictStepToolOffers([skillShell, lookup] as never, { kind: "declared", tools: ["skill_file_read", "example_lookup"] })).toEqual([lookup]);
+    expect(restrictStepToolOffers([skillShell, lookup] as never, { kind: "declared", tools: ["skill_file_read", "example_lookup"] })).toEqual([skillShell, lookup]);
   });
 });
