@@ -28,8 +28,9 @@
 // package at a pinned version. A missing parser is an error of the check
 // (exit 2), never a pass.
 
-import { readFileSync, existsSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join, relative, resolve, sep } from "node:path";
 // The assistant validator the manifest rules read (a mirror of the product's
@@ -3182,24 +3183,115 @@ export function isInScope(relPath, filesField) {
 // throws. A failure is reported ONCE, by `checkPacklist`
 // (`packlist.pack-dry-run-failed`), so consumers degrade without double-flagging
 // the same infra problem.
+//
+// The run (cinatra#6387) reads the package folder and nothing of the calling
+// process: the child gets only the variables `packlistRunEnv` names (a throwaway
+// home, cache and temp folder; no user or global configuration file; no update
+// notice, audit or funding call; offline), `--location=global` (npm reads no
+// project `.npmrc` in global mode, so a configuration file in the package folder
+// does not configure the run; the file is left in place), a time limit and an
+// output bound. A timeout, an output past the bound or output that does not
+// parse is a failure like any other: the consumers fall back to the `files` list.
+// `timeoutMs` exists for tests.
+//
+// The dry run loads the folder as a package tree: it expands the manifest's
+// `workspaces` patterns from the folder (npm's tree loader maps them with a glob
+// that accepts `..`) and packs the bundled dependencies it names. The run is not
+// started, and the consumers fall back, when the manifest declares `workspaces`,
+// `bundleDependencies` or `bundledDependencies`, or names a `files`, `main` or
+// `bin` path with a `..` segment or a drive letter (`packlistRunRefusal`).
+// A run takes about a second; on a busy CI runner it can take ten or more, and
+// a timeout there is a failed check, so the limit only ends a run that hangs.
+export const PACKLIST_RUN_TIMEOUT_MS = 60_000;
+export const PACKLIST_RUN_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+export const PACKLIST_RUN_ARGS = Object.freeze(["pack", "--dry-run", "--json", "--ignore-scripts", "--location=global"]);
+const PACKLIST_CACHE_LIMIT = 64;
 const _packlistCache = new Map();
-export function resolvePacklist(pkgDir) {
-  if (_packlistCache.has(pkgDir)) return _packlistCache.get(pkgDir);
-  let result;
+
+/** The whole environment of the packlist run; `home` is a fresh, empty folder. */
+export function packlistRunEnv(home) {
+  const env = {
+    PATH: process.env.PATH ?? "",
+    HOME: home,
+    TMPDIR: home,
+    npm_config_cache: join(home, "cache"),
+    // Two files that do not exist (npm refuses one file for both).
+    npm_config_userconfig: join(home, "user-config"),
+    npm_config_globalconfig: join(home, "global-config"),
+    npm_config_update_notifier: "false",
+    npm_config_audit: "false",
+    npm_config_fund: "false",
+    npm_config_offline: "true",
+  };
+  if (process.platform === "win32") {
+    env.TEMP = home;
+    env.TMP = home;
+    for (const name of ["SystemRoot", "PATHEXT", "ComSpec"]) if (process.env[name] !== undefined) env[name] = process.env[name];
+  }
+  return env;
+}
+
+// npm reads a leading "/" in these paths as the package root (npm-packlist
+// joins a `files` entry to the folder and writes `!/<main>`), so only a ".."
+// segment or a drive letter leaves the folder.
+const leavesFolder = (p) => typeof p === "string" && (/^[A-Za-z]:/.test(p) || p.split(/[\\/]/).includes(".."));
+
+/** Why the dry run is not started for this folder, or null. */
+export function packlistRunRefusal(pkgDir) {
+  let pkg;
   try {
+    pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+  } catch (err) {
+    return `package.json cannot be read: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) return "package.json is not an object";
+  const declared = ["workspaces", "bundleDependencies", "bundledDependencies"].filter((k) => k in pkg);
+  if (declared.length > 0) return `the dry run is not started for a package that declares ${declared.join(", ")}`;
+  const paths = [
+    ...(Array.isArray(pkg.files) ? pkg.files : []),
+    pkg.main,
+    ...(typeof pkg.bin === "string" ? [pkg.bin] : pkg.bin !== null && typeof pkg.bin === "object" ? Object.values(pkg.bin) : []),
+  ];
+  const outside = paths.filter(leavesFolder);
+  if (outside.length > 0) return `the dry run is not started for a package that names a path outside its folder (${outside.join(", ")})`;
+  return null;
+}
+
+/** @param {{ timeoutMs?: number }} [options] */
+export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } = {}) {
+  if (_packlistCache.has(pkgDir)) {
+    const cached = _packlistCache.get(pkgDir);
+    _packlistCache.delete(pkgDir);
+    _packlistCache.set(pkgDir, cached);
+    return cached;
+  }
+  let result;
+  let home = null;
+  const refusal = packlistRunRefusal(pkgDir);
+  try {
+    if (refusal !== null) throw new Error(refusal);
+    home = mkdtempSync(join(tmpdir(), "cinatra-packlist-"));
     // --ignore-scripts: never execute lifecycle scripts from a package this
     // checker is merely INSPECTING (see checkPacklist's note).
-    const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
+    const out = execFileSync("npm", PACKLIST_RUN_ARGS, {
       cwd: pkgDir,
+      env: packlistRunEnv(home),
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
+      maxBuffer: PACKLIST_RUN_MAX_OUTPUT_BYTES,
+      windowsHide: true,
     });
     const report = JSON.parse(out);
     result = { files: (report[0]?.files ?? []).map((f) => f.path), error: null };
   } catch (err) {
     result = { files: null, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    if (home !== null) rmSync(home, { recursive: true, force: true });
   }
   _packlistCache.set(pkgDir, result);
+  if (_packlistCache.size > PACKLIST_CACHE_LIMIT) _packlistCache.delete(_packlistCache.keys().next().value);
   return result;
 }
 
@@ -3207,7 +3299,11 @@ export function resolvePacklist(pkgDir) {
 // 2. Manifest, per kind.
 // ---------------------------------------------------------------------------
 
-export function checkManifest(pkgDir, pkg, rules) {
+// `options.unusedRules`: the rule ids whose findings the caller drops (the
+// install road's list of rules not judged at install). A step that serves only
+// such rules is not run; every other finding is the same as without the option.
+/** @param {{ unusedRules?: ReadonlySet<string> }} [options] */
+export function checkManifest(pkgDir, pkg, rules, options = {}) {
   const findings = [];
   const cinatra = pkg.cinatra;
   if (!cinatra || typeof cinatra !== "object") {
@@ -3300,7 +3396,7 @@ export function checkManifest(pkgDir, pkg, rules) {
   // maintainer decision "every extension kind must be able to self-define
   // cinatra.logo". Absent → zero findings (the documented default); declared →
   // fail-closed, including the PACKAGING check that no other layer can make.
-  findings.push(...checkDeclaredLogo(pkgDir, pkg));
+  findings.push(...checkDeclaredLogo(pkgDir, pkg, options));
 
   return findings;
 }
@@ -3335,7 +3431,8 @@ export function checkManifest(pkgDir, pkg, rules) {
 // `manifest.artifact-ui-entry-out-of-scope` / `manifest.chat-views-entry-out-of-scope`
 // rules, which police exactly this boundary for their own declared entries.
 // ---------------------------------------------------------------------------
-export function checkDeclaredLogo(pkgDir, pkg) {
+/** @param {{ unusedRules?: ReadonlySet<string> }} [options] */
+export function checkDeclaredLogo(pkgDir, pkg, { unusedRules } = {}) {
   const findings = [];
   const file = "package.json";
   const raw = pkg?.cinatra?.logo;
@@ -3420,7 +3517,9 @@ export function checkDeclaredLogo(pkgDir, pkg) {
   // through the release path. The heuristic survives only as a FLOOR for the
   // case where the dry run could not be performed at all (reported separately
   // and once, by `checkPacklist`), so an infra failure degrades to the weaker
-  // check instead of to a silent pass.
+  // check instead of to a silent pass. A caller that drops this rule's finding
+  // does not start the dry run for it.
+  if (unusedRules?.has("manifest.logo-out-of-scope")) return findings;
   const { files: packed } = resolvePacklist(pkgDir);
   const ships = packed === null ? isInScope(rel, pkg.files) : packed.includes(rel);
   if (!ships) {
