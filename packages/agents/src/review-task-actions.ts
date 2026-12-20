@@ -39,7 +39,7 @@ import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuc
 // ruling 1: "now").
 import { resumeRunFromSetupApproval } from "./resume-run-from-setup-approval";
 import { readWayflowSubmittedValues } from "./hitl-gate-submit";
-import { declaredDecisionRefusal, schemaDeclaresDecision } from "./hitl-gate-submit";
+import { declaredDecisionRefusal, pausedStepSchema, schemaDeclaresDecision } from "./hitl-gate-submit";
 import { readRunPauseSteps } from "./store";
 // cinatra#2484: the setup-resume path is the LAST place a type-violating setup
 // value can be stopped before it becomes `agent_runs.inputParams` and reaches
@@ -1061,7 +1061,7 @@ export async function approveReviewTaskInternal(
     // refused answer leaves the step asking and nothing is sent.
     const decisionRefused = await decisionAnswerRefusalForPause({ run, taskId, resumeText, templateSteps: template.approvalPolicy?.steps });
     if (decisionRefused !== null) {
-      throw new Error(`WayFlow approval rejected: gate ${taskId} on run ${run.id}: ${decisionRefused}`);
+      throw new Error(decisionRefusalMessage(decisionRefused));
     }
     const claim = await claimPause(
       { runId: run.id, orgId: run.orgId, generation: run.pauseGeneration as number },
@@ -1493,7 +1493,7 @@ export async function decisionAnswerRefusalForPause(input: {
       ? input.templateSteps
       : (await readAgentTemplateById(run.templateId))?.approvalPolicy?.steps;
   const declaresDecision =
-    Array.isArray(steps) && steps.some((s) => schemaDeclaresDecision((s as { inputMessageSchema?: unknown } | null)?.inputMessageSchema));
+    Array.isArray(steps) && steps.some((s) => schemaDeclaresDecision(pausedStepSchema(s as Parameters<typeof pausedStepSchema>[0])));
   if (!declaresDecision) return null;
   let gate: Awaited<ReturnType<typeof readDurableHitlGateForContinue>>;
   try {
@@ -1505,6 +1505,17 @@ export async function decisionAnswerRefusalForPause(input: {
   return declaredDecisionRefusal(gate.inputSchema, resumeText);
 }
 
+/**
+ * The refusal every road gives for an answer that does not answer the paused
+ * step's declared decision (cinatra#6390). It names no run, and its prefix is
+ * what a route reads to answer the caller with a client error, as it does for
+ * a declared choice's refusal.
+ */
+export const DECISION_REFUSAL_PREFIX = "Decision answer rejected:";
+export function decisionRefusalMessage(refused: string): string {
+  return `${DECISION_REFUSAL_PREFIX} ${refused}`;
+}
+
 /** The resume tool's answer when the text it sends does not answer the paused step's declared decision (cinatra#6390), else null. */
 export async function resumeToolDecisionRefusal(
   run: { id: string; orgId: string | null; templateId?: string | null },
@@ -1513,5 +1524,5 @@ export async function resumeToolDecisionRefusal(
   resumeText: string,
 ): Promise<{ error: string } | null> {
   const refused = await decisionAnswerRefusalForPause({ run, taskId, resumeText, templateSteps });
-  return refused === null ? null : { error: `Decision answer rejected: ${refused}` };
+  return refused === null ? null : { error: decisionRefusalMessage(refused) };
 }

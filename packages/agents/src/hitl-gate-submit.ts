@@ -1379,7 +1379,7 @@ export function buildSchemaFieldGatePayload(args: {
 // ---------------------------------------------------------------------------
 
 /** The fields of a gate's schema that declare answers (`readDeclaredAnswers`), and which of them are required. */
-function declaredDecisions(schema: unknown): { reading: { fields: string[]; required: string[] }; decisions: { name: string; answers: { value: string }[] }[] } | null {
+function declaredDecisions(schema: unknown): { reading: { fields: string[]; required: string[]; properties: Record<string, unknown> }; decisions: { name: string; answers: { value: string }[] }[] } | null {
   const reading = readSchemaFieldGate(schema);
   if (reading.kind !== "fields") return null;
   const properties = reading.renderSchema.properties as Record<string, Record<string, unknown>>;
@@ -1388,7 +1388,39 @@ function declaredDecisions(schema: unknown): { reading: { fields: string[]; requ
     const answers = readDeclaredAnswers(ownValue(properties, name) as Record<string, unknown>);
     if (answers !== null) decisions.push({ name, answers });
   }
-  return decisions.length === 0 ? null : { reading: { fields: reading.fields, required: reading.renderSchema.required as string[] }, decisions };
+  return decisions.length === 0 ? null : { reading: { fields: reading.fields, required: reading.renderSchema.required as string[], properties }, decisions };
+}
+
+/**
+ * The schema a paused flow step is drawn and answered by: its `schema`, else its
+ * `inputMessageSchema`, else none. The pause (execution.ts) and the decision
+ * check of every resume road read a step through this one rule, so a decision
+ * declared under either name is checked (cinatra#6390).
+ */
+export function pausedStepSchema(
+  step: { schema?: Record<string, unknown> | null; inputMessageSchema?: Record<string, unknown> | null } | null | undefined,
+): Record<string, unknown> | null {
+  return step?.schema ?? step?.inputMessageSchema ?? null;
+}
+
+/**
+ * The text inside an attachment envelope, or null when `text` is not one
+ * (cinatra#6390). An envelope is `{ text, attachments? }`. When the step's
+ * schema declares no field named `text`, an object of that shape can only be
+ * an envelope. When it declares one, the form's own answer can have that shape
+ * (`{"text":"approve"}`), so the object is an envelope only when it carries
+ * attachments: the envelope is made only to carry them
+ * (`wrapUserResponseWithAttachments` sends the text unchanged when there are
+ * none). A schema that declares both `text` and `attachments` is answered by
+ * such an object too, so it is read as the answer; a wrapped answer of such a
+ * step then answers nothing and is refused.
+ */
+function attachmentEnvelopeText(text: string, properties: Record<string, unknown>): string | null {
+  const envelope = tryParseWrappedUserResponse(text);
+  if (envelope === null) return null;
+  if (ownValue(properties, "text") === undefined) return envelope.text;
+  if (envelope.attachments.length === 0 || ownValue(properties, "attachments") !== undefined) return null;
+  return envelope.text;
 }
 
 /** Whether a step's schema declares a decision: a field whose `oneOf` declares answers (cinatra#6390). */
@@ -1403,8 +1435,9 @@ export function schemaDeclaresDecision(schema: unknown): boolean {
  *
  * It reads, in the schema, each field that declares answers
  * (`readDeclaredAnswers`), whatever screen draws the step. The text is
- * unwrapped from its attachment envelope and read as the JSON object of the
- * answered fields, or as the one field's text when the gate has one field. Any
+ * unwrapped from its attachment envelope (`attachmentEnvelopeText`) and read
+ * as the JSON object of the answered fields, or as the one field's text when
+ * the gate has one field. Any
  * other text (the approval marker, a plain note) answers nothing. Then a
  * declared decision takes exactly one of its declared answers: a value that is
  * not a text, is blank once trimmed (also when it is declared) or is not one
@@ -1417,7 +1450,7 @@ export function declaredDecisionRefusal(schema: unknown, resumeText: string | nu
   if (declared === null) return null;
   const { reading, decisions } = declared;
   let text = typeof resumeText === "string" && resumeText.trim() !== "" ? resumeText : null;
-  if (text !== null) text = tryParseWrappedUserResponse(text)?.text ?? text;
+  if (text !== null) text = attachmentEnvelopeText(text, reading.properties) ?? text;
   let answer: Record<string, unknown> = {};
   if (text !== null) {
     let parsed: unknown = undefined;
