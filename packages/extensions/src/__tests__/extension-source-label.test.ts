@@ -88,6 +88,16 @@ describe("classifyExtensionSource — per source class", () => {
     expect(at("other.example.test:8443")).toBe("from other.example.test:8443");
   });
 
+  it("two spellings of one host read as one label: lower case, default port dropped, other ports kept", () => {
+    const at = (host: string) =>
+      classifyExtensionSource(
+        row({ type: "git", host, repo: "acme/thing", ref: "v1", resolvedSha: "abc" }),
+        IDENTITIES,
+      ).label;
+    expect(at("Code.Example.TEST:443")).toBe("from code.example.test");
+    expect(at("code.example.test:8443")).toBe("from code.example.test:8443");
+  });
+
   it("a git row that lost its host reads as an unknown source, never as \"from undefined\"", () => {
     const hostless = { type: "git", repo: "acme/thing", ref: "v1", resolvedSha: "abc" } as unknown as ExtensionSource;
     const label = classifyExtensionSource(row(hostless), IDENTITIES);

@@ -235,6 +235,22 @@ function nonEmpty(value: unknown): value is string {
 export const SOURCE_HOST_RE =
   /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?$/;
 
+/**
+ * The ONE canonical spelling of a source host (cinatra#5070): lower case, and the
+ * default https port dropped (`github.com:443` is `github.com`, as the URL parser
+ * reads it). Every writer of a host records this form and every reader that
+ * compares two hosts compares this form on both sides.
+ */
+export function canonicalSourceHost(host: string): string {
+  const lower = host.toLowerCase();
+  return lower.endsWith(":443") ? lower.slice(0, -4) : lower;
+}
+
+/** True when two recorded hosts name the same endpoint. */
+export function sameSourceHost(a: unknown, b: unknown): boolean {
+  return typeof a === "string" && typeof b === "string" && canonicalSourceHost(a) === canonicalSourceHost(b);
+}
+
 /** True for a bare host name a git source may carry. */
 export function isSourceHost(value: unknown): value is string {
   return typeof value === "string" && value.length <= 255 && SOURCE_HOST_RE.test(value);

@@ -1066,7 +1066,7 @@ async function makeInstalledArtifactClaimLookup(
   context: NonNullable<InstallAgentFromPackageInput["suppliedClaimContext"]>,
 ): Promise<(name: string, constraint: unknown) => Promise<unknown>> {
   const { readInstalledExtensionsByPackageName, readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
-  const { isSuppliedPackageProvenance } = await import("@cinatra-ai/extension-types");
+  const { isSuppliedPackageProvenance, sameSourceHost } = await import("@cinatra-ai/extension-types");
   const { satisfiesVersionRange } = await import("@cinatra-ai/registries");
   const live = (row: InstalledExtension) => row.status === "active" || row.status === "locked";
   const provenance = context.provenance;
@@ -1079,7 +1079,7 @@ async function makeInstalledArtifactClaimLookup(
     return row.source.type === "local" && provenance.type === "local"
       ? row.source.path === provenance.path
       : row.source.type === "git" && provenance.type === "git" &&
-        row.source.host === provenance.host && row.source.repo === provenance.repo && row.source.ref === provenance.ref && row.source.resolvedSha === provenance.resolvedSha;
+        sameSourceHost(row.source.host, provenance.host) && row.source.repo === provenance.repo && row.source.ref === provenance.ref && row.source.resolvedSha === provenance.resolvedSha;
   });
   if (rootMatches.length !== 1) return async () => null;
   const root = rootMatches[0];

@@ -2,6 +2,7 @@ import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/pr
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { Octokit } from "octokit";
+import { canonicalSourceHost } from "@cinatra-ai/extension-types";
 // The GitHub connection client is CONNECTOR-owned since cinatra#975 Wave 3 —
 // the push/install token mints resolve the relocated client lazily and FAIL
 // LOUD when the owning connector is absent (`requireGitHubConnectionClient`),
@@ -390,7 +391,9 @@ export function parseGitHubArchiveLink(value: string): GitHubArchiveLink | null 
     return null;
   }
   if (!GITHUB_ARCHIVE_HOSTS.includes(url.hostname)) return null;
-  const host = siteHostOf(url.hostname);
+  // The host as the link wrote it, with an explicit non-default port kept: the
+  // URL parser has already dropped a default port and lower-cased the name.
+  const host = canonicalSourceHost(siteHostOf(url.hostname) + (url.port ? `:${url.port}` : ""));
   // An empty path segment ("owner/repo/tree/main//other") is not a shape the host
   // serves, and collapsing it would silently change which ref was asked for.
   if (url.pathname.includes("//")) return null;

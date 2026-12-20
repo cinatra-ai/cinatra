@@ -20,6 +20,7 @@
 // client-renderable everywhere: the classifier's identity inputs are resolved
 // by the server caller and passed in.
 
+import { canonicalSourceHost } from "@cinatra-ai/extension-types";
 import type { InstalledExtension } from "../canonical-types";
 
 /**
@@ -103,7 +104,8 @@ function labelFor(kind: Exclude<ExtensionSourceLabelKind, "git">): ExtensionSour
  * The label of a git source is computed from the host the row records
  * (cinatra#5070): core holds no host name of its own to show.
  */
-function gitLabel(host: string): ExtensionSourceLabel {
+function gitLabel(rawHost: string): ExtensionSourceLabel {
+  const host = canonicalSourceHost(rawHost);
   return {
     kind: "git",
     label: `from ${host}`,

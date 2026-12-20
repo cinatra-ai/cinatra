@@ -30,6 +30,7 @@
 import "server-only";
 
 import {
+  canonicalSourceHost,
   isSuppliedPackageProvenance,
   type SuppliedPackageKind,
   type SuppliedPackageProvenance,
@@ -860,7 +861,7 @@ export async function prepareSuppliedRepositoryArchiveSnapshot(
 
   const provenance: SuppliedPackageProvenance = {
     type: "git",
-    host: input.host,
+    host: canonicalSourceHost(input.host),
     repo: repository,
     ref: recordedRef,
     resolvedSha: fetched.resolvedSha,

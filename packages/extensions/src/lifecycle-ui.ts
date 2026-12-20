@@ -6,6 +6,7 @@
 // draws as the Extensions marked-text chip instead of a Badge (cinatra#4296). Disabled-action reasons drive the marketplace's
 // disabled-affordance copy.
 
+import { canonicalSourceHost } from "@cinatra-ai/extension-types";
 import type {
   ExtensionLifecycleStatus,
   ExtensionSourceType,
@@ -87,7 +88,7 @@ function sourceBadge(source: InstalledExtension["source"]): LifecycleBadgeDescri
       return { key: "source", label: "Verdaccio", variant: "outline" };
     case "git":
       // The label is the host the row records (cinatra#5070): core holds no host name.
-      return { key: "source", label: source.host || "git", variant: "outline" };
+      return { key: "source", label: source.host ? canonicalSourceHost(source.host) : "git", variant: "outline" };
     case "local":
       return { key: "source", label: "Local", variant: "outline" };
     case "bundled":
@@ -264,7 +265,7 @@ export function matchesLifecycleFilter(
       ext.packageName,
       ext.source.type,
       ext.source.type === "verdaccio" ? ext.source.version : "",
-      ext.source.type === "git" ? `${ext.source.host} ${ext.source.repo} ${ext.source.ref}` : "",
+      ext.source.type === "git" ? `${canonicalSourceHost(ext.source.host ?? "")} ${ext.source.repo} ${ext.source.ref}` : "",
       ext.source.type === "local" ? ext.source.path : "",
       ext.source.type === "bundled" ? ext.source.version : "",
     ]
