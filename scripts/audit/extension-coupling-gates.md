@@ -1931,6 +1931,76 @@ landed.
   `OUTWARD_TOOL_PUBLISHING_STEP_CONNECTORS_BASE` names another base). Alone:
   `pnpm exec vitest run --config vitest.config.ts scripts/audit/__tests__/outward-tool-publishing-step-connectors-gate.test.mjs src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts`.
 
+## No agent declaration switches the confirmation of a write off (cinatra#6475)
+
+Core holds an agent run's write to an outside system, and a person confirms it
+(the confirmation card plan: cinatra#6468, cinatra#6469, cinatra#6470,
+cinatra#6423). No key of an agent's flow (`metadata.cinatra`) or manifest
+(`package.json#cinatra`) may skip or weaken that hold. Core accepts any key in
+both places, and a key can change the hold only when core's hold code reads
+it. So the check `scripts/audit/agent-confirmation-switch-gate.mjs` reads both
+sides: the reads of an agent's declarations in core's hold, and the pinned
+agents' declarations of a key that the hold reads. It keeps no word list.
+
+- **What it reads (first stage).**
+  - Core's hold: three files, parsed with the TypeScript parser:
+    `src/lib/authz/mcp-boundary.ts` (the hold of an outward call),
+    `packages/agents/src/publish-decision-actions.ts` (the publish hold) and
+    `packages/agents/src/publish-decision-card-core.ts` (the publish card). A
+    read is a property read, by name or by a string key, off the agent's
+    `cinatra` block (`metadata.cinatra.<key>`, `cinatra.<key>`, a same-file
+    variable that holds the block, a destructuring of it), or off the agent's
+    stored template, which core compiles from the flow and the manifest
+    (`template.<field>`, a same-file variable that holds
+    `readAgentTemplateById(...)`, that call itself, a destructuring). The
+    template fields `id`, `name`, `packageName` and `sourceType` name the
+    agent or where it runs and are not items; `then`, `catch` and `finally` on
+    the reader's call read no field.
+  - The pinned agents: both extension locks and `cinatra.devExtensions`, each
+    pack at its pinned commit: the top-level keys of `package.json#cinatra` and
+    the keys of `metadata.cinatra` on every node of each `cinatra/*.json` whose
+    root is a Flow. A key is an item when core's hold reads it: a
+    `cinatra.<key>` read names it; a template field read names the agent key
+    its list entry records (`template.publishingSteps` stands for
+    `publishes`).
+- **The list.** `scripts/audit/agent-confirmation-switch-gate.recorded.json`:
+  `holdReads` (`{ file, read, key, issue }`) and `agents`
+  (`{ pack, file, key, issue }`). On main when the check landed: the publish
+  hold and the publish card read the publishing steps an agent's author
+  declares (`publishes`, `publishRows`), and eight pinned agents declare them.
+  All are recorded under cinatra#6472, which removes the declared publishing
+  steps and core's code that exists only for them. The list only shrinks: an
+  item not on it fails, a listed item that is gone fails until its entry is
+  removed, and against the base a new entry fails.
+- **Stated limits.** A read is found in the three files only, in the forms
+  above. A value carried from an agent's declaration through another module
+  (an argument, a run option, the MCP request frame) into the hold is not
+  followed; nor is a computed property name, or an alias made through a
+  function or another file. These need a deliberate step around the check. A
+  tool registration's own markings (`outward`, `passthroughStep`, the five MCP
+  markings) are a connector's declaration, judged by the tool markings check
+  (cinatra#6423), not here. Core naming an extension is held by the coupling
+  gates (property 1 above). Read elsewhere and out of scope here, because they
+  are no confirmation of a write: `riskClass`, `sideEffects` and
+  `metadata.cinatra.runtime`, which decide whether a triggered run waits for
+  its trigger before it starts, and `requiresApproval` and `hitlOwnedBy`,
+  which place a person's review steps in the flow.
+- **Next stage.** The hold that core's MCP server makes by itself
+  (cinatra#6468) and the waiting step after each AI step (cinatra#6469), in
+  their files once they land; the outward run action check in
+  `src/lib/extension-host-context.ts`; `packages/agents/src/run-action-decision-consumption.ts`
+  and `packages/agents/src/publish-decision-store.ts`, which read the run's
+  bound flow.
+- **An absent pack.** A pack pinned only for development that is not checked
+  out is named; a pack of the required lock that is missing is a scanner
+  error.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its
+  test of record `scripts/audit/__tests__/agent-confirmation-switch-gate.test.mjs`.
+  On a pull request's run the list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `AGENT_CONFIRMATION_SWITCH_BASE` names another
+  base). Alone: `node scripts/audit/agent-confirmation-switch-gate.mjs`
+  (`--census` prints what it finds as list entries).
+
 ## Floors compared with the base branch (cinatra#3832)
 
 A ratchet gate compares a live count or list with a committed floor and fails
