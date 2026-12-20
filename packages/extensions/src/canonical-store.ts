@@ -552,7 +552,7 @@ export async function listInstalledExtensions(filters: {
 /**
  * Derive the storage `version` from a source when the writer did not supply one
  * (cinatra#1040 S1). Mirrors the core__0022 backfill: verdaccio / bundled
- * sources carry `version`; github / local sources carry none, so they floor to
+ * sources carry `version`; git / local sources carry none, so they floor to
  * `0.0.0`. Keeping the derivation here means existing install-row writers do NOT
  * have to thread version through — the version-aware write path (a writer that
  * chooses version + default explicitly) is a later slice.

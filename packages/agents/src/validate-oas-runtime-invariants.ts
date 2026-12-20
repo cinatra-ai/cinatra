@@ -91,6 +91,13 @@
  *                     name, so a flow cannot read that service's environment.
  *                     Also refused at install (`scanOasForInstallFindings`) and
  *                     by the compile (`compileOasAgentJson`).
+ *   OAS-RUNTIME-018 — a catch node of the runtime library (PluginCatchExceptionNode,
+ *                     CatchExceptionNode) or an id or `$referenced_components`
+ *                     key with the reserved prefix `cinatra_optional_`
+ *                     (cinatra#6415). Only the loader wraps a step that its
+ *                     agent declared optional (`metadata.cinatra.optional`,
+ *                     checkOptionalSteps below); an author never writes the catch
+ *                     construct. Also refused at install.
  *
  * See `docs/developing-agents.md` "pyagentspec constraints when authoring
  * oas.json" for the human-readable description of each pattern.
@@ -122,6 +129,8 @@
  *                     declarative binding replaces prompt-driven persistence.
  */
 
+import { Validator } from "@cfworker/json-schema";
+
 import { isLlmBridgeUrl, type ReviewFinding } from "./validate-agent-json";
 import {
   collectArtifactBindingsFromOasDocument,
@@ -135,8 +144,12 @@ import {
   readArtifactReviewTargetsInput,
   describeRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
+  componentRefId,
+  readContextMarker,
+  resolveHeldComponent,
 } from "./artifact-binding";
 import { SIDE_EFFECT_PATTERNS } from "./trigger-infer-side-effects";
+import { mergeParentLeafCinatra, readPropertyNesting } from "./oas-compiler";
 import {
   PLATFORM_SUPPLIED_FLOW_INPUTS,
   isExemptFromUnsatisfiableInputCheck,
@@ -233,6 +246,7 @@ export function scanOasForRuntimeInvariantFindings(
   findings.push(...scanReviewStepTargets(parsed));
   findings.push(...scanModelStepsOutsideRunSteps(parsed));
   findings.push(...scanEnvironmentPlaceholders(parsed, describeAgentForFindings(parsed)));
+  findings.push(...scanAuthoredCatchConstructs(parsed));
   // Placeholder/inputs parity + agent_run_id propagation + EndNode source
   // all walk the per-Flow graph, so we compose them per-Flow component.
   for (const flow of iterFlowComponents(parsed)) {
@@ -546,6 +560,12 @@ function walkFlowComponents(
         go(inlineFlow, `${path}.subflows[${index}]`, `${path}.subflows`);
       });
     }
+    // cinatra#6415: the runtime library's catch node holds the step it wraps under
+    // `flow` (the loader's wrapping of an optional step); the loader's own key list
+    // (_NESTING_KEYS) and NESTING_KEYS include it.
+    if (o.component_type === "PluginCatchExceptionNode" && isPlainObject(o.flow)) {
+      go(o.flow, `${path}.flow`, `${path}.flow`);
+    }
   }
   go(parsed, "$", "$");
 }
@@ -696,7 +716,12 @@ function scanForToolboxIdsInSource(
 // A model-bridge ApiNode may carry `metadata.cinatra.tools`: the list of the
 // application's tools the step uses. The list is read by the step's id and
 // validated with the flow. Names are checked for their form only; which names
-// the application serves is decided where the tools are served.
+// the application serves is decided where the tools are served. At run time the
+// list governs the step's actions: it is offered only the tools it names. Skills
+// are not governed by it: every skill of the agent reaches the step, through the
+// read-only skill reader, or as instruction text where the provider would take
+// it through its code-executing container and the list does not name
+// `container_skills` (cinatra#6456).
 // ---------------------------------------------------------------------------
 
 export type StepToolDeclaration =
@@ -837,7 +862,8 @@ const PUBLISHING_ACTION_KINDS = new Set(["ApiNode", "AgentNode", "FlowNode", "Pa
  * top-level step is its own ancestor.
  *
  * The walk starts at each top-level node (the root `nodes` list) and follows
- * `$referenced_components`, `subflow`, `subflows`, `nodes` and `start_node`; a
+ * `$referenced_components`, `subflow`, `subflows`, `nodes`, `start_node` and a
+ * PluginCatchExceptionNode's `flow` (cinatra#6415); a
  * `$component_ref` resolves to the innermost enclosing `$referenced_components`
  * that holds its key. `unresolved`: no top-level node holds the step.
  * `ambiguous`: more than one does. `not_publishing`: the one that holds it does
@@ -873,6 +899,7 @@ export function findPublishingAncestor(document: unknown, stepId: string): Publi
       const inner = isPlainObject(refs) ? [...scopes, refs] : scopes;
       if (isPlainObject(refs)) for (const child of Object.values(refs)) stack.push([child, inner]);
       for (const key of ["subflow", "start_node"]) stack.push([value[key], inner]);
+      if (value.component_type === "PluginCatchExceptionNode") stack.push([value.flow, inner]);
       for (const key of ["subflows", "nodes"]) {
         const list = value[key];
         if (Array.isArray(list)) for (const child of list) stack.push([child, inner]);
@@ -955,6 +982,9 @@ function scanForStepToolDeclarations(
       node.subflows.forEach((inlineFlow, index) => {
         walkOtherNodes(inlineFlow, `${path}.subflows[${index}]`, false);
       });
+    }
+    if (node.component_type === "PluginCatchExceptionNode" && isPlainObject(node.flow)) {
+      walkOtherNodes(node.flow, `${path}.flow`, false);
     }
   }
   walkOtherNodes(parsed, "$", true);
@@ -2046,7 +2076,7 @@ function walkPropertyDescriptors(
  * (`objects_classify`) are intentionally excluded. `trigger_config_set` is
  * config plumbing, not an object/artifact write, so it is not listed.
  */
-const ARTIFACT_PARITY_WRITE_TOOLS: ReadonlySet<string> = new Set([
+export const ARTIFACT_PARITY_WRITE_TOOLS: ReadonlySet<string> = new Set([
   "objects_save",
   // cinatra#5668: many records of one declared type in one call — a write.
   "objects_save_many",
@@ -2500,7 +2530,43 @@ export function scanOasForInstallFindings(
     ...scanOasForVisibleInputContractFindings(parsed, packageName),
     ...scanModelStepsOutsideRunSteps(parsed),
     ...scanEnvironmentPlaceholders(parsed, packageName || describeAgentForFindings(parsed)),
+    ...scanAuthoredCatchConstructs(parsed),
   ];
+}
+
+/** cinatra#6415: the prefix of the ids and keys the loader's wrapping of an optional step uses. */
+export const OPTIONAL_RESERVED_PREFIX = "cinatra_optional_";
+/** cinatra#6415: the runtime library's catch nodes; only the loader writes one. */
+export const CATCH_NODE_KINDS: ReadonlySet<string> = new Set(["PluginCatchExceptionNode", "CatchExceptionNode"]);
+
+/**
+ * OAS-RUNTIME-018 (cinatra#6415): a catch node, or an id or a
+ * `$referenced_components` key with the reserved prefix, anywhere the nesting
+ * keys reach. One finding per component, naming where it is written.
+ */
+function scanAuthoredCatchConstructs(parsed: Record<string, unknown>): ReviewFinding[] {
+  const findings: ReviewFinding[] = [];
+  forEachNestedObject(parsed, (value, path, _holder, refName) => {
+    const kind = value.component_type;
+    const id = value.id;
+    const reserved = [refName, typeof id === "string" ? id : undefined].some(
+      (name) => name !== undefined && name.startsWith(OPTIONAL_RESERVED_PREFIX),
+    );
+    const catchNode = typeof kind === "string" && CATCH_NODE_KINDS.has(kind);
+    if (!reserved && !catchNode) return;
+    findings.push({
+      code: "OAS-RUNTIME-018",
+      severity: "blocker",
+      message: catchNode
+        ? `The component at ${path} is a catch node of the runtime library; a flow does not write one. ` +
+          `To let a step fail without stopping the run, declare metadata.cinatra.optional on that step.`
+        : `The component at ${path} uses the reserved prefix "${OPTIONAL_RESERVED_PREFIX}" in its id or name; ` +
+          `rename it.`,
+      location: path,
+      source: "deterministic",
+    });
+  });
+  return findings;
 }
 
 /**
@@ -2523,4 +2589,444 @@ function scanEnvironmentPlaceholders(
       source: "deterministic",
     },
   ];
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#6415 (stage 1): a step an agent declares optional in its own flow.
+// ---------------------------------------------------------------------------
+
+/**
+ * The optional-step declaration.
+ *
+ * An agent may declare, on a step of its own flow, that the step may fail
+ * without stopping the run:
+ *
+ *   metadata.cinatra.optional = {
+ *     tolerates: ["could_not_run"] | ["could_not_run", "reported_failure"],
+ *     defaults: { <output title>: <value> },
+ *     reason?: <the author's note, at most 200 characters>
+ *   }
+ *
+ * `could_not_run`: the step's call failed technically (no answer, an error
+ * answer, the network). `reported_failure`: the step ran and reported that it
+ * could not do its work (the bridge's STEP_DECLARED_FAILURE). `could_not_run`
+ * is always listed. The continuation is not declared: after a tolerated failure
+ * the run goes on with the step's one normal next step, and the steps after it
+ * receive the declared defaults.
+ *
+ * The declaration sits on the step it concerns, in the flow that lists the step
+ * (the root flow or a nested one: a child agent's declarations stay valid when
+ * its flow is embedded in a parent), and it is judged within that flow. A parent
+ * never marks a step inside a child; a parent that uses a whole child as one of
+ * its steps declares it on that FlowNode.
+ *
+ * Stage 1 changes nothing about how a run executes: this section only reads the
+ * declaration and refuses every misuse, and the flow runtime refuses to load a
+ * flow that declares it (OPTIONAL_NOT_YET_SUPPORTED, docker/wayflow/agent_loader.py)
+ * until the loader wraps the step (stage 2). Because the run continues at the
+ * step's normal next step, a publish stop in front of that next step still
+ * stops the run.
+ *
+ * Refusals (each names node ids only, never a value the pack wrote):
+ *   OPTIONAL_MALFORMED     - not the exact shape above;
+ *   OPTIONAL_MISPLACED     - on the flow root, on a component that no flow lists
+ *                            as a node, or on a node that is not an ApiNode or a
+ *                            FlowNode;
+ *   OPTIONAL_PUBLISHES     - the node or a node inside it declares publishes: true;
+ *   OPTIONAL_NOT_READ_ONLY - fail closed, what cannot be proven to only read: the
+ *                            node does not declare riskClass "read_only"; a node
+ *                            inside it declares another risk class; an agent or a
+ *                            tool step (its work is not in this flow); a model step
+ *                            without a valid tool list, or listing a tool that is
+ *                            outward (OUTWARD_EFFECT_TOOL_NAMES), reads as a write
+ *                            or is not classified as a read by core's inventory; a
+ *                            passthrough step whose tool cannot be read, is outward,
+ *                            reads as a write or is not classified as a read by the
+ *                            passthrough route; any other call that is not a GET;
+ *   OPTIONAL_WAITS         - a node inside it asks a person (an input message; an
+ *                            AgentNode whose values, as the compile merges them,
+ *                            ask for approval or hand its questions to a child; a
+ *                            FlowNode with requiresApproval or gateSteps), is a
+ *                            context step, or waits for a trigger;
+ *   OPTIONAL_NEXT_STEP     - the node does not have exactly one outgoing control
+ *                            edge in its flow;
+ *   OPTIONAL_DEFAULTS      - an output a data edge reads has no default, a default
+ *                            names an output the step does not have, or a default
+ *                            does not validate against its output's schema.
+ */
+
+export const OPTIONAL_FAILURE_KINDS = ["could_not_run", "reported_failure"] as const;
+export type OptionalFailureKind = (typeof OPTIONAL_FAILURE_KINDS)[number];
+export const OPTIONAL_REASON_MAX = 200;
+
+/** The declaration as the compiled step carries it. */
+export type CompiledOptionalStep = {
+  tolerates: OptionalFailureKind[];
+  defaults: Record<string, unknown>;
+  reason?: string;
+};
+
+const OPTIONAL_STEP_KINDS: ReadonlySet<string> = new Set(["ApiNode", "FlowNode"]);
+const INPUT_MESSAGE_KINDS: ReadonlySet<string> = new Set(["InputMessageNode", "PluginInputMessageNode"]);
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
+const hasOwnKey = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+
+function cinatraOf(comp: Obj): Obj | null {
+  const metadata = comp.metadata;
+  const cinatra = isObj(metadata) ? metadata.cinatra : undefined;
+  return isObj(cinatra) ? cinatra : null;
+}
+
+function quoteId(id: unknown): string {
+  if (typeof id !== "string") return "(a node without a text id)";
+  return JSON.stringify(id.length > 120 ? `${id.slice(0, 120)}...` : id)
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+/** Whether any component of the document (through the nesting keys) carries `metadata.cinatra.optional`. */
+export function declaresOptionalStep(document: unknown): boolean {
+  if (!isObj(document)) return false;
+  let found = false;
+  const visit = (value: unknown): void => {
+    if (found) return;
+    if (Array.isArray(value)) return value.forEach(visit);
+    if (!isObj(value)) return;
+    const cinatra = cinatraOf(value);
+    if (cinatra && hasOwnKey(cinatra, "optional")) {
+      found = true;
+      return;
+    }
+    for (const key of NESTING_KEYS) {
+      if (!hasOwnKey(value, key)) continue;
+      if (key === "$referenced_components" && isObj(value[key])) Object.values(value[key] as Obj).forEach(visit);
+      else visit(value[key]);
+    }
+  };
+  visit(document);
+  return found;
+}
+
+/**
+ * What the optional-step rules read about the tools a step names: core's
+ * outward set (the set the outward tool check, scripts/audit/outward-tool-publishing-step-gate.mjs,
+ * and the MCP boundary read), and the action core's authorization inventory
+ * classifies each tool with (src/lib/authz/inventory-augment.ts): a model step's
+ * tool by its MCP classification, a passthrough step's tool by the passthrough
+ * route's classification. A tool without a classification has no action.
+ */
+export type OptionalStepToolReadings = {
+  outwardToolNames: ReadonlySet<string>;
+  modelToolAction: (tool: string) => string | undefined;
+  passthroughToolAction: (tool: string) => string | undefined;
+};
+
+/** The readings, loaded only for a document that declares an optional step (so no other compile or check loads them). */
+export async function readOptionalStepToolReadingsFor(document: unknown): Promise<OptionalStepToolReadings | undefined> {
+  if (!declaresOptionalStep(document)) return undefined;
+  const [{ OUTWARD_EFFECT_TOOL_NAMES }, { lookupPrimitiveClassification, PASSTHROUGH_TOOL_CLASSIFICATIONS }] = await Promise.all([
+    import("@/lib/authz/mcp-boundary"),
+    import("@/lib/authz/inventory-augment"),
+  ]);
+  return {
+    outwardToolNames: OUTWARD_EFFECT_TOOL_NAMES,
+    modelToolAction: (tool) => lookupPrimitiveClassification(tool)?.action,
+    passthroughToolAction: (tool) =>
+      Object.hasOwn(PASSTHROUGH_TOOL_CLASSIFICATIONS, tool) ? PASSTHROUGH_TOOL_CLASSIFICATIONS[tool]?.action : undefined,
+  };
+}
+
+/** The actions of a tool that only reads. */
+const READ_ACTIONS: ReadonlySet<string> = new Set(["read", "list"]);
+/** Component kinds whose work this flow does not show (an agent and its tools, a tool step): never proven read-only. */
+const UNREADABLE_KINDS: ReadonlySet<string> = new Set(["AgentNode", "ToolNode", "ManagerWorkers", "Swarm"]);
+
+/** The exact shape, or the reason it is not. */
+function readShape(value: unknown): { ok: true; value: CompiledOptionalStep } | { ok: false; reason: string } {
+  if (!isObj(value)) return { ok: false, reason: "is not an object" };
+  for (const key of Object.keys(value)) {
+    if (key !== "tolerates" && key !== "defaults" && key !== "reason") return { ok: false, reason: "holds a key other than tolerates, defaults and reason" };
+  }
+  const tolerates = value.tolerates;
+  if (!Array.isArray(tolerates) || tolerates.length === 0) return { ok: false, reason: "has no list tolerates" };
+  const kinds: OptionalFailureKind[] = [];
+  for (const kind of tolerates) {
+    if (!(OPTIONAL_FAILURE_KINDS as readonly unknown[]).includes(kind)) return { ok: false, reason: "lists in tolerates a value other than could_not_run and reported_failure" };
+    if (kinds.includes(kind as OptionalFailureKind)) return { ok: false, reason: "lists a kind in tolerates twice" };
+    kinds.push(kind as OptionalFailureKind);
+  }
+  if (!kinds.includes("could_not_run")) return { ok: false, reason: "does not list could_not_run in tolerates" };
+  if (!isObj(value.defaults)) return { ok: false, reason: "has no object defaults" };
+  if (hasOwnKey(value, "reason")) {
+    const reason = value.reason;
+    if (typeof reason !== "string" || reason.trim() === "" || reason.length > OPTIONAL_REASON_MAX) {
+      return { ok: false, reason: `has a reason that is not a text of 1 to ${OPTIONAL_REASON_MAX} characters` };
+    }
+  }
+  return {
+    ok: true,
+    value: {
+      tolerates: OPTIONAL_FAILURE_KINDS.filter((k) => kinds.includes(k)),
+      defaults: { ...(value.defaults as Obj) },
+      ...(typeof value.reason === "string" ? { reason: value.reason } : {}),
+    },
+  };
+}
+
+type Placement = { flow: Obj; key: string; scopes: readonly Obj[]; root: boolean };
+
+/** The flows a node holds: a `subflow` (FlowNode, MapNode), a ParallelFlowNode's `subflows`, a catch node's `flow`. */
+function heldFlows(node: Obj): unknown[] {
+  const out: unknown[] = [node.subflow];
+  if (Array.isArray(node.subflows)) out.push(...node.subflows);
+  if (typeof node.component_type === "string" && CATCH_NODE_KINDS.has(node.component_type)) out.push(node.flow);
+  return out;
+}
+
+/** Where each component is listed as a node of a flow: the flow, the name it is listed by, and the scopes there. */
+function placeNodes(root: Obj): Map<Obj, Placement[]> {
+  const placed = new Map<Obj, Placement[]>();
+  const seenFlows = new Set<Obj>();
+  const visitFlow = (flow: Obj, outer: readonly Obj[], isRoot: boolean): void => {
+    if (seenFlows.has(flow)) return;
+    seenFlows.add(flow);
+    const own = flow.$referenced_components;
+    const scopes = isObj(own) ? [own, ...outer] : outer;
+    for (const entry of Array.isArray(flow.nodes) ? flow.nodes : []) {
+      const ref = componentRefId(entry);
+      const node = resolveHeldComponent(entry, scopes);
+      if (!node) continue;
+      const key = ref ?? (typeof node.id === "string" ? node.id : "");
+      placed.set(node, [...(placed.get(node) ?? []), { flow, key, scopes, root: isRoot }]);
+      for (const held of heldFlows(node)) {
+        const child = resolveHeldComponent(held, scopes);
+        if (child && child.component_type === "Flow") visitFlow(child, scopes, false);
+      }
+    }
+  };
+  visitFlow(root, [], true);
+  return placed;
+}
+
+/**
+ * The node and every component inside it (through the nesting keys; a reference,
+ * `{ "$component_ref": id }` or a bare id, resolved in the scopes), each with the
+ * scopes its own references resolve in.
+ */
+function subtreeOf(node: Obj, scopes: readonly Obj[]): Array<{ comp: Obj; scopes: readonly Obj[] }> {
+  const out: Array<{ comp: Obj; scopes: readonly Obj[] }> = [];
+  const seen = new Set<Obj>();
+  const visit = (value: unknown, inScopes: readonly Obj[]): void => {
+    if (Array.isArray(value)) return value.forEach((v) => visit(v, inScopes));
+    if (typeof value === "string" || (isObj(value) && typeof value.$component_ref === "string")) {
+      const target = resolveHeldComponent(value, inScopes);
+      if (target) visit(target, inScopes);
+      return;
+    }
+    if (!isObj(value) || seen.has(value)) return;
+    seen.add(value);
+    const own = value.$referenced_components;
+    const inner = isObj(own) ? [own, ...inScopes] : inScopes;
+    out.push({ comp: value, scopes: inner });
+    for (const key of NESTING_KEYS) {
+      if (key === "$referenced_components" || !hasOwnKey(value, key)) continue;
+      visit(value[key], inner);
+    }
+  };
+  visit(node, scopes);
+  return out;
+}
+
+/** The outputs a step has: its own `outputs`, or for a FlowNode without them, its subflow's. */
+function outputsOf(node: Obj, scopes: readonly Obj[]): Map<string, Obj> {
+  let list = node.outputs;
+  if (!Array.isArray(list) && node.component_type === "FlowNode") {
+    list = resolveHeldComponent(node.subflow, scopes)?.outputs;
+  }
+  const out = new Map<string, Obj>();
+  for (const p of Array.isArray(list) ? list : []) {
+    if (isObj(p) && typeof p.title === "string") out.set(p.title, p);
+  }
+  return out;
+}
+
+/** The output's schema as the product reads it: the descriptor, with the agentspec nesting (`json_schema.items`, `json_schema.properties`) lifted by the compiler's own reader. */
+function outputSchemaOf(descriptor: Obj): Obj {
+  const schema: Obj = { ...descriptor };
+  delete schema.json_schema;
+  return { ...schema, ...readPropertyNesting(descriptor) };
+}
+
+function validates(descriptor: Obj, value: unknown): boolean {
+  try {
+    return new Validator(outputSchemaOf(descriptor) as never, "2020-12", false).validate(value).valid;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a tool name reads as a write: the write tools OAS-RUNTIME-011 reads, or a side-effect suffix. */
+function namesAWrite(tool: string): boolean {
+  return ARTIFACT_PARITY_WRITE_TOOLS.has(tool) || SIDE_EFFECT_PATTERNS.some((rx) => rx.test(tool));
+}
+
+/** Why one placed declaration is refused, or null. Fail closed: what cannot be proven read-only and non-waiting is refused. */
+function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | undefined, defaults: Record<string, unknown>): string | null {
+  const who = `node ${quoteId(at.key)}`;
+  const subtree = subtreeOf(node, at.scopes);
+  const inside = (comp: Obj) => (comp === node ? who : `node ${quoteId(comp.id)} inside ${who}`);
+  for (const { comp } of subtree) {
+    if (cinatraOf(comp)?.publishes === true) {
+      return `OPTIONAL_PUBLISHES: ${who} declares metadata.cinatra.optional, but ${comp === node ? "it" : `node ${quoteId(comp.id)} inside it`} declares publishes: true; a step that publishes or sends cannot be optional`;
+    }
+  }
+  if (cinatraOf(node)?.riskClass !== "read_only") {
+    return `OPTIONAL_NOT_READ_ONLY: ${who} declares metadata.cinatra.optional but not metadata.cinatra.riskClass "read_only"`;
+  }
+  for (const { comp, scopes } of subtree) {
+    const kind = comp.component_type;
+    const cinatra = cinatraOf(comp) ?? undefined;
+    if (typeof kind === "string" && INPUT_MESSAGE_KINDS.has(kind)) {
+      return `OPTIONAL_WAITS: ${inside(comp)} asks a person a question; an optional step never waits for a person`;
+    }
+    // The values the compile gives the step (oas-compiler.ts mergeParentLeafCinatra): an AgentNode's own
+    // metadata over its backing agent's; a FlowNode's own. A FlowNode's hitlOwnedBy is not read: the compile
+    // defaults it to "childAgent", and the questions of its subflow are read here directly.
+    if (kind === "AgentNode") {
+      const leaf = resolveHeldComponent(comp.agent, scopes);
+      const merged = mergeParentLeafCinatra(cinatra, (leaf ? cinatraOf(leaf) : null) ?? undefined);
+      if (merged.requiresApproval === true || merged.hitlOwnedBy === "childAgent") {
+        return `OPTIONAL_WAITS: ${inside(comp)} asks a person for approval or hands its questions to a child agent; an optional step never waits for a person`;
+      }
+    }
+    if (kind === "FlowNode" && (mergeParentLeafCinatra(cinatra, undefined).requiresApproval === true ||
+        (Array.isArray(cinatra?.gateSteps) && cinatra.gateSteps.length > 0))) {
+      return `OPTIONAL_WAITS: ${inside(comp)} asks a person for approval (requiresApproval or gateSteps); an optional step never waits for a person`;
+    }
+    if (kind === "TriggerWaitNode") return `OPTIONAL_WAITS: ${inside(comp)} waits for a trigger`;
+    if (readContextMarker(comp) !== null) return `OPTIONAL_WAITS: ${inside(comp)} is a context step`;
+  }
+  for (const { comp } of subtree) {
+    const kind = comp.component_type;
+    const cinatra = cinatraOf(comp);
+    if (cinatra && hasOwnKey(cinatra, "riskClass") && cinatra.riskClass !== "read_only") {
+      return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} declares a risk class other than "read_only"; an optional step only reads`;
+    }
+    if (typeof kind === "string" && (UNREADABLE_KINDS.has(kind) || kind.endsWith("Agent") ||
+        (kind !== "ApiNode" && (hasOwnKey(comp, "tools") || hasOwnKey(comp, "toolboxes"))))) {
+      return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is an agent or a tool step whose work this flow does not show, so it cannot be proven to only read`;
+    }
+    if (kind !== "ApiNode") continue;
+    if (readings === undefined) {
+      return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a call, and core's tool readings were not given to this check`;
+    }
+    if (isModelBridgeApiNode(comp)) {
+      const reading = readStepToolDeclaration(comp);
+      if (reading.kind !== "declared") {
+        return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a model step that declares no valid tool list (metadata.cinatra.tools); without one it gets the whole toolbox, so an optional model step lists its tools (an empty list is fine)`;
+      }
+      for (const tool of reading.tools) {
+        if (readings.outwardToolNames.has(tool)) {
+          return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} names a tool that acts outward (core's OUTWARD_EFFECT_TOOL_NAMES); an optional step only reads`;
+        }
+        const action = readings.modelToolAction(tool);
+        if (namesAWrite(tool) || action === undefined || !READ_ACTIONS.has(action)) {
+          return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} names a tool that core does not classify as a read; an optional step only reads`;
+        }
+      }
+      continue;
+    }
+    if (isHostPassthroughUrl(comp.url)) {
+      const data = isObj(comp.data) ? comp.data : null;
+      const tool = typeof data?.tool === "string" ? data.tool : null;
+      if (tool === null) return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a passthrough step whose tool cannot be read`;
+      if (readings.outwardToolNames.has(tool)) {
+        return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} names a tool that acts outward (core's OUTWARD_EFFECT_TOOL_NAMES); an optional step only reads`;
+      }
+      const action = readings.passthroughToolAction(tool);
+      if (namesAWrite(tool) || action === undefined || !READ_ACTIONS.has(action)) {
+        return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a passthrough step whose tool the passthrough route does not classify as a read; an optional step only reads`;
+      }
+      continue;
+    }
+    // The method in any letter case, as the creation review reads it and the HTTP client sends it.
+    const method = typeof comp.http_method === "string" ? comp.http_method.toUpperCase() : null;
+    if (method !== "GET") {
+      return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a call with a method other than GET; an optional step only reads`;
+    }
+  }
+  const control = Array.isArray(at.flow.control_flow_connections) ? at.flow.control_flow_connections : [];
+  const outgoing = control.filter((e) => isObj(e) && componentRefId(e.from_node) === at.key).length;
+  if (outgoing !== 1) {
+    return `OPTIONAL_NEXT_STEP: ${who} declares metadata.cinatra.optional and has ${outgoing} outgoing control edges; it needs exactly one, the normal next step the run goes on with`;
+  }
+  const outputs = outputsOf(node, at.scopes);
+  for (const [title, value] of Object.entries(defaults)) {
+    const schema = outputs.get(title);
+    if (!schema) return `OPTIONAL_DEFAULTS: ${who} declares a default for an output the step does not have`;
+    if (!validates(schema, value)) return `OPTIONAL_DEFAULTS: ${who} declares a default that does not validate against its output's schema`;
+  }
+  const data = Array.isArray(at.flow.data_flow_connections) ? at.flow.data_flow_connections : [];
+  for (const edge of data) {
+    if (!isObj(edge) || componentRefId(edge.source_node) !== at.key) continue;
+    if (typeof edge.source_output !== "string" || !hasOwnKey(defaults, edge.source_output)) {
+      return `OPTIONAL_DEFAULTS: ${who} has an output that a data edge reads and that has no declared default`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Reads and checks every optional-step declaration of a flow document. `steps`
+ * holds the declarations of the root flow's own nodes by node name: the steps
+ * the compiled approval policy lists. A declaration in a nested flow is checked
+ * the same way; no compiled step carries it.
+ */
+export function checkOptionalSteps(
+  document: unknown,
+  readings: OptionalStepToolReadings | undefined,
+): { ok: true; steps: Map<string, CompiledOptionalStep> } | { ok: false; error: string } {
+  const steps = new Map<string, CompiledOptionalStep>();
+  if (!isObj(document) || !declaresOptionalStep(document)) return { ok: true, steps };
+  const rootCinatra = cinatraOf(document);
+  if (rootCinatra && hasOwnKey(rootCinatra, "optional")) {
+    return { ok: false, error: "OPTIONAL_MISPLACED: the flow root declares metadata.cinatra.optional; declare it on the step that may fail" };
+  }
+  const declared: Array<{ node: Obj; label: string }> = [];
+  const collect = (value: unknown, label: string): void => {
+    if (Array.isArray(value)) return value.forEach((v) => collect(v, label));
+    if (!isObj(value)) return;
+    const cinatra = cinatraOf(value);
+    if (cinatra && hasOwnKey(cinatra, "optional") && value !== document && !declared.some((d) => d.node === value)) {
+      declared.push({ node: value, label });
+    }
+    for (const key of NESTING_KEYS) {
+      if (!hasOwnKey(value, key)) continue;
+      if (key === "$referenced_components" && isObj(value[key])) {
+        for (const [name, entry] of Object.entries(value[key] as Obj)) collect(entry, name);
+      } else collect(value[key], typeof value.id === "string" ? value.id : label);
+    }
+  };
+  collect(document, "");
+  const placed = placeNodes(document);
+  for (const { node, label } of declared) {
+    const who = `node ${quoteId(typeof node.id === "string" ? node.id : label)}`;
+    const shape = readShape(cinatraOf(node)!.optional);
+    if (!shape.ok) return { ok: false, error: `OPTIONAL_MALFORMED: ${who} declares metadata.cinatra.optional that ${shape.reason}` };
+    const places = placed.get(node) ?? [];
+    if (places.length === 0) {
+      return { ok: false, error: `OPTIONAL_MISPLACED: ${who} declares metadata.cinatra.optional but no flow lists it as a node` };
+    }
+    if (typeof node.component_type !== "string" || !OPTIONAL_STEP_KINDS.has(node.component_type)) {
+      return { ok: false, error: `OPTIONAL_MISPLACED: ${who} declares metadata.cinatra.optional, but only an ApiNode or a FlowNode can be an optional step (an AgentNode's child agent cannot be read from this flow)` };
+    }
+    for (const at of places) {
+      const error = judge(node, at, readings, shape.value.defaults);
+      if (error) return { ok: false, error };
+      if (at.root) steps.set(at.key, shape.value);
+    }
+  }
+  return { ok: true, steps };
 }

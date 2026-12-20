@@ -18,8 +18,8 @@ import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 //
 // A package the operator SUPPLIES — an archive they hold, or a repository they
 // point at — carries no registry attestation. Its two non-registry source types
-// (`local`, `github`) could not carry a digest over the delivered bytes at all:
-// `github` recorded a `resolvedSha` and `local` a `resolvedCommitOrTreeHash`,
+// (`local`, `git`) could not carry a digest over the delivered bytes at all:
+// `git` recorded a `resolvedSha` and `local` a `resolvedCommitOrTreeHash`,
 // and both of those are REVISION identifiers. A revision identifier answers
 // "which commit was this taken from"; it does NOT answer "are these the bytes
 // that were read, previewed and approved". Those are different questions, and
@@ -192,8 +192,10 @@ export async function computeContentDigest(
  * `local`  — an archive supplied by file. `path` names where the immutable
  *            snapshot was staged; it is NOT an identity (two uploads of the
  *            same bytes stage at two paths and share one `contentDigest`).
- * `github` — a repository, pinned to `resolvedSha`. The SHA says which commit
- *            was fetched; `contentDigest` says which bytes arrived.
+ * `git`    — a repository on a git host, pinned to `resolvedSha`. `host` names the
+ *            server the reader parsed the link from (a bare host name, with an
+ *            optional port); core writes no default for it. The SHA says which
+ *            commit was fetched; `contentDigest` says which bytes arrived.
  *
  * `contentDigest` is REQUIRED on both. A supplied source without one cannot be
  * driven through the install pipeline (see the host's supplied entry) — which is
@@ -208,7 +210,8 @@ export type SuppliedPackageProvenance =
       resolvedCommitOrTreeHash?: string;
     }
   | {
-      type: "github";
+      type: "git";
+      host: string;
       repo: string;
       ref: string;
       resolvedSha: string;
@@ -223,13 +226,45 @@ function nonEmpty(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
 
+/**
+ * The grammar of a source host (cinatra#5070): a lowercase DNS name with an
+ * optional port, never a scheme, a path or user info. A LITERAL MIRROR of
+ * `SOURCE_HOST_RE` in `packages/extensions/src/canonical-types.ts` (parity-tested
+ * there) and of the CLI's `HOST_RE` in `extension-source-hosts.mjs`.
+ */
+export const SOURCE_HOST_RE =
+  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?$/;
+
+/**
+ * The ONE canonical spelling of a source host (cinatra#5070): lower case, and the
+ * default https port dropped (`github.com:443` is `github.com`, as the URL parser
+ * reads it). Every writer of a host records this form and every reader that
+ * compares two hosts compares this form on both sides.
+ */
+export function canonicalSourceHost(host: string): string {
+  const lower = host.toLowerCase();
+  return lower.endsWith(":443") ? lower.slice(0, -4) : lower;
+}
+
+/** True when two recorded hosts name the same endpoint. */
+export function sameSourceHost(a: unknown, b: unknown): boolean {
+  return typeof a === "string" && typeof b === "string" && canonicalSourceHost(a) === canonicalSourceHost(b);
+}
+
+/** True for a bare host name a git source may carry. */
+export function isSourceHost(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 255 && SOURCE_HOST_RE.test(value);
+}
+
 /** Structural check for supplied provenance, digest grammar included. */
 export function isSuppliedPackageProvenance(value: unknown): value is SuppliedPackageProvenance {
   if (!value || typeof value !== "object") return false;
   const v = value as Record<string, unknown>;
   if (!isContentDigest(v.contentDigest)) return false;
   if (v.type === "local") return nonEmpty(v.path);
-  if (v.type === "github") return nonEmpty(v.repo) && nonEmpty(v.ref) && nonEmpty(v.resolvedSha);
+  if (v.type === "git") {
+    return isSourceHost(v.host) && nonEmpty(v.repo) && nonEmpty(v.ref) && nonEmpty(v.resolvedSha);
+  }
   return false;
 }
 

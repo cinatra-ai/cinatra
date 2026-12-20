@@ -1550,7 +1550,7 @@ async function buildProposalPackage(input: {
   if (!placement.ok) return { error: placement.error, code: placement.code };
   const oas = structuredClone(placement.oas) as Record<string, unknown>;
   const { validateOasAgentJson } = await import("../validate-agent-json");
-  const invalid = validateOasAgentJson(oas);
+  const invalid = validateOasAgentJson(oas, { toolReadings: await (await import("../validate-oas-runtime-invariants")).readOptionalStepToolReadingsFor(oas) });
   if (invalid.length > 0) return { error: `The flow is not valid: ${invalid.join("; ")}`, code: "proposal_build_failed" };
   stripLegacyOasCinatraKeys(oas);
   const { runDeterministicReview } = await import("./agent-source-review-checks");

@@ -1,0 +1,25 @@
+{
+  "note": "The reads of an agent's declarations in core's hold, and the pinned agents' declarations of a key the hold reads, on main when the check landed (cinatra#6475; see scripts/audit/extension-coupling-gates.md). Each is the publishing step an agent's author declares, which the automatic confirmation replaces: cinatra#6472 removes the steps from the pinned agents and core's code that exists only for them. This list only shrinks: an item not on it fails, a listed item that is gone fails until its entry is removed, and against the base branch a new entry fails. In holdReads, key is the agent key the read stands for (a template field compiled from the flow names the flow key).",
+  "holdReads": [
+    {"file": "packages/agents/src/publish-decision-actions.ts", "read": "cinatra.publishes", "key": "publishes", "issue": "cinatra#6472"},
+    {"file": "packages/agents/src/publish-decision-actions.ts", "read": "template.publishRows", "key": "publishRows", "issue": "cinatra#6472"},
+    {"file": "packages/agents/src/publish-decision-actions.ts", "read": "template.publishingSteps", "key": "publishes", "issue": "cinatra#6472"},
+    {"file": "packages/agents/src/publish-decision-card-core.ts", "read": "template.publishRows", "key": "publishRows", "issue": "cinatra#6472"}
+  ],
+  "agents": [
+    {"pack": "@cinatra-ai/blog-linkedin-publish-agent", "file": "cinatra/oas.json", "key": "publishRows", "issue": "cinatra#6472"},
+    {"pack": "@cinatra-ai/blog-linkedin-publish-agent", "file": "cinatra/oas.json", "key": "publishes", "issue": "cinatra#6472"},
+    {"pack": "@cinatra-ai/blog-pipeline-agent", "file": "cinatra/oas.json", "key": "publishes", "issue": "cinatra#6472"},
+    {"pack": "@cinatra-ai/blog-wordpress-publish-agent", "file": "cinatra/oas.json", "key": "publishRows", "issue": "cinatra#6472"},
+    {"pack": "@cinatra-ai/blog-wordpress-publish-agent", "file": "cinatra/oas.json", "key": "publishes", "issue": "cinatra#6472"},
+    {"pack": "@cinatra-ai/drupal-agent", "file": "cinatra/oas.json", "key": "publishRows", "issue": "cinatra#6472"},
+    {"pack": "@cinatra-ai/drupal-agent", "file": "cinatra/oas.json", "key": "publishes", "issue": "cinatra#6472"},
+    {"pack": "@cinatra-ai/email-delivery-agent", "file": "cinatra/oas.json", "key": "publishRows", "issue": "cinatra#6472"},
+    {"pack": "@cinatra-ai/email-delivery-agent", "file": "cinatra/oas.json", "key": "publishes", "issue": "cinatra#6472"},
+    {"pack": "@cinatra-ai/email-drafting-agent", "file": "cinatra/oas.json", "key": "publishes", "issue": "cinatra#6472"},
+    {"pack": "@cinatra-ai/email-outreach-agent", "file": "cinatra/oas.json", "key": "publishRows", "issue": "cinatra#6472"},
+    {"pack": "@cinatra-ai/email-outreach-agent", "file": "cinatra/oas.json", "key": "publishes", "issue": "cinatra#6472"},
+    {"pack": "@cinatra-ai/email-test-delivery-agent", "file": "cinatra/oas.json", "key": "publishRows", "issue": "cinatra#6472"},
+    {"pack": "@cinatra-ai/email-test-delivery-agent", "file": "cinatra/oas.json", "key": "publishes", "issue": "cinatra#6472"}
+  ]
+}
