@@ -6226,6 +6226,191 @@ describe("core/extension border — vendor-short-name-call-in-core", () => {
   });
 });
 
+// cinatra#5481, stage 6: `vendor-short-name-key-in-core` (a vendor short name as a key of an object
+// literal that is a lookup table, in a core file of any source kind). Made-up vendors and ports only; a
+// missing function shows as a line of the compared list, so on a tree without the reading every case
+// fails by assertion.
+describe("core/extension border — vendor-short-name-key-in-core", () => {
+  const RULE = "vendor-short-name-key-in-core";
+  type Vendor = { packages: string[]; host: string };
+  type Scan = (input: {
+    file: string;
+    text: string;
+    vendors: Map<string, Vendor>;
+    portNames?: Set<string>;
+    shortNames?: Map<string, string[]>;
+  }) => Finding[];
+  const g = gate as unknown as { scanVendorObjectKeys?: Scan };
+  const VENDORS = new Map<string, Vendor>([
+    ["quill", { packages: ["@example-org/quill-connector"], host: "api.quill.dev" }],
+    ["relay", { packages: ["@example-org/relay-connector"], host: "api.relay.dev" }],
+  ]);
+  // "relay" is a short name and, here, a host port name too.
+  const PORTS = new Set(["relay", "settings"]);
+  const read = (text: string, file = "src/lib/x.ts", shortNames?: Map<string, string[]>): string[] => {
+    if (!g.scanVendorObjectKeys) return ["not a function"];
+    return g
+      .scanVendorObjectKeys({ file, text, vendors: VENDORS, portNames: PORTS, ...(shortNames ? { shortNames } : {}) })
+      .map((f) => `${f.rule} ${f.line} ${f.detail}`);
+  };
+
+  it("refuses a short name as a key of a table whose declared key type is string or an identity type", () => {
+    const text = [
+      "type LlmProvider = string;",
+      'export const A: Record<string, string[]> = { quill: ["secretKey"] };',
+      "export const B: Partial<Record<LlmProvider, number>> = { quill: 1 };",
+      'export const C: Readonly<Record<string, string>> = Object.freeze({ quill: "container" });',
+      "export const D: { [connectorId: string]: number } = { quill: 1 };",
+      "export const E = { quill: 1 } as Record<string, number>;",
+      "export const F = { quill: 1 } satisfies Partial<Record<string, number>>;",
+      "export class G { private readonly table: Record<string, number> = { quill: 1 }; }",
+      "export const H = (): unknown => ({ quill: 1 }) as Record<string, number>;",
+      "export const I: Record<string | number, number> = { quill: 1 };",
+      "export const J: Required<Record<string, number>> = { quill: 1 };",
+      "export const K = <Record<string, number>>{ quill: 1 };",
+      "export const L: { [n: number]: number; [provider: string]: number } = { quill: 1 };",
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 2 quill vs A (object key)`,
+      `${RULE} 3 quill vs B (object key)`,
+      `${RULE} 4 quill vs C (object key)`,
+      `${RULE} 5 quill vs D (object key)`,
+      `${RULE} 6 quill vs E (object key)`,
+      `${RULE} 7 quill vs F (object key)`,
+      `${RULE} 8 quill vs table (object key)`,
+      `${RULE} 9 quill vs Record<string,number> (object key)`,
+      `${RULE} 10 quill vs I (object key)`,
+      `${RULE} 11 quill vs J (object key)`,
+      `${RULE} 12 quill vs K (object key)`,
+      `${RULE} 13 quill vs L (object key)`,
+    ]);
+    // The same in every typed source kind.
+    for (const file of ["src/app/x/page.tsx", "src/lib/x.mts", "src/lib/x.cts"]) {
+      expect([file, ...read("export const A: Record<string, number> = { quill: 1 };", file)]).toEqual([file, `${RULE} 1 quill vs A (object key)`]);
+    }
+  });
+
+  it("reads every written key spelling, one finding per key", () => {
+    const text = [
+      "const quill = 1;",
+      "export const A: Record<string, unknown> = {",
+      "  quill,",
+      '  "relay": 2,',
+      '  ["quill"]: 3,',
+      "  quill() { return 4; },",
+      "  get relay() { return 5; },",
+      "  set quill(v: number) { void v; },",
+      "  other: 6,",
+      "};",
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 3 quill vs A (object key)`,
+      `${RULE} 4 relay vs A (object key)`,
+      `${RULE} 5 quill vs A (object key) (occurrence 2)`,
+      `${RULE} 6 quill vs A (object key) (occurrence 3)`,
+      `${RULE} 7 relay vs A (object key) (occurrence 2)`,
+      `${RULE} 8 quill vs A (object key) (occurrence 4)`,
+    ]);
+  });
+
+  it("refuses a short name as a key of an object without a declared table type that its file looks up by a computed key, in every source kind", () => {
+    // Plain JavaScript, so the same text parses in every kind.
+    const text = [
+      "const LABELS = { quill: 1, local: 2 };",
+      "export const a = (id) => LABELS[id];",
+      "const ICONS = Object.freeze({ quill: 1 });",
+      "export const b = (o) => ICONS?.[o.connectorId];",
+      "export class C { table = { quill: 1 }; get(id) { return this.table[id]; } }",
+      "export class D { #table = { quill: 1 }; get(id) { return (() => this.#table?.[id])(); } }",
+    ].join("\n");
+    const lines = [
+      `${RULE} 1 quill vs LABELS (object key)`,
+      `${RULE} 3 quill vs ICONS (object key)`,
+      `${RULE} 5 quill vs table (object key)`,
+      `${RULE} 6 quill vs #table (object key)`,
+    ];
+    for (const file of ["src/lib/x.ts", "src/app/x/page.tsx", "src/lib/x.mts", "src/lib/x.cts", "src/lib/x.js", "src/lib/x.mjs", "src/lib/x.cjs", "src/app/x/page.jsx"]) {
+      expect([file, ...read(text, file)]).toEqual([file, ...lines]);
+    }
+  });
+
+  it("passes the neighbours: core's own key types, values in place, objects not looked up, literal and tag lookups, port tables, closed sets", () => {
+    const text = [
+      'type ShareNetwork = "quill" | "mail";',
+      "type HostPortName = string;",
+      'export const a: Record<ShareNetwork, string> = { quill: "q", mail: "m" };',
+      "export const b: Readonly<Record<HostPortName, number>> = { relay: 1, settings: 2 };",
+      "export const c = { quill: 1 };",
+      "export const d = { quill: 1 } as const;",
+      "const e = { quill: 1 };",
+      'export const e1 = e["local"];',
+      "const f = { quill: 1, local: 2 };",
+      "export const f1 = (source: { type: string }) => f[source.type];",
+      "const ports = { relay: () => 1, settings: () => 2 };",
+      "export const p = (port: string) => ports[port];",
+      "export const g = (register: (o: object) => void) => register({ quill: 1 });",
+      "export const h = () => ({ quill: 1 });",
+      "export const i: Record<string, number> = { local: 1 };",
+      "export const j: Record<string, { quill: number }> = { local: { quill: 1 } };",
+      "export const k = (o: Record<string, number>) => { const { quill } = o; return quill; };",
+      "// export const l: Record<string, number> = { quill: 1 };",
+      "export const m = 'export const n: Record<string, number> = { quill: 1 };';",
+      "export const n: Record<string, number> = { [String(1)]: 1, [`quill${1}`]: 2 };",
+      // A name that a parameter or a local shadows reads that parameter or local, not the table.
+      "export const q = { quill: 1 };",
+      "export const q1 = (q: Record<string, number>, id: string) => q[id];",
+      "export const q2 = (id: string) => { const q = {} as Record<string, number>; return q[id]; };",
+      // A class property is read through `this` of its own class only.
+      "export class R { table = { quill: 1 }; get(id: string) { const table: Record<string, number> = {}; return table[id]; } }",
+      "export class S { table = { quill: 1 }; get(o: { table: Record<string, number> }, id: string) { return o.table[id]; } }",
+      "export class T { table = { quill: 1 }; get(id: string) { return function (this: { table: Record<string, number> }) { return this.table[id]; }; } }",
+      "export class U { table = { quill: 1 }; other = { local: 1 }; get(id: string) { return this.other[id as 'local']; } }",
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+    // A closed set of two or more short names of two or more packs stays with its rule.
+    const shortNames = new Map([["quill", ["@example-org/quill-connector"]], ["relay", ["@example-org/relay-connector"]]]);
+    expect(read("export const s: Record<string, number> = { quill: 1, relay: 2 };", "src/lib/x.ts", shortNames)).toEqual([]);
+    // A port name is a key of a looked-up table only where no table type is declared.
+    expect(read("export const t: Record<string, number> = { relay: 1 };")).toEqual([`${RULE} 1 relay vs t (object key)`]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/x.ts::quill vs A (object key)";
+    const e = (key: string) => ({ rule: RULE, key, reason: "a standing test recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then a new row is refused", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [], [e(KEY)]);
+      expect(grew.ok).toBe(false);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY}`]);
+    });
+
+    it("the real tree: the ledger lists the rule and records exactly its findings, each with its removing issue", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const key = (f: Finding) => `${f.file}::${f.detail}`;
+      const found = r.findings.filter((f) => f.rule === RULE).map(key).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(RULE);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+ removes it\.$/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
+    }, 60_000);
+  });
+});
+
 // cinatra#5360, stage 1: `pack-identity-outside-product-roots`. The identity readings, unchanged, also
 // read the root code files (next.config.*, vitest.config.* and the rest), the code files under
 // migrations/core/ and the JSON files under docker/. On a tree without the reading every case fails by
