@@ -638,6 +638,9 @@ export function viaHostHandler(name: string): PassthroughToolClassification {
 }
 
 export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolClassification> = {
+  // cinatra#6322: the route's own branch (fileAuthorRunProposal) calls the host propose handler, for a run of the
+  // agent-author role only, with the text the person released on the step's publish card.
+  agent_creation_request_propose: viaHostHandler("agent_creation_request_propose"),
   agent_run_hitl_prompts_exclude: viaHostHandler("agent_run_hitl_prompts_exclude"),
   agent_run_hitl_prompts_list: viaHostHandler("agent_run_hitl_prompts_list"),
   artifact_content_read:   { resourceType: "artifact",  action: "read",    status: "passthrough_route" },
