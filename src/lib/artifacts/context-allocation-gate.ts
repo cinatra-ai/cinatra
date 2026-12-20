@@ -1,6 +1,9 @@
 import "server-only";
 
-import { readAgentContextSlotsFromOas } from "@cinatra-ai/extensions/agent-context-slots-reader";
+import {
+  readAgentContextSlotsFromOas,
+  type AgentContextSlot,
+} from "@cinatra-ai/extensions/agent-context-slots-reader";
 import {
   effectiveAssignmentScopes,
   resolveAssignmentScopeChain,
@@ -125,22 +128,29 @@ export function __clearContextAllocationGateCache(): void {
  * assigned skills take (project, user, teams, organization, workspace), so a
  * run reads the assignments of its own scopes and never another scope's.
  * A read that throws fails the planning, like a resolver fault does.
+ *
+ * Each slot's answer is the assigned artifacts in PRECEDENCE order, as a rank
+ * per artifact id (0 = first): the narrower scope first, and inside one scope
+ * the stored `position` the screen wrote (the store reads `position`, then
+ * `artifact_id`). An artifact assigned at two scopes keeps its narrowest rank.
+ * The planner cuts `maxItems` by this rank, so the assignments a person put
+ * first are the ones a bounded slot keeps.
  */
 async function readAssignedArtifactsBySlot(
   agentPackageName: string,
   assignmentScope: AssignmentScopeChainInput,
-): Promise<Map<string, Set<string>>> {
+): Promise<Map<string, Map<string, number>>> {
   const { snapshot } = resolveAssignmentScopeChain(assignmentScope);
-  const bySlot = new Map<string, Set<string>>();
+  const bySlot = new Map<string, Map<string, number>>();
   for (const { layer, scopeId } of effectiveAssignmentScopes(snapshot)) {
     const rows = await readAssignedContextForAgentScope(agentPackageName, {
       scopeKind: layer,
       scopeId: layer === "workspace" ? WORKSPACE_SCOPE_SENTINEL : scopeId,
     });
     for (const row of rows) {
-      const ids = bySlot.get(row.slotId) ?? new Set<string>();
-      ids.add(row.artifactId);
-      bySlot.set(row.slotId, ids);
+      const ranks = bySlot.get(row.slotId) ?? new Map<string, number>();
+      if (!ranks.has(row.artifactId)) ranks.set(row.artifactId, ranks.size);
+      bySlot.set(row.slotId, ranks);
     }
   }
   return bySlot;
@@ -188,20 +198,22 @@ export async function planAllocationForGate(
     const assigned =
       slots.length > 0
         ? await readAssignedArtifactsBySlot(input.trustedSlotPackageName, input.assignmentScope)
-        : new Map<string, Set<string>>();
+        : new Map<string, Map<string, number>>();
     const planned: PlannerSlotInput[] = [];
     for (const slot of slots) {
-      const assignedIds = assigned.get(slot.slotId);
-      const candidates = await resolveCandidates({
-        actor: input.actor,
-        // An override slot's resolver keeps only its narrowest tier, which
-        // would drop an artifact a person assigned from a broader one before
-        // the planner sees it. The planner applies the override itself, after
-        // the assigned layer is placed first, so a slot that carries an
-        // assignment hands it the whole pool.
-        slot: assignedIds && slot.resolutionMode === "override"
+      const assignedOrder = assigned.get(slot.slotId);
+      // An override slot's resolver keeps only its narrowest tier, which
+      // would drop an artifact a person assigned from a broader one before
+      // the planner sees it. The planner applies the override itself, after
+      // the assigned layer is placed first, so a slot that carries an
+      // assignment hands it the whole pool.
+      const resolverSlot: AgentContextSlot =
+        assignedOrder && slot.resolutionMode === "override"
           ? { ...slot, resolutionMode: "accumulate" }
-          : slot,
+          : slot;
+      const candidates: PlannerCandidate[] = await resolveCandidates({
+        actor: input.actor,
+        slot: resolverSlot,
         projectId: input.projectId,
         // THE POOL, NOT THE SLOT'S OWN CUT. Each slot's resolver trims to
         // `maxItems` for the per-slot contract the resolve route serves, and
@@ -212,18 +224,35 @@ export async function planAllocationForGate(
         // after the merge and the dedupe, which is the order the rules state.
         applyMaxItems: false,
       });
+      // A PROJECT run's resolver reads that project's artifacts only. The
+      // screen lets a person assign an artifact bound to no project at the
+      // project, organization or workspace scope (`artifactFitsScopeProject`),
+      // so for such a run the unbound artifacts are resolved too, through the
+      // same resolver and the same actor, and only the ASSIGNED ones join the
+      // pool. Ambient discovery for a project run stays what it was.
+      if (assignedOrder && input.projectId !== undefined) {
+        const unbound = await resolveCandidates({
+          actor: input.actor,
+          slot: resolverSlot,
+          projectId: undefined,
+          applyMaxItems: false,
+        });
+        candidates.push(...unbound.filter((c) => assignedOrder.has(c.artifactId)));
+      }
       // THE ASSIGNED LAYER (cinatra#6458). A candidate whose artifact a person
       // assigned to this slot, for a scope this run belongs to, enters the
       // planner as `assigned`, which places it above everything the resolver
-      // merely discovered. Only a candidate the resolver returned can be
-      // tagged: the assignment never widens what the run's actor may read.
+      // merely discovered, in the assignment's own precedence. Only a
+      // candidate the resolver returned for the run's actor can be tagged: an
+      // assignment never adds an artifact that actor cannot read.
       planned.push({
         slot,
-        candidates: assignedIds
+        candidates: assignedOrder
           ? candidates.map((c): PlannerCandidate =>
-              assignedIds.has(c.artifactId) ? { ...c, layer: "assigned" } : c,
+              assignedOrder.has(c.artifactId) ? { ...c, layer: "assigned" } : c,
             )
           : candidates,
+        ...(assignedOrder ? { assignedOrder } : {}),
       });
     }
     const allocation = planContextAllocation(planned);
