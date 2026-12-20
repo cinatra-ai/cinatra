@@ -4,7 +4,7 @@
  *  - installSkillPackageFromGitHub clones at the resolved tree sha when a
  *    ref is supplied (annotated tag, lightweight tag, branch)
  *
- * The tests fully mock Octokit and the store layer — no network, no DB.
+ * The tests fully mock the connector repository client and the store layer — no network, no DB.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
@@ -12,6 +12,10 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+// Before the fix core asked the connector for a token (getAccessToken) and
+// built its own client; the connector mock here offers only the repository
+// client, so the earlier code fails at that call.
+// red-first-expect: client.getAccessToken is not a
 vi.mock("server-only", () => ({}));
 
 const {
@@ -51,22 +55,17 @@ const {
 
 vi.mock("@/lib/connector-client-providers", () => ({
   requireGitHubConnectionClient: () => ({
-    getAccessToken: getGitHubAccessTokenMock,
+    openRepositoryClient: vi.fn(async () => ({ client: octokitInstance, connection: {}, repository: null })),
     getStatus: vi.fn(),
     getOAuthSettings: getGitHubOAuthSettingsMock,
   }),
   resolveGitHubConnectionClient: () => ({
-    getAccessToken: getGitHubAccessTokenMock,
+    openRepositoryClient: vi.fn(async () => ({ client: octokitInstance, connection: {}, repository: null })),
     getStatus: vi.fn(),
     getOAuthSettings: getGitHubOAuthSettingsMock,
   }),
 }));
 
-vi.mock("octokit", () => ({
-  Octokit: function MockOctokit() {
-    return octokitInstance;
-  },
-}));
 
 vi.mock("./skills-store", () => ({
   upsertRepositoryBackedSkillPackage: upsertMock,

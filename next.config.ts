@@ -359,12 +359,6 @@ const nextConfig: NextConfig = {
     // keeps them out of the Turbopack module graph entirely.
     "bullmq",
     "ioredis",
-    // Octokit (GitHub SDK) is imported by @cinatra-ai/skills/github.ts for repo cloning.
-    // It resolves to 27 sub-packages (@octokit/*). Externalizing it prevents Turbopack
-    // from walking the full @octokit/* tree when compiling any route that imports skills.
-    "octokit",
-    "@octokit/core",
-    "@octokit/app",
     // fflate is used by @cinatra-ai/skills/github.ts to unzip downloaded archives.
     // It contains compiled WASM and large binary blobs that Turbopack should never bundle.
     "fflate",

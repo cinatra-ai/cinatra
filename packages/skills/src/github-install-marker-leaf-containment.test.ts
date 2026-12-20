@@ -12,7 +12,7 @@
  * `isEntryContainedInBase` leaf check now skips the symlinked-out marker, so
  * the guard fails closed into the "no provenance marker" refusal.
  *
- * The marker read happens BEFORE the clone, so the Octokit network surface is
+ * The marker read happens BEFORE the clone, so the repository client network surface is
  * never reached — we only need `getGitHubOctokit` to resolve, then assert the
  * function REFUSES (does not follow the symlink and proceed).
  */
@@ -34,27 +34,25 @@ const outsideDir = path.join(tmpBase, "outside");
 mkdirSync(skillsRoot, { recursive: true });
 mkdirSync(outsideDir, { recursive: true });
 
+// Before the fix core asked the connector for a token (getAccessToken) and
+// built its own client; the connector mock here offers only the repository
+// client, so the earlier code fails at that call.
+// red-first-expect: client.getAccessToken is not a
 vi.mock("server-only", () => ({}));
 
 vi.mock("@/lib/connector-client-providers", () => ({
   requireGitHubConnectionClient: () => ({
-    getAccessToken: vi.fn(async () => ({ accessToken: "ghp_test", connection: {} })),
+    openRepositoryClient: vi.fn(async () => ({ client: {}, connection: {}, repository: null })),
     getStatus: vi.fn(),
     getOAuthSettings: vi.fn(async () => ({ selectedRepositoryFullName: null })),
   }),
   resolveGitHubConnectionClient: () => ({
-    getAccessToken: vi.fn(async () => ({ accessToken: "ghp_test", connection: {} })),
+    openRepositoryClient: vi.fn(async () => ({ client: {}, connection: {}, repository: null })),
     getStatus: vi.fn(),
     getOAuthSettings: vi.fn(async () => ({ selectedRepositoryFullName: null })),
   }),
 }));
 
-vi.mock("octokit", () => ({
-  Octokit: function MockOctokit() {
-    // The marker collision-check throws before any octokit call in these tests.
-    return {};
-  },
-}));
 
 vi.mock("./skills-store", () => ({
   upsertRepositoryBackedSkillPackage: vi.fn(),
