@@ -191,7 +191,7 @@ export const GENERATED_EXTENSION_CONSUMES_DECLARATIONS: Record<string, { readonl
   "@cinatra-ai/email-artifacts": {},
   "@cinatra-ai/email-body-matcher-skill": {},
   "@cinatra-ai/email-connector": {"consumes":[]},
-  "@cinatra-ai/email-delivery-agent": {"consumes":[{"primitive":"email_send","requirement":"required"},{"primitive":"run_decision_items_used","requirement":"required"}]},
+  "@cinatra-ai/email-delivery-agent": {"consumes":[{"primitive":"email_send","requirement":"required"},{"primitive":"run_decision_items_used","requirement":"required"},{"primitive":"email_sender_addresses_list","requirement":"required"}]},
   "@cinatra-ai/email-drafting-agent": {"consumes":[]},
   "@cinatra-ai/email-follow-up-agent": {"consumes":[]},
   "@cinatra-ai/email-outreach-agent": {"consumes":[{"primitive":"crm_list_search","requirement":"required"},{"primitive":"email_send","requirement":"required"},{"primitive":"run_decision_items_used","requirement":"required"}]},

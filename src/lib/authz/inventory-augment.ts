@@ -308,6 +308,11 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
 
   // ───── email ─────
   email_send: { resourceType: "connector_instance", action: "execute", status: "enforced" },
+  // The email connector's read of the addresses the acting person may send
+  // from (cinatra#6461), called by a step of an agent's own flow: the same
+  // coarse class as the other send-as lists (gmail_aliases_list,
+  // email_sender_identities_list): connector_instance/list.
+  email_sender_addresses_list: { resourceType: "connector_instance", action: "list", status: "enforced" },
   // Run-scoped drafts-review persist (#1959) — writes the reviewed per-recipient
   // edits onto the run's own draft-bundle object under respondToHitl (update-tier)
   // run authz; run + declaring package + actor are context-derived.

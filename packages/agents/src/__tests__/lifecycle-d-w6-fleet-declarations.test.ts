@@ -309,11 +309,13 @@ describe("acceptance 2 — the delivery agent's consumer edge on the body kind",
   });
 
   // The send waits on the publish card, not on a screen of its own
-  // (email-delivery-agent#52, #60): the flow has no pause and names none.
-  it("the delivery agent declares no send screen, and its flow has no pause", () => {
+  // (email-delivery-agent#52, #60): the flow names no screen. Its one pause is
+  // the choice of the sending address, asked only when the calling agent hands
+  // in no sender and drawn from the choice it declares (cinatra#6461).
+  it("the delivery agent declares no send screen, and its one pause is the sender choice", () => {
     const a = agent("email-delivery-agent");
     expect(a.declaredPauses).toEqual([]);
-    expect(a.approvalNodes).toBe(0);
+    expect(a.approvalNodes).toBe(1);
   });
 });
 

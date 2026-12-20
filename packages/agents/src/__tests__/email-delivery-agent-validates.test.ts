@@ -26,10 +26,14 @@ describe("email-delivery-agent OAS — the pinned flow validates", () => {
     expect(errors).toEqual([]);
   });
 
-  it("the pinned flow has no gate of its own: the send waits on the publish card", () => {
-    const refs = oas.$referenced_components as Record<string, { component_type?: string }>;
+  // cinatra#6461: the flow's one input step is its own choice of the sending
+  // address, asked only when the calling agent hands in no sender; the send
+  // still waits on the publish card, not on a gate of the flow.
+  it("the pinned flow's one gate is the sender choice: the send waits on the publish card", () => {
+    const refs = oas.$referenced_components as Record<string, { component_type?: string; metadata?: { cinatra?: { choice?: { rowsFrom?: string } } } }>;
     const gates = Object.keys(refs).filter((id) => refs[id].component_type === "InputMessageNode");
-    expect(gates).toEqual([]);
+    expect(gates).toEqual(["sender_gate"]);
+    expect(refs.sender_gate?.metadata?.cinatra?.choice?.rowsFrom).toBe("senders");
     expect(refs.send?.component_type).toBe("ApiNode");
   });
 });
