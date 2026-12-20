@@ -19,7 +19,7 @@
  * use of a decision, one winner, a refusal that writes nothing) is the store's, tested with the store; the real send
  * handler's order is tested in packages/agents (campaign-test-send-plan-4150.test.ts).
  */
-// red-first-expect: expected 200 to be 403
+// red-first-expect: expected [ 'email_test_delivery_run_send' ] to deeply equal
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
 
@@ -56,6 +56,8 @@ const h = vi.hoisted(() => {
     /** Whether the registry's send handler carries the mark. */
     markSend: true,
     observed: [] as string[],
+    /** cinatra#6322: the author run's proposal filer, as the route hands it the call. */
+    filed: [] as Array<Record<string, unknown>>,
   };
 });
 
@@ -71,6 +73,10 @@ vi.mock("@cinatra-ai/agents", () => ({
   },
   readAgentRunById: h.readAgentRunById,
   readAgentRunByContextId: h.readAgentRunByContextId,
+  fileAuthorRunProposal: async (input: Record<string, unknown>) => {
+    h.filed.push(input);
+    return { ok: true, result: { requestId: "req-1", status: "proposed", packageName: "@example-org/x-agent" } };
+  },
 }));
 vi.mock("@cinatra-ai/agents/store", () => ({
   RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,
@@ -150,6 +156,11 @@ vi.mock("@/lib/primitive-handlers", async () => {
   return {
     collectAllPrimitiveHandlers: async () => ({
       email_test_delivery_run_send: h.markSend ? marked : unmarked,
+      // cinatra#6322: the registered propose handler, unmarked. The route never calls it for this tool.
+      agent_creation_request_propose: async () => {
+        h.observed.push("agent_creation_request_propose");
+        return { ok: true };
+      },
       // A call that does not send.
       trigger_config_set: async () => {
         h.observed.push("trigger_config_set");
@@ -169,6 +180,7 @@ const ATTEMPT = "attempt-1";
 const DECISION = "decision-2";
 const RUN = { id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: null };
 const SEND = "email_test_delivery_run_send";
+const PROPOSE = "agent_creation_request_propose";
 const NOT_SENDING = "trigger_config_set";
 const PLAN = JSON.stringify({ campaignId: "campaign-1", recipientEmail: "tester@example.test", drafts: [] });
 const SOURCE = { sourceSha256: "b".repeat(64), executedSourceSha256: "c".repeat(64), declarationSourceSha256: "d".repeat(64) };
@@ -229,6 +241,7 @@ beforeEach(() => {
   h.failNextSend = false;
   h.markSend = true;
   h.observed.length = 0;
+  h.filed.length = 0;
   h.readAgentRunById.mockReset().mockResolvedValue(RUN);
   h.readAgentRunByContextId.mockReset().mockImplementation(async (ctx: string) => (ctx === CTX ? RUN : null));
   h.resolveLatestWayflowGateTaskId.mockReset().mockResolvedValue(null);
@@ -343,7 +356,6 @@ describe("a sending call on the passthrough uses up its released decision once",
 
   // Two identical calls of one gate submission at once: the one whose use is refused as already made is answered from
   // that submission's record (its twin's send), never refused; one mail goes out.
-  // red-first-expect: expected [] to have a length of 1 but got +0
   it("two identical calls of one submission at once: one sends, the other gets that submission's answer", async () => {
     // The first call's use waits until its twin has used the release and sent; it is then refused as already made.
     h.consumeGate = async (n) => { if (n === 1) await vi.waitFor(() => expect(h.sends).toHaveLength(1)); };
@@ -384,7 +396,6 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(h.sends).toHaveLength(1);
   });
 
-  // red-first-pin: every tool of the route's own allow list (its two spread tool sets are mocked empty here) that the outward tool list names is the test send
   it("every tool of the route's own allow list (its two spread tool sets are mocked empty here) that the outward tool list names is the test send", async () => {
     const res = await call("not_a_passthrough_tool", "gate-task-1", {});
     expect(res.status).toBe(403);
@@ -393,6 +404,16 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(allowed).toContain(NOT_SENDING);
     // A new sending tool on this road must be added here, and its release is then used up by the route before it
     // runs, or by its handler when the handler carries the mark (see packages/agents for the test send's mark).
-    expect(allowed.filter((name) => OUTWARD_EFFECT_TOOL_NAMES.has(name))).toEqual([SEND]);
+    // cinatra#6322: the author run's proposal is the second; its release is used up by the route.
+    expect(allowed.filter((name) => OUTWARD_EFFECT_TOOL_NAMES.has(name)).sort()).toEqual([PROPOSE, SEND].sort());
+  });
+
+  it("cinatra#6322: the author run's proposal files nothing when no publishing step governs the call", async () => {
+    h.claimedDecision = null;
+    const res = await call(PROPOSE, "gate-task-1", { draft: "{}" });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "proposal_needs_a_released_decision" });
+    expect(h.consumed).toHaveLength(0);
+    expect(h.filed).toHaveLength(0);
   });
 });

@@ -42,6 +42,8 @@ describe("the allowlist reader over this tree's own route", () => {
   it("returns exactly the twenty-seven names the passthrough carries", () => {
     const allowlist = readPassthroughAllowlist(REPO_ROOT);
     expect([...allowlist].sort()).toEqual([
+      // cinatra#6322: the author agent's proposal, filed from its publishing step.
+      "agent_creation_request_propose",
       "agent_run_hitl_prompts_exclude",
       "agent_run_hitl_prompts_list",
       "artifact_content_read",
@@ -172,7 +174,6 @@ describe("collectPassthroughHostTools: the URL forms of a passthrough step", () 
     $referenced_components: { a: { ...passthroughNode("form_step", data), url } },
   });
 
-  // red-first-expect: expected true to be false
   it("isPassthroughUrl answers yes for the exact form of the shared table and no for every other", () => {
     expect(EXACT_PASSTHROUGH_URL).toBe("{{CINATRA_BASE_URL}}/api/agents/passthrough");
     expect(check.isPassthroughUrl(EXACT_PASSTHROUGH_URL)).toBe(true);
@@ -211,7 +212,6 @@ describe("the product and the check read every URL form of the shared table alik
     for (const url of ALL_FORMS) expect(isHostPassthroughUrl(url), JSON.stringify(url)).toBe(url === EXACT_PASSTHROUGH_URL);
   });
 
-  // red-first-expect: expected true to be false
   it("the pin-advance check answers as the product does for every form of the shared table", async () => {
     const { isHostPassthroughUrl } = await loadProduct();
     for (const url of ALL_FORMS) expect(check.isPassthroughUrl(url), JSON.stringify(url)).toBe(isHostPassthroughUrl(url));
