@@ -228,6 +228,75 @@ export function getEffectiveExtensionMcpTool(name: string): { packageName: strin
   return pkg ? { packageName: pkg } : undefined;
 }
 
+// ---------------------------------------------------------------------------
+// THE ACCESS CLASS OF AN EXTENSION TOOL (cinatra#5365). A tool an extension
+// registers through `ctx.mcp.registerTool` is in no host table, so the boundary
+// takes its class from the registration itself, and core names no extension
+// tool to classify it:
+//
+//   - its MCP markings: `annotations.readOnlyHint: true` gives `read`; any other
+//     value, an absent or an unreadable marking gives `execute`;
+//   - a class the registration declares in `access` (`read`, `list`, `execute`
+//     or `admin`) is taken only when it is not looser than its markings:
+//     `list` and `read` only on a read-only-marked tool (`list` for a tool that
+//     enumerates), `execute` and `admin` always. A looser or unreadable value
+//     is ignored and the markings decide.
+// ---------------------------------------------------------------------------
+
+export type ExtensionToolAccessClass = "read" | "list" | "execute" | "admin";
+
+const ACCESS_RANK: Record<ExtensionToolAccessClass, number> = { read: 0, list: 0, execute: 1, admin: 2 };
+
+function readField(value: unknown, key: string): unknown {
+  try {
+    return value !== null && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The access class of one registration, from its markings and its declared class. Total: never throws. */
+export function deriveExtensionToolAccessClass(registration: unknown): ExtensionToolAccessClass {
+  const marked: ExtensionToolAccessClass =
+    readField(readField(registration, "annotations"), "readOnlyHint") === true ? "read" : "execute";
+  const declared = readField(registration, "access");
+  if (typeof declared !== "string" || !Object.hasOwn(ACCESS_RANK, declared)) return marked;
+  const declaredClass = declared as ExtensionToolAccessClass;
+  return ACCESS_RANK[declaredClass] >= ACCESS_RANK[marked] ? declaredClass : marked;
+}
+
+/**
+ * The access class of the EFFECTIVE extension tool `name` owned by
+ * `packageName`, read off the registration the registry holds for it.
+ * `execute` when the registry holds no registration of that package under that
+ * name (the class every extension tool had before its markings were read).
+ */
+export function effectiveExtensionToolAccessClass(name: string, packageName: string): ExtensionToolAccessClass {
+  const entry = extensionMcpRegistry.listAll().find((t) => t.name === name && t.packageName === packageName);
+  return entry ? deriveExtensionToolAccessClass(entry) : "execute";
+}
+
+/**
+ * The chat declarations of the tools one installed package version registered:
+ * every tool of `packageName`, registered at exactly `resolvedVersion`, that
+ * declares a chat class (`read`, `discovery` or `dispatch`). A tool without a
+ * declared chat class, one that declines chat (`none`) and an unversioned or
+ * other-version registration give nothing (cinatra#5365).
+ */
+export function installedExtensionChatDeclarations(
+  packageName: string,
+  resolvedVersion: string,
+): { ownerPackage: string; resolvedVersion: string; primitiveName: string; declaredClass: "read" | "discovery" | "dispatch" }[] {
+  const out: { ownerPackage: string; resolvedVersion: string; primitiveName: string; declaredClass: "read" | "discovery" | "dispatch" }[] = [];
+  for (const tool of extensionMcpRegistry.listAll()) {
+    if (tool.packageName !== packageName || tool.resolvedVersion !== resolvedVersion) continue;
+    const declaredClass = tool.delegatedChat;
+    if (declaredClass !== "read" && declaredClass !== "discovery" && declaredClass !== "dispatch") continue;
+    out.push({ ownerPackage: packageName, resolvedVersion, primitiveName: tool.name, declaredClass });
+  }
+  return out;
+}
+
 /** @internal Tests only — clear both the registry and the effective set. */
 export function _resetExtensionMcpForTests(): void {
   extensionMcpRegistry._clearForTests();

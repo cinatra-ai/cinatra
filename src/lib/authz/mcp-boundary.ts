@@ -18,7 +18,7 @@ import "server-only";
 
 import { lookupPrimitiveClassification, type EnforcementStatus, type PrimitiveClassification } from "./inventory-augment";
 import { lookupClassification } from "./registry";
-import { getEffectiveExtensionMcpTool } from "@/lib/extension-mcp-registry";
+import { effectiveExtensionToolAccessClass, getEffectiveExtensionMcpTool } from "@/lib/extension-mcp-registry";
 import { findCarveOut, type BoundaryPerimeter } from "./carve-out";
 import { logAuditEvent } from "./audit";
 import { can } from "./enforce";
@@ -373,7 +373,8 @@ async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boole
   // Extension-registered MCP tools (register(ctx) → ctx.mcp.registerTool) are not
   // in the host's static PRIMITIVE_CLASSIFICATIONS inventory. When the host has NO
   // classification AND the name is an EFFECTIVELY-registered extension tool,
-  // synthesize an ENFORCED `platform/execute` classification so the coarse
+  // synthesize an ENFORCED `platform/<class>` classification, the class read off
+  // the registration (cinatra#5365, below; `execute` unless marked read-only), so the coarse
   // deny-by-default boundary applies (platform_admin allowed; an unauthenticated /
   // org-less caller is blocked; an authenticated org member is allowed through with
   // the fine-grained permission audited-but-deferred to the extension's own
@@ -391,7 +392,15 @@ async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boole
   if (!classification && !req.delegatedRestricted) {
     const effTool = getEffectiveExtensionMcpTool(req.primitiveName);
     if (effTool) {
-      classification = { resourceType: "platform", action: "execute", status: "enforced" } satisfies PrimitiveClassification;
+      // cinatra#5365: the class comes from the registration's own markings and
+      // declared class (`effectiveExtensionToolAccessClass`): `read` for a
+      // read-only-marked tool, `execute` otherwise, a stricter declared class
+      // wins. A read or list class hard-enforces its permission below.
+      classification = {
+        resourceType: "platform",
+        action: effectiveExtensionToolAccessClass(req.primitiveName, effTool.packageName),
+        status: "enforced",
+      } satisfies PrimitiveClassification;
       extensionClassificationPackage = effTool.packageName;
     } else if (req.declaredPassthroughStep === true) {
       classification = { resourceType: "platform", action: "execute", status: "enforced" };
