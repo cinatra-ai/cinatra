@@ -106,6 +106,7 @@ import {
   type ReviewFinding,
   detectCredentialPattern, runLintPolicyScan, LINT_POLICY_RULES_RUN,
 } from "../validate-agent-json";
+import { readOptionalStepToolReadingsFor } from "../validate-oas-runtime-invariants";
 // agent_source_review's pure deterministic review and triviality predicate,
 // moved unchanged out of this file (file-size ratchet; cinatra#4264 A1b).
 import { runDeterministicReview, isTrivialOas } from "./agent-source-review-checks";
@@ -2956,7 +2957,7 @@ async function handleAgentBuilderGitWrite(
   } catch {
     return { error: "content is not valid JSON." };
   }
-  const validationErrors = validateOasAgentJson(parsed);
+  const validationErrors = validateOasAgentJson(parsed, { toolReadings: await readOptionalStepToolReadingsFor(parsed) });
   if (validationErrors.length > 0) {
     return { error: `Validation failed: ${validationErrors.join("; ")}` };
   }
@@ -3303,7 +3304,7 @@ async function handleAgentBuilderGitValidate(
     return { valid: false, errors: ["content is not valid JSON."] };
   }
 
-  const errors = validateOasAgentJson(parsed);
+  const errors = validateOasAgentJson(parsed, { toolReadings: await readOptionalStepToolReadingsFor(parsed) });
   return { valid: errors.length === 0, errors };
 }
 
