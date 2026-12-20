@@ -1,6 +1,6 @@
 // Lazy/guarded host-access cutover — the Ops cluster's
-// capability resolution surfaces (object-type registrars, CRM sync bootstrap,
-// CRM pointer writer, dev-tunnel status). The host names no connector
+// capability resolution surfaces (object-type registrars, CRM pointer
+// writer, dev-tunnel status). The host names no connector
 // package; every consumer resolves through the capability registry at call
 // time and DEGRADES when no provider is registered (extension absent or not
 // yet activated).
@@ -14,10 +14,7 @@ import {
   __resetCapabilityRegistry,
 } from "@/lib/extension-capabilities-registry";
 import { runExtensionObjectTypeRegistrars } from "@/lib/extension-object-type-registrars";
-import {
-  ensureCrmSyncRegistrations,
-  resolveCrmPointerWriter,
-} from "@/lib/crm-integration-providers";
+import { resolveCrmPointerWriter } from "@/lib/crm-integration-providers";
 import { getDevTunnelStatus } from "@/lib/dev-tunnel-status";
 
 beforeEach(() => {
@@ -69,32 +66,6 @@ describe("runExtensionObjectTypeRegistrars (object-type-registrar)", () => {
     expect(ok).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0]?.[0])).toContain("@v/bad-connector");
-  });
-});
-
-describe("ensureCrmSyncRegistrations (crm-sync-bootstrap)", () => {
-  it("degrades to a no-op with an empty registry (connector absent)", () => {
-    expect(() => ensureCrmSyncRegistrations()).not.toThrow();
-  });
-
-  it("invokes registered bootstraps and isolates failures", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const ok = vi.fn();
-    registerCapabilityProvider("crm-sync-bootstrap", {
-      packageName: "@v/bad-connector",
-      impl: {
-        ensureSyncRegistrations: () => {
-          throw new Error("boom");
-        },
-      },
-    });
-    registerCapabilityProvider("crm-sync-bootstrap", {
-      packageName: "@v/crm-connector",
-      impl: { ensureSyncRegistrations: ok },
-    });
-    expect(() => ensureCrmSyncRegistrations()).not.toThrow();
-    expect(ok).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -161,11 +132,13 @@ describe("crm-connector serverEntry activation through the REAL loader surfaces"
     );
     expect(() => loaded.register!(ctx)).not.toThrow();
     const { resolveCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
-    for (const capability of ["object-type-registrar", "crm-sync-bootstrap", "crm-pointer-writer"]) {
+    for (const capability of ["object-type-registrar", "crm-pointer-writer"]) {
       expect(
         resolveCapabilityProviders(capability).map((p) => p.packageName),
       ).toContain("@cinatra-ai/crm-connector");
     }
+    // cinatra#6463: the connector no longer registers a CRM sync bootstrap.
+    expect(resolveCapabilityProviders("crm-sync-bootstrap")).toEqual([]);
   });
 });
 
