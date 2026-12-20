@@ -33,6 +33,7 @@ import {
 } from "@/lib/delegated-chat-admission-store";
 import { installExtensionFromRegistry, makeTestInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { admitInstalledExtensionChatTools } from "@/lib/extension-install-pipeline-deps";
+import { beginVersionKeyedRegistration, clearVersionKeyedServingForPackage } from "@/lib/extension-version-keyed-serving";
 
 const PKG = "@acme-test/ledger-pack";
 const VERSION = "1.4.0";
@@ -222,5 +223,168 @@ describe("install records the chat class each tool declares (cinatra#5365)", () 
     );
     expect(r.activated).toBe(false);
     expect(await chatDecision("acme_ledger_entries_get")).toMatchObject({ allowed: false, reason: "stale_version" });
+  });
+});
+
+describe("the delegated-chat perimeter and side-by-side versions (cinatra#5365)", () => {
+  let stored: string | null;
+  let auditSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    _resetExtensionMcpForTests();
+    clearVersionKeyedServingForPackage(PKG);
+    stored = null;
+    auditSpy = vi.spyOn(auditModule, "logAuditEvent").mockResolvedValue(undefined);
+    __setDelegatedChatAdmissionStoreIoForTests({
+      readRaw: () => stored,
+      read: <T>(_key: string, fallback: T) => (stored === null ? fallback : (JSON.parse(stored) as T)),
+      cas: (_key, value, expectedRaw) => {
+        if (stored !== expectedRaw) return false;
+        stored = JSON.stringify(value);
+        return true;
+      },
+      insertIfAbsent: (_key, value) => {
+        if (stored === null) stored = JSON.stringify(value);
+      },
+      write: (_key, value) => {
+        stored = JSON.stringify(value);
+      },
+    });
+  });
+  afterEach(() => {
+    __setDelegatedChatAdmissionStoreIoForTests(null);
+    auditSpy.mockRestore();
+    clearVersionKeyedServingForPackage(PKG);
+    _resetExtensionMcpForTests();
+  });
+
+  const target = (version: string, kind = "extension-default", packageName = PKG) => ({ kind, packageName, version });
+
+  /** One call through the live boundary, as the transport makes it; with its audit row. */
+  async function call(
+    name: string,
+    opts: { delegated: boolean; target?: ReturnType<typeof target> | null; snapshot?: boolean },
+  ) {
+    auditSpy.mockClear();
+    const decision = await enforceMcpBoundary({
+      primitiveName: name,
+      ctx: { ...memberCtx(), delegatedRestricted: opts.delegated },
+      delegatedRestricted: opts.delegated,
+      dispatchTarget: opts.target,
+      ...(opts.snapshot === false ? {} : { delegatedChatAdmissionSnapshot: await loadDelegatedChatAdmissionSnapshot() }),
+    });
+    const row = auditSpy.mock.calls
+      .map((c: unknown[]) => c[0] as { operation?: string; metadata?: Record<string, unknown> })
+      .find((r: { operation?: string }) => r?.operation === name);
+    return { decision, metadata: row?.metadata ?? {} };
+  }
+
+  /** Install the made-up package through the install pipeline at `version` as the default version. */
+  async function install(tools: HostMcpToolRegistration[], version = VERSION) {
+    return installExtensionFromRegistry(
+      { packageName: PKG, version, orgId: null },
+      makeTestInstallPipelineDeps({
+        resolveIntegrity: async () => ({ integrity: "sha512-acme", registryUrl: "https://registry.example.test" }),
+        activateInProcess: async () => {
+          registerPack(tools, PKG, version);
+          return { activated: true };
+        },
+        admitInstalledChatTools: admitInstalledExtensionChatTools,
+      }),
+    );
+  }
+
+  /** Install `version` side by side: its activation retains its tools by version, the default stays. */
+  async function installSideBySide(tools: HostMcpToolRegistration[], version: string) {
+    return installExtensionFromRegistry(
+      { packageName: PKG, version, orgId: null },
+      makeTestInstallPipelineDeps({
+        resolveIntegrity: async () => ({ integrity: "sha512-acme", registryUrl: "https://registry.example.test" }),
+        activateInProcess: async () => {
+          const sink = beginVersionKeyedRegistration(PKG, version);
+          for (const t of tools) sink.retainMcpTool({ ...t, packageName: PKG });
+          sink.commit();
+          return { activated: true };
+        },
+        admitInstalledChatTools: admitInstalledExtensionChatTools,
+      }),
+    );
+  }
+
+  it("a tool admitted to chat at install is served on the delegated perimeter, classified off its markings", async () => {
+    await install([
+      tool("acme_ledger_entries_get", { annotations: READ_ONLY, delegatedChat: "read" }),
+      tool("acme_ledger_report_prepare", { delegatedChat: "dispatch" }),
+    ]);
+    const read = await call("acme_ledger_entries_get", { delegated: true, target: target(VERSION) });
+    expect(read.decision).toEqual({ allowed: true });
+    expect(read.metadata).toMatchObject({ mode: "enforced", boundary: "delegated_chat_token", requiredPermission: "settings.read" });
+    expect(read.metadata).not.toHaveProperty("effect");
+
+    const execute = await call("acme_ledger_report_prepare", { delegated: true, target: target(VERSION) });
+    expect(execute.decision).toEqual({ allowed: true });
+    expect(execute.metadata).toMatchObject({
+      boundary: "delegated_chat_token", effect: "execute", classificationSource: "extension_mcp_registry", packageName: PKG,
+    });
+  });
+
+  it("a tool with no admission for the version the call runs stays refused on the delegated perimeter", async () => {
+    // Registered and declaring a chat class, but never installed: no admission.
+    registerPack([tool("acme_ledger_entries_get", { annotations: READ_ONLY, delegatedChat: "read" })]);
+    expect((await call("acme_ledger_entries_get", { delegated: true, target: target(VERSION) })).decision)
+      .toEqual({ allowed: false, reason: "unclassified_primitive", shouldBlock: true });
+
+    // Installed (admitted at 1.4.0), but the call names another version, another
+    // owner, no target or no snapshot: none is admitted.
+    _resetExtensionMcpForTests();
+    await install([tool("acme_ledger_entries_get", { annotations: READ_ONLY, delegatedChat: "read" })]);
+    for (const opts of [
+      { target: target("9.9.9", "extension-versioned") },
+      { target: target(VERSION, "extension-default", "@acme-test/other-pack") },
+      { target: null },
+      { target: target(VERSION), snapshot: false },
+    ]) {
+      expect((await call("acme_ledger_entries_get", { delegated: true, ...opts })).decision)
+        .toMatchObject({ allowed: false, reason: "unclassified_primitive" });
+    }
+    // Off the perimeter the same call is classified as before.
+    expect((await call("acme_ledger_entries_get", { delegated: false, target: target(VERSION) })).decision)
+      .toEqual({ allowed: true });
+  });
+
+  it("an extension cannot claim a name the server build did not make effective, even when admitted", async () => {
+    // As a replay that skipped a name a host tool claims: registered and admitted, never effective.
+    registerExtensionMcpTool(PKG, tool("acme_ledger_shadow_get", { annotations: READ_ONLY, delegatedChat: "read" }),
+      { resolvedVersion: VERSION });
+    await admitInstalledExtensionChatTools({ packageName: PKG, version: VERSION });
+    expect((await loadDelegatedChatAdmissionSnapshot()).records.map((r) => r.primitiveName)).toContain("acme_ledger_shadow_get");
+    expect((await call("acme_ledger_shadow_get", { delegated: true, target: target(VERSION) })).decision)
+      .toMatchObject({ allowed: false, reason: "unclassified_primitive" });
+  });
+
+  it("a side-by-side version is admitted and classified off its own registration, not the default's", async () => {
+    // Default 1.4.0 writes; the side-by-side 2.0.0 of the same tool is read-only.
+    await install([tool("acme_ledger_entries_get", { annotations: WRITES, delegatedChat: "read" })]);
+    const r = await installSideBySide([tool("acme_ledger_entries_get", { annotations: READ_ONLY, delegatedChat: "read" })], "2.0.0");
+    expect(r.activated).toBe(true);
+
+    const active = () => (JSON.parse(stored!) as { records: { resolvedVersion: string; revoked: boolean }[] })
+      .records.filter((rec) => !rec.revoked).map((rec) => rec.resolvedVersion).sort();
+    expect(active()).toEqual(["1.4.0", "2.0.0"]);
+
+    // A reinstall of the side-by-side version keeps its admission.
+    await installSideBySide([tool("acme_ledger_entries_get", { annotations: READ_ONLY, delegatedChat: "read" })], "2.0.0");
+    expect(active()).toEqual(["1.4.0", "2.0.0"]);
+
+    // Off the perimeter: each version's call takes its own markings.
+    const v2 = await call("acme_ledger_entries_get", { delegated: false, target: target("2.0.0", "extension-versioned") });
+    expect(v2.metadata).toMatchObject({ requiredPermission: "settings.read" });
+    expect(v2.metadata).not.toHaveProperty("effect");
+    const v1 = await call("acme_ledger_entries_get", { delegated: false, target: target(VERSION) });
+    expect(v1.metadata).toMatchObject({ effect: "execute", packageName: PKG });
+
+    // On the delegated perimeter: the side-by-side version is served as read.
+    const chat = await call("acme_ledger_entries_get", { delegated: true, target: target("2.0.0", "extension-versioned") });
+    expect(chat.decision).toEqual({ allowed: true });
+    expect(chat.metadata).toMatchObject({ boundary: "delegated_chat_token", requiredPermission: "settings.read" });
   });
 });

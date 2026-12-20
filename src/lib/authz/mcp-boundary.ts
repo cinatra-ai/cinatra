@@ -18,7 +18,17 @@ import "server-only";
 
 import { lookupPrimitiveClassification, type EnforcementStatus, type PrimitiveClassification } from "./inventory-augment";
 import { lookupClassification } from "./registry";
-import { effectiveExtensionToolAccessClass, getEffectiveExtensionMcpTool } from "@/lib/extension-mcp-registry";
+import {
+  effectiveExtensionToolAccessClass,
+  extensionToolRegistrationFor,
+  getEffectiveExtensionMcpTool,
+  type ExtensionToolTarget,
+} from "@/lib/extension-mcp-registry";
+import {
+  evaluateDelegatedChatAdmission,
+  type DelegatedChatAdmissionSnapshot,
+} from "@cinatra-ai/mcp-server/delegated-chat-admission";
+import type { PlannedPrimitive } from "@cinatra-ai/mcp-server/capability-plan";
 import { findCarveOut, type BoundaryPerimeter } from "./carve-out";
 import { logAuditEvent } from "./audit";
 import { can } from "./enforce";
@@ -283,6 +293,20 @@ export type McpBoundaryRequest = {
   declaredPassthroughStep?: boolean;
   /** cinatra#3745: the call's prepared arguments, read only for the subject fields. */
   toolArguments?: unknown;
+  /**
+   * cinatra#5365: where the call goes, as its planned entry resolved it (the
+   * dispatch target: kind, owner package, exact version), or null when the
+   * entry's identity failed. An extension tool's class is read off the
+   * registration of exactly this version; on the delegated-chat perimeter its
+   * admission is looked up for exactly this version. Absent: the default
+   * version's registration, and nothing is admitted on that perimeter.
+   */
+  dispatchTarget?: ExtensionToolTarget | null;
+  /**
+   * cinatra#5365: the one admission snapshot the delegated-chat request decides
+   * against. Read only on that perimeter; absent there, nothing is admitted.
+   */
+  delegatedChatAdmissionSnapshot?: DelegatedChatAdmissionSnapshot;
 };
 
 function statusShouldBlock(status: EnforcementStatus): boolean {
@@ -367,6 +391,35 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
   }
 }
 
+/**
+ * cinatra#5365: on the delegated-chat perimeter, is the effective extension tool
+ * of `packageName` admitted to chat at exactly the version the call runs? The
+ * call names its target (owner package and version), the registration of that
+ * version gives the declared chat class, and the request's admission snapshot
+ * must hold the record for that tuple: the same evaluator, with the same rules,
+ * as the transport's registration filter. Anything missing (no target, another
+ * owner, no registration, no snapshot) is not admitted.
+ */
+function admittedToDelegatedChat(req: McpBoundaryRequest, packageName: string): boolean {
+  const target = req.dispatchTarget;
+  const snapshot = req.delegatedChatAdmissionSnapshot;
+  if (!target || target.kind === "host" || target.packageName !== packageName || !snapshot) return false;
+  // The transport's canonical-name rule: a name served unlike its normalized form is refused.
+  if (req.primitiveName !== req.primitiveName.toLowerCase()) return false;
+  const registration = extensionToolRegistrationFor(req.primitiveName, packageName, target);
+  if (!registration) return false;
+  const planned = {
+    name: req.primitiveName,
+    registeredName: req.primitiveName,
+    declarationMalformed: false,
+    declaredClass: registration.delegatedChat,
+    identityFailure: null,
+    ownerPackage: packageName,
+    resolvedVersion: target.version,
+  } as unknown as PlannedPrimitive;
+  return evaluateDelegatedChatAdmission(planned, snapshot).allowed;
+}
+
 async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boolean): Promise<McpBoundaryDecision> {
   let classification = lookupPrimitiveClassification(req.primitiveName);
 
@@ -385,24 +438,24 @@ async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boole
   // the server build actually replayed, EXCLUDING names skipped due to a
   // static/reserved host collision), so an extension cannot unlock a host tool
   // (e.g. an unclassified built-in like `system_screen_lookup`) by registering its
-  // name. Host classifications always win (the static lookup above); NEVER
-  // synthesized on the delegated-chat perimeter (extension tools aren't on that
-  // allowlist).
+  // name. Host classifications always win (the static lookup above). On the
+  // delegated-chat perimeter it is synthesized only for a tool admitted to chat
+  // at exactly the version the call runs (cinatra#5365, `admittedToDelegatedChat`).
   let extensionClassificationPackage: string | undefined;
-  if (!classification && !req.delegatedRestricted) {
+  if (!classification) {
     const effTool = getEffectiveExtensionMcpTool(req.primitiveName);
-    if (effTool) {
-      // cinatra#5365: the class comes from the registration's own markings and
-      // declared class (`effectiveExtensionToolAccessClass`): `read` for a
-      // read-only-marked tool, `execute` otherwise, a stricter declared class
-      // wins. A read or list class hard-enforces its permission below.
+    if (effTool && (!req.delegatedRestricted || admittedToDelegatedChat(req, effTool.packageName))) {
+      // cinatra#5365: the class comes from the markings and declared class of
+      // the registration the call runs (`effectiveExtensionToolAccessClass`):
+      // `read` for a read-only-marked tool, `execute` otherwise, a stricter
+      // declared class wins. A read or list class hard-enforces its permission below.
       classification = {
         resourceType: "platform",
-        action: effectiveExtensionToolAccessClass(req.primitiveName, effTool.packageName),
+        action: effectiveExtensionToolAccessClass(req.primitiveName, effTool.packageName, req.dispatchTarget),
         status: "enforced",
       } satisfies PrimitiveClassification;
       extensionClassificationPackage = effTool.packageName;
-    } else if (req.declaredPassthroughStep === true) {
+    } else if (!req.delegatedRestricted && req.declaredPassthroughStep === true) {
       classification = { resourceType: "platform", action: "execute", status: "enforced" };
     }
   }
