@@ -1,7 +1,7 @@
 // cinatra#6400 — the listing rule (`localRegistryVersionAdmission`) and the
 // pipeline's trust check (`instanceLocalRegistry`) compare a recorded integrity
-// with the registry's through ONE comparison, and an unreadable instance
-// identity holds back only the versions of the instance's own scope.
+// with the registry's through ONE comparison, and the writer of the record stores
+// the form that comparison reads.
 //
 // Part 1, the comparison. Before: each road compared by strict equality. The
 // listing handed over the registry's value as listed, so a version listed with
@@ -16,19 +16,14 @@
 // that was stored with several hashes keeps matching, and the writer stores
 // that one token from now on.
 //
-// Part 2, the identity. Before: an identity that cannot be read made the rule
-// hold back every version of every registry. After: only versions of the
-// instance's own scope (the scope of its registry setting, when the identity
-// cannot name it), on the instance's own registry.
+// (The unreadable identity is tested in extension-trust-config-unreadable-identity-6400.test.ts,
+// through the real registry config loader.)
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   publicRegistryUrl: "https://registry.cinatra.ai",
   localUrl: "http://verdaccio.local:4873",
-  localScope: "@acme-instance" as string | undefined,
-  localError: null as (Error & { code?: string }) | null,
   identity: { instanceNamespace: "acme-instance" } as Record<string, string> | null,
-  identityThrows: false,
   metadata: new Map<string, unknown>(),
   recordStoreDown: false,
 }));
@@ -39,15 +34,11 @@ vi.mock("@/lib/deployment-registry-config", () => ({
 }));
 vi.mock("@/lib/verdaccio-config", () => ({
   loadVerdaccioConfigForServer: async () => {
-    if (state.localError) throw state.localError;
-    return { registryUrl: state.localUrl, token: null, packageScope: state.localScope };
+    return { registryUrl: state.localUrl, token: null, packageScope: "@acme-instance" };
   },
 }));
 vi.mock("@/lib/instance-identity-store", () => ({
-  readInstanceIdentity: () => {
-    if (state.identityThrows) throw new Error("the identity row cannot be read");
-    return state.identity;
-  },
+  readInstanceIdentity: () => state.identity,
 }));
 vi.mock("@/lib/database", () => ({
   readMetadataValueFromDatabase: (key: string, fallback: unknown) => {
@@ -89,10 +80,7 @@ async function pipelineSays(packageName: string, version: string, integrity: str
 beforeEach(() => {
   state.publicRegistryUrl = "https://registry.cinatra.ai";
   state.localUrl = LOCAL_URL;
-  state.localScope = "@acme-instance";
-  state.localError = null;
   state.identity = { instanceNamespace: "acme-instance" };
-  state.identityThrows = false;
   state.metadata.clear();
   state.recordStoreDown = false;
 });
@@ -199,59 +187,5 @@ describe("the form of the record (cinatra#6400)", () => {
     record(OWN, "1.0.0", "sha256-AAAA");
     expect(await admits(OWN, "1.0.0", "sha256-AAAA")).toBe(false);
     expect(await pipelineSays(OWN, "1.0.0", "sha256-AAAA")).toBe(false);
-  });
-});
-
-describe("an unreadable identity holds back only versions of the own scope (cinatra#6400)", () => {
-  it("takes the own scope from the registry setting: an unrecorded own version is held back", async () => {
-    state.identityThrows = true;
-    expect(await admits(OWN, "1.0.0", RECORD)).toBe(false);
-  });
-
-  it("an own version with its record is listed", async () => {
-    state.identityThrows = true;
-    record(OWN, "1.0.0", RECORD);
-    expect(await admits(OWN, "1.0.0", RECORD)).toBe(true);
-  });
-
-  it("a version of another scope is listed, with no record needed", async () => {
-    state.identityThrows = true;
-    expect(await admits(FOREIGN, "1.0.0", RECORD)).toBe(true);
-    expect(await admits(FOREIGN, "2.0.0", null)).toBe(true);
-  });
-
-  it("a registry that is not the instance's own is not filtered", async () => {
-    state.identityThrows = true;
-    expect(await localRegistryVersionAdmission("https://registry.cinatra.ai")).toBeNull();
-    expect(await localRegistryVersionAdmission("https://elsewhere.example.test")).toBeNull();
-  });
-
-  it("an instance with no registry of its own is not filtered", async () => {
-    state.identityThrows = true;
-    state.localError = Object.assign(new Error("no namespace"), { code: "INSTANCE_NAMESPACE_NOT_CONFIGURED" });
-    expect(await localRegistryVersionAdmission(LOCAL_URL)).toBeNull();
-  });
-
-  it("when neither the identity nor the registry setting can be read, no scope can be named: every version of that registry is held back", async () => {
-    state.identityThrows = true;
-    state.localError = new Error("setting unreadable");
-    const rule = await localRegistryVersionAdmission(LOCAL_URL);
-    expect(rule).not.toBeNull();
-    expect(await rule!({ packageName: FOREIGN, version: "1.0.0", integrity: RECORD })).toBe(false);
-    expect(await rule!({ packageName: OWN, version: "1.0.0", integrity: RECORD })).toBe(false);
-  });
-
-  it("an unusable scope in the setting names no scope: every version of that registry is held back", async () => {
-    state.identityThrows = true;
-    state.localScope = undefined;
-    const rule = await localRegistryVersionAdmission(LOCAL_URL);
-    expect(await rule!({ packageName: FOREIGN, version: "1.0.0", integrity: RECORD })).toBe(false);
-  });
-
-  it("a readable identity decides as before: own scope needs the record, others pass", async () => {
-    expect(await admits(OWN, "1.0.0", RECORD)).toBe(false);
-    record(OWN, "1.0.0", RECORD);
-    expect(await admits(OWN, "1.0.0", RECORD)).toBe(true);
-    expect(await admits(FOREIGN, "1.0.0", null)).toBe(true);
   });
 });

@@ -165,12 +165,19 @@ export async function readInstanceLocalPublishIntegrity(packageName: string, ver
  * and any other scope, is not filtered here. Fail-closed: a failure to read the
  * record admits no version of the own scope.
  *
- * Which scope is the own one (cinatra#6400): the instance identity's. When the
- * identity cannot be read, the scope of the instance's registry setting is the
- * own scope, so only versions of that scope are held back and a registry that
- * is not the instance's own is not touched. Only when neither the identity nor
- * the registry setting can be read is no scope to name and no registry to tell
- * apart; then every version of the registry asked about is held back.
+ * An unreadable identity (cinatra#6400). The scope of the instance's own
+ * packages is the identity's, and nothing else states it: the registry
+ * setting's `packageScope` is the instance's own scope only when it is built
+ * from the identity, and on the one road where the setting is readable without
+ * the identity (the registry address set in the environment) it describes the
+ * credential in the environment, which may name any scope. So the scope is not
+ * guessed. What is held back instead is the instance's OWN REGISTRY, whole:
+ *   - when the registry setting can still be read (the environment road), its
+ *     address is the own registry: every version of that registry is held back,
+ *     whatever its scope, and any other registry is not filtered;
+ *   - when the setting cannot be read either (the address is stored with the
+ *     identity), nothing says which registry is the own one: every version of
+ *     the registry asked about is held back.
  */
 export async function localRegistryVersionAdmission(
   registryUrl: string,
@@ -187,24 +194,18 @@ export async function localRegistryVersionAdmission(
   } catch {
     identityReadable = false;
   }
-  let settingScope: string | null = null; // from the registry setting
   try {
     const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
-    const setting = await loadVerdaccioConfigForServer();
-    const localHost = registryHostOf(setting.registryUrl);
+    const localHost = registryHostOf((await loadVerdaccioConfigForServer()).registryUrl);
     if (!localHost || registryHostOf(registryUrl) !== localHost) return null;
-    const scope = typeof setting.packageScope === "string" ? setting.packageScope.trim() : "";
-    settingScope = /^@[^/\s]+$/.test(scope) ? `${scope}/` : null;
   } catch (err) {
     const code = (err as { code?: unknown } | null)?.code;
     if (typeof code === "string" && REGISTRY_NOT_CONFIGURED_CODES.has(code)) return null;
     // Cannot tell whether this registry is the local one: fail closed for the own scope.
   }
-  if (!identityReadable) {
-    ownScope = settingScope;
-    if (!ownScope) return refuseAll; // no scope can be named from any source
-  }
-  const own = ownScope as string;
+  // The registry asked about is the own one (or cannot be told apart from it).
+  if (!identityReadable || ownScope === null) return refuseAll;
+  const own = ownScope;
   const { sha512SriMatchesRecord } = await import("@cinatra-ai/registries");
   return async ({ packageName, version, integrity }) => {
     if (!packageName.startsWith(own)) return true;
