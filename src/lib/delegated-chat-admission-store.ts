@@ -48,6 +48,7 @@ import {
   HOST_PRIMITIVE_RELEASE_VERSION,
   coreDelegatedChatAdmissionRecords,
 } from "@cinatra-ai/mcp-server/capability-plan";
+import { clampDelegatedChatClassToMarkings } from "@cinatra-ai/mcp-server/delegated-chat-tool-policy";
 import {
   getActivationGeneration,
   bumpAdmissionPolicyGeneration,
@@ -320,22 +321,34 @@ export async function admitDelegatedChatDeclaration(
  * longer declares a chat class is revoked, so a reinstall replaces the set. A
  * record of another version is left as it stands: it matches only the version it
  * names, and an uninstall revokes every version (`revokeDelegatedChatAdmissionsForPackage`).
+ *
+ * The admitted class is never looser than the tool's markings: a declaration of
+ * a tool not marked read-only (`readOnlyMarked: false`) that declares `read` or
+ * `discovery` is admitted as `dispatch` (`clampDelegatedChatClassToMarkings`),
+ * the class the registry keeps for it and the boundary decides it under.
  */
 export async function replaceDelegatedChatAdmissionsForVersion(
   ownerPackage: string,
   resolvedVersion: string,
-  declarations: ReadonlyArray<DelegatedChatDeclaration & { declaredClass: "read" | "discovery" | "dispatch" }>,
+  declarations: ReadonlyArray<
+    DelegatedChatDeclaration & { declaredClass: "read" | "discovery" | "dispatch"; readOnlyMarked: boolean }
+  >,
 ): Promise<boolean> {
   const fresh: DelegatedChatAdmissionRecord[] = declarations
     .filter((d) => d.ownerPackage === ownerPackage && d.resolvedVersion === resolvedVersion)
     .map((d) => {
       const moment = nextAdmissionReviewMoment();
+      const admittedClass =
+        clampDelegatedChatClassToMarkings(d.declaredClass, { annotations: { readOnlyHint: d.readOnlyMarked === true } }) as
+          "read" | "discovery" | "dispatch";
       return {
         ownerPackage,
         resolvedVersion,
         primitiveName: d.primitiveName.toLowerCase(),
-        declarationDigest: computeDeclarationDigest(d),
-        admittedClass: d.declaredClass,
+        declarationDigest: computeDeclarationDigest({
+          ownerPackage, resolvedVersion, primitiveName: d.primitiveName, declaredClass: admittedClass,
+        }),
+        admittedClass,
         revoked: false,
         reviewedAt: moment.at,
         reviewedMint: moment.mint,

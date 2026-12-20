@@ -7,7 +7,9 @@
  *   registration wins, a looser one is ignored;
  * - the one install pipeline records the chat class each tool of the installed
  *   version declared, so the delegated-chat evaluator admits it; a tool that
- *   declares no chat class is not admitted.
+ *   declares no chat class is not admitted; the chat class is never looser
+ *   than the markings (a tool not marked read-only that declares `read` or
+ *   `discovery` is admitted as `dispatch`).
  *
  * The extensions and tool names are made up.
  */
@@ -30,6 +32,7 @@ import {
 import {
   __setDelegatedChatAdmissionStoreIoForTests,
   loadDelegatedChatAdmissionSnapshot,
+  replaceDelegatedChatAdmissionsForVersion,
 } from "@/lib/delegated-chat-admission-store";
 import { installExtensionFromRegistry, makeTestInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { admitInstalledExtensionChatTools } from "@/lib/extension-install-pipeline-deps";
@@ -183,6 +186,40 @@ describe("install records the chat class each tool declares (cinatra#5365)", () 
     const r = await install(before);
     expect(r.activated).toBe(true);
     expect(await chatDecision("acme_ledger_entries_get")).toEqual({ allowed: true, admittedClass: "read" });
+  });
+
+  it("a tool marked as writing, or unmarked, that declares a read-type chat class is admitted as dispatch, never as read", async () => {
+    await install([
+      tool("acme_ledger_entry_book", { annotations: WRITES, delegatedChat: "read" }),
+      tool("acme_ledger_entry_reconcile", { delegatedChat: "discovery" }),
+      tool("acme_ledger_entries_get", { annotations: READ_ONLY, delegatedChat: "read" }),
+    ]);
+    expect(await chatDecision("acme_ledger_entry_book")).toEqual({ allowed: true, admittedClass: "dispatch" });
+    expect(await chatDecision("acme_ledger_entry_reconcile")).toEqual({ allowed: true, admittedClass: "dispatch" });
+    expect(await chatDecision("acme_ledger_entries_get")).toEqual({ allowed: true, admittedClass: "read" });
+    const admitted = Object.fromEntries(
+      (JSON.parse(stored!) as { records: { ownerPackage: string; primitiveName: string; admittedClass: string; revoked: boolean }[] })
+        .records.filter((rec) => rec.ownerPackage === PKG && !rec.revoked).map((rec) => [rec.primitiveName, rec.admittedClass]),
+    );
+    expect(admitted).toEqual({
+      acme_ledger_entry_book: "dispatch",
+      acme_ledger_entry_reconcile: "dispatch",
+      acme_ledger_entries_get: "read",
+    });
+  });
+
+  it("the admission writer itself never records a read-type class for a tool not marked read-only", async () => {
+    expect(await replaceDelegatedChatAdmissionsForVersion(PKG, VERSION, [
+      { ownerPackage: PKG, resolvedVersion: VERSION, primitiveName: "acme_ledger_entry_book", declaredClass: "read", readOnlyMarked: false },
+      { ownerPackage: PKG, resolvedVersion: VERSION, primitiveName: "acme_ledger_entry_reconcile", declaredClass: "discovery", readOnlyMarked: false },
+      { ownerPackage: PKG, resolvedVersion: VERSION, primitiveName: "acme_ledger_entries_get", declaredClass: "read", readOnlyMarked: true },
+    ])).toBe(true);
+    const records = (await loadDelegatedChatAdmissionSnapshot()).records.filter((r) => r.ownerPackage === PKG);
+    expect(Object.fromEntries(records.map((r) => [r.primitiveName, r.admittedClass]))).toEqual({
+      acme_ledger_entry_book: "dispatch",
+      acme_ledger_entry_reconcile: "dispatch",
+      acme_ledger_entries_get: "read",
+    });
   });
 
   it("a tool without a declared chat class, or that declines chat, is not admitted", async () => {
@@ -362,18 +399,19 @@ describe("the delegated-chat perimeter and side-by-side versions (cinatra#5365)"
   });
 
   it("a side-by-side version is admitted and classified off its own registration, not the default's", async () => {
-    // Default 1.4.0 writes; the side-by-side 2.0.0 of the same tool is read-only.
+    // Default 1.4.0 writes, so its declared chat class `read` is admitted as
+    // `dispatch`; the side-by-side 2.0.0 of the same tool is read-only and keeps `read`.
     await install([tool("acme_ledger_entries_get", { annotations: WRITES, delegatedChat: "read" })]);
     const r = await installSideBySide([tool("acme_ledger_entries_get", { annotations: READ_ONLY, delegatedChat: "read" })], "2.0.0");
     expect(r.activated).toBe(true);
 
-    const active = () => (JSON.parse(stored!) as { records: { resolvedVersion: string; revoked: boolean }[] })
-      .records.filter((rec) => !rec.revoked).map((rec) => rec.resolvedVersion).sort();
-    expect(active()).toEqual(["1.4.0", "2.0.0"]);
+    const active = () => (JSON.parse(stored!) as { records: { resolvedVersion: string; admittedClass: string; revoked: boolean }[] })
+      .records.filter((rec) => !rec.revoked).map((rec) => `${rec.resolvedVersion}:${rec.admittedClass}`).sort();
+    expect(active()).toEqual(["1.4.0:dispatch", "2.0.0:read"]);
 
     // A reinstall of the side-by-side version keeps its admission.
     await installSideBySide([tool("acme_ledger_entries_get", { annotations: READ_ONLY, delegatedChat: "read" })], "2.0.0");
-    expect(active()).toEqual(["1.4.0", "2.0.0"]);
+    expect(active()).toEqual(["1.4.0:dispatch", "2.0.0:read"]);
 
     // Off the perimeter: each version's call takes its own markings.
     const v2 = await call("acme_ledger_entries_get", { delegated: false, target: target("2.0.0", "extension-versioned") });
@@ -386,5 +424,10 @@ describe("the delegated-chat perimeter and side-by-side versions (cinatra#5365)"
     const chat = await call("acme_ledger_entries_get", { delegated: true, target: target("2.0.0", "extension-versioned") });
     expect(chat.decision).toEqual({ allowed: true });
     expect(chat.metadata).toMatchObject({ boundary: "delegated_chat_token", requiredPermission: "settings.read" });
+
+    // The default version, marked as writing, is served in chat as an execute tool, never as read.
+    const chatDefault = await call("acme_ledger_entries_get", { delegated: true, target: target(VERSION) });
+    expect(chatDefault.decision).toEqual({ allowed: true });
+    expect(chatDefault.metadata).toMatchObject({ boundary: "delegated_chat_token", effect: "execute", packageName: PKG });
   });
 });

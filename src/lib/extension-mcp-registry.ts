@@ -20,7 +20,10 @@ import type { HostMcpToolRegistration, DelegatedChatToolClass } from "@cinatra-a
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import type { LoadedExtensionIdentity } from "@/lib/extension-capabilities-registry";
 import { resolveVersionKeyedMcpTools } from "@/lib/extension-version-keyed-serving";
-import { normalizeDelegatedChatToolClass } from "@cinatra-ai/mcp-server/delegated-chat-tool-policy";
+import {
+  clampDelegatedChatClassToMarkings,
+  normalizeDelegatedChatToolClass,
+} from "@cinatra-ai/mcp-server/delegated-chat-tool-policy";
 import {
   CapabilityPlanRecorder,
   HOST_PRIMITIVE_OWNER_PACKAGE,
@@ -88,12 +91,18 @@ class ExtensionMcpRegistryImpl {
     // Note this is validation ONLY. The declaration is not authorization: what
     // an extension declares here still cannot admit a name the delegated-chat
     // policy refuses.
+    //
+    // cinatra#5365: the class is also never looser than the tool's markings
+    // (`clampDelegatedChatClassToMarkings`): a tool not marked read-only that
+    // declares `read` or `discovery` is taken as `dispatch`. Every reader (the
+    // install's admission writer, the replay and its plan, the boundary) reads
+    // this one value, so they agree.
     this.entries.set(name, {
       ...tool,
       packageName,
       resolvedVersion: options?.resolvedVersion ?? null,
       loadedIdentity: options?.loadedIdentity ?? null,
-      delegatedChat: normalizeDelegatedChatToolClass(tool.delegatedChat),
+      delegatedChat: clampDelegatedChatClassToMarkings(normalizeDelegatedChatToolClass(tool.delegatedChat), tool),
     });
   }
 
@@ -324,22 +333,47 @@ export function effectiveExtensionToolAccessClass(
 }
 
 /**
+ * The chat class of one extension tool registration (cinatra#5365): its
+ * declared class, normalized, and never looser than its markings
+ * (`clampDelegatedChatClassToMarkings`: a tool not marked read-only that
+ * declares `read` or `discovery` is `dispatch`). The install's admission writer
+ * and the delegated-chat boundary both read it, so the admitted class and the
+ * class the call is decided under are the same.
+ */
+export function extensionToolChatClass(registration: unknown): DelegatedChatToolClass | undefined {
+  let raw: unknown;
+  try {
+    raw = (registration as { delegatedChat?: unknown } | null | undefined)?.delegatedChat;
+  } catch {
+    return "none";
+  }
+  return clampDelegatedChatClassToMarkings(normalizeDelegatedChatToolClass(raw), registration);
+}
+
+/**
  * The chat declarations of the tools one installed package version registered:
  * every tool of `packageName` registered at exactly `resolvedVersion`, as the
  * default version or as a side-by-side one, that declares a chat class (`read`,
- * `discovery` or `dispatch`). A tool without a declared chat class, one that
- * declines chat (`none`) and an unversioned or other-version registration give
- * nothing (cinatra#5365).
+ * `discovery` or `dispatch`), at the class `extensionToolChatClass` gives (never
+ * looser than its markings), with whether it is marked read-only. A tool without
+ * a declared chat class, one that declines chat (`none`) and an unversioned or
+ * other-version registration give nothing (cinatra#5365).
  */
 export function installedExtensionChatDeclarations(
   packageName: string,
   resolvedVersion: string,
-): { ownerPackage: string; resolvedVersion: string; primitiveName: string; declaredClass: "read" | "discovery" | "dispatch" }[] {
-  const out: { ownerPackage: string; resolvedVersion: string; primitiveName: string; declaredClass: "read" | "discovery" | "dispatch" }[] = [];
+): { ownerPackage: string; resolvedVersion: string; primitiveName: string; declaredClass: "read" | "discovery" | "dispatch"; readOnlyMarked: boolean }[] {
+  const out: { ownerPackage: string; resolvedVersion: string; primitiveName: string; declaredClass: "read" | "discovery" | "dispatch"; readOnlyMarked: boolean }[] = [];
   for (const tool of registrationsAtVersion(packageName, resolvedVersion)) {
-    const declaredClass = tool.delegatedChat;
+    const declaredClass = extensionToolChatClass(tool);
     if (declaredClass !== "read" && declaredClass !== "discovery" && declaredClass !== "dispatch") continue;
-    out.push({ ownerPackage: packageName, resolvedVersion, primitiveName: tool.name, declaredClass });
+    out.push({
+      ownerPackage: packageName,
+      resolvedVersion,
+      primitiveName: tool.name,
+      declaredClass,
+      readOnlyMarked: deriveExtensionToolAccessClass({ annotations: readField(tool, "annotations") }) === "read",
+    });
   }
   return out;
 }

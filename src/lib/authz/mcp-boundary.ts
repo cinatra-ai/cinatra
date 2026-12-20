@@ -20,6 +20,7 @@ import { lookupPrimitiveClassification, type EnforcementStatus, type PrimitiveCl
 import { lookupClassification } from "./registry";
 import {
   effectiveExtensionToolAccessClass,
+  extensionToolChatClass,
   extensionToolRegistrationFor,
   getEffectiveExtensionMcpTool,
   type ExtensionToolTarget,
@@ -395,7 +396,8 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
  * cinatra#5365: on the delegated-chat perimeter, is the effective extension tool
  * of `packageName` admitted to chat at exactly the version the call runs? The
  * call names its target (owner package and version), the registration of that
- * version gives the declared chat class, and the request's admission snapshot
+ * version gives the chat class (`extensionToolChatClass`, never looser than its
+ * markings, as the install wrote it), and the request's admission snapshot
  * must hold the record for that tuple: the same evaluator, with the same rules,
  * as the transport's registration filter. Anything missing (no target, another
  * owner, no registration, no snapshot) is not admitted.
@@ -412,7 +414,9 @@ function admittedToDelegatedChat(req: McpBoundaryRequest, packageName: string): 
     name: req.primitiveName,
     registeredName: req.primitiveName,
     declarationMalformed: false,
-    declaredClass: registration.delegatedChat,
+    // The class the install admitted: never looser than the markings (a tool
+    // not marked read-only that declares `read` or `discovery` is `dispatch`).
+    declaredClass: extensionToolChatClass(registration),
     identityFailure: null,
     ownerPackage: packageName,
     resolvedVersion: target.version,
