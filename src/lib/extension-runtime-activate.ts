@@ -1307,9 +1307,10 @@ async function runSuppliedInstallAndActivate(
         supplied: {
           tarball,
           provenance:
-            source.type === "github"
+            source.type === "git"
               ? {
-                  type: "github",
+                  type: "git",
+                  host: source.host,
                   repo: source.repo,
                   ref: source.ref,
                   resolvedSha: source.resolvedSha,

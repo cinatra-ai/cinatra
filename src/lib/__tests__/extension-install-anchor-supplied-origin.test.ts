@@ -69,7 +69,7 @@ describe("the operator-supplied row resolves a trust anchor", () => {
       "@acme/thing-connector",
       depsFor(
         suppliedSource({
-          type: "github",
+          type: "git", host: "git.example.test",
           repo: "acme/thing",
           ref: "main",
           resolvedSha: "9".repeat(40),
