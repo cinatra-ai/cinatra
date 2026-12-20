@@ -1821,7 +1821,8 @@ was empty when the check landed.
 - **Stated limits.** A tool acts outward here only when core's set names it: a
   connector states it with `outward` on the tool's registration, in code at run
   time; no pinned manifest carries it and the generated authorization
-  inventory carries no outward mark, so such a tool is not seen. Not read: a
+  inventory carries no outward mark, so the connectors' tools are judged by
+  the connector stage below, not here. Not read: a
   model step without a tool list (it gets the whole toolbox), the step's
   toolbox, the inner name of `extension_tool`, a tool name that cannot be read
   (the step tools check's finding), a connector's `passthroughStep`
@@ -1832,9 +1833,8 @@ was empty when the check landed.
   read: a pack's own confirm step in front of a step is not the publish card,
   and the step behind it is judged by the rule; a step behind it that names no
   tool of the set is not seen.
-- **Next stage.** Each pinned connector's declared outward tools, read at its
-  pin, once every tool states it statically (cinatra#6423); the pack-side agent
-  publish gate called by every agent repository (cinatra#6422).
+- **Next stage.** The connector stage (below); the pack-side agent publish gate
+  called by every agent repository (cinatra#6422).
 - **An absent pack.** A pack pinned only for development that is not checked
   out is named and its recorded items are not judged; a pack of the required
   lock that is missing is a scanner error.
@@ -1844,6 +1844,92 @@ was empty when the check landed.
   base guard (`GITHUB_BASE_REF`; `OUTWARD_TOOL_PUBLISHING_STEP_BASE` names
   another base). Alone:
   `pnpm exec vitest run scripts/audit/__tests__/outward-tool-publishing-step-gate.test.mjs`.
+
+## The same rule for the tools a pinned connector states as outward (cinatra#6422, second stage)
+
+Every tool registration states whether it acts outward (cinatra#6423), and the
+host holds a call of a tool that states `outward: {}` behind a person's recorded
+decision. The check `scripts/audit/outward-tool-publishing-step-connectors-gate.mjs`
+holds the rule above for those tools too: a step of a pinned agent that names a
+tool a pinned connector states as outward must be a publishing step, or sit
+under one, and may declare neither `publishes: false` nor the risk class
+`read_only`. It is the same judgement as the first stage (the same `scan`); only
+the set of outward names differs. Its findings at the pins are recorded in
+`scripts/audit/outward-tool-publishing-step-connectors-gate.recorded.json`
+(`findings`, each `{ item, connector, issue }`, item
+`<agent package>: cinatra/oas.json <step id> <tool>`, `connector` the package
+that registers the tool); the list may only shrink. It was empty when the stage
+landed.
+
+- **What it reads.** The connectors' statements: one reading of every tool
+  registration of a pinned extension that the host SERVES, each with the host's
+  own reading of its statement (`readOutwardStatement`,
+  `packages/mcp-server/src/capability-plan.ts`: "acts-outward", "none" or
+  "unstated"). The test of record
+  `src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts` boots the
+  host's registration in-process as the check of cinatra#6423 does (the boot
+  wiring of `src/instrumentation.node.ts`, `loadStaticBundleExtensions`), and
+  then runs the host's own registration pass `registerAllCapabilities`
+  (`src/lib/mcp-server.ts`) against a recording server. The pass itself decides
+  what is served, by its own order: the platform and connector modules register
+  first and claim their names, and a registry registration under a claimed name
+  is skipped, so only the registration that is served counts (no second rule is
+  written here). A module's tools are owned by the package whose manifest record
+  has the module's folder, a replayed registration by the package its
+  provenance stamp names. A tool is outward here when a served registration
+  states "acts-outward" and core's set (`OUTWARD_EFFECT_TOOL_NAMES`) does not
+  already name it (the first stage judges those). Everything else is read as the
+  first stage reads it: the pinned packs, the agents' `cinatra/oas.json`, the
+  tools each step names, `findPublishingAncestor` and the step's own `publishes`
+  and `riskClass`. No word list, no per-extension data and no extension name in
+  core.
+- **Conditions read.** The host hands every connector module its trusted actor
+  resolver (`connectorModuleHostOptions.resolveActor` in `src/lib/mcp-server.ts`:
+  the subject user and the organisation of the current request), so a module may
+  register a tool only for a signed-in actor. The pass runs three times, with no
+  actor, with a signed-in user without an organisation and with a signed-in user
+  in an organisation (the resolver's own shapes, made up), and the served
+  registrations are joined. A made-up module that registers an outward tool only
+  for an actor, and a registry registration shadowed by a module, are tested in
+  `src/lib/__tests__/outward-tool-publishing-step-connectors-served.test.ts`. At
+  the pins no connector registers by actor: the reading prints the tools that
+  appear under only some conditions, and there are none. Not read: a condition
+  the resolver does not carry (a platform administrator, a feature flag or an
+  environment variable read at registration time), the discovery union for a
+  request that carries a verified agent run (it adds the retained versions of a
+  tool; only the pinned version is read), and a condition an extension's own
+  `register(ctx)` reads once at activation (its tools are read as the boot
+  leaves them).
+- **Stated limits.** A tool that states nothing is not seen: it is not outward
+  here. The tools that state nothing are recorded by the check of cinatra#6423
+  (`scripts/audit/tools-state-outward-gate.recorded.json`, among them the CRM
+  connector's write tools); a tool leaves that list by stating `outward`, and
+  falls under this check from then on. A tool that states `outward: "none"` and
+  acts outward passes (a deliberate false statement; the review of the
+  connector covers it). Not read here, as in the first stage: a model step
+  without a tool list (the four pinned agents that write into the CRM name their
+  tools in their prompt text and declare no list on those steps; their steps are
+  on the list of the second rule of cinatra#6402), the step's toolbox, the inner
+  name of `extension_tool`, a connector's `passthroughStep` declaration, the
+  flags of nodes between a nested step and its top-level node, a child agent's
+  flow, flow files other than `cinatra/oas.json`, a tool name built at run time;
+  also the tools of external MCP toolboxes and of published agents.
+- **Next stage.** The pack-side agent publish gate called by every agent
+  repository (cinatra#6422).
+- **An absent pack.** A pack pinned only for development that is not checked
+  out is named; a recorded item whose agent pack, or whose connector pack, is
+  not checked out is not judged (that connector's tools are not in the reading
+  then). A tool that two connectors register is recorded with both; an entry is
+  compared only over the connectors that are present, so the share of an absent
+  connector is neither a finding nor a "remove it" failure. A pack of the
+  required lock that is missing is a scanner error.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`): the rule on
+  made-up packs and a made-up reading in
+  `scripts/audit/__tests__/outward-tool-publishing-step-connectors-gate.test.mjs`,
+  the real pinned tree in the test of record. On a pull request's run the list
+  is compared with the base through the floor base guard (`GITHUB_BASE_REF`;
+  `OUTWARD_TOOL_PUBLISHING_STEP_CONNECTORS_BASE` names another base). Alone:
+  `pnpm exec vitest run --config vitest.config.ts scripts/audit/__tests__/outward-tool-publishing-step-connectors-gate.test.mjs src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts`.
 
 ## Floors compared with the base branch (cinatra#3832)
 
