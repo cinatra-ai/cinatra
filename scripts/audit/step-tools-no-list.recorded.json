@@ -18,10 +18,6 @@
       "issue": "cinatra#6431"
     },
     {
-      "item": "@cinatra-ai/blog-image-generator-agent: cinatra/oas.json generate",
-      "issue": "cinatra#6431"
-    },
-    {
       "item": "@cinatra-ai/blog-image-prompt-agent: cinatra/oas.json generate",
       "issue": "cinatra#6431"
     },
@@ -43,10 +39,6 @@
     },
     {
       "item": "@cinatra-ai/blog-pipeline-agent: cinatra/oas.json blog-linkedin-writer-agent__write",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/blog-wordpress-publish-agent: cinatra/oas.json write_post_html",
       "issue": "cinatra#6431"
     },
     {
@@ -119,10 +111,6 @@
     },
     {
       "item": "@cinatra-ai/security-reviewer-agent: cinatra/oas.json review",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/web-research-agent: cinatra/oas.json research",
       "issue": "cinatra#6431"
     },
     {

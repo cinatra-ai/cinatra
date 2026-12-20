@@ -132,7 +132,6 @@ describe("blog-image-generator-agent OAS validates against agent schema and meta
   // pin that drops, empties, reorders or changes it would change the pauses or the screens while every
   // other check stays green. This test compares the declaration only; that the loader can mount the
   // flow is exercised by the runtime-mount CI job, not here.
-  // red-first-expect: expected [ { …(6) }, …(1) ] to deeply equal [ Array(2) ]
   it("declares exactly these context slots (ids, modes and bounds; the accepted artifact types are asserted in the agent's own repository)", () => {
     // The flow's own declaration and the same declaration read through core's reader (a strict schema
     // that adds no default: an absent optional field stays absent), so neither hides a change. The
@@ -204,6 +203,7 @@ describe("blog-image-generator-agent OAS validates against agent schema and meta
     expect(data.skill_source_path).toBeUndefined();
   });
 
+  // red-first-expect: to deeply equal [ 'placement', 'postArtifactId', …(3) ]
   it("takes the post, and nothing that asks for more than one picture", () => {
     const start = refs.start;
     expect(start).toBeDefined();
@@ -217,6 +217,9 @@ describe("blog-image-generator-agent OAS validates against agent schema and meta
       "cinatra_run_id",
       // The hidden prompt a Regenerate of the picture fills (cinatra#4264).
       "prompt",
+      // The style cues read from the company's website for the run: the host
+      // fills them, a person is never asked for them.
+      "websiteStyleCues",
     ]);
     const inputs = start!.inputs as Array<Record<string, unknown>>;
     const inputTitles = new Set(inputs.map((i) => i.title as string));
@@ -230,7 +233,7 @@ describe("blog-image-generator-agent OAS validates against agent schema and meta
       ...(meta?.hidden as string[]),
     ]);
     expect(union).toEqual(inputTitles);
-    expect(union.size).toBe(5);
+    expect(union.size).toBe(6);
     // The prompt reaches the picture: exactly one data edge runs from the
     // start node's `prompt` output to the generating node's declared `prompt`
     // input; both endpoints are read from this OAS.
@@ -248,6 +251,19 @@ describe("blog-image-generator-agent OAS validates against agent schema and meta
     const generator = refs[generatorRef];
     expect(generator?.component_type).toBe("ApiNode");
     expect((generator.inputs as Array<{ title: string }>).map((i) => i.title)).toContain("prompt");
+    // The website style cues reach the picture the same way: exactly one data
+    // edge runs from the start node's `websiteStyleCues` output to the
+    // generating node's declared `websiteStyleCues` input, so a removed or
+    // retargeted edge fails here.
+    const cueEdges = (oas.data_flow_connections as Array<Record<string, unknown>>).filter(
+      (c) =>
+        (c.source_node as { $component_ref?: string } | undefined)?.$component_ref === startRef &&
+        c.source_output === "websiteStyleCues",
+    );
+    expect(cueEdges).toHaveLength(1);
+    expect((cueEdges[0].destination_node as { $component_ref: string }).$component_ref).toBe(generatorRef);
+    expect(cueEdges[0].destination_input).toBe("websiteStyleCues");
+    expect((generator.inputs as Array<{ title: string }>).map((i) => i.title)).toContain("websiteStyleCues");
   });
 
   it("fixes the placement at the featured image", () => {
