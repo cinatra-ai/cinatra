@@ -44,7 +44,8 @@
     "vendor-short-name-decision-in-core-code",
     "vendor-short-name-lookup-in-core",
     "vendor-short-name-includes-in-core",
-    "vendor-short-name-call-in-core"
+    "vendor-short-name-call-in-core",
+    "vendor-short-name-key-in-core"
   ],
   "entries": [
     {
@@ -962,11 +963,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "packages/llm/src/attachments/capability-registry.ts::anthropic, gemini, openai (union type)",
-      "reason": "standing debt: a closed set of LLM providers for media input; cinatra#5113 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "packages/llm/src/index.ts::anthropic, openai (union type)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
     },
@@ -1316,11 +1312,6 @@
       "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
     },
     {
-      "rule": "pack-skill-name-set-in-core",
-      "key": "src/lib/assistant-runtime/cinatra-assistant-sidecar.ts::blog-content, chat-assistant-core, chat-extension-authoring, company-research (array literal)",
-      "reason": "standing debt: skills named in core's assistant bundles; cinatra#4524 removes it."
-    },
-    {
       "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::a2a-server-connector (@cinatra-ai/a2a-server-connector)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
@@ -1548,11 +1539,6 @@
     {
       "rule": "pack-slug-in-core",
       "key": "packages/skills/src/extension-skill-resolver.ts::company-research-skill (@cinatra-ai/company-research-skill)",
-      "reason": "The extension skill resolver lists skill packages by their unscoped names. It stood in core when this rule landed. cinatra#4524 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/skills/src/extension-skill-resolver.ts::extension-authoring-skill (@cinatra-ai/extension-authoring-skill)",
       "reason": "The extension skill resolver lists skill packages by their unscoped names. It stood in core when this rule landed. cinatra#4524 removes it."
     },
     {
@@ -4017,11 +4003,6 @@
     },
     {
       "rule": "vendor-short-name-decision-in-core",
-      "key": "packages/agents/src/run-author-agent.ts::anthropic vs dispatch.provider (comparison)",
-      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
       "key": "packages/agents/src/run-start-creation-preflight.ts::anthropic vs probe.provider (comparison)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
@@ -6309,6 +6290,21 @@
       "rule": "vendor-short-name-includes-in-core",
       "key": "packages/chat/src/chat-messages-view.tsx::openai vs h (includes argument)",
       "reason": "A core screen picks one LLM provider's brand icon by its short name in the assistant handle. cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-short-name-key-in-core",
+      "key": "packages/llm/src/structured-json.ts::anthropic vs OUTPUT_SCHEMA_POLICIES (object key)",
+      "reason": "A core table keyed by LLM provider holds one provider's output schema policy under its short name. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-key-in-core",
+      "key": "packages/skills/src/injection/index.ts::anthropic vs PROVIDER_SKILL_DELIVERY_MECHANISM (object key)",
+      "reason": "A core table keyed by LLM provider holds one provider's skill delivery mechanism under its short name. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-key-in-core",
+      "key": "src/lib/connector-config-secret-fields.ts::nango vs SECRET_CONFIG_FIELDS (object key)",
+      "reason": "A core table keyed by connector id holds one connector's secret config fields under its short name. cinatra#5067 removes it."
     }
   ]
 }

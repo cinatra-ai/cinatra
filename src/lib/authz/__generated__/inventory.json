@@ -33,6 +33,11 @@
       "road": "mcp"
     },
     {
+      "primitiveName": "agent_creation_request_propose",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
+    },
+    {
       "primitiveName": "agent_creation_request_retry_publish",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp"
