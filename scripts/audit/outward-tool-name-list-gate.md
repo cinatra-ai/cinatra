@@ -21,12 +21,15 @@ what the check reads. A place outside it is a next stage, not a finding.
   Tests, fixtures, mocks (`__tests__/`, `__fixtures__/`, `__mocks__/`,
   `__stubs__/`, `*.test.*`, `*.spec.*`, `*.stories.*`) and declaration files
   are not read. A list that such a file imports by a relative or `@/` path is
-  read in the file that declares it (one hop).
+  read in the file that declares it (one hop). The declaring file exports it
+  by `export const`, or by a local `export { X }` or `export { X as Y }`; the
+  item carries the name it has in that file.
 - **A name list.** A variable whose value is one of these literals, or such a
   literal written in place:
   - an array literal of string literals (spreads are skipped);
   - `new Set([...])` of such an array;
-  - `new Map([...])` whose entries are keyed by a string literal;
+  - `new Map([...])` whose entries are keyed by a string literal (tuple
+    entries count only here: an array of tuples is not a name list);
   - an object literal whose every property has a plain key.
 
   Parentheses, `as`, `as const`, `satisfies`, `!` and `Object.freeze(...)`
@@ -58,11 +61,13 @@ what the check reads. A place outside it is a next stage, not a finding.
     of an `if` or a `? :`, and that statement's own branches hold the call:
     they name `RECORDED_DECISION_REQUIRED_REASON` or `needsRecordedDecision`,
     hold the reason text `outward_effect_requires_recorded_decision`, or set
-    a marking as in (b).
+    a marking as in (b), also in shorthand (`return { readOnlyHint };`).
 
 A name list that at least one consult reads is an item. It is keyed by the
 file that declares it and its name (a list written in place by
-`<in place in <function>>`), with the number of places that consult it.
+`<in place in <function>>`), with the number of places that consult it. Each
+lookup is one consult, counted by its position: two lookups on one line count
+twice.
 
 ## Not a finding: a different rule
 

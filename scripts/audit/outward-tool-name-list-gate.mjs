@@ -16,10 +16,11 @@
 //   FILES: the code files (.ts .tsx .mts .js .mjs) under `src/lib/authz/`,
 //     `packages/mcp-server/src/` and `packages/agents/src/`, without tests, fixtures,
 //     mocks and declaration files. A list these files import by a relative or `@/` path
-//     is read in the file that declares it (one hop).
+//     is read in the file that declares it (one hop), exported there by `export const` or by
+//     a local `export { X }` / `export { X as Y }`.
 //   A NAME LIST: a variable whose value is an array literal of string literals, a
 //     `new Set([...])` or `new Map([...])` of such an array (a Map's entries keyed by a
-//     string literal), or an object literal with plain keys (also wrapped in
+//     string literal; tuple entries count only in a Map), or an object literal with plain keys (also wrapped in
 //     parentheses, `as`, `as const`, `satisfies`, `!` or `Object.freeze`), or such a
 //     literal written in place.
 //   A LOOKUP of a name list: `L.has(x)`, `L.includes(x)`, `L.indexOf(x)`, `L.get(x)`,
@@ -39,11 +40,12 @@
 //         parameter at that position has such a name;
 //     (c) the lookup stands in the condition of an `if` or a `? :` whose own branches
 //         hold the call (`RECORDED_DECISION_REQUIRED_REASON`, its text, or the hold
-//         function) or set a marking as in (b).
+//         function) or set a marking as in (b), also in shorthand (`{ readOnlyHint }`).
 //
 // DATA (beside this script): outward-tool-name-list-gate.recorded.json, `lists`, each
 //   `{ file, name, consults, issue }` sorted by file and name: the declaring file, the
-//   list's name, how many consults read it, and the issue whose work removes it.
+//   list's name in that file, how many consults read it (each lookup counts once, by its
+//   position, so two on one line count twice), and the issue whose work removes it.
 //
 // JUDGMENT: a list that is consulted and not recorded fails; a recorded list that is no
 //   longer consulted fails until its entry is removed; a recorded list that is consulted
@@ -211,11 +213,11 @@ function each(node, fn) {
 
 /**
  * The shape of a name-list literal, or null: `{ kind: "list" | "object", names }`. An array
- * whose every element is a string literal (or a spread, or a `[string, ...]` entry of a
- * Map), with at least one string; a Set or Map of such an array; an object literal whose
- * every property has a plain key, with at least one.
+ * whose every element is a string literal (or a spread), with at least one string; a Set of
+ * such an array; a Map whose entries are `[string, ...]` (tuple entries count only there);
+ * an object literal whose every property has a plain key, with at least one.
  */
-export function listShape(expr) {
+export function listShape(expr, { mapEntries = false } = {}) {
   const e = unwrap(expr);
   if (!e) return null;
   if (ts.isArrayLiteralExpression(e)) {
@@ -224,7 +226,7 @@ export function listShape(expr) {
       if (ts.isSpreadElement(raw) || ts.isOmittedExpression(raw)) continue;
       const el = unwrap(raw);
       if (isStr(el)) names.push(el.text);
-      else if (ts.isArrayLiteralExpression(el) && el.elements.length > 0 && isStr(unwrap(el.elements[0]))) names.push(unwrap(el.elements[0]).text);
+      else if (mapEntries && ts.isArrayLiteralExpression(el) && el.elements.length > 0 && isStr(unwrap(el.elements[0]))) names.push(unwrap(el.elements[0]).text);
       else return null;
     }
     return names.length ? { kind: "list", names } : null;
@@ -232,7 +234,7 @@ export function listShape(expr) {
   if (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && (e.expression.text === "Set" || e.expression.text === "Map")) {
     const arg = e.arguments?.[0];
     if (!arg) return null;
-    const inner = listShape(arg);
+    const inner = listShape(arg, { mapEntries: e.expression.text === "Map" });
     return inner && inner.kind === "list" ? inner : null;
   }
   if (ts.isObjectLiteralExpression(e)) {
@@ -337,12 +339,31 @@ function resolveModule(repoRoot, fromRel, spec) {
   return null;
 }
 
-/** A top-level exported variable declaration `name` of `sf`, or null. */
-function exportedDecl(sf, name) {
+/** A top-level variable declaration `name` of `sf`, with or without an `export` modifier, or null. */
+function topLevelDecl(sf, name, exportedOnly) {
   for (const st of sf.statements) {
     if (!ts.isVariableStatement(st)) continue;
-    if (!st.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+    if (exportedOnly && !st.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
     for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name) && d.name.text === name) return d;
+  }
+  return null;
+}
+
+/**
+ * The top-level variable declaration `sf` exports as `name`, or null: `export const name`,
+ * or a local `export { name }` / `export { local as name }` (no module specifier) of a
+ * top-level variable of the same file.
+ */
+function exportedDecl(sf, name) {
+  const direct = topLevelDecl(sf, name, true);
+  if (direct) return direct;
+  for (const st of sf.statements) {
+    if (!ts.isExportDeclaration(st) || st.moduleSpecifier || st.isTypeOnly || !st.exportClause || !ts.isNamedExports(st.exportClause)) continue;
+    for (const el of st.exportClause.elements) {
+      if (el.isTypeOnly || el.name.text !== name) continue;
+      const local = topLevelDecl(sf, (el.propertyName ?? el.name).text, false);
+      if (local) return local;
+    }
   }
   return null;
 }
@@ -376,7 +397,7 @@ function resolveList(ctx, rel, sf, expr, depth = 0) {
   const d = exportedDecl(tsf, imp.imported);
   if (!d || !d.initializer) return null;
   const shape = listShape(d.initializer);
-  return shape ? { file: target, name: imp.imported, shape } : null;
+  return shape ? { file: target, name: d.name.text, shape } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -564,7 +585,7 @@ function holdsTheCall(node) {
     if (found) return;
     if (ts.isIdentifier(n) && HOLD_NAMES.has(n.text)) found = true;
     else if (isStr(n) && n.text.startsWith(HOLD_REASON)) found = true;
-    else if (ts.isPropertyAssignment(n) && markingName(n.name)) found = true;
+    else if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) && markingName(n.name)) found = true;
     else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
       const l = n.left;
       if ((ts.isIdentifier(l) && markingName(l)) || (ts.isPropertyAccessExpression(l) && markingName(l.name))) found = true;
@@ -663,8 +684,10 @@ export function scan(repoRoot, { files } = {}) {
       for (const l of lists) {
         const key = `${l.file} :: ${l.name}`;
         const site = `${rel}:${line}`;
-        if (seen.has(`${key} @ ${site}`)) continue;
-        seen.add(`${key} @ ${site}`);
+        // Each lookup is one consult: keyed by its position, so two on one line count twice.
+        const at = `${key} @ ${n.getStart(sf)}`;
+        if (seen.has(at)) continue;
+        seen.add(at);
         if (!byKey.has(key)) byKey.set(key, { file: l.file, name: l.name, consults: 0, sites: [] });
         const entry = byKey.get(key);
         entry.consults += 1;

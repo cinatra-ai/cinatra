@@ -123,6 +123,62 @@ describe("a list of tool names that decides a write", () => {
   });
 });
 
+describe("after the first review", () => {
+  it("RED: a list exported by `export { X }` or `export { X as Y }` and imported relatively is read", async () => {
+    const r = await check({
+      "packages/agents/src/made-up-writers.ts":
+        `const WRITERS = new Set(["madeup_card_write"]);\nconst OTHERS = ["madeup_sheet_write"];\nexport { WRITERS, OTHERS as MORE_WRITERS };\n`,
+      [AGENTS]:
+        `import { WRITERS, MORE_WRITERS } from "./made-up-writers";\n` +
+        `export const a = (name: string, t: { readOnlyHint?: boolean }) => WRITERS.has(name) || t.readOnlyHint !== true;\n` +
+        `export const b = (name: string, t: { readOnlyHint?: boolean }) => MORE_WRITERS.includes(name) || t.readOnlyHint !== true;\n`,
+    });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("packages/agents/src/made-up-writers.ts :: WRITERS");
+    expect(text(r)).toContain("packages/agents/src/made-up-writers.ts :: OTHERS");
+  });
+
+  it("RED: two lookups of a recorded list on one line count as two consults", async () => {
+    const r = await check(
+      {
+        [BOUNDARY]:
+          `const SEND = new Set(["madeup_x_send"]);\n` +
+          `export const w = (n: string, alias: string, readOnlyHint: boolean) => SEND.has(n) || SEND.has(alias) || !readOnlyHint;\n`,
+      },
+      { lists: [{ file: BOUNDARY, name: "SEND", consults: 1, issue: ISSUE }] },
+    );
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("(widened: consults 1 -> 2;");
+  });
+
+  it("RED: a branch that returns a marking in shorthand holds the call (shape c)", async () => {
+    const r = await check({
+      [SERVER]:
+        `const WRITERS = new Set(["madeup_row_write"]);\n` +
+        `export function annotate(name: string) {\n  const readOnlyHint = false;\n  if (WRITERS.has(name)) return { readOnlyHint };\n  return {};\n}\n`,
+    });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`${SERVER} :: WRITERS`);
+    expect(text(r)).toContain("shape c");
+  });
+
+  it("an array of tuples is not a name list (tuple entries count only inside a Map)", async () => {
+    const r = await check({
+      [SERVER]:
+        `const PAIRS: Array<[string, boolean]> = [["madeup_a", true], ["madeup_b", false]];\n` +
+        `export const w = (pair: [string, boolean], readOnlyHint: boolean) => PAIRS.includes(pair) || readOnlyHint;\n`,
+    });
+    expect(r.ok, text(r)).toBe(true);
+    const m = await check({
+      [SERVER]:
+        `const TABLE = new Map([["madeup_a_send", true]]);\n` +
+        `export const w = (n: string, readOnlyHint: boolean) => TABLE.has(n) || !readOnlyHint;\n`,
+    });
+    expect(m.ok).toBe(false);
+    expect(text(m)).toContain(`${SERVER} :: TABLE`);
+  });
+});
+
 describe("what passes", () => {
   it("a made-up source file that decides by the marking passes", async () => {
     const r = await check({
