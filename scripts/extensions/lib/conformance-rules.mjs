@@ -28,8 +28,9 @@
 // package at a pinned version. A missing parser is an error of the check
 // (exit 2), never a pass.
 
-import { readFileSync, existsSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join, relative, resolve, sep } from "node:path";
 // The assistant validator the manifest rules read (a mirror of the product's
@@ -686,10 +687,83 @@ export const RULE_DAYS = Object.freeze({
     "manifest.server-entry-unresolved",
   ],
   "2026-12-18": [
+    "manifest.connector-connection-fields",
     "manifest.llm-provider-skill-delivery-transport",
     "readme.section-contract",
   ],
 });
+
+// ---------------------------------------------------------------------------
+// The fields a connector declares about its tools and its connection
+// (cinatra#5317), and the ONE rule that judges them. What each field means is
+// stated in ./connector-connection-fields.mjs, the module the generator, the
+// install road and the runtime package store import; `checkManifest` (below)
+// judges them as rule manifest.connector-connection-fields, so the check in a
+// connector's own repository (../conformance-gate.mjs) and the install road
+// refuse the same value with the same sentence.
+// ---------------------------------------------------------------------------
+
+/** The fields, in the order they are read and reported. */
+export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys"]);
+
+// The scoped shape the connector handler requires of a connector's own package
+// name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
+const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
+
+/**
+ * The fields of one `cinatra` block that are present, values as written, or
+ * `undefined` when the package is no connector or declares none of them.
+ * @param {unknown} kind the kind the product treats the package as
+ * @param {unknown} cin the `cinatra` block
+ * @returns {Record<string, unknown> | undefined}
+ */
+export function connectorConnectionDeclarationOf(kind, cin) {
+  if (kind !== "connector" || cin === null || typeof cin !== "object" || Array.isArray(cin)) return undefined;
+  const block = /** @type {Record<string, unknown>} */ (cin);
+  const declared = CONNECTOR_CONNECTION_FIELDS.filter((field) => Object.prototype.hasOwnProperty.call(block, field));
+  return declared.length === 0 ? undefined : Object.fromEntries(declared.map((field) => [field, block[field]]));
+}
+
+/**
+ * The problems of a declaration (`connectorConnectionDeclarationOf`), one full
+ * sentence each; empty when it is sound or absent.
+ * @param {Record<string, unknown> | undefined} declaration
+ * @param {unknown} ownName the package's own name
+ * @returns {string[]}
+ */
+export function connectorConnectionProblems(declaration, ownName) {
+  if (declaration === undefined) return [];
+  /** @param {string} field */
+  const has = (field) => Object.prototype.hasOwnProperty.call(declaration, field);
+  /** @type {string[]} */
+  const problems = [];
+  if (has("mcpPrimitivePrefixes")) {
+    const prefixes = declaration.mcpPrimitivePrefixes;
+    if (!Array.isArray(prefixes) || !prefixes.every((p) => typeof p === "string" && p.length > 0)) {
+      problems.push(`cinatra.mcpPrimitivePrefixes must be a list of non-empty strings, such as ["example_"], or [] for a connector without tools; it is ${JSON.stringify(prefixes)}.`);
+    }
+  }
+  if (has("consumesConnectionFrom")) {
+    const from = declaration.consumesConnectionFrom;
+    if (typeof from !== "string" || !SCOPED_PACKAGE_NAME_RE.test(from)) {
+      problems.push(`cinatra.consumesConnectionFrom must be the full package name of a connector, such as "@example/mail-connector"; it is ${JSON.stringify(from)}.`);
+    } else if (from === ownName) {
+      problems.push(`cinatra.consumesConnectionFrom must name another connector; ${JSON.stringify(from)} is this package itself.`);
+    }
+  }
+  if (has("connectionConfigurationOnly") && typeof declaration.connectionConfigurationOnly !== "boolean") {
+    problems.push(`cinatra.connectionConfigurationOnly must be true or false; it is ${JSON.stringify(declaration.connectionConfigurationOnly)}.`);
+  }
+  if (has("connectionKeys")) {
+    const keys = declaration.connectionKeys;
+    if (!Array.isArray(keys) || !keys.every((k) => typeof k === "string" && k.length > 0)) {
+      problems.push(`cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is ${JSON.stringify(keys)}.`);
+    } else if (new Set(keys).size !== keys.length) {
+      problems.push(`cinatra.connectionKeys must name each key once; it is ${JSON.stringify(keys)}.`);
+    }
+  }
+  return problems;
+}
 
 // ---------------------------------------------------------------------------
 // Kind role rules (cinatra#3828, first step): what only one kind of extension
@@ -2826,6 +2900,70 @@ const DISPOSITION_KEYS = new Set([
 ]);
 const CLAIM_ENTRY_KEYS = new Set(["type", "claim", "dispositions", "schema"]);
 
+// The published fields of a type (cinatra#6401). Mirrors, value-identical,
+// CLAIM_PUBLISHED_FIELDS_KEYWORD, PUBLISHED_FIELD_KINDS, PUBLISHED_FIELDS_MAX,
+// PUBLISHED_FIELD_NAME_RE, CORE_ARTIFACT_DATA_KEYS,
+// publishedFieldDeclarationProblem and parseClaimPublishedFields (claims.ts).
+export const CLAIM_PUBLISHED_FIELDS_KEYWORD = "x-cinatra-published";
+const PUBLISHED_FIELD_KINDS = ["text", "address"];
+const PUBLISHED_FIELDS_MAX = 16;
+const PUBLISHED_FIELD_NAME_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
+export const CORE_ARTIFACT_DATA_KEYS = Object.freeze([
+  "artifactType",
+  "latestRepresentationRevisionId",
+  "latestDigest",
+  "mime",
+  "size",
+  "originKind",
+  "viewerHint",
+  "title",
+  "excerpt",
+  "connectorRef",
+]);
+
+function publishedFieldDeclarationProblem(field, kind) {
+  if (typeof field !== "string" || !PUBLISHED_FIELD_NAME_RE.test(field)) {
+    return "must be letters and digits, start with a letter, and be at most 64 characters";
+  }
+  if (CORE_ARTIFACT_DATA_KEYS.includes(field)) return "is a key core writes on every artifact row";
+  if (field in Object.prototype) return "is a property of every object";
+  if (!PUBLISHED_FIELD_KINDS.includes(kind)) return `must have the kind ${PUBLISHED_FIELD_KINDS.join(" or ")}`;
+  return null;
+}
+
+/**
+ * The problems of a claim schema's published fields declaration; empty when the
+ * schema declares none or declares them within the bound.
+ * @param {Record<string, unknown>} schema
+ * @returns {string[]}
+ */
+export function publishedFieldsDeclarationProblems(schema) {
+  const k = CLAIM_PUBLISHED_FIELDS_KEYWORD;
+  if (!isPlainObject(schema) || !Object.hasOwn(schema, k)) return [];
+  const declared = schema[k];
+  if (!isPlainObject(declared) || Object.keys(declared).length === 0) {
+    return [`${k} must be an object that maps one or more field names to a kind`];
+  }
+  const names = Object.keys(declared);
+  const problems = [];
+  if (names.length > PUBLISHED_FIELDS_MAX) {
+    problems.push(`${k} declares ${names.length} fields; at most ${PUBLISHED_FIELDS_MAX} are allowed`);
+  }
+  const properties = isPlainObject(schema.properties) ? schema.properties : {};
+  for (const field of names) {
+    const problem = publishedFieldDeclarationProblem(field, declared[field]);
+    if (problem !== null) {
+      problems.push(`${k} field '${field}' ${problem}`);
+      continue;
+    }
+    const property = Object.hasOwn(properties, field) ? properties[field] : undefined;
+    if (!isPlainObject(property) || property.type !== "string") {
+      problems.push(`${k} field '${field}' must be a property of the schema with "type": "string"`);
+    }
+  }
+  return problems;
+}
+
 /** The registering package of a claimed type id (`@scope/pkg:slug` → `@scope/pkg`). */
 export function claimedTypeRegisteringPackage(objectTypeId) {
   const idx = objectTypeId.indexOf(":");
@@ -2952,6 +3090,17 @@ export function validateArtifactObjectTypeClaims(packageName, cinatra) {
     if (entry.schema !== undefined) {
       if (entry.schema == null || typeof entry.schema !== "object" || Array.isArray(entry.schema)) {
         errors.push(p(`objectTypes claim '${entry.type}': schema must be a JSON Schema object`));
+      } else if (Object.hasOwn(entry.schema, CLAIM_PUBLISHED_FIELDS_KEYWORD)) {
+        // The published fields of a type (cinatra#6401): declared only on a type
+        // this package owns, within the bound of parseClaimPublishedFields.
+        if (claimedTypeRegisteringPackage(entry.type) !== packageName) {
+          errors.push(
+            p(`objectTypes claim '${entry.type}': ${CLAIM_PUBLISHED_FIELDS_KEYWORD} may only be declared on a type this package owns`),
+          );
+        }
+        for (const problem of publishedFieldsDeclarationProblems(entry.schema)) {
+          errors.push(p(`objectTypes claim '${entry.type}': ${problem}`));
+        }
       }
       continue; // inline schema satisfies the schema-source rule
     }
@@ -3034,24 +3183,115 @@ export function isInScope(relPath, filesField) {
 // throws. A failure is reported ONCE, by `checkPacklist`
 // (`packlist.pack-dry-run-failed`), so consumers degrade without double-flagging
 // the same infra problem.
+//
+// The run (cinatra#6387) reads the package folder and nothing of the calling
+// process: the child gets only the variables `packlistRunEnv` names (a throwaway
+// home, cache and temp folder; no user or global configuration file; no update
+// notice, audit or funding call; offline), `--location=global` (npm reads no
+// project `.npmrc` in global mode, so a configuration file in the package folder
+// does not configure the run; the file is left in place), a time limit and an
+// output bound. A timeout, an output past the bound or output that does not
+// parse is a failure like any other: the consumers fall back to the `files` list.
+// `timeoutMs` exists for tests.
+//
+// The dry run loads the folder as a package tree: it expands the manifest's
+// `workspaces` patterns from the folder (npm's tree loader maps them with a glob
+// that accepts `..`) and packs the bundled dependencies it names. The run is not
+// started, and the consumers fall back, when the manifest declares `workspaces`,
+// `bundleDependencies` or `bundledDependencies`, or names a `files`, `main` or
+// `bin` path with a `..` segment or a drive letter (`packlistRunRefusal`).
+// A run takes about a second; on a busy CI runner it can take ten or more, and
+// a timeout there is a failed check, so the limit only ends a run that hangs.
+export const PACKLIST_RUN_TIMEOUT_MS = 60_000;
+export const PACKLIST_RUN_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+export const PACKLIST_RUN_ARGS = Object.freeze(["pack", "--dry-run", "--json", "--ignore-scripts", "--location=global"]);
+const PACKLIST_CACHE_LIMIT = 64;
 const _packlistCache = new Map();
-export function resolvePacklist(pkgDir) {
-  if (_packlistCache.has(pkgDir)) return _packlistCache.get(pkgDir);
-  let result;
+
+/** The whole environment of the packlist run; `home` is a fresh, empty folder. */
+export function packlistRunEnv(home) {
+  const env = {
+    PATH: process.env.PATH ?? "",
+    HOME: home,
+    TMPDIR: home,
+    npm_config_cache: join(home, "cache"),
+    // Two files that do not exist (npm refuses one file for both).
+    npm_config_userconfig: join(home, "user-config"),
+    npm_config_globalconfig: join(home, "global-config"),
+    npm_config_update_notifier: "false",
+    npm_config_audit: "false",
+    npm_config_fund: "false",
+    npm_config_offline: "true",
+  };
+  if (process.platform === "win32") {
+    env.TEMP = home;
+    env.TMP = home;
+    for (const name of ["SystemRoot", "PATHEXT", "ComSpec"]) if (process.env[name] !== undefined) env[name] = process.env[name];
+  }
+  return env;
+}
+
+// npm reads a leading "/" in these paths as the package root (npm-packlist
+// joins a `files` entry to the folder and writes `!/<main>`), so only a ".."
+// segment or a drive letter leaves the folder.
+const leavesFolder = (p) => typeof p === "string" && (/^[A-Za-z]:/.test(p) || p.split(/[\\/]/).includes(".."));
+
+/** Why the dry run is not started for this folder, or null. */
+export function packlistRunRefusal(pkgDir) {
+  let pkg;
   try {
+    pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+  } catch (err) {
+    return `package.json cannot be read: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) return "package.json is not an object";
+  const declared = ["workspaces", "bundleDependencies", "bundledDependencies"].filter((k) => k in pkg);
+  if (declared.length > 0) return `the dry run is not started for a package that declares ${declared.join(", ")}`;
+  const paths = [
+    ...(Array.isArray(pkg.files) ? pkg.files : []),
+    pkg.main,
+    ...(typeof pkg.bin === "string" ? [pkg.bin] : pkg.bin !== null && typeof pkg.bin === "object" ? Object.values(pkg.bin) : []),
+  ];
+  const outside = paths.filter(leavesFolder);
+  if (outside.length > 0) return `the dry run is not started for a package that names a path outside its folder (${outside.join(", ")})`;
+  return null;
+}
+
+/** @param {{ timeoutMs?: number }} [options] */
+export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } = {}) {
+  if (_packlistCache.has(pkgDir)) {
+    const cached = _packlistCache.get(pkgDir);
+    _packlistCache.delete(pkgDir);
+    _packlistCache.set(pkgDir, cached);
+    return cached;
+  }
+  let result;
+  let home = null;
+  const refusal = packlistRunRefusal(pkgDir);
+  try {
+    if (refusal !== null) throw new Error(refusal);
+    home = mkdtempSync(join(tmpdir(), "cinatra-packlist-"));
     // --ignore-scripts: never execute lifecycle scripts from a package this
     // checker is merely INSPECTING (see checkPacklist's note).
-    const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
+    const out = execFileSync("npm", PACKLIST_RUN_ARGS, {
       cwd: pkgDir,
+      env: packlistRunEnv(home),
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
+      maxBuffer: PACKLIST_RUN_MAX_OUTPUT_BYTES,
+      windowsHide: true,
     });
     const report = JSON.parse(out);
     result = { files: (report[0]?.files ?? []).map((f) => f.path), error: null };
   } catch (err) {
     result = { files: null, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    if (home !== null) rmSync(home, { recursive: true, force: true });
   }
   _packlistCache.set(pkgDir, result);
+  if (_packlistCache.size > PACKLIST_CACHE_LIMIT) _packlistCache.delete(_packlistCache.keys().next().value);
   return result;
 }
 
@@ -3059,7 +3299,11 @@ export function resolvePacklist(pkgDir) {
 // 2. Manifest, per kind.
 // ---------------------------------------------------------------------------
 
-export function checkManifest(pkgDir, pkg, rules) {
+// `options.unusedRules`: the rule ids whose findings the caller drops (the
+// install road's list of rules not judged at install). A step that serves only
+// such rules is not run; every other finding is the same as without the option.
+/** @param {{ unusedRules?: ReadonlySet<string> }} [options] */
+export function checkManifest(pkgDir, pkg, rules, options = {}) {
   const findings = [];
   const cinatra = pkg.cinatra;
   if (!cinatra || typeof cinatra !== "object") {
@@ -3114,6 +3358,12 @@ export function checkManifest(pkgDir, pkg, rules) {
   } else if (kind === "connector") {
     findings.push(...checkConnectorAccessConfig(pkgDir, rules));
     findings.push(...checkWebhooksDeclaration(pkg));
+    // The fields a connector declares about its tools and its connection
+    // (cinatra#5317): the one rule the manifest generator and the install road
+    // use, with the same sentence.
+    for (const detail of connectorConnectionProblems(connectorConnectionDeclarationOf(kind, cinatra), pkg.name)) {
+      findings.push({ rule: "manifest.connector-connection-fields", file: "package.json", detail });
+    }
     // cinatra#3821 class 4: a connector declares no produced type, claims no
     // artifact type and registers no artifact display.
     findings.push(...checkConnectorManifestBorder(pkgDir, pkg));
@@ -3146,7 +3396,7 @@ export function checkManifest(pkgDir, pkg, rules) {
   // maintainer decision "every extension kind must be able to self-define
   // cinatra.logo". Absent → zero findings (the documented default); declared →
   // fail-closed, including the PACKAGING check that no other layer can make.
-  findings.push(...checkDeclaredLogo(pkgDir, pkg));
+  findings.push(...checkDeclaredLogo(pkgDir, pkg, options));
 
   return findings;
 }
@@ -3181,7 +3431,8 @@ export function checkManifest(pkgDir, pkg, rules) {
 // `manifest.artifact-ui-entry-out-of-scope` / `manifest.chat-views-entry-out-of-scope`
 // rules, which police exactly this boundary for their own declared entries.
 // ---------------------------------------------------------------------------
-export function checkDeclaredLogo(pkgDir, pkg) {
+/** @param {{ unusedRules?: ReadonlySet<string> }} [options] */
+export function checkDeclaredLogo(pkgDir, pkg, { unusedRules } = {}) {
   const findings = [];
   const file = "package.json";
   const raw = pkg?.cinatra?.logo;
@@ -3266,7 +3517,9 @@ export function checkDeclaredLogo(pkgDir, pkg) {
   // through the release path. The heuristic survives only as a FLOOR for the
   // case where the dry run could not be performed at all (reported separately
   // and once, by `checkPacklist`), so an infra failure degrades to the weaker
-  // check instead of to a silent pass.
+  // check instead of to a silent pass. A caller that drops this rule's finding
+  // does not start the dry run for it.
+  if (unusedRules?.has("manifest.logo-out-of-scope")) return findings;
   const { files: packed } = resolvePacklist(pkgDir);
   const ships = packed === null ? isInScope(rel, pkg.files) : packed.includes(rel);
   if (!ships) {

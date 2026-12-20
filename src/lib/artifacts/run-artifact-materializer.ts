@@ -678,7 +678,7 @@ export async function readUploadedAgentPackage(input: {
   // row, and an upload of that name elsewhere would take its writes away.
   const serving = live.filter((row) => row.organizationId == null || row.organizationId === input.orgId);
   const isUpload = ({ source }: (typeof live)[number]): boolean =>
-    (source?.type === "local" || source?.type === "github") && Boolean(source.contentDigest);
+    (source?.type === "local" || source?.type === "git") && Boolean(source.contentDigest);
   if (!serving.some(isUpload)) return null;
 
   const refuse = (why: string) => ({

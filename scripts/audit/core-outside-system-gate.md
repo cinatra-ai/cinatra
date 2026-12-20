@@ -117,7 +117,6 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 
 | File | Name | Issue |
 |---|---|---|
-| `packages/cli/src/prod-extension-acquisition.mjs` | `url` (the archive download, through `downloadBounded`; stage 2) | cinatra#5070 |
 | `packages/llm/src/tools/anthropic-custom-skills-client.ts` | `ANTHROPIC_API_BASE` (five calls) | cinatra#5117 |
 | `packages/metric-cost-api/src/litellm-sync.ts` | `LITELLM_PRICES_URL` | cinatra#5066 |
 | `src/app/configuration/mcp/llm-access/test/route.ts` | `endpoint` (the key check of one LLM vendor; stage 3) | cinatra#5114 |

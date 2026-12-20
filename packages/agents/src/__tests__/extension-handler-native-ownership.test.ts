@@ -210,7 +210,7 @@ describe("a SUPPLIED package is installed root-only — there is no registry clo
   });
 
   it("a supplied GitHub ref preserves its exact canonical team anchor and provenance", async () => {
-    const provenance = { type: "github" as const, repo: "owner/package", ref: "main", resolvedSha: "a".repeat(40), contentDigest: "b".repeat(64) };
+    const provenance = { type: "git" as const, host: "git.example.test", repo: "owner/package", ref: "main", resolvedSha: "a".repeat(40), contentDigest: "b".repeat(64) };
     await createAgentExtensionHandler().install({ packageName: "@scope/ext", version: "1.2.3", provenance } as never, actor as never,
       { rowOwnership: { ownerLevel: "team", ownerId: "team-1", organizationId: "org-1" } } as never);
     expect(installAgentPackageWithDependencies).not.toHaveBeenCalled();

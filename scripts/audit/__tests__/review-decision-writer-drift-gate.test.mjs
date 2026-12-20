@@ -225,10 +225,11 @@ describe("the known decision writers", () => {
     // 4 (the gate CAS and its audit row, the
     // cinatra#4312 resume intent a lineage's close inserts to carry a declared
     // review's latest decision, and the cinatra#4476 upgrade recovery's carrier
-    // insert), the orchestration store 2, and the S6b delivery arm 5 (claim,
-    // applied-stamp, done, terminal dead-letter, exhausted dead-letter):
-    // 18 + 4 + 2 + 5 = 29.
-    expect(violations.length).toBe(29);
+    // insert), the orchestration store 1 (the reject-tombstone applied-stamp;
+    // its optional-gate expiry lapse is gone since cinatra#6437), and the S6b
+    // delivery arm 5 (claim, applied-stamp, done, terminal dead-letter,
+    // exhausted dead-letter): 18 + 4 + 1 + 5 = 28.
+    expect(violations.length).toBe(28);
   });
 
   it("keeps the run edges' resume-intent writes in the gate store, not in the run transition (cinatra#3745)", () => {

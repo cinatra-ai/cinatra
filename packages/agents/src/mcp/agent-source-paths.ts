@@ -10,7 +10,15 @@ import { join, relative } from "node:path";
 import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
 import { findAgentDefinition } from "../agent-definition-order";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
-import { isSafePathSegment, assertSafePathSegment } from "@cinatra-ai/registries";
+import {
+  isSafePathSegment,
+  assertSafePathSegment,
+  InstanceNamespaceNotConfiguredError,
+  type VerdaccioConfig,
+} from "@cinatra-ai/registries";
+import { readEffectivePublishScopeOverride } from "@/lib/dev-extensions";
+import { loadVerdaccioConfigForServer } from "@/lib/verdaccio-config";
+import { resolvePublishDestination, PublishDestinationNotConfiguredError } from "@cinatra-ai/extensions/destination-resolver";
 
 // Default on-disk vendor segment when no instance identity is configured.
 // This is the first-party scope (`@cinatra-ai`) WITHOUT npm's leading "@" —
@@ -149,4 +157,128 @@ export function resolveAgentOasPathForWrite(packageSlug: string): {
     path: canonicalPath,
     relPath: relative(process.cwd(), canonicalPath),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Declarative package `cinatra.kind` normalization (SDK-P5).
+//
+// The four canonical kinds. This pipeline writes `agent`, `artifact` and
+// `skill` packages; it refuses `connector` (see the refusal in
+// handleAgentBuilderGitWriteFiles). `agent` remains the historical default.
+// ---------------------------------------------------------------------------
+export const CANONICAL_EXTENSION_KINDS = ["agent", "connector", "artifact", "skill"] as const;
+export type CanonicalExtensionKind = (typeof CANONICAL_EXTENSION_KINDS)[number];
+
+export function isCanonicalExtensionKind(value: unknown): value is CanonicalExtensionKind {
+  return typeof value === "string" && (CANONICAL_EXTENSION_KINDS as readonly string[]).includes(value);
+}
+
+/**
+ * Normalize a package.json `cinatra` block's `kind` + `apiVersion` for a write.
+ *
+ * `expectedKind` is the kind THIS authoring path is materializing (the agent
+ * pipeline passes the historical "agent"; the artifact/skill source
+ * tools pass their own kind). Behavior:
+ *   - When the incoming `cinatra.kind` already equals `expectedKind`, it is
+ *     left untouched (the common case for a correctly-emitted package).
+ *   - Otherwise it is COERCED to `expectedKind` — covering the missing-kind
+ *     case AND a stale/wrong kind the LLM emitted — so the marketplace
+ *     `?tab=<kind>` filter and the runtime kind-dispatch can never drift from
+ *     the directory the files actually landed in. This is the SAME
+ *     defend-the-kind behavior the agent path always had, now PARAMETRIC over
+ *     the kind instead of hard-wired to "agent".
+ *   - `apiVersion` is always forced to "cinatra.ai/v1".
+ * Returns the normalized block plus a `from→to` diff (or null when nothing
+ * changed) so the caller can surface the rescope to the chat assistant.
+ */
+export function normalizeCinatraBlockForKind(
+  incomingCinatra: unknown,
+  expectedKind: CanonicalExtensionKind,
+): {
+  block: Record<string, unknown>;
+  normalized: { kind?: { from: unknown; to: string }; apiVersion?: { from: unknown; to: string } } | null;
+} {
+  const block: Record<string, unknown> =
+    incomingCinatra && typeof incomingCinatra === "object" && !Array.isArray(incomingCinatra)
+      ? { ...(incomingCinatra as Record<string, unknown>) }
+      : {};
+  let normalized: { kind?: { from: unknown; to: string }; apiVersion?: { from: unknown; to: string } } | null = null;
+  if (block.kind !== expectedKind) {
+    normalized = normalized ?? {};
+    normalized.kind = { from: block.kind ?? null, to: expectedKind };
+    block.kind = expectedKind;
+  }
+  if (block.apiVersion !== "cinatra.ai/v1") {
+    normalized = normalized ?? {};
+    normalized.apiVersion = { from: block.apiVersion ?? null, to: "cinatra.ai/v1" };
+    block.apiVersion = "cinatra.ai/v1";
+  }
+  return { block, normalized };
+}
+
+/** Legacy `metadata.cinatra` keys that never belong in a compact OAS Flow
+ *  document. Stripped before a definition is written (defense in depth: the
+ *  validator rejects them too). Top-level `id` is REQUIRED by the Flow schema
+ *  and is kept. Moved from handlers.ts; the proposal build applies it too. */
+export function stripLegacyOasCinatraKeys(parsed: Record<string, unknown>): void {
+  delete parsed.componentType;
+  const metaCinatra = (parsed.metadata as Record<string, unknown> | undefined)?.cinatra as
+    | Record<string, unknown>
+    | undefined;
+  if (!metaCinatra) return;
+  for (const legacy of [
+    "formatVersion",
+    "executionMode",
+    "executionProvider",
+    "lgGraphCode",
+    "lgGraphId",
+    "packageName",
+    "packageVersion",
+    "agentDependencies",
+    "approvalPolicy",
+    "inputSchema",
+    "outputSchema",
+    "prompt",
+    "taskSpec",
+    "compiledPlan",
+  ]) {
+    delete metaCinatra[legacy];
+  }
+}
+
+const INSTANCE_UNNAMED_ERROR =
+  "Instance vendor name is not configured. Visit /setup/name to provision a registry identity before publishing.";
+
+/**
+ * The registry config an agent package is published with: the destination
+ * resolver (resolvePublishDestination) for `destination`, and, for the private
+ * destination when the deployment names none, the instance's own local registry
+ * (`loadVerdaccioConfigForServer({ write: true })`). The dev-mode publish-scope
+ * override (hard-ignored in production) is carried into the config. Moved from
+ * agent_source_publish so the proposal build (cinatra#6332) publishes through
+ * the same resolution.
+ */
+export async function resolveAgentPublishConfig(
+  destination: "private" | "public",
+): Promise<{ config: VerdaccioConfig; scopeOverride: string | null } | { error: string }> {
+  const scopeOverride = readEffectivePublishScopeOverride();
+  try {
+    const config = await resolvePublishDestination(destination, { vendorScopeOverride: scopeOverride });
+    return { config, scopeOverride };
+  } catch (e) {
+    if (e instanceof InstanceNamespaceNotConfiguredError) return { error: INSTANCE_UNNAMED_ERROR };
+    if (!(e instanceof PublishDestinationNotConfiguredError && destination === "private")) {
+      return { error: e instanceof Error ? e.message : "Failed to resolve publish destination." };
+    }
+    try {
+      const fallback = await loadVerdaccioConfigForServer({ write: true });
+      // The override still propagates when the destination resolver is not available.
+      const config = scopeOverride ? { ...fallback, packageScope: `@${scopeOverride}` } : fallback;
+      return { config, scopeOverride };
+    } catch (fallbackErr) {
+      if (fallbackErr instanceof InstanceNamespaceNotConfiguredError) return { error: INSTANCE_UNNAMED_ERROR };
+      const msg = fallbackErr instanceof Error ? fallbackErr.message : "Failed to resolve publish destination.";
+      return { error: `No private publish destination is configured (${e.message}); local Verdaccio fallback also failed: ${msg}.` };
+    }
+  }
 }

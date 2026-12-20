@@ -94,6 +94,13 @@
  * tool is classified as before (src/lib/authz/mcp-boundary.ts); this file is
  * not read there.
  *
+ * What a row of the file holds: `primitiveName`, `file` and `road`, the facts
+ * the authorization reads. The scan also knows the `line` of each declaration
+ * (`scanRegistrations` returns it, and a refusal names it), but the file does
+ * not record it: a line that moves is no authorization change, so the file and
+ * its `--check` stay the same when only lines above a declaration change. Rows
+ * are ordered by name, then file, then road.
+ *
  * Hand-augmentation of classification per primitive lives in:
  *   src/lib/authz/inventory-augment.ts
  *
@@ -765,7 +772,9 @@ function committedRows() {
 }
 
 function emit() {
-  const records = committedRows();
+  // The written row leaves out `line` (see the header): only the facts the
+  // authorization reads are compared by `--check`.
+  const records = committedRows().map(({ primitiveName, file, road }) => ({ primitiveName, file, road }));
   const out = {
     // NO generatedAt / timestamp here: this file is byte-compared by `--check`,
     // so any volatile field makes the gate fail the day after it was committed
