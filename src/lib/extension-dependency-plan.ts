@@ -825,7 +825,7 @@ export async function planDependencyInstall(
         const installed =
           requestedBy?.edge.versionConstraint.kind === "semver-range" &&
           (err as { code?: unknown } | null)?.code === NO_SATISFYING_VERSION_CODE
-            ? installedVersionSatisfying(packageName, constraint)
+            ? await installedVersionSatisfying(packageName, constraint)
             : null;
         if (installed === null) throw err;
         return await resolveInstalledRangeMember(packageName, installed, requestedBy!, err);
@@ -851,20 +851,39 @@ export async function planDependencyInstall(
   }
 
   /**
-   * cinatra#6400: the highest version of `packageName` that a live installed row
-   * holds in the install's scope levels and that satisfies `range` (a
-   * prerelease only when the range names one), or null.
+   * cinatra#6400: the installed version a range falls back to when the registry
+   * lists none. It is judged in the scope, and by the precedence, in which the
+   * planner places and guards the member (`finalizeNode`): for each kind a live
+   * row of the package has, the member's own anchor for that kind
+   * (`resolveMemberRowOwnership`), its scope chain (`scopeChainFor`), and the
+   * live rows of the FIRST level of that chain that holds any
+   * (`resolveScopeRows`). A nearer row therefore shadows an ancestor's, and only
+   * rows of that kind in that level count. Of the versions that satisfy the range
+   * (a prerelease only when the range names one) the highest wins. Returns the
+   * version with the kind of the row it was taken from, or null.
    */
-  function installedVersionSatisfying(packageName: string, range: string): string | null {
-    const versions: string[] = [];
-    for (const level of scopeChain) {
-      for (const row of installedRows) {
-        if (row.packageName !== packageName || (row.status !== "active" && row.status !== "locked")) continue;
-        const version = level.matches(row) ? registryVersionOfRow(row) : null;
-        if (version) versions.push(version);
+  async function installedVersionSatisfying(
+    packageName: string,
+    range: string,
+  ): Promise<{ version: string; kind: string } | null> {
+    const live = installedRows.filter(
+      (r) => r.packageName === packageName && (r.status === "active" || r.status === "locked"),
+    );
+    const kinds = [...new Set(live.map((r) => r.kind))].filter((k): k is NonNullable<typeof k> => typeof k === "string");
+    let best: { version: string; kind: string } | null = null;
+    for (const kind of kinds) {
+      const owner = resolveMemberRowOwnership({ root: rowOwnership, isRoot: false, memberKind: kind, installerOrgId: orgId });
+      const { rows } = resolveScopeRows(installedRows, packageName, await scopeChainFor(owner));
+      const versions = rows
+        .filter((r) => r.kind === kind)
+        .map(registryVersionOfRow)
+        .filter((v): v is string => v !== null);
+      const version = maxSatisfyingVersion(versions, range);
+      if (version && (best === null || comparePluginVersions(best.version, version) === "update-available")) {
+        best = { version, kind };
       }
     }
-    return maxSatisfyingVersion(versions, range);
+    return best;
   }
 
   /**
@@ -872,29 +891,24 @@ export async function planDependencyInstall(
    * lists nothing for. It is accepted ONLY as a member that is already installed
    * at exactly that version in the member's own scope (the saga skips it, nothing
    * is fetched or installed); any other outcome is the registry's refusal,
-   * unchanged. The version is read exactly (an exact read is not filtered), and
-   * the registry must still carry it.
+   * unchanged. The version is read exactly (an exact read is not filtered), the
+   * registry must still carry it, and its manifest must name the kind of the row
+   * the version was taken from: a missing or unrecognised kind is a refusal.
    */
   async function resolveInstalledRangeMember(
     packageName: string,
-    version: string,
+    installed: { version: string; kind: string },
     requestedBy: { from: string; edge: ExtensionDependency },
     refusal: unknown,
   ): Promise<PlannedMember> {
+    const { version, kind } = installed;
     let summary: MemberSummary;
     try {
       summary = await deps.fetchSummary(packageName, version);
     } catch {
       throw refusal;
     }
-    if (summary.resolvedVersion !== version) throw refusal;
-    // The registry's manifest for that version stands for the installed one only
-    // when it names the kind the installed row has (the bytes the registry serves
-    // now are not the installed bytes).
-    const rowKinds = installedRows
-      .filter((r) => r.packageName === packageName && registryVersionOfRow(r) === version)
-      .map((r) => r.kind);
-    if (summary.kind !== null && rowKinds.some((k) => k !== undefined && k !== summary.kind)) throw refusal;
+    if (summary.resolvedVersion !== version || summary.kind !== kind) throw refusal;
     const edges = deps.parseEdges(summary.manifest, packageName);
     assertPinSatisfiesConstraint(requestedBy.from, requestedBy.edge, version);
     let member: PlannedMember;

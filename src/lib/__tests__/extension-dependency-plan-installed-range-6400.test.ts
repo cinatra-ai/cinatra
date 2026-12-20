@@ -24,7 +24,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   /** package name -> version -> the packument entry's `cinatra.dependencies` and kind. */
-  registry: {} as Record<string, Record<string, { kind: string; dependencies?: unknown[] }>>,
+  registry: {} as Record<string, Record<string, { kind?: string; dependencies?: unknown[] }>>,
   /** instance_local_publish:<name>@<version> -> the record. */
   records: new Map<string, unknown>(),
   registryDown: false,
@@ -115,9 +115,12 @@ vi.mock("@/lib/database", () => ({
 import { fetchRegistryExtensionSummary } from "@/lib/extension-install-batch";
 import {
   NO_SATISFYING_VERSION_CODE,
+  defaultOrgPlatformChain,
   planDependencyInstall,
   type DependencyPlanDeps,
+  type RowOwnership,
 } from "@/lib/extension-dependency-plan";
+import { WORKSPACE_ANCHOR_ROW_OWNERSHIP } from "@cinatra-ai/extensions/install-access-target";
 import { isAutoInstallableEdge } from "@cinatra-ai/extensions/dependency-closure";
 import { parseManifestDependencyEdges } from "@cinatra-ai/extensions/manifest-dependencies";
 import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
@@ -141,15 +144,20 @@ function recordPublish(packageName: string, version: string) {
   state.records.set(`instance_local_publish:${packageName}@${version}`, { integrity: `sha512-${packageName}-${version}` });
 }
 
-function row(packageName: string, version: string, organizationId: string | null = ORG): InstalledExtension {
+function row(
+  packageName: string,
+  version: string,
+  organizationId: string | null = ORG,
+  over: Partial<Pick<InstalledExtension, "kind" | "status" | "ownerLevel">> = {},
+): InstalledExtension {
   return {
-    id: `row-${packageName}-${version}-${organizationId}`,
+    id: `row-${packageName}-${version}-${organizationId}-${over.kind ?? "agent"}-${over.status ?? "active"}`,
     packageName,
-    ownerLevel: organizationId ? "organization" : "platform",
+    ownerLevel: over.ownerLevel ?? (organizationId ? "organization" : "platform"),
     ownerId: organizationId,
     organizationId,
-    kind: "agent",
-    status: "active",
+    kind: over.kind ?? "agent",
+    status: over.status ?? "active",
     source: { type: "verdaccio", version, registryUrl: "http://verdaccio.test:4873" },
     version,
     isDefault: true,
@@ -159,22 +167,30 @@ function row(packageName: string, version: string, organizationId: string | null
   } as unknown as InstalledExtension;
 }
 
-/** The real planner over the real registry read; only the installed rows are the test's. */
-function plan(installed: InstalledExtension[]) {
+/**
+ * The real planner over the real registry read; only the installed rows are the
+ * test's. The scope ancestry is the extension saga's own seam (the
+ * [organization, platform] binary of the tuple's organization).
+ */
+function plan(installed: InstalledExtension[], rowOwnership?: RowOwnership) {
   const deps: DependencyPlanDeps = {
     fetchSummary: fetchRegistryExtensionSummary,
     parseEdges: (manifest, packageName) => parseManifestDependencyEdges(manifest, { packageName }).edges,
     isAutoInstallableEdge,
     readInstalledRows: async () => installed,
+    resolveScopeAncestry: (ro) => defaultOrgPlatformChain(ro.organizationId),
   };
-  return planDependencyInstall({ root: { packageName: ROOT, version: "1.0.0" }, orgId: ORG, closure: null }, deps);
+  return planDependencyInstall(
+    { root: { packageName: ROOT, version: "1.0.0" }, orgId: ORG, closure: null, ...(rowOwnership ? { rowOwnership } : {}) },
+    deps,
+  );
 }
 
 /** The root of every state names @acme/lib by `range` and @acme/other by "^2.0.0". */
-function world(range: string, lib: Record<string, { kind: string }>) {
+function world(range: string, lib: Record<string, { kind?: string }>, rootKind = "agent") {
   state.registry = {
     [ROOT]: {
-      "1.0.0": { kind: "agent", dependencies: [edgeTo(LIB, range), edgeTo(OTHER, "^2.0.0")] },
+      "1.0.0": { kind: rootKind, dependencies: [edgeTo(LIB, range), edgeTo(OTHER, "^2.0.0")] },
     },
     [LIB]: lib,
     [OTHER]: { "2.0.0": { kind: "agent" }, "2.1.0": { kind: "agent" } },
@@ -312,5 +328,75 @@ describe("only 'no listed version satisfies' is answered from the installed rows
     const refusal = await fetchRegistryExtensionSummary(LIB, "^3.0.0").catch((e: unknown) => e);
     expect(NO_SATISFYING_VERSION_CODE).toBe("NO_SATISFYING_VERSION");
     expect((refusal as { code?: string }).code).toBe("NO_SATISFYING_VERSION");
+  });
+});
+
+// What the member is judged by is what the planner itself uses for that member
+// (cinatra#6400): the anchor for its kind, that anchor's scope chain, the nearest
+// level that holds a live row, and the kind the registry's manifest names.
+describe("the installed dependency is judged in the member's own scope, with the planner's precedence (cinatra#6400)", () => {
+  const RANGE_LIB = { "1.0.0": { kind: "agent" }, "1.1.0": { kind: "agent" }, "1.2.0": { kind: "agent" } };
+
+  it("a workspace-anchored root: the agent dependency installed in the active organization is taken", async () => {
+    world("^1.0.0", RANGE_LIB, "artifact");
+    const p = await plan([row(LIB, "1.1.0", ORG), row(OTHER, "2.1.0", ORG)], { ...WORKSPACE_ANCHOR_ROW_OWNERSHIP });
+    expect(member(p, LIB)).toMatchObject({ version: "1.1.0", alreadyInstalled: true, action: "install" });
+    // The planner placed the agent member in the installer's organization, not at the workspace.
+    expect(member(p, LIB)!.rowOwnership.organizationId).toBe(ORG);
+  });
+
+  it("a workspace-anchored root: the agent member's ladder is [organization, platform], so a platform row is found too, an organization row first", async () => {
+    world("^1.0.0", RANGE_LIB, "artifact");
+    const platformOnly = await plan([row(LIB, "1.2.0", null), row(OTHER, "2.1.0", ORG)], { ...WORKSPACE_ANCHOR_ROW_OWNERSHIP });
+    expect(member(platformOnly, LIB)).toMatchObject({ version: "1.2.0", alreadyInstalled: true });
+    const both = await plan([row(LIB, "1.1.0", ORG), row(LIB, "1.2.0", null), row(OTHER, "2.1.0", ORG)], {
+      ...WORKSPACE_ANCHOR_ROW_OWNERSHIP,
+    });
+    expect(member(both, LIB)).toMatchObject({ version: "1.1.0", alreadyInstalled: true });
+  });
+
+  it("a nearer row decides over an ancestor's higher version: the organization's 1.0.0 is taken, not the platform's 1.2.0", async () => {
+    world("^1.0.0", RANGE_LIB);
+    const p = await plan([row(LIB, "1.0.0", ORG), row(LIB, "1.2.0", null), row(OTHER, "2.1.0", ORG)]);
+    expect(member(p, LIB)).toMatchObject({ version: "1.0.0", alreadyInstalled: true, action: "install" });
+  });
+
+  it("a nearer row that is out of range shadows the ancestor's in-range one: the original refusal stands", async () => {
+    world("^1.0.0", { ...RANGE_LIB, "2.0.0": { kind: "agent" } });
+    await expect(plan([row(LIB, "2.0.0", ORG), row(LIB, "1.2.0", null), row(OTHER, "2.1.0", ORG)])).rejects.toThrow(
+      /no published version of @acme\/lib satisfies "\^1\.0\.0"/,
+    );
+  });
+
+  it("another organization's row and an archived row at the same version with a different kind are ignored: the valid row is taken", async () => {
+    world("^1.0.0", RANGE_LIB);
+    const p = await plan([
+      row(LIB, "1.1.0", ORG),
+      row(LIB, "1.1.0", "org-2", { kind: "connector" }),
+      row(LIB, "1.1.0", ORG, { kind: "connector", status: "archived" }),
+      row(OTHER, "2.1.0", ORG),
+    ]);
+    expect(member(p, LIB)).toMatchObject({ version: "1.1.0", alreadyInstalled: true });
+  });
+
+  it("an archived row alone is not installed: refused", async () => {
+    world("^1.0.0", RANGE_LIB);
+    await expect(plan([row(LIB, "1.1.0", ORG, { status: "archived" }), row(OTHER, "2.1.0", ORG)])).rejects.toThrow(
+      /no published version of @acme\/lib satisfies/,
+    );
+  });
+
+  it("a manifest without a kind is refused, as before: a hidden installed connector is not taken as an agent", async () => {
+    world("^1.0.0", { "1.0.0": { kind: "connector" }, "1.1.0": {} });
+    await expect(plan([row(LIB, "1.1.0", ORG, { kind: "connector" }), row(OTHER, "2.1.0", ORG)])).rejects.toThrow(
+      /no published version of @acme\/lib satisfies/,
+    );
+  });
+
+  it("a manifest with a kind the registry does not recognise is refused, as before", async () => {
+    world("^1.0.0", { "1.0.0": { kind: "agent" }, "1.1.0": { kind: "widget" } });
+    await expect(plan([row(LIB, "1.1.0", ORG), row(OTHER, "2.1.0", ORG)])).rejects.toThrow(
+      /no published version of @acme\/lib satisfies/,
+    );
   });
 });
