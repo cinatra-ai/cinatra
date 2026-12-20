@@ -293,7 +293,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     }),
   },
   "agent_import": {
-    description: "Import an agent template from a ZIP archive created by agent_export. When the archive carries a package.json whose name matches an existing template's packageName, that template is updated in place (upsert); otherwise a new template is created with a fresh ID (the original OAS Flow id is preserved inside cinatra/oas.json for provenance). Newly created templates start in 'draft' status.",
+    description: "Import an agent template from a ZIP archive created by agent_export. The archive must carry a package.json with a scoped package name (an agent is always a package); an archive without one is refused and nothing is written. When the package.json name matches an existing template's packageName, that template is updated in place (upsert); otherwise a new template is created with a fresh ID (the original OAS Flow id is preserved inside cinatra/oas.json for provenance). Newly created templates start in 'draft' status.",
     inputSchema: z.object({
       zipBase64: z.string().describe("Base64-encoded ZIP archive produced by agent_export."),
       name: z.string().optional().describe("Override the agent name on import. If omitted, the original name from the archive is used."),

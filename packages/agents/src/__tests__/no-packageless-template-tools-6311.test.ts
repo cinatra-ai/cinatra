@@ -3,15 +3,45 @@
 // tools (a text turned into a template row with no package) and
 // `agent_template_duplicate` (a copy of a row with no package) are removed:
 // they are neither in the handler maps the MCP server registers, nor in the
-// tool metadata, nor in the authz inventory. The MCP handler modules call
-// `createAgentTemplate` nowhere; a new agent row comes only through the
-// package import road (`importAgentTemplateCore`).
+// tool metadata, nor in the authz inventory.
+//
+// The property is then proven by behaviour. Every registered agents tool is
+// followed through the functions it calls (its handler and the helpers of the
+// MCP modules, transitively) to the roads that write a row from content the
+// caller supplies: the store's `createAgentTemplate`, the seed writer
+// `createLocalAgentTemplateVersion`, the archive import (`importAgent*`) and
+// the loader imports (`ensureAgentPackage*`). Each tool found is run with a
+// package-less write and must refuse it with nothing written; the same tool
+// with a named package must reach the row write (so the refusal is the
+// product's, not the harness's).
+//
+// Stated limit: the registry install roads (`installAgentFromPackage`, the
+// install pipeline) are not followed: they take a published package NAME as a
+// required input and read the row from that package, which is the package,
+// review and install road itself.
+//
+// The package names below are made up and occur nowhere in core.
 
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { createZipBuffer } from "../zip-helpers";
+
+const PKG = "@quillbrook-labs/tally-sketch-agent";
 
 vi.mock("server-only", () => ({}));
+vi.mock("next/navigation", () => ({
+  redirect: () => {
+    throw new Error("redirect() must not be reached with { redirect: false }");
+  },
+}));
+
+const { createTemplate, updateTemplate, createVersion, readTemplateByName } = vi.hoisted(() => ({
+  createTemplate: vi.fn(async (..._a: unknown[]) => {}),
+  updateTemplate: vi.fn(async (..._a: unknown[]) => {}),
+  createVersion: vi.fn(async (..._a: unknown[]) => {}),
+  readTemplateByName: vi.fn(async (..._a: unknown[]) => null as { id: string } | null),
+}));
 
 vi.mock("../store", () => ({
   readAgentTemplateById: vi.fn(),
@@ -20,8 +50,13 @@ vi.mock("../store", () => ({
   readAgentRunsByTemplate: vi.fn(),
   readAgentRunById: vi.fn(),
   readAgentTemplates: vi.fn(),
-  updateAgentTemplate: vi.fn(),
-  createAgentTemplate: vi.fn(),
+  readAgentTemplateByPackageName: (...a: unknown[]) => readTemplateByName(...a),
+  updateAgentTemplate: async (...a: unknown[]) =>
+    (await updateTemplate(...a)) ?? { id: (a as [string])[0] },
+  createAgentTemplate: (...a: unknown[]) => createTemplate(...a),
+  createAgentVersion: (...a: unknown[]) => createVersion(...a),
+  updateAgentTemplateOrigin: vi.fn(async () => {}),
+  setAgentTemplatePackageName: vi.fn(),
   readAgentRunMessages: vi.fn(),
   readRunCoOwners: vi.fn().mockResolvedValue([]),
   updateAgentRun: vi.fn(),
@@ -29,6 +64,11 @@ vi.mock("../store", () => ({
   deleteAgentRun: vi.fn(),
   readAgentTemplatesByOrg: vi.fn(),
 }));
+
+vi.mock("../agent-template-identity", async () => {
+  const { identityClaimMockFrom } = await import("./helpers/identity-claim-mock");
+  return identityClaimMockFrom((n: string) => readTemplateByName(n) as never);
+});
 
 vi.mock("../auth-policy", () => ({
   enforceRunAccess: vi.fn(),
@@ -47,6 +87,10 @@ vi.mock("@/lib/authz", async (importOriginal) => {
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: vi.fn().mockResolvedValue(null),
   isPlatformAdmin: vi.fn().mockReturnValue(false),
+  requireAdminSession: vi.fn().mockResolvedValue({
+    user: { id: "u-admin" },
+    session: { activeOrganizationId: "org-1" },
+  }),
 }));
 
 vi.mock("@/lib/better-auth-db", () => ({
@@ -54,7 +98,71 @@ vi.mock("@/lib/better-auth-db", () => ({
   readProjectsForUser: vi.fn().mockResolvedValue([]),
 }));
 
-// Stub all other heavy deps that get pulled in via the handler module
+// The import road's collaborators outside the row write.
+vi.mock("@cinatra-ai/extensions/destination-resolver", () => ({
+  resolvePublishDestination: async () => ({ registryUrl: "https://registry.test" }),
+}));
+vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
+vi.mock("@cinatra-ai/extensions/license-detection", () => ({
+  detectSpdxLicense: async () => ({ tier: "permissive", spdxId: "Apache-2.0" }),
+  LicenseDetectionRejectedError: class extends Error {},
+  LicenseAcknowledgementRequiredError: class extends Error {},
+}));
+vi.mock("@cinatra-ai/extensions/permissions-actions", () => ({
+  setExtensionInstaller: vi.fn(async () => ({ ok: true })),
+  saveExtensionAccessPolicy: vi.fn(async () => ({ ok: true })),
+  addExtensionCoOwner: vi.fn(async () => ({ ok: true })),
+}));
+vi.mock("../materialize-agent-package", () => ({
+  withGlobalExtensionLifecycleLock: (fn: () => unknown) => fn(),
+}));
+vi.mock("../publish-template", () => ({ publishAgentTemplateAndBindVersion: vi.fn() }));
+
+// The real compiler returns a package identity only from a readable sibling
+// manifest; the stand-in reads the staged package.json the same way.
+async function stagedManifestName(oasSourcePath?: string): Promise<string | null> {
+  if (!oasSourcePath) return null;
+  const { readFile } = await import("node:fs/promises");
+  const { dirname, join: joinPath } = await import("node:path");
+  for (const candidate of [
+    joinPath(dirname(oasSourcePath), "..", "package.json"),
+    joinPath(dirname(oasSourcePath), "package.json"),
+  ]) {
+    try {
+      const parsed = JSON.parse(await readFile(candidate, "utf8")) as { name?: unknown };
+      return typeof parsed.name === "string" ? parsed.name : null;
+    } catch {
+      // try the next candidate, as the real sibling read does
+    }
+  }
+  return null;
+}
+vi.mock("../oas-compiler", () => ({
+  isCompiledPublishRows: () => false,
+  compileOasAgentJson: async (opts: { oasSourcePath?: string }) => ({
+    ok: true,
+    value: {
+      approvalPolicy: { steps: [] },
+      inputSchema: { type: "object", properties: {} },
+      outputSchema: null,
+      prompt: null,
+      packageName: await stagedManifestName(opts.oasSourcePath),
+      packageVersion: "0.2.0",
+      agentDependencies: {},
+      type: "leaf",
+      compiledPlan: [],
+      hitlScreens: [],
+      llmConfig: null,
+      toolboxes: [],
+      agentSpecVersion: "26.1.0",
+      triggerMode: "full",
+      gatedSteps: [],
+      cinatraConfig: null,
+    },
+  }),
+}));
+
+// Stub the other heavy deps that get pulled in via the handler module.
 vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: vi.fn(), BACKGROUND_JOB_NAMES: {} }));
 vi.mock("@/lib/mcp-pagination", () => ({ decodeCursor: vi.fn(() => 0), buildListPage: vi.fn((items: unknown) => items) }));
 vi.mock("../trigger-service", () => ({ resolveTriggerConfig: vi.fn(), updateTriggerConfig: vi.fn(), deleteTriggerConfig: vi.fn(), triggerAgentManually: vi.fn() }));
@@ -64,9 +172,7 @@ vi.mock("../wayflow-url", () => ({
   WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
   AGENT_RUN_TIMEOUT_MAX_SECONDS: 86_400,
 }));
-vi.mock("../zip-helpers", () => ({ createZipBuffer: vi.fn() }));
 vi.mock("../validate-agent-json", () => ({ validateOasAgentJson: vi.fn() }));
-vi.mock("../oas-compiler", () => ({ compileOasAgentJson: vi.fn() }));
 vi.mock("../verdaccio/client", () => ({ deleteAgentPackageVersion: vi.fn(), deprecateAgentPackageVersion: vi.fn(), publishAgentPackage: vi.fn(), publishAgentPackageFromGitDir: vi.fn() }));
 vi.mock("../install-from-package", () => ({ installAgentFromPackage: vi.fn() }));
 vi.mock("@cinatra-ai/registries", () => ({ isSafePathSegment: (s: unknown): boolean => typeof s === "string" && s !== "." && s !== ".." && /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9-])?$/.test(s), assertSafePathSegment: (s: unknown, label = "path segment"): void => { const ok = typeof s === "string" && s !== "." && s !== ".." && /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9-])?$/.test(s); if (!ok) throw new Error("unsafe " + label + ": " + JSON.stringify(s)); }, listAgentPackages: vi.fn() }));
@@ -79,14 +185,113 @@ vi.mock("../agent-runtime-mount", () => ({ resolveAgentRuntimeMountDir: vi.fn(),
 
 const REMOVED = ["agent_compile", "agent_save", "agent_template_duplicate"] as const;
 const REPO_ROOT = resolve(__dirname, "../../../..");
+const MCP_DIR = join(REPO_ROOT, "packages/agents/src/mcp");
+
+/** The roads that write an `agent_templates` row from content the caller
+ *  supplies (see the header). */
+const ROW_WRITE_ROAD = /^(?:createAgentTemplate|createLocalAgentTemplateVersion|importAgent\w*|ensureAgentPackage\w*)$/;
+
+/** Each top-level function of the agents MCP modules with the source of its
+ *  body (up to the next top-level function). */
+function mcpModuleFunctions(): Map<string, string> {
+  const fns = new Map<string, string>();
+  const decl = /^(?:export\s+)?(?:async\s+)?function\s*\*?\s*(\w+)\s*[(<]|^(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*(?::[^=]+)?=>/gm;
+  for (const f of readdirSync(MCP_DIR).filter((n) => n.endsWith(".ts"))) {
+    const src = readFileSync(join(MCP_DIR, f), "utf8");
+    const starts = [...src.matchAll(decl)].map((m) => ({ name: (m[1] ?? m[2])!, at: m.index! }));
+    starts.forEach((s, i) => {
+      const body = src.slice(s.at, i + 1 < starts.length ? starts[i + 1]!.at : src.length);
+      fns.set(s.name, (fns.get(s.name) ?? "") + body);
+    });
+  }
+  return fns;
+}
+
+/** The names a piece of source calls (comments left out). */
+function calledNames(src: string): Set<string> {
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
+  return new Set([...code.matchAll(/\b([A-Za-z_$][\w$]*)\s*(?:<[^<>()]*>)?\s*\(/g)].map((m) => m[1]!));
+}
+
+/** The registered tool maps. A call into one dispatches to a registered tool,
+ *  and every registered tool is checked on its own, so the walk does not
+ *  expand them. */
+const TOOL_MAPS = new Set(["createAgentBuilderPrimitiveHandlers", "createAgentsPrimitiveHandlers"]);
+
+/** The row-write roads a registered tool reaches: its handler's source, then
+ *  every MCP-module function it calls, transitively. */
+function rowWriteRoadsOf(handler: (req: unknown) => unknown, fns: Map<string, string>): string[] {
+  const seen = new Set<string>();
+  const roads = new Set<string>();
+  const queue = [...calledNames(handler.toString())];
+  while (queue.length > 0) {
+    const name = queue.pop()!;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    if (ROW_WRITE_ROAD.test(name)) roads.add(name);
+    const body = TOOL_MAPS.has(name) ? undefined : fns.get(name);
+    if (body) queue.push(...calledNames(body));
+  }
+  return [...roads].sort();
+}
+
+function archive(pkgName: string | null): string {
+  const files = [
+    {
+      name: "cinatra/oas.json",
+      content: JSON.stringify({ agentspec_version: "26.1.0", component_type: "Flow", name: "Tally Sketch Agent" }),
+    },
+    { name: "manifest.json", content: JSON.stringify({ version: 1 }) },
+  ];
+  if (pkgName !== null) {
+    files.push({
+      name: "package.json",
+      content: JSON.stringify({ name: pkgName, version: "0.2.0", license: "Apache-2.0", cinatra: { type: "flow" } }),
+    });
+  }
+  return createZipBuffer(files).toString("base64");
+}
+
+const actor = { actorType: "user" as const, source: "mcp" as const, userId: "u-admin", platformRole: "platform_admin" };
+const request = (primitiveName: string, input: Record<string, unknown>) => ({
+  primitiveName,
+  input,
+  actor,
+  mode: "deterministic" as const,
+});
+
+/** For each tool that reaches a row-write road: a write without a package and
+ *  the same write with one. A new tool that reaches such a road fails the list
+ *  check below until it gets an entry here and passes the behaviour check. */
+const PACKAGELESS_WRITES: Record<string, { packageless: () => Record<string, unknown>; packaged: () => Record<string, unknown> }> = {
+  agent_import: {
+    packageless: () => ({ zipBase64: archive(null) }),
+    packaged: () => ({ zipBase64: archive(PKG) }),
+  },
+};
+
+type ToolHandler = (req: unknown) => Promise<unknown>;
+
+/** The tools the agents MCP registry registers (mcp/registry.ts). */
+async function registeredTools(): Promise<Record<string, ToolHandler>> {
+  const mod = await import("../mcp/handlers");
+  return {
+    ...(mod.createAgentsPrimitiveHandlers() as unknown as Record<string, ToolHandler>),
+    ...mod.createAgentBuilderPrimitiveHandlers(),
+  };
+}
+
+beforeEach(() => {
+  createTemplate.mockClear();
+  updateTemplate.mockClear();
+  createVersion.mockClear();
+  readTemplateByName.mockReset();
+  readTemplateByName.mockResolvedValue(null);
+});
 
 describe("cinatra#6311: no MCP tool writes an agent row without a package", () => {
   it("the agents handler maps do not register the removed tools", async () => {
-    const mod = await import("../mcp/handlers");
-    const names = [
-      ...Object.keys(mod.createAgentBuilderPrimitiveHandlers()),
-      ...Object.keys(mod.createAgentsPrimitiveHandlers()),
-    ];
+    const names = Object.keys(await registeredTools());
     expect(names).toContain("agent_run");
     for (const name of REMOVED) expect(names, name).not.toContain(name);
   });
@@ -108,13 +313,33 @@ describe("cinatra#6311: no MCP tool writes an agent row without a package", () =
     }
   });
 
-  it("no MCP handler module of the agents package calls createAgentTemplate", () => {
-    const dir = join(REPO_ROOT, "packages/agents/src/mcp");
-    const files = readdirSync(dir).filter((f) => f.endsWith(".ts"));
-    expect(files).toContain("handlers.ts");
-    for (const f of files) {
-      const src = readFileSync(join(dir, f), "utf8");
-      expect(src, f).not.toMatch(/\bcreateAgentTemplate\s*\(/);
-    }
+  it("the tools that reach a row-write road are exactly the ones whose package-less write is checked", async () => {
+    const fns = mcpModuleFunctions();
+    // The walk follows a tool into the MCP helpers it calls.
+    expect(fns.has("handleAgentBuilderImport")).toBe(true);
+    const writers = Object.entries(await registeredTools())
+      .filter(([, handler]) => rowWriteRoadsOf(handler, fns).length > 0)
+      .map(([name]) => name)
+      .sort();
+    expect(writers).toEqual(Object.keys(PACKAGELESS_WRITES).sort());
   });
+
+  for (const [tool, writes] of Object.entries(PACKAGELESS_WRITES)) {
+    it(`${tool} refuses a write without a package and writes nothing`, async () => {
+      const handler = (await registeredTools())[tool]!;
+      const result = (await handler(request(tool, writes.packageless()))) as { error?: string };
+      expect(result.error ?? "").toMatch(/no package name/);
+      expect(createTemplate).not.toHaveBeenCalled();
+      expect(updateTemplate).not.toHaveBeenCalled();
+      expect(createVersion).not.toHaveBeenCalled();
+    });
+
+    it(`${tool} with a named package reaches the row write under that package`, async () => {
+      const handler = (await registeredTools())[tool]!;
+      const result = (await handler(request(tool, writes.packaged()))) as { error?: string };
+      expect(result.error).toBeUndefined();
+      expect(createTemplate).toHaveBeenCalledTimes(1);
+      expect((createTemplate.mock.calls[0]![0] as { packageName?: unknown }).packageName).toBe(PKG);
+    });
+  }
 });
