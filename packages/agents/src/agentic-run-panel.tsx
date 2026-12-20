@@ -1558,15 +1558,18 @@ export function AgenticRunPanel({
     [performGateSubmit, gateValidity],
   );
 
-  // THE GATE'S CHOICE SURFACE (cinatra#5785). A paused gate that publishes an
-  // A2UI choice surface is drawn by the shared mount (`GateSurfaceMount`, in
-  // the step card's module), which reads the answer from the pressed action; it goes
-  // through the same submit core as every other gate.
+  // THE GATE'S SURFACE (cinatra#5785, cinatra#6390). A paused gate that
+  // publishes an A2UI choice surface, or a form surface that asks a decision, is
+  // drawn by the shared mount (`GateSurfaceMount`, in the step card's module),
+  // which reads the answer from the pressed action; it goes through the same
+  // submit core as every other gate.
   const surfaceGate = effectiveHitlContext
     ? {
         reviewTaskId: effectiveHitlContext.reviewTaskId,
         xRenderer: effectiveHitlContext.xRenderer,
         fieldName: effectiveHitlContext.fieldName,
+        inputSchema: effectiveHitlContext.inputSchema,
+        currentValues: effectiveHitlContext.currentValues,
       }
     : null;
   const gateSurface = selectGateSurface({ runId, gate: surfaceGate, surfaces: a2uiSurfaces });
@@ -3555,7 +3558,7 @@ export function AgenticRunPanel({
           ) : (
             // Fallback: renderer not found in registry.
             <div
-              className="soft-panel rounded-panel p-4 bg-surface-muted"
+              className={HITL_FIELDS_REGION_CLASS[hitlFieldPresentationFor("run_card")]}
               data-conformance-id="hitl-screen-fields"
             >
               <p className="text-sm text-muted-foreground">

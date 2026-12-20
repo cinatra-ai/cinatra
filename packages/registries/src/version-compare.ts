@@ -42,3 +42,14 @@ export function isExactVersion(v: string): boolean {
 export function isValidVersionRange(r: string): boolean {
   return semver.validRange(r) !== null;
 }
+
+/**
+ * The highest of `versions` that satisfies `range`, read the way the registry
+ * client reads a range (`resolveMaxSatisfyingVersion`): a prerelease is taken
+ * only when the range itself names one. `null` when none satisfies, or when
+ * `range` is not a valid range (cinatra#6400).
+ */
+export function maxSatisfyingVersion(versions: string[], range: string): string | null {
+  if (semver.validRange(range) === null) return null;
+  return semver.maxSatisfying(versions.filter((v) => semver.valid(v) !== null), range, { includePrerelease: false });
+}
