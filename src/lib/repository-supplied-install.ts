@@ -14,7 +14,7 @@
 //
 //   leg 1's ENTRY (installExtensionFromSuppliedSnapshot) — which runs the SAME
 //   gate set a registry install runs, verifies the digest over what actually
-//   landed, and records honest `github` provenance instead of a registry row.
+//   landed, and records honest `git` provenance instead of a registry row.
 //
 // The one judgement this module makes is the PIN CHECK. An install carries the
 // pin the preview produced, and the bytes are re-read AT THAT COMMIT — never by
@@ -173,7 +173,7 @@ export async function installGitHubSuppliedPackage(
 
   const tarball = buildNpmLayoutTarball(staged.deliveredEntries);
 
-  // STAGE THE SNAPSHOT, then record where it went. A `github` row whose
+  // STAGE THE SNAPSHOT, then record where it went. A `git` row whose
   // provenance names no staged snapshot is refused by `readSuppliedSnapshot` the
   // next time the runtime activates it, so installing without staging would
   // write a row that works once and then never again. The name comes from the

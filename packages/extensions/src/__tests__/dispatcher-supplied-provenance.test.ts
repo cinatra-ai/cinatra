@@ -151,7 +151,7 @@ describe("criterion 20 — the row records where the package actually came from"
       "skill",
       ref({
         provenance: {
-          type: "github",
+          type: "git", host: "git.example.test",
           repo: "owner/repo",
           ref: "v1.0.0",
           resolvedSha: SHA,
@@ -163,7 +163,7 @@ describe("criterion 20 — the row records where the package actually came from"
 
     const written = installExtensionManifest.mock.calls[0]![0];
     expect(written.source).toMatchObject({
-      type: "github",
+      type: "git", host: "git.example.test",
       repo: "owner/repo",
       resolvedSha: SHA,
       contentDigest: DIGEST,
@@ -258,11 +258,11 @@ describe("the carve-out is decided by DECLARED provenance, not by the package NA
 // cinatra#3693: the supplied package's resolved version is independent of its
 // local/github provenance and the install target's audience/row ownership.
 describe("resolved supplied versions", () => {
-  it.each(["local", "github"] as const)("retains the resolved %s agent version", async (type) => {
+  it.each(["local", "git"] as const)("retains the resolved %s agent version", async (type) => {
     extensionRegistry.register(makeHandler("agent"));
     const provenance = type === "local"
       ? { type, path: "snapshots/agent.tgz", contentDigest: DIGEST }
-      : { type, repo: "acme/agent", ref: "v0.2.0", resolvedSha: SHA, contentDigest: DIGEST };
+      : { type, host: "git.example.test", repo: "acme/agent", ref: "v0.2.0", resolvedSha: SHA, contentDigest: DIGEST };
     await extensionRegistry.install("agent", ref({ version: "0.2.0", provenance }), actor);
 
     const written = installExtensionManifest.mock.calls[0]![0];
@@ -431,7 +431,6 @@ describe("an upload that replaces the installed version", () => {
     );
   });
 
-  // red-first-expect: to deeply equal
   it("installs the uploaded bytes over the row, which names the old version until then", async () => {
     const handler = makeHandler("agent");
     extensionRegistry.register(handler);
@@ -441,7 +440,6 @@ describe("an upload that replaces the installed version", () => {
     expect(handler.install).toHaveBeenCalledTimes(1);
   });
 
-  // red-first-expect: to deeply equal
   it("installs the old version's own bytes again when the new one cannot be registered", async () => {
     const handler = makeHandler("agent");
     vi.mocked(handler.install).mockRejectedValueOnce(new Error("bad flow"));
@@ -456,7 +454,6 @@ describe("an upload that replaces the installed version", () => {
     expect(handler.install).toHaveBeenCalledTimes(1);
   });
 
-  // red-first-expect: to deeply equal
   it("registers the old version of a skill package again", async () => {
     rows = [{ ...installed(), kind: "skill" } as Row];
     const handler = makeHandler("skill");
@@ -467,7 +464,6 @@ describe("an upload that replaces the installed version", () => {
     expect(rows[0]).toMatchObject({ version: "1.0.0", source: { contentDigest: DIGEST } });
   });
 
-  // red-first-expect: resolved "undefined" instead of rejecting
   it("leaves the row alone when the new bytes are refused", async () => {
     fireExtensionActivate.mockResolvedValue({ finalized: false, activated: false, reason: "refused" });
     const handler = makeHandler("agent");
@@ -477,7 +473,6 @@ describe("an upload that replaces the installed version", () => {
     expect(handler.install).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: resolved "undefined" instead of rejecting
   it("refuses when the installation the person was asked about is gone", async () => {
     extensionRegistry.register(makeHandler("agent"));
     await expect(replace("agent", "iext_other")).rejects.toThrow(/no longer there/);

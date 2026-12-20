@@ -42,6 +42,11 @@ import {
 
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
 
+// An entry's own archive host (extension-source-hosts.mjs) is kept across a
+// regeneration: the generator never drops it and never invents one.
+const archiveHostOf = (existing) =>
+  typeof existing?.archiveHost === "string" ? { archiveHost: existing.archiveHost } : {};
+
 const shortName = (n) => String(n).replace(/^@[^/]+\//, "");
 
 function repoSlugFromUrl(url, pkgName) {
@@ -121,7 +126,7 @@ export function computeDevLock({ config, requiredLockNames, existingPackages = [
             `re-resolve it (add it to --select or run without --select).`,
         );
       }
-      packages.push({ packageName: t.pkgName, repo, resolvedSha: existing.resolvedSha });
+      packages.push({ packageName: t.pkgName, repo, resolvedSha: existing.resolvedSha, ...archiveHostOf(existing) });
       keptCount++;
       continue;
     }
@@ -129,7 +134,7 @@ export function computeDevLock({ config, requiredLockNames, existingPackages = [
     if (typeof sha !== "string" || !COMMIT_SHA_RE.test(sha)) {
       throw new Error(`${t.pkgName}: resolved head "${sha}" is not a 40-hex commit sha.`);
     }
-    packages.push({ packageName: t.pkgName, repo, resolvedSha: sha });
+    packages.push({ packageName: t.pkgName, repo, resolvedSha: sha, ...archiveHostOf(existingByName.get(t.pkgName)) });
     resolvedCount++;
   }
   return { packages, resolvedCount, keptCount };

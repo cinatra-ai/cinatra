@@ -635,7 +635,7 @@ async function readDevCheckoutSurface(
  * install's own kind of record picks one. It answers only when it is the
  * surface of this install's bytes:
  *   - its manifest is at the claim's version;
- *   - for a STORE install (`verdaccio`, `local` or `github`), the runtime's own
+ *   - for a STORE install (`verdaccio`, `local` or `git`), the runtime's own
  *     multi-version trust gate (`makeDefaultInstallAnchorsResolver`, as boot
  *     builds it, with a read of no port grant: the grant decides approved
  *     ports, never whether a row anchors) must anchor this row: a row it
@@ -711,7 +711,7 @@ async function readClaimWinnerSurfaceFields(
     const checkout = sourceType === "local" ? await readDevCheckoutSurface(row, own) : null;
     if (checkout) {
       surface = checkout;
-    } else if (sourceType === "verdaccio" || sourceType === "local" || sourceType === "github") {
+    } else if (sourceType === "verdaccio" || sourceType === "local" || sourceType === "git") {
       const digest = await readAnchoredStoreDigest(row.packageName, row.id, unreadable);
       surface = own.find((s) => s.record?.source === "store");
       const record = surface?.record;

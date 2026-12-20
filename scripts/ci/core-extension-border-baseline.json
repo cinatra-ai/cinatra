@@ -4302,11 +4302,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "packages/extensions/src/canonical-types.ts::export ExtensionSourceGithub carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export insertNangoConnection carries nango",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
     },

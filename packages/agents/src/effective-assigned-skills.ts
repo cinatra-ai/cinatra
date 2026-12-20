@@ -168,6 +168,23 @@ function layerTargets(
   }
 }
 
+/**
+ * The exact scopes ONE run reads assignments at, finest first: the same walk
+ * {@link selectEffectiveAssignedSkills} takes, for a store that is not a skill
+ * store. The context artifacts a person assigns to an agent per scope are read
+ * at these scopes and no other, so a run reaches the same layers for both. The
+ * workspace layer has no id and is returned with `scopeId: ""`.
+ */
+export function effectiveAssignmentScopes(
+  snapshot: AssignmentScopeSnapshot,
+): Array<{ layer: EffectiveAssignmentScopeLayer; scopeId: string }> {
+  const scopes: Array<{ layer: EffectiveAssignmentScopeLayer; scopeId: string }> = [];
+  for (const layer of EFFECTIVE_ASSIGNMENT_SCOPE_CHAIN) {
+    for (const scopeId of layerTargets(layer, snapshot)) scopes.push({ layer, scopeId });
+  }
+  return scopes;
+}
+
 const PLACEABLE = new Set<string>(EFFECTIVE_ASSIGNMENT_SCOPE_CHAIN);
 
 /**
