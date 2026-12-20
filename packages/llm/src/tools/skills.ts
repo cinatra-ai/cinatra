@@ -1107,17 +1107,18 @@ export async function deliverInjectedSkillsInline(input: {
  * fails closed on a skill-bearing shell) the reader shells are taken out of the
  * tools and each mounted skill is inlined from its own files: its SKILL.md and
  * the one-hop references it names, under the same budget rule as the injected
- * set. Other tools are returned unchanged.
+ * set. Other tools are returned unchanged. A skill that cannot be inlined (over
+ * the budget, or no SKILL.md) is returned in `dropped`, never silently lost.
  */
 export async function inlineSkillReaderShells(input: {
   tools: readonly LlmTool[];
   budgetBytes?: number;
-}): Promise<{ tools: LlmTool[]; systemContext: string; exposure: SkillExposureEntry[] }> {
+}): Promise<{ tools: LlmTool[]; systemContext: string; exposure: SkillExposureEntry[]; dropped: InjectedSkillDrop[] }> {
   const readers = input.tools.filter(
     (t): t is LlmShellTool => t.type === "shell" && (t as LlmShellTool).skills.length > 0,
   );
   const tools = input.tools.filter((t) => !readers.includes(t as LlmShellTool));
-  if (readers.length === 0) return { tools, systemContext: "", exposure: [] };
+  if (readers.length === 0) return { tools, systemContext: "", exposure: [], dropped: [] };
 
   const budgetBytes = input.budgetBytes ?? resolveInlineSkillBudgetBytes(process.env);
   const units: InlineExpansionUnit[] = [];
@@ -1141,5 +1142,6 @@ export async function inlineSkillReaderShells(input: {
       deliveryMode: "system_prompt_inline" as const,
       invocationAttributable: false,
     })),
+    dropped: plan.dropped,
   };
 }

@@ -155,22 +155,24 @@ describe("provider-independent declared-tool ceiling",()=>{
  const mail={type:"function",name:"mail_send"};
  const skillShell={type:"shell",skills:[{name:"a",description:"a",path:"/skills/a"}]};
  const containerSkills={type:"container_skills",skills:[]};
- it("drops the skill shell and a function both offered to OpenAI as skill_file_read",async()=>{
+ // cinatra#6456: a skill reader yields a name an action carries: the action keeps it, the reader is left out and the
+ // orchestration delivers its skills as instruction text instead (skills-reach-every-step-hosted-shell-6456).
+ it("keeps a function offered to OpenAI as skill_file_read and leaves the skill shell out",async()=>{
   await loadPolicy();
   const policy={kind:"declared",tools:["skill_file_read","mail_send"],builtinTools:["shell"]} as const;
-  expect(restrictStepToolOffers([skillShell,{type:"function",name:"skill_file_read"},mail] as never,policy)).toEqual([mail]);
+  expect(restrictStepToolOffers([skillShell,{type:"function",name:"skill_file_read"},mail] as never,policy)).toEqual([{type:"function",name:"skill_file_read"},mail]);
  });
- it("drops the skill shell and a function both offered as bash",async()=>{
+ it("keeps a function offered as bash and leaves the skill shell out",async()=>{
   await loadPolicy();
   const policy={kind:"declared",tools:["bash","mail_send"],builtinTools:["shell"]} as const;
-  expect(restrictStepToolOffers([skillShell,{type:"function",name:"bash"},mail] as never,policy)).toEqual([mail]);
+  expect(restrictStepToolOffers([skillShell,{type:"function",name:"bash"},mail] as never,policy)).toEqual([{type:"function",name:"bash"},mail]);
  });
- it("drops the skill shell and an MCP server's tool both offered as bash, and keeps the server's other names",async()=>{
+ it("keeps an MCP server's tool offered as bash with the server's other names and leaves the skill shell out",async()=>{
   await loadPolicy();
   const policy={kind:"declared",tools:["bash","mail_send"],builtinTools:["shell"]} as const;
   expect(restrictStepToolOffers([skillShell,
    {type:"mcp",serverUrl:"https://example.test",serverLabel:"s",allowedTools:["bash","mail_send"]}] as never,policy)).toEqual([
-   {type:"mcp",serverUrl:"https://example.test",serverLabel:"s",allowedTools:["mail_send"]},
+   {type:"mcp",serverUrl:"https://example.test",serverLabel:"s",allowedTools:["bash","mail_send"]},
   ]);
  });
  it("drops container skills and a function or an MCP tool offered as code_execution",async()=>{
@@ -180,11 +182,11 @@ describe("provider-independent declared-tool ceiling",()=>{
   expect(restrictStepToolOffers([containerSkills,
    {type:"mcp",serverUrl:"https://example.test",serverLabel:"s",allowedTools:["code_execution"]}] as never,policy)).toBeUndefined();
  });
- it("drops the skill shell and an MCP tool offered to OpenAI as skill_file_read",async()=>{
+ it("keeps an MCP tool offered to OpenAI as skill_file_read and leaves the skill shell out",async()=>{
   await loadPolicy();
   const policy={kind:"declared",tools:["skill_file_read"],builtinTools:["shell"]} as const;
   expect(restrictStepToolOffers([{type:"mcp",serverUrl:"https://example.test",serverLabel:"s",allowedTools:["skill_file_read"]},
-   skillShell] as never,policy)).toBeUndefined();
+   skillShell] as never,policy)).toEqual([{type:"mcp",serverUrl:"https://example.test",serverLabel:"s",allowedTools:["skill_file_read"]}]);
  });
  it("keeps built-ins of different kinds that share a provider-facing name in the union (each adapter separates them)",async()=>{
   await loadPolicy();

@@ -467,6 +467,7 @@ import {
   injectedSkillMembers,
   isEmptyInjectedSkillSet,
   isInlineSkillMechanism,
+  resolveInlineSkillBudgetBytes,
   resolveSkillDeliveryMechanism,
 } from "@cinatra-ai/skills/injection";
 import type {
@@ -1160,12 +1161,19 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
   const containerOffered = stepOffersBuiltinTool(resolveStepToolPolicy(input.stepToolPolicy), "container_skills");
   let extraTools: LlmTool[] = [...(input.extraTools ?? [])];
   let readerContext = "";
-  if (containerWay) {
-    const readers = await inlineSkillReaderShells({ tools: extraTools });
-    extraTools = readers.tools;
-    readerContext = readers.systemContext;
+  // ONE per-request inline budget, shared by the injected set and every reader turned into text.
+  let inlineBudgetLeft = resolveInlineSkillBudgetBytes(process.env);
+  const spendInlineBudget = (text: string) => {
+    if (text) inlineBudgetLeft = Math.max(0, inlineBudgetLeft - Buffer.byteLength(text, "utf8") - 2);
+  };
+  const inlineReaders = async (tools: readonly LlmTool[]): Promise<LlmTool[]> => {
+    const readers = await inlineSkillReaderShells({ tools, budgetBytes: inlineBudgetLeft });
+    spendInlineBudget(readers.systemContext);
+    readerContext = [readerContext, readers.systemContext].filter(Boolean).join("\n\n");
     skillExposure.push(...readers.exposure);
-  }
+    injectionDrops.push(...readers.dropped);
+    return readers.tools;
+  };
 
   if (!isEmptyInjectedSkillSet(input.injectedSkills)) {
     // The transport the provider's connector declares, else inline (or the
@@ -1178,8 +1186,10 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     if (isInlineSkillMechanism(input.provider, transportDeclaration) || (containerWay && !containerOffered)) {
       const inline = await deliverInjectedSkillsInline({
         set: input.injectedSkills,
+        budgetBytes: inlineBudgetLeft,
       });
       skillContext = inline.systemContext;
+      spendInlineBudget(skillContext);
       skillExposure.push(...inline.exposure);
       injectionDrops.push(...inline.dropped);
     } else {
@@ -1214,38 +1224,8 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     }
   }
 
-  if (injectionDrops.length > 0) {
-    // The contract's own cap drops come first (they were resolved before this
-    // call); anything appended after them is an inline-expansion drop this call
-    // produced. Both are surfaced, each described by the layer that made it —
-    // the cap summary understates on its own.
-    const capDropCount = injectedSkillDrops(input.injectedSkills).length;
-    const capSummary = describeInjectedSelection(input.injectedSkills);
-    const expansionDrops = injectionDrops.slice(capDropCount);
-    skillSelection = {
-      droppedSkillIds: injectionDrops.map((d) => d.skillId),
-      selectionReason: [
-        capSummary?.selectionReason,
-        expansionDrops.length > 0
-          ? `Core-side inline expansion additionally dropped ` +
-            `${expansionDrops.length} whole skill(s): ` +
-            expansionDrops.map((d) => `${d.skillId} (${d.reason})`).join(", ") +
-            "."
-          : null,
-      ]
-        .filter(Boolean)
-        .join(" "),
-    };
-    // Structured drops go back to the CALLER through a core-owned callback,
-    // NOT through the provider-adapter response: no new skill-delivery payload
-    // field crosses either v1 ABI.
-    input.onInjectionDrops?.(injectionDrops);
-    console.warn(
-      `[skill-injection] ${injectionDrops.length} skill(s) dropped for intent ` +
-        `"${injectedIntentLabel(input.injectedSkills)}": ` +
-        injectionDrops.map((d) => `${d.skillId} (${d.reason})`).join(", "),
-    );
-  }
+  // The container way refuses a skill reader: the agent's own mounted skill arrives as text.
+  if (containerWay) extraTools = await inlineReaders(extraTools);
 
   // Merge extraTools (e.g. createWebSearchTool()) into the tools array.
   const baseTools: LlmTool[] = [...skillTools, ...extraTools];
@@ -1289,7 +1269,46 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     requestedMaxSteps: input.maxSteps,
     outputSchema: input.outputSchema,
   });
-  const execTools = restrictStepToolOffers(exec.tools ?? allTools, resolveStepToolPolicy(input.stepToolPolicy)) ?? [];
+  const offeredTools = exec.tools ?? allTools;
+  const execTools = restrictStepToolOffers(offeredTools, resolveStepToolPolicy(input.stepToolPolicy)) ?? [];
+  // cinatra#6456: a skill reader the filter left out yielded its name to an action the step declares; its skills
+  // still reach the step, as text.
+  const yieldedReaders = offeredTools.filter((t) => t.type === "shell" && !execTools.includes(t));
+  if (yieldedReaders.length > 0) await inlineReaders(yieldedReaders);
+
+  if (injectionDrops.length > 0) {
+    // The contract's own cap drops come first (they were resolved before this
+    // call); anything appended after them is an inline-expansion drop this call
+    // produced. Both are surfaced, each described by the layer that made it —
+    // the cap summary understates on its own.
+    const capDropCount = injectedSkillDrops(input.injectedSkills).length;
+    const capSummary = describeInjectedSelection(input.injectedSkills);
+    const expansionDrops = injectionDrops.slice(capDropCount);
+    skillSelection = {
+      droppedSkillIds: injectionDrops.map((d) => d.skillId),
+      selectionReason: [
+        capSummary?.selectionReason,
+        expansionDrops.length > 0
+          ? `Core-side inline expansion additionally dropped ` +
+            `${expansionDrops.length} whole skill(s): ` +
+            expansionDrops.map((d) => `${d.skillId} (${d.reason})`).join(", ") +
+            "."
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    };
+    // Structured drops go back to the CALLER through a core-owned callback,
+    // NOT through the provider-adapter response: no new skill-delivery payload
+    // field crosses either v1 ABI.
+    input.onInjectionDrops?.(injectionDrops);
+    console.warn(
+      `[skill-injection] ${injectionDrops.length} skill(s) dropped for intent ` +
+        `"${injectedIntentLabel(input.injectedSkills)}": ` +
+        injectionDrops.map((d) => `${d.skillId} (${d.reason})`).join(", "),
+    );
+  }
+
   const system = [resolved.system, personalContext, skillContext, readerContext, exec.systemCue]
     .filter(Boolean)
     .join("\n\n");
@@ -2270,10 +2289,13 @@ export function restrictStepToolOffers(tools: readonly LlmTool[] | undefined,
   // A name selects one handler when one retained tool carries it. Built-ins of DIFFERENT kinds may
   // share a name of the table: each adapter translates them under distinct names (OpenAI merges the
   // skill shell into the sandbox's native shell), so only the union above makes them meet.
-  const selectsOne = (name: string) => {
+  // cinatra#6456: a skill reader yields a name that an action (a function or MCP tool) carries: the action keeps it,
+  // and the reader is left out; the skill-aware orchestration then delivers that reader's skills as instruction text.
+  const selectsOne = (name: string, reader = false) => {
     const c = carriers.get(name);
     if (!c) return false;
-    const builtins = [...c.builtinKinds.values()];
+    if (reader) return c.other === 0 && [...c.builtinKinds].every(([kind, n]) => kind === "shell" || n === 1);
+    const builtins = [...c.builtinKinds].filter(([kind]) => kind !== "shell").map(([, n]) => n);
     const total = c.other + builtins.reduce((a, b) => a + b, 0);
     return total === 1 || (c.other === 0 && builtins.every((n) => n === 1));
   };
@@ -2315,9 +2337,9 @@ export function restrictStepToolOffers(tools: readonly LlmTool[] | undefined,
   const result: LlmTool[] = [];
   for (const tool of offered.values()) {
     if (tool.type === "mcp") {
-      const names = (tool.allowedTools ?? []).filter(selectsOne);
+      const names = (tool.allowedTools ?? []).filter((n) => selectsOne(n));
       if (names.length) result.push({ ...tool, allowedTools: names });
-    } else if ((facingNames.get(tool) ?? []).every(selectsOne)) result.push(tool);
+    } else if ((facingNames.get(tool) ?? []).every((n) => selectsOne(n, tool.type === "shell"))) result.push(tool);
   }
   return result.length ? result : undefined;
 }

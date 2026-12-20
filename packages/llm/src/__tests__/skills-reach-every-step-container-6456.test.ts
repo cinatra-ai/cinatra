@@ -63,6 +63,8 @@ const actor: ActorContext = { principalType: "HumanUser", principalId: "u", orga
 const DEPENDENCY = "@example/made-up-skill:dependency";
 const HOST_SIDE = ["assigned", "admin-configured", "matched", "chosen-at-run-start"].map((s) => `@example/made-up-skill:${s}`);
 const CATALOG = [DEPENDENCY, ...HOST_SIDE];
+// The agent's own mounted skill: its catalog id differs from its folder slug.
+const OWN_ID = "@example/made-up-agent:own-skill";
 let root: string;
 const slugOf = (id: string) => id.split(":")[1]!;
 const dirOf = (slug: string) => path.join(root, slug);
@@ -74,6 +76,8 @@ beforeAll(() => {
     mkdirSync(dirOf(slug), { recursive: true });
     writeFileSync(path.join(dirOf(slug), "SKILL.md"), `# ${slug}\n${body(slug)}\n`, "utf8");
   }
+  mkdirSync(dirOf("big-skill"), { recursive: true });
+  writeFileSync(path.join(dirOf("big-skill"), "SKILL.md"), `# big-skill\nBODY-OF-big-skill\n${"x".repeat(400)}\n`, "utf8");
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 beforeEach(() => {
@@ -87,12 +91,19 @@ beforeEach(() => {
     resolve: async (id: string) => (CATALOG.includes(id) ? { skillId: `skill_${slugOf(id)}`, version: "1", catalogSkillId: id } : null),
   });
 });
-afterEach(() => resetAnthropicSkillSyncMap());
+afterEach(() => {
+  resetAnthropicSkillSyncMap();
+  delete process.env.CINATRA_INLINE_SKILL_BUDGET_BYTES;
+});
 
 const tool = (name: string) => ({ type: "function" as const, name, description: "d", parameters: { type: "object" as const }, execute: async () => null });
 const ownMount = () =>
   createLocalSkillShellTool({
-    mountedSkills: [{ id: "own-skill", name: "own-skill", slug: "own-skill", description: "d", sourcePath: path.join(dirOf("own-skill"), "SKILL.md"), directoryPath: dirOf("own-skill") }],
+    mountedSkills: [{ id: OWN_ID, name: "own-skill", slug: "own-skill", description: "d", sourcePath: path.join(dirOf("own-skill"), "SKILL.md"), directoryPath: dirOf("own-skill") }],
+  });
+const bigMount = () =>
+  createLocalSkillShellTool({
+    mountedSkills: [{ id: "@example/made-up-agent:big-skill", name: "big-skill", slug: "big-skill", description: "d", sourcePath: path.join(dirOf("big-skill"), "SKILL.md"), directoryPath: dirOf("big-skill") }],
   });
 const kinds = (tools: readonly LlmTool[] | undefined) => (tools ?? []).map((t) => t.type ?? "function");
 const toolNames = (tools: readonly LlmTool[] | undefined) =>
@@ -140,5 +151,45 @@ describe("skills reach every model step on the container way, without code execu
     expect(container?.skills.map((s) => s.catalogSkillId)).toEqual(CATALOG);
     expect(kinds(call.tools)).not.toContain("shell");
     expect(call.system).toContain(body("own-skill"));
+  });
+
+  it("the agent's own mounted skill is exposed under its catalog id, not its folder slug", async () => {
+    const injectedSkills = await makeInjectedSkillSet({});
+    const response = await withActorContext(actor, () =>
+      runSkillAwareDeterministicLlmTask({ provider: "anthropic", system: "BASE", user: "u", injectedSkills, extraTools: [ownMount()], stepToolPolicy: { kind: "declared", tools: [] } }),
+    );
+    expect(response.skillExposure).toEqual([{ skillId: OWN_ID, deliveryMode: "system_prompt_inline", invocationAttributable: false }]);
+  });
+
+  it("an own mounted skill that does not fit the budget is reported as a drop, never silently lost", async () => {
+    process.env.CINATRA_INLINE_SKILL_BUDGET_BYTES = "200";
+    const drops: Array<{ skillId: string; reason: string }> = [];
+    const injectedSkills = await makeInjectedSkillSet({});
+    const response = await withActorContext(actor, () =>
+      runSkillAwareDeterministicLlmTask({
+        provider: "anthropic", system: "BASE", user: "u", injectedSkills,
+        extraTools: [bigMount()], stepToolPolicy: { kind: "declared", tools: [] },
+        onInjectionDrops: (d) => drops.push(...d.map((x) => ({ skillId: x.skillId, reason: x.reason }))),
+      }),
+    );
+    expect(captured!.system).not.toContain("BODY-OF-big-skill");
+    expect(drops.map((d) => d.skillId)).toEqual(["@example/made-up-agent:big-skill"]);
+    expect(response.skillSelection?.droppedSkillIds).toEqual(["@example/made-up-agent:big-skill"]);
+  });
+
+  it("the injected skills and the mounted skill share ONE inline budget: their text together stays within it", async () => {
+    const skillBytes = async (withInjected: boolean, withMount: boolean) => {
+      const injectedSkills = await makeInjectedSkillSet(withInjected ? { skillIds: [DEPENDENCY], recommendedSkillIds: HOST_SIDE } : {});
+      await withActorContext(actor, () =>
+        runSkillAwareDeterministicLlmTask({ provider: "anthropic", system: "BASE", user: "u", injectedSkills, extraTools: withMount ? [ownMount()] : [], stepToolPolicy: { kind: "declared", tools: [] } }),
+      );
+      return Buffer.byteLength(captured!.system.slice("BASE".length), "utf8");
+    };
+    const injectedAlone = await skillBytes(true, false);
+    const mountAlone = await skillBytes(false, true);
+    // Each fits the budget alone; both together do not.
+    const budget = injectedAlone + Math.floor(mountAlone / 2);
+    process.env.CINATRA_INLINE_SKILL_BUDGET_BYTES = String(budget);
+    expect(await skillBytes(true, true)).toBeLessThanOrEqual(budget);
   });
 });

@@ -125,6 +125,23 @@ describe("skills reach every model step on the hosted shell way (cinatra#6456)",
     expect(toolNames(call.tools)).toEqual(["example_lookup"]);
   });
 
+  it("a declared action named like the skill reader's provider-facing name keeps its name, and every skill still arrives as text", async () => {
+    const injectedSkills = await makeInjectedSkillSet({ skillIds: [DEPENDENCY], recommendedSkillIds: HOST_SIDE });
+    await withActorContext(actor, () =>
+      runSkillAwareDeterministicLlmTask({
+        provider: "openai",
+        system: "BASE",
+        user: "u",
+        injectedSkills,
+        extraTools: [ownMount(), tool("skill_file_read"), tool("example_send")],
+        stepToolPolicy: { kind: "declared", tools: ["skill_file_read"] },
+      }),
+    );
+    expect(toolNames(captured!.tools)).toEqual(["skill_file_read"]);
+    expect(skillNames(captured!.tools)).toEqual([]);
+    for (const slug of EVERY_SKILL) expect(captured!.system).toContain(`BODY-OF-${slug}`);
+  });
+
   it("a step whose list omits sandbox_execution is offered the skill reader but not the sandbox", () => {
     const sandbox = { type: "sandbox_execution", description: "d", execute: async () => [] };
     const reader = ownMount();
