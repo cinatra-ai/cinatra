@@ -737,6 +737,9 @@ type CanonicalInstallEnsure = {
   /** Set when a supplied install took over an ARCHIVED row: puts the row back as
    *  it was, archived and with its own source. Runs instead of the deletion. */
   takeBack?: () => Promise<void>;
+  /** The live row, as it stood, whose version an uploaded package replaces
+   *  (cinatra#5567): a failure puts this version back, never removes the row. */
+  replaced?: InstalledExtension;
 };
 
 // ---------------------------------------------------------------------------
@@ -808,9 +811,10 @@ function resolveRefSourceRoad(ref: PackageRef): RefSourceRoad {
 function suppliedRowSource(ref: PackageRef): InstalledExtension["source"] | null {
   const declared = ref.provenance;
   if (!declared || !isSuppliedPackageProvenance(declared)) return null;
-  if (declared.type === "github") {
+  if (declared.type === "git") {
     return {
-      type: "github",
+      type: "git",
+      host: declared.host,
       repo: declared.repo,
       ref: declared.ref,
       resolvedSha: declared.resolvedSha,
@@ -900,6 +904,7 @@ async function syncCanonicalManifestInstall(
   actor: Actor,
   rowAnchor: InstallRowOwnership,
   op: "install" | "update",
+  replaceInstalledRowId?: string,
 ): Promise<CanonicalInstallEnsure> {
   // The anchor's org is the scope EVERY row read/write below operates at — the
   // pipeline (`fireExtensionActivate`) resolves the same (package, org) row, so
@@ -914,7 +919,7 @@ async function syncCanonicalManifestInstall(
   //
   // cinatra#3204 D2: a ref that DECLARES supplied provenance with a content
   // digest does NOT ride this carve-out. It gets a real canonical row recording
-  // its honest local/github provenance, and the host's supplied pipeline entry
+  // its honest local/git provenance, and the host's supplied pipeline entry
   // drives it through the same gate set a registry install runs.
   const road = resolveRefSourceRoad(ref);
   if (road === "handler-owned") {
@@ -995,6 +1000,15 @@ async function syncCanonicalManifestInstall(
       if (orgId !== null) return true;
       return (r.ownerLevel ?? rowAnchor.ownerLevel) === rowAnchor.ownerLevel;
     });
+    if (replaceInstalledRowId !== undefined) {
+      // cinatra#5567: the person confirmed the replacement of THIS installation.
+      // Another one, or none, is not what was confirmed.
+      const replaced = existing.find((r) => r.id === replaceInstalledRowId && r.status !== "archived");
+      if (!replaced || replaced.kind !== kind || road !== "supplied") {
+        throw new Error("the installation to be replaced is no longer there");
+      }
+      return { needsPipeline: true, rowId: replaced.id, ownsRollback: false, replaced };
+    }
     if (existing.length > 0) {
       // Re-activate any archived rows (locked rows are left as-is; transition
       // refuses them). Track the re-activated row: archive tore down the package's
@@ -1114,12 +1128,12 @@ async function syncCanonicalManifestInstall(
         ownerId: rowAnchor.ownerId,
         organizationId: rowAnchor.organizationId,
         kind: kind as never,
-        // Supplied local/github provenance has no source.version. Carry the
+        // Supplied local/git provenance has no source.version. Carry the
         // resolved package version independently; versionless references keep
         // the canonical store's existing source-derived floor (cinatra#3693).
         version: ref.version || undefined,
         // HONEST PROVENANCE (cinatra#3204 D2). A supplied package records where
-        // it actually came from — `local` or `github`, carrying the content
+        // it actually came from — `local` or `git`, carrying the content
         // digest over the delivered tree — instead of the synthetic registry row
         // this seam used to write for EVERY install. That row claimed a registry
         // URL the package was never on and an `integrity:"dispatcher-install"`
@@ -1295,8 +1309,37 @@ async function compensateHandlerFailureAfterFinalize(input: {
   ownsRollback: boolean;
   capturedPriorVersion: string | null;
   takeBack?: () => Promise<void>;
+  replaced?: InstalledExtension;
+  /** Registers the replaced version with its kind again, where the kind's handler
+   *  does not put it back itself. */
+  registerReplaced?: () => Promise<void>;
   actor: Actor;
 }): Promise<{ ok: true } | { ok: false; detail: string }> {
+  // An uploaded package that replaced a version (cinatra#5567) → install the
+  // replaced version's own upload again, from the source the row held.
+  if (input.replaced) {
+    const { version, source } = input.replaced;
+    try {
+      const { fireExtensionActivate } = await import("./activate-hook");
+      const res = await fireExtensionActivate(input.packageName, input.orgId, version ?? "0.0.0", {
+        ...(input.ownerLevel === undefined ? {} : { ownerLevel: input.ownerLevel }),
+        suppliedSource: source,
+      });
+      if (res.finalized !== true || res.rolledBack === true) {
+        return {
+          ok: false,
+          detail: `re-install of the replaced version ${version} did not finalize (${res.reason ?? "unknown"})`,
+        };
+      }
+      await input.registerReplaced?.();
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        detail: `re-install of the replaced version ${version} threw (${err instanceof Error ? err.message : String(err)})`,
+      };
+    }
+  }
   // UPDATE of a previously-healthy install → forward re-install of OLD.
   if (input.op === "update" && !input.ownsRollback) {
     if (!input.capturedPriorVersion) {
@@ -1523,7 +1566,13 @@ class ExtensionRegistryImpl {
     typeId: string,
     ref: PackageRef,
     actor: Actor,
-    options?: { destination?: "private" | "public"; rowOwnership?: InstallRowOwnership },
+    options?: {
+      destination?: "private" | "public";
+      rowOwnership?: InstallRowOwnership;
+      /** The live row whose version this uploaded package replaces in place
+       *  (cinatra#5567). Absent, another version over a live row is refused. */
+      replaceInstalledRowId?: string;
+    },
   ): Promise<void> {
     await this.runHostInstall(typeId, ref, actor, "install", options);
   }
@@ -1589,7 +1638,7 @@ class ExtensionRegistryImpl {
   // the ref source — no canonical row, no pipeline: the "handler-owned" road in
   // syncCanonicalManifestInstall). A ref DECLARING supplied provenance with a
   // content digest is NOT carved out (cinatra#3204 D2) — it gets a real row with
-  // honest local/github provenance and rides the pipeline.
+  // honest local/git provenance and rides the pipeline.
   // ---------------------------------------------------------------------------
   private async runHostInstall(
     typeId: string,
@@ -1601,6 +1650,7 @@ class ExtensionRegistryImpl {
       expectedInstalledVersion?: string;
       rowOwnership?: InstallRowOwnership;
       rowSelector?: LifecycleRowSelector | null;
+      replaceInstalledRowId?: string;
     },
   ): Promise<void> {
     // Serialize the WHOLE direct-install path (ensure-row → native handler →
@@ -1650,6 +1700,7 @@ class ExtensionRegistryImpl {
       expectedInstalledVersion?: string;
       rowOwnership?: InstallRowOwnership;
       rowSelector?: LifecycleRowSelector | null;
+      replaceInstalledRowId?: string;
     },
   ): Promise<void> {
     const handler = this.resolve(typeId);
@@ -1680,7 +1731,7 @@ class ExtensionRegistryImpl {
     //    refused HERE, before the row-ensure/handler/pipeline mutations, so
     //    the refusal is fully inert on EVERY kind's path. Pure read over the
     //    canonical snapshot; the error NAMES the dependents + constraints.
-    if (op === "update" && ref.version) {
+    if ((op === "update" || options?.replaceInstalledRowId) && ref.version) {
       // (The MCP/action surfaces always dispatch a registry-RESOLVED concrete
       // version; a versionless ref has nothing to evaluate.)
       const { listInstalledExtensions } = await import("./canonical-store");
@@ -1757,7 +1808,7 @@ class ExtensionRegistryImpl {
     // Every other install — org-anchored, or the platform tier itself — keeps the
     // pre-#2698 call exactly as it was, so "byte-identical to today" holds down
     // to the hook invocation.
-    const activateAnchor =
+    const tierAnchor =
       rowOrgId === null && rowAnchor.ownerLevel === "workspace"
         ? { ownerLevel: rowAnchor.ownerLevel }
         : undefined;
@@ -1790,7 +1841,20 @@ class ExtensionRegistryImpl {
     //    Finding-4 ordering fix). Scoped to the install's RESOLVED ROW ANCHOR so
     //    the saga and the activate hook (passed the same anchor) bind the SAME
     //    row.
-    const ensure = await syncCanonicalManifestInstall(ref.packageName, typeId, ref, actor, rowAnchor, op);
+    const ensure = await syncCanonicalManifestInstall(
+      ref.packageName,
+      typeId,
+      ref,
+      actor,
+      rowAnchor,
+      op,
+      options?.replaceInstalledRowId,
+    );
+    // cinatra#5567: a replacement names the uploaded bytes to the pipeline; the
+    // row still names the installed ones.
+    const activateAnchor = ensure.replaced
+      ? { ...tierAnchor, suppliedSource: suppliedRowSource(ref) ?? undefined }
+      : tierAnchor;
 
     // 1.5 (cinatra#793) METADATA-ONLY STORE-PIPELINE KINDS (agent/skill/
     //    artifact): fire the host activate hook (= the real-integrity pipeline:
@@ -1909,12 +1973,24 @@ class ExtensionRegistryImpl {
         const comp = await compensateHandlerFailureAfterFinalize({
           packageName: ref.packageName,
           orgId: rowOrgId,
-          ownerLevel: activateAnchor?.ownerLevel,
+          ownerLevel: tierAnchor?.ownerLevel,
           op,
           rowId: ensure.rowId,
           ownsRollback: ensure.ownsRollback,
           capturedPriorVersion,
           takeBack: ensure.takeBack,
+          replaced: ensure.replaced,
+          // The agent handler put its own agent back before it threw; the skill
+          // handler may have registered the new version's skills already.
+          registerReplaced:
+            typeId === "skill" && ensure.replaced
+              ? () =>
+                  handler.install(
+                    { ...ref, version: ensure.replaced?.version, provenance: ensure.replaced?.source as never },
+                    actor,
+                    options,
+                  )
+              : undefined,
           actor,
         });
         if (!comp.ok) {
@@ -2627,6 +2703,7 @@ export {
 } from "./activate-hook";
 export type {
   ExtensionActivateHook,
+  ExtensionActivateAnchor,
   ExtensionActivateResult,
 } from "./activate-hook";
 // Install-op JOURNAL-phase reader seam. Host-injected; the dispatcher

@@ -267,7 +267,9 @@ function manifestFindings(storeDir: string, judged: Record<string, unknown>, fil
   const rules = manifestRuleValues();
   const regular = files.filter((rel) => !rel.split("/").includes("node_modules") && !rel.split("/").includes(".git"));
   const found: Array<KindRoleFinding & { severity?: string }> = [
-    ...checkManifest(storeDir, judged, rules),
+    // The rules not judged at install are named, so a step that serves only
+    // them (the logo's dry-run pack) does not run here (cinatra#6387).
+    ...checkManifest(storeDir, judged, rules, { unusedRules: MANIFEST_RULES_NOT_AT_INSTALL }),
     ...checkManifestShape(judged, regular, rules),
     ...(judged.cinatra && typeof judged.cinatra === "object" ? extensionKindFindings(judged) : []),
   ];

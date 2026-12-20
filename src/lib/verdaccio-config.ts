@@ -19,6 +19,7 @@ import "server-only";
 import {
   loadVerdaccioConfigAsync,
   RegistrySettingsUnusableError,
+  setRegistryVersionAdmission,
   type InstanceIdentitySnapshot,
   type VerdaccioConfig,
 } from "@cinatra-ai/registries";
@@ -26,6 +27,19 @@ import { readInstanceIdentity, type InstanceIdentity } from "@/lib/instance-iden
 import { decryptSecret } from "@/lib/instance-secrets";
 import { isGatekeptInstallEnabled } from "@/lib/gatekept-install";
 import { VendorCredentialsMissingError } from "@/lib/marketplace-credentials";
+
+// cinatra#6332 — every registry config of this host comes from this module, so
+// registering here puts the admission in front of every listing and version
+// resolution over the instance's registry: a version of the instance's own
+// scope is listed or resolved only with the trust record the installers check.
+try {
+  setRegistryVersionAdmission(async (registryUrl) => {
+    const { localRegistryVersionAdmission } = await import("@/lib/extension-trust-config");
+    return localRegistryVersionAdmission(registryUrl);
+  });
+} catch {
+  // Only a test double of the registry client lacks the registration.
+}
 
 function usesRegistryEnvOverride(): boolean {
   return (

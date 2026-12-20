@@ -140,7 +140,6 @@ describe("classifyAgentDecideError", () => {
 
 // cinatra#6177 — a `request` in the failure means the approval is recorded.
 describe("decideAgentCreationRequest — a failed publish is not an undecided request", () => {
-  // red-first-expect: expected { ok: false, kind: 'transient', …(2) } to match object { ok: false, kind: 'refused'
   it("names the recorded approval and keeps the publish's own reason", async () => {
     decideHandler.mockReset();
     decideHandler.mockResolvedValue({
@@ -155,6 +154,25 @@ describe("decideAgentCreationRequest — a failed publish is not an undecided re
     expect((r as { message: string }).message).toMatch(
       /^The approval is recorded, but the agent is not published\. .*authorization required/,
     );
+  });
+});
+
+// cinatra#6302 — the review report refuses the approval before it is recorded;
+// the primitive's message, which names the blockers, reaches the reviewer.
+describe("decideAgentCreationRequest — the review report refuses the approval", () => {
+  it.each([
+    ["review_blocked", "This proposal cannot be approved: the fixed rule check of its review found 1 blocker: OAS-X: bad."],
+    ["review_report_missing", "This proposal cannot be approved: its review did not run, so there is no review report."],
+  ])("refuses with %s and keeps the primitive's message", async (code, error) => {
+    decideHandler.mockReset();
+    extMock.setExtensionInstallAccess.mockClear();
+    decideHandler.mockResolvedValue({ error, code } as never);
+    const r = await decideAgentCreationRequest(
+      { rowId: "abc", action: "approve", expectedVersion: "h1", accessTarget: ORG_SCOPE },
+      admin,
+    );
+    expect(r).toEqual({ ok: false, kind: "refused", code, message: error });
+    expect(extMock.setExtensionInstallAccess).not.toHaveBeenCalled();
   });
 });
 
