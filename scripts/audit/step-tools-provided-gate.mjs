@@ -66,6 +66,14 @@
  *     (src/lib/authz/__tests__/drift-gate.test.ts) holds the file equal to the
  *     registrations in the source, so a tool core stops registering leaves it.
  *     Rows of a pack are never read here.
+ *   - For a model step: a built-in tool of the run, named by its kind (for
+ *     example "shell", the tool that delivers and reads a skill, and
+ *     "container_skills"): the kinds of `STEP_BUILTIN_TOOL_TYPES`, the list the
+ *     run's offer filter keeps a built-in tool by (`restrictStepToolOffers`,
+ *     packages/llm/src/index.ts), read from that file's syntax tree with the
+ *     run's own readers (`loadProduct`). The filter keeps such a tool when the
+ *     step's list carries its kind, and only then, so a step that declares a
+ *     list and needs its skill names the kind (cinatra#6431).
  *   - For either step: a tool of a CONNECTOR THE AGENT DECLARES. A connector
  *     registers its tools in code at run time; the one static declaration of
  *     them a connector carries is `cinatra.mcpPrimitivePrefixes` of its pinned
@@ -86,8 +94,9 @@
  *     only under a declared connector's prefix; the registration's
  *     `passthroughStep` itself is not read.
  *   - The step's toolbox (`data.toolbox_ids`, `metadata.cinatra.toolboxes`) is
- *     not read, nor the provider's built-in tools; whether the run authorizes a
- *     provided tool is not judged.
+ *     not read; whether the run authorizes a provided tool is not judged. A
+ *     built-in kind passes whether or not the run of that step mounts the tool
+ *     (a skill, a web search or a sandbox), and under whichever provider.
  *   - The inner `input.name` of the `extension_tool` passthrough tool (the
  *     pack's own declared tool) is not read; a model step without a tool list
  *     names no tool and is a finding of the second rule only;
@@ -135,6 +144,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import ts from "typescript";
+
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { ScannerError } from "../extensions/lib/conformance-rules.mjs";
 import { connectorConnectionDeclarationOf, connectorConnectionProblems } from "../extensions/lib/connector-connection-fields.mjs";
@@ -148,6 +159,8 @@ export const LIST_REL = "scripts/audit/step-tools-provided-gate.recorded.json";
 export const INVENTORY_REL = "src/lib/authz/__generated__/inventory.json";
 export const BASE_VAR = "STEP_TOOLS_PROVIDED_BASE";
 export const FLOW_REL = "cinatra/oas.json";
+export const BUILTIN_KINDS_REL = "packages/llm/src/index.ts";
+export const BUILTIN_KINDS_NAME = "STEP_BUILTIN_TOOL_TYPES";
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const MCP_ROADS = new Set(["mcp", "register_ctx"]);
@@ -168,7 +181,60 @@ export async function loadProduct() {
     forEachRunStep: invariants.forEachRunStep,
     findStepToolDeclaration: invariants.findStepToolDeclaration,
     isModelBridgeApiNode: invariants.isModelBridgeApiNode,
+    builtinToolKinds: readBuiltinToolKinds(REPO_ROOT),
   };
+}
+
+/** An expression without parentheses, `as`, `satisfies` and `!`. */
+function unwrap(node) {
+  let n = node;
+  for (;;) {
+    if (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n)) n = n.expression;
+    else return n;
+  }
+}
+
+/**
+ * The built-in tool kinds the run's offer filter keeps by name, read from the syntax tree of `text`: the one
+ * declaration `STEP_BUILTIN_TOOL_TYPES = [...]` or `Object.freeze([...])` whose every entry is a text value.
+ * Throws a ScannerError on anything else, and on an empty list.
+ */
+export function readBuiltinToolKindsFromText(text, file = BUILTIN_KINDS_REL) {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const decls = [];
+  const visit = (n) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === BUILTIN_KINDS_NAME) decls.push(n);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  if (decls.length !== 1) throw new ScannerError(`${file} declares ${BUILTIN_KINDS_NAME} ${decls.length} times; the reader needs exactly one declaration`);
+  let init = decls[0].initializer && unwrap(decls[0].initializer);
+  if (init && ts.isCallExpression(init) && init.arguments.length === 1 && ts.isPropertyAccessExpression(init.expression) &&
+      ts.isIdentifier(init.expression.expression) && init.expression.expression.text === "Object" && init.expression.name.text === "freeze") {
+    init = unwrap(init.arguments[0]);
+  }
+  if (!init || !ts.isArrayLiteralExpression(init)) throw new ScannerError(`${BUILTIN_KINDS_NAME} in ${file} is not a list written in place`);
+  const kinds = new Set();
+  for (const el of init.elements) {
+    const e = unwrap(el);
+    if (!ts.isStringLiteral(e) && !ts.isNoSubstitutionTemplateLiteral(e)) {
+      throw new ScannerError(`an entry of ${BUILTIN_KINDS_NAME} in ${file} is not a text value the reader can read (line ${sf.getLineAndCharacterOfPosition(el.getStart(sf)).line + 1})`);
+    }
+    kinds.add(e.text);
+  }
+  if (kinds.size === 0) throw new ScannerError(`${BUILTIN_KINDS_NAME} in ${file} names no kind; refusing to pass vacuously`);
+  return kinds;
+}
+
+/** The built-in tool kinds of the offer filter in the tree at `root`. */
+export function readBuiltinToolKinds(root) {
+  let text;
+  try {
+    text = readFileSync(join(root, BUILTIN_KINDS_REL), "utf8");
+  } catch (e) {
+    throw new ScannerError(`cannot read ${BUILTIN_KINDS_REL}: ${e?.message ?? e}`);
+  }
+  return readBuiltinToolKindsFromText(text);
 }
 
 /** The tools core registers on its MCP server: the core rows of the roads "mcp" and "register_ctx" of the generated inventory. */
@@ -280,8 +346,9 @@ const startsWithAny = (tool, prefixes) => prefixes.some((p) => tool.startsWith(p
  * Judge one named tool. Returns null when it is provided, else the reason.
  * `connectors` maps every read connector to its declared prefixes (or null).
  */
-export function judgeTool({ kind, tool, reason }, { passthrough, coreMcp, declared, connectors }) {
+export function judgeTool({ kind, tool, reason }, { passthrough, coreMcp, declared, connectors, builtinKinds = new Set() }) {
   if (tool === UNREADABLE) return reason;
+  if (kind === "model" && builtinKinds.has(tool)) return null;
   const declaredConnectors = declared.filter((d) => connectors.has(d));
   if (declaredConnectors.some((d) => startsWithAny(tool, connectors.get(d) ?? []))) return null;
   if (kind === "passthrough" && passthrough.has(tool)) return null;
@@ -308,6 +375,8 @@ export function scan(root, product) {
   if (!existsSync(join(root, "extensions"))) throw new ScannerError("no extensions/ tree: run `node scripts/ci/sync-dev-extensions.mjs --pinned` first");
   const passthrough = readPassthroughTools(root);
   const coreMcp = readCoreMcpTools(root);
+  const builtinKinds = product.builtinToolKinds;
+  if (!(builtinKinds instanceof Set) || builtinKinds.size === 0) throw new ScannerError("the run's readers carry no built-in tool kinds (loadProduct)");
   const required = requiredNames(root);
   const pinned = pinnedPacks(root);
   const pinnedNames = new Set(pinned.map((p) => p.name));
@@ -353,7 +422,7 @@ export function scan(root, product) {
     counts.toolsNamed += tools.length;
     for (const id of withoutList) noList.set(`${name}: ${FLOW_REL} ${id}`, NO_LIST_REASON);
     for (const t of tools) {
-      const why = judgeTool(t, { passthrough, coreMcp, declared, connectors });
+      const why = judgeTool(t, { passthrough, coreMcp, declared, connectors, builtinKinds });
       if (why !== null) found.set(`${name}: ${FLOW_REL} ${t.stepId} ${t.tool}`, `${t.kind} step: ${why}`);
     }
   }

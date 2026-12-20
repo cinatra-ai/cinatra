@@ -102,7 +102,8 @@
  * NOT by `scanOasForRuntimeInvariantFindings` above. Unlike the 001..008 mount
  * invariants (all SEVERITY: BLOCKER, aggregated into `validateOasAgentJson`),
  * the parity family is ADVISORY: every finding is SEVERITY: WARNING and the
- * scanner is wired ONLY into `/api/oas-lint/scan-all` (the fleet dashboard).
+ * scanner runs only inside the fixed rule check (`runLintPolicyScan`: the
+ * `/api/oas-lint/scan-all` route and the agent creation review), as warnings.
  * The genuine hard-fail for a NET-NEW malformed binding annotation is owned by
  * the compile/publish gate (oas-compiler.ts step 10b/10c, which already rejects
  * collector errors); Layer 3 only mirrors those as advisory visibility so an
