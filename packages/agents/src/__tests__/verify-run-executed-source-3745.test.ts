@@ -125,7 +125,8 @@ describe("verifyRunExecutedSource: a step's tool list is not read", () => {
   it("proves a step whose list is well formed and a step whose list the old reader refused", async () => {
     for (const tools of [["example_lookup"], ["Example_Lookup"], "example_lookup", [""]]) {
       const claimed = boundTo(tools);
-      await expect(verifyRunExecutedSource("run", "org", claimed)).resolves.toEqual({ ...claimed, executionAttemptId: "attempt" });
+      const proven = await verifyRunExecutedSource("run", "org", claimed).then((proof) => proof, (error: { message?: string }) => error.message);
+      expect(proven).toEqual({ ...claimed, executionAttemptId: "attempt" });
     }
   });
 });

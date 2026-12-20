@@ -131,7 +131,6 @@ function registerProviderA() {
 
 describe("email_sender_identities_list — the read", () => {
   it("returns the request user's addresses in the row shape, in the provider's order", async () => {
-    // red-first-expect: readEmailSenderIdentitiesForCurrentActor is not a function
     registerProviderA();
     const read = await readEmailSenderIdentitiesForCurrentActor({
       resolveSubjectUserId: async () => "user-1",
