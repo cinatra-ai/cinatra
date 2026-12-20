@@ -347,38 +347,76 @@ describe.skipIf(!HAS_DB)("cinatra#2148 — recommendation-hold consistency (real
     }
   });
 
-  it("AC-d: a park from the new call sites carries a REAL TTL the sweeper fail-closes (never an indefinite strand)", async () => {
-    const runId = `run-2148-ttl-${randomUUID()}`;
-    const parked = await parkRecommendation(runId);
-    expect(parked.parked).toBe(true);
-    const park = await hold.readRecommendationParkForRun(runId);
-    expect(park).not.toBeNull();
-    // The hold passes NO ttl override, so the store's default TTL applies — the
-    // park is genuinely due-able, never open-ended.
-    expect(park!.ttlExpiresAt!.getTime()).toBeGreaterThan(Date.now());
-
-    // A LIVE park can never be force-stranded — it must terminate through the
-    // sweeper (the S0 forced-strand guard, unchanged by the new call sites).
-    await expect(parkStore.strandPark(park!.id)).rejects.toMatchObject({
-      code: "forced-strand",
-    });
-
-    // Simulate the TTL elapsing, then run the sweeper: the park ALWAYS resumes
-    // into the terminal, ops-surfaced `policy_unresolved` state.
+  it("cinatra#6437: a held skill choice has no expiry; older than 24 hours it is still open after a sweep and can be answered", async () => {
+    const runId = `run-6437-${randomUUID()}`;
     const c = new Client({ connectionString: DB_URL });
     await c.connect();
-    await c.query(
-      `UPDATE "${q(TEST_SCHEMA)}"."lifecycle_continuation_park"
-         SET ttl_expires_at = now() - interval '1 minute' WHERE id = $1`,
-      [park!.id],
-    );
-    await c.end();
+    try {
+      await c.query(
+        `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, status, input_params, human_present)
+         VALUES ($1, $2, $3, 'pending_input', '{}', true)`,
+        [runId, `tpl-${randomUUID()}`, "org-6437"],
+      );
+      const parked = await parkRecommendation(runId);
+      expect(parked.parked).toBe(true);
+      const park = await hold.readRecommendationParkForRun(runId);
+      expect(park).not.toBeNull();
+      // Written with no expiry: stored as `infinity`, read as null.
+      expect(park!.ttlExpiresAt).toBeNull();
+      const { rows } = await c.query(
+        `SELECT ttl_expires_at = 'infinity'::timestamptz AS none FROM "${q(TEST_SCHEMA)}"."lifecycle_continuation_park" WHERE id = $1`,
+        [park!.id],
+      );
+      expect(rows[0].none).toBe(true);
 
-    const swept = await parkStore.sweepParks();
-    expect(swept.blocked).toBeGreaterThanOrEqual(1);
-    const after = await hold.readRecommendationParkForRun(runId);
-    expect(after?.status).toBe("policy_unresolved");
-    expect(after?.resolvedAt).not.toBeNull();
+      // A LIVE park can never be force-stranded (the S0 forced-strand guard, unchanged).
+      await expect(parkStore.strandPark(park!.id)).rejects.toMatchObject({ code: "forced-strand" });
+
+      // The wait began 25 hours ago, and the row carries a TTL an earlier version wrote that has passed.
+      await c.query(
+        `UPDATE "${q(TEST_SCHEMA)}"."lifecycle_continuation_park"
+            SET ttl_expires_at = now() - interval '1 hour', created_at = now() - interval '25 hours' WHERE id = $1`,
+        [park!.id],
+      );
+
+      await parkStore.sweepParks();
+      expect((await hold.readRecommendationParkForRun(runId))?.status).toBe("parked");
+
+      // The person still chooses: the choice releases the park.
+      expect(await hold.releaseRecommendationParkForRun(runId, park!.id)).toBe(true);
+      expect((await hold.readRecommendationParkForRun(runId))?.status).toBe("released");
+    } finally {
+      await c.end();
+    }
+  });
+
+  it("cinatra#6437: a held skill choice of a run that ended or is gone ends at the next sweep", async () => {
+    const stoppedRun = `run-6437-stopped-${randomUUID()}`;
+    const goneRun = `run-6437-gone-${randomUUID()}`;
+    const c = new Client({ connectionString: DB_URL });
+    await c.connect();
+    try {
+      await c.query(
+        `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, status, input_params, human_present)
+         VALUES ($1, $2, $3, 'pending_input', '{}', true)`,
+        [stoppedRun, `tpl-${randomUUID()}`, "org-6437"],
+      );
+      expect((await parkRecommendation(stoppedRun)).parked).toBe(true);
+      expect((await parkRecommendation(goneRun)).parked).toBe(true);
+
+      // The person cancels the waiting run.
+      await c.query(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET status = 'stopped' WHERE id = $1`, [stoppedRun]);
+
+      const swept = await parkStore.sweepParks();
+      expect(swept.blocked).toBeGreaterThanOrEqual(2);
+      for (const runId of [stoppedRun, goneRun]) {
+        const after = await hold.readRecommendationParkForRun(runId);
+        expect(after?.status).toBe("policy_unresolved");
+        expect(after?.resolvedAt).not.toBeNull();
+      }
+    } finally {
+      await c.end();
+    }
   });
 });
 
@@ -790,14 +828,11 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     expect(rows).toHaveLength(0);
   });
 
-  it("TTL FAIL-CLOSE clears too — the arm with no decision and no helper behind it", async () => {
+  it("the END OF A STOPPED RUN'S HOLD clears too — the arm with no decision and no helper behind it", async () => {
+    // cinatra#6437: the hold has no expiry; the sweeper ends it, with no decision, once its run has ended.
     const { runId, parkId } = await heldRun();
     await withClient((c) =>
-      c.query(
-        `UPDATE "${q(TEST_SCHEMA)}"."lifecycle_continuation_park"
-            SET ttl_expires_at = now() - interval '1 minute' WHERE id = $1`,
-        [parkId],
-      ),
+      c.query(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET status = 'stopped' WHERE id = $1`, [runId]),
     );
 
     const swept = await parkStore.sweepParks();
