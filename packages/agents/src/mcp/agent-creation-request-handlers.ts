@@ -27,7 +27,7 @@ import {
   AgentApprovalAccessTargetSchema,
   type AgentApprovalAccessDecision,
 } from "../auth-policy-types";
-import { reviewApprovalRefusal } from "../review-merge";
+import { reviewApprovalRefusal, reviewFilingRefusal } from "../review-merge";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -315,6 +315,15 @@ export async function handleAgentCreationRequestPropose(
     };
   }
 
+  // cinatra#6341 — a blocker of the fixed rule check: nothing is saved, no
+  // administrator is asked and nothing is published; the author gets the
+  // blockers. Warnings and the review agents' advice still file.
+  const blocked = reviewFilingRefusal(reviewReport, "proposal");
+  if (blocked) {
+    spendReviewRun(allowed.ticket);
+    return { ...blocked };
+  }
+
   const saved = recordReviewRun(allowed.ticket, () => createAgentCreationRequest({
     orgId,
     authorId: userId,
@@ -483,6 +492,12 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
     } as any)) as unknown;
   } catch {
     editReviewReport = { reviewError: "edit-time review failed; admin should decide based on the snapshot." };
+  }
+  // cinatra#6341 — as at propose: the request stays rejected and nothing is published.
+  const editBlocked = reviewFilingRefusal(editReviewReport, "edit");
+  if (editBlocked) {
+    spendReviewRun(allowed.ticket);
+    return { ...editBlocked };
   }
   try {
     // A lost race for the same rejected request throws here; its run stays counted.
@@ -812,6 +827,18 @@ function checkAgentCreationLimits(input: {
 }
 
 /**
+ * End the call's hold without a row (cinatra#6341: the review found a blocker,
+ * so nothing is saved): the review ran, so the hold stays as a SPENT run for
+ * the review window, as when the write throws.
+ */
+function spendReviewRun(ticket: string): void {
+  const hold = globalThis.__cinatraAgentCreationInFlight?.get(ticket);
+  if (!hold) return;
+  hold.spent = true;
+  hold.expiresAt = Date.now() + readAgentCreationLimits().reviewWindowMinutes * 60_000;
+}
+
+/**
  * Write the row that records this call's review run, and end the call's hold:
  * removed when the write succeeded (the row now counts the run), kept as a
  * SPENT run for the review window when the write threw (then rethrown).
@@ -824,13 +851,8 @@ function recordReviewRun<T>(ticket: string, write: () => T): T {
     written = true;
     return result;
   } finally {
-    const hold = map?.get(ticket);
-    if (hold && written) {
-      map!.delete(ticket);
-    } else if (hold) {
-      hold.spent = true;
-      hold.expiresAt = Date.now() + readAgentCreationLimits().reviewWindowMinutes * 60_000;
-    }
+    if (written) map?.delete(ticket);
+    else spendReviewRun(ticket);
   }
 }
 
