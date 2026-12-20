@@ -211,6 +211,27 @@ const shippedMock = vi.hoisted(() => ({
 }));
 vi.mock("../install-from-package", () => shippedMock);
 
+// cinatra#6408 — the host places the steps of each named agent from its
+// installed package; here the installed flow of an installed agent is a
+// fixture (embedded-agent-copy-6408.test.ts reads a real package folder).
+vi.mock("../embedded-agent-copy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../embedded-agent-copy")>()),
+  installedAgentFlowReader: () => async (packageName: string) => {
+    const trust = agentTrustMock.states.get(packageName);
+    if (trust?.state !== "installed-trusted") return null;
+    return {
+      packageName,
+      version: trust.version ?? "0.0.0",
+      flow: {
+        component_type: "Flow",
+        id: "installed",
+        name: "installed",
+        $referenced_components: { start: { component_type: "StartNode", id: "start", name: "start" } },
+      },
+    };
+  },
+}));
+
 
 import {
   handleAgentCreationRequestPropose,
@@ -562,5 +583,48 @@ describe("the source tools' private publish returns the install guard's refusal 
     expect(agentDependencyRefusalOf(guard)).toEqual({ error: guard.message, code: "AGENT_DEPENDENCY_NOT_INSTALLED" });
     expect(agentDependencyRefusalOf(Object.assign(new Error("other"), { code: "INSTALLED_VERSION_CONFLICT" }))).toBeNull();
     expect(agentDependencyRefusalOf("AGENT_DEPENDENCY_NOT_INSTALLED")).toBeNull();
+  });
+});
+
+describe("the host places the steps of the agents a proposal uses (cinatra#6408)", () => {
+  it("the saved proposal and its review carry the host's copy, with the agent and version recorded", async () => {
+    const input = proposal({ subflows: [MARKET_AGENT], agentDeps: [MARKET_AGENT] });
+    const out = await propose(input);
+    expect(out.error).toBeUndefined();
+    const saved = (storeMock.createAgentCreationRequest.mock.calls[0] as unknown[])[0] as {
+      proposalSnapshot: { oas: { nodes: Array<Record<string, unknown>>; $referenced_components: Record<string, Record<string, unknown>> } };
+    };
+    const copy = saved.proposalSnapshot.oas.$referenced_components["step_0-flow"]!;
+    expect(copy.metadata).toEqual({ cinatra: { packageName: MARKET_AGENT, packageVersion: "1.1.0" } });
+    expect(Object.keys(copy.$referenced_components as object)).toEqual(["summary-agent__start"]);
+    // The proposal as given is not changed; the review reads the flow as saved.
+    expect((input.oas as { $referenced_components?: unknown }).$referenced_components).toBeUndefined();
+    const { handleAgentCreationReview } = await import("../agent-creation-review");
+    const call = vi.mocked(handleAgentCreationReview).mock.calls[0] as unknown as [
+      { input: { oasJson: string } },
+      string,
+      { readInstalledAgentFlow?: unknown },
+    ];
+    expect(JSON.parse(call[0].input.oasJson)).toEqual(saved.proposalSnapshot.oas);
+    expect(call[1]).toBe("agent");
+    expect(typeof call[2].readInstalledAgentFlow).toBe("function");
+  });
+
+  it("the names inside a placed copy are checked as installed, but need no dependency of the new agent", async () => {
+    const input = proposal({ subflows: [LOCAL_AGENT], agentDeps: [LOCAL_AGENT] });
+    const oas = input.oas as Record<string, unknown>;
+    oas.$referenced_components = {
+      "step_0-flow": {
+        component_type: "Flow",
+        id: "step_0-flow",
+        metadata: { cinatra: { packageName: LOCAL_AGENT, packageVersion: "1.0.0" } },
+        $referenced_components: { inner: subflowTo(MARKET_AGENT, "inner") },
+      },
+    };
+    expect((await propose(input)).error).toBeUndefined();
+    agentTrustMock.states.delete(MARKET_AGENT);
+    const refused = await propose(input);
+    expect(refused.code).toBe("proposal_names_unavailable_agent");
+    expect(refused.agents?.map((a) => a.packageName)).toEqual([MARKET_AGENT]);
   });
 });
