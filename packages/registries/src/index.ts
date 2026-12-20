@@ -56,7 +56,7 @@ export {
   lockfileShapeSchema,
 } from "./lockfile/lockfile";
 
-export { comparePluginVersions, satisfiesVersionRange, isExactVersion, isValidVersionRange } from "./version-compare";
+export { comparePluginVersions, satisfiesVersionRange, isExactVersion, isValidVersionRange, maxSatisfyingVersion } from "./version-compare";
 export type { VersionComparisonResult } from "./version-compare";
 
 // NOTE: the cached "update read model" (#1041) is DELIBERATELY NOT re-exported

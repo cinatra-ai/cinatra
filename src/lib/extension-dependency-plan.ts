@@ -31,7 +31,12 @@ import "server-only";
 //    appended in lexicographic order with a loud warning — the per-member
 //    forward install gate stays the enforcement boundary.
 
-import { satisfiesVersionRange, dependencyScopePrefixesFor, comparePluginVersions } from "@cinatra-ai/registries";
+import {
+  satisfiesVersionRange,
+  dependencyScopePrefixesFor,
+  comparePluginVersions,
+  maxSatisfyingVersion,
+} from "@cinatra-ai/registries";
 import type {
   ExtensionDependency,
   ExtensionOwnerLevel,
@@ -123,6 +128,14 @@ export class DependencyPlanError extends Error {
     this.name = "DependencyPlanError";
   }
 }
+
+/**
+ * cinatra#6400: the `code` a registry read puts on the error it throws when no
+ * version the registry LISTS satisfies a range (`fetchSummary`, both
+ * implementations). Any other failure of that read has no such code and is
+ * never answered from the installed rows.
+ */
+export const NO_SATISFYING_VERSION_CODE = "NO_SATISFYING_VERSION";
 
 export type PlannedMember = {
   packageName: string;
@@ -801,7 +814,22 @@ export async function planDependencyInstall(
         assertPinSatisfiesConstraint(requestedBy!.from, requestedBy!.edge, "0.0.0");
         throw new Error("unreachable");
       }
-      const summary = await deps.fetchSummary(packageName, constraint);
+      let summary: MemberSummary;
+      try {
+        summary = await deps.fetchSummary(packageName, constraint);
+      } catch (err) {
+        // cinatra#6400: the registry lists no version in this range. A version
+        // of the package that is ALREADY INSTALLED here and satisfies the range
+        // still satisfies it (the registry's listing may hide an own-scope
+        // version that carries no publish record, as it did not before #6332).
+        const installed =
+          requestedBy?.edge.versionConstraint.kind === "semver-range" &&
+          (err as { code?: unknown } | null)?.code === NO_SATISFYING_VERSION_CODE
+            ? installedVersionSatisfying(packageName, constraint)
+            : null;
+        if (installed === null) throw err;
+        return await resolveInstalledRangeMember(packageName, installed, requestedBy!, err);
+      }
       pin = summary.resolvedVersion;
       // Memoize the summary-derived fields below via the same fetch.
       const edges = deps.parseEdges(summary.manifest, packageName);
@@ -820,6 +848,63 @@ export async function planDependencyInstall(
     }
     const edges = deps.parseEdges(summary.manifest, packageName);
     return await finalizeNode(packageName, pin, summary, edges, requestedBy);
+  }
+
+  /**
+   * cinatra#6400: the highest version of `packageName` that a live installed row
+   * holds in the install's scope levels and that satisfies `range` (a
+   * prerelease only when the range names one), or null.
+   */
+  function installedVersionSatisfying(packageName: string, range: string): string | null {
+    const versions: string[] = [];
+    for (const level of scopeChain) {
+      for (const row of installedRows) {
+        if (row.packageName !== packageName || (row.status !== "active" && row.status !== "locked")) continue;
+        const version = level.matches(row) ? registryVersionOfRow(row) : null;
+        if (version) versions.push(version);
+      }
+    }
+    return maxSatisfyingVersion(versions, range);
+  }
+
+  /**
+   * cinatra#6400: plan an installed version that satisfies a range the registry
+   * lists nothing for. It is accepted ONLY as a member that is already installed
+   * at exactly that version in the member's own scope (the saga skips it, nothing
+   * is fetched or installed); any other outcome is the registry's refusal,
+   * unchanged. The version is read exactly (an exact read is not filtered), and
+   * the registry must still carry it.
+   */
+  async function resolveInstalledRangeMember(
+    packageName: string,
+    version: string,
+    requestedBy: { from: string; edge: ExtensionDependency },
+    refusal: unknown,
+  ): Promise<PlannedMember> {
+    let summary: MemberSummary;
+    try {
+      summary = await deps.fetchSummary(packageName, version);
+    } catch {
+      throw refusal;
+    }
+    if (summary.resolvedVersion !== version) throw refusal;
+    // The registry's manifest for that version stands for the installed one only
+    // when it names the kind the installed row has (the bytes the registry serves
+    // now are not the installed bytes).
+    const rowKinds = installedRows
+      .filter((r) => r.packageName === packageName && registryVersionOfRow(r) === version)
+      .map((r) => r.kind);
+    if (summary.kind !== null && rowKinds.some((k) => k !== undefined && k !== summary.kind)) throw refusal;
+    const edges = deps.parseEdges(summary.manifest, packageName);
+    assertPinSatisfiesConstraint(requestedBy.from, requestedBy.edge, version);
+    let member: PlannedMember;
+    try {
+      member = await finalizeNode(packageName, version, summary, edges, requestedBy);
+    } catch {
+      throw refusal;
+    }
+    if (!member.alreadyInstalled || member.action !== "install" || member.version !== version) throw refusal;
+    return member;
   }
 
   async function finalizeNode(
