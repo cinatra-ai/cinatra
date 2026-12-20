@@ -31,7 +31,12 @@ import "server-only";
 //    appended in lexicographic order with a loud warning — the per-member
 //    forward install gate stays the enforcement boundary.
 
-import { satisfiesVersionRange, dependencyScopePrefixesFor, comparePluginVersions } from "@cinatra-ai/registries";
+import {
+  satisfiesVersionRange,
+  dependencyScopePrefixesFor,
+  comparePluginVersions,
+  maxSatisfyingVersion,
+} from "@cinatra-ai/registries";
 import type {
   ExtensionDependency,
   ExtensionOwnerLevel,
@@ -123,6 +128,14 @@ export class DependencyPlanError extends Error {
     this.name = "DependencyPlanError";
   }
 }
+
+/**
+ * cinatra#6400: the `code` a registry read puts on the error it throws when no
+ * version the registry LISTS satisfies a range (`fetchSummary`, both
+ * implementations). Any other failure of that read has no such code and is
+ * never answered from the installed rows.
+ */
+export const NO_SATISFYING_VERSION_CODE = "NO_SATISFYING_VERSION";
 
 export type PlannedMember = {
   packageName: string;
@@ -801,7 +814,22 @@ export async function planDependencyInstall(
         assertPinSatisfiesConstraint(requestedBy!.from, requestedBy!.edge, "0.0.0");
         throw new Error("unreachable");
       }
-      const summary = await deps.fetchSummary(packageName, constraint);
+      let summary: MemberSummary;
+      try {
+        summary = await deps.fetchSummary(packageName, constraint);
+      } catch (err) {
+        // cinatra#6400: the registry lists no version in this range. A version
+        // of the package that is ALREADY INSTALLED here and satisfies the range
+        // still satisfies it (the registry's listing may hide an own-scope
+        // version that carries no publish record, as it did not before #6332).
+        const installed =
+          requestedBy?.edge.versionConstraint.kind === "semver-range" &&
+          (err as { code?: unknown } | null)?.code === NO_SATISFYING_VERSION_CODE
+            ? await installedVersionSatisfying(packageName, constraint)
+            : null;
+        if (installed === null) throw err;
+        return await resolveInstalledRangeMember(packageName, installed, requestedBy!, err);
+      }
       pin = summary.resolvedVersion;
       // Memoize the summary-derived fields below via the same fetch.
       const edges = deps.parseEdges(summary.manifest, packageName);
@@ -820,6 +848,77 @@ export async function planDependencyInstall(
     }
     const edges = deps.parseEdges(summary.manifest, packageName);
     return await finalizeNode(packageName, pin, summary, edges, requestedBy);
+  }
+
+  /**
+   * cinatra#6400: the installed version a range falls back to when the registry
+   * lists none. It is judged in the scope, and by the precedence, in which the
+   * planner places and guards the member (`finalizeNode`): for each kind a live
+   * row of the package has, the member's own anchor for that kind
+   * (`resolveMemberRowOwnership`), its scope chain (`scopeChainFor`), and the
+   * live rows of the FIRST level of that chain that holds any
+   * (`resolveScopeRows`). A nearer row therefore shadows an ancestor's, and only
+   * rows of that kind in that level count. Of the versions that satisfy the range
+   * (a prerelease only when the range names one) the highest wins. Returns the
+   * version with the kind of the row it was taken from, or null.
+   */
+  async function installedVersionSatisfying(
+    packageName: string,
+    range: string,
+  ): Promise<{ version: string; kind: string } | null> {
+    const live = installedRows.filter(
+      (r) => r.packageName === packageName && (r.status === "active" || r.status === "locked"),
+    );
+    const kinds = [...new Set(live.map((r) => r.kind))].filter((k): k is NonNullable<typeof k> => typeof k === "string");
+    let best: { version: string; kind: string } | null = null;
+    for (const kind of kinds) {
+      const owner = resolveMemberRowOwnership({ root: rowOwnership, isRoot: false, memberKind: kind, installerOrgId: orgId });
+      const { rows } = resolveScopeRows(installedRows, packageName, await scopeChainFor(owner));
+      const versions = rows
+        .filter((r) => r.kind === kind)
+        .map(registryVersionOfRow)
+        .filter((v): v is string => v !== null);
+      const version = maxSatisfyingVersion(versions, range);
+      if (version && (best === null || comparePluginVersions(best.version, version) === "update-available")) {
+        best = { version, kind };
+      }
+    }
+    return best;
+  }
+
+  /**
+   * cinatra#6400: plan an installed version that satisfies a range the registry
+   * lists nothing for. It is accepted ONLY as a member that is already installed
+   * at exactly that version in the member's own scope (the saga skips it, nothing
+   * is fetched or installed); any other outcome is the registry's refusal,
+   * unchanged. The version is read exactly (an exact read is not filtered), the
+   * registry must still carry it, and its manifest must name the kind of the row
+   * the version was taken from: a missing or unrecognised kind is a refusal.
+   */
+  async function resolveInstalledRangeMember(
+    packageName: string,
+    installed: { version: string; kind: string },
+    requestedBy: { from: string; edge: ExtensionDependency },
+    refusal: unknown,
+  ): Promise<PlannedMember> {
+    const { version, kind } = installed;
+    let summary: MemberSummary;
+    try {
+      summary = await deps.fetchSummary(packageName, version);
+    } catch {
+      throw refusal;
+    }
+    if (summary.resolvedVersion !== version || summary.kind !== kind) throw refusal;
+    const edges = deps.parseEdges(summary.manifest, packageName);
+    assertPinSatisfiesConstraint(requestedBy.from, requestedBy.edge, version);
+    let member: PlannedMember;
+    try {
+      member = await finalizeNode(packageName, version, summary, edges, requestedBy);
+    } catch {
+      throw refusal;
+    }
+    if (!member.alreadyInstalled || member.action !== "install" || member.version !== version) throw refusal;
+    return member;
   }
 
   async function finalizeNode(

@@ -91,6 +91,7 @@ export {
   satisfiesVersionRange,
   isExactVersion,
   isValidVersionRange,
+  maxSatisfyingVersion,
 } from "../../packages/registries/src/version-compare";
 
 // Range resolution for the dependency planner (#180) — tests mock at call

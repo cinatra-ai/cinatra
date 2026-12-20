@@ -888,8 +888,10 @@ export async function fetchRegistryExtensionSummary(
         config,
       );
       if (!resolved) {
-        throw new Error(
-          `[extension-install-batch] no published version of ${packageName} satisfies "${versionOrRange}"`,
+        // cinatra#6400: the code the planner reads (NO_SATISFYING_VERSION_CODE).
+        throw Object.assign(
+          new Error(`[extension-install-batch] no published version of ${packageName} satisfies "${versionOrRange}"`),
+          { code: "NO_SATISFYING_VERSION" },
         );
       }
       exact = resolved;
