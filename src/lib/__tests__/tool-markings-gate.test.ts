@@ -14,7 +14,12 @@
 //   2. Each connector MCP module of the generated manifest (`GENERATED_CONNECTOR_MCP_MODULES`)
 //      is built as the host builds it, and each `registerTool(name, config, ...)` call is
 //      recorded, owned by the package whose manifest record (`STATIC_EXTENSION_MANIFEST`) has
-//      that module's folder.
+//      that module's folder. The host hands each module its trusted actor resolver, and a
+//      module may register a tool only for a signed-in person or with markings that depend
+//      on the person: each module is built and read once for every condition of that
+//      resolver (`CONDITIONS` of the connector census helper: no actor, a signed-in user
+//      without an organisation, a signed-in user in an organisation), and the registrations
+//      of all conditions are joined.
 //   3. Core's own tools: the host's MCP registration pass (`registerAllCapabilities`) runs
 //      against a recording server; a registration whose name no extension road above
 //      registered is core's, owned by the root package.
@@ -27,6 +32,8 @@ import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+
+import { CONDITIONS } from "./helpers/served-connector-tool-statements";
 
 // The boot loader's two lifecycle reads answer "every bundled record is live", as in the
 // tool-name border test; nothing else of the loader is replaced.
@@ -50,6 +57,7 @@ type Judgement = {
   fresh: string[];
   stale: string[];
   readsAndWrites: string[];
+  varies: string[];
 };
 type Gate = {
   ISSUE: string;
@@ -92,6 +100,23 @@ async function readModuleTools(owner: string, mod: { registerCapabilities: (serv
   return tools;
 }
 
+/** What `src/lib/mcp-server.ts` hands a connector MCP module factory: the host's trusted actor resolver. */
+type ModuleHostOptions = { resolveActor: () => Promise<{ userId: string | undefined; orgId: string | undefined }> };
+type ModuleFactory = (hostOptions: ModuleHostOptions) => { registerCapabilities: (server: never) => unknown };
+
+/**
+ * Build and read one connector MCP module once per condition of the host's trusted actor resolver, answered as
+ * `src/lib/mcp-server.ts` maps it (`userId`, `orgId`), owned by `owner`; the registrations of all conditions are joined.
+ */
+async function readModuleToolsAcrossActors(owner: string, factory: ModuleFactory): Promise<ReadTool[]> {
+  const tools: ReadTool[] = [];
+  for (const { actor } of CONDITIONS) {
+    const hostOptions: ModuleHostOptions = { resolveActor: async () => ({ userId: actor?.userId ?? undefined, orgId: actor?.organizationId ?? undefined }) };
+    tools.push(...(await readModuleTools(owner, factory(hostOptions))));
+  }
+  return tools;
+}
+
 /** The registrations in the host registry (`ctx.mcp.registerTool`), each owned by the package the host recorded. */
 async function readRegistryTools(): Promise<ReadTool[]> {
   const { listExtensionMcpTools } = await import("@/lib/extension-mcp-registry");
@@ -131,7 +156,6 @@ async function readAll(): Promise<{ tools: ReadTool[]; core: number }> {
   const tools = await readRegistryTools();
   const { GENERATED_CONNECTOR_MCP_MODULES, STATIC_EXTENSION_MANIFEST } = await import("@/lib/generated/extensions.server");
   const { isDegradedExtensionLoad } = await import("@/lib/extension-load-guard");
-  const hostOptions = { resolveActor: async () => ({ userId: undefined as string | undefined, orgId: undefined as string | undefined }) };
   for (const [slug, entry] of Object.entries(GENERATED_CONNECTOR_MCP_MODULES)) {
     const owner = moduleOwner(slug, STATIC_EXTENSION_MANIFEST as never);
     const ns = await entry.load();
@@ -141,7 +165,7 @@ async function readAll(): Promise<{ tools: ReadTool[]; core: number }> {
     }
     const factory = (ns as Record<string, unknown>)[entry.factory];
     if (typeof factory !== "function") throw new Error(`"${slug}": "${entry.factory}" is not an exported function`);
-    tools.push(...(await readModuleTools(owner, factory(hostOptions) as { registerCapabilities: (s: never) => unknown })));
+    tools.push(...(await readModuleToolsAcrossActors(owner, factory as ModuleFactory)));
   }
 
   const extensionNames = new Set(tools.map((t) => t.name));
@@ -273,6 +297,43 @@ describe("the rule on made-up tools", () => {
     };
     const tools = await readModuleTools(PKG, mod as never);
     expect(gate.judge(tools, emptyList).fresh).toEqual([`${PKG}: example_org_mod_silent`]);
+  });
+
+  it("reads a made-up connector module under each actor condition, so a tool it registers only for a signed-in person is judged", async () => {
+    const gate = await loadGate();
+    const factory: ModuleFactory = (host) => ({
+      registerCapabilities: async (server: never) => {
+        const s = server as { registerTool: (n: string, c: unknown, h: unknown) => void };
+        s.registerTool("example_org_always", { description: "always", annotations: reads }, async () => ({}));
+        if ((await host.resolveActor()).userId) s.registerTool("example_org_signed_in_only", { description: "signed in" }, async () => ({}));
+      },
+    });
+    const tools = await readModuleToolsAcrossActors(PKG, factory);
+    expect(new Set(tools.map((t) => t.name))).toEqual(new Set(["example_org_always", "example_org_signed_in_only"]));
+    const result = gate.judge(tools, emptyList);
+    expect(result.ok).toBe(false);
+    expect(result.fresh).toEqual([`${PKG}: example_org_signed_in_only`]);
+  });
+
+  it("fails a made-up tool whose markings differ between actor conditions, even when each registration declares all five", async () => {
+    const gate = await loadGate();
+    const factory: ModuleFactory = (host) => ({
+      registerCapabilities: async (server: never) => {
+        const signedIn = Boolean((await host.resolveActor()).userId);
+        (server as { registerTool: (n: string, c: unknown, h: unknown) => void }).registerTool(
+          "example_org_varies", { description: "varies", annotations: signedIn ? writes : reads }, async () => ({}));
+      },
+    });
+    const result = gate.judge(await readModuleToolsAcrossActors(PKG, factory), emptyList);
+    expect(result.ok).toBe(false);
+    expect(result.fresh).toEqual([]);
+    expect(result.varies).toEqual([`${PKG}: example_org_varies`]);
+    expect(result.lines.join("\n")).toContain(`  ~ ${PKG}: example_org_varies`);
+    // The same markings on every registration pass; a listed tool whose registrations differ still fails.
+    expect(gate.judge([tool("example_org_same", reads), tool("example_org_same", { ...reads })], emptyList).ok).toBe(true);
+    const listed = gate.judge([tool("example_org_part", { title: "Part" }), tool("example_org_part")], { items: [`${PKG}: example_org_part`] });
+    expect(listed.varies).toEqual([`${PKG}: example_org_part`]);
+    expect(listed.ok).toBe(false);
   });
 
   it("fails a tool registered twice when one of its registrations misses a marking", async () => {
