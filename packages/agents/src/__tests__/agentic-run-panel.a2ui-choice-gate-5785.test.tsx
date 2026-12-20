@@ -116,8 +116,11 @@ async function pickAndSend(gate: { reviewTaskId: string; xRenderer: string; step
   expect(surfaceRegion()!.querySelector('[data-conformance-id="run-list-step-error"]')).toBeNull();
   expect(surfaceButton().disabled).toBe(true);
   for (const title of titles) {
-    const label = Array.from(surfaceRegion()!.querySelectorAll("label")).find((l) => l.textContent === title)!;
-    fireEvent.click(document.getElementById(label.htmlFor)!);
+    // The row's control, by its title: what its aria-labelledby names, else the label for the control.
+    const control = Array.from(surfaceRegion()!.querySelectorAll<HTMLElement>('[role="checkbox"], [role="radio"]')).find(
+      (c) => (document.getElementById(c.getAttribute("aria-labelledby") ?? "") ?? document.querySelector(`label[for="${c.id}"]`))?.textContent === title,
+    )!;
+    fireEvent.click(control);
   }
   await waitFor(() => expect(surfaceButton().disabled).toBe(false));
   fireEvent.click(surfaceButton());
