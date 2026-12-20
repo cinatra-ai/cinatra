@@ -252,6 +252,14 @@ export type InstallPipelineDeps = {
    * `reason:"no-activator"`); the default factory wires
    * `activateInstalledPackageInProcess`.
    */
+  /**
+   * cinatra#5365: AFTER an install or update ACTIVATED (and did not roll back),
+   * record the chat class each tool of this exact version declared on its
+   * registration, so the assistant is offered it with no line in core. Must not
+   * throw: a failure is logged and leaves the tools unadmitted. Optional
+   * (omitted → nothing is recorded); the default factory wires the admission store.
+   */
+  admitInstalledChatTools?: (input: { packageName: string; version: string }) => Promise<void>;
   activateInProcess: (input: {
     packageName: string;
     orgId: string | null;

@@ -30,9 +30,6 @@
     "packages/agent-ui-protocol/src/__tests__/a2ui-adapter.test.ts": {
       "@cinatra-ai/email-drafting-agent": 1
     },
-    "packages/agent-ui-protocol/src/__tests__/schema-enricher.test.ts": {
-      "@cinatra-ai/email-outreach-agent": 2
-    },
     "packages/agents/src/__tests__/a2a-actions.test.ts": {
       "@cinatra-ai/nango-connector": 1
     },

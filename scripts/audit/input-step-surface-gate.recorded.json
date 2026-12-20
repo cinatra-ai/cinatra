@@ -36,7 +36,6 @@
     "@cinatra-ai/drupal-agent: cinatra/oas.json instanceId",
     "@cinatra-ai/drupal-agent: cinatra/oas.json instructions",
     "@cinatra-ai/drupal-agent: cinatra/oas.json nodeId",
-    "@cinatra-ai/email-delivery-agent: cinatra/oas.json senderEmail",
     "@cinatra-ai/email-follow-up-agent: cinatra/oas.json campaignId",
     "@cinatra-ai/email-follow-up-agent: cinatra/oas.json followUpDays",
     "@cinatra-ai/email-outreach-agent: cinatra/oas.json offeringCompanyWebsite",

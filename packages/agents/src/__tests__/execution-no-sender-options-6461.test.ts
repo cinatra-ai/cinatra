@@ -5,24 +5,35 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // factory functions (vi.mock is hoisted above imports, so top-level vars
 // declared with `const` are not yet initialized when the factory runs).
 // ---------------------------------------------------------------------------
-const { enrichSpy, onInterruptSpy } = vi.hoisted(() => {
-  const enrichSpy = vi.fn(async (schema: unknown) => ({
-    ...(schema as object),
-    __enriched: true,
-  }));
+const { onInterruptSpy, listFromAddresses } = vi.hoisted(() => {
   const onInterruptSpy = vi.fn();
-  return { enrichSpy, onInterruptSpy };
+  const listFromAddresses = vi.fn(async () => [{ email: "ada@example.test", displayName: "Ada" }]);
+  return { onInterruptSpy, listFromAddresses };
 });
+
+// A connected email provider that answers send-as addresses. Core never asks it
+// while it shows a form: offering the addresses is the agent's own work, through
+// the email connector's read tool in a step of its own flow (cinatra#6461).
+vi.mock("@/lib/email-send-providers", async (orig) => ({
+  ...((await orig()) as Record<string, unknown>),
+  resolveEmailSendProviders: () => [
+    {
+      definition: { connectorId: "gmail", name: "Gmail" },
+      send: vi.fn(),
+      findReply: vi.fn(),
+      getStatus: vi.fn(),
+      listFromAddresses,
+    },
+  ],
+}));
 
 vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
-  // Replace only the enricher and the adapter dispatcher.
-  // Keep real AgUiAdapter, A2UiAdapter, publishAgUiEvent, publishA2UiEvent so
-  // the `new AgUiAdapter(...)` and `new A2UiAdapter(...)` constructor calls
-  // in execution.ts succeed (they need to be real classes).
+  // Replace only the adapter dispatcher. Keep real AgUiAdapter, A2UiAdapter,
+  // publishAgUiEvent, publishA2UiEvent so the `new AgUiAdapter(...)` and
+  // `new A2UiAdapter(...)` constructor calls in execution.ts succeed.
   return {
     ...actual,
-    enrichSchemaWithResolvedData: enrichSpy,
     DualAdapterDispatch: class MockDualAdapterDispatch {
       onInterrupt = onInterruptSpy;
       onText = vi.fn();
@@ -96,7 +107,7 @@ vi.mock("../wayflow-url", () => ({
 
 // Hermetic: cinatra#3007 puts the produced-output review question before every
 // terminal edge, including the human gate's failure callback that an
-// unmaterializable gate takes. This suite is about ENRICHMENT, so the question is
+// unmaterializable gate takes. This suite is about the schema a form is shown with, so the question is
 // answered here rather than left to reach a store this unit test does not stand
 // up — an unreachable store is a fail-closed hold, and a hold that cannot be
 // recorded is deliberately a thrown, retryable failure. The seam's own behaviour
@@ -163,8 +174,7 @@ function makeRun(
     // Per-run AgentAuthPolicy override (null = inherit).
     authPolicy: null,
     // org id is required because the column is NOT NULL. Test fixtures use a
-    // stable value; the field is not load-bearing for the execution-enrichment
-    // paths under test.
+    // stable value; the field is not load-bearing for the form paths under test.
     orgId: "org-test",
     // projectId is part of AgentRunRecord; tests don't exercise project
     // scoping so a stable null is correct.
@@ -211,75 +221,40 @@ function makeTemplate(inputSchema: Record<string, unknown>, extra: Record<string
 // Tests
 // ---------------------------------------------------------------------------
 
-describe("execution.ts — enrichment call sites", () => {
+const NO_OPTIONS = (schema: unknown) => {
+  const text = JSON.stringify(schema);
+  expect(text).not.toContain("ada@example.test");
+  expect(text).not.toContain('"enum"');
+  expect(text).not.toContain("x-enum-titles");
+};
+
+describe("execution.ts — core fills no sender options into a form (cinatra#6461)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    // Deep spy: marks the envelope AND every inner property with __enriched so
-    // both the grouped path (which receives a full object schema) and the
-    // per-field path (which now wraps fieldSchema in an envelope and extracts
-    // the inner property back out) can assert { __enriched: true }.
-    enrichSpy.mockImplementation(async (schema: unknown) => {
-      const s = schema as Record<string, unknown>;
-      if (s.properties && typeof s.properties === "object") {
-        const enrichedInner: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(s.properties as Record<string, unknown>)) {
-          enrichedInner[k] = { ...(v as object), __enriched: true };
-        }
-        return { ...s, properties: enrichedInner, __enriched: true };
-      }
-      return { ...s, __enriched: true };
-    });
     onInterruptSpy.mockReset();
-    // Restore transitionRunStatus default (no-op).
     storeMock.transitionRunStatus.mockResolvedValue(undefined);
   });
 
-  // -----------------------------------------------------------------------
-  // Call site 2 — per-field setup interrupt (execution.ts line ~698)
-  // -----------------------------------------------------------------------
-  it("per-field setup interrupt is enriched", async () => {
+  it("a per-field setup ask for a field named like a sender is shown as the flow declares it", async () => {
     const run = makeRun({ runBy: "user-a" });
     storeMock.readAgentRunById.mockResolvedValue(run);
     bindTemplate(
       makeTemplate({
-        properties: {
-          website: {
-            type: "string",
-            title: "Website",
-            // No x-renderer → per-field path (not grouped).
-          },
-        },
-        required: ["website"],
+        properties: { senderEmail: { type: "string", title: "Sender email", format: "email" } },
+        required: ["senderEmail"],
       }),
     );
 
     await runAgentBuilderExecutionJob({ runId: run.id }, "job-1");
 
-    expect(enrichSpy).toHaveBeenCalledTimes(1);
-    // Enricher must be called with the object-schema envelope (not the flat property).
-    expect(enrichSpy.mock.calls[0]![0]).toMatchObject({
-      type: "object",
-      properties: { website: expect.objectContaining({ type: "string" }) },
-    });
-    expect((enrichSpy.mock.calls[0] as unknown[])[1]).toEqual({
-      userId: "user-a",
-      // Transport-registration cutover: execution injects the host email-send capability resolver so the
-      // enricher resolves sender aliases registration-driven.
-      resolveEmailSendProviders: expect.any(Function),
-    });
-    // onInterrupt receives the extracted inner property (with __enriched from deep spy).
     expect(onInterruptSpy).toHaveBeenCalledTimes(1);
-    expect(onInterruptSpy.mock.calls[0]![0]).toMatchObject({ __enriched: true });
+    expect(onInterruptSpy.mock.calls[0]![0]).toEqual({ type: "string", title: "Sender email", format: "email", "x-required": true });
+    expect(listFromAddresses).not.toHaveBeenCalled();
   });
 
-  // -----------------------------------------------------------------------
-  // Call site 3 — grouped setup interrupt (execution.ts line ~750)
-  // -----------------------------------------------------------------------
-  it("grouped setup interrupt is enriched", async () => {
+  it("a grouped setup ask with sender-named fields and the former data-source marker gets no options", async () => {
     const run = makeRun({ runBy: "user-a" });
     storeMock.readAgentRunById.mockResolvedValue(run);
-    // Grouped path: >=2 pending required fields + at least one has
-    // "x-renderer": "@cinatra-ai/agent-builder:grouped-setup-form" (opt-in).
     bindTemplate(
       makeTemplate({
         properties: {
@@ -288,36 +263,22 @@ describe("execution.ts — enrichment call sites", () => {
             title: "Website",
             "x-renderer": "@cinatra-ai/agent-builder:grouped-setup-form",
           },
-          senderEmail: {
-            type: "string",
-            title: "Sender email",
-          },
+          from: { type: "string", title: "From" },
+          mailbox: { type: "string", title: "Mailbox", "x-data-source": "@cinatra-ai/email:send-as-aliases" },
         },
-        required: ["website", "senderEmail"],
+        required: ["website", "from", "mailbox"],
       }),
     );
 
     await runAgentBuilderExecutionJob({ runId: run.id }, "job-1");
 
-    expect(enrichSpy).toHaveBeenCalledTimes(1);
-    expect((enrichSpy.mock.calls[0] as unknown[])[1]).toEqual({
-      userId: "user-a",
-      // Transport-registration cutover: execution injects the host email-send capability resolver so the
-      // enricher resolves sender aliases registration-driven.
-      resolveEmailSendProviders: expect.any(Function),
-    });
     expect(onInterruptSpy).toHaveBeenCalledTimes(1);
-    expect(onInterruptSpy.mock.calls[0]![0]).toMatchObject({ __enriched: true });
+    NO_OPTIONS(onInterruptSpy.mock.calls[0]![0]);
+    expect(listFromAddresses).not.toHaveBeenCalled();
   });
 
-  // -----------------------------------------------------------------------
-  // Call site 1 — WayFlow input-required interrupt (execution.ts line ~301)
-  // -----------------------------------------------------------------------
-  it("WayFlow input-required interrupt is enriched", async () => {
+  it("a WayFlow pause whose fields are named like a sender or carry the former marker gets no options", async () => {
     const run = makeRun({ runBy: "user-a" });
-    // Template with no pending required fields (all resolved) so the setup
-    // interrupt loop falls through; we call handleWayflowTaskState directly
-    // to drive call site 1.
     bindTemplate(
       makeTemplate(
         { properties: {}, required: [] },
@@ -330,36 +291,23 @@ describe("execution.ts — enrichment call sites", () => {
     const task = {
       id: "task-wf-1",
       contextId: "ctx-1",
-      status: {
-        state: "input-required",
-        message: { parts: [] },
-      },
+      status: { state: "input-required", message: { parts: [] } },
       metadata: {
         pendingApproval: {
           type: "object",
           properties: {
-            confirmRecipients: { type: "boolean", title: "Confirm" },
+            reply_to: { type: "string", title: "Reply to" },
+            sender: { type: "string", "x-data-source": "@cinatra/connector-gmail:send-as-aliases" },
           },
         },
       },
       history: [],
     };
 
-    await handleWayflowTaskState({ authority: TEST_AUTHORITY,
-      runId: run.id,
-      run,
-      fromStatus: "running",
-      task,
-    });
+    await handleWayflowTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task });
 
-    expect(enrichSpy).toHaveBeenCalledTimes(1);
-    expect((enrichSpy.mock.calls[0] as unknown[])[1]).toEqual({
-      userId: "user-a",
-      // Transport-registration cutover: execution injects the host email-send capability resolver so the
-      // enricher resolves sender aliases registration-driven.
-      resolveEmailSendProviders: expect.any(Function),
-    });
     expect(onInterruptSpy).toHaveBeenCalledTimes(1);
-    expect(onInterruptSpy.mock.calls[0]![0]).toMatchObject({ __enriched: true });
+    NO_OPTIONS(onInterruptSpy.mock.calls[0]![0]);
+    expect(listFromAddresses).not.toHaveBeenCalled();
   });
 });
