@@ -30,6 +30,8 @@ import {
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 
+import { RETRO_DARK, retroAdditiveOn, retroRemap } from "./retro-stylesheet-rules";
+
 afterEach(cleanup);
 
 function renderField(error?: string) {
@@ -61,6 +63,74 @@ describe('clause: "Helper · 11px · muted"', () => {
     const { description } = renderField();
     expect(description).not.toBeNull();
     expect(description!.className).toContain("text-muted-foreground");
+  });
+});
+
+describe("the retro pack draws the retro field on the stock classes (cinatra#5902)", () => {
+  // `field.tsx` is the stock shadcn file. The retro stylesheet gives each
+  // stock class that differs the retro value.
+  it("sets the helper line at 11px", () => {
+    const { description } = renderField();
+    expect(description!.className.split(/\s+/)).toContain("text-sm");
+    expect(retroRemap("field-description", "text-sm")).toBe("font-size: 11px;");
+  });
+
+  it("keeps the tighter gaps of the retro field", () => {
+    const { field } = renderField();
+    expect(field.className.split(/\s+/)).toContain("gap-3");
+    expect(retroRemap("field", "gap-3")).toBe("gap: calc(var(--spacing) * 2);");
+    expect(retroRemap("field-content", "gap-1")).toBe("gap: calc(var(--spacing) * 0.5);");
+    expect(retroRemap("field-group", "gap-6")).toBe("gap: calc(var(--spacing) * 5);");
+    expect(retroRemap("field-set", "gap-6")).toBe("gap: calc(var(--spacing) * 4);");
+    expect(retroRemap("field-legend", "mb-3")).toBe("margin-bottom: calc(var(--spacing) * 1.5);");
+  });
+
+  it("draws the checked choice card with the tint of the primary colour", () => {
+    const card = '[data-slot="field-label"]:has([data-checked])';
+    expect(retroAdditiveOn(card)).toBe(
+      "background-color: color-mix(in oklab, var(--primary) 5%, transparent); border-color: color-mix(in oklab, var(--primary) 30%, transparent);",
+    );
+    expect(retroAdditiveOn(`${card}${RETRO_DARK}`)).toBe(
+      "background-color: color-mix(in oklab, var(--primary) 10%, transparent); border-color: color-mix(in oklab, var(--primary) 20%, transparent);",
+    );
+  });
+
+  it("does not balance the lines of the helper, as the stock field does", () => {
+    const { description } = renderField();
+    const stockClass = "group-has-data-horizontal/field:text-balance";
+    expect(description!.className.split(/\s+/)).toContain(stockClass);
+    expect(
+      retroRemap("field-description", stockClass, ':is(:where(.group\\/field):has([data-orientation="horizontal"]) *)'),
+    ).toBe("text-wrap: revert-layer;");
+  });
+
+  it("gives each stock state of the choice card back to the retro values", () => {
+    // The stock card has its own ground when checked, a hover ground, and a
+    // focus border and ring. The retro card has none of them: each class
+    // gives its property back to the layer below.
+    const { label } = renderField();
+    const classes = label.className.split(/\s+/);
+    const hasField = ':has(> [data-slot="field"])';
+    const states: [string, string, string][] = [
+      [
+        "has-data-checked:bg-input/30",
+        ':has([data-state="checked"], [data-checked]:not([data-checked="false"]))',
+        "background-color: revert-layer;",
+      ],
+      [
+        "has-[>[data-slot=field]]:not-has-[:disabled,[data-disabled]]:hover:bg-input/40",
+        `${hasField}:not(:has(:is(:disabled, [data-disabled]))):hover`,
+        "background-color: revert-layer;",
+      ],
+      ["has-[>[data-slot=field]]:has-[:focus-visible]:border-ring", `${hasField}:has(:focus-visible)`, "border-color: revert-layer;"],
+      ["has-[>[data-slot=field]]:has-[:focus-visible]:ring-3", `${hasField}:has(:focus-visible)`, "box-shadow: revert-layer;"],
+      ["has-[>[data-slot=field]]:rounded-2xl", hasField, "border-radius: var(--radius-lg);"],
+      ["*:data-[slot=field]:p-4", ' > [data-slot="field"]', "padding: calc(var(--spacing) * 2.5);"],
+    ];
+    for (const [stockClass, state, declarations] of states) {
+      expect(classes, stockClass).toContain(stockClass);
+      expect(retroRemap("field-label", stockClass, state), stockClass).toBe(declarations);
+    }
   });
 });
 

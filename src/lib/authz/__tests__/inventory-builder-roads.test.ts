@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const REPO_ROOT = resolve(__dirname, "../../../..");
 const BUILDER = resolve(REPO_ROOT, "scripts/build-authz-inventory.mjs");
@@ -538,7 +539,15 @@ const REGISTER_REFUSED: Array<{ form: string; files: Record<string, string>; fil
   },
 ];
 
-type Row = { primitiveName: string; file: string; line: number; road?: string };
+type Row = { primitiveName: string; file: string; road?: string };
+/** A row of the builder's scan: the written file leaves out `line`, the scan keeps it. */
+type ScanRow = Row & { line: number };
+
+/** The builder's own scan of `dir` (`scanRegistrations`), which still knows each declaration's line. */
+async function scanAt(dir: string): Promise<ScanRow[]> {
+  const builder = (await import(pathToFileURL(BUILDER).href)) as { scanRegistrations: (root: string) => ScanRow[] };
+  return builder.scanRegistrations(dir);
+}
 
 /** The fixture packs: each named in the tree's required lock, so its rows stay in the file (cinatra#5325). */
 const FIXTURE_PACKS = ["@example-org/fixture-pack", "@example-org/fixture-built"];
@@ -663,9 +672,14 @@ describe("authz inventory builder: the accepted forms (cinatra#4895)", () => {
     ]);
   });
 
-  it("records the line of the element in the set that holds it", () => {
-    const row = rows.find((r) => r.primitiveName === "fixture_scoped_write");
+  it("records the line of the element in the set that holds it", async () => {
+    const row = (await scanAt(root)).find((r) => r.primitiveName === "fixture_scoped_write");
     expect(row?.line).toBe(lineOf(FILES["src/lib/fixture-scoped-tools.ts"], '"fixture_scoped_write"'));
+  });
+
+  it("writes no line into the file", () => {
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.filter((r) => "line" in r)).toEqual([]);
   });
 
   it("--check passes on the tree it just wrote", () => {
@@ -705,8 +719,8 @@ describe("authz inventory builder: the register road (cinatra#4895)", () => {
     expect(rowsOf("fixture_register_mjs")).toEqual([{ file: BUILT_REGISTER, road: "register_ctx" }]);
   });
 
-  it("records the line of the call", () => {
-    const row = rows.find((r) => r.primitiveName === "fixture_register_tool");
+  it("records the line of the call", async () => {
+    const row = (await scanAt(root)).find((r) => r.primitiveName === "fixture_register_tool");
     expect(row?.line).toBe(lineOf(FILES[PACK_REGISTER], CTX_REGISTER));
   });
 

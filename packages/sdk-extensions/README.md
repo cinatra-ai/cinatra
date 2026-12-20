@@ -21,7 +21,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.9.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.12.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -100,6 +100,26 @@ The ABI is semantic-versioned independently of the npm package version (see
   An older host that reads `outward` cannot read `"none"` and holds the tool
   during an agent run, so a connector that states it needs a host with this
   ABI (cinatra#4515).
+- **`2.10.0`** — added the optional `skillDeliveryTransport` key of the
+  `cinatra.llmProvider` block (`hosted_shell`, `system_prompt_inline` or
+  `provider_container`): the transport a provider connector's skills reach the
+  model through. Core reads a declared transport before its own provider map;
+  without one, nothing changes (cinatra#5112).
+- **`2.11.0`** — added the optional `attachmentInput` member of the LLM
+  provider adapter (`LlmProviderAdapter`) and its check
+  `validateLlmAttachmentInput`: per model, the file types a provider takes as
+  attachments, their size limit, the adapter's own label for the resolved
+  file, how long an uploaded file may be reused, and whether the provider's
+  file reference is a URL. Core reads a declared value before its own rules;
+  without one, nothing changes. This version is also the first to carry the
+  optional `mediaInput` member of the adapter (the media types and URL hosts
+  a provider accepts as media input), added without a version raise
+  (cinatra#5113).
+- **`2.12.0`** — added the optional connector manifest field
+  `cinatra.connectionKeys`: a list of unique non-empty strings, the keys under
+  which the host stores the connector's connections. A host of this ABI checks
+  the value at install and in the conformance check; it does not read it yet
+  (cinatra#5317).
 
 ### ABI-evolution policy
 

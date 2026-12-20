@@ -2,6 +2,7 @@
 
 import { Unplug } from "lucide-react";
 import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
+import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 
 // ---------------------------------------------------------------------------
@@ -45,7 +46,7 @@ import { Badge } from "@/components/ui/badge";
 export function ConnectorBadge({ connected, label }: { connected: boolean; label?: string }) {
   if (connected) {
     return (
-      <Badge
+      <StatusBadge
         variant="success"
         data-testid="connector-badge"
         data-connected=""
@@ -54,7 +55,7 @@ export function ConnectorBadge({ connected, label }: { connected: boolean; label
       >
         <PlugConnected data-icon="inline-start" aria-hidden="true" />
         {label ? <span aria-hidden="true">{label}</span> : null}
-      </Badge>
+      </StatusBadge>
     );
   }
   return (

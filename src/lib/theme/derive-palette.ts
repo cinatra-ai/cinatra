@@ -140,7 +140,7 @@ export function parseBrandInputs(raw: unknown): ParsedBrandInputs {
 // The tokens each input drives
 // ---------------------------------------------------------------------------
 
-/** Written from the accent, both modes. */
+/** Driven by the accent, both modes. `--accent-soft` is not written: it reads `--accent`, the hover ground. */
 export const ACCENT_TOKENS: readonly string[] = [
   "--accent",
   "--primary",
@@ -162,9 +162,9 @@ export const SIDEBAR_SELECTION_TOKENS: readonly string[] = [
 /** Grounds the neutral tint re-hues (only those the pack states as a literal in a mode). */
 export const NEUTRAL_GROUND_TOKENS: readonly string[] = [
   "--background",
-  "--surface",
-  "--surface-strong",
-  "--surface-muted",
+  "--card",
+  "--popover",
+  "--muted",
   "--toolbar",
   "--toolbar-l2",
   "--toolbar-l3",
@@ -174,7 +174,7 @@ export const NEUTRAL_GROUND_TOKENS: readonly string[] = [
 ];
 
 /** Inks the neutral tint re-hues, each fitted to its text or boundary pairs afterwards. */
-export const NEUTRAL_INK_TOKENS: readonly string[] = ["--foreground", "--muted", "--line-strong"];
+export const NEUTRAL_INK_TOKENS: readonly string[] = ["--foreground", "--muted-foreground", "--line-strong"];
 
 /** The status colours and their hue families (OKLCH degrees). Both packs keep
  *  their status colours inside these families (cinatra#4728). */
@@ -376,13 +376,12 @@ function deriveAccentLike(
 function deriveAccent(ctx: ModeContext, inputs: BrandInputs): void {
   const { fill, ink } = deriveAccentLike(ctx, "accent", "--primary", inputs.accent, RING_GROUNDS);
   const accent = srgbToOklch(parseCssColor(fill) as Rgba);
-  write(ctx, "--accent", fill);
   write(ctx, "--primary", fill);
   write(ctx, "--primary-foreground", ink);
   write(ctx, "--ring", fill);
   write(ctx, "--chart-1", fill);
   const soft = clampChroma({ l: ACCENT_SOFT_LIGHTNESS[ctx.mode], c: Math.min(accent.c, ACCENT_SOFT_CHROMA_CAP[ctx.mode]), h: accent.h });
-  write(ctx, "--accent-soft", toHex(oklchToSrgb(soft)));
+  write(ctx, "--accent", toHex(oklchToSrgb(soft)));
   const sidebar = paintedOrThrow(ctx, "--sidebar");
   const tinted = compositeOver({ ...(parseCssColor(fill) as Rgba), a: SIDEBAR_ACCENT_ALPHA[ctx.mode] }, sidebar);
   write(ctx, "--sidebar-accent", toHex(tinted));
@@ -397,7 +396,7 @@ function deriveSidebarSelection(ctx: ModeContext, inputs: BrandInputs): void {
     write(ctx, "--chart-2", fill);
     return;
   }
-  // The pack may state these as aliases (`var(--accent)`); write the resolved hex.
+  // The pack may state these as aliases (`var(--primary)`); write the resolved hex.
   const fill = toHex(paintedOrThrow(ctx, "--primary"));
   const ink = toHex(paintedOrThrow(ctx, "--primary-foreground"));
   write(ctx, "--sidebar-primary", fill);
@@ -421,7 +420,7 @@ function deriveNeutrals(ctx: ModeContext, pack: ThemePack, inputs: BrandInputs):
   }
   const inkRules: Array<{ token: string; grounds: readonly string[]; floor: number; what: string }> = [
     { token: "--foreground", grounds: FOREGROUND_GROUNDS, floor: TEXT_CONTRAST_FLOOR, what: "text" },
-    { token: "--muted", grounds: MUTED_GROUNDS, floor: TEXT_CONTRAST_FLOOR, what: "muted text" },
+    { token: "--muted-foreground", grounds: MUTED_GROUNDS, floor: TEXT_CONTRAST_FLOOR, what: "muted text" },
     { token: "--line-strong", grounds: BOUNDARY_GROUNDS, floor: NON_TEXT_CONTRAST_FLOOR, what: "a control boundary" },
   ];
   for (const rule of inkRules) {

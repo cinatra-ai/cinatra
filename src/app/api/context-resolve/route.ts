@@ -128,6 +128,10 @@ export async function POST(req: Request): Promise<Response> {
         runId: ctx.run.id,
         trustedSlotPackageName: ctx.trustedSlotPackageName,
         projectId: ctx.projectId,
+        assignmentScope: {
+          snapshot: ctx.run.assignmentScopeSnapshot,
+          durableOrgId: ctx.run.orgId,
+        },
       });
     } catch (err) {
       throw new ContextRouteError(

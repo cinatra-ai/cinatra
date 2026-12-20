@@ -40,6 +40,29 @@ describe("computeDevLock", () => {
     expect(keptCount).toBe(0);
   });
 
+  it("keeps the archive host an entry names, whether the pin is kept or re-resolved (cinatra#5070)", () => {
+    const existingPackages = [
+      {
+        packageName: "@cinatra-ai/resend-connector",
+        repo: "cinatra-ai/resend-connector",
+        resolvedSha: SHA_OLD,
+        archiveHost: "mirror.example.test",
+      },
+      { packageName: "@cinatra-ai/web-research-agent", repo: "cinatra-ai/web-research-agent", resolvedSha: SHA_OLD },
+    ];
+    const kept = computeDevLock({
+      config,
+      requiredLockNames,
+      existingPackages,
+      select: ["web-research-agent"],
+      resolveHead: () => SHA_NEW,
+    }).packages;
+    expect(kept.find((p) => p.packageName === "@cinatra-ai/resend-connector").archiveHost).toBe("mirror.example.test");
+    const all = computeDevLock({ config, requiredLockNames, existingPackages, resolveHead: () => SHA_NEW }).packages;
+    expect(all.find((p) => p.packageName === "@cinatra-ai/resend-connector").archiveHost).toBe("mirror.example.test");
+    expect("archiveHost" in all.find((p) => p.packageName === "@cinatra-ai/web-research-agent")).toBe(false);
+  });
+
   it("--select re-resolves only the selected target; others keep their existing pin", () => {
     const { packages, resolvedCount, keptCount } = computeDevLock({
       config,

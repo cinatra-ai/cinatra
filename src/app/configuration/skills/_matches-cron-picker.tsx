@@ -7,10 +7,16 @@
 // Extract `RecurringSchedulePicker` to @cinatra-ai/sdk-ui once a third caller appears.
 
 import { useState, useTransition } from "react";
+import { ChevronDown } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
+import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -289,11 +295,14 @@ export function MatchesCronPicker({ initial }: { initial: ScheduleSnapshot }) {
   }
 
   return (
-    <details className="rounded-card border border-line bg-surface px-4 py-3">
-      <summary className="cursor-pointer select-none text-sm font-medium text-foreground">
-        {summary}
-      </summary>
-      <div className="mt-4 flex flex-col gap-4">
+    <Collapsible className="rounded-card border border-line bg-surface px-4 py-3">
+      <CollapsibleTrigger asChild>
+        <Button type="button" variant="ghost" size="sm" className="-mx-2">
+          <span>{summary}</span>
+          <ChevronDown />
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="mt-4 flex flex-col gap-4">
         <div className="flex items-center gap-3">
           <Checkbox id="schedule-enabled" checked={enabled} onCheckedChange={(checked) => setEnabled(checked === true)} />
           <Label htmlFor="schedule-enabled">Enabled</Label>
@@ -310,13 +319,13 @@ export function MatchesCronPicker({ initial }: { initial: ScheduleSnapshot }) {
                 <SelectTrigger className="w-44">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <BoundedSelectContent>
                   <SelectItem value="daily">Daily</SelectItem>
                   <SelectItem value="weekly">Weekly</SelectItem>
                   <SelectItem value="monthly">Monthly</SelectItem>
                   <SelectItem value="quarterly">Quarterly</SelectItem>
                   <SelectItem value="yearly">Yearly</SelectItem>
-                </SelectContent>
+                </BoundedSelectContent>
               </Select>
             </div>
 
@@ -392,13 +401,13 @@ export function MatchesCronPicker({ initial }: { initial: ScheduleSnapshot }) {
                   <SelectTrigger className="w-32">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent>
+                  <BoundedSelectContent>
                     {MONTH_LABELS.map((label, idx) => (
                       <SelectItem key={label} value={String(idx + 1)}>
                         {label}
                       </SelectItem>
                     ))}
-                  </SelectContent>
+                  </BoundedSelectContent>
                 </Select>
                 <Label>Day</Label>
                 <Input
@@ -435,7 +444,7 @@ export function MatchesCronPicker({ initial }: { initial: ScheduleSnapshot }) {
             {pending ? "Saving…" : "Save schedule"}
           </Button>
         </div>
-      </div>
-    </details>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }

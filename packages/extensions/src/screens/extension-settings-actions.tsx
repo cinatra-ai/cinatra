@@ -13,6 +13,7 @@
 
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
 import {
   Dialog,
   DialogContent,
@@ -184,9 +185,9 @@ export function ArchiveActionForm({
         </Button>
       </form>
       {error ? (
-        <p data-slot="archive-error" role="alert" className="max-w-xs text-right text-xs text-destructive">
+        <FieldError data-testid="archive-error" className="max-w-xs text-right">
           {error}
-        </p>
+        </FieldError>
       ) : null}
     </div>
   );
@@ -245,13 +246,9 @@ export function RecoveryActionForm({
         </Button>
       </form>
       {error ? (
-        <p
-          data-slot="recovery-error"
-          role="alert"
-          className="max-w-xs text-right text-xs text-destructive"
-        >
+        <FieldError data-testid="recovery-error" className="max-w-xs text-right">
           {error}
-        </p>
+        </FieldError>
       ) : null}
     </div>
   );

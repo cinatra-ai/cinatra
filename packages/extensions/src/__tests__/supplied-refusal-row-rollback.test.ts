@@ -125,7 +125,7 @@ const githubRef = (packageName: string): PackageRef =>
     packageName,
     version: "1.0.0",
     provenance: {
-      type: "github",
+      type: "git", host: "git.example.test",
       repo: "owner/repo",
       ref: "v1.0.0",
       resolvedSha: SHA,
@@ -195,6 +195,12 @@ describe("the non-finalized signal on a supplied row", () => {
         }),
       ),
     ).toBe(false);
+  });
+
+  it("a git supplied row is non-finalized until it carries an active digest (cinatra#5070)", () => {
+    const git = { type: "git", host: "git.example.test", repo: "owner/repo", ref: "v1.0.0", resolvedSha: SHA, contentDigest: DIGEST };
+    expect(isNonFinalizedLiveRow(live(git))).toBe(true);
+    expect(isNonFinalizedLiveRow(live({ ...git, activeDigest: "a".repeat(128) }))).toBe(false);
   });
 
   it("a PRE-#3204 github/local row (no content digest) keeps its handler-owned handling", async () => {

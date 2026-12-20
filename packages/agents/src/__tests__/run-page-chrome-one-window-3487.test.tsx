@@ -479,7 +479,8 @@ describe("acceptance (a)–(c) — the page's window drives the screen's own roa
     expect(sent.turns[0]).toMatchObject({ runId: "run-3487", surface: "schedule", prompt: "every weekday at 9, Berlin time" });
     expect(calls.filter((c) => c.url.includes("/hitl-assist"))).toEqual([]);
     // The same actual form reflects the returned fill, without submitting.
-    await waitFor(() => expect(screen.getAllByText("Europe/Berlin").length).toBeGreaterThan(0));
+    // The time zone field is the registry combobox, a text field: it shows the zone as its value.
+    await waitFor(() => expect(screen.getAllByDisplayValue("Europe/Berlin").length).toBeGreaterThan(0));
     const { setRunTrigger } = await import("../run-actions");
     expect(vi.mocked(setRunTrigger)).not.toHaveBeenCalled();
   });

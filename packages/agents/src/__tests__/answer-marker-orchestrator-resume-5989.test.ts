@@ -87,7 +87,6 @@ describe("cinatra#5989 — the stopped-orchestrator resume is an answer", () => 
     expect(typeof request.message.metadata?.[CINATRA_RUN_TOKEN_MESSAGE_KEY]).toBe("string");
   });
 
-  // red-first-expect: expected undefined to be 'decision-2'
   it("cinatra#6042: names the run's released decision, and none once a publishing call was started under it", async () => {
     const { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } = await import("@/lib/agent-run-token");
     const named = async () => {
@@ -105,15 +104,18 @@ describe("cinatra#5989 — the stopped-orchestrator resume is an answer", () => 
     expect(await named()).toBeUndefined();
   });
 
-  it("a runtime that refused the answer (no conversation) ends the run failed with the plain reason, and announces no start", async () => {
+  // red-first-expect: to deeply equal
+  it.each([
+    ["no conversation", "conversation_unknown", "The agent was restarted while this run was waiting. Start the run again."],
+    ["the flow was changed", "flow_changed", "The agent was changed while this run was waiting. Start the run again."],
+  ])("a runtime that refused the answer (%s) ends the run failed with the plain reason, and announces no start", async (_case, code, reason) => {
     sendTask.mockResolvedValueOnce({
       id: "task-2", kind: "task", status: { state: "failed" },
       history: [
         { role: "user", parts: [{ kind: "text", text: "[Resumed by operator after stop]" }] },
-        { role: "agent", parts: [{ kind: "data", data: { __cinatra_task_refusal__: "conversation_unknown" } }] },
+        { role: "agent", parts: [{ kind: "data", data: { __cinatra_task_refusal__: code } }] },
       ],
     } as never);
-    const reason = "The agent was restarted while this run was waiting. Start the run again.";
     expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: reason });
     const moves = storeMock.transitionRunStatus.mock.calls.map((c) => (c as unknown[]).slice(1, 4));
     expect(moves.at(-1)).toEqual(["running", "failed", expect.objectContaining({ error: reason, runningAttempt: expect.any(String) })]);

@@ -19,10 +19,10 @@
  *   3. Publish: `agent_source_publish`, to the registry, with the credential
  *      stored on the instance. The same call installs the agent and has the
  *      flow runtime load it.
- *   4. Start and end: the agent's Run link on `/agents`, the Skills step that
- *      names the agent's own skill, its start input, "Run right after setup",
- *      the answer at its review step, and the stored output of the completed
- *      run.
+ *   4. Start and end: the agent's Run link on `/agents`, its start input,
+ *      "Run right after setup", the answer at its review step, and the stored
+ *      output of the completed run. An agent package carries no skill of its
+ *      own (cinatra#6316), so the run asks no Skills step first.
  *
  * WHAT THIS FILE PREPARES, and does not prove:
  *   - The registry: this repository's registry image with its own policy (only
@@ -33,6 +33,14 @@
  *     (src/app/setup/name/actions.ts). The step itself is not walked: in a
  *     development instance it registers at the fixed address 127.0.0.1:4873,
  *     which two jobs on one machine cannot share.
+ *
+ * THE HAND-OFF (cinatra#6316): with `E2E_SOURCE_TOOLS_HANDOFF` set, a passing
+ * walk leaves its registry running and writes the agent's name, the registry's
+ * container and the identity row it used to that file. The CI job then empties
+ * the extension data folder, restarts the server and runs
+ * source-tools-agent-after-restart.spec.ts against the same agent. The identity
+ * row is put back here as always, so the other walks of this suite are
+ * unaffected; the job writes the hand-off's row again before the restart.
  *
  * WHAT IT DOES NOT SHOW: an assistant that holds only the token. The tool calls
  * also carry the administrator's browser session, and the role is read there.
@@ -79,7 +87,7 @@ const INSTANCE_PAGE = "/configuration/environment?tab=instance";
 // ---------------------------------------------------------------------------
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 
-type Registry = { url: string; stop: () => void };
+type Registry = { url: string; name: string; stop: () => void };
 
 async function startRegistry(): Promise<Registry> {
   const image = /^\s+image:\s*(verdaccio\/verdaccio\S+)/m.exec(
@@ -113,7 +121,7 @@ async function startRegistry(): Promise<Registry> {
         message: "the registry of this run answers",
       })
       .toBe(200);
-    return { url, stop };
+    return { url, name, stop };
   } catch (err) {
     stop();
     throw err;
@@ -276,6 +284,8 @@ test.describe("an agent written with the source tools", () => {
   let registry: Registry | null = null;
   let identityBefore: string | null = null;
   let identityReplaced = false;
+  /** What the passing walk hands to the run after the restart (cinatra#6316). */
+  let handoff: Record<string, unknown> | null = null;
 
   test.beforeAll(async () => {
     test.setTimeout(240_000);
@@ -290,9 +300,11 @@ test.describe("an agent written with the source tools", () => {
   // one, also after a failure or on a retry.
   test.afterAll(async () => {
     try {
+      if (handoff) writeFileSync(process.env.E2E_SOURCE_TOOLS_HANDOFF!, JSON.stringify(handoff));
       if (identityReplaced) await writeIdentityRow(identityBefore);
     } finally {
-      registry?.stop();
+      // A hand-off keeps the registry: the restart's boot rebuild fetches the agent from it.
+      if (!handoff) registry?.stop();
     }
   });
 
@@ -330,9 +342,10 @@ test.describe("an agent written with the source tools", () => {
         description: "A made-up agent that carries a note and a verdict.",
         license: "Apache-2.0",
       }),
-      skillMd: `---\nname: ${SLUG}\ndescription: Carries a note and a verdict.\n---\n\nCarry the note and the verdict to the end unchanged.\n`,
     });
     expect(files.nameNormalized).toEqual({ from: `@${FIRST_PARTY}/${SLUG}`, to: PACKAGE });
+    // An agent package carries no SKILL.md (cinatra#6316): only package.json is written.
+    expect(files.paths).toEqual({ packageJson: `extensions/${NAMESPACE}/${SLUG}/package.json` });
     const validated = await call("agent_source_validate", { packageSlug: SLUG });
     expect(validated).toMatchObject({ valid: true, errors: [] });
     await call("agent_source_compile", { packageSlug: SLUG });
@@ -356,7 +369,7 @@ test.describe("an agent written with the source tools", () => {
     expect(await agentCardStatus(underFirstParty), "and not under the first-party name").toBe(404);
 
     // 4. START AND END.
-    const { runId, runPath } = await startWithItsInput(page, agent, startAnswer, SLUG);
+    const { runId, runPath } = await startWithItsInput(page, agent, startAnswer);
     expect(runPath).toBe(`/agents/${NAMESPACE}/${SLUG}/${runId}`);
     await runRightAfterSetup(page, runId, runPath);
     await answerItsGate(page, runId, runPath, gateAnswer);
@@ -373,5 +386,16 @@ test.describe("an agent written with the source tools", () => {
       [runId],
     );
     expect(ran).toEqual([{ package_name: PACKAGE }]);
+
+    if (process.env.E2E_SOURCE_TOOLS_HANDOFF) {
+      handoff = {
+        namespace: NAMESPACE,
+        slug: SLUG,
+        packageName: PACKAGE,
+        registryUrl,
+        registryContainer: registry!.name,
+        identity: await readIdentityRow(),
+      };
+    }
   });
 });

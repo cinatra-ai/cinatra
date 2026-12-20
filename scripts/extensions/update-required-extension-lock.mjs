@@ -46,6 +46,7 @@ import {
   inspectTarball,
   skillFolderDefect,
 } from "../../packages/cli/src/prod-extension-acquisition.mjs";
+import { archiveUrlFor } from "../../packages/cli/src/extension-source-hosts.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const LOCK_PATH = path.join(REPO_ROOT, LOCK_FILENAME);
@@ -181,7 +182,10 @@ for (const entry of entries) {
   }
   const repo = repoSlugFromUrl(repoUrl);
   const resolvedSha = lsRemoteMainSha(repoUrl);
-  const url = `https://codeload.github.com/${repo}/tar.gz/${resolvedSha}`;
+  // An entry's own archive host (extension-source-hosts.mjs) is kept across a
+  // regeneration: the generator never drops it and never invents one.
+  const archiveHost = existingByName.get(entry.packageName)?.archiveHost;
+  const url = archiveUrlFor({ repo, resolvedSha, archiveHost });
   console.log(`[update-required-extension-lock] ${entry.packageName}: ${repo}#${resolvedSha.slice(0, 12)}`);
 
   // A pinned skill folder (cinatra#5320): `cinatra.devExtensions` names ONE
@@ -214,6 +218,7 @@ for (const entry of entries) {
       resolvedSha,
       packageVersion: entry.versionRange,
       skillFolder,
+      ...(archiveHost === undefined ? {} : { archiveHost }),
       treeSha256: foldTreeHash(records),
     });
     refreshedCount += 1;
@@ -248,6 +253,7 @@ for (const entry of entries) {
     repo,
     resolvedSha,
     packageVersion: manifest.version,
+    ...(archiveHost === undefined ? {} : { archiveHost }),
     treeSha256: foldTreeHash(records),
   });
   refreshedCount += 1;

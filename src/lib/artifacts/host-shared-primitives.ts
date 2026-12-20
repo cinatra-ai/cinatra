@@ -27,7 +27,13 @@ import {
   type HostDesignPrimitivesModule,
 } from "@cinatra-ai/sdk-extensions/design-primitives-contract";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+// The stock alert and the stock badge have no status tone. An extension
+// writes `<Alert variant="warning">` and `<Badge variant="success">`, so the
+// contract serves the host's status wrappers under the two names: each is the
+// stock component, and it also takes the status tones as its `variant`.
+import { StatusVariantAlert as Alert } from "@/components/status-alert";
+import { StatusBadge as Badge } from "@/components/status-badge";
+import { AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -36,12 +42,13 @@ import {
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
+  AlertDialogMedia,
   AlertDialogOverlay,
   AlertDialogPortal,
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Badge, badgeVariants } from "@/components/ui/badge";
+import { badgeVariants } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Card,
@@ -88,9 +95,9 @@ import {
 } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
 import { PaginatedTable } from "@/components/ui/paginated-table";
+import { PaginationCaption } from "@/components/pagination-caption";
 import {
   Pagination,
-  PaginationCaption,
   PaginationContent,
   PaginationEllipsis,
   PaginationItem,
@@ -129,6 +136,7 @@ import { Textarea } from "@/components/ui/textarea";
  */
 export const HOST_DESIGN_PRIMITIVES = Object.freeze({
   Alert,
+  AlertAction,
   AlertDescription,
   AlertTitle,
   AlertDialog,
@@ -138,6 +146,7 @@ export const HOST_DESIGN_PRIMITIVES = Object.freeze({
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
+  AlertDialogMedia,
   AlertDialogOverlay,
   AlertDialogPortal,
   AlertDialogTitle,
@@ -236,6 +245,7 @@ export const HOST_DESIGN_PRIMITIVES_SERVED_VERSION = HOST_DESIGN_PRIMITIVES_CONT
 export {
   // alert
   Alert,
+  AlertAction,
   AlertDescription,
   AlertTitle,
   // alert-dialog
@@ -246,6 +256,7 @@ export {
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
+  AlertDialogMedia,
   AlertDialogOverlay,
   AlertDialogPortal,
   AlertDialogTitle,

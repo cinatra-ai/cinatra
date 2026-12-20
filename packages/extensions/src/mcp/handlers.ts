@@ -573,7 +573,7 @@ export function createExtensionsPrimitiveHandlers() {
       );
       const { computeDanglingReferences, writeExtensionLifecycleAuditEntry } =
         await import("../audit-log");
-      const config = await loadVerdaccioConfigForServer();
+      const config = await loadVerdaccioConfigForServer({ write: true });
       const ref = {
         registryUrl: config.registryUrl,
         packageName: input.packageName,
@@ -630,7 +630,7 @@ export function createExtensionsPrimitiveHandlers() {
       const { computeDanglingReferences, writeExtensionLifecycleAuditEntry } =
         await import("../audit-log");
       const { quarantineExtensionBeforePurge } = await import("../quarantine");
-      const config = await loadVerdaccioConfigForServer();
+      const config = await loadVerdaccioConfigForServer({ write: true });
       const ref = {
         registryUrl: config.registryUrl,
         packageName: input.packageName,

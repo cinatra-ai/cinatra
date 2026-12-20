@@ -3,10 +3,9 @@
 // Chrome face (cinatra#4289): the components drawing sets its interface
 // chrome in its sans face, `--font-sans: "Archivo"`, commented "UI chrome"
 // (specs/app-components.html:41). The application's own `--font-sans` is
-// Inter for body text, and Archivo is the `--font-display` token, applied
-// through the `font-display` utility (src/app/globals.css). Each primitive
-// below is drawn with the drawing's sans face, so each one carries
-// `font-display`:
+// Inter for body text, and Archivo is the `--font-display` token. The
+// components are stock files (cinatra#5902), so the face of each primitive
+// below is a rule of the retro stylesheet:
 //
 //   status pill      `.pill`  font-family: var(--font-sans); 12px; 600   (:216)
 //   Button           `.btn`   font: 500 13px var(--font-sans)            (:234)
@@ -18,6 +17,10 @@ import { cleanup, render } from "@testing-library/react";
 
 import { StatusPill } from "@/components/ui/status-pill";
 import { Button } from "@/components/ui/button";
+
+// The button is the stock shadcn file (cinatra#5902). Its retro face is a rule
+// of the retro stylesheet on the marker class that each button element holds.
+import { BUTTON_KEY, retroAdditive, retroAdditiveOn } from "./retro-stylesheet-rules";
 import { Toolbar, ToolbarButton, ToolbarGroup } from "@/components/ui/toolbar";
 
 afterEach(cleanup);
@@ -26,14 +29,16 @@ describe("cinatra#4289: chrome primitives take the drawing's Archivo face", () =
   it("sets the status pill in the display face (Archivo)", () => {
     const { container } = render(<StatusPill status="running">Running</StatusPill>);
     const pill = container.firstElementChild as HTMLElement;
-    expect(pill.className).toContain("font-display");
+    expect(pill.getAttribute("data-slot")).toBe("status-pill");
+    expect(retroAdditive("status-pill")).toContain("font-family: var(--font-display);");
     expect(pill.className).not.toContain("font-mono");
   });
 
   it("sets the Button in the display face (Archivo)", () => {
     const { getByRole } = render(<Button>Save</Button>);
     const cls = getByRole("button").className;
-    expect(cls).toContain("font-display");
+    expect(cls).toContain("group/button");
+    expect(retroAdditiveOn(BUTTON_KEY)).toBe("font-family: var(--font-display);");
     expect(cls).not.toContain("font-mono");
   });
 
@@ -45,8 +50,10 @@ describe("cinatra#4289: chrome primitives take the drawing's Archivo face", () =
         </ToolbarGroup>
       </Toolbar>,
     );
+    // A toolbar button is the stock button, so it takes the face of the button.
     const cls = getByRole("button", { name: "All" }).className;
-    expect(cls).toContain("font-display");
+    expect(cls).toContain("group/button");
+    expect(retroAdditiveOn(BUTTON_KEY)).toBe("font-family: var(--font-display);");
     expect(cls).not.toContain("font-mono");
   });
 
@@ -58,6 +65,6 @@ describe("cinatra#4289: chrome primitives take the drawing's Archivo face", () =
         </ToolbarButton>
       </Toolbar>,
     );
-    expect(getByRole("link", { name: "Upload" }).className).toContain("font-display");
+    expect(getByRole("link", { name: "Upload" }).className).toContain("group/button");
   });
 });

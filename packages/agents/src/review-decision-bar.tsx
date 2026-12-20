@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ArrowRight, CheckCheck, RotateCcw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import type { SuggestionDecisionPartition } from "@/lib/artifacts/artifact-review-decision";
 import {
@@ -336,22 +337,20 @@ export function ReviewDecisionBar({
             </p>
           ) : null}
           {outcome?.kind === "not-permitted" ? (
-            <p
-              role="alert"
+            <FieldError
               data-review-outcome="not-permitted"
-              className="border-t border-line px-4 py-2.5 text-xs text-destructive"
+              className="border-t border-line px-4 py-2.5 text-xs"
             >
               {outcome.message}
-            </p>
+            </FieldError>
           ) : null}
           {outcome?.kind === "error" ? (
-            <p
-              role="alert"
+            <FieldError
               data-review-outcome="error"
-              className="border-t border-line px-4 py-2.5 text-xs text-destructive"
+              className="border-t border-line px-4 py-2.5 text-xs"
             >
               {outcome.message} The decision did not commit — you can retry.
-            </p>
+            </FieldError>
           ) : null}
         </>
       )}

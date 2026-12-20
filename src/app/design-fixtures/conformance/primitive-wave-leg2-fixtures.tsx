@@ -32,9 +32,9 @@ import {
   InputOTPSlot,
 } from "@/components/ui/input-otp";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -105,7 +105,7 @@ export function PrimitiveWaveLeg2ConformanceFixtures() {
           seam has to be the shipped behaviour. The suite scrolls it, reads the
           bar while it is up, then waits for the idle hide. */}
       <div data-wave-seam="scroll-area">
-        <ScrollArea className="h-32 w-64 rounded-[7px] border border-line">
+        <ScrollArea type="scroll" className="h-32 w-64 rounded-[7px] border border-line">
           <div className="p-2">
             {SCROLL_ROWS.map((row) => (
               <div key={row} className="border-b border-line py-1.5 text-row-title last:border-b-0">
@@ -254,10 +254,10 @@ export function PrimitiveWaveLeg2ConformanceFixtures() {
           <SelectTrigger aria-label="Most-used" className="w-60">
             <SelectValue placeholder="Most-used today" />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             <SelectItem value="today">Most-used today</SelectItem>
             <SelectItem value="week">Most-used this week</SelectItem>
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       </div>
     </div>

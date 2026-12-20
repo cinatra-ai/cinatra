@@ -390,7 +390,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ (e.g. 'email-outreach'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-outreach'). Must not contain path separators.",
         ),
     }),
   },
@@ -401,7 +401,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ (e.g. 'my-research-agent'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'my-research-agent'). Must not contain path separators.",
         ),
       content: z
         .string()
@@ -428,12 +428,12 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_source_write_files": {
     description:
-      "ADMIN-ONLY (platform_admin). Live source mutation: write the supplementary agent package files — package.json and skills/<packageSlug>/SKILL.md — that agent_source_write does not cover. Files land under `extensions/<instance namespace>/<packageSlug>/`, where the instance namespace is the vendor segment this instance publishes under (the same segment as the scope of the package name). The handler normalizes package.json#name to `@<vendorName>/<packageSlug>` defensively, where vendorName is read from `readInstanceIdentity().vendorName` (falling back to `instanceNamespace`, then to `cinatra-ai`). When the rescope changes the name, the response includes a `nameNormalized: { from, to }` hint so callers can correct future writes. Creates directories recursively. Overwrites existing files. Called once per agent creation, or when updating non-oas.json files. Use this together with agent_source_write to scaffold a new agent package from scratch. Non-admin invocations are rejected by both the delegated-chat tool policy and the handler's admin gate; the non-admin proposal→approval workflow runs through a separate store — never these live tools.",
+      "ADMIN-ONLY (platform_admin). Live source mutation: write the supplementary agent package file — package.json — that agent_source_write does not cover. An agent package carries NO SKILL.md: the agent's instructions go into the system_prompt of its model step in the flow (agent_source_write), and knowledge it needs belongs in its own skill package, declared as a dependency; a non-blank skillMd is refused. Files land under `extensions/<instance namespace>/<packageSlug>/`, where the instance namespace is the vendor segment this instance publishes under (the same segment as the scope of the package name). The handler normalizes package.json#name to `@<vendorName>/<packageSlug>` defensively, where vendorName is read from `readInstanceIdentity().vendorName` (falling back to `instanceNamespace`, then to `cinatra-ai`). When the rescope changes the name, the response includes a `nameNormalized: { from, to }` hint so callers can correct future writes. Creates directories recursively. Overwrites existing files. Called once per agent creation, or when updating non-oas.json files. Use this together with agent_source_write to scaffold a new agent package from scratch. Non-admin invocations are rejected by both the delegated-chat tool policy and the handler's admin gate; the non-admin proposal→approval workflow runs through a separate store — never these live tools.",
     inputSchema: z.object({
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ (e.g. 'email-outreach'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-outreach'). Must not contain path separators.",
         ),
       packageJson: z
         .string()
@@ -442,8 +442,9 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         ),
       skillMd: z
         .string()
+        .optional()
         .describe(
-          "Markdown string for skills/<packageSlug>/SKILL.md (YAML frontmatter + full taskSpec body).",
+          "Leave out. An agent package carries no SKILL.md; a non-blank value is refused. Put the agent's instructions into its model step's system_prompt in the flow instead.",
         ),
       // Append-only creation-progress emit context.
       // ONLY `runId` is caller-supplied; the notification recipient is ALWAYS
@@ -477,7 +478,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .string()
         .optional()
         .describe(
-          "Directory name under agents/ (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json. Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json. Must not contain path separators.",
         ),
     }),
   },
@@ -488,7 +489,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ whose oas.json should be recompiled (e.g. 'my-research-agent'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` whose cinatra/oas.json should be recompiled (e.g. 'my-research-agent'). Must not contain path separators.",
         ),
     }),
   },
@@ -499,7 +500,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ (e.g. 'email-outreach'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-outreach'). Must not contain path separators.",
         ),
       changelog: z.string().optional().describe("Optional changelog note for this release."),
       // Publish destination (private | public). Defaults to "private".
@@ -565,7 +566,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "artifact_source_compile": {
     description:
-      "ADMIN-ONLY (platform_admin). Build/verify gate for an artifact PACKAGE: re-validates that the on-disk package.json#cinatra.artifact manifest parses + validates, and runs the sibling-file credential scan. An artifact package is purely declarative — there is NO agent_templates DB sync. Returns { compiled, valid }. Source-authoring pipeline step 3 of 4. Non-admin invocations are rejected at the delegated-chat policy and the handler's admin gate.",
+      "ADMIN-ONLY (platform_admin). Build/verify gate for an artifact PACKAGE: re-validates that the on-disk package.json#cinatra.artifact manifest parses + validates, and runs the sibling-file credential scan. There is NO agent_templates DB sync: an artifact package is not an agent template. Returns { compiled, valid }. Source-authoring pipeline step 3 of 4. Non-admin invocations are rejected at the delegated-chat policy and the handler's admin gate.",
     inputSchema: z.object({
       packageSlug: z.string().describe("Artifact package slug. Must not contain path separators."),
     }),
@@ -667,7 +668,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
 // sub-agent composition is forbidden.
 "agent_creation_review": {
     description:
-      "Deterministic chat-authoring review primitive. Runs the lint-policy lane and one advisory lane per reviewer agent that declares cinatra.newAgentReview in its manifest, in-process and returns a single bucketed report: { ok, blockers, warnings, suggestions, findings, ranAdvisoryAgents }. The lint lane runs every deterministic scanner (literal credentials, untrusted URLs, /api/llm-bridge wiring, runtime invariants OAS-RUNTIME-001..008). The LLM advisor lanes run in parallel via runDeterministicLlmTask using the reviewer agents' own system prompts (loaded from extensions/cinatra-ai/<slug>/cinatra/oas.json at call time — no hardcoded prompts). Blockers prevent agent_source_compile and agent_source_publish. Replaces the agent-creation-finalizer Flow because A2A for internal sub-agent composition is forbidden per OAS-RUNTIME-008.",
+      "Deterministic chat-authoring review primitive. Runs the lint-policy lane and one advisory lane per reviewer agent that declares cinatra.newAgentReview in its manifest, in-process and returns a single bucketed report: { ok, blockers, warnings, suggestions, findings, ranAdvisoryAgents }. The lint lane runs every deterministic scanner (literal credentials, untrusted URLs, /api/llm-bridge wiring, runtime invariants OAS-RUNTIME-001..008). The LLM advisor lanes run in parallel via runDeterministicLlmTask using the reviewer agents' own system prompts (loaded from extensions/cinatra-ai/<slug>/cinatra/oas.json at call time — no hardcoded prompts). Only the lint lane (and the creation preflight) can report a blocker; a blocker an advisor lane reports is downgraded to a warning. The report this primitive returns gates nothing itself: agent_source_compile and agent_source_publish run the deterministic rule check again on the files and refuse on its blockers, and agent_creation_request_decide refuses to approve a request whose stored report holds a blocker or has no report. Replaces the agent-creation-finalizer Flow because A2A for internal sub-agent composition is forbidden per OAS-RUNTIME-008.",
     inputSchema: z.object({
       oasJson: z
         .string()
@@ -722,7 +723,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           .string()
           .optional()
           .describe(
-            "Directory name under agents/<root>/<packageSlug>/. Mutually exclusive with content.",
+            "Package directory name under `extensions/<instance namespace>/<packageSlug>/`. Mutually exclusive with content.",
           ),
         content: z
           .string()
@@ -795,7 +796,9 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_creation_request_propose": {
     description:
       "Chat authoring entry for the agent-creation workflow. Captures the agent " +
-      "OAS + package.json + SKILL.md as an isolated agent_creation_request row at status 'proposed' " +
+      "OAS + package.json as an isolated agent_creation_request row at status 'proposed' " +
+      "(an agent package carries no SKILL.md: optional skillMd text is placed into the flow's single " +
+      "model step, and refused when that place is not unambiguous) " +
       "and runs the existing agent_creation_review to populate review_report. For a NON-ADMIN author " +
       "the proposal NEVER calls live agent_source_* tools or touches agent_templates and queues at " +
       "'proposed'; an admin then reviews + approves at /configuration/agents/approvals, where the gated " +
@@ -810,7 +813,16 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         packageVersion: z.string().describe("Semver."),
         oas: z.unknown().describe("OAS Flow 26.1.0 object."),
         packageJson: z.unknown().describe("package.json object."),
-        skillMd: z.string().nullable().optional().describe("Optional SKILL.md content."),
+        skillMd: z
+          .string()
+          .nullable()
+          .optional()
+          .describe(
+            "Optional instruction text for the agent. An agent package carries no SKILL.md: this text is " +
+              "appended to the system_prompt of the flow's single model step (Agent component); a flow with " +
+              "no or several model steps refuses it. Prefer writing the instructions into the flow directly; " +
+              "knowledge belongs in its own skill package.",
+          ),
       })
       .strict(),
   },
@@ -824,7 +836,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         packageVersion: z.string().optional(),
         oas: z.unknown().optional(),
         packageJson: z.unknown().optional(),
-        skillMd: z.string().nullable().optional(),
+        skillMd: z.string().nullable().optional().describe("Optional instruction text; placed into the flow's single model step, as in agent_creation_request_propose."),
       })
       .strict(),
   },
@@ -848,7 +860,11 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     description:
       "ADMIN-ONLY decide (CAS on snapshot_hash). Approve dispatches the existing gated publish " +
       "under the approving admin's actor frame (private-scoped, hard-rejects on " +
-      "package-name collision); reject records the reason. Self-approval is disallowed by default " +
+      "package-name collision); reject records the reason. An approve is refused, and nothing is " +
+      "decided, while the request's review report holds a blocker of the fixed rule check (code " +
+      "review_blocked, the blockers named) or the review produced no report (code " +
+      "review_report_missing); warnings of the review agents never refuse. Reject is always " +
+      "allowed. Self-approval is disallowed by default " +
       "(override via connector_config.agent_creation.allowSelfApproval=true). NOT on the " +
       "delegated-chat allowlist by design — admin acts via the /configuration/agents/approvals UI.",
     inputSchema: z

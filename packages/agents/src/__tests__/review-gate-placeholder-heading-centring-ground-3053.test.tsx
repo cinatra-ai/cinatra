@@ -409,7 +409,11 @@ describe("the box the placeholder stands in takes the drawn ground", () => {
 describe("the two grounds are actually different tokens", () => {
   it("surface-strong is registered and is not the same value as surface", () => {
     expect(GLOBALS).toMatch(/--color-surface-strong:\s*var\(--surface-strong\)/);
-    expect(GLOBALS).toMatch(/--surface:\s*#f7f7f3/i);
-    expect(GLOBALS).toMatch(/--surface-strong:\s*#ffffff/i);
+    // The two names are aliases of the stock variables; the retro palette
+    // holds the two values of the drawing.
+    expect(GLOBALS).toMatch(/--surface:\s*var\(--card\)/);
+    expect(GLOBALS).toMatch(/--surface-strong:\s*var\(--popover\)/);
+    expect(GLOBALS).toMatch(/--card:\s*#f7f7f3/i);
+    expect(GLOBALS).toMatch(/--popover:\s*#ffffff/i);
   });
 });

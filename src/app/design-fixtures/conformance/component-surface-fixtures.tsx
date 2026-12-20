@@ -28,7 +28,7 @@ import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Combobox } from "@/components/ui/combobox";
+import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
 import {
   Command,
   CommandEmpty,
@@ -58,7 +58,8 @@ import {
   PaginationPrevious,
 } from "@/components/ui/pagination";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
+import { Select, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
   Sidebar,
@@ -76,6 +77,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Toggle } from "@/components/ui/toggle";
 import { Toolbar, ToolbarButton, ToolbarChild, ToolbarGroup } from "@/components/ui/toolbar";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+
+/** Fixed local days: the calendar surface draws the same month on each run. */
+const CALENDAR_SELECTED = new Date(2026, 2, 12);
+const CALENDAR_TODAY = new Date(2026, 2, 9);
 
 const COMBOBOX_OPTIONS = [
   { value: "research", label: "Research" },
@@ -135,10 +140,10 @@ export function ComponentSurfaceConformanceFixtures() {
           <SelectTrigger aria-label="Sort order">
             <SelectValue placeholder="Most recent" />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             <SelectItem value="recent">Most recent</SelectItem>
             <SelectItem value="name">Name</SelectItem>
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       </div>
 
@@ -232,7 +237,7 @@ export function ComponentSurfaceConformanceFixtures() {
       </div>
 
       <div data-surface-id="tooltip">
-        <TooltipProvider>
+        <TooltipProvider delayDuration={200}>
           <Tooltip>
             <TooltipTrigger asChild>
               <Button type="button" variant="outline">
@@ -371,15 +376,27 @@ export function ComponentSurfaceConformanceFixtures() {
       </div>
 
       <div data-surface-id="calendar">
-        <Calendar value="2026-03-12" today="2026-03-09" />
+        <Calendar mode="single" selected={CALENDAR_SELECTED} defaultMonth={CALENDAR_SELECTED} today={CALENDAR_TODAY} />
       </div>
 
       <div data-surface-id="combobox">
-        <Combobox aria-label="Team" options={COMBOBOX_OPTIONS} placeholder="Choose a team" />
+        <Combobox items={COMBOBOX_OPTIONS}>
+          <ComboboxInput aria-label="Team" placeholder="Choose a team" />
+          <ComboboxContent>
+            <ComboboxEmpty>No team matches that search.</ComboboxEmpty>
+            <ComboboxList>
+              {(option: (typeof COMBOBOX_OPTIONS)[number]) => (
+                <ComboboxItem key={option.value} value={option}>
+                  {option.label}
+                </ComboboxItem>
+              )}
+            </ComboboxList>
+          </ComboboxContent>
+        </Combobox>
       </div>
 
       <div data-surface-id="scroll-area">
-        <ScrollArea className="h-24 w-64">
+        <ScrollArea type="scroll" className="h-24 w-64">
           {SCROLL_ROWS.map((row) => (
             <div key={row}>{row}</div>
           ))}

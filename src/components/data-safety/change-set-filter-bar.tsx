@@ -11,9 +11,9 @@ import {
   Field,
   FieldLabel,
 } from "@/components/ui/field";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectGroup,
   SelectItem,
   SelectTrigger,
@@ -96,14 +96,14 @@ export function ChangeSetFilterBar({ current }: { current: ChangeSetFilters }) {
           <SelectTrigger id="cs-filter-effect">
             <SelectValue placeholder="Any" />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             <SelectGroup>
               <SelectItem value={ANY}>Any</SelectItem>
               <SelectItem value="reversible-internal">Reversible</SelectItem>
               <SelectItem value="irreversible-logged">Irreversible</SelectItem>
               <SelectItem value="compensating-action">Compensating</SelectItem>
             </SelectGroup>
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       </Field>
       <Field>
@@ -115,13 +115,13 @@ export function ChangeSetFilterBar({ current }: { current: ChangeSetFilters }) {
           <SelectTrigger id="cs-filter-restorable">
             <SelectValue placeholder="Any" />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             <SelectGroup>
               <SelectItem value={ANY}>Any</SelectItem>
               <SelectItem value="true">Restorable only</SelectItem>
               <SelectItem value="false">Non-restorable only</SelectItem>
             </SelectGroup>
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       </Field>
       <Field>

@@ -30,6 +30,7 @@
 import "server-only";
 
 import {
+  canonicalSourceHost,
   isSuppliedPackageProvenance,
   type SuppliedPackageKind,
   type SuppliedPackageProvenance,
@@ -137,7 +138,7 @@ export async function prepareSuppliedRepositorySnapshot(input: {
   const provenance: SuppliedPackageProvenance = { ...staged.provenance, path: snapshotPath };
   if (!isSuppliedPackageProvenance(provenance)) {
     throw new Error(
-      `[supplied-install] ${staged.packageName}: the staged snapshot did not produce complete github ` +
+      `[supplied-install] ${staged.packageName}: the staged snapshot did not produce complete git ` +
         `provenance — refusing before any write.`,
     );
   }
@@ -188,6 +189,12 @@ export async function prepareSuppliedRepositorySnapshot(input: {
  * fetched.
  */
 export type SuppliedRepositoryArchiveTarget = {
+  /**
+   * The git host the link parser read (cinatra#5070). It is recorded on the
+   * row's provenance; core writes no default for it. It never builds a request:
+   * the road below still downloads from its own constant endpoint.
+   */
+  host: string;
   owner: string;
   repo: string;
   /** The ref as submitted, or null for the default branch. */
@@ -770,7 +777,7 @@ export async function previewSuppliedRepositoryArchive(
  * The pin is re-checked twice: the commit the archive declares must be the
  * commit the operator approved, and the digest the file road computes over the
  * delivered tree must be the digest they were shown. Either mismatch refuses
- * before anything is packed. The provenance recorded is `github` - the file
+ * before anything is packed. The provenance recorded is `git` - the file
  * road's honest `local` provenance would name the staged snapshot and forget the
  * repository it came from.
  */
@@ -853,7 +860,8 @@ export async function prepareSuppliedRepositoryArchiveSnapshot(
   });
 
   const provenance: SuppliedPackageProvenance = {
-    type: "github",
+    type: "git",
+    host: canonicalSourceHost(input.host),
     repo: repository,
     ref: recordedRef,
     resolvedSha: fetched.resolvedSha,
@@ -863,7 +871,7 @@ export async function prepareSuppliedRepositoryArchiveSnapshot(
   if (!isSuppliedPackageProvenance(provenance)) {
     throw new Error(
       `[supplied-install] ${prepared.package.packageName}: the staged snapshot did not produce complete ` +
-        `github provenance - refusing before any write.`,
+        `git provenance - refusing before any write.`,
     );
   }
 
@@ -914,7 +922,7 @@ export function candidateFromPreparedArchive(
  * that does not, which is the download's job and stays there.
  */
 function refuseMalformedSuppliedRepositoryReference(candidate: SuppliedInstallCandidate): void {
-  if (candidate.provenance.type !== "github") return;
+  if (candidate.provenance.type !== "git") return;
   const { repo, resolvedSha } = candidate.provenance;
   // A part that is not a STRING at all is refused in the product's own words
   // too, rather than crashing the road or slipping through it: a missing
@@ -948,6 +956,8 @@ export async function installSuppliedCandidate(input: {
   candidate: SuppliedInstallCandidate;
   actor: { actorType: "human" | "model" | "system" | "a2a"; source: "ui"; userId?: string; orgId?: string | null };
   rowOwnership: InstallRowOwnership;
+  /** The live row whose version this package replaces (cinatra#5567). */
+  replaceInstalledRowId?: string;
 }): Promise<void> {
   const { candidate } = input;
   // THE PRECONDITION, BEFORE THE DISPATCHER IS REACHED: a refused reference
@@ -978,6 +988,9 @@ export async function installSuppliedCandidate(input: {
       provenance: candidate.provenance,
     } as never,
     input.actor as never,
-    { rowOwnership: input.rowOwnership },
+    {
+      rowOwnership: input.rowOwnership,
+      ...(input.replaceInstalledRowId ? { replaceInstalledRowId: input.replaceInstalledRowId } : {}),
+    },
   );
 }

@@ -34,6 +34,8 @@ const storeMock = vi.hoisted(() => ({
   readAgentRunByTaskId: vi.fn(),
   readAgentTemplateById: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
+  // cinatra#5290: the choice check reads the steps bound to the run; none here.
+  readRunPauseSteps: vi.fn(async () => null),
   writeHitlPrompt: vi.fn(async () => undefined),
   transitionRunStatus: vi.fn(),
 }));

@@ -119,6 +119,7 @@ jobs:
     name: Validate agent.json shape (legacy schema check)
     if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
+    timeout-minutes: 10
 
     steps:
       - name: Checkout
@@ -172,6 +173,7 @@ jobs:
     name: Validate OAS runtime invariants
     if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
+    timeout-minutes: 10
 
     steps:
       - name: Checkout
@@ -208,6 +210,7 @@ jobs:
     name: WayFlow mount guard (standalone + orchestrated, pinned tree)
     if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
+    timeout-minutes: 10
     # cinatra#2140. Until now NOTHING in CI mounted the pinned extension tree:
     # the only place `docker/wayflow/tests/test_repo_agents_load.py` ran was the
     # `works-after proof` workflow, which (a) fires only on upgrade paths — the
@@ -337,6 +340,13 @@ jobs:
           # that answered a failure is requested once instead of WayFlow's
           # three tries. Only the pin's own retry loop can show that, so it
           # runs here; it sets its own environment and opens no connection.
+          # - tests/test_waiting_run_survives_restart.py (cinatra#5989): starts
+          # its own runtime process on a free port, stops it while a run waits,
+          # starts it again and answers.
+          # - tests/test_optional_step_refusal.py and
+          # tests/test_catch_node_runtime_behaviour.py (cinatra#6415): the mount
+          # refuses a flow that declares an optional step, and the pinned
+          # runtime library's catch node behaviours the next stage builds on.
           docker exec -w /app wayflow-mount-guard python -c 'import wayflowcore'
           docker exec -e CINATRA_AGENTS_DIR=/agents wayflow-mount-guard \
             python -m pytest -q \
@@ -344,7 +354,12 @@ jobs:
             tests/test_repo_agents_load.py \
             tests/test_gate_mount_both_paths.py \
             tests/test_context_subflow_injection.py \
-            tests/test_bridge_declared_failure_no_retry.py
+            tests/test_bridge_declared_failure_no_retry.py \
+            tests/test_waiting_run_survives_restart.py \
+            tests/test_answer_without_conversation_refused.py \
+            tests/test_close_out_of_order_keeps_other_agents.py \
+            tests/test_optional_step_refusal.py \
+            tests/test_catch_node_runtime_behaviour.py
 
       - name: Runtime logs
         if: always()

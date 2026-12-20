@@ -14,10 +14,10 @@ onto. Slice 3 moves the packages, one package at a time.
 | | |
 | --- | --- |
 | Module id | `@cinatra-ai/design-primitives` |
-| Contract version | `1.1.0` (major `1`) |
+| Contract version | `1.2.0` (major `1`) |
 | Declared in | `packages/sdk-extensions/src/artifact-client-bundle.ts`, next to the React externals allowlist |
 | Typed contract export | `@cinatra-ai/sdk-extensions/design-primitives-contract` |
-| SDK peer declaration | `cinatra.hostServedPeers` in `packages/sdk-extensions/package.json` (`"^1.1.0"`): the range the load-time check requires of a host for a bundle built with this SDK. `packages/sdk-extensions/src/__tests__/design-primitives-host-peer.test.ts` pins it to the contract constants and to the range `checkDesignPrimitivesContract` enforces |
+| SDK peer declaration | `cinatra.hostServedPeers` in `packages/sdk-extensions/package.json` (`"^1.2.0"`): the range the load-time check requires of a host for a bundle built with this SDK. `packages/sdk-extensions/src/__tests__/design-primitives-host-peer.test.ts` pins it to the contract constants and to the range `checkDesignPrimitivesContract` enforces |
 | Host implementation | `src/lib/artifacts/host-shared-primitives.ts` |
 | Resolved at run time by | `src/lib/artifacts/host-module-registry.ts` |
 
@@ -92,8 +92,8 @@ Adding a name is a MINOR bump; removing or renaming one is a MAJOR.
 
 | Component | Exports |
 | --- | --- |
-| `alert` | `Alert`, `AlertDescription`, `AlertTitle` |
-| `alert-dialog` (added in `1.1.0`) | `AlertDialog`, `AlertDialogAction`, `AlertDialogCancel`, `AlertDialogContent`, `AlertDialogDescription`, `AlertDialogFooter`, `AlertDialogHeader`, `AlertDialogOverlay`, `AlertDialogPortal`, `AlertDialogTitle`, `AlertDialogTrigger` |
+| `alert` | `Alert`, `AlertAction` (added in `1.2.0`), `AlertDescription`, `AlertTitle` |
+| `alert-dialog` (added in `1.1.0`) | `AlertDialog`, `AlertDialogAction`, `AlertDialogCancel`, `AlertDialogContent`, `AlertDialogDescription`, `AlertDialogFooter`, `AlertDialogHeader`, `AlertDialogMedia` (added in `1.2.0`), `AlertDialogOverlay`, `AlertDialogPortal`, `AlertDialogTitle`, `AlertDialogTrigger` |
 | `badge` | `Badge`, `badgeVariants` |
 | `button` | `Button`, `buttonVariants` |
 | `card` | `Card`, `CardAction`, `CardContent`, `CardDescription`, `CardFooter`, `CardHeader`, `CardTitle` |
@@ -110,7 +110,12 @@ Adding a name is a MINOR bump; removing or renaming one is a MAJOR.
 | `table` | `Table`, `TableBody`, `TableCaption`, `TableCell`, `TableFooter`, `TableHead`, `TableHeader`, `TableRow` |
 | `textarea` | `Textarea` |
 
-83 exports. `HOST_DESIGN_PRIMITIVES_EXPORTS` in the SDK leaf is the single source
+`Alert` and `Badge` are the stock components, and each also takes the status
+tones of the application as its `variant`: `success`, `warning` and `info`.
+The stock files have no status tone, so the host serves its status wrappers
+under the two names. `badgeVariants` is the stock function and has no tone.
+
+85 exports. `HOST_DESIGN_PRIMITIVES_EXPORTS` in the SDK leaf is the single source
 of truth; the host barrel `satisfies` it, so a removed or renamed export is a
 host build failure rather than a run-time `undefined` inside somebody's package.
 
@@ -122,6 +127,12 @@ frozen list, so a vendored AlertDialog copy is rejected just like a vendored
 Button. Existing `1.0.0` bundles remain within the served range; a package that
 declares `1.1.0` needs a host serving `1.1.0` or later, and an older host
 refuses it at load instead of failing at render.
+
+Contract `1.2.0` adds `AlertAction` and `AlertDialogMedia`. The component files
+under src/components/ui/ are the stock shadcn files, and the stock files of
+`alert` and `alert-dialog` hold these two exports. The list stays exactly the
+exports of the seventeen files. Bundles that declare `1.0.0` or `1.1.0` remain
+within the served range.
 
 ### Not in the list
 
