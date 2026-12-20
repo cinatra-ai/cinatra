@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { compileOasAgentJson, __resetRegistryCacheForTests } from "../oas-compiler";
+import * as protocolServer from "@cinatra-ai/agent-ui-protocol/server";
 // The compiler copies a declared data source as it stands; core reads no value of it
 // (the former email marker and its reader were removed, cinatra#6461).
 const DATA_SOURCE = "@example-org/made-up-connector:made-up-source";
@@ -144,5 +145,13 @@ describe("oas-compiler — x-data-source", () => {
     const senderProp = properties.senderEmail as Record<string, unknown>;
     expect(senderProp["x-renderer"]).toBe("@cinatra-ai/email-outreach-agent:gmail-sender");
     expect(senderProp["x-data-source"]).toBe(DATA_SOURCE);
+  });
+
+  // cinatra#6461: core fills no form field from a declared data source any more. The server entry of
+  // core's agent UI protocol carries neither the enrichment nor the email data-source ids it keyed on.
+  it("core's agent UI protocol carries no schema enrichment and no email data-source id", () => {
+    const server: Record<string, unknown> = protocolServer;
+    const removed = ["enrichSchemaWithResolvedData", "GMAIL_SEND_AS_DATA_SOURCE", "SEND_AS_DATA_SOURCE"];
+    expect(removed.some((name) => name in server)).toBe(false);
   });
 });

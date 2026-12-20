@@ -7088,6 +7088,7 @@ describe("core/extension border — reversed connector slugs and hand catalog re
       // The reversed-slug rule's last item, the schema enricher's legacy data-source id, left with
       // the enricher (cinatra#6461): its list is empty and stays empty. The reader rule still has items.
       if (rule === READER) expect(found.length).toBeGreaterThan(0);
+      else expect(found).toEqual([]);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
     }

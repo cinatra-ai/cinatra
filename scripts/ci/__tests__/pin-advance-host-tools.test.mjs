@@ -349,7 +349,9 @@ describe("hostToolFindings", () => {
         read: passthroughNode("sender_list", { tool: "made_up_mail_addresses_list", input: {} }),
       },
     });
-    expect(hostToolFindings({ packageName: PACKAGE, tip: TIP, calls, allowlist, connectorPrefixes: ["made_up_mail_"] }).findings).toEqual([]);
+    const underPrefix = hostToolFindings({ packageName: PACKAGE, tip: TIP, calls, allowlist, connectorPrefixes: ["made_up_mail_"] }).findings;
+    expect(underPrefix.some((f) => f.tool === "made_up_mail_addresses_list")).toBe(false);
+    expect(underPrefix).toEqual([]);
     for (const connectorPrefixes of [[], ["other_"], ["made_up_mail_addresses_list"]]) {
       const result = hostToolFindings({ packageName: PACKAGE, tip: TIP, calls, allowlist, connectorPrefixes });
       expect(result.findings.map((f) => f.nodeId), JSON.stringify(connectorPrefixes)).toEqual(["sender_list"]);
