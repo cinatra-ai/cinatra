@@ -49,7 +49,9 @@
  *     read by packages/mcp-server/src/capability-plan.ts); no pinned manifest
  *     carries it, and the generated authorization inventory
  *     (src/lib/authz/__generated__/inventory.json) carries no outward mark. Such
- *     a tool is not seen. Next stage: cinatra#6423 (every tool states it).
+ *     a tool is not judged here; the connector stage
+ *     (outward-tool-publishing-step-connectors-gate.mjs) judges the tools the
+ *     pinned connectors state as outward (every tool states it, cinatra#6423).
  *   - A model step without a tool list (it gets the whole toolbox) names no
  *     tool and is not judged; a step's toolbox is not read; a tool whose name
  *     cannot be read is the step tools check's finding, not this one; the inner
@@ -220,11 +222,14 @@ export function judgeStep(product, flow, stepId) {
 
 /**
  * Scan the pinned packs. Returns `{ found, notRead, counts }`; `found` maps each
- * item (`<package>: cinatra/oas.json <step> <tool>`) to its reason.
+ * item (`<package>: cinatra/oas.json <step> <tool>`) to its reason. `outwardNames`
+ * (a Set of tool names) replaces core's outward set: the connector stage of the
+ * check (outward-tool-publishing-step-connectors-gate.mjs) passes the tools the
+ * pinned connectors state as outward.
  */
-export function scan(root, product) {
+export function scan(root, product, outwardNames) {
   if (!existsSync(join(root, "extensions"))) throw new ScannerError("no extensions/ tree: run `node scripts/ci/sync-dev-extensions.mjs --pinned` first");
-  const outward = readOutwardSet(root);
+  const outward = outwardNames ?? readOutwardSet(root);
   const required = requiredNames(root);
   const found = new Map();
   const notRead = [];
