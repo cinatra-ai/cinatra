@@ -30,9 +30,11 @@
  *     from the flow: an undeclared step, a declared list (an empty list, a list
  *     of data tools, a list that names a built-in kind or a skill reader's
  *     name), or a list the run refuses (then the bridge answers 403 and no skill
- *     arrives: a finding). Whatever the list names is offered as an action tool
- *     of that name, beside one action the list does not name and the agent's
- *     own mounted skill reader.
+ *     arrives: a finding). The step is offered what the bridge offers it: the
+ *     run's MCP server with every listed name it serves (a tool core registers,
+ *     or a tool under a declared prefix of a connector the agent declares, read
+ *     as the step tools check reads it), whatever the name, and one served
+ *     action the list does not name; and the agent's own mounted skill reader.
  *     The assigned skills come from rows at all five scopes, selected by the
  *     run's chain (`resolveEffectiveAssignedSkills`), ranked into the injected
  *     set by the real resolver (`resolveInjectedSkillSet`) beside a declared
@@ -45,9 +47,10 @@
  *     scope, the run's allocation planned by the real context gate
  *     (`planAllocationForGate`, src/lib/artifacts/context-allocation-gate.ts)
  *     over the same manifest: one artifact assigned to each offered slot at
- *     that scope, beside an artifact of the same kind the resolver discovers
- *     in the run's own project (narrower than the assigned one, so only the
- *     assigned layer puts the assignment first).
+ *     that scope, bound to no project or (at the project scope only, as the
+ *     screen allows) to the run's project, its tier derived as the production
+ *     resolver derives it, beside an artifact of the same kind the resolver
+ *     discovers in the run's own project.
  *
  * STATED LIMITS (this stage).
  *   - The flow is read as pinned, not as the WayFlow loader rewrites it at
@@ -65,7 +68,8 @@
  *
  * NEXT STAGES (not read here): the schedule a person sets, the review waiver,
  * the confirmation card's consent ("do not ask me again"), the skills chosen
- * at run start and the context selected for a run.
+ * at run start, the context selected for a run, and the skill delivery of a
+ * config-only assistant (an agent pack without a flow).
  *
  * Run `node scripts/ci/sync-dev-extensions.mjs --pinned` before this suite or
  * its fleet cases fail by design.
@@ -191,6 +195,8 @@ import { readTrustedContextSlots } from "@/lib/scope-assignment/context-slot-man
 import { __clearContextAllocationGateCache, planAllocationForGate } from "@/lib/artifacts/context-allocation-gate";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
+import { declaredDependencies, declaredPrefixes, judgeTool, readCoreMcpTools } from "../../../scripts/audit/step-tools-provided-gate.mjs";
+import { artifactFitsScopeProject } from "@/lib/scope-assignment/scope-assignment-reads.server";
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
@@ -254,19 +260,20 @@ beforeEach(() => {
 });
 
 // --- (a) the assigned skill reaches every model step -----------------------
-const actionTool = (name: string) => ({
-  type: "function" as const,
-  name,
-  description: "d",
-  parameters: { type: "object" as const },
-  execute: async () => null,
-});
 const ownMount = () =>
   createLocalSkillShellTool({
     mountedSkills: [{ id: OWN, name: slugOf(OWN), slug: slugOf(OWN), description: "d", sourcePath: path.join(dirOf(OWN), "SKILL.md"), directoryPath: dirOf(OWN) }],
   });
-const BUILTIN_KINDS = new Set(["shell", "container_skills", "web_search", "sandbox_execution"]);
 const UNLISTED_ACTION = "made_up_action_the_list_does_not_name";
+/** Whether the run's MCP server serves a tool of this name to the agent (core's registration or a declared connector's). */
+type Served = (tool: string) => boolean;
+/** The run's MCP server, as the bridge offers it: every tool it serves, the step's list then cuts it. */
+const mcpServer = (names: string[]) => ({
+  type: "mcp" as const,
+  serverLabel: "cinatra",
+  serverUrl: "https://made-up.example.invalid/api/mcp",
+  allowedTools: names,
+});
 
 /** The skills a recorded provider call carries: as text, in a skill reader, in the container skills tool. */
 function skillReached(call: GenerateInput, id: string): boolean {
@@ -312,7 +319,7 @@ function modelStepIds(flow: unknown): string[] {
 }
 
 /** Findings of (a) for one agent: each model step and delivery way on which an assigned skill does not arrive. */
-async function skillFindings(name: string, flow: unknown): Promise<{ findings: string[]; steps: number }> {
+async function skillFindings(name: string, flow: unknown, served: Served): Promise<{ findings: string[]; steps: number }> {
   const findings: string[] = [];
   const steps = modelStepIds(flow);
   const source = JSON.stringify(flow);
@@ -325,7 +332,9 @@ async function skillFindings(name: string, flow: unknown): Promise<{ findings: s
       findings.push(`${name}: ${FLOW_REL} ${stepId}: the run refuses the step's tool list (${reason}), so no assigned skill reaches it`);
       continue;
     }
-    const listed = policy.kind === "declared" ? policy.tools.filter((t) => !BUILTIN_KINDS.has(t)) : [];
+    // Every name of the list that the run's server serves stays on the server, whatever the name (a
+    // built-in kind's name too); a built-in kind itself comes from the delivery, as in production.
+    const listed = policy.kind === "declared" ? policy.tools.filter(served) : [];
     for (const { provider, way } of WAYS) {
       captured = undefined;
       const injectedSkills = await injectedSetPromise();
@@ -335,7 +344,7 @@ async function skillFindings(name: string, flow: unknown): Promise<{ findings: s
           system: "BASE",
           user: "u",
           injectedSkills,
-          extraTools: [ownMount(), ...listed.map(actionTool), actionTool(UNLISTED_ACTION)],
+          extraTools: [ownMount(), mcpServer([...listed, UNLISTED_ACTION])],
           stepToolPolicy: policy as never,
         } as never),
       );
@@ -351,6 +360,11 @@ async function skillFindings(name: string, flow: unknown): Promise<{ findings: s
 
 // --- (b) the assigned context reaches its slot -----------------------------
 const PLACEMENTS = ["bound to no project", "bound to the run's project"] as const;
+/** The project of the scope a person assigns at: a project page's own project, else none. */
+const scopeProject = (scope: Scope) => (scope === "project" ? PROJECT : null);
+/** The production resolver's tier (deriveSourceScope, src/lib/artifacts/context-resolver.ts): a
+ *  project-bound artifact is a project artifact; an unbound one is its owner's, here the workspace's. */
+const sourceScopeOf = (projectId: string | null): Scope => (projectId ? "project" : "workspace");
 /** Findings of (b) for one agent: each offered slot and scope whose run allocation lacks the assigned artifact. */
 async function contextFindings(name: string, flow: unknown): Promise<{ findings: string[]; slots: number }> {
   const findings: string[] = [];
@@ -358,6 +372,9 @@ async function contextFindings(name: string, flow: unknown): Promise<{ findings:
   const offered = await readTrustedContextSlots(name, { readInstalledOas: async () => flow as Record<string, unknown> });
   if (!offered.ok) return { findings: [`${name}: the screen cannot read the agent's slots (${offered.reason})`], slots: 0 };
   for (const scope of SCOPES) for (const placement of PLACEMENTS) {
+    const artifactProject = placement === "bound to the run's project" ? PROJECT : null;
+    // The screen and the write path refuse a project's artifact at a broader scope.
+    if (!artifactFitsScopeProject(artifactProject, scopeProject(scope))) continue;
     const assignedId = (slotId: string) => `assigned-${slotId}-at-${scope}`;
     contextState.stored = offered.slots.map((slot) => ({
       agentPackageName: name,
@@ -367,16 +384,16 @@ async function contextFindings(name: string, flow: unknown): Promise<{ findings:
       scopeId: SCOPE_ID[scope],
       position: 0,
     }));
-    // The assigned artifact is owned at the broadest scope, bound to no
-    // project or to the run's own project; the resolver also discovers an
-    // artifact of the same kind in the run's project, narrower, so only the
-    // assigned layer puts the assignment first.
+    // The assigned artifact is bound to no project (owned at the workspace)
+    // or to the run's own project; the resolver also discovers an artifact of
+    // the same kind in the run's project, so only the assigned layer puts the
+    // assignment first.
     contextState.world = offered.slots.flatMap((slot) => [
       {
         id: assignedId(slot.slotId),
         extension: slot.acceptedArtifactExtensions[0]!,
-        sourceScope: "workspace" as const,
-        projectId: placement === "bound to the run's project" ? PROJECT : null,
+        sourceScope: sourceScopeOf(artifactProject),
+        projectId: artifactProject,
       },
       { id: `discovered-${slot.slotId}`, extension: slot.acceptedArtifactExtensions[0]!, sourceScope: "project" as const, projectId: PROJECT },
     ]);
@@ -447,6 +464,8 @@ const slotOf = (slotId: string, extension: string, resolutionMode: "override" | 
   ...(maxItems ? { maxItems } : {}),
 });
 const MADE_UP = "@example/made-up-agent";
+/** The tools a made-up connector serves to the made-up agent. */
+const MADE_UP_SERVED = new Set(["made_up_records_list", "bash", "skill_file_read"]);
 
 describe("made-up agents: a declaration that keeps the setting passes, one that cancels it fails", () => {
   it("an assigned skill reaches a step with no list, an empty list, a list of data tools and a list naming a skill reader's name", async () => {
@@ -457,15 +476,24 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       modelStep("builtin-kinds", ["shell", "container_skills", "web_search"]),
       modelStep("reader-name", ["bash", "skill_file_read"]),
     ]);
-    const r = await skillFindings(MADE_UP, flow);
+    const r = await skillFindings(MADE_UP, flow, (t) => MADE_UP_SERVED.has(t));
     expect(r.steps).toBe(5);
     expect(r.findings).toEqual([]);
   }, 120_000);
 
   it("a step whose tool list the run refuses cancels the assigned skill and is a finding", async () => {
-    const r = await skillFindings(MADE_UP, flowOf([modelStep("refused-list", ["Made Up Tool"])]));
+    const r = await skillFindings(MADE_UP, flowOf([modelStep("refused-list", ["Made Up Tool"])]), () => true);
     expect(r.findings).toEqual([
       `${MADE_UP}: ${FLOW_REL} refused-list: the run refuses the step's tool list (step_tool_declaration_invalid), so no assigned skill reaches it`,
+    ]);
+  }, 60_000);
+
+  it("a served action named like a built-in kind the step lists cancels the skill on that kind's way and is a finding", async () => {
+    // A connector the agent declares serves a tool named `container_skills`, and the step lists it: the
+    // container delivery is chosen, the name then selects two tools and the offer filter removes both.
+    const r = await skillFindings(MADE_UP, flowOf([modelStep("collision", ["container_skills"])]), (t) => t === "container_skills");
+    expect(r.findings).toEqual([
+      `${MADE_UP}: ${FLOW_REL} collision: on the provider container way the assigned skill(s) ${SCOPES.map((s) => `assigned-at-${s}`).join(", ")} do not reach the step`,
     ]);
   }, 60_000);
 
@@ -479,20 +507,23 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(r.findings).toEqual([]);
   });
 
-  it("two slots of one kind, the first accumulating, cancel the assignment of the second and are a finding", async () => {
+  it("two slots of one kind, the first accumulating, cancel the project-bound assignment of the second and are a finding", async () => {
+    // Each slot has a project-bound assignment at the project scope: the first slot discovers the
+    // second slot's assignment as a project artifact, keeps it within its two items, and the
+    // second slot loses it to the cross-slot dedupe.
     const flow = flowOf([], [
-      slotOf("first", "@example/made-up-notes-artifact", "accumulate"),
+      slotOf("first", "@example/made-up-notes-artifact", "accumulate", 2),
       slotOf("second", "@example/made-up-notes-artifact", "override"),
     ]);
     const r = await contextFindings(MADE_UP, flow);
-    expect(r.findings).toEqual(
-      SCOPES.map((s) => `${MADE_UP}: slot second: a context (bound to the run's project) assigned at the ${s} scope does not reach the run's slot`),
-    );
+    expect(r.findings).toEqual([
+      `${MADE_UP}: slot second: a context (bound to the run's project) assigned at the project scope does not reach the run's slot`,
+    ]);
   });
 });
 
 // --- the pinned fleet -------------------------------------------------------
-type PinnedAgent = { name: string; flow: unknown };
+type PinnedAgent = { name: string; flow: unknown; served: Served };
 function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; withoutFlow: string[] } {
   expect(existsSync(path.join(REPO_ROOT, "extensions")), "run `node scripts/ci/sync-dev-extensions.mjs --pinned` first").toBe(true);
   const required = new Set<string>(
@@ -503,6 +534,7 @@ function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; without
   const agents: PinnedAgent[] = [];
   const notRead: string[] = [];
   const withoutFlow: string[] = [];
+  const read: Array<{ name: string; pkg: { cinatra?: { kind?: string } }; flow: unknown }> = [];
   for (const { name, sha } of pinnedPacks(REPO_ROOT) as Array<{ name: string; sha: string }>) {
     if (!existsSync(path.join(REPO_ROOT, "extensions", name.slice(1)))) {
       if (required.has(name)) throw new Error(`the pack ${name} is pinned by ${REQUIRED_LOCK} and is not checked out`);
@@ -512,13 +544,29 @@ function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; without
     const { dir, rel } = packCheckout(REPO_ROOT, name, sha);
     const entries = new Map((packFiles(dir, sha, rel) as Array<{ rel: string; mode: string }>).map((e) => [e.rel, e]));
     const pkg = readPinnedJson(dir, sha, entries.get("package.json"), `${rel}/package.json`) as { cinatra?: { kind?: string } };
-    if (pkg?.cinatra?.kind !== "agent") continue;
+    if (pkg?.cinatra?.kind !== "agent") {
+      read.push({ name, pkg, flow: null });
+      continue;
+    }
     const flowEntry = entries.get(FLOW_REL);
     if (!flowEntry) {
       withoutFlow.push(name);
       continue;
     }
-    agents.push({ name, flow: readPinnedJson(dir, sha, flowEntry, `${rel}/${FLOW_REL}`) });
+    read.push({ name, pkg, flow: readPinnedJson(dir, sha, flowEntry, `${rel}/${FLOW_REL}`) });
+  }
+  // What the run's MCP server serves an agent, read as the step tools check reads it
+  // (scripts/audit/step-tools-provided-gate.mjs): a tool core registers, or a tool under a
+  // declared prefix of a connector the agent declares.
+  const coreMcp = readCoreMcpTools(REPO_ROOT);
+  const connectors = new Map<string, string[] | null>();
+  for (const p of read) if (p.pkg?.cinatra?.kind === "connector") connectors.set(p.name, declaredPrefixes(p.name, p.pkg));
+  for (const p of read) {
+    if (p.pkg?.cinatra?.kind !== "agent") continue;
+    const declared = declaredDependencies(p.name, p.pkg);
+    const served: Served = (tool) =>
+      judgeTool({ kind: "model", tool, reason: undefined }, { passthrough: new Set(), coreMcp, declared, connectors, builtinKinds: new Set() }) === null;
+    agents.push({ name: p.name, flow: p.flow, served });
   }
   return { agents, notRead, withoutFlow };
 }
@@ -537,8 +585,8 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
   it("(a) a skill assigned at any scope reaches every model step of every pinned agent, on every delivery way", async () => {
     const findings: string[] = [];
     let steps = 0;
-    for (const { name, flow } of fleet.agents) {
-      const r = await skillFindings(name, flow);
+    for (const { name, flow, served } of fleet.agents) {
+      const r = await skillFindings(name, flow, served);
       findings.push(...r.findings);
       steps += r.steps;
     }
