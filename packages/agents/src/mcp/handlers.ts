@@ -104,12 +104,13 @@ import { markUsesPublishReleaseItself, mcpRequestContextStorage } from "@cinatra
 import {
   validateOasAgentJson,
   type ReviewFinding,
-  detectCredentialPattern,
+  detectCredentialPattern, runLintPolicyScan, LINT_POLICY_RULES_RUN,
 } from "../validate-agent-json";
+import { readOptionalStepToolReadingsFor } from "../validate-oas-runtime-invariants";
 // agent_source_review's pure deterministic review and triviality predicate,
 // moved unchanged out of this file (file-size ratchet; cinatra#4264 A1b).
 import { runDeterministicReview, isTrivialOas } from "./agent-source-review-checks";
-export { runDeterministicReview };
+export { runDeterministicReview, runLintPolicyScan, LINT_POLICY_RULES_RUN };
 import { compileOasAgentJson, injectCinatraLlmIntoApiNodes, normalizeOasJsonForExport } from "../oas-compiler";
 import type { OasCinatraLlm } from "../llm-provider-policy";
 // agent_creation_review primitive (replaces the
@@ -240,7 +241,7 @@ import {
   cleanupForAgent,
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
-import { approveReviewTaskInternal } from "../review-task-actions";
+import { approveReviewTaskInternal, resumeToolDecisionRefusal } from "../review-task-actions";
 import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
 import { describeStartedRun } from "../run-status";
@@ -2124,10 +2125,11 @@ async function handleAgentBuilderRunResume(
       // The resume message and its submitted values (precedence: ./resume-message, as the UI approve).
       const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(userResponse, approvalNote);
 
+      // cinatra#6390: a declared decision is checked first, before the claim.
       // cinatra#4245: claim, token and message, fence, prompt, send, answer, settle.
       // cinatra#3745: the fence is bound to the gate read here (its a2a task and
       // execution attempt), and the answer to that claimed gate.
-      return await resumeWayflowUnderPauseClaim({
+      return (await resumeToolDecisionRefusal(run, run.a2aTaskId, template.approvalPolicy?.steps, resumeText)) ?? (await resumeWayflowUnderPauseClaim({
         run: { ...run, a2aTaskId: run.a2aTaskId, a2aContextId: run.a2aContextId },
         client,
         resumeText,
@@ -2136,7 +2138,7 @@ async function handleAgentBuilderRunResume(
         readRun: () => readAgentRunById(run.id),
         // cinatra#4150 (A5): a publishing template, or a run with a decision, reads the hold again under the claim.
         recheckPublishHold: (template.publishingSteps?.length ?? 0) > 0 || decided,
-      });
+      }));
     }
 
     // ---------------------------------------------------------------------------
@@ -2955,7 +2957,7 @@ async function handleAgentBuilderGitWrite(
   } catch {
     return { error: "content is not valid JSON." };
   }
-  const validationErrors = validateOasAgentJson(parsed);
+  const validationErrors = validateOasAgentJson(parsed, { toolReadings: await readOptionalStepToolReadingsFor(parsed) });
   if (validationErrors.length > 0) {
     return { error: `Validation failed: ${validationErrors.join("; ")}` };
   }
@@ -3302,7 +3304,7 @@ async function handleAgentBuilderGitValidate(
     return { valid: false, errors: ["content is not valid JSON."] };
   }
 
-  const errors = validateOasAgentJson(parsed);
+  const errors = validateOasAgentJson(parsed, { toolReadings: await readOptionalStepToolReadingsFor(parsed) });
   return { valid: errors.length === 0, errors };
 }
 

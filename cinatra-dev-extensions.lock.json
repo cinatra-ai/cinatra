@@ -60,7 +60,7 @@
     {
       "packageName": "@cinatra-ai/blog-image-generator-agent",
       "repo": "cinatra-ai/blog-image-generator-agent",
-      "resolvedSha": "f4aea1736485082f58c7055870287b7c6db9e2de"
+      "resolvedSha": "108dc716135a7a77617399ac72c7d59b5b73bf8d"
     },
     {
       "packageName": "@cinatra-ai/blog-image-matcher-skill",
@@ -105,7 +105,7 @@
     {
       "packageName": "@cinatra-ai/blog-wordpress-publish-agent",
       "repo": "cinatra-ai/blog-wordpress-publish-agent",
-      "resolvedSha": "94b32e59f87210afb17f2257336a9f461252e186"
+      "resolvedSha": "6abe48f9562a9b1a4f44959c0f536833043c3b18"
     },
     {
       "packageName": "@cinatra-ai/blog-writing-skill",
@@ -410,7 +410,7 @@
     {
       "packageName": "@cinatra-ai/web-research-agent",
       "repo": "cinatra-ai/web-research-agent",
-      "resolvedSha": "5084959f244b6310fdfd7b8720ac9db1ca0e32d9"
+      "resolvedSha": "6a496d6425edd65002b346b9ecd8319490a89f2e"
     },
     {
       "packageName": "@cinatra-ai/web-research-skill",

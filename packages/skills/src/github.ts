@@ -2,6 +2,7 @@ import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/pr
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { Octokit } from "octokit";
+import { canonicalSourceHost } from "@cinatra-ai/extension-types";
 // The GitHub connection client is CONNECTOR-owned since cinatra#975 Wave 3 —
 // the push/install token mints resolve the relocated client lazily and FAIL
 // LOUD when the owning connector is absent (`requireGitHubConnectionClient`),
@@ -269,6 +270,13 @@ export function parseGitHubRepositoryReference(value: string): GitHubRepositoryR
 // ---------------------------------------------------------------------------
 
 export type GitHubArchiveLink = {
+  /**
+   * The git host the link names, as the parser read it (cinatra#5070): the
+   * site's own name, so `www.` and the archive endpoint's `codeload.` prefix
+   * are dropped. A bare `owner/repo` names no host; it is read as this parser's
+   * own site, the first entry of `GITHUB_ARCHIVE_HOSTS`.
+   */
+  host: string;
   owner: string;
   repo: string;
   /** The branch, tag or commit the link names, or null when it names none. */
@@ -298,7 +306,13 @@ function isSafeArchiveRef(ref: string): boolean {
   return ref.split("/").every((segment) => segment.length > 0 && segment !== ".");
 }
 
+/** The site a link's host names: `www.` and `codeload.` are the same site's front doors. */
+function siteHostOf(hostname: string): string {
+  return hostname.toLowerCase().replace(/^(?:www|codeload)\./, "");
+}
+
 function archiveLink(
+  host: string,
   owner: string,
   repoRaw: string,
   ref: string | null,
@@ -307,7 +321,7 @@ function archiveLink(
   const repo = normalizeRepositoryName(repoRaw);
   if (!isSafeOwnerAndRepo(owner, repo)) return null;
   if (ref !== null && !isSafeArchiveRef(ref)) return null;
-  return { owner, repo, ref, archive };
+  return { host, owner, repo, ref, archive };
 }
 
 /**
@@ -359,15 +373,15 @@ export function parseGitHubArchiveLink(value: string): GitHubArchiveLink | null 
   const trimmed = value.trim();
   if (!trimmed) return null;
 
-  const scpLikeMatch = trimmed.match(/^git@github\.com:([^/]+)\/(.+?)(?:\.git)?$/i);
+  const scpLikeMatch = trimmed.match(/^git@(github\.com):([^/]+)\/(.+?)(?:\.git)?$/i);
   if (scpLikeMatch) {
-    return archiveLink(scpLikeMatch[1]!.trim(), scpLikeMatch[2]!, null, "repository");
+    return archiveLink(siteHostOf(scpLikeMatch[1]!), scpLikeMatch[2]!.trim(), scpLikeMatch[3]!, null, "repository");
   }
 
   if (/^[^/\s]+\/[^/\s]+$/.test(trimmed)) {
     const [ownerRaw, repoRaw] = trimmed.split("/");
     if (!ownerRaw || !repoRaw) return null;
-    return archiveLink(ownerRaw.trim(), repoRaw, null, "repository");
+    return archiveLink(GITHUB_ARCHIVE_HOSTS[0]!, ownerRaw.trim(), repoRaw, null, "repository");
   }
 
   let url: URL;
@@ -377,6 +391,9 @@ export function parseGitHubArchiveLink(value: string): GitHubArchiveLink | null 
     return null;
   }
   if (!GITHUB_ARCHIVE_HOSTS.includes(url.hostname)) return null;
+  // The host as the link wrote it, with an explicit non-default port kept: the
+  // URL parser has already dropped a default port and lower-cased the name.
+  const host = canonicalSourceHost(siteHostOf(url.hostname) + (url.port ? `:${url.port}` : ""));
   // An empty path segment ("owner/repo/tree/main//other") is not a shape the host
   // serves, and collapsing it would silently change which ref was asked for.
   if (url.pathname.includes("//")) return null;
@@ -386,7 +403,7 @@ export function parseGitHubArchiveLink(value: string): GitHubArchiveLink | null 
   if (!ownerRaw || !repoRaw) return null;
   const owner = ownerRaw.trim();
 
-  if (rest.length === 0) return archiveLink(owner, repoRaw, null, "repository");
+  if (rest.length === 0) return archiveLink(host, owner, repoRaw, null, "repository");
 
   const head = rest[0];
 
@@ -394,13 +411,13 @@ export function parseGitHubArchiveLink(value: string): GitHubArchiveLink | null 
     // A "/tree/" link SAYS it names a ref. If those segments do not read as one,
     // the link is refused - never quietly turned into the default branch.
     const ref = refFromSegments(rest.slice(1));
-    return ref === null ? null : archiveLink(owner, repoRaw, ref, "repository");
+    return ref === null ? null : archiveLink(host, owner, repoRaw, ref, "repository");
   }
 
   if (head === "releases") {
     if (rest[1] !== "tag") return null;
     const ref = refFromSegments(rest.slice(2));
-    return ref === null ? null : archiveLink(owner, repoRaw, ref, "release");
+    return ref === null ? null : archiveLink(host, owner, repoRaw, ref, "release");
   }
 
   if (head === "archive" || head === "zip") {
@@ -421,13 +438,13 @@ export function parseGitHubArchiveLink(value: string): GitHubArchiveLink | null 
       if (spec.length < 3) return null;
       const kind = spec[1] === "tags" ? "release" : "repository";
       const ref = refFromSegments(spec);
-      return ref === null ? null : archiveLink(owner, repoRaw, ref, kind);
+      return ref === null ? null : archiveLink(host, owner, repoRaw, ref, kind);
     }
     const ref = refFromSegments(spec);
     if (ref === null) return null;
     // "HEAD" is how the default branch is named in an archive URL - it is the
     // absence of a ref, not a ref.
-    return archiveLink(owner, repoRaw, ref === "HEAD" ? null : ref, "repository");
+    return archiveLink(host, owner, repoRaw, ref === "HEAD" ? null : ref, "repository");
   }
 
   return null;
