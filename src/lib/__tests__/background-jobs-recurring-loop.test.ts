@@ -7,7 +7,7 @@
 // a throw skipped `moveToDelayed`, the job failed, and with the default
 // `attempts: 1` it was never retried — the loop silently died until the next
 // boot re-seeded it (the graphiti-projection-repair 30s loop being the reported
-// case, where the pre-work registration + the dynamic import sat OUTSIDE
+// case, where `ensureCrmSyncRegistrations()` + the dynamic import sat OUTSIDE
 // the handler's inner try). The helper now reports the throw to the error
 // reporter and ALWAYS re-delays.
 

@@ -60,7 +60,7 @@ describe("getObjectsProviderOrNull (build-time-safe boot-registration accessor)"
     // The binder import bound it.
     expect(getObjectsProviderOrNull()).toBe(provider);
     // Unbound (e.g. `next build` page-data collection — instrumentation absent) → null,
-    // so an extension's boot-registration guards no-op
+    // so the crm registerCrmObjectTypes/registerCrmObjectSyncAdapters guards no-op
     // instead of throwing. Restored immediately to avoid cross-test contamination.
     _resetObjectsProviderForTests();
     expect(getObjectsProviderOrNull()).toBeNull();

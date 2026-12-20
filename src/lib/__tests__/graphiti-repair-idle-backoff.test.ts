@@ -17,10 +17,15 @@ import { DelayedError } from "bullmq";
 
 vi.mock("server-only", () => ({}));
 
-const { resolveCrmPointerWriter } = vi.hoisted(() => ({
+// cinatra#6463: the loop runs no CRM sync registration any more. The stand-in
+// keeps the retired name only so a loop that still called it reaches the
+// assertion below instead of failing on a missing mock export.
+const { ensureCrmSyncRegistrations, resolveCrmPointerWriter } = vi.hoisted(() => ({
+  ensureCrmSyncRegistrations: vi.fn(),
   resolveCrmPointerWriter: vi.fn(() => null),
 }));
 vi.mock("@/lib/crm-integration-providers", () => ({
+  ensureCrmSyncRegistrations,
   resolveCrmPointerWriter,
 }));
 
@@ -99,6 +104,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   __resetGraphitiRepairBackoffForTests();
   moveToDelayed.mockReset().mockResolvedValue(undefined);
+  ensureCrmSyncRegistrations.mockClear();
   processBindingReconcileQueue.mockReset().mockReturnValue({ processed: 0, failed: 0 });
   processGraphitiProjectionCycle.mockReset().mockResolvedValue({ ...IDLE_CYCLE });
   vi.spyOn(console, "log").mockImplementation(() => {});
@@ -167,6 +173,8 @@ describe("the LOOP cadence never moves — that is what protects the other dutie
     // Not "most cycles", not "the hot ones" — every single one, including the
     // ones whose projection work was skipped.
     expect(processBindingReconcileQueue).toHaveBeenCalledTimes(cycles);
+    // …and no cycle runs a CRM sync registration (cinatra#6463).
+    expect(ensureCrmSyncRegistrations).not.toHaveBeenCalled();
     // …and the projection work did NOT run on all of them.
     expect(processGraphitiProjectionCycle.mock.calls.length).toBeLessThan(cycles);
   });
