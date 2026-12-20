@@ -8,8 +8,6 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 // red-first-expect: a later visit keeps the place of the first
 // red-first-pin: a task already in the list keeps its place, with or without its node
 // red-first-pin: without a node each new task takes the next place
-// red-first-pin: a task asked for with its node and then without it keeps one place
-// red-first-pin: a task first placed without its node gives its place to the node for the next visit
 
 const store = vi.hoisted(() => ({ lists: new Map<string, string[]>(), values: new Map<string, string>(), expired: [] as Array<[string, number]> }));
 vi.mock("ioredis", () => {
