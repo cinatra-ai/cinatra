@@ -110,6 +110,10 @@ export { setRegistryVersionAdmission } from "./verdaccio/client";
 export type { RegistryVersionAdmission } from "./verdaccio/client";
 export type { PublishedExtensionSummary } from "./verdaccio/client";
 
+// cinatra#6400 — the one comparison of a recorded integrity with a registry's
+// listed integrity, shared by the listing rule and the install pipeline.
+export { pickSha512Sri, sha512SriMatchesRecord } from "./verdaccio/registry-auth";
+
 // Kind-agnostic + multi-scope catalog lister so vendored bundles
 // surface via extensions_search.
 export { listExtensionPackages } from "./verdaccio/client";
