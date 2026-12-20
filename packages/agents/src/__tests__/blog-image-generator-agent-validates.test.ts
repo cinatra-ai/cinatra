@@ -251,6 +251,19 @@ describe("blog-image-generator-agent OAS validates against agent schema and meta
     const generator = refs[generatorRef];
     expect(generator?.component_type).toBe("ApiNode");
     expect((generator.inputs as Array<{ title: string }>).map((i) => i.title)).toContain("prompt");
+    // The website style cues reach the picture the same way: exactly one data
+    // edge runs from the start node's `websiteStyleCues` output to the
+    // generating node's declared `websiteStyleCues` input, so a removed or
+    // retargeted edge fails here.
+    const cueEdges = (oas.data_flow_connections as Array<Record<string, unknown>>).filter(
+      (c) =>
+        (c.source_node as { $component_ref?: string } | undefined)?.$component_ref === startRef &&
+        c.source_output === "websiteStyleCues",
+    );
+    expect(cueEdges).toHaveLength(1);
+    expect((cueEdges[0].destination_node as { $component_ref: string }).$component_ref).toBe(generatorRef);
+    expect(cueEdges[0].destination_input).toBe("websiteStyleCues");
+    expect((generator.inputs as Array<{ title: string }>).map((i) => i.title)).toContain("websiteStyleCues");
   });
 
   it("fixes the placement at the featured image", () => {
