@@ -570,9 +570,23 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      every kind: the counts in the caller list are not zero.
 6. **Run-time refusals read what a tool declares, not a list of tool names kept
    in core.**
-   - This section names no check for it. The run-time refusal of a primitive
-     call that the package did not declare is product code in
-     `src/lib/extension-declared-consumes.ts`.
+   - `scripts/audit/outward-tool-name-list-gate.mjs` (cinatra#6473, first
+     stage). It reads the source files under `src/lib/authz/`,
+     `packages/mcp-server/src/` and `packages/agents/src/` for a list of tool
+     names (string literals in an array, a Set, a Map or an object literal)
+     that decides whether a call writes to an outside system: a lookup beside
+     a reading of the tool's marking, a lookup that gives a marking its value,
+     or a lookup in the condition of a branch that holds the call. It runs as
+     a unit test in the root suite; it has no workflow step of its own. List:
+     `scripts/audit/outward-tool-name-list-gate.recorded.json` (today
+     `OUTWARD_EFFECT_TOOL_NAMES`, removed by cinatra#6471); a new or widened
+     entry fails, and the list is compared with the base. A list of tools
+     refused on a run frame whatever a person decides
+     (`NEVER_ADMITTED_ON_RUN_FRAME`) is a different rule and not read. Not
+     held yet: the limits stated in
+     `scripts/audit/outward-tool-name-list-gate.md`.
+   - The run-time refusal of a primitive call that the package did not
+     declare is product code in `src/lib/extension-declared-consumes.ts`.
    - Not held yet: core still names extension tools; each place is recorded
      with its issue in
      `src/lib/__tests__/extension-border-tool-names.recorded.json` (today
