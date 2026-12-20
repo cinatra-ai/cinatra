@@ -1,9 +1,9 @@
 import "server-only";
 import { z } from "zod";
-// cinatra#1891 DEFECT-3: the mime→extension helpers come from the dependency-free
-// capability leaf (NOT the heavy @cinatra-ai/llm index) so they are cheap to load
-// here and resolve to the REAL implementation in tests (no mock) — the same
-// authority the provider's ingestion rules use.
+// cinatra#1891 DEFECT-3: the mime→extension helpers come from the pure
+// attachment decision module (NOT the heavy @cinatra-ai/llm index) so they are
+// cheap to load here and resolve to the REAL implementation in tests (no mock) —
+// the same helpers the attachment resolver ports use.
 import {
   extensionForIngestibleMime,
   filenameExtensionMatchesMime,
@@ -148,9 +148,8 @@ type ClassifierSignalsForPrompt = {
 };
 
 /** Resolve the `filename` for the matcher's LLM attachment so it carries a
- *  provider-recognized extension. OpenAI's Responses `input_file`
- *  (context-stuffing) path derives the file FORMAT from the filename extension;
- *  an extensionless name (the matcher previously sent none → the resolver fell
+ *  provider-recognized extension. A provider may derive the file FORMAT from
+ *  the filename extension; an extensionless name (the matcher previously sent none → the resolver fell
  *  back to the bare artifact UUID) is a deterministic 400 (cinatra#1891
  *  DEFECT-3). Preference order:
  *    1. the persisted upload filename when its extension MATCHES the
@@ -161,12 +160,12 @@ type ClassifierSignalsForPrompt = {
  *       provider as `.pdf`, or markdown is parsed under PDF format detection;
  *       appending `.md` makes the TRAILING extension match the bytes);
  *    3. a synthesized `<artifactId><ext>` from the authoritative mime.
- *  When the authoritative mime is not one the provider ingests (`ext === null`)
- *  we do NOT invent an extension — fall back to the persisted name or bare id
+ *  When the extension table knows no extension for the authoritative mime
+ *  (`ext === null`) we do NOT invent an extension — fall back to the persisted name or bare id
  *  unchanged (that attachment would degrade to the not-readable manifest at the
  *  resolver anyway). `extensionForMime` / `extensionMatchesMime` are injected
- *  (the real `@cinatra-ai/llm` capability helpers at the call site) so the
- *  contract test drives the SAME ingestible-set authority, not a local copy. */
+ *  (the real `@cinatra-ai/llm` extension helpers at the call site) so the
+ *  contract test drives the SAME extension table, not a local copy. */
 function resolveMatcherAttachmentFilename(args: {
   artifactId: string;
   mime: string;
@@ -719,8 +718,8 @@ async function runArtifactMatchImpl(
   const { assertSemanticType } = await import("./semantic-assertion-store");
 
   // cinatra#1891 DEFECT-3: the attachment MUST carry a filename with a
-  // provider-recognized extension. OpenAI's `input_file` path derives the file
-  // format from the extension; the matcher previously sent no `filename`, so the
+  // provider-recognized extension. A provider may derive the file format from
+  // the extension; the matcher previously sent no `filename`, so the
   // resolver fell back to the bare artifact UUID and EVERY classification call
   // 400'd ("context stuffing file type … but got none"). Prefer the persisted
   // upload filename (a real signal); synthesize from the authoritative mime
