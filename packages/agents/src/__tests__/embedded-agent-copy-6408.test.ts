@@ -371,3 +371,66 @@ describe("the host's placement (cinatra#6408)", () => {
     expect(blockers(reviewed).filter((m) => !whole.includes(m))).toEqual([]);
   });
 });
+
+describe("an installed agent used inside an ordinary nested flow (cinatra#6408)", () => {
+  /** A proposed flow whose FlowNode sits in a nested flow with its own component scope. */
+  function nestedProposal(packageName: string) {
+    const parent = proposedFlow(packageName);
+    const refs = parent.$referenced_components as Record<string, unknown>;
+    delete refs.use_it;
+    refs.branch = {
+      component_type: "Flow",
+      id: "branch",
+      name: "branch",
+      start_node: { $component_ref: "use_it" },
+      nodes: [{ $component_ref: "use_it" }],
+      $referenced_components: {
+        use_it: { component_type: "FlowNode", id: "use_it", name: "use_it", metadata: { cinatra: { packageName } } },
+      },
+    };
+    return parent;
+  }
+
+  it("the host places the copy in the nested flow's own component scope, and the review leaves it out as unchanged", async () => {
+    const { copy } = await mods();
+    const placed = await copy.placeInstalledAgentCopies(nestedProposal(LOCAL_AGENT), copy.installedAgentFlowReader("org-1"));
+    expect(placed.ok).toBe(true);
+    if (!placed.ok) return;
+    expect(placed.placed).toEqual([{ packageName: LOCAL_AGENT, packageVersion: "1.0.0", copyId: "helper-agent-subflow" }]);
+    const refs = (placed.oas as Placed).$referenced_components;
+    expect(refs["helper-agent-subflow"]).toBeUndefined();
+    const branch = refs.branch!.$referenced_components as Record<string, Record<string, unknown>>;
+    expect(branch.use_it!.subflow).toEqual({ $component_ref: "helper-agent-subflow" });
+    expect(branch["helper-agent-subflow"]!.metadata).toMatchObject({ cinatra: { packageName: LOCAL_AGENT, packageVersion: "1.0.0" } });
+    const result = await review(placed.oas);
+    expect(result.embeddedCopies?.map((c) => c.state)).toEqual(["unchanged"]);
+    expect(lintText()).not.toContain(MARKER);
+    expect(llmText()).not.toContain(MARKER);
+  });
+});
+
+describe("the approval asks the installed agent again (cinatra#6408)", () => {
+  it("names a copy the review left out as unchanged once the installed agent moved to another version, or is gone", async () => {
+    const { copy } = await mods();
+    const { oas } = await placedFor(LOCAL_AGENT);
+    const { copies } = await copy.recognizeEmbeddedCopies(oas as Record<string, unknown>, copy.installedAgentFlowReader("org-1"));
+    const report = { embeddedCopies: copies };
+    const read = () => copy.installedAgentFlowReader("org-1");
+    expect(await copy.copiesChangedSinceReview(oas, report, read())).toEqual([]);
+    await install(LOCAL_AGENT, "1.2.0", "trusted-bootstrap");
+    expect(await copy.copiesChangedSinceReview(oas, report, read())).toEqual([
+      { copyId: "helper-agent-subflow", packageName: LOCAL_AGENT, reason: "reviewed at 1.0.0, installed now at 1.2.0" },
+    ]);
+    fixture.trust.set(LOCAL_AGENT, { state: "not-installed" });
+    expect((await copy.copiesChangedSinceReview(oas, report, read()))[0]?.reason).toContain("no longer installed");
+  });
+
+  it("does not ask again about a copy the review read as differing, or a report without copies", async () => {
+    const { copy } = await mods();
+    const { oas } = await placedFor(LOCAL_AGENT);
+    await install(LOCAL_AGENT, "1.2.0", "trusted-bootstrap");
+    const differing = { embeddedCopies: [{ copyId: "helper-agent-subflow", packageName: LOCAL_AGENT, state: "differs" }] };
+    expect(await copy.copiesChangedSinceReview(oas, differing, copy.installedAgentFlowReader("org-1"))).toEqual([]);
+    expect(await copy.copiesChangedSinceReview(oas, { ok: true }, copy.installedAgentFlowReader("org-1"))).toEqual([]);
+  });
+});

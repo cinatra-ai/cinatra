@@ -40,6 +40,7 @@ import {
   stripLegacyOasCinatraKeys,
 } from "./agent-source-paths";
 import {
+  copiesChangedSinceReview,
   installedAgentFlowReader,
   isEmbeddedCopy,
   placeInstalledAgentCopies,
@@ -264,6 +265,12 @@ export async function handleAgentCreationRequestPropose(
   const copies = await placeInstalledAgentCopies(snapshot.oas, installedAgentFlowReader(orgId));
   if (!copies.ok) return placementRefusalOf(copies);
   snapshot.oas = copies.oas as Record<string, unknown>;
+  // The agents the placed steps name are asked the same question: each must be
+  // installed here and approved.
+  const placedNamed = copies.placed.length === 0 ? null : await refuseUnavailableNamedAgents({
+    ...snapshot, orgId, stage: "proposal", viewer: { userId, admin: isPlatformAdminActor(req.actor) },
+  });
+  if (placedNamed) return placedNamed;
   // cinatra#6316 — refused before anything is saved when the skill text has no
   // unambiguous place in the flow.
   const placement = placeSkillTextIntoFlow(snapshot.oas, snapshot.skillMd);
@@ -465,6 +472,11 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
   const editCopies = await placeInstalledAgentCopies(newSnapshot.oas, installedAgentFlowReader(orgId));
   if (!editCopies.ok) return placementRefusalOf(editCopies);
   newSnapshot.oas = editCopies.oas as Record<string, unknown>;
+  const editPlacedNamed = editCopies.placed.length === 0 ? null : await refuseUnavailableNamedAgents({
+    oas: newSnapshot.oas, packageJson: newSnapshot.packageJson, orgId, stage: "proposal",
+    viewer: { userId, admin: isPlatformAdminActor(req.actor) },
+  });
+  if (editPlacedNamed) return editPlacedNamed;
   const editPlacement = placeSkillTextIntoFlow(newSnapshot.oas, newSnapshot.skillMd);
   if (!editPlacement.ok) return { error: editPlacement.error, code: editPlacement.code };
   // cinatra#6318 — only a rejected request can be edited: refused before its
@@ -1080,6 +1092,24 @@ async function approveAndPublishCreationRequest(input: {
       })
     : null;
   if (named) return named;
+  // cinatra#6408 — a copy the review left out as unchanged must still equal the
+  // agent installed here at the version it records; otherwise its steps were
+  // never reviewed against what is installed now, and the proposal is reviewed again.
+  if (cur.status === "proposed") {
+    const changed = await copiesChangedSinceReview(cur.proposalSnapshot.oas, cur.reviewReport, installedAgentFlowReader(orgId));
+    if (changed.length > 0) {
+      return {
+        code: PROPOSAL_COPY_CHANGED_SINCE_REVIEW,
+        agents: changed.map((c) => ({ packageName: c.packageName, reason: c.reason })),
+        error:
+          "This agent cannot be approved: its review left out the steps of " +
+          changed.map((c) => `${c.packageName} (${c.reason})`).join(", ") +
+          " as an unchanged copy of the installed agent, and that is no longer true. The proposal has to be reviewed " +
+          "again: reject it with a reason; the author can then edit and resubmit it, which places the steps again " +
+          "and runs the review. Nothing was decided and nothing was installed.",
+      };
+    }
+  }
   // cinatra#6316 — a proposal saved before this rule whose skill text has no
   // place in its flow is refused here, before the approval is recorded.
   const placement = placeSkillTextIntoFlow(cur.proposalSnapshot.oas, cur.proposalSnapshot.skillMd);
@@ -1955,6 +1985,7 @@ export async function installPublishedAgentThroughPipeline(input: {
 export const PROPOSAL_NAMES_UNAVAILABLE_AGENT = "proposal_names_unavailable_agent" as const;
 export const PROPOSAL_AGENT_LISTS_DISAGREE = "proposal_agent_lists_disagree" as const;
 export const PROPOSAL_DEPENDENCIES_INVALID = "proposal_dependencies_invalid" as const;
+export const PROPOSAL_COPY_CHANGED_SINCE_REVIEW = "proposal_copy_changed_since_review" as const;
 
 export type NamedAgentRefusal = {
   error: string;

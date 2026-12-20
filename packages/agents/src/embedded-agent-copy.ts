@@ -11,22 +11,25 @@
  * they do not write its steps. When the FlowNode's subflow is not in the flow
  * (no `subflow`, or a `$component_ref` to a component the flow does not hold),
  * the host places it: the installed agent's flow, read from the installed
- * package at its installed version, as a Flow in the root
- * `$referenced_components` whose `metadata.cinatra` records `packageName` and
- * `packageVersion`; its step ids are renamed `<source name>__<step>` (the form
+ * package at its installed version, as a Flow in the component scope the
+ * FlowNode resolves in (the `$referenced_components` of the root, or of the
+ * ordinary nested flow that holds the FlowNode) whose `metadata.cinatra`
+ * records `packageName` and `packageVersion`; its step ids are renamed `<source name>__<step>` (the form
  * the extension check of cinatra#6403 reads). A subflow the flow already holds
  * is kept as it is and compared in the review.
  *
- * THE REVIEW. A copy is a Flow in the root `$referenced_components` (or a
- * FlowNode's inline subflow) whose `metadata.cinatra.packageName` names its
- * source. A copy that equals the host's copy of the installed source at the
+ * THE REVIEW. A copy is a Flow in the `$referenced_components` of the root or
+ * of an ordinary nested flow (or a FlowNode's inline subflow) whose
+ * `metadata.cinatra.packageName` names its source. A copy that equals the host's copy of the installed source at the
  * version it records (the whole copy: its steps by the shared rule of
  * embedded-copy-equality.ts, and its frame) is UNCHANGED: the report names it,
  * and the rule check and the reviewer agents read only its interface (id,
  * name, metadata, inputs and outputs), not its steps. Any other copy (a
  * changed step, another frame, another recorded version, a source that is not
  * installed here at an approved version) DIFFERS: the report names it and how,
- * and it is reviewed as the new agent's own code.
+ * and it is reviewed as the new agent's own code. The approval asks again: a
+ * copy the review left out as unchanged must still equal the agent installed
+ * here at the version it records (`copiesChangedSinceReview`).
  *
  * Generic: core places and compares copies of any agent; it names none.
  */
@@ -107,17 +110,25 @@ export function hostCopyOf(source: InstalledAgentFlow, copyId: string): JsonObje
   };
 }
 
-/** The FlowNodes of the new agent's own steps: none inside a Flow below the root. */
-function ownFlowNodes(oas: unknown): JsonObject[] {
-  const out: JsonObject[] = [];
-  const walk = (node: unknown, root: boolean): void => {
-    if (Array.isArray(node)) return node.forEach((v) => walk(v, false));
+/**
+ * The FlowNodes of the new agent's own steps, each with the component scope
+ * its `$component_ref` resolves in: the `$referenced_components` of the
+ * nearest enclosing Flow that has them (the root's, when the root has none,
+ * is `rootScope`). Ordinary nested flows are the agent's own steps and are
+ * read; an embedded copy is another agent's steps and is not.
+ */
+function ownFlowNodes(oas: unknown, rootScope: JsonObject): Array<{ node: JsonObject; scope: JsonObject }> {
+  const out: Array<{ node: JsonObject; scope: JsonObject }> = [];
+  const walk = (node: unknown, scope: JsonObject, root: boolean): void => {
+    if (Array.isArray(node)) return node.forEach((v) => walk(v, scope, false));
     if (!isPlainObject(node)) return;
-    if (!root && node.component_type === "Flow") return;
-    if (node.component_type === "FlowNode") out.push(node);
-    for (const v of Object.values(node)) walk(v, false);
+    if (!root && isEmbeddedCopy(node)) return;
+    let inner = scope;
+    if (node.component_type === "Flow" && isPlainObject(node.$referenced_components)) inner = node.$referenced_components;
+    if (node.component_type === "FlowNode") out.push({ node, scope: inner });
+    for (const v of Object.values(node)) walk(v, inner, false);
   };
-  walk(oas, true);
+  walk(oas, rootScope, true);
   return out;
 }
 
@@ -140,12 +151,13 @@ export async function placeInstalledAgentCopies(
 ): Promise<{ ok: true; oas: unknown; placed: PlacedCopy[] } | ({ ok: false } & PlacementRefusal)> {
   if (!isPlainObject(oas)) return { ok: true, oas, placed: [] };
   const flow = structuredClone(oas);
-  const refs: JsonObject = isPlainObject(flow.$referenced_components) ? flow.$referenced_components : {};
+  const rootHasRefs = isPlainObject(flow.$referenced_components);
+  const rootRefs: JsonObject = rootHasRefs ? (flow.$referenced_components as JsonObject) : {};
   const placed: PlacedCopy[] = [];
   const unreadable: Array<{ packageName: string; reason: string }> = [];
   const taken: Array<{ packageName: string; reason: string }> = [];
   const cache = new Map<string, InstalledAgentFlow | null>();
-  for (const node of ownFlowNodes(flow)) {
+  for (const { node, scope: refs } of ownFlowNodes(flow, rootRefs)) {
     const packageName = cinatraOf(node)?.packageName;
     if (typeof packageName !== "string" || packageName.trim() === "") continue;
     const subflow = node.subflow;
@@ -194,7 +206,7 @@ export async function placeInstalledAgentCopies(
         ". Name the subflow of the step that uses the agent with an id of its own. The proposal was not saved.",
     };
   }
-  if (placed.length > 0) flow.$referenced_components = refs;
+  if (!rootHasRefs && Object.keys(rootRefs).length > 0) flow.$referenced_components = rootRefs;
   return { ok: true, oas: flow, placed };
 }
 
@@ -212,18 +224,31 @@ export type EmbeddedCopyReport = {
   reason?: string;
 };
 
-/** The copies a flow holds: Flows in its root `$referenced_components` and FlowNodes' inline subflows. */
+/**
+ * The copies a flow holds, in the agent's own steps: copies in the
+ * `$referenced_components` of the root or of an ordinary nested flow, and
+ * FlowNodes' inline subflows. A copy inside a copy is part of that copy.
+ */
 function copiesOf(oas: JsonObject): Array<{ copy: JsonObject; replace: (stub: JsonObject) => void }> {
   const out: Array<{ copy: JsonObject; replace: (stub: JsonObject) => void }> = [];
-  const refs = isPlainObject(oas.$referenced_components) ? oas.$referenced_components : null;
-  if (refs) {
-    for (const [key, value] of Object.entries(refs)) {
-      if (isEmbeddedCopy(value)) out.push({ copy: value as JsonObject, replace: (stub) => (refs[key] = stub) });
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!isPlainObject(node)) return;
+    for (const [key, value] of Object.entries(node)) {
+      const holder = node;
+      if (key === "$referenced_components" && isPlainObject(value)) {
+        for (const [id, component] of Object.entries(value)) {
+          if (isEmbeddedCopy(component)) out.push({ copy: component as JsonObject, replace: (stub) => (value[id] = stub) });
+          else walk(component);
+        }
+      } else if (key === "subflow" && node.component_type === "FlowNode" && isEmbeddedCopy(value)) {
+        out.push({ copy: value as JsonObject, replace: (stub) => (holder.subflow = stub) });
+      } else {
+        walk(value);
+      }
     }
-  }
-  for (const node of ownFlowNodes(oas)) {
-    if (isEmbeddedCopy(node.subflow)) out.push({ copy: node.subflow as JsonObject, replace: (stub) => (node.subflow = stub) });
-  }
+  };
+  walk(oas);
   return out;
 }
 
@@ -364,4 +389,38 @@ export function installedAgentFlowReader(orgId: string): ReadInstalledAgentFlow 
       return null;
     }
   };
+}
+
+/**
+ * At the approval: the copies the stored review report named unchanged that
+ * are not unchanged any more against the agent installed here now (it was
+ * updated or removed, or the copy is not the one the review read). Each such
+ * copy was left out of the review, so the proposal has to be reviewed again.
+ * A report without copies names none; a copy the review read as differing
+ * was reviewed and is not asked again.
+ */
+export async function copiesChangedSinceReview(
+  oas: unknown,
+  reviewReport: unknown,
+  read: ReadInstalledAgentFlow,
+): Promise<Array<{ copyId: string; packageName: string; reason: string }>> {
+  const reported = isPlainObject(reviewReport) && Array.isArray(reviewReport.embeddedCopies) ? reviewReport.embeddedCopies : [];
+  const unchanged = reported.filter((c): c is EmbeddedCopyReport => isPlainObject(c) && c.state === "unchanged");
+  if (unchanged.length === 0 || !isPlainObject(oas)) return [];
+  const { copies } = await recognizeEmbeddedCopies(oas, read);
+  const out: Array<{ copyId: string; packageName: string; reason: string }> = [];
+  for (const was of unchanged) {
+    const now = copies.find((c) => c.copyId === was.copyId && c.packageName === was.packageName);
+    if (now?.state === "unchanged" && now.installedVersion === was.installedVersion) continue;
+    out.push({
+      copyId: was.copyId,
+      packageName: was.packageName,
+      reason: !now
+        ? "the copy is not in the proposal"
+        : now.installedVersion === null
+          ? `it is no longer installed here at an approved version (reviewed at ${was.installedVersion})`
+          : `reviewed at ${was.installedVersion}, installed now at ${now.installedVersion}`,
+    });
+  }
+  return out;
 }
