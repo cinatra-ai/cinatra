@@ -18,15 +18,7 @@
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "wayflow-setup-form", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "wordpress-draft-confirm", "issue": "cinatra#5849" }
   ],
-  "propertyKeyed": [
-    {
-      "file": "packages/agent-ui-protocol/src/schema-enricher.ts",
-      "name": "isWhitelistedSenderProperty",
-      "literals": ["from", "fromaddress", "fromemail", "replyto", "sender", "senderaddress", "senderemail"],
-      "lookups": 1,
-      "issue": "cinatra#5849"
-    }
-  ],
+  "propertyKeyed": [],
   "kindLiterals": [
     { "file": "packages/agents/src/execution.ts", "where": "handleWayflowTaskState", "literal": "context-selector", "count": 1, "issue": "cinatra#5962" },
     {

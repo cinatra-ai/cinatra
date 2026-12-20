@@ -322,6 +322,8 @@ describe("a plain root step is read through the run's form reader (cinatra#5291)
       [{ note: { type: "string", format: "multiline" }, extra: { type: "string" } }, {}],
       // A text field named output: the run gives it a text or no value, and the form takes both.
       [{ output: { type: "string" } }, {}],
+      // A field named like a sender is a text field like any other: the run adds no options to it (cinatra#6461).
+      [{ senderEmail: { type: "string" } }, {}],
     ];
     for (const [properties, schema] of forms) {
       expect(await stepsFor(properties, { schema }), JSON.stringify(properties)).toEqual([]);
@@ -337,9 +339,6 @@ describe("a plain root step is read through the run's form reader (cinatra#5291)
       { answer: { type: "string", default: "x" } },
       { answer: { type: "string", format: "email" } },
       { answer: { type: "string", "x-renderer": "@example-org/ask-agent:screen" } },
-      // The run adds the person's sender addresses to such a field (enrichSchemaWithResolvedData), and the form reader refuses it.
-      { senderEmail: { type: "string" } },
-      { from: { type: "string", "x-data-source": "@cinatra-ai/email:send-as-aliases" } },
       {},
     ];
     for (const properties of items) {
