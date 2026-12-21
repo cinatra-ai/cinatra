@@ -486,8 +486,8 @@ function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): 
 // The registration is a NO-OP (never a save failure) where it cannot be
 // truthful:
 //   • no string connection id on the record — nothing to address;
-//   • a connector key the identity table has no connector package for
-//     (`HOST_CONNECTOR_KEY_TO_PACKAGE`) — the seam would hard-fail a save that
+//   • a connector key no installed connector declares in its manifest
+//     (`connectorPackageForKey`) — the seam would hard-fail a save that
 //     worked before this decoration existed;
 //   • no validated session (a boot/background save such as the dev
 //     auto-connect) — an identity row's owner must come from a VALIDATED
@@ -565,10 +565,10 @@ async function registerConnectorSavedConnectionIdentity(input: {
   const connectionId = typeof input.connectionId === "string" ? input.connectionId : null;
   if (!connectorKey || !connectionId) return;
 
-  const { HOST_CONNECTOR_KEY_TO_PACKAGE, registerSavedConnectionIdentity } = await import(
+  const { connectorPackageForKey, registerSavedConnectionIdentity } = await import(
     "@/lib/connection-identity-seam"
   );
-  if (!HOST_CONNECTOR_KEY_TO_PACKAGE[connectorKey]) {
+  if (!(await connectorPackageForKey(connectorKey))) {
     // No connector package is known for this key, so no identity row can name
     // its owner package. Never fail the connector's save over it — warn and
     // leave the pointer as it was before this decoration existed.

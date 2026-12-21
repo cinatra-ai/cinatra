@@ -1,7 +1,8 @@
 // Save-seam contract tests (cinatra#952 W2, step A2): the foreign-row
 // HARD-FAIL (global non-org-qualified unique index), seed idempotency (a
-// reconnect never resets a widened policy), scope-aware seeding, the
-// key→package map's lockstep with the W1 backfill map, and the revocation
+// reconnect never resets a widened policy), scope-aware seeding, the owner of
+// a connection key read from the installed connectors' declared keys (equal to
+// the W1 backfill map for each of its keys), and the revocation
 // helper's identity-FIRST ordering.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -39,13 +40,49 @@ vi.mock("@/lib/nango-system", () => ({
   removeNangoConnectionRecord: (...a: unknown[]) => removeNangoConnectionRecord(...a),
 }));
 
+// The install records of the installed connectors (cinatra#5317). With `rows`
+// null: one live record per connector built into this checkout, each carrying
+// the connection fields its own pinned manifest declares (the generated map is
+// what the boot registration stamps on those records). The other tests set one
+// record of a connector that declares the key `github`.
+vi.mock("server-only", () => ({}));
+type InstallRow = Record<string, unknown>;
+const installed = vi.hoisted(() => ({
+  rows: null as Record<string, unknown>[] | null,
+  installRow: (packageName: string, declaration: Record<string, unknown> | null, status = "active") => ({
+    id: `row-${packageName}`,
+    packageName,
+    kind: "connector",
+    status,
+    version: "1.0.0",
+    ownerLevel: "platform",
+    organizationId: null,
+    isDefault: true,
+    connectorConnectionDeclaration: declaration,
+  }),
+}));
+vi.mock("@cinatra-ai/extensions/canonical-store", async () => {
+  const { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS } = await import("@/lib/generated/extensions.server");
+  const builtIn = Object.entries(GENERATED_CONNECTOR_CONNECTION_DECLARATIONS).map(([packageName, declaration]) =>
+    installed.installRow(packageName, declaration),
+  );
+  const rows = (): InstallRow[] => installed.rows ?? builtIn;
+  return {
+    listInstalledExtensions: async (f: { kind?: string } = {}) => rows().filter((r) => !f.kind || r.kind === f.kind),
+    readInstalledExtensionsByPackageName: async (name: string) => rows().filter((r) => r.packageName === name),
+  };
+});
+
 import {
   registerSavedConnectionIdentity,
   revokeConnection,
   ConnectionIdentityConflictError,
-  HOST_CONNECTOR_KEY_TO_PACKAGE,
+  connectorPackageForKey,
 } from "@/lib/connection-identity-seam";
+import { __resetInstalledConnectorViewForTests } from "@/lib/static-bundle-lifecycle";
 import { CONNECTOR_KEY_TO_PACKAGE } from "../../../migrations/core/core__0014_nango-connection-identity-backfill.mjs";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const baseRow = {
   id: "conn-uuid",
@@ -60,16 +97,72 @@ const baseRow = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  installed.rows = [installed.installRow(baseRow.connectorPackageId, { connectionKeys: [baseRow.connectorKey] })];
+  __resetInstalledConnectorViewForTests();
   insertNangoConnection.mockResolvedValue(baseRow);
   seedExtensionAccessPolicyIfAbsent.mockResolvedValue(true);
 });
 
-describe("HOST_CONNECTOR_KEY_TO_PACKAGE lockstep", () => {
-  it("is a strict superset of the W1 backfill map (plus the externalMcp sentinel)", () => {
-    for (const [key, pkg] of Object.entries(CONNECTOR_KEY_TO_PACKAGE)) {
-      expect(HOST_CONNECTOR_KEY_TO_PACKAGE[key]).toBe(pkg);
+// red-first-expect: connectorPackageForKey is not a function
+describe("the owner of a connection key is read from the installed connectors' declarations", () => {
+  // The W1 backfill's key -> package map holds the 16 keys of the hand list core
+  // kept before the connectors declared their keys, each with the same owner.
+  const TODAY = Object.entries(CONNECTOR_KEY_TO_PACKAGE);
+  /** Whether the connector's pinned checkout is in this tree (CI's required-only jobs remove the optional ones). */
+  const checkedOut = (pkg: string) =>
+    existsSync(fileURLToPath(new URL(`../../../extensions/${pkg.slice(1)}/package.json`, import.meta.url)));
+
+  it("reads, for every one of the 16 keys, the owner the hand list named", async () => {
+    installed.rows = null;
+    expect(TODAY).toHaveLength(16);
+    for (const [key, pkg] of TODAY) {
+      // A connector that is not in this tree is not installed, so its key has no owner.
+      expect(await connectorPackageForKey(key), key).toBe(checkedOut(pkg) ? pkg : null);
     }
-    expect(HOST_CONNECTOR_KEY_TO_PACKAGE.externalMcp).toBe("@cinatra-ai/host:external-mcp");
+  });
+
+  it("reads externalMcp as the host key, as before", async () => {
+    expect(await connectorPackageForKey("externalMcp")).toBe("@cinatra-ai/host:external-mcp");
+  });
+
+  it("gives no owner to a key no installed connector declares, and the save seam refuses it", async () => {
+    expect(await connectorPackageForKey("notDeclaredAnywhere")).toBeNull();
+    expect(await connectorPackageForKey("toString")).toBeNull();
+    await expect(
+      registerSavedConnectionIdentity({
+        connectorKey: "notDeclaredAnywhere",
+        connectionId: "c-1",
+        ownerUserId: "user-1",
+        organizationId: "org-1",
+      }),
+    ).rejects.toBeInstanceOf(ConnectionIdentityConflictError);
+    expect(insertNangoConnection).not.toHaveBeenCalled();
+  });
+
+  it("gives no owner to a key whose connector is not installed", async () => {
+    installed.rows = [installed.installRow("@made-up/chat-connector", { connectionKeys: ["chat"] })];
+    expect(await connectorPackageForKey("github")).toBeNull();
+    expect(await connectorPackageForKey("chat")).toBe("@made-up/chat-connector");
+  });
+
+  it("gives no owner to a key two installed packages both declare", async () => {
+    installed.rows = [
+      installed.installRow("@made-up/chat-connector", { connectionKeys: ["chat"] }),
+      installed.installRow("@other-vendor/chat-connector", { connectionKeys: ["chat"] }),
+    ];
+    expect(await connectorPackageForKey("chat")).toBeNull();
+  });
+
+  it("reads a connector installed after the view was loaded", async () => {
+    installed.rows = [];
+    expect(await connectorPackageForKey("chat")).toBeNull();
+    installed.rows = [installed.installRow("@made-up/chat-connector", { connectionKeys: ["chat"] })];
+    expect(await connectorPackageForKey("chat")).toBe("@made-up/chat-connector");
+  });
+
+  it("does not read an archived connector's declaration", async () => {
+    installed.rows = [installed.installRow("@made-up/chat-connector", { connectionKeys: ["chat"] }, "archived")];
+    expect(await connectorPackageForKey("chat")).toBeNull();
   });
 });
 

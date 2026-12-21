@@ -454,6 +454,30 @@ describe("production required-connection predicate", () => {
  it("follows consumesConnectionFrom and keeps one-to-many host aliases", async () => { listNangoConnectionsForScopeFilter.mockResolvedValue([row({connectorPackageId:"@cinatra-ai/google-calendar-connector",connectorKey:"googleCalendar",ownerUserId:ME})]); configRead.mockResolvedValue({connections:{googleCalendar:[{connectionId:"c-1",providerConfigKey:"cinatra-google-calendar"}]}}); metadataList.mockResolvedValue({state:"present",addresses:[{providerConfigKey:"cinatra-google-calendar",connectionId:"c-1"}]}); expect(await hasRequiredConnectorConnectionForUse({packageId:"@cinatra-ai/google-appointment-schedules-connector",actor})).toBe(true); });
  it("preserves actual keyless external MCP identity and row without a fake Nango address", async () => { listNangoConnectionsForScopeFilter.mockResolvedValue([row({connectorPackageId:"@cinatra-ai/host:external-mcp",connectorKey:"externalMcp",connectionId:"external-mcp-keyless-s",ownerUserId:ME})]); externalRows.mockResolvedValue([{id:"s",enabled:true,serverUrl:"https://rss.invalid/mcp",nangoConnectionId:null,scope:"user",userId:ME,orgId:ORG}]); expect(await hasRequiredConnectorConnectionForUse({packageId:"@cinatra-ai/host:external-mcp",actor})).toBe(true); expect(metadataList).not.toHaveBeenCalled(); });
  it("enforces shared ambiguity only after authorized actual addresses are discovered", async () => { listNangoConnectionsForScopeFilter.mockResolvedValue([row({ownerUserId:OTHER_A,connectionId:"c-1"}),row({ownerUserId:OTHER_B,connectionId:"c-2"})]); configRead.mockResolvedValue({connections:{github:[{connectionId:"c-1",providerConfigKey:"cinatra-github"},{connectionId:"c-2",providerConfigKey:"cinatra-github"}]}}); metadataList.mockResolvedValue({state:"present",addresses:[{providerConfigKey:"cinatra-github",connectionId:"c-1"},{providerConfigKey:"cinatra-github",connectionId:"c-2"}]}); await expect(hasRequiredConnectorConnectionForUse({packageId:"@cinatra-ai/github-connector",actor})).rejects.toBeInstanceOf(AmbiguousSharedConnectionError); expect(logAuditEvent).not.toHaveBeenCalled(); });
+ it("counts a connection saved under a key the installed connector declares, and no key it does not declare", async () => {
+   // cinatra#5317: the connection keys of a connector are read from its install record's declared cinatra.connectionKeys.
+   const { __resetInstalledConnectorViewForTests } = await import("@/lib/static-bundle-lifecycle");
+   const TS = "@made-up/tunnel-connector";
+   const before = readInstalledExtensionsByPackageName.getMockImplementation();
+   const installedDeclaring = (connectionKeys: string[]) => async (name: string) => name === TS
+     ? [{ ...declaration("default", "admin"), id: "r-ts", packageName: TS, kind: "connector", status: "active", version: "1.0.0", ownerLevel: "platform", isDefault: true, connectorConnectionDeclaration: { connectionKeys } }]
+     : [declaration("default", "admin")];
+   listNangoConnectionsForScopeFilter.mockResolvedValue([row({connectorPackageId:"@made-up/older-tunnel-connector",connectorKey:"tailscaleOauth",ownerUserId:ME})]);
+   configRead.mockResolvedValue({connections:{tailscaleOauth:[{connectionId:"c-1",providerConfigKey:"new"}]}});
+   metadataList.mockResolvedValue({state:"present",addresses:[{providerConfigKey:"new",connectionId:"c-1"}]});
+   try {
+     __resetInstalledConnectorViewForTests();
+     readInstalledExtensionsByPackageName.mockImplementation(installedDeclaring(["tailscale", "tailscaleOauth"]));
+     expect(await hasRequiredConnectorConnectionForUse({packageId:TS,actor})).toBe(true);
+     __resetInstalledConnectorViewForTests();
+     readInstalledExtensionsByPackageName.mockImplementation(installedDeclaring(["tailscale"]));
+     expect(await hasRequiredConnectorConnectionForUse({packageId:TS,actor})).toBe(false);
+   } finally {
+     __resetInstalledConnectorViewForTests();
+     if (before) readInstalledExtensionsByPackageName.mockImplementation(before);
+     else readInstalledExtensionsByPackageName.mockReset();
+   }
+ });
 });
 
 

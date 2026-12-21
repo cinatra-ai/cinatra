@@ -105,23 +105,34 @@ vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
   readExtensionInstalledBy: async () => null,
 }));
 
-// --- the connector's DECLARED CEILING, as the W1 registration cache carries it
-vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
-  readInstalledExtensionsByPackageName: async (packageName: string) =>
-    packageName === CONNECTOR_PACKAGE
-      ? [
-          {
-            organizationId: ORG_ID,
-            accessDeclaration: {
-              formatVersion: 1,
-              mode: "only",
-              scope: "admin",
-              source: "declared",
-            },
-          },
-        ]
-      : [],
-}));
+// --- the connector's install record: its DECLARED CEILING, as the W1
+// registration cache carries it, and the connection key its manifest declares
+// (cinatra#5317: the owner of a key is read from the installed connectors)
+vi.mock("@cinatra-ai/extensions/canonical-store", () => {
+  const installRecord = () => ({
+    id: "row-connector",
+    packageName: CONNECTOR_PACKAGE,
+    kind: "connector",
+    status: "active",
+    version: "1.0.0",
+    ownerLevel: "platform",
+    isDefault: true,
+    organizationId: ORG_ID,
+    accessDeclaration: {
+      formatVersion: 1,
+      mode: "only",
+      scope: "admin",
+      source: "declared",
+    },
+    connectorConnectionDeclaration: { connectionKeys: [CONNECTOR_KEY] },
+  });
+  return {
+    readInstalledExtensionsByPackageName: async (packageName: string) =>
+      packageName === CONNECTOR_PACKAGE ? [installRecord()] : [],
+    listInstalledExtensions: async (f: { kind?: string } = {}) =>
+      !f.kind || f.kind === "connector" ? [installRecord()] : [],
+  };
+});
 
 // --- the VALIDATED session the identity row's owner must come from
 const auth = vi.hoisted(() => ({

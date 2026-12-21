@@ -665,8 +665,9 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
 //   - Another process does not see that signal: a reader that misses a package
 //     reads it through from the database (`readInstalledConnector`).
 //
-// NO READER USES THE VIEW YET (step 3 moves them); the hand list stays their
-// source, so behaviour is unchanged.
+// The owner of a connection key is read here (`readConnectionKeyOwner`,
+// `readDeclaredConnectionKeysOf`): the installed connector whose manifest
+// declares the key in `cinatra.connectionKeys`. Core holds no list of keys.
 // ---------------------------------------------------------------------------
 
 /** Two JSON values are equal by value, whatever the order of their object keys. */
@@ -828,6 +829,42 @@ export async function readInstalledConnector(packageName: string): Promise<Insta
   if (held.length > 0) return held;
   await reloadPackage(packageName);
   return getInstalledConnector(packageName);
+}
+
+/** The connection keys one install record's manifest declares (`cinatra.connectionKeys`); `[]` when it declares none. */
+export function declaredConnectionKeys(entry: InstalledConnectorEntry): string[] {
+  const keys = entry.connectionDeclaration?.connectionKeys;
+  return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === "string" && k.length > 0) : [];
+}
+
+function packagesDeclaringKey(connectorKey: string): string[] {
+  const owners = listInstalledConnectors()
+    .filter((e) => declaredConnectionKeys(e).includes(connectorKey))
+    .map((e) => e.packageName);
+  return [...new Set(owners)];
+}
+
+/**
+ * The connector package that owns a connection key: the one installed connector
+ * whose manifest declares the key in `cinatra.connectionKeys`. When the view
+ * holds no owner it is loaded again from the install records first (another
+ * process may have installed it). `null` when no installed connector declares the
+ * key, or when more than one package does: the key has no owner then, and the
+ * caller fails closed.
+ */
+export async function readConnectionKeyOwner(connectorKey: string): Promise<string | null> {
+  let owners = packagesDeclaringKey(connectorKey);
+  if (owners.length === 0) {
+    await loadInstalledConnectorView();
+    owners = packagesDeclaringKey(connectorKey);
+  }
+  return owners.length === 1 ? owners[0] : null;
+}
+
+/** The connection keys an installed connector package declares; `[]` when it is not installed or declares none. */
+export async function readDeclaredConnectionKeysOf(packageName: string): Promise<string[]> {
+  const entries = await readInstalledConnector(packageName);
+  return [...new Set(entries.flatMap(declaredConnectionKeys))];
 }
 
 /** Test seam: forget the view and stop listening. */

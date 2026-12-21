@@ -641,7 +641,9 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
       return state === "present" ? true : await missing();
     }
     const packageId = descriptor?.packageId ?? input.packageId;
-    const aliases = new Set(catalog.connectorKeysForPackageId(packageId));
+    // The connection keys the installed connector declares in its own manifest.
+    const { readDeclaredConnectionKeysOf } = await import("@/lib/static-bundle-lifecycle");
+    const aliases = new Set(await readDeclaredConnectionKeysOf(packageId));
     const { listNangoConnectionsForScopeFilter } = await import("@cinatra-ai/extensions/connection-identity-store");
     const discovered = await listNangoConnectionsForScopeFilter(actor.organizationId ?? null,subjectUserId ?? "");
     const candidates = [...new Map(discovered.filter(row => !row.deletedAt && (row.connectorPackageId === packageId || aliases.has(row.connectorKey))).map(row => [row.id,row])).values()];
