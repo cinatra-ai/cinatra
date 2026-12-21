@@ -126,6 +126,7 @@ import {
   useCookieSessionSurface,
   useLifecycleCardAuth,
   useLifecycleCardHost,
+  useRunStepSurfaces,
   type LifecycleCardAuth,
 } from "./lifecycle-card-runtime";
 import {
@@ -1241,6 +1242,14 @@ export function AgentHitlScreenCard({
   });
 
   const gate = state !== null && state.state === "asking" ? state.gate : null;
+  // A STEP THAT DECLARES A CHOICE (cinatra#6267): the surface its run published
+  // for the step the server says is asking, relayed by the run panel beside this
+  // card. It takes the place of the fields and their Continue, as on the run page.
+  const runSurfaces = useRunStepSurfaces(present && !hostSuppliesScreen ? runId : "");
+  const gateSurface = useMemo(
+    () => (gate === null ? undefined : selectGateSurface({ runId, gate, surfaces: runSurfaces })),
+    [gate, runId, runSurfaces],
+  );
 
   // THE BUFFER BELONGS TO ONE GATE, AND ONLY TO IT.
   //
@@ -1502,6 +1511,18 @@ export function AgentHitlScreenCard({
     // No declared host, no fields region: the treatment §I asks for is a fact
     // about the surface, and there is no surface to read it off.
     if (host === null || !gate) return null;
+    // The step's own surface is the screen, answered through this card's submit.
+    if (gateSurface !== undefined) {
+      return (
+        <GateSurfaceMount
+          surface={gateSurface}
+          gate={gate}
+          submitting={submitting}
+          presentation={hitlFieldPresentationFor(host)}
+          onSend={(send) => submit(send.payload, undefined)}
+        />
+      );
+    }
     // THE CONTINUE IS DRAWN WHERE THE PANEL DRAWS IT: on a mid-run gate that is
     // not a grouped-setup form. A grouped-setup form carries its own submit, and
     // a setup-loop field submits on change — a second Continue on either would
@@ -1564,6 +1585,7 @@ export function AgentHitlScreenCard({
     hostSuppliesScreen,
     screen,
     gate,
+    gateSurface,
     runId,
     host,
     activeBuffered,
@@ -1753,7 +1775,8 @@ function surfaceCreationKey(frames: unknown): string {
 }
 
 /**
- * The step's surface, drawn in the run card's field region: the blocked state
+ * The step's surface, drawn in the host's field region (the run card's unless
+ * the host passes its own treatment): the blocked state
  * when the step is gone, the line for a view that cannot be drawn after a
  * refused answer, else the surface, disabled while the answer is being sent.
  * The renderer is a new instance for each step and for each creation of the
@@ -1767,10 +1790,13 @@ export function GateSurfaceMount({
   blocked = null,
   readPendingAttachments,
   onSend,
+  presentation = hitlFieldPresentationFor("run_card"),
 }: {
   surface: GateSurface;
   gate: GateSurfaceGate;
   submitting: boolean;
+  /** The host's field treatment (cinatra#6267): a conversation card passes its own; default the run card's. */
+  presentation?: HitlFieldPresentation;
   blocked?: Parameters<typeof ReviewGateBlocked>[0]["reason"] | null;
   /** The screen's pending attachments, read when the action is pressed; none when absent. */
   readPendingAttachments?: () => ReadonlyArray<LlmAttachmentRef>;
@@ -1778,7 +1804,6 @@ export function GateSurfaceMount({
 }) {
   const gateKey = hitlGateIdentityKey(gate);
   const [refusedGate, setRefusedGate] = useState<string | null>(null);
-  const presentation = hitlFieldPresentationFor("run_card");
   return (
     <div
       className={HITL_FIELDS_REGION_CLASS[presentation]}

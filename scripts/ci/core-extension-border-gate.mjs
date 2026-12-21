@@ -2779,6 +2779,453 @@ export function scanVendorCallLookups({ file, text, vendors, portNames = new Set
   return out;
 }
 
+/** `vendor-short-name-key-in-core` (cinatra#5481, stage 6): one vendor short name as a key of an
+ *  object literal that is a lookup table. Its own rule id for the reason of the stages before it: the
+ *  base guard never lets a rule it already ratchets gain an entry, so this reading is seeded once and
+ *  then only shrinks. */
+export const VENDOR_KEY_RULE = "vendor-short-name-key-in-core";
+
+/** The generic types that hold a table type and keep its keys: `Readonly<T>`, `Partial<T>`, `Required<T>`. */
+const TABLE_TYPE_HOLDERS = new Set(["Readonly", "Partial", "Required"]);
+
+/** The names a file declares as a type alias or an interface, anywhere in the file (cinatra#5481,
+ *  stage 7): a cheap first test, so the checker runs only for a name that can be a same-file table. */
+function declaredTypeNames(sf) {
+  const names = new Set();
+  walk(sf, (n) => {
+    if (ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n)) names.add(n.name.text);
+  });
+  return names;
+}
+
+/** A program over one file alone, with the TypeScript checker (cinatra#5481, stage 6): no library, no
+ *  module resolution, so an imported name resolves to its import and nothing outside the file is read. */
+function singleFileChecker(file, text) {
+  const kind = scriptKindOf(file);
+  const name = `/core-border-lookup/file${kind === ts.ScriptKind.TSX ? ".tsx" : kind === ts.ScriptKind.JSX ? ".jsx" : ".ts"}`;
+  const sf = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, kind);
+  const host = {
+    getSourceFile: (f) => (f === name ? sf : undefined),
+    getDefaultLibFileName: () => "/core-border-lookup/lib.d.ts",
+    writeFile: () => {},
+    getCurrentDirectory: () => "/core-border-lookup",
+    getCanonicalFileName: (f) => f,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+    fileExists: (f) => f === name,
+    readFile: (f) => (f === name ? text : undefined),
+    directoryExists: () => true,
+    getDirectories: () => [],
+  };
+  const options = { noLib: true, noResolve: true, allowJs: true, types: [], target: ts.ScriptTarget.Latest, jsx: ts.JsxEmit.Preserve };
+  return { sf, checker: ts.createProgram({ rootNames: [name], options, host }).getTypeChecker() };
+}
+
+/** A resolver of table type names for one file (cinatra#5481, stage 7): given a type reference without
+ *  type arguments, the declaration that name stands for in its own scope, read by the TypeScript checker
+ *  over the file alone, when that is a type alias or an interface of this file without type parameters
+ *  (and, for an interface, without `extends`, and declared once); else null. An imported name resolves
+ *  to its import and is no same-file table; a local type that shadows another reads its own
+ *  declaration. The checker runs only for a name the file declares (declaredTypeNames). */
+function tableTypeResolver(file, text, sf) {
+  const names = declaredTypeNames(sf);
+  let state = null;
+  return (ref) => {
+    if (!names.has(ref.typeName.text)) return null;
+    state ??= (() => {
+      const { sf: checked, checker } = singleFileChecker(file, text);
+      const refs = new Map();
+      walk(checked, (n) => {
+        if (ts.isTypeReferenceNode(n)) refs.set(`${n.pos}:${n.end}`, n);
+      });
+      return { checker, refs };
+    })();
+    const at = state.refs.get(`${ref.pos}:${ref.end}`);
+    if (!at) return null;
+    const decls = state.checker.getSymbolAtLocation(at.typeName)?.declarations ?? [];
+    if (decls.length !== 1) return null;
+    const d = decls[0];
+    if (ts.isTypeAliasDeclaration(d) && !d.typeParameters?.length) return d;
+    if (ts.isInterfaceDeclaration(d) && !d.typeParameters?.length && !d.heritageClauses?.length) return d;
+    return null;
+  };
+}
+
+/** The table a declared type stands for (cinatra#5481, stages 6 and 7), or null, as
+ *  `{ keys, signatures }`: `Record<K, V>` gives one signature `{ key: K, value: V }`, a type literal or
+ *  an interface gives one per index signature it holds (`{ [n: number]: V; [id: string]: W }` gives
+ *  both), and `keys` lists their key types. `Readonly<T>`, `Partial<T>`, `Required<T>`, parentheses and
+ *  a table type name of this file (`resolve`, tableTypeResolver: `type M = Record<string, V>`) are read
+ *  through. */
+function tableTypeOf(type, resolve = null, seen = new Set()) {
+  let t = unwrapType(type);
+  while (t && ts.isTypeReferenceNode(t) && ts.isIdentifier(t.typeName) && TABLE_TYPE_HOLDERS.has(t.typeName.text) && t.typeArguments?.length === 1) {
+    t = unwrapType(t.typeArguments[0]);
+  }
+  if (!t) return null;
+  if (ts.isTypeReferenceNode(t) && ts.isIdentifier(t.typeName) && t.typeName.text === "Record" && t.typeArguments?.length === 2) {
+    const key = unwrapType(t.typeArguments[0]);
+    return { keys: [key], signatures: [{ key, value: t.typeArguments[1] }] };
+  }
+  if (resolve && ts.isTypeReferenceNode(t) && ts.isIdentifier(t.typeName) && !t.typeArguments?.length && !seen.has(t.typeName.text)) {
+    const d = resolve(t);
+    if (!d) return null;
+    const next = new Set(seen).add(t.typeName.text);
+    return ts.isTypeAliasDeclaration(d) ? tableTypeOf(d.type, resolve, next) : indexSignatureTable(d.members);
+  }
+  if (ts.isTypeLiteralNode(t)) return indexSignatureTable(t.members);
+  return null;
+}
+
+function indexSignatureTable(members) {
+  const signatures = members
+    .filter((m) => ts.isIndexSignatureDeclaration(m) && m.parameters[0]?.type)
+    .map((m) => ({ key: unwrapType(m.parameters[0].type), value: m.type }));
+  return signatures.length ? { keys: signatures.map((x) => x.key), signatures } : null;
+}
+
+/** The key types of a declared table type, empty when the type is no table type (tableTypeOf). */
+function tableKeyTypes(type, resolve = null) {
+  return tableTypeOf(type, resolve)?.keys ?? [];
+}
+
+/** The value type a table gives one member (cinatra#5481, stage 7), or null: a member named by a
+ *  number (`0: ...`, `"0": ...`) takes the value of a `number` index signature when the table has one;
+ *  any member takes the value of the first signature whose key type is no `number` and no `symbol`
+ *  (a `string` key, an identity type, a union, `PropertyKey`), as TypeScript itself pairs them. */
+function memberValueType(table, member) {
+  const kindOf = (t) => unwrapType(t)?.kind;
+  const name = member.name;
+  const numeric = !!name && (ts.isNumericLiteral(name) || (ts.isStringLiteral(name) && /^(?:0|[1-9]\d*)$/.test(name.text)));
+  if (numeric) {
+    const n = table.signatures.find((x) => kindOf(x.key) === ts.SyntaxKind.NumberKeyword);
+    if (n) return n.value;
+  }
+  const s = table.signatures.find((x) => kindOf(x.key) !== ts.SyntaxKind.NumberKeyword && kindOf(x.key) !== ts.SyntaxKind.SymbolKeyword);
+  return s ? s.value : null;
+}
+
+/** True when a table's key type admits an extension's identity: `string`, or a named type whose last
+ *  name ends with one of IDENTITY_NAME_ENDINGS (case ignored: `LlmProvider`, `ConnectorId`), or a
+ *  union that holds one of these; also the global `PropertyKey` (stage 7). A key type of any other
+ *  name (a union core declares for its own
+ *  values, such as a share network or a host port name) is core's own vocabulary and is not read. */
+function isIdentityKeyType(type) {
+  const t = unwrapType(type);
+  if (!t) return false;
+  if (t.kind === ts.SyntaxKind.StringKeyword) return true;
+  if (ts.isUnionTypeNode(t)) return t.types.some(isIdentityKeyType);
+  if (ts.isTypeReferenceNode(t)) {
+    const name = ts.isIdentifier(t.typeName) ? t.typeName.text : t.typeName.right.text;
+    // cinatra#5481, stage 7: the global `PropertyKey` is `string | number | symbol`.
+    if (ts.isIdentifier(t.typeName) && name === "PropertyKey") return true;
+    const lower = name.toLowerCase();
+    return IDENTITY_NAME_ENDINGS.some((e) => lower.endsWith(e));
+  }
+  return false;
+}
+
+/** The object literal an expression holds (cinatra#5481, stage 6), read down through parentheses, `!`,
+ *  `as T`, `satisfies T`, `<T>` and an `Object.freeze(...)` call, with the types declared on the way
+ *  (`as const` declares none), innermost first; null when the expression holds no object literal. */
+function heldObjectLiteral(expr, types) {
+  const n = expr;
+  if (!n) return null;
+  if (ts.isObjectLiteralExpression(n)) return { object: n, types };
+  if (ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n)) return heldObjectLiteral(n.expression, types);
+  if (ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n)) {
+    const isConst = ts.isTypeReferenceNode(n.type) && ts.isIdentifier(n.type.typeName) && n.type.typeName.text === "const";
+    return heldObjectLiteral(n.expression, isConst ? types : [n.type, ...types]);
+  }
+  if (ts.isCallExpression(n) && n.arguments.length >= 1) {
+    const callee = unwrap(n.expression);
+    const owner = ts.isPropertyAccessExpression(callee) ? unwrap(callee.expression) : null;
+    if (owner && ts.isIdentifier(owner) && owner.text === "Object" && callee.name.text === "freeze") return heldObjectLiteral(n.arguments[0], types);
+  }
+  return null;
+}
+
+/** Where each object literal of a file stands (cinatra#5481, stage 6), as a Map from the literal to
+ *  `{ types, name, decl }`: the types declared on it (heldObjectLiteral; the type of the declaration it
+ *  initializes comes last), the name of that declaration (`const NAME = ...`, a class property
+ *  `NAME = ...` or `#NAME = ...`), else null, and that declaration node, else null. A literal under
+ *  `as`, `satisfies` or `<T>` that initializes no declaration gets those types and no name. A literal
+ *  held by anything else (an argument, a return value, a member of another object) is not in the map,
+ *  with one exception (stage 7): the value of a member of a placed object whose declared table type
+ *  gives that member a value type (tableTypeOf, memberValueType: the index signature that matches the
+ *  member's key kind) is placed with that value type and the outer object's name, so the inner table of
+ *  `Record<string, Record<string, V>>` is read as a table too. */
+function objectLiteralPlaces(sf, resolve = null) {
+  const places = new Map();
+  walk(sf, (n) => {
+    if (ts.isObjectLiteralExpression(n) && places.has(n)) {
+      const { types, name } = places.get(n);
+      const table = types.map((t) => tableTypeOf(t, resolve)).find((x) => x !== null);
+      if (!table) return;
+      for (const m of n.properties) {
+        if (!ts.isPropertyAssignment(m)) continue;
+        const value = memberValueType(table, m);
+        if (!value) continue;
+        const held = heldObjectLiteral(m.initializer, [value]);
+        if (held && !places.has(held.object)) places.set(held.object, { types: held.types, name, decl: null });
+      }
+    } else if ((ts.isVariableDeclaration(n) || ts.isPropertyDeclaration(n)) && n.initializer) {
+      const held = heldObjectLiteral(n.initializer, n.type ? [n.type] : []);
+      const named = ts.isIdentifier(n.name) || ts.isPrivateIdentifier(n.name);
+      if (held && !places.has(held.object)) places.set(held.object, { types: held.types, name: named ? n.name.text : null, decl: named ? n : null });
+    } else if (ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n)) {
+      const held = heldObjectLiteral(n, []);
+      if (held && !places.has(held.object)) places.set(held.object, { types: held.types, name: null, decl: null });
+    }
+  });
+  return places;
+}
+
+/** The declarations a file reads by a computed key that is no string and no tag operand
+ *  (cinatra#5481, stage 6), as a Set of `<start>:<end>` of each declaration node. The receiver is a
+ *  name (`NAME[id]`, also `?.[`) or a property of `this` (`this.table[id]`, `this.#table[id]`), and it
+ *  is resolved to its declaration by the TypeScript checker over this file alone, so a parameter or
+ *  local that shadows a table's name reads that parameter or local, and `this.table` reads the property
+ *  of the class `this` stands for (not inside a nested `function`). */
+function lookedUpDeclarations(file, text) {
+  const { sf, checker } = singleFileChecker(file, text);
+  const out = new Set();
+  walk(sf, (n) => {
+    if (!ts.isElementAccessExpression(n)) return;
+    if (stringValue(n.argumentExpression) !== null || isTagOperand(n.argumentExpression)) return;
+    const receiver = unwrap(n.expression);
+    let at = null;
+    if (ts.isIdentifier(receiver)) at = receiver;
+    else if (ts.isPropertyAccessExpression(receiver) && unwrap(receiver.expression).kind === ts.SyntaxKind.ThisKeyword) at = receiver.name;
+    if (!at) return;
+    const symbol = checker.getSymbolAtLocation(at);
+    for (const d of symbol?.declarations ?? []) out.add(`${d.getStart(sf)}:${d.end}`);
+  });
+  return out;
+}
+
+/** One vendor short name as a key of an object literal that is a lookup table, in a core product file
+ *  of any source kind (cinatra#5481, stage 6). Read with the TypeScript parser, in the files the leaf
+ *  rule reads. A key is a written key (memberKey: a property, a shorthand, a method, a getter or a
+ *  setter, named by an identifier, a string or a bracketed string) equal to a short name of `vendors`
+ *  (deriveVendorShortNames). The object is a lookup table at one of two positions:
+ *  - DECLARED: a type declared on the object (objectLiteralPlaces: `as`, `satisfies`, `<T>`, or the type
+ *    of the `const` or class property it initializes, also through `Object.freeze(...)`) is a table type
+ *    (tableKeyTypes: `Record<K, V>` or any index signature, also inside `Readonly`, `Partial`, `Required`,
+ *    and from stage 7 through a table type name of this file in its own scope, `type M = Record<string, V>`,
+ *    resolved by the checker over the file alone, so an imported name is no same-file table)
+ *    whose key type admits an extension's identity (isIdentityKeyType: `string`, `PropertyKey`, or a type
+ *    named like an identity, `LlmProvider`). `<name> vs <table> (object key)`, where the table is the
+ *    declared name, else the declared type. From stage 7 an object that is the value of a member of such
+ *    a declared table is read with the table's value type (an inner table of
+ *    `Record<string, Record<string, V>>`), named by the outer table.
+ *  - LOOKED UP: no table type is declared on the object, it initializes a `const` or class property
+ *    NAME, and the same file reads that declaration by a computed key that is no string and no tag
+ *    operand (isTagOperand), as `NAME[<key>]` or, for a class property, `this.NAME[<key>]` (also `?.[`;
+ *    lookedUpDeclarations resolves the receiver to its declaration, so a shadowing name reads its own). `<name> vs <NAME> (object key)`. A key that is one of the host port names
+ *    the SDK declares (`portNames`, loadHostPortNames) is not read here: an object of port builders is
+ *    looked up by port name.
+ *  Not read: an object that `pack-short-name-set-in-core` reports as a closed set (two or more short
+ *  names of two or more packs, shortNameSetMembers over `shortNames`), which stays with that rule; an
+ *  object whose declared key type is any other type (core's own vocabulary: `Record<ShareNetwork, V>`,
+ *  `Record<HostPortName, V>`); an object without a declared table type that is not looked up by a
+ *  computed key in its file (a value with named fields, such as the host context's ports).
+ *
+ *  Stated limits: an object returned or passed in place under a function's declared return or
+ *  parameter type, a table looked up in another file or through another name (an alias, another
+ *  object's property), a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
+ *  derived vendor set are not read. A table whose key type is named against its meaning takes a
+ *  disguise. A table type name imported from another file, or with type parameters, is not read through.
+ *  The type position is read by scanVendorTypePositions (stage 7). Next stage: the declared identity
+ *  property of cinatra#5481. */
+export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(), shortNames = new Map() }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  // The declarations this file reads by a computed key that is no string and no tag operand, resolved
+  // only when an object without a declared table type needs them.
+  let lookedUp = null;
+  const resolve = tableTypeResolver(file, text, sf);
+  const places = objectLiteralPlaces(sf, resolve);
+  const out = [];
+  const counts = new Map();
+  walk(sf, (n) => {
+    if (!ts.isObjectLiteralExpression(n) || !places.has(n)) return;
+    const keys = n.properties.map(memberKey);
+    if (!keys.some((k) => k !== null && vendors.has(k))) return;
+    if (shortNameSetMembers(keys, shortNames)) return;
+    const { types, name, decl } = places.get(n);
+    const declared = types.find((t) => tableKeyTypes(t, resolve).length > 0);
+    let table = null;
+    let lookup = false;
+    if (declared) {
+      if (!tableKeyTypes(declared, resolve).some(isIdentityKeyType)) return;
+      table = name ?? declared.getText(sf);
+    } else if (decl !== null && (lookedUp ??= lookedUpDeclarations(file, text)).has(`${decl.getStart(sf)}:${decl.end}`)) {
+      table = name;
+      lookup = true;
+    } else return;
+    n.properties.forEach((member, i) => {
+      const key = keys[i];
+      if (key === null || !vendors.has(key) || (lookup && portNames.has(key))) return;
+      out.push(
+        finding(
+          VENDOR_KEY_RULE,
+          file,
+          sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1,
+          occurrenceDetail(counts, VENDOR_KEY_RULE, `${key} vs ${table.split(/\s+/).join("")} (object key)`),
+          `core keys a lookup table by the short name of the vendor extension ${vendors.get(key).packages.join(", ")}; behaviour follows a declaration, never one extension's name`,
+        ),
+      );
+    });
+  });
+  return out;
+}
+
+/** `vendor-short-name-type-in-core` (cinatra#5481, stage 7): one vendor short name in a type
+ *  position that picks or names one extension's entry. Its own rule id for the reason of the stages
+ *  before it: the base guard never lets a rule it already ratchets gain an entry, so this reading is
+ *  seeded once and then only shrinks. */
+export const VENDOR_TYPE_RULE = "vendor-short-name-type-in-core";
+
+/** The JavaScript source kinds, whose types are JSDoc type expressions (cinatra#5481, stage 7). */
+const JS_FILE_RE = /\.[cm]?jsx?$/;
+
+/** The utility types whose second type argument picks members or keys: `Pick<T, K>`, `Omit<T, K>`,
+ *  `Extract<T, U>`, `Exclude<T, U>`. */
+const PICKING_UTILITY_TYPES = new Set(["Pick", "Omit", "Extract", "Exclude"]);
+
+/** The string members of a literal type (cinatra#5481, stage 7), after parentheses: one string literal
+ *  type or template without a substitution gives its text, a union gives each member flattened through
+ *  parentheses and nested unions (null for a member that is no string literal type; a `null` or
+ *  `undefined` member is left out), anything else gives an empty list. */
+function literalTypeValues(type) {
+  const t = unwrapType(type);
+  if (!t) return [];
+  if (ts.isUnionTypeNode(t)) return t.types.filter((m) => !isNullishType(m)).flatMap((m) => (ts.isUnionTypeNode(unwrapType(m)) ? literalTypeValues(m) : [literalTypeValue(m)]));
+  const v = literalTypeValue(t);
+  return v === null ? [] : [v];
+}
+
+/** True for the type `null` or `undefined`: a union member that is no value of the set. */
+function isNullishType(type) {
+  const t = unwrapType(type);
+  return !!t && (t.kind === ts.SyntaxKind.UndefinedKeyword || (ts.isLiteralTypeNode(t) && t.literal.kind === ts.SyntaxKind.NullKeyword));
+}
+
+function literalTypeValue(type) {
+  const t = unwrapType(type);
+  return t && ts.isLiteralTypeNode(t) && (ts.isStringLiteral(t.literal) || ts.isNoSubstitutionTemplateLiteral(t.literal)) ? t.literal.text : null;
+}
+
+/** One vendor short name in a type position of a core product file of any source kind (cinatra#5481,
+ *  stage 7). Read with the TypeScript parser, in the files the leaf rule reads: a string literal type
+ *  (a string or a template without a substitution, also as a member of a union, through parentheses)
+ *  equal to a short name of `vendors` (deriveVendorShortNames), at four positions:
+ *  - the index of an INDEXED ACCESS TYPE, `T["<name>"]`, `<name> vs <T> (indexed access type)`;
+ *  - the extends type of a CONDITIONAL TYPE, `P extends "<name>" ? A : B`,
+ *    `<name> vs <P> (conditional type)`;
+ *  - the second type argument of a picking utility type (PICKING_UTILITY_TYPES: `Pick`, `Omit`,
+ *    `Extract`, `Exclude`), `<name> vs <first argument> (<utility> type argument)`;
+ *  - the declared type of a declaration whose name ends like an identity value (IDENTITY_NAME_ENDINGS,
+ *    case ignored: a property signature, a class property, a parameter, a variable, a type alias),
+ *    `provider: "<name>"`, `<name> vs <declared name> (identity type)`.
+ *  In a JavaScript file (`.js`, `.mjs`, `.cjs`, `.jsx`) the types are JSDoc type expressions, read at
+ *  the same positions (after the first review): the three picks anywhere in a JSDoc type, and the
+ *  identity position on `@param {T} name`, `@property {T} name`, `@typedef {T} Name` and `@type {T}` on
+ *  a declaration of one name. A JSDoc comment in a TypeScript file declares no type and is not read.
+ *  Not read: a short name that is also a host port name the SDK declares (`portNames`,
+ *  loadHostPortNames): `ExtensionHostContext["<port>"]` picks a port of the host's own port set, as in
+ *  the stages before; a union that `pack-short-name-set-in-core` reports as a closed set (two or more
+ *  short names of two or more packs, shortNameSetMembers over `shortNames`), which stays with that
+ *  rule; a short name as one member of a union anywhere else (a set member, not a pick: core's own
+ *  vocabulary such as the share networks or an install source kind holds one); a declaration whose
+ *  name does not end like an identity value (a tag such as `source: "<name>"`).
+ *
+ *  Stated limits: a type argument of any other generic type or of a call (`port<"<name>">()`), a type
+ *  predicate (`x is "<name>"`), a mapped type over a literal key, a template literal type with a
+ *  substitution, a literal type reached through another type name, and names outside the derived
+ *  vendor set are not read. An identity value declared under a name that does not end like one takes
+ *  a disguise. */
+export function scanVendorTypePositions({ file, text, vendors, portNames = new Set(), shortNames = new Map() }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const counts = new Map();
+  const read = (type, operand, node, position) => {
+    const values = literalTypeValues(type);
+    if (shortNameSetMembers(values, shortNames)) return;
+    for (const name of new Set(values.filter((v) => v !== null && vendors.has(v) && !portNames.has(v)))) {
+      out.push(
+        finding(
+          VENDOR_TYPE_RULE,
+          file,
+          sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+          occurrenceDetail(counts, VENDOR_TYPE_RULE, `${name} vs ${operand.split(/\s+/).join("")} (${position})`),
+          `a core type picks the vendor extension ${vendors.get(name).packages.join(", ")} by its short name; behaviour follows a declaration, never one extension's name`,
+        ),
+      );
+    }
+  };
+  // The identity position: a declared name that ends like an identity value and a type whose members
+  // other than `null` and `undefined` are all short names. A union member is read only as part of a pick,
+  // so a union here gives a finding only for a declaration that holds no other member than short names.
+  const readIdentity = (type, declared, node) => {
+    if (!type || !declared) return;
+    const lower = declared.toLowerCase();
+    if (!IDENTITY_NAME_ENDINGS.some((e) => lower.endsWith(e))) return;
+    const values = literalTypeValues(type);
+    if (values.length === 0 || values.some((v) => v === null || !vendors.has(v))) return;
+    read(type, declared, node, "identity type");
+  };
+  // The three pick positions, in TypeScript type syntax and in a JSDoc type expression alike.
+  const readPick = (n) => {
+    if (ts.isIndexedAccessTypeNode(n)) {
+      read(n.indexType, n.objectType.getText(sf), n, "indexed access type");
+    } else if (ts.isConditionalTypeNode(n)) {
+      read(n.extendsType, n.checkType.getText(sf), n, "conditional type");
+    } else if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && PICKING_UTILITY_TYPES.has(n.typeName.text) && n.typeArguments?.length === 2) {
+      read(n.typeArguments[1], n.typeArguments[0].getText(sf), n, `${n.typeName.text} type argument`);
+    } else return false;
+    return true;
+  };
+  // A JSDoc tag in a JavaScript file, the identity position: `@param {T} name`, `@property {T} name`,
+  // `@typedef {T} Name`, and `@type {T}` on a declaration of one name.
+  const nameText = (name) =>
+    !name ? null : ts.isIdentifier(name) || ts.isPrivateIdentifier(name) || ts.isStringLiteral(name) ? name.text : ts.isQualifiedName(name) ? name.right.text : null;
+  const readJsDocIdentity = (tag, host) => {
+    if (ts.isJSDocParameterTag(tag) || ts.isJSDocPropertyTag(tag)) {
+      readIdentity(tag.typeExpression?.type, nameText(tag.name), tag);
+    } else if (ts.isJSDocTypedefTag(tag) && tag.typeExpression && ts.isJSDocTypeExpression(tag.typeExpression)) {
+      readIdentity(tag.typeExpression.type, nameText(tag.name), tag);
+    } else if (ts.isJSDocTypeTag(tag)) {
+      const decls = ts.isVariableStatement(host) ? host.declarationList.declarations : [host];
+      if (decls.length === 1) readIdentity(tag.typeExpression?.type, nameText(decls[0].name), tag);
+    }
+  };
+  const jsFile = JS_FILE_RE.test(file);
+  walk(sf, (n) => {
+    // cinatra#5481, stage 7, after the first review: in a JavaScript file the types are JSDoc type
+    // expressions, read at the same four positions. A JSDoc comment in a TypeScript file declares no
+    // type there and is not read.
+    if (jsFile && n.jsDoc) {
+      for (const doc of n.jsDoc) {
+        walk(doc, (j) => {
+          if (!readPick(j)) readJsDocIdentity(j, n);
+        });
+      }
+    }
+    if (readPick(n)) return;
+    if (
+      (ts.isPropertySignature(n) || ts.isPropertyDeclaration(n) || ts.isParameter(n) || ts.isVariableDeclaration(n) || ts.isTypeAliasDeclaration(n)) &&
+      n.type &&
+      (ts.isIdentifier(n.name) || ts.isPrivateIdentifier(n.name) || ts.isStringLiteral(n.name))
+    ) {
+      readIdentity(n.type, n.name.text, n);
+    }
+  });
+  return out;
+}
+
 /** `pack-skill-name-set-in-core` (cinatra#5512): a closed set, read as `pack-short-name-set-in-core`
  *  reads it, that the rule above did not report and whose names, with the capability skill names added
  *  (manifestSkillNames) and each name's owning packs, are two or more and belong to two or more
@@ -4873,6 +5320,10 @@ export const KNOWN_RULES = new Set([
   "vendor-short-name-includes-in-core",
   // cinatra#5481, stage 5: one vendor short name in a .has, .indexOf or .some lookup.
   "vendor-short-name-call-in-core",
+  // cinatra#5481, stage 6: one vendor short name as a key of an object literal that is a lookup table.
+  "vendor-short-name-key-in-core",
+  // cinatra#5481, stage 7: one vendor short name in a type position that picks one extension's entry.
+  "vendor-short-name-type-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -5142,6 +5593,8 @@ export function scanRepository({
       if (vendors) findings.push(...scanVendorLookups({ file, text, vendors, shortNames }));
       if (vendors) findings.push(...scanVendorIncludesArguments({ file, text, vendors }));
       if (vendors) findings.push(...scanVendorCallLookups({ file, text, vendors, portNames, shortNames }));
+      if (vendors) findings.push(...scanVendorObjectKeys({ file, text, vendors, portNames, shortNames }));
+      if (vendors) findings.push(...scanVendorTypePositions({ file, text, vendors, portNames, shortNames }));
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });

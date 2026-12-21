@@ -115,6 +115,8 @@ import {
 } from "./review-gate-card";
 import { ensureOrCheckRunNameAction } from "./run-name-actions";
 import { approveReviewTask } from "./hitl-actions";
+// cinatra#6267: the one mount of a paused step's A2UI choice surface.
+import { GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
 import { GateContinueHoldContext, RendererFloorReportContext, SchemaOnlyFloorRenderer, useGateRendererFloor } from "./schema-field-renderer";
 // Wrap the legacy `userResponse` text with the WayFlow `user_envelope`
 // shape when paperclip attachments are pending. Refs persist attachments
@@ -567,11 +569,12 @@ function setupGateIdentity(gate: {
 // The same control the HITL screen card draws for the same moment — the same
 // anchor `data-action="submit-hitl-screen"`, the same copy and the same
 // chrome — drawn HERE rather than imported from `agent-hitl-screen-card`.
-// WHY IT IS NOT THE IMPORT: this panel is reachable from locked server route
-// entries, and importing that card pulls its whole first-party graph (the
-// lifecycle-card runtime, the screen actions, the result renderers) onto
-// `/api/a2a`, `/api/llm-bridge` and `/api/mcp` — +8 modules over each route's
-// dev-perf ceiling, which `scripts/audit/route-graph-ratchet.mjs` refuses. The
+// WHY IT WAS NOT THE IMPORT: this panel was reachable from locked server route
+// entries through the package's bare barrel, and importing that card pulled its
+// first-party graph onto `/api/a2a`, `/api/llm-bridge` and `/api/mcp`, which
+// `scripts/audit/route-graph-ratchet.mjs` refuses. The barrel no longer
+// re-exports this panel (cinatra#6267), and the panel imports the card's step
+// surface mount; this control was left as it is. The
 // send itself is not restated: the press below runs the one submit core this
 // surface's own change road uses, exactly as the card's control runs the
 // card's.
@@ -697,9 +700,12 @@ function HitlApprovalCard({
   onApprovalSubmitted,
   onSetupAnswerAccepted,
   embedMode = false,
+  surfaces,
 }: {
   interruptContext: InterruptCtx;
   runId: string;
+  /** The run's A2UI surfaces by surface id (the stream's `a2uiSurfaces`). */
+  surfaces?: Readonly<Record<string, unknown>>;
   /** May this person type in the run's prompt window (cinatra#2933)? */
   canRespondInWindow?: boolean;
   inputParams: Record<string, unknown> | undefined;
@@ -1161,6 +1167,36 @@ function HitlApprovalCard({
     }
   };
 
+  // A STEP THAT DECLARES A CHOICE (cinatra#6267): the surface the run published
+  // for this step is drawn by the shared mount in place of the fields and their
+  // Continue, and its answer goes through the same approval as the Continue.
+  const gateSurface = selectGateSurface({ runId, gate: interruptContext, surfaces });
+  const sendGateSurfaceAnswer = async (send: GateSurfaceSend) => {
+    if (!(await checkRunName())) return;
+    onApproved?.();
+    setIsApproving(true);
+    const schema = interruptContext.schema as Record<string, unknown> | undefined;
+    try {
+      const outcome = await approveReviewTask(interruptContext.reviewTaskId, send.payload, undefined, schema);
+      if (!outcome.ok) {
+        onApproveRejected?.();
+        setGateBlocked(outcome.blocked);
+        return;
+      }
+      if (send.clearAttachmentsOnSuccess) pendingAttachmentsRef.current = [];
+      onApprovalSubmitted?.(send.payload, schema, interruptContext.xRenderer);
+    } catch (err) {
+      if (isAlreadyResolvedError(err instanceof Error ? err.message : "unknown")) {
+        onApprovalSubmitted?.(send.payload, schema, interruptContext.xRenderer);
+      } else {
+        onApproveRejected?.();
+        toast.error("Could not continue this run.");
+      }
+    } finally {
+      setIsApproving(false);
+    }
+  };
+
   const RendererComponent = entry?.renderer;
   // Generic step-confirmation interrupts (no custom xRenderer, object schema with only
   // { approved: boolean }) must bypass the schema-field-fallback renderer: its text-input
@@ -1490,7 +1526,15 @@ function HitlApprovalCard({
     onSubmit: handlePromptSubmit,
   });
 
-  const cardBody = (
+  const cardBody = gateSurface !== undefined ? (
+    <GateSurfaceMount
+      surface={gateSurface}
+      gate={interruptContext}
+      submitting={isApproving}
+      readPendingAttachments={() => pendingAttachmentsRef.current}
+      onSend={sendGateSurfaceAnswer}
+    />
+  ) : (
     <>
         {/* The renderer reports this gate's validity as its own. */}
         {RendererComponent && !isGenericObjectSchema && !fallbackGateIsMalformed ? (
@@ -3367,6 +3411,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
         canRespondInWindow={canRespondInWindow}
         interruptContext={effectiveInterruptContext}
         runId={runId}
+        surfaces={stream.a2uiSurfaces}
         inputParams={inputParams}
         isLastStep={isLastHitlStep}
         isFirstStep={isFirstHitlStep}

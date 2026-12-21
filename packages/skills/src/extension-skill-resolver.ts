@@ -61,7 +61,7 @@ import {
 export type SkillRegistration = { packageName: string; skillId: string };
 
 /**
- * The FIVE injectable successor packages of the retired
+ * The FOUR injectable chat successor packages of the retired
  * `@cinatra-ai/assistant-skills` pack (cinatra#2090 S3 fold). Their bundles
  * register under the `@cinatra-ai/chat:` namespace so they stay consistent
  * with the runner's chat skill-ids and the auth-policy carve-out (which
@@ -73,8 +73,11 @@ export type SkillRegistration = { packageName: string; skillId: string };
  * a foreign package mint privileged `@cinatra-ai/chat:chat-*` ids just by
  * sitting in a directory with the right name; membership therefore requires
  * BOTH the canonical dir basename AND the manifest `name` equal to that
- * basename under the first-party vendor scope — i.e. exactly the five
- * (`@cinatra-ai/<dir>`, `<dir>`) pairs, nothing wider. Expressed as
+ * basename under the first-party vendor scope — i.e. exactly the four
+ * (`@cinatra-ai/<dir>`, `<dir>`) pairs, nothing wider. The fifth fold
+ * successor, the extension-authoring skill, left this set with cinatra#6322:
+ * it is no longer a chat skill but the drafting knowledge the author agent
+ * declares as its dependency, so it registers under its own scoped name. Expressed as
  * dir-basename + scope-equality (not literal scoped names) per the
  * instance-coupling gate: core carries no extension package-name literal;
  * the semantics are the same exact-pair allowlist. The internal
@@ -84,7 +87,6 @@ export type SkillRegistration = { packageName: string; skillId: string };
  */
 const CHAT_NAMESPACE_DIR_BASENAMES: ReadonlySet<string> = new Set([
   "chat-assistant-core-skill",
-  "extension-authoring-skill",
   "automation-authoring-skill",
   "company-research-skill",
   "blog-content-skill",
@@ -92,7 +94,7 @@ const CHAT_NAMESPACE_DIR_BASENAMES: ReadonlySet<string> = new Set([
 const CHAT_NAMESPACE_VENDOR_SCOPE = "@cinatra-ai/";
 
 /**
- * Skill-ID derivation. The five injectable chat successor packages (exact
+ * Skill-ID derivation. The four injectable chat successor packages (exact
  * scoped-name allowlist above) register under the `@cinatra-ai/chat:`
  * namespace; every other skill package uses its own scoped name as the id
  * prefix.
@@ -1766,6 +1768,9 @@ export const RETIRED_CHAT_NAMESPACE_SKILL_IDS = [
   "@cinatra-ai/chat:create-campaign",
   "@cinatra-ai/chat:create-trigger",
   "@cinatra-ai/chat:chat-hitl-prompt-drive",
+  // cinatra#6322: the extension-authoring router left the chat. Its package now
+  // registers under its own scoped name, so the old chat-namespace row retires.
+  "@cinatra-ai/chat:chat-extension-authoring",
 ] as const;
 
 let retiredSupersededChatSkills: Promise<void> | null = null;
