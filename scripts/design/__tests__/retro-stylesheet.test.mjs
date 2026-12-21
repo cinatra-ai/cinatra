@@ -366,7 +366,7 @@ describe("the retro stylesheet", () => {
       );
     }
     expect(/--radius-lg:\s*([^;]+);/.exec(theme)?.[1]).toBe("var(--radius)");
-    expect(CSS).toMatch(/\[data-theme="retro"\]\s*\{\s*--retro-radius-scale:\s*1;\s*\}/);
+    expect(CSS).toMatch(/\[data-theme="retro"\]\s*\{\s*--retro-radius-scale:\s*1;[^}]*\}/);
   });
 
   it("a REMAP rule is one stock class on a slot, at the specificity of that class", () => {

@@ -77,56 +77,38 @@
   color: var(--primary-foreground);
 }
 
-/* Etched paired-line section divider.
+/* Section divider (cinatra#5875: the divider structure is a token).
    Used for major page-section dividers and dialog headers. Apply via
    `.divider-etched` (utility) or `<Separator data-major>` (component).
-   The `.divider-etched-after` variant paints the same paired-line as an
+   The `.divider-etched-after` variant paints the same divider as an
    `::after` pseudo-element for Dialog / AlertDialog headers where a child
-   Separator would force API changes across call sites. */
+   Separator would force API changes across call sites.
+
+   The rule names no pack. It reads three tokens, and a pack sets them:
+     --divider-size    the height of the divider
+     --divider-ground  the background colour
+     --divider-image   the background image
+   The fallback of each token is the stock shadcn hairline of the default
+   pack (`divider-style: hairline`): one line of `--line`, 1px high. The
+   retro pack sets the three tokens in the PACK rule of the retro stylesheet
+   (`divider-style: etched`): two 1px lines of `--line-strong` with a 5px
+   gap, 7px high, on no ground. These rules sit outside the cascade layers,
+   so they win over the utilities they replace (`bg-border`, `h-px`). */
 .divider-etched-after::after {
   content: "";
   display: block;
-  height: 7px;
+  height: var(--divider-size, 1px);
   margin-top: 1rem;
-  background:
-    linear-gradient(to bottom,
-      var(--line-strong) 0,
-      var(--line-strong) 1px,
-      transparent 1px,
-      transparent 6px,
-      var(--line-strong) 6px,
-      var(--line-strong) 7px);
+  background-color: var(--divider-ground, var(--line));
+  background-image: var(--divider-image, none);
+  background-repeat: no-repeat;
 }
 .divider-etched {
   border: 0;
-  height: 7px;
-  background:
-    linear-gradient(to bottom,
-      var(--line-strong) 0,
-      var(--line-strong) 1px,
-      transparent 1px,
-      transparent 6px,
-      var(--line-strong) 6px,
-      var(--line-strong) 7px);
+  height: var(--divider-size, 1px);
+  background-color: var(--divider-ground, var(--line));
+  background-image: var(--divider-image, none);
   background-repeat: no-repeat;
-}
-
-/* THE NEUTRAL PACK'S DIVIDER (cinatra#4728). The neutral contract sets
-   `divider-style: hairline`: the etched paired line above is the retro look,
-   and the neutral pack draws the same divider as one hairline. The selector
-   matches every root that is not retro, so an unknown pack falls back to the
-   neutral rules as it falls back to the neutral tokens. These rules sit
-   outside the cascade layers, so they win over the utilities they replace.
-   The table needs no rule here: the table is the stock shadcn file, and the
-   alternate-row band of the retro pack is a rule of the retro stylesheet
-   (cinatra#5902). */
-:root:not([data-theme="retro"]) .divider-etched {
-  height: 1px;
-  background: var(--line);
-}
-:root:not([data-theme="retro"]) .divider-etched-after::after {
-  height: 1px;
-  background: var(--line);
 }
 
 /* Liner-notes utility.
