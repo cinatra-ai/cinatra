@@ -349,9 +349,23 @@ function excerpt(code, index) {
  * @returns {{kind:"drizzle"|"raw-sql", verb:string, token:string, line:number, text:string}[]}
  */
 export function scanSourceForDecisionWrites(source) {
+  return scanSourceForTableWrites(source, { tables: REVIEW_DECISION_TABLES, symbols: REVIEW_DECISION_SYMBOLS });
+}
+
+/**
+ * The same matcher over any set of tables: `tables` are the snake_case names,
+ * `symbols` their exported Drizzle symbols. The publish decision writer guard
+ * (scripts/audit/publish-decision-writer-gate.mjs, cinatra#6424) reads its own
+ * two tables through it, so both guards keep one reading of a write.
+ *
+ * @param {string} source raw file contents
+ * @param {{tables: string[], symbols: string[]}} set
+ * @returns {{kind:"drizzle"|"raw-sql", verb:string, token:string, line:number, text:string}[]}
+ */
+export function scanSourceForTableWrites(source, { tables, symbols: tableSymbols }) {
   const code = stripComments(source);
   const findings = [];
-  const symbols = resolveLocalSymbols(code);
+  const symbols = resolveLocalSymbols(code, tableSymbols);
 
   const drizzleRe = drizzlePattern(symbols);
   let m;
@@ -368,8 +382,8 @@ export function scanSourceForDecisionWrites(source) {
   // Raw SQL: the general write verbs, plus the writing direction of COPY.
   // Both share the target alternation, so groups are (verb, symbol, table).
   for (const rawRe of [
-    rawSqlPattern(REVIEW_DECISION_TABLES, symbols),
-    copyPattern(REVIEW_DECISION_TABLES, symbols),
+    rawSqlPattern(tables, symbols),
+    copyPattern(tables, symbols),
   ]) {
     while ((m = rawRe.exec(code)) !== null) {
       findings.push({
