@@ -93,7 +93,7 @@ describe("derivePalette: three brand inputs, pinned", () => {
           "--chart-1": "#a66900",
           "--primary": "#a66900",
           "--sidebar-accent": "#e6e3d7",
-          "--warning": "#deab5c",
+          "--warning": "#d2a868",
         },
         "shared": {},
       }
@@ -110,10 +110,10 @@ describe("derivePalette: three brand inputs, pinned", () => {
         },
         {
           "field": "accent",
-          "from": "#c79545",
+          "from": "#9c7434",
           "mode": "light",
-          "reason": "warning was 14.6 apart from the accent on the CIEDE2000 scale, the floor is 20; lightness moved from 0.70 to 0.77 on the same hue",
-          "to": "#deab5c",
+          "reason": "warning was 6.7 apart from the accent on the CIEDE2000 scale, the floor is 20; lightness moved from 0.59 to 0.76 on the same hue",
+          "to": "#d2a868",
           "token": "--warning",
         },
         {
