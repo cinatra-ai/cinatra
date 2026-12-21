@@ -6484,6 +6484,245 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
   });
 });
 
+// cinatra#5481, stage 7, the next stage of the object-key reading: a table type declared through a
+// name the file declares, `PropertyKey` as a key type, and an inner table that is the value of a
+// table's member. Made-up vendors only; on a tree without the reading every case fails by assertion.
+describe("core/extension border — vendor-short-name-key-in-core, stage 7", () => {
+  const RULE = "vendor-short-name-key-in-core";
+  type Vendor = { packages: string[]; host: string };
+  type Scan = (input: { file: string; text: string; vendors: Map<string, Vendor>; portNames?: Set<string> }) => Finding[];
+  const g = gate as unknown as { scanVendorObjectKeys?: Scan };
+  const VENDORS = new Map<string, Vendor>([["quill", { packages: ["@example-org/quill-connector"], host: "api.quill.dev" }]]);
+  const read = (text: string): string[] => {
+    if (!g.scanVendorObjectKeys) return ["not a function"];
+    return g.scanVendorObjectKeys({ file: "src/lib/x.ts", text, vendors: VENDORS }).map((f) => `${f.rule} ${f.line} ${f.detail}`);
+  };
+
+  it("reads a table type through a name the file declares, PropertyKey, and an inner table", () => {
+    const text = [
+      'type ShareNetwork = "quill" | "mail";',
+      "type Table = Readonly<Record<string, number>>;",
+      "interface ById { [connectorId: string]: number }",
+      "type Core = Record<ShareNetwork, number>;",
+      "type Generic<K extends string> = Record<K, number>;",
+      "export const A: Table = { quill: 1 };",
+      "export const B: ById = { quill: 1 };",
+      "export const C: Record<PropertyKey, number> = { quill: 1 };",
+      "export const D: Record<string, Record<string, number>> = { local: { quill: 1 } };",
+      "export const E: Record<string, Table> = { local: { quill: 1 } };",
+      "export const F = { local: { quill: 1 } } satisfies Record<string, Record<string, number>>;",
+      "export const G: Core = { quill: 1, mail: 2 };",
+      "export const H: Generic<string> = { quill: 1 };",
+      "export const I: Record<string, Record<ShareNetwork, number>> = { local: { quill: 1 } };",
+      "export const J: Record<string, { quill: number }> = { local: { quill: 1 } };",
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 6 quill vs A (object key)`,
+      `${RULE} 7 quill vs B (object key)`,
+      `${RULE} 8 quill vs C (object key)`,
+      `${RULE} 9 quill vs D (object key)`,
+      `${RULE} 10 quill vs E (object key)`,
+      `${RULE} 11 quill vs F (object key)`,
+    ]);
+  });
+
+  // After the first review: a type name is resolved to its own declaration in scope, and an imported
+  // name is no same-file table.
+  it("resolves a table type name in its own scope; an imported name is no same-file table", () => {
+    const text = [
+      'import type { Table } from "./elsewhere";',
+      "export const K: Table = { quill: 1 };",
+      "export function f() { type Table = Record<string, number>; const inner: Table = { quill: 1 }; return inner; }",
+      "type Dup = Record<string, number>;",
+      'namespace N { type ShareNetwork = "quill"; export type Dup = Record<ShareNetwork, number>; export const M: Dup = { quill: 1 }; }',
+      "export const L: Dup = { quill: 1 };",
+    ].join("\n");
+    expect(read(text)).toEqual([`${RULE} 3 quill vs inner (object key)`, `${RULE} 6 quill vs L (object key)`]);
+  });
+
+  // After the first review: each member of a table takes the value type of the index signature that
+  // matches its key kind (a number key the number signature, any other key the string one).
+  it("pairs each member with the index signature of its key kind", () => {
+    const text = [
+      "export const P: { [n: number]: Record<string, number>; [id: string]: { quill: number } } = {",
+      "  0: { quill: 1 },",
+      "  local: { quill: 2 },",
+      "};",
+      "export const Q: { [id: string]: Record<string, number>; [n: number]: { quill: number } } = {",
+      '  "0": { quill: 3 },',
+      "  local: { quill: 4 },",
+      "};",
+    ].join("\n");
+    expect(read(text)).toEqual([`${RULE} 2 quill vs P (object key)`, `${RULE} 7 quill vs Q (object key)`]);
+  });
+});
+
+// cinatra#5481, stage 7: `vendor-short-name-type-in-core` (a vendor short name in a type position that
+// picks or names one extension's entry, in a core file of any source kind). Made-up vendors and ports
+// only; on a tree without the reading every case fails by assertion.
+describe("core/extension border — vendor-short-name-type-in-core", () => {
+  const RULE = "vendor-short-name-type-in-core";
+  type Vendor = { packages: string[]; host: string };
+  type Scan = (input: {
+    file: string;
+    text: string;
+    vendors: Map<string, Vendor>;
+    portNames?: Set<string>;
+    shortNames?: Map<string, string[]>;
+  }) => Finding[];
+  const g = gate as unknown as { scanVendorTypePositions?: Scan };
+  const VENDORS = new Map<string, Vendor>([
+    ["quill", { packages: ["@example-org/quill-connector"], host: "api.quill.dev" }],
+    ["relay", { packages: ["@example-org/relay-connector"], host: "api.relay.dev" }],
+  ]);
+  // "relay" is a short name and, here, a host port name too.
+  const PORTS = new Set(["relay", "settings"]);
+  const read = (text: string, file = "src/lib/x.ts", shortNames?: Map<string, string[]>): string[] => {
+    if (!g.scanVendorTypePositions) return ["not a function"];
+    return g
+      .scanVendorTypePositions({ file, text, vendors: VENDORS, portNames: PORTS, ...(shortNames ? { shortNames } : {}) })
+      .map((f) => `${f.rule} ${f.line} ${f.detail}`);
+  };
+
+  it("refuses a short name that picks or names one extension's entry in a type position", () => {
+    const text = [
+      "type Ctx = { quill: number; relay: number; local: number };",
+      'export type A = Ctx["quill"];',
+      "export type B = Ctx[`quill`];",
+      'export type C = Ctx[("quill" | "local")];',
+      'export type D<P extends string> = P extends "quill" ? 1 : 0;',
+      'export type E = Pick<Ctx, "quill">;',
+      'export type F = Omit<Ctx, "quill" | "local">;',
+      'export type G = Extract<keyof Ctx, "quill">;',
+      'export type H = Exclude<keyof Ctx, "quill">;',
+      'export type Event = { provider: "quill"; source: string };',
+      'export class I { connectorId: "quill" | null = "quill"; }',
+      'export const j = (vendor: "quill") => vendor;',
+      'export const packageName: "quill" | undefined = undefined;',
+      'export type QuillProvider = "quill";',
+      'export type K = Ctx["quill"]["toFixed"];',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 2 quill vs Ctx (indexed access type)`,
+      `${RULE} 3 quill vs Ctx (indexed access type) (occurrence 2)`,
+      `${RULE} 4 quill vs Ctx (indexed access type) (occurrence 3)`,
+      `${RULE} 5 quill vs P (conditional type)`,
+      `${RULE} 6 quill vs Ctx (Pick type argument)`,
+      `${RULE} 7 quill vs Ctx (Omit type argument)`,
+      `${RULE} 8 quill vs keyofCtx (Extract type argument)`,
+      `${RULE} 9 quill vs keyofCtx (Exclude type argument)`,
+      `${RULE} 10 quill vs provider (identity type)`,
+      `${RULE} 11 quill vs connectorId (identity type)`,
+      `${RULE} 12 quill vs vendor (identity type)`,
+      `${RULE} 13 quill vs packageName (identity type)`,
+      `${RULE} 14 quill vs QuillProvider (identity type)`,
+      `${RULE} 15 quill vs Ctx (indexed access type) (occurrence 4)`,
+    ]);
+    // The same in every typed source kind.
+    for (const file of ["src/app/x/page.tsx", "src/lib/x.mts", "src/lib/x.cts"]) {
+      expect([file, ...read('export type A = { quill: 1 }["quill"];', file)]).toEqual([file, `${RULE} 1 quill vs {quill:1} (indexed access type)`]);
+    }
+  });
+
+  // After the first review: in a JavaScript file the types are JSDoc type expressions, read at the same
+  // four positions; a JSDoc comment in a TypeScript file declares no type and is not read.
+  it("reads the same positions in the JSDoc type expressions of a JavaScript file", () => {
+    const text = [
+      "/** @typedef {{ quill: number, relay: number, local: number }} Ctx */",
+      '/** @type {Ctx["quill"]} */',
+      "export const a = 1;",
+      '/** @type {Pick<Ctx, "quill">} */',
+      "export const b = { quill: 1 };",
+      '/** @param {"quill"} provider */',
+      "export function c(provider) { return provider; }",
+      '/** @typedef {"quill"} QuillVendor */',
+      "/**",
+      " * @typedef {Object} Event",
+      ' * @property {"quill"} connectorId',
+      ' * @property {"quill"} source',
+      " */",
+      '/** @type {"quill" | null} */',
+      "export const packageName = null;",
+      '/** @type {Ctx["relay"]} */',
+      "export const d = 1;",
+    ].join("\n");
+    const lines = [
+      `${RULE} 2 quill vs Ctx (indexed access type)`,
+      `${RULE} 4 quill vs Ctx (Pick type argument)`,
+      `${RULE} 6 quill vs provider (identity type)`,
+      `${RULE} 8 quill vs QuillVendor (identity type)`,
+      `${RULE} 11 quill vs connectorId (identity type)`,
+      `${RULE} 14 quill vs packageName (identity type)`,
+    ];
+    for (const file of ["src/lib/x.js", "src/lib/x.mjs", "src/lib/x.cjs", "src/app/x/page.jsx"]) {
+      expect([file, ...read(text, file)]).toEqual([file, ...lines]);
+    }
+    expect(read(text, "src/lib/x.ts")).toEqual([]);
+  });
+
+  it("passes the neighbours: port names, set members, tags, other generic types, comments and strings, closed sets", () => {
+    const text = [
+      "type Ctx = { quill: number; relay: number; local: number };",
+      'export type A = Ctx["relay"];',
+      'export type B<P extends string> = P extends "relay" ? 1 : 0;',
+      'export type C = Ctx["local"];',
+      'export type S = "quill" | "zip";',
+      'export type T = { source: "quill"; provider: "quill" | "local"; kind: "quill" };',
+      'export type U = Record<"quill", number>;',
+      'export type V = Set<"quill">;',
+      'export const w = (x: unknown): x is "quill" => typeof x === "string";',
+      '// export type X = Ctx["quill"];',
+      "export const y = 'export type Y = Ctx[\"quill\"];';",
+      "export type Z<N extends string> = Ctx[`${N}quill` & keyof Ctx];",
+      'export const provider = "quill";',
+      "export type M = { [K in \"quill\"]: number };",
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+    // A union of two or more short names of two or more packs stays with its rule.
+    const shortNames = new Map([["quill", ["@example-org/quill-connector"]], ["relay", ["@example-org/relay-connector"]]]);
+    const set = 'export type P = { provider: "quill" | "relay" };\nexport type Q = Ctx["quill" | "relay"];';
+    expect(read(set, "src/lib/x.ts", shortNames)).toEqual([]);
+    // Without that rule's reading, the port name is still left out and the other name is read.
+    expect(read(set)).toEqual([`${RULE} 1 quill vs provider (identity type)`, `${RULE} 2 quill vs Ctx (indexed access type)`]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/x.ts::quill vs Ctx (indexed access type)";
+    const e = (key: string) => ({ rule: RULE, key, reason: "a standing test recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then a new row is refused", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [], [e(KEY)]);
+      expect(grew.ok).toBe(false);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY}`]);
+    });
+
+    it("the real tree: the ledger lists the rule and records exactly its findings, each with its removing issue", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const key = (f: Finding) => `${f.file}::${f.detail}`;
+      const found = r.findings.filter((f) => f.rule === RULE).map(key).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(RULE);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+ removes it\.$/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
+    }, 60_000);
+  });
+});
+
 // cinatra#5360, stage 1: `pack-identity-outside-product-roots`. The identity readings, unchanged, also
 // read the root code files (next.config.*, vitest.config.* and the rest), the code files under
 // migrations/core/ and the JSON files under docker/. On a tree without the reading every case fails by
