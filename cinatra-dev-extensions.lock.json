@@ -15,7 +15,7 @@
     {
       "packageName": "@cinatra-ai/apollo-connector",
       "repo": "cinatra-ai/apollo-connector",
-      "resolvedSha": "783005ee5e2cfb629b3bcccacc6755f7d81f7836"
+      "resolvedSha": "9ecee398f8babf66d252d7fe83273fe05d37d25f"
     },
     {
       "packageName": "@cinatra-ai/apollo-prospecting-agent",
@@ -25,7 +25,7 @@
     {
       "packageName": "@cinatra-ai/blog-connector",
       "repo": "cinatra-ai/blog-connector",
-      "resolvedSha": "d4098fd32632f3c7f8f4aeab08d64ed17f949134"
+      "resolvedSha": "b5a57e7418eadd71ee32ce32bb4380fc2d577cd1"
     },
     {
       "packageName": "@cinatra-ai/blog-draft-writer-agent",

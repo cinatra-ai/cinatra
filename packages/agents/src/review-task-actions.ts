@@ -1342,7 +1342,11 @@ export type PreparedWayflowResume = {
 export async function prepareWayflowResume(
   runId: string,
   agentUrl: string,
-  options: { publishDecisionId?: string } = {},
+  options: {
+    publishDecisionId?: string;
+    /** cinatra#6532: the attempt the caller drives; the mint refuses unless the run still runs under it. */
+    claimed?: { executionAttemptId: string };
+  } = {},
 ): Promise<PreparedWayflowResume> {
   // Dynamic imports avoid a circular dep at module load time (review-task-actions
   // is imported by actions.ts, re-exported from index.ts; @cinatra-ai/a2a pulls in
@@ -1356,7 +1360,7 @@ export async function prepareWayflowResume(
     fetchImpl: createWayflowFetch(),
   });
   const { mintResumeRunTokenMetadata } = await import("./wayflow-run-token-carrier");
-  const metadata = await mintResumeRunTokenMetadata(runId);
+  const metadata = await mintResumeRunTokenMetadata(runId, ...(options.claimed ? ([options.claimed] as const) : ([] as const)));
   // cinatra#3745: a publish release names the decision it released, so the runtime can sign the calls of that visit
   // with it (the s3 value beside the source-bound pair). Any other resume carries what the mint read (cinatra#6042): the
   // same decision while no publishing call was started under it, else none.
@@ -1388,8 +1392,25 @@ export async function sendWayflowResume(args: {
   onDispatch?: () => void;
 }) {
   const { run, contextId, text, authority, prepared, pauseClaimToken } = args;
-  const { client } = prepared;
   args.onDispatch?.();
+  const task = await sendPreparedWayflowAnswer({ prepared, contextId, text });
+  // The task goes through the canonical handler, never an unconditional move to
+  // `running`, so a multi-gate flow parks again at its next gate. `fromStatus` is
+  // `running` because the caller's fence moved the row off `pending_approval`.
+  const { handleResumedLegTaskState } = await import("./execution");
+  await handleResumedLegTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken, resumed: args.resumed });
+  return task;
+}
+
+/**
+ * The one send of a prepared WayFlow resume: a blocking send of `text` into the run's held context with the prepared
+ * client, credential and message id, then the wait until the answer is terminal (`awaitContinueTaskOutcome`). The shared
+ * resume above uses it, and so does the first dispatch's pass of a declared review step that a person's policy waives
+ * (cinatra#6532, execution.ts), which reads the run and the publish hold before it.
+ */
+export async function sendPreparedWayflowAnswer(args: { prepared: PreparedWayflowResume; contextId: string; text: string }) {
+  const { prepared, contextId, text } = args;
+  const { client } = prepared;
   const deadline = Date.now() + WAYFLOW_A2A_TIMEOUT_MS;
   const initialTask = await client.sendTask({
     message: {
@@ -1402,13 +1423,7 @@ export async function sendWayflowResume(args: {
     },
     configuration: { acceptedOutputModes: ["text"], blocking: true },
   }, { timeoutMs: Math.max(1, deadline - Date.now()) });
-  const task = await awaitContinueTaskOutcome(initialTask, client, contextId, deadline);
-  // The task goes through the canonical handler, never an unconditional move to
-  // `running`, so a multi-gate flow parks again at its next gate. `fromStatus` is
-  // `running` because the caller's fence moved the row off `pending_approval`.
-  const { handleResumedLegTaskState } = await import("./execution");
-  await handleResumedLegTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken, resumed: args.resumed });
-  return task;
+  return awaitContinueTaskOutcome(initialTask, client, contextId, deadline);
 }
 
 /** Internal: an accepted async reply is not yet a settled answer. */

@@ -17,7 +17,7 @@
  * had no counterpart over the review-decision tables, so a NEW parallel decision
  * writer would have passed CI unnoticed. This script is that counterpart.
  *
- * WHAT IT BANS: direct DML (INSERT / UPDATE / DELETE / TRUNCATE / COPY-INTO)
+ * WHAT IT BANS: direct DML (INSERT / UPDATE / DELETE / TRUNCATE / MERGE / COPY-INTO)
  * against the review-decision tables, from any module outside the allowlist
  * below:
  *
@@ -227,8 +227,10 @@ export const REVIEW_DECISION_SYMBOLS = [
 // `DELETE` is only a verb when followed by `FROM`, which is what keeps the
 // ubiquitous `REFERENCES artifact_review_gates(id) ON DELETE CASCADE` clean.
 // `COPY` is handled separately below because only `COPY <target> FROM` writes —
-// `COPY <target> TO` is an export, i.e. a read.
-const RAW_VERB = String.raw`INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?`;
+// `COPY <target> TO` is an export, i.e. a read. `MERGE INTO <target> USING ...`
+// (PostgreSQL 15+) inserts, updates or deletes rows of its target, so it is a
+// write like the others.
+const RAW_VERB = String.raw`INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?|MERGE\s+INTO`;
 
 // An optional schema qualifier in front of the table: a bare identifier, a
 // quoted identifier, or the repo's `"${schema}"` template interpolation, then a
@@ -349,9 +351,23 @@ function excerpt(code, index) {
  * @returns {{kind:"drizzle"|"raw-sql", verb:string, token:string, line:number, text:string}[]}
  */
 export function scanSourceForDecisionWrites(source) {
+  return scanSourceForTableWrites(source, { tables: REVIEW_DECISION_TABLES, symbols: REVIEW_DECISION_SYMBOLS });
+}
+
+/**
+ * The same matcher over any set of tables: `tables` are the snake_case names,
+ * `symbols` their exported Drizzle symbols. The publish decision writer guard
+ * (scripts/audit/publish-decision-writer-gate.mjs, cinatra#6424) reads its own
+ * two tables through it, so both guards keep one reading of a write.
+ *
+ * @param {string} source raw file contents
+ * @param {{tables: string[], symbols: string[]}} set
+ * @returns {{kind:"drizzle"|"raw-sql", verb:string, token:string, line:number, text:string}[]}
+ */
+export function scanSourceForTableWrites(source, { tables, symbols: tableSymbols }) {
   const code = stripComments(source);
   const findings = [];
-  const symbols = resolveLocalSymbols(code);
+  const symbols = resolveLocalSymbols(code, tableSymbols);
 
   const drizzleRe = drizzlePattern(symbols);
   let m;
@@ -368,8 +384,8 @@ export function scanSourceForDecisionWrites(source) {
   // Raw SQL: the general write verbs, plus the writing direction of COPY.
   // Both share the target alternation, so groups are (verb, symbol, table).
   for (const rawRe of [
-    rawSqlPattern(REVIEW_DECISION_TABLES, symbols),
-    copyPattern(REVIEW_DECISION_TABLES, symbols),
+    rawSqlPattern(tables, symbols),
+    copyPattern(tables, symbols),
   ]) {
     while ((m = rawRe.exec(code)) !== null) {
       findings.push({
@@ -378,6 +394,9 @@ export function scanSourceForDecisionWrites(source) {
         token: m[2] ?? m[3],
         line: lineOf(code, m.index),
         text: excerpt(code, m.index),
+        // The offset of the verb in the comment-stripped source (`stripComments`),
+        // so a caller can read the SQL around it.
+        index: m.index,
       });
     }
   }
