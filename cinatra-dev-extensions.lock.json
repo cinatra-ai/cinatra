@@ -240,7 +240,7 @@
     {
       "packageName": "@cinatra-ai/github-connector",
       "repo": "cinatra-ai/github-connector",
-      "resolvedSha": "36b05bc3c3bcb510decc798361c64f20658b2392"
+      "resolvedSha": "9cc2b12d3eb752934bfaead3255e70c5dfa63690"
     },
     {
       "packageName": "@cinatra-ai/gmail-connector",

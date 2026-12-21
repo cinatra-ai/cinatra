@@ -107,7 +107,13 @@ export type GitHubTreeClient = {
   rest: {
     repos: {
       get: (input: { owner: string; repo: string }) => Promise<{
-        data: { default_branch?: string | null; description?: string | null; html_url?: string | null };
+        data: {
+          default_branch?: string | null;
+          description?: string | null;
+          html_url?: string | null;
+          license?: { spdx_id?: string | null } | null;
+          owner?: { login?: string | null } | null;
+        };
       }>;
       getBranch: (input: { owner: string; repo: string; branch: string }) => Promise<{
         data: { commit: { sha?: string | null; commit?: { tree?: { sha?: string | null } } } };
