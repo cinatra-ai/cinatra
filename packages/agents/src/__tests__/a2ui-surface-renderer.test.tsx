@@ -180,7 +180,7 @@ describe("the list step's drawing (artifact review spec, section I: run-list-ste
       frame("updateComponents", {
         components: [
           { id: "root", component: "Column", children: ["title", "go"] },
-          { id: "title", component: "Text", text: "Heading", variant: "h2" },
+          { id: "title", component: "Text", text: "Heading", variant: "caption" },
           { id: "go", component: "Button", child: "go-label", action: { event: { name: "evt-go", context: {} } } },
           { id: "go-label", component: "Text", text: "Go" },
         ],
@@ -191,7 +191,7 @@ describe("the list step's drawing (artifact review spec, section I: run-list-ste
     expect(container.querySelector("[data-a2ui-question-row]")).toBeNull();
     expect(screen.queryByText(WAITING_ONE)).toBeNull();
     expect(screen.getByRole("button", { name: "Go" }).querySelector("svg")).toBeNull();
-    expect(screen.getByRole("heading", { level: 2, name: "Heading" })).toBeTruthy();
+    expect(screen.getByText("Heading").className).toContain("text-muted-foreground");
   });
 });
 
@@ -254,7 +254,7 @@ describe("what the reader refuses", () => {
     ["no frames", []],
     ["a frame that is no object", ["x"]],
     // red-first-pin: a component this stage does not draw
-    ["a component this stage does not draw", surfaceWith([{ id: "root", component: "Slider", value: { path: "/level" } }], { level: 1 })],
+    ["a component this stage does not draw", surfaceWith([{ id: "root", component: "Slider", value: { "@path": "/level" } }], { level: 1 })],
   ] as const) {
     it(`${name}: the product's line for a view that cannot be drawn, no exception`, async () => {
       const { container } = await draw(frames);
@@ -263,15 +263,15 @@ describe("what the reader refuses", () => {
   }
 
   it("a checkbox, now a component of the catalogue, is drawn instead of the line for a view that cannot be drawn", async () => {
-    const { container } = await draw(surfaceWith([{ id: "root", component: "CheckBox", label: "Keep the zorbel", value: { path: "/keep" } }], { keep: false }));
+    const { container } = await draw(surfaceWith([{ id: "root", component: "CheckBox", label: "Keep the zorbel", value: { "@path": "/keep" } }], { keep: false }));
     // red-first-pin: a checkbox, now a component of the catalogue
     expect(container.textContent, "the checkbox is drawn").not.toBe("This view could not be rendered");
     expect(screen.getByRole("checkbox", { name: "Keep the zorbel" })).toBeTruthy();
   });
 
   it("a date input, now a component of the catalogue, is drawn instead of the line for a view that cannot be drawn", async () => {
-    const { container } = await draw(surfaceWith([{ id: "root", component: "DateTimeInput", label: "Zorbel day", enableDate: true, value: { path: "/day" } }], { day: "" }));
-    // The red-first claim of the date input (#5904): its failure read "the date input is drawn".
+    const { container } = await draw(surfaceWith([{ id: "root", component: "DateTimeInput", label: "Zorbel day", enableDate: true, value: { "@path": "/day" } }], { day: "" }));
+    // red-first-expect: the date input is drawn
     expect(container.textContent, "the date input is drawn").not.toBe("This view could not be rendered");
     expect(screen.getByRole("button", { name: "Zorbel day" }).getAttribute("data-slot")).toBe("date-picker-trigger");
   });
@@ -280,14 +280,14 @@ describe("what the reader refuses", () => {
     const frames = surfaceWith(
       [
         { id: "root", component: "Column", children: ["title", "go"] },
-        { id: "title", component: "Text", text: "Heading", variant: "h2" },
-        { id: "go", component: "Button", child: "go-label", action: { event: { name: "evt-go", context: { gone: { path: "/nothing" } } } } },
+        { id: "title", component: "Text", text: "Heading", variant: "caption" },
+        { id: "go", component: "Button", child: "go-label", action: { event: { name: "evt-go", context: { gone: { "@path": "/nothing" } } } } },
         { id: "go-label", component: "Text", text: "Go" },
       ],
       {},
     );
     const { onAction, container } = await draw(frames);
-    expect(screen.getByRole("heading", { level: 2, name: "Heading" })).toBeTruthy();
+    expect(screen.getByText("Heading")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Go" }));
     expect(onAction).not.toHaveBeenCalled();
     expect(container.textContent).toBe("This view could not be rendered");

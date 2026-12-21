@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// A2UI v0.9 translator — PresentationHint → A2UiMessage[]
+// A2UI translator — PresentationHint → A2UiMessage[] (spec of a2ui-messages.ts)
 //
 // Pure function. No side effects. No Redis. No server-only constraint.
 // Safe to import in client or server contexts.
@@ -8,18 +8,20 @@
 // create a cross-package dependency. Minimal local shapes used instead.
 // ---------------------------------------------------------------------------
 
-import type {
-  A2UiMessage,
-  ComponentDefinition,
-  UpdateComponentsMessage,
-  UpdateDataModelMessage,
+import {
+  A2UI_BASIC_CATALOG_ID,
+  A2UI_ENVELOPE_VERSION as VERSION,
+  type A2UiMessage,
+  type ComponentDefinition,
+  type UpdateComponentsMessage,
+  type UpdateDataModelMessage,
 } from "./a2ui-messages";
 
 /**
- * Stable catalog id used across all Cinatra A2UI surface emissions.
- * A2UI v0.9 spec requires catalogId on every createSurface message.
+ * The catalog every Cinatra A2UI surface names in its createSurface: the
+ * spec's basic catalog, which holds every component the translators emit.
  */
-export const A2UI_DEFAULT_CATALOG_ID = "cinatra-default";
+export const A2UI_DEFAULT_CATALOG_ID = A2UI_BASIC_CATALOG_ID;
 
 // ---------------------------------------------------------------------------
 // Minimal local PresentationHint shapes (mirrored from agent-builder).
@@ -63,33 +65,34 @@ function translateContactsTable(
   surfaceId: string,
   hint: ContactsTableHint,
 ): A2UiMessage[] {
-  const colIds = hint.columns.map((col) => `col-${col}`);
+  // Component ids are identifiers (the spec asks UAX #31 ones): numbered, never the column name.
+  const colIds = hint.columns.map((_, i) => `col_${i}`);
 
   const components: ComponentDefinition[] = [
-    { id: "root", component: "Column", children: ["title", "data-list"] },
-    { id: "title", component: "Text", text: hint.title ?? "Results", variant: "h2" },
+    { id: "root", component: "Column", children: ["title", "data_list"] },
+    { id: "title", component: "Text", text: hint.title ?? "Results" },
     {
-      id: "data-list",
+      id: "data_list",
       component: "List",
-      children: { componentId: "row-card", path: "/rows" },
+      children: { componentId: "row_card", path: "/rows" },
       direction: "vertical",
     },
-    { id: "row-card", component: "Card", child: "row-content" },
-    { id: "row-content", component: "Row", children: colIds },
-    ...hint.columns.map((col) => ({
-      id: `col-${col}`,
+    { id: "row_card", component: "Card", child: "row_content" },
+    { id: "row_content", component: "Row", children: colIds },
+    ...hint.columns.map((col, i) => ({
+      id: `col_${i}`,
       component: "Text",
-      text: { path: `/${col}` },
+      text: { "@path": `/${col}` },
     })),
   ];
 
   const updateComponents: UpdateComponentsMessage = {
-    version: "v0.9",
+    version: VERSION,
     updateComponents: { surfaceId, components },
   };
 
   const updateData: UpdateDataModelMessage = {
-    version: "v0.9",
+    version: VERSION,
     updateDataModel: { surfaceId, path: "/", value: { rows: hint.rows } },
   };
 
@@ -101,27 +104,27 @@ function translateCardList(
   hint: CardListHint,
 ): A2UiMessage[] {
   const components: ComponentDefinition[] = [
-    { id: "root", component: "Column", children: ["title", "item-list"] },
-    { id: "title", component: "Text", text: hint.title ?? "Results", variant: "h2" },
+    { id: "root", component: "Column", children: ["title", "item_list"] },
+    { id: "title", component: "Text", text: hint.title ?? "Results" },
     {
-      id: "item-list",
+      id: "item_list",
       component: "List",
-      children: { componentId: "item-card", path: "/items" },
+      children: { componentId: "item_card", path: "/items" },
       direction: "vertical",
     },
-    { id: "item-card", component: "Card", child: "card-body" },
-    { id: "card-body", component: "Column", children: ["item-title", "item-desc"] },
-    { id: "item-title", component: "Text", text: { path: "/title" }, variant: "h3" },
-    { id: "item-desc", component: "Text", text: { path: "/description" } },
+    { id: "item_card", component: "Card", child: "card_body" },
+    { id: "card_body", component: "Column", children: ["item_title", "item_desc"] },
+    { id: "item_title", component: "Text", text: { "@path": "/title" } },
+    { id: "item_desc", component: "Text", text: { "@path": "/description" } },
   ];
 
   const updateComponents: UpdateComponentsMessage = {
-    version: "v0.9",
+    version: VERSION,
     updateComponents: { surfaceId, components },
   };
 
   const updateData: UpdateDataModelMessage = {
-    version: "v0.9",
+    version: VERSION,
     updateDataModel: { surfaceId, path: "/", value: { items: hint.items } },
   };
 
@@ -132,9 +135,9 @@ function translateTextSections(
   surfaceId: string,
   hint: TextSectionsHint,
 ): A2UiMessage[] {
-  const sectionIds = hint.sections.map((_, i) => `section-${i}`);
-  const headingIds = hint.sections.map((_, i) => `heading-${i}`);
-  const bodyIds = hint.sections.map((_, i) => `body-${i}`);
+  const sectionIds = hint.sections.map((_, i) => `section_${i}`);
+  const headingIds = hint.sections.map((_, i) => `heading_${i}`);
+  const bodyIds = hint.sections.map((_, i) => `body_${i}`);
 
   const rootChildren = hint.title ? ["title", ...sectionIds] : sectionIds;
 
@@ -143,7 +146,7 @@ function translateTextSections(
   ];
 
   if (hint.title) {
-    components.push({ id: "title", component: "Text", text: hint.title, variant: "h2" });
+    components.push({ id: "title", component: "Text", text: hint.title });
   }
 
   hint.sections.forEach((sec, i) => {
@@ -152,12 +155,12 @@ function translateTextSections(
       component: "Column",
       children: [headingIds[i] as string, bodyIds[i] as string],
     });
-    components.push({ id: headingIds[i] as string, component: "Text", text: sec.heading, variant: "h3" });
+    components.push({ id: headingIds[i] as string, component: "Text", text: sec.heading });
     components.push({ id: bodyIds[i] as string, component: "Text", text: sec.body });
   });
 
   const updateComponents: UpdateComponentsMessage = {
-    version: "v0.9",
+    version: VERSION,
     updateComponents: { surfaceId, components },
   };
 
@@ -166,7 +169,7 @@ function translateTextSections(
 }
 
 /**
- * Translate a grouped-setup-form schema into A2UI v0.9 messages.
+ * Translate a grouped-setup-form schema into A2UI messages.
  *
  * Emits a 3-message sequence: createSurface (with catalogId), updateComponents
  * (flat adjacency list: Column → title + per-field TextField + submit Button),
@@ -217,20 +220,19 @@ export function translateSetupGroupToA2UiMessages(
     ...visibleFieldNames.filter((n) => !required.includes(n)),
   ];
 
-  const fieldComponents: ComponentDefinition[] = ordered.map((fieldName) => {
+  // Component ids are identifiers (the spec asks UAX #31 ones): numbered, never the field name.
+  const fieldComponents: ComponentDefinition[] = ordered.map((fieldName, i) => {
     const fieldSchema = properties[fieldName] ?? {};
     const title = (fieldSchema as { title?: string }).title ?? fieldName;
     const type = (fieldSchema as { type?: string }).type;
-    const xRenderer = (fieldSchema as { "x-renderer"?: string })["x-renderer"] ?? null;
-    const textFieldType: "number" | "shortText" =
+    const variant: "number" | "shortText" =
       type === "integer" || type === "number" ? "number" : "shortText";
     return {
-      id: `field-${fieldName}`,
+      id: `field_${i}`,
       component: "TextField",
       label: title,
-      value: { path: `/${fieldName}` },
-      textFieldType,
-      "x-renderer": xRenderer,
+      value: { "@path": `/${fieldName}` },
+      variant,
     };
   });
 
@@ -238,22 +240,22 @@ export function translateSetupGroupToA2UiMessages(
     {
       id: "root",
       component: "Column",
-      children: ["title", ...ordered.map((n) => `field-${n}`), "submit-btn-label", "submit-btn"],
+      children: ["title", ...ordered.map((_, i) => `field_${i}`), "submit_label", "submit_btn"],
     },
-    { id: "title", component: "Text", text: "Configure campaign", variant: "h2" },
+    { id: "title", component: "Text", text: "Configure campaign" },
     ...fieldComponents,
-    { id: "submit-btn-label", component: "Text", text: "Save & start run" },
+    { id: "submit_label", component: "Text", text: "Save & start run" },
     {
-      id: "submit-btn",
+      id: "submit_btn",
       component: "Button",
-      child: "submit-btn-label",
+      child: "submit_label",
       variant: "primary",
       action: {
         event: {
           name: "approve_review_task",
           context: {
-            reviewTaskId: { literal: reviewTaskId },
-            values: { path: "/" },
+            reviewTaskId,
+            values: { "@path": "/" },
           },
         },
       },
@@ -262,7 +264,7 @@ export function translateSetupGroupToA2UiMessages(
 
   return [
     {
-      version: "v0.9",
+      version: VERSION,
       createSurface: {
         surfaceId,
         catalogId: A2UI_DEFAULT_CATALOG_ID,
@@ -270,11 +272,11 @@ export function translateSetupGroupToA2UiMessages(
       },
     },
     {
-      version: "v0.9",
+      version: VERSION,
       updateComponents: { surfaceId, components },
     },
     {
-      version: "v0.9",
+      version: VERSION,
       updateDataModel: { surfaceId, path: "/", value: currentValues },
     },
   ];
@@ -296,7 +298,7 @@ export type MidRunTranslator = (
 // ---------------------------------------------------------------------------
 
 /**
- * Translate a PresentationHint into an ordered sequence of A2UI v0.9 messages.
+ * Translate a PresentationHint into an ordered sequence of A2UI messages.
  * Pure function — no Redis, no side effects. Returns [] for unknown/null hints.
  */
 export function translateHintToA2UiMessages(

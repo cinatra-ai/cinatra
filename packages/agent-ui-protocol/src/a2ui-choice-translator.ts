@@ -14,25 +14,20 @@
 // grow).
 // ---------------------------------------------------------------------------
 
-import type {
-  A2UiCheckRule,
-  A2UiMessage,
-  CheckBoxComponent,
-  ChoicePickerComponent,
-  ComponentDefinition,
-  TextFieldComponent,
+import {
+  A2UI_ENVELOPE_VERSION,
+  type A2UiCheckRule,
+  type A2UiDataBinding,
+  type A2UiMessage,
+  type CheckBoxComponent,
+  type ChoicePickerComponent,
+  type ComponentDefinition,
+  type TextFieldComponent,
 } from "./a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "./a2ui-translator";
 
-/** The A2UI protocol version this package mirrors, bare (no leading "v").
- *
- * The envelope value is composed rather than written out inline: a bare
- * `v<major>.<minor>` literal on a net-new line trips the source-leak gate's
- * SLG_MILESTONE_VERSION rule, which cannot tell the protocol's envelope version
- * from a product milestone tag (same form as
- * tests/e2e/wp-settings-catalog/settings-catalog.spec.ts). */
-const A2UI_PROTOCOL_VERSION = "0.9";
-const VERSION: A2UiMessage["version"] = `v${A2UI_PROTOCOL_VERSION}` as const;
+/** The envelope version of every message: the one the copy of the spec states (a2ui-messages.ts). */
+const VERSION: A2UiMessage["version"] = A2UI_ENVELOPE_VERSION;
 
 /** Data-model path of the selected row ids (a string array). */
 export const CHOICE_SELECTED_PATH = "/selected";
@@ -122,14 +117,14 @@ function actionButton(
   id: string,
   action: ChoiceAction,
   variant: "primary" | "default",
-  context: Record<string, { path: string }>,
+  context: Record<string, A2UiDataBinding>,
 ): ComponentDefinition[] {
   return [
-    { id: `${id}-label`, component: "Text", text: action.label },
+    { id: `${id}_label`, component: "Text", text: action.label },
     {
       id,
       component: "Button",
-      child: `${id}-label`,
+      child: `${id}_label`,
       variant,
       action: { event: { name: action.name, context } },
     },
@@ -170,8 +165,8 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
       rootChildren.push("error");
     }
     if (input.retryAction) {
-      components.push(...actionButton("retry-btn", input.retryAction, "default", {}));
-      rootChildren.push("retry-btn");
+      components.push(...actionButton("retry_btn", input.retryAction, "default", {}));
+      rootChildren.push("retry_btn");
     }
   } else if (!drawsPicker) {
     components.push({ id: "empty", component: "Text", text: input.emptyText });
@@ -182,19 +177,19 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
       component: "ChoicePicker",
       variant: input.selection === "several" ? "multipleSelection" : "mutuallyExclusive",
       options: input.rows.map((row, i) => ({
-        label: { path: `${CHOICE_ROWS_PATH}/${i}/title` },
+        label: { "@path": `${CHOICE_ROWS_PATH}/${i}/title` },
         value: row.id,
       })),
-      value: { path: CHOICE_SELECTED_PATH },
+      value: { "@path": CHOICE_SELECTED_PATH },
     };
     components.push(
       picker,
-      ...actionButton("submit-btn", input.submitAction, "primary", {
-        selected: { path: CHOICE_SELECTED_PATH },
-        rows: { path: CHOICE_ROWS_PATH },
+      ...actionButton("submit_btn", input.submitAction, "primary", {
+        selected: { "@path": CHOICE_SELECTED_PATH },
+        rows: { "@path": CHOICE_ROWS_PATH },
       }),
     );
-    rootChildren.push("choice", "submit-btn");
+    rootChildren.push("choice", "submit_btn");
   }
 
   // The translator builds each row object itself from the checked values, so
@@ -490,7 +485,7 @@ function formStartValues(step: FormStep): (string | boolean | string[])[] | null
 /** The checks of an input: `required` on a required text field, none otherwise. */
 function formChecks(field: FormStepEntry, path: string): A2UiCheckRule[] {
   if ((field.kind !== "shortText" && field.kind !== "longText") || !field.required) return [];
-  return [{ condition: { call: "required", args: { value: { path } } }, message: FORM_REQUIRED_TEXT }];
+  return [{ condition: { "@call": "required", args: { value: { "@path": path } } }, message: FORM_REQUIRED_TEXT }];
 }
 
 /**
@@ -516,61 +511,62 @@ export function translateFormStepToA2Ui(surfaceId: string, step: FormStep): A2Ui
   const components: ComponentDefinition[] = [];
   const rootChildren: string[] = [];
   if (step.heading !== null) {
-    components.push({ id: "form-title", component: "Text", text: step.heading, variant: "h4" });
-    rootChildren.push("form-title");
+    // The spec's Text has no heading variant (only caption and body): the heading is a body text.
+    components.push({ id: "form_title", component: "Text", text: step.heading, variant: "body" });
+    rootChildren.push("form_title");
   }
   if (step.description !== null) {
-    components.push({ id: "form-description", component: "Text", text: step.description, variant: "body" });
-    rootChildren.push("form-description");
+    components.push({ id: "form_description", component: "Text", text: step.description, variant: "body" });
+    rootChildren.push("form_description");
   }
-  const picks: Record<string, { path: string }> = {};
+  const picks: Record<string, A2UiDataBinding> = {};
   fields.forEach((field, i) => {
-    const id = `field-${i}`;
+    const id = `field_${i}`;
     const path = formValuePath(i);
     if (field.kind === "fact") {
       // Its label over its text, with no input (the read-only facts of the lifecycle cards).
       if (field.seed.trim() === "") return;
       components.push({ id, component: "Text", text: field.label, variant: "caption" });
-      components.push({ id: `${id}-value`, component: "Text", text: field.seed, variant: "body" });
-      rootChildren.push(id, `${id}-value`);
+      components.push({ id: `${id}_value`, component: "Text", text: field.seed, variant: "body" });
+      rootChildren.push(id, `${id}_value`);
       return;
     }
     if (field.kind === "decision") {
       // Its label above one row per answer, nothing chosen: the picker's own
       // label names the group for assistive technology only.
-      components.push({ id: `${id}-label`, component: "Text", text: field.label, variant: "body" });
-      rootChildren.push(`${id}-label`);
+      components.push({ id: `${id}_label`, component: "Text", text: field.label, variant: "body" });
+      rootChildren.push(`${id}_label`);
       const picker: ChoicePickerComponent = {
         id,
         component: "ChoicePicker",
         variant: "mutuallyExclusive",
         label: field.label,
         options: field.options.map((o) => ({ label: o.label, value: o.value })),
-        value: { path },
+        value: { "@path": path },
       };
       components.push(picker);
-      picks[formPickKey(i)] = { path };
+      picks[formPickKey(i)] = { "@path": path };
     } else if (field.kind === "boolean") {
-      const box: CheckBoxComponent = { id, component: "CheckBox", label: field.label, value: { path } };
+      const box: CheckBoxComponent = { id, component: "CheckBox", label: field.label, value: { "@path": path } };
       components.push(box);
     } else {
-      const input: TextFieldComponent = { id, component: "TextField", label: field.label, value: { path }, variant: field.kind };
+      const input: TextFieldComponent = { id, component: "TextField", label: field.label, value: { "@path": path }, variant: field.kind };
       const checks = formChecks(field, path);
-      components.push(checks.length > 0 ? { ...input, checks } : input);
+      components.push(checks.length > 0 ? { ...input, "@checks": checks } : input);
     }
     rootChildren.push(id);
     if (field.description !== null) {
-      components.push({ id: `${id}-help`, component: "Text", text: field.description, variant: "caption" });
-      rootChildren.push(`${id}-help`);
+      components.push({ id: `${id}_help`, component: "Text", text: field.description, variant: "caption" });
+      rootChildren.push(`${id}_help`);
     }
   });
   components.push(
-    ...actionButton("submit-btn", { name: FORM_SUBMIT_EVENT, label: FORM_SUBMIT_LABEL }, "primary", {
-      [FORM_NAMES_KEY]: { path: FORM_NAMES_PATH },
+    ...actionButton("submit_btn", { name: FORM_SUBMIT_EVENT, label: FORM_SUBMIT_LABEL }, "primary", {
+      [FORM_NAMES_KEY]: { "@path": FORM_NAMES_PATH },
       ...picks,
     }),
   );
-  rootChildren.push("submit-btn");
+  rootChildren.push("submit_btn");
   // The decision takes exactly one answer: the submit holds until it has its pick.
   const decides = Object.keys(picks).length > 0;
   const dataModel = { names: fields.map((f) => f.name), values, ...(decides ? { [FORM_MIN_SELECTED_PATH.slice(1)]: 1 } : {}) };
