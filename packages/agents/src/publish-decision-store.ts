@@ -31,6 +31,8 @@ import {
   type PublishRowsMap,
 } from "./publish-decision-card";
 import { agentRunOutwardActionPolicies, agentRunPublishDecisions, agentRuns } from "./schema";
+import type { SendFence } from "./run-status";
+import { sendFenceLost, SendFenceLostError, sendFenceHolds } from "./run-send-fence";
 
 /** A decision of the run's current attempt: its run_generation equals the run's reset_generation, read in the same
  *  statement. A row with NO generation (written by code older than the column, e.g. an old node during a rolling deploy)
@@ -223,6 +225,10 @@ export interface InsertParkedDecisionInput {
    *  transaction, so a retry's reset cannot land between the check and the insert. A stale attempt inserts nothing and
    *  throws `stale-attempt`. Absent: the run's generation is read in the insert, as before. */
   attemptGeneration?: number;
+  /** cinatra#5983: a stop reached in a sender's reply is recorded only while the run still holds that sender's token,
+   *  checked under the same share lock in the insert's own transaction. A lost token inserts nothing and throws
+   *  SendFenceLostError. */
+  sendFence?: SendFence;
 }
 
 export interface InsertParkedDecisionResult {
@@ -284,16 +290,31 @@ export async function insertParkedDecision(input: InsertParkedDecisionInput): Pr
       target: [agentRunPublishDecisions.runId, agentRunPublishDecisions.nodeId, agentRunPublishDecisions.gateTaskId],
     })
     .returning();
-  const [row] = attempt === undefined ? await insertVia(db) : await db.transaction(async (tx) => {
+  const fence = input.sendFence;
+  const [row] = attempt === undefined && fence === undefined ? await insertVia(db) : await db.transaction(async (tx) => {
     // cinatra#4762: the generation check and the insert share this transaction; the share lock holds off the reset's
     // compare-and-set (an UPDATE of this row) until the insert commits, so a callback of an ended attempt writes no row.
-    const [live] = await tx
-      .select({ id: agentRuns.id })
-      .from(agentRuns)
-      .where(and(eq(agentRuns.id, runId), eq(agentRuns.resetGeneration, attempt),
-        inArray(agentRuns.status, ["running", "pending_approval"])))
-      .for("share");
-    if (!live) throw new PublishDecisionError("stale-attempt", "the attempt that reached this stop has ended");
+    // cinatra#5983: the same lock holds off a stop or a sweep while the run still holds the sender's token.
+    if (fence) {
+      const [held] = await tx
+        .select({ id: agentRuns.id })
+        .from(agentRuns)
+        .where(and(eq(agentRuns.id, runId), ...sendFenceHolds(fence)))
+        .for("share");
+      if (!held) {
+        sendFenceLost(runId, fence, "the publish decision");
+        throw new SendFenceLostError(runId, "the publish decision");
+      }
+    }
+    if (attempt !== undefined) {
+      const [live] = await tx
+        .select({ id: agentRuns.id })
+        .from(agentRuns)
+        .where(and(eq(agentRuns.id, runId), eq(agentRuns.resetGeneration, attempt),
+          inArray(agentRuns.status, ["running", "pending_approval"])))
+        .for("share");
+      if (!live) throw new PublishDecisionError("stale-attempt", "the attempt that reached this stop has ended");
+    }
     return insertVia(tx);
   });
   if (row) return { inserted: true, current: row.runGeneration !== null && row.runGeneration >= 0, decision: deserialize(row) };
