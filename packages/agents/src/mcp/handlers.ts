@@ -241,7 +241,7 @@ import {
   cleanupForAgent,
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
-import { approveReviewTaskInternal, resumeToolDecisionRefusal } from "../review-task-actions";
+import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
 import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
 import { describeStartedRun } from "../run-status";
@@ -2123,7 +2123,10 @@ async function handleAgentBuilderRunResume(
         fetchImpl: createWayflowFetch(),
       });
       // The resume message and its submitted values (precedence: ./resume-message, as the UI approve).
-      const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(userResponse, approvalNote);
+      // cinatra#5649: a question that has fields is not resumed without its answer.
+      let answer: { userResponse?: unknown; approvalNote?: unknown };
+      try { answer = await requireAnswerToPausedGate(run.id, `wayflow-${run.a2aTaskId}`, { userResponse, approvalNote }); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+      const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(answer.userResponse, answer.approvalNote);
 
       // cinatra#6390: a declared decision is checked first, before the claim.
       // cinatra#4245: claim, token and message, fence, prompt, send, answer, settle.

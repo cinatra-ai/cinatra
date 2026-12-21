@@ -15,6 +15,7 @@
 // red-first-pin: a checkbox holding no boolean draws the product's line
 import { createElement, type ComponentType } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { A2UI_BASIC_CATALOG_ID } from "@cinatra-ai/agent-ui-protocol";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { a2uiFieldProblem } from "@cinatra-ai/agent-ui-protocol/surface-reader";
 import type * as Renderer from "../a2ui-surface-renderer";
@@ -34,15 +35,15 @@ async function load(): Promise<Partial<typeof Renderer>> {
 
 type Any = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const SID = "run-4:form";
-const frame = (kind: string, body: Any): Any => ({ kind, surfaceId: SID, message: { version: "v0.9", [kind]: { surfaceId: SID, ...body } } });
-const create = () => frame("createSurface", { catalogId: "cinatra-default" });
+const frame = (kind: string, body: Any): Any => ({ kind, surfaceId: SID, message: { version: "1.0", [kind]: { surfaceId: SID, ...body } } });
+const create = () => frame("createSurface", { catalogId: A2UI_BASIC_CATALOG_ID });
 const comps = (list: Any[]) => frame("updateComponents", { components: list });
 const data = (value: Any) => frame("updateDataModel", { path: "/", value });
 
 const components = (keepPath = "/form/keep", context: Any = {}): Any[] => [
   { id: "root", component: "Column", children: ["keep", "copy", "go"] },
-  { id: "keep", component: "CheckBox", label: "Keep the plinth", value: { path: keepPath } },
-  { id: "copy", component: "CheckBox", label: "Send a zorbel copy", value: { path: "/form/copy" } },
+  { id: "keep", component: "CheckBox", label: "Keep the plinth", value: { "@path": keepPath } },
+  { id: "copy", component: "CheckBox", label: "Send a zorbel copy", value: { "@path": "/form/copy" } },
   { id: "go", component: "Button", child: "go-label", variant: "primary", action: { event: { name: "send", context } } },
   { id: "go-label", component: "Text", text: "Send" },
 ];
@@ -117,7 +118,7 @@ describe("the checkbox is drawn with the product's primitive, named by its label
   it("another surface with the same ids and bindings starts from its own model", async () => {
     const { onAction, show } = await draw(framesOf());
     fireEvent.click(box("Keep the plinth"));
-    const other = framesOf().map((f) => ({ ...f, surfaceId: "run-4:other", message: { version: "v0.9", [f.kind]: { ...f.message[f.kind], surfaceId: "run-4:other" } } }));
+    const other = framesOf().map((f) => ({ ...f, surfaceId: "run-4:other", message: { version: "1.0", [f.kind]: { ...f.message[f.kind], surfaceId: "run-4:other" } } }));
     show(other);
     expect(isChecked("Keep the plinth")).toBe(false);
     send();
@@ -126,7 +127,7 @@ describe("the checkbox is drawn with the product's primitive, named by its label
 });
 
 describe("a refused action, then new frames", () => {
-  const refusing = components("/form/keep", { gone: { path: "/missing" } });
+  const refusing = components("/form/keep", { gone: { "@path": "/missing" } });
 
   it("frames that write the bound path: the box shows and submits the model's value, not the one given before", async () => {
     const { onAction, container, append } = await draw(framesOf(boxData(), refusing));
@@ -191,12 +192,12 @@ describe("a rebinding /a, /b, back to /a draws the same frame by frame as all in
 });
 
 describe("rows that grow", () => {
-  const option = (i: number) => ({ label: { path: `/rows/${i}/title` }, value: `r${i}` });
+  const option = (i: number) => ({ label: { "@path": `/rows/${i}/title` }, value: `r${i}` });
   const picker = (rows: number, withBox = false): Any[] => [
     { id: "root", component: "Column", children: [...(withBox ? ["keep"] : []), "pick", "go"] },
-    ...(withBox ? [{ id: "keep", component: "CheckBox", label: "Keep the plinth", value: { path: "/form/keep" } }] : []),
-    { id: "pick", component: "ChoicePicker", label: "Zorbels", variant: "multipleSelection", options: Array.from({ length: rows }, (_, i) => option(i)), value: { path: "/selected" } },
-    { id: "go", component: "Button", child: "go-label", action: { event: { name: "send", context: { picked: { path: "/selected" } } } } },
+    ...(withBox ? [{ id: "keep", component: "CheckBox", label: "Keep the plinth", value: { "@path": "/form/keep" } }] : []),
+    { id: "pick", component: "ChoicePicker", label: "Zorbels", variant: "multipleSelection", options: Array.from({ length: rows }, (_, i) => option(i)), value: { "@path": "/selected" } },
+    { id: "go", component: "Button", child: "go-label", action: { event: { name: "send", context: { picked: { "@path": "/selected" } } } } },
     { id: "go-label", component: "Text", text: "Send" },
   ];
   const rowsData = (rows: number): Any => ({ rows: Array.from({ length: rows }, (_, i) => ({ title: `Zorbel ${i}` })), selected: [], form: { keep: false } });
@@ -248,7 +249,7 @@ describe("each input is judged once per render, for every button", () => {
     const ids = Array.from({ length: 20 }, (_, i) => i);
     const list: Any[] = [
       { id: "root", component: "Column", children: [...ids.map((i) => `k${i}`), ...ids.map((i) => `b${i}`)] },
-      ...ids.map((i) => ({ id: `k${i}`, component: "CheckBox", label: `Box ${i}`, value: { path: `/form/k${i}` } })),
+      ...ids.map((i) => ({ id: `k${i}`, component: "CheckBox", label: `Box ${i}`, value: { "@path": `/form/k${i}` } })),
       ...ids.flatMap((i) => [
         { id: `b${i}`, component: "Button", child: `b${i}-label`, action: { event: { name: `send-${i}`, context: {} } } },
         { id: `b${i}-label`, component: "Text", text: `Send ${i}` },
