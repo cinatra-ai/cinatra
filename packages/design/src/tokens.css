@@ -261,11 +261,11 @@
   --surface: var(--card);
   --surface-strong: var(--popover);
   --surface-muted: var(--muted);
-  /* Dark nested-toolbar levels step toward the darker page background
-     (the light-mode "lighten toward the page" rule, inverted). */
+  /* The dark toolbar levels take the one ground of the design system's retro
+     pack: each level is `--surface-muted`. */
   --toolbar: var(--surface-muted);
-  --toolbar-l2: color-mix(in oklab, var(--toolbar) 72%, var(--background));
-  --toolbar-l3: color-mix(in oklab, var(--toolbar) 45%, var(--background));
+  --toolbar-l2: var(--surface-muted);
+  --toolbar-l3: var(--surface-muted);
   --muted-foreground: oklch(0.704 0.04 256.788);
   --accent: oklch(0.279 0.041 260.031);
   --accent-soft: var(--accent);
@@ -334,6 +334,7 @@
   --sidebar: oklch(0.16 0.04 264);
   --sidebar-foreground: oklch(0.984 0.003 247.858);
   --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-muted: var(--muted-foreground);
   --sidebar-accent: oklch(0.22 0.04 260);
   --sidebar-accent-foreground: oklch(0.984 0.003 247.858);
   --sidebar-primary: oklch(0.929 0.013 255.508);
@@ -344,7 +345,7 @@
   --r-panel: 0.875rem;
   --r-control: 0.625rem;
   --r-chip: 0.5rem;
-  --radius: 0.625rem;
+  --radius: 0.5rem;
   --primary-foreground: oklch(0.208 0.042 265.755);
   --secondary-foreground: var(--foreground);
   --accent-foreground: var(--foreground);
@@ -402,6 +403,8 @@
      above); it carries the light literal so the name resolves in a nested
      dark frame too. */
   --stripe-mid: #b8c4d4;
+  /* The burgundy logo colour, the same value as in light mode. */
+  --logo-color: #7a2e3a;
   /* The seven extension accents: the same values as in light mode. */
   --extension-accent-red: #a6384f;
   --extension-accent-red-foreground: #f1f1ed;

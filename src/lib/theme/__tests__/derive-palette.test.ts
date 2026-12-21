@@ -286,9 +286,9 @@ describe("derivePalette: the rules", () => {
     // Dark: `--ring` aliases `--primary`, so writing `--primary` is enough.
     expect(result.set.overrides.dark["--ring"]).toBeUndefined();
     expect(effective(result.set, "--ring", "dark")).toBe(result.set.overrides.dark["--primary"]);
-    // Radius step 2 is the pack's own set; only `--radius` is written, because
-    // the pack states it as 0.5rem in light and 0.625rem in dark.
-    expect(derivePalette({ ...COBALT, radiusStep: 2 }, "retro").set.overrides.shared).toEqual({ "--radius": "0.5rem" });
+    // Radius step 2 is the pack's own set in both modes (the pack states
+    // `--radius` as 0.5rem in light and in dark), so no radius is written.
+    expect(derivePalette({ ...COBALT, radiusStep: 2 }, "retro").set.overrides.shared).toEqual({});
   });
 
   it("writes the radius step for both modes as shared values", () => {
