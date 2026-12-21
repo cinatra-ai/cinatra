@@ -85,7 +85,7 @@
     {
       "packageName": "@cinatra-ai/blog-pipeline-agent",
       "repo": "cinatra-ai/blog-pipeline-agent",
-      "resolvedSha": "e33ef1f3b249565d67b291793861d8e4bf098b74"
+      "resolvedSha": "3ac9961046b1a8fa166921b25a6a386c5f02bc44"
     },
     {
       "packageName": "@cinatra-ai/blog-post-artifact",
