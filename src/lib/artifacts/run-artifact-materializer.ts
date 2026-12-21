@@ -1368,6 +1368,9 @@ export async function materializeRunArtifacts(input: {
    * `null`: the run surfaced none.
    */
   endNodeOutputs: Record<string, unknown> | null;
+  /** cinatra#5983: one query the caller composes into every artifact write's own transaction (a sender's reply: the
+   *  write lands only while the run still holds that sender's token, else the whole write rolls back). */
+  writeGuard?: { text: string; values: unknown[] };
 }): Promise<RunArtifactMaterializationOutcome[]> {
   let bindings: CollectedArtifactBinding[];
   let producesRefs: SemanticArtifactProducesRef[] = [];
@@ -1656,6 +1659,7 @@ export async function materializeRunArtifacts(input: {
             continue;
           }
           const memberResult = await writeClaimedArtifact({
+            ...(input.writeGuard ? { extraTx2Queries: () => [input.writeGuard!] } : {}),
             runId: input.runId,
             orgId: input.orgId,
             createdBy: input.createdBy,
@@ -1761,6 +1765,7 @@ export async function materializeRunArtifacts(input: {
       // driving the #925 tool path).
       // ------------------------------------------------------------------
       const result = await writeClaimedArtifact({
+        ...(input.writeGuard ? { extraTx2Queries: () => [input.writeGuard!] } : {}),
         runId: input.runId,
         orgId: input.orgId,
         createdBy: input.createdBy,

@@ -88,12 +88,15 @@ export function declaredKindExtensionOf(
 export function defaultRoadPickupDeps(scope: {
   orgId: string;
   runId: string;
+  /** cinatra#5983: composed into every write's own transaction (see runDefaultRoadPickup). */
+  writeGuard?: { text: string; values: unknown[] };
 }): DefaultRoadPickupDeps {
   return {
     resolveTarget: resolveDefaultRoadTarget,
     write: (w) =>
       writeClaimedArtifact({
         ...w,
+        ...(scope.writeGuard ? { extraTx2Queries: () => [scope.writeGuard!] } : {}),
         // ONE ledger row per item, carrying the ladder's deciding rung.
         detection: {
           rung: w.detection.rung,
@@ -216,6 +219,9 @@ export async function runDefaultRoadPickup(input: {
   createdBy: string | null;
   endNodeOutputs: Record<string, unknown> | null;
   boundOutputIds: readonly string[];
+  /** cinatra#5983: one query the caller composes into every artifact write's own transaction (a sender's reply: the
+   *  write lands only while the run still holds that sender's token, else the whole write rolls back). */
+  writeGuard?: { text: string; values: unknown[] };
 }): Promise<DefaultRoadPickupOutcome[]> {
   try {
     const ctx = await loadRunDerivationContext({
@@ -272,7 +278,7 @@ export async function runDefaultRoadPickup(input: {
         runFiles,
         fileBindings: fileBindingsOf(ctx.bindings),
       },
-      defaultRoadPickupDeps({ orgId: input.orgId, runId: input.runId }),
+      defaultRoadPickupDeps({ orgId: input.orgId, runId: input.runId, writeGuard: input.writeGuard }),
     );
     // The retention tier's traffic-driven pass — AFTER this run's own pickup
     // wrote its receipt, so this run's folder is measured against its own
