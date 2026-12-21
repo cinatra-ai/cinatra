@@ -47,7 +47,6 @@ Server-only (`@cinatra-ai/agent-ui-protocol/server`):
 - `A2UiAdapter`, `publishA2UiEvent` — publish A2UI surface messages
 - `DualAdapterDispatch` — fan an `AgentUIAdapter` call out to AG-UI and A2UI
 - `translateHintToA2UiMessages` and related translators — build A2UI messages from output hints
-- `enrichSchemaWithResolvedData` — resolve dynamic data sources into an interrupt schema
 
 Choice gate translator, exported from the dedicated
 `@cinatra-ai/agent-ui-protocol/choice-translator` subpath (kept off the server

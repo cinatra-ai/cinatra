@@ -636,6 +636,87 @@ function, the type position (`T["<name>"]`), object keys (a position rule first)
 (`list.includes!("<name>")`, `(list.includes)("<name>")`) in the `.includes` readings of stages 5
 and 6, and the declared identity property of cinatra#5481.
 
+Stage 8 (cinatra#5481, stage 6, rule `vendor-short-name-key-in-core`) reads a vendor short name (the
+same derived set) as a key of an object literal that is a lookup table, in a product file of any
+source kind. A key is a written key: a property, a shorthand, a method, a getter or a setter, named by
+an identifier, a string or a bracketed string. The object is a lookup table at one of two positions:
+
+- declared: a type declared on the object (`as T`, `satisfies T`, the angle-bracket cast, or the type
+  of the `const` or class property it initializes, also through `Object.freeze(...)`) is a table type,
+  `Record<K, V>` or an index signature (also inside `Readonly`, `Partial`, `Required`; every index
+  signature of a type literal is read), whose key type admits an extension's identity: `string`, or a type whose name ends like an identity value
+  (`provider`, `connectorId`, `connectorKey`, `slug`, `vendor`, `packageName`, case ignored, so
+  `LlmProvider`), or a union holding one of these;
+- looked up: no table type is declared on the object, it initializes a `const` or class property, and
+  the same file reads that declaration by a computed key that is no string and no tag operand
+  (`NAME[id]`, for a class property `this.NAME[id]`, also `?.[`). The TypeScript checker resolves the
+  receiver to its declaration within the file, so a parameter or local that shadows the name reads
+  its own declaration, not the table. A key that is one of the host port names the SDK declares is not read here, because an
+  object of port builders is looked up by port name.
+
+Not read: an object that `pack-short-name-set-in-core` reports as a closed set, which stays with that
+rule; an object whose declared key type is any other named type, which is core's own vocabulary (on
+main a share network's link and icon, and the host port tier keyed by `HostPortName`); an object
+without a declared table type that its file does not look up by a computed key (on main the host
+context and its port members). The position is read from the code alone; the check names no vendor
+and no word.
+
+It landed with the three tables core held on main, each recorded with its removing issue: one LLM
+provider's output schema policy and its skill delivery mechanism, and one connector's secret config
+fields.
+
+Stated limits of stage 8: an object returned or passed in place under a function's declared return or
+parameter type, a table looked up in another file or through another name (an alias, another
+object's property), a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
+vendor set are not read. A table whose key type is named against its meaning takes a disguise.
+
+Next stage: the type position (`T["<name>"]`), and the declared identity property of cinatra#5481.
+
+Stage 9 (cinatra#5481, stage 7, rule `vendor-short-name-type-in-core`) reads a vendor short name (the
+same derived set) in a type position that picks or names one extension's entry, in a product file of
+any source kind. The name is a string literal type (a string or a template without a substitution,
+also a member of a union, through parentheses) at one of four positions:
+
+- the index of an indexed access type, `T["<name>"]`;
+- the extends type of a conditional type, `P extends "<name>" ? A : B`;
+- the second type argument of `Pick`, `Omit`, `Extract` or `Exclude`;
+- the declared type of a declaration whose name ends like an identity value (`provider`,
+  `connectorId`, `connectorKey`, `slug`, `vendor`, `packageName`, case ignored): a property
+  signature, a class property, a parameter, a variable or a type alias, when every member of the
+  type other than `null` and `undefined` is a short name (`provider: "<name>"`).
+
+In a JavaScript file the types are JSDoc type expressions, read at the same positions: the three picks
+anywhere in a JSDoc type, and the identity position on `@param`, `@property`, `@typedef` and on `@type`
+over a declaration of one name. A JSDoc comment in a TypeScript file declares no type and is not read.
+
+Not read: a short name that is also a host port name the SDK declares (`ExtensionHostContext["<port>"]`
+picks a port of the host's own port set, as in stages 7 and 8); a union that
+`pack-short-name-set-in-core` reports as a closed set, which stays with that rule; a short name as one
+member of a union anywhere else (a set member, as in core's share networks and install source kinds);
+a declaration whose name does not end like an identity value (a tag such as `source: "<name>"`); the
+property names of a type literal. The position is read from the code alone; the check names no vendor
+and no word.
+
+It landed with the one place core held on main, recorded with its removing issue: a usage event type
+that fixes the provider the knowledge graph service bills against to one LLM provider.
+
+The same stage widens the reading of stage 8, from its review notes: a table type declared through a
+name of the same file (`type M = Record<string, V>`, or an interface with an index signature, both
+without type parameters), resolved to its own declaration in scope by the TypeScript checker over the
+file alone, so an imported name is no same-file table and a local type reads its own declaration; the
+key type `PropertyKey`; and an object that is the value of a member of a declared table, read with the
+value type of the index signature that matches the member's key kind (a number key the `number`
+signature, any other key the `string` one), so the inner table of `Record<string, Record<string, V>>`
+is read too. Nothing new on main.
+
+Stated limits of stage 9: a type argument of any other generic type or of a call (`port<"<name>">()`),
+a type predicate (`x is "<name>"`), a mapped type over a literal key, a template literal type with a
+substitution, a literal type reached through another type name, a table type name imported from
+another file, and names outside the vendor set are not read. An identity value declared under a name that does
+not end like one takes a disguise.
+
+Next stage: the declared identity property of cinatra#5481.
+
 ### `unbounded-port-member` (cinatra#4872)
 
 A host port member that takes a FREE NAME together with an UNTYPED PAYLOAD, the shape
