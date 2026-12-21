@@ -1,0 +1,372 @@
+/**
+ * A REVIEW WAIVER SET ON THE LIFECYCLE SCREEN TAKES EFFECT AT A DECLARED REVIEW
+ * STEP (cinatra#6532).
+ *
+ * THE RULE. What a person sets on an agent lifecycle screen takes effect for
+ * every agent, whatever the agent declares. A person waives the review on the
+ * review policy screen: the organization's policy then forbids the review for
+ * that work. An agent whose flow declares a review step of its own used to stop
+ * there anyway: the review core declined, and the run fell through to the
+ * ordinary human gate and waited for a person.
+ *
+ * WHAT THIS READS. A made-up agent whose one step declares a review
+ * (`artifactReviewTargetsInput`), driven through the run executor's real handler
+ * (packages/agents/src/execution.ts `handleWayflowTaskState`). The seam's review
+ * decision is the REAL core (`proveReviewBinding`, `decideReviewPolicy`,
+ * `decideDeclaredReview`) over an organization rule this suite sets: `forbidden`
+ * (the waiver) or `silent` (no rule). The doubles are the leaf reads only: the
+ * run store, the gate store, the flow runtime's client and the run token.
+ *
+ *   - waived: the step passes with no human gate. The flow runtime receives the
+ *     approval marker with `review.decision` "waived", and the run goes on to
+ *     its end.
+ *   - not waived: the same agent stops for the review (the review surface).
+ *   - a decline that is not the person's waiver (an unusable marker) keeps the
+ *     ordinary human gate: no silent pass.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+import {
+  decideDeclaredReview,
+  decideReviewPolicy,
+  proveReviewBinding,
+  DECLARED_REVIEW_DESTINATION_CLASS,
+  DECLARED_REVIEW_ORIGIN_KIND,
+} from "@/lib/lifecycle/lifecycle-review-core";
+import type { PolicyBound } from "@/lib/lifecycle/lifecycle-policy";
+import { planPerArtifactReviewGates } from "@/lib/artifacts/artifact-review-target";
+
+const { onInterruptSpy, sendTaskSpy } = vi.hoisted(() => ({
+  onInterruptSpy: vi.fn(),
+  sendTaskSpy: vi.fn(),
+}));
+
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
+  const actual = (await orig()) as Record<string, unknown>;
+  return {
+    ...actual,
+    enrichSchemaWithResolvedData: vi.fn(async (schema: unknown) => ({ ...(schema as object) })),
+    readLatestAgUiInterrupt: async () => {
+      const last = onInterruptSpy.mock.calls.at(-1) as
+        | [Record<string, unknown>, string, Record<string, unknown>, string, string?]
+        | undefined;
+      if (!last) return null;
+      const [schema, xRenderer, values, reviewTaskId, fieldName] = last;
+      return { schema, xRenderer, values, reviewTaskId, fieldName };
+    },
+    DualAdapterDispatch: class MockDualAdapterDispatch {
+      onInterrupt = onInterruptSpy;
+      onText = vi.fn();
+      onTextChunk = vi.fn();
+      onToolCall = vi.fn();
+      onState = vi.fn();
+      onError = vi.fn();
+      onFinish = vi.fn();
+      onResume = vi.fn();
+    },
+  };
+});
+
+const storeMock = vi.hoisted(() => ({
+  readAgentRunById: vi.fn(async () => null),
+  readAgentTemplateById: vi.fn(),
+  readRunPauseSteps: vi.fn(async (): Promise<unknown> => null),
+  readAgentTemplates: vi.fn(async () => []),
+  readAgentTemplateVersionBySemver: vi.fn(async () => null),
+  readAgentTemplateVersionById: vi.fn(async () => null),
+  transitionRunStatus: vi.fn<(...args: unknown[]) => Promise<void>>(async () => undefined),
+  RunTransitionError: class RunTransitionError extends Error {
+    code: string;
+    constructor(code: string, msg: string) {
+      super(msg);
+      this.code = code;
+    }
+  },
+  findSavedConnectionForAgentUrl: vi.fn(async () => null),
+  updateAgentRunA2ATaskId: vi.fn(async () => undefined),
+  updateAgentRunA2AContextId: vi.fn(async () => undefined),
+  updateAgentRunStepResults: vi.fn(async () => undefined),
+}));
+vi.mock("../../../packages/agents/src/store", () => storeMock);
+// The made-up agent declares no artifact output, so its end files none.
+vi.mock("@/lib/artifacts/run-artifact-materializer", () => ({
+  materializeRunArtifacts: vi.fn(async () => []),
+}));
+// The flow's end asks whether a produced output holds the run for a review; this
+// made-up agent produces none.
+vi.mock("../../../packages/agents/src/run-produced-review-hold", () => ({
+  holdRunForProducedReview: vi.fn(async () => ({ held: false, reason: "no-produced-output" })),
+  releaseHeldRun: vi.fn(async () => ({ released: false, reason: "not-parked" })),
+  readGateRunOwner: vi.fn(async () => null),
+  listReleasableHeldRuns: vi.fn(async () => []),
+}));
+vi.mock("../../../packages/agents/src/trigger-gate", () => ({ isTriggerReleased: vi.fn(async () => true) }));
+vi.mock("../../../packages/agents/src/skill-autosave", () => ({
+  runSkillAutosaveOnRunCompletion: vi.fn(async () => undefined),
+}));
+vi.mock("../../../packages/agents/src/wayflow-url", () => ({
+  WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
+  WAYFLOW_A2A_TIMEOUT_MS: 60_000,
+  resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
+  createWayflowFetch: vi.fn(() => fetch),
+  describeWayflowDispatchError: vi.fn(() => "wayflow error"),
+  AGENT_RUN_TIMEOUT_MAX_SECONDS: 86_400,
+}));
+vi.mock("../../../packages/agents/src/wayflow-run-token-carrier", async (orig) => {
+  const actual = (await orig()) as Record<string, unknown>;
+  return { ...actual, mintResumeRunTokenMetadata: vi.fn(async () => ({ cinatra_run_token: "leg-token" })) };
+});
+vi.mock("@cinatra-ai/a2a", async (orig) => {
+  const actual = (await orig()) as Record<string, unknown>;
+  return {
+    ...actual,
+    rememberLatestWayflowGateTask: vi.fn(async () => undefined),
+    rememberWayflowGateTask: vi.fn(async () => undefined),
+    getOrAddWayflowRendererGateIndex: vi.fn(async () => 0),
+    createExternalA2AClient: vi.fn(async () => ({ sendTask: sendTaskSpy })),
+  };
+});
+
+import { handleWayflowTaskState } from "../../../packages/agents/src/execution";
+import type { AgentRunRecord } from "../../../packages/agents/src/store";
+
+const TEST_AUTHORITY = { orgId: "org-made-up", can: () => true };
+
+// THE PERSON'S SETTING on the review policy screen, as the organization rule the
+// policy store resolves: `forbidden` is the waiver, `silent` is no rule at all.
+let orgBound: PolicyBound = "silent";
+
+const emitSpy = vi.fn<(input: Record<string, unknown>) => Promise<{ ok: true }>>(async () => ({ ok: true as const }));
+const readGateSpy = vi.fn(async (): Promise<{ orgId: string; status: string; targets?: unknown } | null> => null);
+function bindSeam() {
+  (globalThis as { __cinatraArtifactReviewGateSeam?: unknown }).__cinatraArtifactReviewGateSeam = {
+    // The real core, over the organization rule this suite sets.
+    async decideDeclaredReview(input: { targets: unknown }) {
+      const binding = proveReviewBinding({ kind: "declared-targets", targets: input.targets });
+      if (!binding.bound || binding.kind !== "declared-targets") {
+        return decideDeclaredReview({ binding, perTarget: [] });
+      }
+      return decideDeclaredReview({
+        binding,
+        perTarget: binding.targets.map(() =>
+          decideReviewPolicy({
+            artifactType: "made-up-note",
+            destinationClass: DECLARED_REVIEW_DESTINATION_CLASS,
+            originKind: DECLARED_REVIEW_ORIGIN_KIND,
+            humanPresent: false,
+            orgRule: { bound: orgBound },
+          }),
+        ),
+      });
+    },
+    emit: emitSpy,
+    emitFamily: async (input: { runId: string; orgId: string; reviewTaskId: string; targets: unknown }) => {
+      for (const leg of planPerArtifactReviewGates(input)) {
+        await emitSpy({ ...input, reviewTaskId: leg.reviewTaskId, targets: leg.targets });
+      }
+      return { ok: true as const };
+    },
+    readGate: readGateSpy,
+    listGates: async () => [],
+  };
+}
+
+// THE MADE-UP AGENT: one step, a review it declares over the flow input `notes`.
+const REVIEW_STEP = {
+  stepNumber: 1,
+  nodeType: "input_message",
+  requiresApproval: true,
+  hitlOwnedBy: "self",
+  xRenderer: "@made-up/notes-agent:review",
+  artifactReviewTargetsInput: "notes",
+};
+function bindMadeUpAgent() {
+  const template = {
+    id: "tmpl-made-up",
+    orgId: null,
+    name: "Made-up notes agent",
+    packageName: "@made-up/notes-agent",
+    packageVersion: null,
+    gatedSteps: [],
+    triggerMode: "none",
+    approvalPolicy: { steps: [REVIEW_STEP] },
+  };
+  storeMock.readAgentTemplateById.mockResolvedValue(template as never);
+  storeMock.readRunPauseSteps.mockResolvedValue({ approvalPolicy: structuredClone(template.approvalPolicy) });
+}
+
+const NOTES = [{ artifactId: "note-1", representationRevisionId: "note-1-rev-1" }];
+
+function makeRun(inputParams: Record<string, unknown>): AgentRunRecord {
+  return {
+    id: "run-made-up",
+    templateId: "tmpl-made-up",
+    versionId: null,
+    runBy: "user-a",
+    status: "running",
+    inputParams,
+    stepResults: null,
+    createdAt: new Date("2026-01-01"),
+    sourceType: "agent_builder",
+    sourceId: null,
+    packageVersion: null,
+    a2aTaskId: null,
+    a2aContextId: "ctx-made-up",
+    parentRunId: null,
+    orgId: "org-made-up",
+    projectId: null,
+  } as unknown as AgentRunRecord;
+}
+
+const REVIEW_PAUSE = {
+  id: "task-review",
+  contextId: "ctx-made-up",
+  status: { state: "input-required", message: { parts: [] } },
+  metadata: {},
+  history: [{ role: "agent", parts: [{ kind: "text", text: "One note to review." }] }],
+};
+const FLOW_DONE = {
+  id: "task-done",
+  contextId: "ctx-made-up",
+  status: { state: "completed", message: { parts: [{ kind: "text", text: "Done." }] } },
+  metadata: {},
+  history: [],
+};
+
+async function runToTheReviewStep(inputParams: Record<string, unknown> = { notes: NOTES }) {
+  const run = makeRun(inputParams);
+  await handleWayflowTaskState({
+    authority: TEST_AUTHORITY,
+    runId: run.id,
+    run,
+    fromStatus: "running",
+    task: REVIEW_PAUSE,
+  });
+}
+
+const parked = () =>
+  storeMock.transitionRunStatus.mock.calls.filter((call) => call[2] === "pending_approval");
+
+describe("a review waived on the lifecycle screen passes a declared review step (cinatra#6532)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sendTaskSpy.mockResolvedValue(FLOW_DONE);
+    readGateSpy.mockResolvedValue(null);
+    bindMadeUpAgent();
+    bindSeam();
+  });
+  afterEach(() => {
+    delete (globalThis as { __cinatraArtifactReviewGateSeam?: unknown }).__cinatraArtifactReviewGateSeam;
+    orgBound = "silent";
+  });
+
+  it("waived: the run goes past the step with no human gate", async () => {
+    orgBound = "forbidden";
+    await runToTheReviewStep();
+
+    // No gate of any kind: no review surface, no ordinary human gate, no park.
+    expect(onInterruptSpy).not.toHaveBeenCalled();
+    expect(emitSpy).not.toHaveBeenCalled();
+    expect(parked()).toEqual([]);
+
+    // The flow's step got the waiver as its answer, in the run's own context.
+    expect(sendTaskSpy).toHaveBeenCalledTimes(1);
+    const { message } = sendTaskSpy.mock.calls[0]![0] as {
+      message: { contextId: string; metadata: unknown; parts: Array<{ text: string }> };
+    };
+    expect(message.contextId).toBe("ctx-made-up");
+    expect(message.metadata).toEqual({ cinatra_run_token: "leg-token" });
+    expect(JSON.parse(message.parts[0]!.text)).toEqual({
+      approved: true,
+      review: {
+        envelopeVersion: 1,
+        decision: "waived",
+        reviewTaskId: "wayflow-task-review",
+        comment: null,
+        targets: NOTES,
+      },
+    });
+
+    // And the run reached the flow's end.
+    expect(storeMock.transitionRunStatus).toHaveBeenCalledWith(
+      "run-made-up",
+      "running",
+      "completed",
+      expect.anything(),
+      TEST_AUTHORITY,
+    );
+  });
+
+  it("not waived: the same agent still stops for the review", async () => {
+    orgBound = "silent";
+    await runToTheReviewStep();
+
+    expect(sendTaskSpy).not.toHaveBeenCalled();
+    expect(emitSpy).toHaveBeenCalledTimes(1);
+    expect(onInterruptSpy).toHaveBeenCalledTimes(1);
+    expect(parked()).toHaveLength(1);
+  });
+
+  it("a decline that is not the waiver (an unusable marker) keeps the ordinary human gate", async () => {
+    orgBound = "forbidden";
+    await runToTheReviewStep({ notes: "not a target set" });
+
+    expect(sendTaskSpy).not.toHaveBeenCalled();
+    expect(emitSpy).not.toHaveBeenCalled();
+    expect(onInterruptSpy).toHaveBeenCalledTimes(1);
+    const [, xRenderer] = onInterruptSpy.mock.calls[0]!;
+    expect(xRenderer).toBe("@made-up/notes-agent:review");
+    expect(parked()).toHaveLength(1);
+  });
+
+  it("a waiver with a usable pending gate of this run routes to that gate, never past it", async () => {
+    orgBound = "forbidden";
+    readGateSpy.mockResolvedValue({ orgId: "org-made-up", status: "pending", targets: NOTES });
+    await runToTheReviewStep();
+
+    expect(sendTaskSpy).not.toHaveBeenCalled();
+    expect(onInterruptSpy).toHaveBeenCalledTimes(1);
+    expect(parked()).toHaveLength(1);
+  });
+});
+
+describe("the review core tells the person's waiver from every other decline (cinatra#6532)", () => {
+  const TWO = [
+    { artifactId: "note-1", representationRevisionId: "note-1-rev-1" },
+    { artifactId: "note-2", representationRevisionId: "note-2-rev-1" },
+  ];
+  const decide = (bounds: PolicyBound[], requestedSkips?: Array<"review">) => {
+    const binding = proveReviewBinding({ kind: "declared-targets", targets: TWO });
+    return decideDeclaredReview({
+      binding,
+      perTarget: bounds.map((bound) =>
+        decideReviewPolicy({
+          artifactType: "made-up-note",
+          destinationClass: DECLARED_REVIEW_DESTINATION_CLASS,
+          originKind: DECLARED_REVIEW_ORIGIN_KIND,
+          humanPresent: false,
+          orgRule: { bound },
+          manifest: requestedSkips ? ({ requestedSkips } as never) : undefined,
+        }),
+      ),
+    });
+  };
+
+  it("the organization's policy forbids the review for every target: waived", () => {
+    expect(decide(["forbidden", "forbidden"])).toMatchObject({ review: false, waived: true });
+  });
+
+  it("the agent's own declared skip is not the person's waiver", () => {
+    expect(decide(["silent", "silent"], ["review"])).toMatchObject({ review: false, waived: false });
+  });
+
+  it("a set the waiver covers only in part is not a waiver", () => {
+    expect(decide(["forbidden", "silent"], ["review"])).toMatchObject({ review: false, waived: false });
+  });
+
+  it("an unusable marker is not a waiver", () => {
+    expect(
+      decideDeclaredReview({ binding: proveReviewBinding({ kind: "declared-targets", targets: "x" }), perTarget: [] }),
+    ).toMatchObject({ review: false, waived: false });
+  });
+});

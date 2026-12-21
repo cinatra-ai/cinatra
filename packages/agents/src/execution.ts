@@ -36,6 +36,7 @@ import {
   describeWayflowDispatchError,
   WAYFLOW_A2A_TIMEOUT_MS,
   WAYFLOW_UNDICI_TIMEOUT_MS,
+  createWayflowFetch,
 } from "./wayflow-url";
 import { runSkillAutosaveOnRunCompletion } from "./skill-autosave";
 import { isTriggerReleased } from "./trigger-gate";
@@ -116,7 +117,7 @@ type ArtifactReviewGateSeam = {
         targets: ReadonlyArray<{ artifactId: string; representationRevisionId: string }>;
         reason: string;
       }
-    | { review: false; why: string }
+    | { review: false; why: string; /** cinatra#6532: the organization's policy forbids it for every target. */ waived?: boolean }
   >;
   emit(input: {
     runId: string;
@@ -2892,6 +2893,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       // and is replaced by a successful core's decided set when there is one.
       let pinnedTargets: unknown = rawTargets;
       let routeToReviewSurface = false;
+      // cinatra#6532: the review core declined because the person's policy
+      // waives this review, and no usable gate of this run stands in the way.
+      let passWaivedReview = false;
       // Inventory the original caller set BEFORE the approved policy filters
       // it. Keep its exact pairs and every uncertain entry separately; a
       // filtered-out ambiguity must remain observable without overruling the
@@ -3103,6 +3107,14 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
                 `routing to it (no legacy gate)`,
             );
             routeToReviewSurface = true;
+          } else if (!coreDecision.review && coreDecision.waived === true && fromStatus === "running") {
+            // WHAT A PERSON SETS ON A LIFECYCLE SCREEN TAKES EFFECT (cinatra#6532).
+            // The organization's policy, as a person set it, forbids this review
+            // for every target the step names, and no gate of this run waits: the
+            // step passes as the waiver says, with no human gate. Every other
+            // decline keeps the ordinary human gate below. Only a run this
+            // handler still drives (`running`) is passed on.
+            passWaivedReview = true;
           } else {
             console.warn(
               `[artifact-review-gate] run=${runId} task=${task.id} emit ${emitResult.code} ` +
@@ -3110,6 +3122,72 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             );
           }
         }
+      }
+      if (passWaivedReview) {
+        // The flow's review step receives the approval marker every resume
+        // carries (`approved: true`, so the step goes on) and the typed review
+        // block with `decision: "waived"`, so a review-aware flow can tell that
+        // no person decided. The shape is the approve envelope's
+        // (src/lib/artifacts/artifact-review-rejection.ts, version 1), copied
+        // here because this file takes no import edge to it.
+        const waiverTemplate = await readAgentTemplateById(run.templateId).catch(() => null);
+        const waiverPackageName =
+          typeof waiverTemplate?.packageName === "string" && waiverTemplate.packageName.trim().length > 0
+            ? waiverTemplate.packageName.trim()
+            : null;
+        const waiverContextId = task.contextId ?? run.a2aContextId ?? null;
+        if (waiverPackageName && waiverContextId) {
+          const waivedTargets = rawPinInventory.validPairs.map((target) => ({
+            artifactId: target.artifactId,
+            representationRevisionId: target.representationRevisionId,
+          }));
+          const waiverText = JSON.stringify({
+            approved: true,
+            review: {
+              envelopeVersion: 1,
+              decision: "waived",
+              reviewTaskId,
+              comment: null,
+              targets: waivedTargets,
+            },
+          });
+          const { createExternalA2AClient } = await import("@cinatra-ai/a2a");
+          const waiverClient = await createExternalA2AClient({
+            agentUrl: resolveWayflowUrl(waiverPackageName),
+            timeoutMs: WAYFLOW_A2A_TIMEOUT_MS,
+            fetchImpl: createWayflowFetch(),
+          });
+          // The leg's own credential, as every resume of a paused flow carries it.
+          const { mintResumeRunTokenMetadata } = await import("./wayflow-run-token-carrier");
+          const waiverMetadata = await mintResumeRunTokenMetadata(runId);
+          console.log(
+            `[artifact-review-gate] run=${runId} task=${task.id} the organization's policy waives this review ` +
+              `— the step passes with no human gate`,
+          );
+          const nextTask = await waiverClient.sendTask({
+            message: {
+              role: "user",
+              kind: "message",
+              metadata: waiverMetadata,
+              messageId: `declared-review-waived-${reviewTaskId}`,
+              contextId: waiverContextId,
+              parts: [{ kind: "text", text: waiverText }],
+            },
+            configuration: { acceptedOutputModes: ["text"] },
+          });
+          // The flow goes on from the step in this same leg: the run is still
+          // `running`, and a claimed leg stays bound to the task it is at.
+          await handleWayflowTaskState({
+            ...args,
+            task: nextTask,
+            claimedGate: legFence ? legFence.resumeLeg : undefined,
+          });
+          return;
+        }
+        console.warn(
+          `[artifact-review-gate] run=${runId} task=${task.id} the policy waives this review, but the flow ` +
+            `cannot be resumed here (no package name or context) — falling back to the legacy HITL gate`,
+        );
       }
       if (routeToReviewSurface) {
         // THE REVIEW IS READ IN THE RUN (owner ruling 2026-07-25 (3),
