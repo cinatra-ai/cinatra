@@ -277,8 +277,10 @@ describe("cinatra#4245 — the durable pause task id", () => {
 
   it("the park edge names the pause's task id", async () => {
     await handleWayflowTaskState({ ...pausedAt("task-new"), pauseClaimToken: "tok-live" });
+    // cinatra#5983: the edge of a claimer's answer also carries the claimer's token in its CAS (sendFence).
     expect(storeMock.transitionRunStatus).toHaveBeenCalledWith(
-      "run-td-1", "running", "pending_approval", { pauseTaskId: "task-new" }, TEST_AUTHORITY,
+      "run-td-1", "running", "pending_approval",
+      { pauseTaskId: "task-new", sendFence: expect.objectContaining({ token: "tok-live" }) }, TEST_AUTHORITY,
     );
   });
 
