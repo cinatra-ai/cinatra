@@ -13,7 +13,7 @@
 // failed read with a retry and the second send are made-up frames. Each
 // expected answer is written out here.
 //
-// red-first-expect: to have a length of 1 but got +0
+// The red-first claim of #5943 read "to have a length of 1 but got +0".
 import React from "react";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -135,8 +135,14 @@ const onlyContinueSendsAt = (state: string, marks: string[], others: string[] = 
   expect(everyControl(), `${state}: every control of the step`).toEqual([...marks, ...others, "continue: Continue"].sort());
   return coreContinue();
 };
+/** The name of the control a label is for: the element the control's aria-labelledby names, else the label's text. */
+const nameOfLabel = (l: HTMLLabelElement) => {
+  const named = document.getElementById(document.getElementById(l.htmlFor)?.getAttribute("aria-labelledby") ?? "");
+  return (named ?? l).textContent;
+};
 const pick = (title: string) => {
-  const label = Array.from(region()!.querySelectorAll("label")).find((l) => l.textContent === title);
+  // The row's label, by the title that names its control (the control's aria-labelledby, else the label itself).
+  const label = Array.from(region()!.querySelectorAll("label")).find((l) => nameOfLabel(l) === title);
   expect(label).toBeDefined();
   fireEvent.click(document.getElementById(label!.htmlFor)!);
 };
@@ -386,10 +392,16 @@ describe("core's Continue below a step surface (cinatra#5943)", () => {
   it("a row draws its detail line under its title", async () => {
     await mountPanel(stepFrames(ROWS));
     await waitFor(() => expect(region()?.querySelectorAll('[role="radio"]').length ?? 0).toBe(3));
-    const title = Array.from(region()!.querySelectorAll("label")).find((l) => l.textContent === "First entry")!;
+    // The row's control and the title element that names it (the row is the label that wraps both).
+    const control = Array.from(region()!.querySelectorAll<HTMLElement>('[role="radio"]')).find(
+      (c) => document.getElementById(c.getAttribute("aria-labelledby") ?? "")?.textContent === "First entry",
+    );
+    expect(control, "a control named by its title").toBeDefined();
+    const title = document.getElementById(control!.getAttribute("aria-labelledby")!)!;
     const detail = Array.from(region()!.querySelectorAll("span")).find((s) => s.textContent === "A detail line");
     expect(detail).toBeDefined();
+    expect(title.contains(detail!)).toBe(false);
     expect(title.compareDocumentPosition(detail!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(document.getElementById(title.htmlFor)!.getAttribute("aria-describedby")).toBe(detail!.id);
+    expect(control!.getAttribute("aria-describedby")).toBe(detail!.id);
   });
 });

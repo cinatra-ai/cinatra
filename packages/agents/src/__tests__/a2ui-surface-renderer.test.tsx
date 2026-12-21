@@ -61,7 +61,7 @@ describe("the choice surface in its states, drawn from the translator's own outp
     const { onAction } = await draw(framesOf(base));
     expect(screen.getByRole("group", { name: "Pick the zorbels?" })).toBeTruthy();
     const boxes = screen.getAllByRole("checkbox");
-    expect(boxes.map((b) => b.getAttribute("id") && document.querySelector(`label[for="${b.getAttribute("id")}"]`)?.textContent)).toEqual([
+    expect(boxes.map((b) => b.getAttribute("id") && document.getElementById(b.getAttribute("aria-labelledby") ?? "")?.textContent)).toEqual([
       "Zorbel one",
       "Zorbel two",
       "Zorbel three",
@@ -230,7 +230,7 @@ describe("frames that change after the first draw", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Zorbel three" }));
     const [, components, data] = translateChoiceGateToA2Ui({ ...base, minSelected: 1, rows: [rows[2]!, { id: "q-9", title: "Zorbel nine" }] });
     rerender([...first, readA2UiFrame(components!, RUN), readA2UiFrame(data!, RUN)]);
-    expect(screen.getAllByRole("checkbox").map((b) => [document.querySelector(`label[for="${b.getAttribute("id")}"]`)?.textContent, isChecked(b)])).toEqual([
+    expect(screen.getAllByRole("checkbox").map((b) => [document.getElementById(b.getAttribute("aria-labelledby") ?? "")?.textContent, isChecked(b)])).toEqual([
       ["Zorbel three", true],
       ["Zorbel nine", false],
     ]);
@@ -271,7 +271,7 @@ describe("what the reader refuses", () => {
 
   it("a date input, now a component of the catalogue, is drawn instead of the line for a view that cannot be drawn", async () => {
     const { container } = await draw(surfaceWith([{ id: "root", component: "DateTimeInput", label: "Zorbel day", enableDate: true, value: { path: "/day" } }], { day: "" }));
-    // red-first-expect: the date input is drawn
+    // The red-first claim of the date input (#5904): its failure read "the date input is drawn".
     expect(container.textContent, "the date input is drawn").not.toBe("This view could not be rendered");
     expect(screen.getByRole("button", { name: "Zorbel day" }).getAttribute("data-slot")).toBe("date-picker-trigger");
   });

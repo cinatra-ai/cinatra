@@ -133,10 +133,10 @@ none by its name, so it is not an item: the lookup is negated inside a
 `return false`, `return null`, `return []`). The item is keyed by the function
 that holds the lookup and records its `literals` and the number of `lookups`.
 
-On main: `isWhitelistedSenderProperty`
-(`packages/agent-ui-protocol/src/schema-enricher.ts`), reached from both loops
-over the schema's properties, with the names of
-`packages/agent-ui-protocol/src/email-sender-field-whitelist.ts`.
+On main: none. The former item, the sender fill of the schema enricher
+(`isWhitelistedSenderProperty` with its list of sender field names), was removed
+with the enricher in cinatra#6461: an agent that offers sender addresses reads
+them through the email connector in a step of its own flow.
 
 Caught: a new enricher that selects properties by name; a new name in a listed
 enricher's list (it widens the entry).
