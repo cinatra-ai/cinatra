@@ -15,7 +15,10 @@ import "server-only";
 //     RESOLVED (release/skip) and TTL-fail-closes the rest of the DUE parks into a
 //     terminal `policy_unresolved` block on the protected effect (always-resume;
 //     never an indefinite strand). A REVIEW park waits for a person's review
-//     decision and has no expiry (cinatra#6437): it is never TTL-fail-closed. Ops-surfaced. THE one primitive through which a
+//     decision and has no expiry (cinatra#6437): it is never TTL-fail-closed. A
+//     RECOMMENDATION park (a run waiting at its start for a person to choose its
+//     skills) has no expiry either: it ends only when the person chooses or when
+//     its run has ended or is gone. Ops-surfaced. THE one primitive through which a
 //     park leaves `parked`, so it is also where a recommendation hold's human-wait
 //     notification is cleared (cinatra#2835).
 //   strandPark — the forced-strand GUARD: refuses to tear down a still-parked
@@ -24,10 +27,11 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, lte, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, lte, ne, notExists, notInArray, or, sql } from "drizzle-orm";
 
 import { db } from "./db";
-import { artifactProducedOutbox, lifecycleContinuationPark } from "./schema";
+import { agentRuns, artifactProducedOutbox, lifecycleContinuationPark } from "./schema";
+import { TERMINAL_RUN_STATUSES } from "./run-status";
 import {
   dispatchRecommendationHoldCleared,
   HOLD_NOTIFICATION_CLEARED,
@@ -59,12 +63,20 @@ const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000; // 24h
  * checkpoints keep their TTL. */
 const REVIEW_CHECKPOINT = "review";
 
+/** cinatra#6437 (maintainer decision of 2026-12-20): the checkpoints whose park
+ * waits for a person and so has no expiry: the review decision above, and the
+ * skill choice a run waits for at its start (the recommendation hold). Such a
+ * park is written with no expiry and the sweeper's TTL step never ends it. A
+ * recommendation park still ends, at the next sweep, once its run has ended
+ * (completed, failed, stopped) or is gone: nobody can choose for it any more. */
+const NO_EXPIRY_CHECKPOINTS: ReadonlySet<string> = new Set([REVIEW_CHECKPOINT, RECOMMENDATION_HOLD_CHECKPOINT]);
+
 export interface MaybeParkInput {
   runId: string;
   eventId: string;
   policyDecisionId?: string | null;
-  /** An explicit TTL. Absent: the 24-hour default, except for a review park,
-   * which has none (cinatra#6437). */
+  /** An explicit TTL. Absent: the 24-hour default, except for a review park and
+   * a recommendation park, which have none (cinatra#6437). */
   ttlMs?: number;
 }
 
@@ -95,10 +107,10 @@ export async function maybeParkCheckpoint(
   // Floor at 1ms only — a sub-second TTL is the caller's explicit choice; the
   // floor exists solely to bar a zero/negative interval.
   const ttlMs = Math.max(1, input.ttlMs ?? DEFAULT_TTL_MS);
-  // cinatra#6437: a review park with no explicit TTL has no expiry. The column is
-  // NOT NULL and stays for expiry schedules defined later, so "none" is stored as
-  // `infinity`, a time no clock reaches.
-  const noExpiry = input.ttlMs === undefined && outcome.checkpoint === REVIEW_CHECKPOINT;
+  // cinatra#6437: a review park or a recommendation park with no explicit TTL has
+  // no expiry. The column is NOT NULL and stays for expiry schedules defined later,
+  // so "none" is stored as `infinity`, a time no clock reaches.
+  const noExpiry = input.ttlMs === undefined && NO_EXPIRY_CHECKPOINTS.has(outcome.checkpoint);
 
   // Retry once. An insert-conflict means a park already exists for this
   // (run, event, checkpoint) — normally we return it (idempotent). But that park
@@ -167,7 +179,7 @@ export interface ParkRow {
   /** cinatra#2835 — what this park owes the notification feed. See
    * `HoldNotificationState`; only a recommendation hold ever leaves `none`. */
   holdNotification: HoldNotificationState;
-  /** null: no expiry (a review park, cinatra#6437; stored as `infinity`). */
+  /** null: no expiry (a review or recommendation park, cinatra#6437; stored as `infinity`). */
   ttlExpiresAt: Date | null;
   resolvedAt: Date | null;
 }
@@ -213,7 +225,11 @@ export interface SweepParksResult {
  *      (ops-surfaced). This is the ONLY path that blocks an effect. A REVIEW park
  *      is never due (cinatra#6437): it waits for a person's review decision without
  *      end, whatever time an older row's TTL named, so a person's approval after
- *      any length of time still releases it through step 1.
+ *      any length of time still releases it through step 1. A RECOMMENDATION park
+ *      is never due by its TTL either (cinatra#6437): the person's skill choice
+ *      after any length of time still releases it. It ends here only once its run
+ *      has ended (completed, failed, stopped) or is gone, into the same terminal
+ *      state the TTL gave it before; its protected effect is `none`.
  *
  * The `resolvePark` pure transition dictates the terminal status + whether the
  * effect blocks; the store applies it.
@@ -294,8 +310,29 @@ export async function sweepParks(input: SweepParksInput = {}): Promise<SweepPark
     .where(
       and(
         eq(lifecycleContinuationPark.status, "parked"),
-        lte(lifecycleContinuationPark.ttlExpiresAt, sql`now()`),
-        ne(lifecycleContinuationPark.checkpoint, REVIEW_CHECKPOINT),
+        or(
+          and(
+            lte(lifecycleContinuationPark.ttlExpiresAt, sql`now()`),
+            ne(lifecycleContinuationPark.checkpoint, REVIEW_CHECKPOINT),
+            ne(lifecycleContinuationPark.checkpoint, RECOMMENDATION_HOLD_CHECKPOINT),
+          ),
+          // cinatra#6437: a recommendation park whose run can no longer start (it
+          // ended, or it is gone), whatever its age.
+          and(
+            eq(lifecycleContinuationPark.checkpoint, RECOMMENDATION_HOLD_CHECKPOINT),
+            notExists(
+              db
+                .select({ id: agentRuns.id })
+                .from(agentRuns)
+                .where(
+                  and(
+                    eq(agentRuns.id, lifecycleContinuationPark.runId),
+                    notInArray(agentRuns.status, [...TERMINAL_RUN_STATUSES]),
+                  ),
+                ),
+            ),
+          ),
+        ),
       ),
     )
     .limit(limit);

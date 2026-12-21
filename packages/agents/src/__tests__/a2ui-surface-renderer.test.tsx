@@ -118,36 +118,36 @@ describe("the choice surface in its states, drawn from the translator's own outp
 });
 
 describe("the list step's drawing (artifact review spec, section I: run-list-step-multi-pick, run-list-step-error)", () => {
-  const WAITING_SEVERAL = "Awaiting your picks";
-  const WAITING_ONE = "Awaiting your pick";
   const classesOf = (el: Element | null) => (el?.getAttribute("class") ?? "").split(/\s+/);
 
-  it("the question is bold 14px in the sans face, with the waiting pill beside it, in every reading", async () => {
-    const readings: [string, ChoiceGateInput, string][] = [
-      ["several, rows", base, WAITING_SEVERAL],
-      ["one, rows", { ...base, selection: "one", minSelected: 1 }, WAITING_ONE],
-      ["several, empty", { ...base, rows: [] }, WAITING_SEVERAL],
-      ["one, empty", { ...base, rows: [], selection: "one", minSelected: 1 }, WAITING_ONE],
-      ["several, failed read", { ...base, read: "failed" }, WAITING_SEVERAL],
-      ["one, failed read", { ...base, read: "failed", selection: "one", minSelected: 1 }, WAITING_ONE],
+  it("the question is bold 14px in the sans face, alone in its row (no chip, no marker for the unavailable Continue), in every reading", async () => {
+    const readings: [string, ChoiceGateInput][] = [
+      ["several, rows", base],
+      ["one, rows", { ...base, selection: "one", minSelected: 1 }],
+      ["several, empty", { ...base, rows: [] }],
+      ["one, empty", { ...base, rows: [], selection: "one", minSelected: 1 }],
+      ["several, failed read", { ...base, read: "failed" }],
+      ["one, failed read", { ...base, read: "failed", selection: "one", minSelected: 1 }],
     ];
-    for (const [name, input, pill] of readings) {
+    for (const [name, input] of readings) {
       const { container } = await draw(framesOf(input));
       const row = container.querySelector("[data-a2ui-question-row]");
       expect(row, name).not.toBeNull();
       const question = within(row as HTMLElement).getByText("Pick the zorbels?");
       expect(classesOf(question), name).toEqual(expect.arrayContaining(["font-sans", "text-sm", "font-bold"]));
-      expect(within(row as HTMLElement).getByText(pill).getAttribute("data-status"), name).toBe("hold");
-      expect(row?.textContent, name).toBe(`Pick the zorbels?${pill}`);
+      expect(row?.textContent, name).toBe("Pick the zorbels?");
+      expect(row?.querySelector("[data-status]"), name).toBeNull();
+      expect(screen.queryByText(/Awaiting your pick/), name).toBeNull();
       cleanup();
     }
   });
 
-  it("each row's detail line is the mono 10px fact line, muted", async () => {
+  it("each row's detail line is the muted body caption, never a code face (spec section V.1: no value is put in front of the person as code)", async () => {
     await draw(framesOf(base));
-    expect(classesOf(screen.getByText("Plinth note"))).toEqual(
-      expect.arrayContaining(["font-mono", "text-fact-line", "text-muted-foreground"]),
-    );
+    const detail = classesOf(screen.getByText("Plinth note"));
+    expect(detail).toEqual(expect.arrayContaining(["text-xs", "text-muted-foreground"]));
+    expect(detail).not.toContain("font-mono");
+    expect(detail).not.toContain("text-fact-line");
   });
 
   it("the Continue carries the arrow icon, held or not; Try again carries none", async () => {
@@ -172,7 +172,7 @@ describe("the list step's drawing (artifact review spec, section I: run-list-ste
     expect(screen.getByRole("button", { name: "Again" }).parentElement).toBe(content);
   });
 
-  it("a surface that is no choice surface takes none of it: no pill, no arrow, its text as it was", async () => {
+  it("a surface that is no choice surface takes none of it: no question row, no arrow, its text as it was", async () => {
     const create = translateChoiceGateToA2Ui(base)[0]!;
     const frame = (kind: string, body: Record<string, unknown>) => ({ kind, surfaceId: SURFACE, message: { version: create.version, [kind]: { surfaceId: SURFACE, ...body } } });
     const frames = [
@@ -189,7 +189,6 @@ describe("the list step's drawing (artifact review spec, section I: run-list-ste
     ];
     const { container } = await draw(frames);
     expect(container.querySelector("[data-a2ui-question-row]")).toBeNull();
-    expect(screen.queryByText(WAITING_ONE)).toBeNull();
     expect(screen.getByRole("button", { name: "Go" }).querySelector("svg")).toBeNull();
     expect(screen.getByText("Heading").className).toContain("text-muted-foreground");
   });
