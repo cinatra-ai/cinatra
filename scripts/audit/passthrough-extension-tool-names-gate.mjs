@@ -9,13 +9,17 @@
 // only shrinks.
 //
 // WHAT IS READ (the stated scope): every `.ts` file directly in src/app/api/agents/passthrough/
-// (not its folders, not declaration files, not tests), with the TypeScript parser. The tool name
+// (not its folders, not declaration files, not the test, spec, fixture and story files of the
+// core/extension border gate's isTestOrToolingName), with the TypeScript parser. The tool name
 // of the request is the identifier `tool` or a property `.tool` (the route reads `body.tool`
-// into `tool`; the provenance module takes `tool` as its parameter). Four positions:
+// into `tool`; the provenance module takes `tool` as its parameter). A set or a table is the
+// declaration its identifier resolves to in its own lexical scope (the nearest enclosing
+// binding), so a same-named declaration in a sibling function is not read. Four positions:
 //   (1) admission set: each string member of a set or a list declared in the same file whose
 //       `.has(<tool name>)` the file calls (a member may be a same-file `const` of one string);
 //   (2) input shaper table: each key of an object-literal table declared in the same file that
-//       the file looks up as `<table>[<tool name>]`, and each name assigned to it later as
+//       the file looks up as `<table>[<tool name>]` (an identifier, a string, or a computed key
+//       of a string or a template without expressions), and each name assigned to it later as
 //       `<table>.<name> = ...` or `<table>["<name>"] = ...`;
 //   (3) tool comparison: each string compared (`===`, `!==`, `==`, `!=`) with the tool name, and
 //       each `case` string of a `switch` on it;
@@ -56,7 +60,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import tsDefault from "typescript";
 
-import { admissionCrossesBorder, loadPackUniverse, packNameTokens } from "../ci/core-extension-border-gate.mjs";
+import {
+  admissionCrossesBorder,
+  isTestOrToolingName,
+  loadPackUniverse,
+  packNameTokens,
+} from "../ci/core-extension-border-gate.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 const ts = tsDefault;
@@ -119,12 +128,13 @@ function isShapeField(node) {
   return false;
 }
 
-/** The files the check reads: the `.ts` files directly in the folder, without declaration and test files. */
+/** The files the check reads: the `.ts` files directly in the folder, without declaration files and without
+ *  the test, spec, fixture and story files of the border gate's isTestOrToolingName. */
 export function passthroughFiles(repoRoot) {
   const dir = join(repoRoot, FOLDER_REL);
   if (!existsSync(dir)) return null;
   return readdirSync(dir, { withFileTypes: true })
-    .filter((d) => d.isFile() && d.name.endsWith(".ts") && !d.name.endsWith(".d.ts") && !/\.test\.ts$/.test(d.name))
+    .filter((d) => d.isFile() && d.name.endsWith(".ts") && !d.name.endsWith(".d.ts") && !isTestOrToolingName(d.name))
     .map((d) => `${FOLDER_REL}/${d.name}`)
     .sort();
 }
@@ -136,23 +146,53 @@ export function namesInFile(file, text) {
   const add = (position, name, node) =>
     out.push({ position, name, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1 });
 
-  // Same-file declarations by name, and same-file `const` strings.
-  const declarations = new Map();
-  const constStrings = new Map();
+  // Same-file variable declarations, each with the scope node that holds its binding. A name bound by a
+  // destructuring pattern shadows as well, with no declaration to read (an empty list).
+  const byScope = new Map();
   walk(sf, (n) => {
-    if (!ts.isVariableDeclaration(n) || !ts.isIdentifier(n.name) || !n.initializer) return;
-    const list = declarations.get(n.name.text) ?? [];
-    list.push(n);
-    declarations.set(n.name.text, list);
-    const isConst = ts.isVariableDeclarationList(n.parent) && (n.parent.flags & ts.NodeFlags.Const) !== 0;
-    const s = stringOf(n.initializer);
-    if (isConst && s !== null) constStrings.set(n.name.text, s);
+    if (!ts.isVariableDeclaration(n)) return;
+    const scope = bindingScope(n);
+    if (!scope) return;
+    const names = byScope.get(scope) ?? new Map();
+    byScope.set(scope, names);
+    if (ts.isIdentifier(n.name)) {
+      const list = names.get(n.name.text) ?? [];
+      list.push(n);
+      names.set(n.name.text, list);
+      return;
+    }
+    const patternNames = (b) => {
+      if (ts.isIdentifier(b)) {
+        if (!names.has(b.text)) names.set(b.text, []);
+      } else if (ts.isObjectBindingPattern(b) || ts.isArrayBindingPattern(b)) {
+        for (const e of b.elements) if (!ts.isOmittedExpression(e)) patternNames(e.name);
+      }
+    };
+    patternNames(n.name);
   });
+  // The declarations an identifier resolves to: the nearest enclosing scope that binds its name. A
+  // parameter, a catch variable, a function, class, enum or import of that name binds it too, and holds
+  // no same-file variable to read (an empty answer).
+  const resolve = (id) => {
+    const name = id.text;
+    for (let s = id.parent; s; s = s.parent) {
+      const own = byScope.get(s)?.get(name);
+      if (own) return own;
+      if (bindsOtherwise(s, name)) return [];
+    }
+    return [];
+  };
   const memberName = (el) => {
     const s = stringOf(el);
     if (s !== null) return s;
     const e = unwrap(el);
-    return e && ts.isIdentifier(e) && constStrings.has(e.text) ? constStrings.get(e.text) : null;
+    if (!e || !ts.isIdentifier(e)) return null;
+    for (const d of resolve(e)) {
+      const isConst = ts.isVariableDeclarationList(d.parent) && (d.parent.flags & ts.NodeFlags.Const) !== 0;
+      const v = isConst && d.initializer ? stringOf(d.initializer) : null;
+      if (v !== null) return v;
+    }
+    return null;
   };
 
   const sets = new Set();
@@ -167,11 +207,11 @@ export function namesInFile(file, text) {
       n.arguments.length === 1 &&
       isToolName(n.arguments[0])
     ) {
-      sets.add(unwrap(n.expression.expression).text);
+      for (const d of resolve(unwrap(n.expression.expression))) sets.add(d);
     }
     // (2) `<table>[<tool name>]`
     if (ts.isElementAccessExpression(n) && ts.isIdentifier(unwrap(n.expression)) && isToolName(n.argumentExpression)) {
-      tables.add(unwrap(n.expression).text);
+      for (const d of resolve(unwrap(n.expression))) tables.add(d);
     }
     // (3) and (4): equality comparisons with a string.
     if (ts.isBinaryExpression(n) && EQUALITY.has(n.operatorToken.kind)) {
@@ -197,42 +237,114 @@ export function namesInFile(file, text) {
     }
   });
 
-  for (const name of [...sets].sort()) {
-    for (const decl of declarations.get(name) ?? []) {
-      let init = unwrap(decl.initializer);
-      if (ts.isNewExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === "Set") {
-        init = init.arguments?.[0] ? unwrap(init.arguments[0]) : null;
-      }
-      if (!init || !ts.isArrayLiteralExpression(init)) continue;
-      for (const el of init.elements) {
-        if (ts.isSpreadElement(el) || ts.isOmittedExpression(el)) continue;
-        const s = memberName(el);
-        if (s !== null) add("admission set", s, el);
-      }
+  for (const decl of sets) {
+    let init = decl.initializer ? unwrap(decl.initializer) : null;
+    if (init && ts.isNewExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === "Set") {
+      init = init.arguments?.[0] ? unwrap(init.arguments[0]) : null;
+    }
+    if (!init || !ts.isArrayLiteralExpression(init)) continue;
+    for (const el of init.elements) {
+      if (ts.isSpreadElement(el) || ts.isOmittedExpression(el)) continue;
+      const s = memberName(el);
+      if (s !== null) add("admission set", s, el);
     }
   }
-  for (const name of [...tables].sort()) {
-    for (const decl of declarations.get(name) ?? []) {
-      const init = unwrap(decl.initializer);
-      if (!init || !ts.isObjectLiteralExpression(init)) continue;
+  for (const decl of tables) {
+    const init = decl.initializer ? unwrap(decl.initializer) : null;
+    if (init && ts.isObjectLiteralExpression(init)) {
       for (const p of init.properties) {
         if (ts.isSpreadAssignment(p) || !p.name) continue;
-        const key = ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) ? p.name.text : null;
+        const key = propertyKey(p.name);
         if (key !== null) add("input shaper table", key, p.name);
       }
     }
+  }
+  if (tables.size) {
     walk(sf, (n) => {
       if (!ts.isBinaryExpression(n) || n.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return;
       const left = unwrap(n.left);
-      if (ts.isPropertyAccessExpression(left) && ts.isIdentifier(left.expression) && left.expression.text === name) {
+      if (!(ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left))) return;
+      const target = unwrap(left.expression);
+      if (!target || !ts.isIdentifier(target) || !resolve(target).some((d) => tables.has(d))) return;
+      if (ts.isPropertyAccessExpression(left)) {
         add("input shaper table", left.name.text, left.name);
-      } else if (ts.isElementAccessExpression(left) && ts.isIdentifier(left.expression) && left.expression.text === name) {
+      } else {
         const s = stringOf(left.argumentExpression);
         if (s !== null) add("input shaper table", s, left.argumentExpression);
       }
     });
   }
   return { names: out, sets: sets.size, tables: tables.size };
+}
+
+/** A property name as text: an identifier, a string, or a computed key of a string or a template without expressions. */
+function propertyKey(name) {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) return name.text;
+  if (ts.isComputedPropertyName(name)) return stringOf(name.expression);
+  return null;
+}
+
+const isFunctionScope = (n) =>
+  ts.isFunctionDeclaration(n) ||
+  ts.isFunctionExpression(n) ||
+  ts.isArrowFunction(n) ||
+  ts.isMethodDeclaration(n) ||
+  ts.isConstructorDeclaration(n) ||
+  ts.isGetAccessorDeclaration(n) ||
+  ts.isSetAccessorDeclaration(n) ||
+  ts.isClassStaticBlockDeclaration(n);
+
+const isBlockScope = (n) =>
+  ts.isSourceFile(n) ||
+  ts.isBlock(n) ||
+  ts.isModuleBlock(n) ||
+  ts.isCaseBlock(n) ||
+  ts.isForStatement(n) ||
+  ts.isForInStatement(n) ||
+  ts.isForOfStatement(n) ||
+  isFunctionScope(n);
+
+/** The node whose scope holds a variable's binding: the nearest block for `let`/`const`, the nearest function
+ *  (or the file) for `var`. */
+function bindingScope(decl) {
+  const list = decl.parent;
+  if (!list || !ts.isVariableDeclarationList(list)) return null;
+  const blockScoped = (list.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let)) !== 0;
+  for (let s = list.parent; s; s = s.parent) {
+    if (blockScoped ? isBlockScope(s) : isFunctionScope(s) || ts.isSourceFile(s)) return s;
+  }
+  return null;
+}
+
+/** Whether a scope node binds `name` by something other than a variable declaration: a parameter, a catch
+ *  variable, or a function, class, enum or import declared directly in it. */
+function bindsOtherwise(scope, name) {
+  const bindsName = (b) => {
+    if (!b) return false;
+    if (ts.isIdentifier(b)) return b.text === name;
+    if (ts.isObjectBindingPattern(b) || ts.isArrayBindingPattern(b)) {
+      return b.elements.some((e) => !ts.isOmittedExpression(e) && bindsName(e.name));
+    }
+    return false;
+  };
+  if (isFunctionScope(scope) && scope.parameters?.some((p) => bindsName(p.name))) return true;
+  if ((ts.isFunctionExpression(scope) || ts.isClassExpression(scope)) && scope.name?.text === name) return true;
+  if (ts.isCatchClause(scope) && bindsName(scope.variableDeclaration?.name)) return true;
+  const statements = ts.isSourceFile(scope) || ts.isBlock(scope) || ts.isModuleBlock(scope) ? scope.statements : null;
+  if (!statements) return false;
+  return statements.some((st) => {
+    if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name?.text === name) {
+      return true;
+    }
+    if (ts.isImportDeclaration(st) && st.importClause) {
+      const c = st.importClause;
+      if (c.name?.text === name) return true;
+      const nb = c.namedBindings;
+      if (nb && ts.isNamespaceImport(nb)) return nb.name.text === name;
+      if (nb && ts.isNamedImports(nb)) return nb.elements.some((e) => e.name.text === name);
+    }
+    return false;
+  });
 }
 
 const keyOf = (e) => `${e.file} :: ${e.position} :: ${e.name}`;

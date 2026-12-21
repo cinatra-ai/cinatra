@@ -140,6 +140,51 @@ describe("the four positions", () => {
   });
 });
 
+describe("review 1: test files, lexical scope, computed keys", () => {
+  it("RED: a spec, fixture or story file in the folder is not read (the border gate's test-file rule)", async () => {
+    const helper = `const PERSIST = new Set(["alpha_beta_save"]);\nexport const isPersist = (tool: string) => PERSIST.has(tool);\n`;
+    const r = await check({
+      files: { [`${DIR}/y.spec.ts`]: helper, [`${DIR}/z.fixture.ts`]: helper, [`${DIR}/w.stories.ts`]: helper },
+    });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.counts.filesRead).toBe(1);
+  });
+
+  it("RED: a set or table is the declaration in its own scope; a same-named one in a sibling function is not read", async () => {
+    const extra =
+      `export function a(tool: string) { const TOOLS = new Set(["alpha_beta_one"]); return TOOLS.has(tool); }\n` +
+      `export function b(tool: string) { const TOOLS = new Set(["alpha_beta_two"]); return TOOLS.size; }\n` +
+      `export function c(tool: string) { const MAP: Record<string, number> = { alpha_beta_three: 1 }; MAP["alpha_beta_six"] = 3; return MAP[tool]; }\n` +
+      `export function d() { const MAP: Record<string, number> = { alpha_beta_four: 1 }; MAP.alpha_beta_five = 2; return MAP; }\n` +
+      `const SHADOWED = new Set(["alpha_beta_seven"]);\n` +
+      `export function e(SHADOWED: Set<string>, tool: string) { return SHADOWED.has(tool); }\n` +
+      `export function g(tool: string) { const NAME = "alpha_beta_nine"; { const NAME = "objects_save"; const S = new Set([NAME]); return S.has(tool); } }\n`;
+    const code = route() + extra;
+    const r = await check({ code });
+    for (const n of ["alpha_beta_one", "alpha_beta_three", "alpha_beta_six"]) expect(text(r)).toContain(`:: ${n}`);
+    for (const n of ["alpha_beta_two", "alpha_beta_four", "alpha_beta_five", "alpha_beta_seven", "alpha_beta_nine"]) {
+      expect(text(r)).not.toContain(`:: ${n}`);
+    }
+  });
+
+  it("RED: a const member resolves in its own scope, not to a same-named const elsewhere", async () => {
+    const extra =
+      `export function h(tool: string) { const SEND = "alpha_beta_send"; const S = new Set([SEND]); return S.has(tool); }\n` +
+      `export function i() { const SEND = "objects_save"; return SEND; }\n`;
+    const r = await check({ code: route() + extra });
+    expect(text(r)).toContain(`+ ${ROUTE} :: admission set :: alpha_beta_send`);
+  });
+
+  it("RED: a computed key of a string or a template without expressions in the shaper table is an item", async () => {
+    const shapers = `  ["alpha_beta_send"](raw) { return raw; },\n  [\`alpha_beta_parse\`]: (raw) => raw,\n  "alpha_beta_plan": (raw) => raw,\n`;
+    const r = await check({ code: route({ shapers }) });
+    expect(r.ok).toBe(false);
+    for (const n of ["alpha_beta_send", "alpha_beta_parse", "alpha_beta_plan"]) {
+      expect(text(r)).toContain(`+ ${ROUTE} :: input shaper table :: ${n}`);
+    }
+  });
+});
+
 describe("the recorded list", () => {
   it("passes a listed name that stands exactly as often as its entry", async () => {
     const code = route({ admit: ["alpha_beta_send"], extra: `  if (tool === "alpha_beta_send") return {};\n` });
