@@ -46,12 +46,6 @@ export async function getAPIPluginPage(slug: string): Promise<APIPluginPageCompo
     // settings UI is the full-page route at /connectors/apify. Without a modal
     // slug, the dispatcher falls through to notFound() instead of redirecting
     // to a ?modal=apify query that nothing renders.
-    case "apollo": {
-      const mod = await loadSettingsModule<{ ApolloSettingsPage: APIPluginPageComponent }>(
-        "apollo-connector",
-      );
-      return mod?.ApolloSettingsPage ?? null;
-    }
     case "github":
       // GitHub's settings-page consumes a host-injected `ctx` (ctx.nango,
       // SDK-only decouple). It renders through the GENERIC connector

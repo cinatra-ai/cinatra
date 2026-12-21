@@ -111,6 +111,7 @@ type GateModule = {
     headFloor?: unknown;
   }) => { status: string; ok: boolean; lines: string[]; ref?: string; growth?: string[] };
   staleVerdict: (stale: string[]) => { ok: boolean; lines: string[] };
+  shrunkSetEntries: (previous: unknown[], current: unknown[]) => Map<string, { rule: string; key: string }>;
   KNOWN_RULES: Set<string>;
   RETIRED_RULES: Set<string>;
   rulesListDefects: (doc: unknown, opts?: { requireList?: boolean }) => string[];
@@ -629,6 +630,78 @@ describe("core/extension border — the ratchet only shrinks", () => {
         { entries: [entry({ files: { "src/lib/blog/store.ts": 1200 } })] },
       ),
     ).toEqual([]);
+  });
+});
+
+// cinatra#6513: an entry of a set rule records one closed set of names. A set that loses a member
+// changes its key; that key is a shrink of the base entry, never a new entry. Made-up names only.
+describe("core/extension border — a recorded set that loses a member is a shrink", () => {
+  const RULE = "pack-short-name-set-in-core";
+  const FILE = "src/app/example-registry.tsx";
+  const set = (names: string, position = "switch cases", over: Record<string, unknown> = {}) => ({
+    rule: RULE,
+    key: `${FILE}::${names} (${position})`,
+    reason: "standing debt in a fixture, a reason long enough",
+    ...over,
+  });
+  const doc = (entries: unknown[]) => ({ rules: [...gate.KNOWN_RULES], entries });
+
+  it("passes a set whose names are a strict subset of the base set's names, at the same file and position", () => {
+    expect(gate.baselineGrowth(doc([set("alpha, bravo, delta, kilo")]), doc([set("bravo, delta, kilo")]))).toEqual([]);
+  });
+
+  it("passes the same shrink for the skill-name set rule and for a later occurrence", () => {
+    const skill = (names: string) => set(names, "array literal", { rule: "pack-skill-name-set-in-core" });
+    expect(gate.baselineGrowth(doc([skill("alpha, bravo, kilo")]), doc([skill("alpha, kilo")]))).toEqual([]);
+    const base = doc([set("alpha, bravo, kilo"), { ...set("alpha, bravo, kilo"), key: `${FILE}::alpha, bravo, kilo (switch cases) (occurrence 2)` }]);
+    expect(gate.baselineGrowth(base, doc([set("alpha, bravo, kilo"), set("alpha, kilo")]))).toEqual([]);
+  });
+
+  it("fails a set that gains a name", () => {
+    expect(gate.baselineGrowth(doc([set("alpha, bravo, kilo")]), doc([set("alpha, bravo, kilo, zulu")]))).toEqual([
+      `new entry: ${RULE}::${FILE}::alpha, bravo, kilo, zulu (switch cases)`,
+    ]);
+  });
+
+  it("fails a set that swaps a name for another (not a subset)", () => {
+    expect(gate.baselineGrowth(doc([set("alpha, bravo, kilo")]), doc([set("alpha, zulu")]))).toEqual([
+      `new entry: ${RULE}::${FILE}::alpha, zulu (switch cases)`,
+    ]);
+  });
+
+  it("fails a smaller set beside the base set that stays (a new set, not a shrink)", () => {
+    expect(gate.baselineGrowth(doc([set("alpha, bravo, kilo")]), doc([set("alpha, bravo, kilo"), set("alpha, bravo")]))).toEqual([
+      `new entry: ${RULE}::${FILE}::alpha, bravo (switch cases)`,
+    ]);
+  });
+
+  it("fails one set split in two: a base entry covers one shrunk key only", () => {
+    expect(gate.baselineGrowth(doc([set("alpha, bravo, kilo")]), doc([set("alpha, bravo"), set("alpha, kilo")]))).toEqual([
+      `new entry: ${RULE}::${FILE}::alpha, kilo (switch cases)`,
+    ]);
+  });
+
+  it("fails a subset at another position, in another file or under another rule", () => {
+    const base = doc([set("alpha, bravo, kilo")]);
+    expect(gate.baselineGrowth(base, doc([set("alpha, bravo", "object keys")]))).toEqual([
+      `new entry: ${RULE}::${FILE}::alpha, bravo (object keys)`,
+    ]);
+    expect(gate.baselineGrowth(base, doc([{ ...set("alpha, bravo"), key: "src/app/other.tsx::alpha, bravo (switch cases)" }]))).toEqual([
+      `new entry: ${RULE}::src/app/other.tsx::alpha, bravo (switch cases)`,
+    ]);
+    expect(gate.baselineGrowth(base, doc([set("alpha, bravo", "switch cases", { rule: "pack-skill-name-set-in-core" })]))).toEqual([
+      "new entry: pack-skill-name-set-in-core::src/app/example-registry.tsx::alpha, bravo (switch cases)",
+    ]);
+  });
+
+  it("matches one to one whatever the order of the entries", () => {
+    // alpha, bravo fits both base sets and is read first; alpha, bravo, zulu fits only the one with
+    // zulu, which sorts first. A first-fit pass would give that one to alpha, bravo and leave
+    // alpha, bravo, zulu as growth.
+    const base = doc([set("alpha, bravo, golf, zulu"), set("alpha, bravo, kilo")]);
+    const head = doc([set("alpha, bravo"), set("alpha, bravo, zulu")]);
+    expect(gate.baselineGrowth(base, head)).toEqual([]);
+    expect(gate.shrunkSetEntries(head.entries, base.entries).size).toBe(0);
   });
 });
 
