@@ -25,7 +25,7 @@
     {
       "packageName": "@cinatra-ai/blog-connector",
       "repo": "cinatra-ai/blog-connector",
-      "resolvedSha": "d4098fd32632f3c7f8f4aeab08d64ed17f949134"
+      "resolvedSha": "b5a57e7418eadd71ee32ce32bb4380fc2d577cd1"
     },
     {
       "packageName": "@cinatra-ai/blog-draft-writer-agent",
@@ -220,7 +220,7 @@
     {
       "packageName": "@cinatra-ai/email-outreach-agent",
       "repo": "cinatra-ai/email-outreach-agent",
-      "resolvedSha": "0b7e56b1badd18ac3199c77891ca830be04afc89"
+      "resolvedSha": "dbabccb253cef1228d1c341bfbfebb0606aeef61"
     },
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
@@ -230,7 +230,7 @@
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",
       "repo": "cinatra-ai/email-test-delivery-agent",
-      "resolvedSha": "6109a5215ef664052d3356aede62f5c076477c24"
+      "resolvedSha": "0675511a15013c7ee59412be1ae01e45751fec30"
     },
     {
       "packageName": "@cinatra-ai/gemini-connector",

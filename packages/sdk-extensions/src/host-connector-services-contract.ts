@@ -1603,6 +1603,15 @@ export type LlmProviderSurface = {
     /** Optional bound so a hung provider cannot stall the setup saga. */
     timeoutMs?: number;
   }): Promise<LlmNativeSkillsProbeResult>;
+  /**
+   * PRICES (ABI 2.13.0, cinatra#5329 S6). OPTIONAL: the provider's price per
+   * model, in US dollars, as of `asOf`. A model without a price shows an
+   * unknown cost. A host of this ABI does not read it yet.
+   */
+  readPricing?(): Array<{
+    model: string; inputPerMillion?: number; outputPerMillion?: number;
+    cachedInputPerMillion?: number; perImageUsd?: number; batchMultiplier?: number; asOf: string;
+  }>;
 };
 
 /**

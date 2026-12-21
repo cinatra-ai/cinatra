@@ -2,7 +2,8 @@
 // Before, a checkpointed automatic review's park got the 24-hour default TTL, and the sweeper ended every due park as
 // `policy_unresolved`, after which a person's approval could no longer release the protected effect. Now a review park is
 // written with no expiry (`infinity`, the column being NOT NULL) and the sweeper's TTL step never ends a review park,
-// whatever time an older row's TTL named. A park of another checkpoint (the run-start recommendation hold) keeps its TTL.
+// whatever time an older row's TTL named. A verification park keeps its TTL; the run-start recommendation park has no
+// expiry either (cinatra#6437, maintainer decision of 2026-12-20; recommendation-hold-no-expiry-6437.test.ts).
 //
 // The database is a double that records every write and every condition; a read answers no rows. The real Postgres
 // proof (a review left unanswered past 24 hours, swept, then approved: the effect is released) is in
@@ -53,7 +54,7 @@ const rendered = (value: unknown): string | null => {
   }
 };
 
-function park(checkpoint: "review" | "recommendation") {
+function park(checkpoint: "review" | "recommendation" | "verification") {
   return { kind: "park", checkpoint, protectedEffect: "external_publish", reevaluationIntent: false } as unknown as Parameters<
     typeof maybeParkCheckpoint
   >[0];
@@ -72,13 +73,16 @@ describe("cinatra#6437 — a park that waits for a person's review decision has 
     expect(rendered(seen.values[0]!.ttlExpiresAt)).toBe("'infinity'::timestamptz");
   });
 
-  it("a park of another checkpoint keeps its 24-hour default, and an explicit TTL is stored as given", async () => {
-    await maybeParkCheckpoint(park("recommendation"), { runId: "run-1", eventId: "ev-1" });
-    const recommendation = dialect.sqlToQuery(seen.values[0]!.ttlExpiresAt as SQL);
-    expect(recommendation.sql).toContain("milliseconds");
-    expect(recommendation.params).toEqual([24 * 60 * 60 * 1000]);
+  it("a verification park keeps its 24-hour default, a recommendation park has none, and an explicit TTL is stored as given", async () => {
+    await maybeParkCheckpoint(park("verification"), { runId: "run-1", eventId: "ev-1" });
+    const verification = dialect.sqlToQuery(seen.values[0]!.ttlExpiresAt as SQL);
+    expect(verification.sql).toContain("milliseconds");
+    expect(verification.params).toEqual([24 * 60 * 60 * 1000]);
+    // cinatra#6437 (maintainer decision of 2026-12-20): the run-start skill choice waits for a person too.
+    await maybeParkCheckpoint(park("recommendation"), { runId: "run-1", eventId: "ev-3" });
+    expect(rendered(seen.values[1]!.ttlExpiresAt)).toBe("'infinity'::timestamptz");
     await maybeParkCheckpoint(park("review"), { runId: "run-1", eventId: "ev-2", ttlMs: 5 });
-    expect(dialect.sqlToQuery(seen.values[1]!.ttlExpiresAt as SQL).params).toEqual([5]);
+    expect(dialect.sqlToQuery(seen.values[2]!.ttlExpiresAt as SQL).params).toEqual([5]);
   });
 
   it("the sweeper's TTL step never ends a review park, whatever time its TTL names", async () => {
