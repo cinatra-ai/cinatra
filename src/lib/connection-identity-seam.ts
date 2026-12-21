@@ -49,8 +49,8 @@ const EXTERNAL_MCP_CONNECTOR_KEY = "externalMcp";
 /**
  * connectorKey → the connector package that owns it, read from the installed
  * connectors: the one whose own manifest declares the key in
- * `cinatra.connectionKeys` (the install record's declared connection fields,
- * through the installed-connector view). Core holds no list of keys and names no
+ * `cinatra.connectionKeys` (the install records' declared connection fields, read
+ * anew on each call: the answer is written into an identity row). Core holds no list of keys and names no
  * connector. `null` when no installed connector declares the key (or more than
  * one does): the key has no owner, and the save seam below refuses it
  * (fail-closed).
@@ -108,8 +108,8 @@ export async function registerSavedConnectionIdentity(input: {
   if (!connectorPackageId) {
     throw new ConnectionIdentityConflictError(
       `No connector package is known for connector key "${connectorKey}": no installed ` +
-        `connector declares it in cinatra.connectionKeys, so connections of this kind ` +
-        `cannot be registered.`,
+        `connector declares it in cinatra.connectionKeys, or more than one does, so ` +
+        `connections of this kind cannot be registered.`,
     );
   }
 
@@ -125,6 +125,12 @@ export async function registerSavedConnectionIdentity(input: {
   // Conflict hard-fail (codex round-1 finding 2 of the pre-stage): the store
   // returns the EXISTING live row on conflict, so a mismatch means this save
   // addressed a foreign identity.
+  if (row.connectorPackageId !== connectorPackageId) {
+    throw new ConnectionIdentityConflictError(
+      `The ${connectorKey} connection "${connectionId}" is already registered to another ` +
+        `connector. Disconnect the existing connection first.`,
+    );
+  }
   if (row.ownerUserId !== ownerUserId) {
     throw new ConnectionIdentityConflictError(
       `The ${connectorKey} connection "${connectionId}" is already registered to a ` +

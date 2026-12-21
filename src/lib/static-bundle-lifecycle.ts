@@ -307,19 +307,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
   ): Promise<void> => {
     if (rec.kind !== "connector") return;
     try {
-      const { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: generated } = await import(
-        "@/lib/generated/extensions.server"
-      );
-      const declared = Object.hasOwn(generated, rec.packageName) ? generated[rec.packageName] : null;
-      // Compared by value: Postgres hands jsonb keys back in its own order.
-      if (sameJsonValue(current ?? null, declared ?? null)) return;
-      const { recordExtensionConnectorConnectionDeclaration } = await import(
-        "@cinatra-ai/extensions/lifecycle-primitive"
-      );
-      await recordExtensionConnectorConnectionDeclaration(rowId, declared, {
-        actor: { source: "static-bundle-lifecycle" },
-        reason: "declared connection fields @ boot registration (cinatra#5317)",
-      });
+      await stampBuiltInConnectionDeclaration(rec.packageName, rowId, current, "boot registration");
     } catch (err) {
       result.connectionDeclarationFailed.push(rec.packageName);
       console.error(
@@ -665,10 +653,61 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
 //   - Another process does not see that signal: a reader that misses a package
 //     reads it through from the database (`readInstalledConnector`).
 //
-// The owner of a connection key is read here (`readConnectionKeyOwner`,
-// `readDeclaredConnectionKeysOf`): the installed connector whose manifest
-// declares the key in `cinatra.connectionKeys`. Core holds no list of keys.
+// The owner of a connection key is read here too (`readConnectionKeyDeclarers`,
+// `readConnectionKeyOwner`): the installed connector whose manifest declares the
+// key in `cinatra.connectionKeys`. That reading takes the install records
+// themselves, not the view. Core holds no list of keys.
 // ---------------------------------------------------------------------------
+
+/**
+ * Stamp what a built-in connector's own manifest declares (the generated map, the
+ * bytes this image ships) on its install record, when the record holds anything else.
+ */
+async function stampBuiltInConnectionDeclaration(
+  packageName: string,
+  rowId: string,
+  current: Record<string, unknown> | null | undefined,
+  at: string,
+): Promise<void> {
+  const { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: generated } = await import("@/lib/generated/extensions.server");
+  const declared = Object.hasOwn(generated, packageName) ? generated[packageName] : null;
+  // Compared by value: Postgres hands jsonb keys back in its own order.
+  if (sameJsonValue(current ?? null, declared ?? null)) return;
+  const { recordExtensionConnectorConnectionDeclaration } = await import(
+    "@cinatra-ai/extensions/lifecycle-primitive"
+  );
+  await recordExtensionConnectorConnectionDeclaration(rowId, declared, {
+    actor: { source: "static-bundle-lifecycle" },
+    reason: `declared connection fields @ ${at} (cinatra#5317)`,
+  });
+}
+
+/**
+ * A built-in connector that is live again after a restore. The boot registration
+ * leaves an archived anchor as it is, so its record can hold no declaration (it
+ * was written before the column) or the one of an earlier image. The version a
+ * restore brings back is the one this image ships: its declaration is stamped
+ * now. `rows` are the package's install records; a package without a live
+ * built-in connector anchor is left alone (an install from a registry or an
+ * upload is stamped by the install pipeline, which its restore runs again).
+ */
+export async function stampRestoredBuiltInConnector(rows: readonly InstalledExtension[]): Promise<void> {
+  const { isStaticBundleAnchorSource } = await import("@cinatra-ai/extensions/static-bundle-anchor");
+  const anchor = rows.find(
+    (r) =>
+      r.kind === "connector" &&
+      (r.status === "active" || r.status === "locked") &&
+      isStaticBundleAnchorSource(r.source),
+  );
+  // A connector this image does not ship has nothing to read a declaration from.
+  if (!anchor || !STATIC_EXTENSION_RECORDS.some((r) => r.packageName === anchor.packageName)) return;
+  await stampBuiltInConnectionDeclaration(
+    anchor.packageName,
+    anchor.id,
+    anchor.connectorConnectionDeclaration,
+    "restore",
+  );
+}
 
 /** Two JSON values are equal by value, whatever the order of their object keys. */
 export function sameJsonValue(a: unknown, b: unknown): boolean {
@@ -837,34 +876,26 @@ export function declaredConnectionKeys(entry: InstalledConnectorEntry): string[]
   return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === "string" && k.length > 0) : [];
 }
 
-function packagesDeclaringKey(connectorKey: string): string[] {
-  const owners = listInstalledConnectors()
-    .filter((e) => declaredConnectionKeys(e).includes(connectorKey))
-    .map((e) => e.packageName);
-  return [...new Set(owners)];
+/**
+ * The packages that declare a connection key NOW: read from the install records
+ * on every call, never from the view. The view of this process does not learn of
+ * a write of another process, and its own refresh runs in a queue, so it cannot
+ * carry a decision about who owns a key.
+ */
+export async function readConnectionKeyDeclarers(connectorKey: string): Promise<string[]> {
+  const live = [...group(await readAllConnectorRows()).values()].flat();
+  return [...new Set(live.filter((e) => declaredConnectionKeys(e).includes(connectorKey)).map((e) => e.packageName))];
 }
 
 /**
  * The connector package that owns a connection key: the one installed connector
- * whose manifest declares the key in `cinatra.connectionKeys`. When the view
- * holds no owner it is loaded again from the install records first (another
- * process may have installed it). `null` when no installed connector declares the
- * key, or when more than one package does: the key has no owner then, and the
- * caller fails closed.
+ * whose manifest declares the key in `cinatra.connectionKeys`. `null` when no
+ * installed connector declares the key, or when more than one package does: the
+ * key has no owner then, and the caller fails closed.
  */
 export async function readConnectionKeyOwner(connectorKey: string): Promise<string | null> {
-  let owners = packagesDeclaringKey(connectorKey);
-  if (owners.length === 0) {
-    await loadInstalledConnectorView();
-    owners = packagesDeclaringKey(connectorKey);
-  }
-  return owners.length === 1 ? owners[0] : null;
-}
-
-/** The connection keys an installed connector package declares; `[]` when it is not installed or declares none. */
-export async function readDeclaredConnectionKeysOf(packageName: string): Promise<string[]> {
-  const entries = await readInstalledConnector(packageName);
-  return [...new Set(entries.flatMap(declaredConnectionKeys))];
+  const declarers = await readConnectionKeyDeclarers(connectorKey);
+  return declarers.length === 1 ? declarers[0] : null;
 }
 
 /** Test seam: forget the view and stop listening. */

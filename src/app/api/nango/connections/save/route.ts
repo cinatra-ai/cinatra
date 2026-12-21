@@ -6,6 +6,7 @@ import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registr
 import { getAuthSession, isPlatformAdmin, resolveOrgRoleForSession } from "@/lib/auth-session";
 import {
   registerSavedConnectionIdentity,
+  connectorPackageForKey,
   ConnectionIdentityConflictError,
 } from "@/lib/connection-identity-seam";
 
@@ -54,6 +55,20 @@ export async function POST(request: Request) {
     if (!isManager) {
       return NextResponse.json({ error: "Forbidden." }, { status: 403 });
     }
+  }
+
+  // A key no installed connector owns (none declares it, or more than one does)
+  // is refused BEFORE the vault/blob write (cinatra#5317): the seam below would
+  // refuse its identity row, but only after the credential was stored.
+  if (body?.connectorKey && !(await connectorPackageForKey(body.connectorKey))) {
+    return NextResponse.json(
+      {
+        error:
+          `No installed connector owns the connection key "${body.connectorKey}": none ` +
+          `declares it, or more than one does.`,
+      },
+      { status: 409 },
+    );
   }
 
   // PRE-save foreign-identity guard (codex diff-round finding 3): when the
