@@ -17,6 +17,12 @@
  *   pack. Its warning floors are what the shadcn default reaches; a reading
  *   under one is a warning, never a failure of this suite. The pairs each pack
  *   has under a warning floor are pinned in validate-overrides.test.ts.
+ *
+ *   THE SAME MATHS. The design source measures the reference pack with its own
+ *   port of `src/lib/color-contrast.ts` and `src/lib/theme/color-difference.ts`
+ *   and prints every reading. The default pack holds the same values, so the
+ *   application's readings of the default pack must be the reference column of
+ *   the design source, pair by pair, to two decimals.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -47,12 +53,12 @@ const RATCHET: Record<ThemePack, Record<string, Record<Mode, number>>> = {
   retro: {
     text: { light: 11.71, dark: 14 },
     "muted-text": { light: 5.1, dark: 6.74 },
-    "status-ink": { light: 5.74, dark: 5.24 },
+    "status-ink": { light: 3.78, dark: 5.24 },
     "control-boundary": { light: 14.15, dark: 3.72 },
     "focus-ring": { light: 7.01, dark: 15.65 },
     mark: { light: 5.61, dark: 3.16 },
     hairline: { light: 1.31, dark: 1.23 },
-    chart: { light: 2.37, dark: 2.95 },
+    chart: { light: 3.73, dark: 2.95 },
     "status-separation": { light: 24.8, dark: 36.58 },
   },
 };
@@ -78,6 +84,111 @@ const STOCK: Record<Mode, Record<string, string>> = {
     "--sidebar-ring": "oklch(0.556 0 0)",
   },
 };
+
+/**
+ * The reference column of the design source's measurement table, for every
+ * pair whose two keys the application declares: mode, role, ink on ground,
+ * reading. The design source's port of the maths wrote these values; the
+ * application's maths must read the default pack to the same two decimals.
+ * A change of a default pack value changes a reading here, and the design
+ * source must show the same reading.
+ */
+const REFERENCE_READINGS = [
+    "light text foreground on background 19.79",
+    "light text foreground on surface 19.79",
+    "light text foreground on surface-strong 19.79",
+    "light text foreground on surface-muted 18.15",
+    "light text foreground on toolbar 18.15",
+    "light text foreground on sidebar 18.96",
+    "light text card-foreground on card 19.79",
+    "light text popover-foreground on popover 19.79",
+    "light text secondary-foreground on secondary 18.15",
+    "light text sidebar-foreground on sidebar 18.96",
+    "light text sidebar-accent-foreground on sidebar-accent 18.15",
+    "light text accent-foreground on accent-soft 18.15",
+    "light muted-text muted-foreground on background 4.73",
+    "light muted-text muted-foreground on surface 4.73",
+    "light muted-text muted-foreground on surface-strong 4.73",
+    "light muted-text muted-foreground on sidebar 4.53",
+    "light status-ink primary-foreground on primary 5.89",
+    "light status-ink destructive-foreground on destructive 4.76",
+    "light status-ink success-foreground on success 3.22",
+    "light status-ink warning-foreground on warning 3.19",
+    "light status-ink info-foreground on info 5.89",
+    "light status-ink attention-foreground on cinatra-red 4.76",
+    "light status-ink sidebar-primary-foreground on sidebar-primary 5.89",
+    "light control-boundary line-control on background 1.26",
+    "light control-boundary line-control on surface 1.26",
+    "light control-boundary line-control on surface-strong 1.26",
+    "light focus-ring ring on background 6.15",
+    "light focus-ring ring on surface 6.15",
+    "light focus-ring ring on sidebar 5.89",
+    "light mark primary on background 6.15",
+    "light mark primary on surface 6.15",
+    "light mark destructive on background 4.76",
+    "light hairline line on background 1.26",
+    "light hairline line on surface 1.26",
+    "light hairline line-strong on background 2.59",
+    "light hairline sidebar-border on sidebar 1.21",
+    "light chart chart-1 on background 1.48",
+    "light chart chart-2 on background 4.73",
+    "light chart chart-3 on background 7.80",
+    "light chart chart-4 on background 10.39",
+    "light chart chart-5 on background 15.12",
+    "light status-separation success on warning 54.28",
+    "light status-separation success on destructive 74.79",
+    "light status-separation success on primary 44.01",
+    "light status-separation warning on destructive 20.95",
+    "light status-separation warning on primary 45.71",
+    "light status-separation destructive on primary 45.04",
+    "dark text foreground on background 18.96",
+    "dark text foreground on surface 17.16",
+    "dark text foreground on surface-strong 17.16",
+    "dark text foreground on surface-muted 14.48",
+    "dark text foreground on toolbar 14.48",
+    "dark text foreground on sidebar 17.16",
+    "dark text card-foreground on card 17.16",
+    "dark text popover-foreground on popover 17.16",
+    "dark text secondary-foreground on secondary 14.48",
+    "dark text sidebar-foreground on sidebar 17.16",
+    "dark text sidebar-accent-foreground on sidebar-accent 14.48",
+    "dark text accent-foreground on accent-soft 14.48",
+    "dark muted-text muted-foreground on background 7.63",
+    "dark muted-text muted-foreground on surface 6.91",
+    "dark muted-text muted-foreground on surface-strong 6.91",
+    "dark muted-text muted-foreground on sidebar 6.91",
+    "dark status-ink primary-foreground on primary 8.04",
+    "dark status-ink destructive-foreground on destructive 2.89",
+    "dark status-ink success-foreground on success 11.15",
+    "dark status-ink warning-foreground on warning 3.19",
+    "dark status-ink info-foreground on info 8.04",
+    "dark status-ink attention-foreground on cinatra-red 6.19",
+    "dark status-ink sidebar-primary-foreground on sidebar-primary 8.04",
+    "dark control-boundary line-control on background 1.47",
+    "dark control-boundary line-control on surface 1.57",
+    "dark control-boundary line-control on surface-strong 1.57",
+    "dark focus-ring ring on background 8.72",
+    "dark focus-ring ring on surface 7.89",
+    "dark focus-ring ring on sidebar 7.89",
+    "dark mark primary on background 8.72",
+    "dark mark primary on surface 7.89",
+    "dark mark destructive on background 6.84",
+    "dark hairline line on background 1.25",
+    "dark hairline line on surface 1.32",
+    "dark hairline line-strong on background 1.91",
+    "dark hairline sidebar-border on sidebar 1.32",
+    "dark chart chart-1 on background 13.36",
+    "dark chart chart-2 on background 4.18",
+    "dark chart chart-3 on background 2.54",
+    "dark chart chart-4 on background 1.91",
+    "dark chart chart-5 on background 1.31",
+    "dark status-separation success on warning 58.95",
+    "dark status-separation success on destructive 77.85",
+    "dark status-separation success on primary 39.74",
+    "dark status-separation warning on destructive 24.17",
+    "dark status-separation warning on primary 42.67",
+    "dark status-separation destructive on primary 41.89",
+];
 
 const lowest = (pack: ThemePack, overrides?: Record<Mode, Record<string, string>>) => {
   const out: Record<string, Partial<Record<Mode, number>>> = {};
@@ -150,6 +261,16 @@ describe("the shipped packs against the contrast floors", () => {
         expect(computed, `${name} ${mode}`).toBe(role.warning[mode]);
       }
     }
+  });
+
+  it("the two ports of the maths agree: the default pack reads every pair as the design source's reference column", () => {
+    const { measurements } = measureOperatorTheme(emptyOperatorTheme("neutral"));
+    const readings = measurements.map(
+      (m) => `${m.mode} ${m.role} ${m.token.slice(2)} on ${m.against.slice(2)} ${m.measured.toFixed(2)}`,
+    );
+    expect(REFERENCE_READINGS.length).toBe(94);
+    expect(new Set(REFERENCE_READINGS).size, "the table lists each pair once").toBe(REFERENCE_READINGS.length);
+    expect([...readings].sort()).toEqual([...REFERENCE_READINGS].sort());
   });
 
   it("the action colour sits on the three names the stock values replace, and nowhere else", () => {

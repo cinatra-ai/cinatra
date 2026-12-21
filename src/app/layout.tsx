@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
-import { Inter, Manrope, Geist, Archivo, JetBrains_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import { getGoogleOAuthSettings } from "@cinatra-ai/google-oauth-connection";
 import { AppShell } from "@/components/app-shell";
 import { CrumbEpochProvider } from "@/components/crumb-epoch-context";
@@ -33,37 +33,52 @@ import "./globals.css";
 // still override this locally with `export const dynamic = "force-static"`.
 export const dynamic = "force-dynamic";
 
-const inter = Inter({
-  subsets: ["latin"],
-  variable: "--font-inter",
-  display: "swap",
-});
-
-const manrope = Manrope({
-  subsets: ["latin"],
-  variable: "--font-manrope",
-  display: "swap",
-});
-
-const geist = Geist({
-  subsets: ["latin"],
+// The fonts come from files in this repository (`src/app/fonts/`, each with
+// its licence), so neither the build nor a visitor sends a request to a font
+// host (cinatra#4729). Each family sets one variable on the root. The pack
+// picks the faces from these variables in `packages/design/src/fonts.css`:
+// the default pack sets Geist and Geist Mono, the retro pack sets Inter,
+// Archivo and JetBrains Mono. A component names a role (`font-sans`,
+// `font-display`, `font-mono`), never a face.
+//
+// Only the default pack's faces are preloaded. A browser downloads a retro
+// face only when the retro pack draws it.
+const geist = localFont({
+  src: "./fonts/geist/Geist-Variable.woff2",
+  weight: "100 900",
   variable: "--font-geist",
   display: "swap",
 });
 
-const archivo = Archivo({
-  subsets: ["latin"],
-  variable: "--font-archivo",
+const geistMono = localFont({
+  src: "./fonts/geist/GeistMono-Variable.woff2",
+  weight: "100 900",
+  variable: "--font-geist-mono",
   display: "swap",
 });
 
-// JetBrains Mono backs --font-mono for microcopy, IDs, and table headers.
-// The shared `archivo` font is also bound to `--font-display` in globals.css;
-// Inter stays on --font-sans.
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ["latin"],
+const inter = localFont({
+  src: "./fonts/inter/inter-latin-wght-normal.woff2",
+  weight: "100 900",
+  variable: "--font-inter",
+  display: "swap",
+  preload: false,
+});
+
+const archivo = localFont({
+  src: "./fonts/archivo/archivo-latin-wght-normal.woff2",
+  weight: "100 900",
+  variable: "--font-archivo",
+  display: "swap",
+  preload: false,
+});
+
+const jetbrainsMono = localFont({
+  src: "./fonts/jetbrains-mono/jetbrains-mono-latin-wght-normal.woff2",
+  weight: "100 800",
   variable: "--font-jetbrains-mono",
   display: "swap",
+  preload: false,
 });
 
 const DESCRIPTION =
@@ -275,7 +290,7 @@ export default async function RootLayout({
   return (
     <html
       lang="en"
-      className={`${inter.variable} ${manrope.variable} ${geist.variable} ${archivo.variable} ${jetbrainsMono.variable}`}
+      className={`${geist.variable} ${geistMono.variable} ${inter.variable} ${archivo.variable} ${jetbrainsMono.variable}`}
       // The theme pack axis (cinatra#4727). The mode axis, `data-mode`, is
       // written by the provider in <Providers>; the pack is the person's
       // choice, else the instance's stored one (cinatra#4730), else neutral.

@@ -8,7 +8,7 @@ Cinatra design tokens, fonts, and brand assets — the tech-stack-independent fo
 - ✓ Tailwind v4 `@theme inline` mapping (`bg-foreground`, `text-primary`, `border-line`, etc.)
 - ✓ Cinatra-canonical utility classes (`.soft-panel`, `.divider-etched`, `.ink-button`, `.section-kicker`)
 - ✓ Inter / Archivo / JetBrains Mono font binding (via Google Fonts CDN — self-hosted fonts are a consumer concern)
-- ✓ Brand asset exports (logo SVG path data, favicon `icon.svg`, app icon `apple-icon.png`)
+- ✓ Brand asset exports (logo SVG path data: mark, wordmark, lockup; favicon `icon.svg`, app icon `apple-icon.png`)
 - ✓ TypeScript exports for embed bundles and third-party widgets
 
 ## Works with
@@ -27,12 +27,12 @@ Cinatra design tokens, fonts, and brand assets — the tech-stack-independent fo
 
 That single import wires the font names + tokens + Tailwind v4 theme + canonical utilities in the correct order.
 
-The package loads no font file and makes no request to a third party. Serve Inter, Archivo and JetBrains Mono from your own origin (for example with `next/font/local` or your own `@font-face` rules); without the files, the system fallback of each family is drawn.
+The package loads no font file and makes no request to a third party. The pack picks the faces in `fonts.css`: the default pack sets Geist and Geist Mono, the retro pack sets Inter, Archivo and JetBrains Mono. Serve these families from your own origin (for example with `next/font/local` or your own `@font-face` rules); without the files, the system fallback of each family is drawn.
 
 For finer control, import individual layers:
 
 ```css
-@import "@cinatra-ai/design/fonts.css";      /* the three font family names; loads no file */
+@import "@cinatra-ai/design/fonts.css";      /* the font family names and the faces of each pack; loads no file */
 @import "@cinatra-ai/design/tokens.css";     /* :root / .cinatra / .dark vars */
 @import "@cinatra-ai/design/theme.css";      /* Tailwind v4 @theme inline */
 @import "@cinatra-ai/design/utilities.css";  /* .soft-panel / .divider-etched / ... */
@@ -44,23 +44,26 @@ For finer control, import individual layers:
 
 ```ts
 import { CINATRA_THEME, CINATRA_STATUS, CINATRA_CHART_PALETTE } from "@cinatra-ai/design/brand/colors";
-import { CINATRA_LOGO } from "@cinatra-ai/design/brand/logo";
+import { CINATRA_LOGO, CINATRA_LOCKUP, CINATRA_WORDMARK } from "@cinatra-ai/design/brand/logo";
 
 // Use the indigo accent in an embed bundle's inline style:
 const buttonStyle = { background: CINATRA_THEME.accent, color: CINATRA_THEME.accentForeground };
 
-// Render the fedora logo as a raw SVG:
-const logoSvg = `<svg viewBox="${CINATRA_LOGO.viewBox}"><path d="${CINATRA_LOGO.brim}" /><path d="${CINATRA_LOGO.crown}" /></svg>`;
+// Render the mark as a raw SVG. The logo is ink only: it takes the text colour.
+const markSvg = `<svg viewBox="${CINATRA_LOGO.viewBox}" fill="currentColor" fill-rule="evenodd"><path d="${CINATRA_LOGO.mark}" /></svg>`;
+
+// Render the lockup (mark + wordmark):
+const lockupSvg = `<svg viewBox="${CINATRA_LOCKUP.viewBox}" fill="currentColor" fill-rule="evenodd"><path transform="${CINATRA_LOCKUP.markTransform}" d="${CINATRA_LOGO.mark}" /><path transform="${CINATRA_LOCKUP.wordmarkTransform}" d="${CINATRA_WORDMARK.path}" /></svg>`;
 ```
 
 ## Brand assets
 
 The package ships two static assets:
 
-- `@cinatra-ai/design/brand/icon.svg` — 512×512 favicon SVG (white surface, mustard fedora, navy hairline border, rx=88)
-- `@cinatra-ai/design/brand/apple-icon.png` — 180×180 app icon (mustard fedora on navy ground, larger corner radius)
+- `@cinatra-ai/design/brand/icon.svg`: 192×192 favicon SVG, the mark only, in the ink of the light or dark colour scheme
+- `@cinatra-ai/design/brand/apple-icon.png`: 180×180 app icon, the mark in ink on a white square
 
-The single source of truth for fedora path geometry is `CINATRA_LOGO` from `brand/logo.ts`. When updating the path, manually re-sync `icon.svg` (static SVG cannot import a TS module).
+The single source of truth for the logo geometry is `brand/logo.ts` (`CINATRA_LOGO`, `CINATRA_WORDMARK`, `CINATRA_LOCKUP`). When you update a path, re-sync `icon.svg` and `apple-icon.png` by hand (a static asset cannot import a TS module).
 
 ## The one token source
 
@@ -102,9 +105,9 @@ The design source keeps the applied interface tokens in `tokens/ui.json`; its na
 | `accent.clay` | `--extension-accent-clay` | same | As above. |
 | `decoration.stripe-mid` | `--stripe-mid` | same | |
 | `decoration.stripe-light` | `--stripe-light` | same | |
-| `font.font-sans` | `--font-sans` | approved | ui.json names Archivo as the sans face. The package binds Inter as the body sans and Archivo as `--font-display`; this deviation is kept against the spec. |
-| `font.font-body` | `--font-sans` | approved | The same role (Inter body). The package binds the family through the `--font-inter` variable, so the strings differ. |
-| `font.font-mono` | `--font-mono` | approved | The same family (JetBrains Mono) through `--font-jetbrains-mono`; the fallback list differs. |
+| `font.font-sans` | `--font-sans` | approved | ui.json names Archivo as the sans face. The retro pack binds Inter as the body sans and Archivo as `--font-display`; this deviation is kept against the spec. The default pack binds Geist (`fonts.css`). |
+| `font.font-body` | `--font-sans` | approved | The same role (Inter body in the retro pack). The package binds the family through `--font-pack-sans`, which `fonts.css` sets per pack, so the strings differ. |
+| `font.font-mono` | `--font-mono` | approved | The same family (JetBrains Mono in the retro pack) through `--font-pack-mono`; the fallback list differs. The default pack binds Geist Mono. |
 | `type.page-title-sm` | `--page-title-sm` | same | |
 | `type.page-title-md` | `--page-title-md` | same | |
 | `type.page-title-lg` | `--page-title-lg` | same | |
