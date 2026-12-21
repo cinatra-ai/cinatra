@@ -72,6 +72,9 @@ describe("derivePalette: three brand inputs, pinned", () => {
     `);
   });
 
+  // The retro light warning is the gold of the design system, #9c7434; the
+  // case starts from it. Before that value the pinned snapshot does not match.
+  // red-first-expect: mismatched
   it("bright amber: white text fails on it, so the light accent darkens and the warning colour steps away", () => {
     const result = derivePalette(BRIGHT_AMBER, "retro");
     expect(result.refusals).toEqual([]);
