@@ -293,6 +293,33 @@ export const typed = () => createTypedHandlers().typed_send({ id: "1" });
     expect(text(r)).toContain("+ packages/agents/src/made-up-typed.ts:2 :: packages/typed/src/handlers.ts#createTypedHandlers :: calls");
   });
 
+  it("an export pattern whose target has two `*` is resolved with every `*` replaced (Node package exports)", () => {
+    // red-first-expect: tool-handler-boundary-gate
+    const multi = {
+      "packages/multi/package.json": { name: "@cinatra-ai/multi", exports: { "./feature/*": "./src/*/handlers/*.ts" } },
+      "packages/multi/src/billing/handlers/billing.ts": `
+export function createBillingHandlers() {
+  return { billing_send: async (request: unknown) => ({ sent: true, request }) };
+}
+`,
+      "packages/multi/src/billing/registry.ts": `
+import { createBillingHandlers } from "./handlers/billing";
+type Server = { registerTool(name: string, config: unknown, handler: unknown): void };
+export function registerBillingPrimitives(server: Server) {
+  for (const [name, handler] of Object.entries(createBillingHandlers())) {
+    server.registerTool(name, { title: name }, async (input: unknown) => handler(input));
+  }
+}
+`,
+      "packages/agents/src/made-up-multi.ts": `import { createBillingHandlers } from "@cinatra-ai/multi/feature/billing";
+export const send = () => createBillingHandlers().billing_send({ id: "1" });
+`,
+    };
+    const r = check({ files: multi });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("+ packages/agents/src/made-up-multi.ts:2 :: packages/multi/src/billing/handlers/billing.ts#createBillingHandlers :: calls");
+  });
+
   it("a same-file alias of a factory is followed (`const make = createExampleHandlers; make().tool(...)`)", () => {
     // red-first-expect: tool-handler-boundary-gate
     const alias = `import { createExampleHandlers } from "@cinatra-ai/example/mcp-handlers";

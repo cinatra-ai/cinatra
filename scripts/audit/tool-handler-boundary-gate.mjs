@@ -241,7 +241,7 @@ export function resolveModule(ctx, fromRel, spec) {
         const post = k.slice(star + 1);
         if (sub.startsWith(pre) && sub.endsWith(post) && sub.length >= pre.length + post.length) {
           const t = exportTarget(v);
-          if (t) target = t.replace("*", sub.slice(pre.length, sub.length - post.length));
+          if (t) target = t.replaceAll("*", sub.slice(pre.length, sub.length - post.length));
           break;
         }
       }
