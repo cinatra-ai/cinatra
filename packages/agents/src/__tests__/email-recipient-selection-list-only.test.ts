@@ -203,6 +203,20 @@ describe("email-recipient-selection-agent - the list step and the recipients rev
     expect(dataEdgesInto("read_branch")).toEqual(["fetch_lists.listsRead->listsRead"]);
   });
 
+  it("the recipient fetch (generate) declares its own tool list: the four CRM reads it makes and the save of its result, nothing more", () => {
+    // The step-tools no-list record no longer holds this step (cinatra#6431): the step names the tools it may use
+    // itself, so the run offers it these and no other. An absent list or an empty one fails here.
+    const cinatra = (refsOf().generate.metadata as Record<string, unknown>).cinatra as Record<string, unknown>;
+    expect(Array.isArray(cinatra.tools)).toBe(true);
+    expect(cinatra.tools).toEqual([
+      "crm_list_get",
+      "crm_list_members_get",
+      "crm_contact_get",
+      "crm_account_get",
+      "objects_save",
+    ]);
+  });
+
   it("the package declares the CRM connector its reads need and consumes the CRM reads of its steps", () => {
     const pkgFull = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
       name: string;

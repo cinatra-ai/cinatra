@@ -23,6 +23,8 @@
  * admission rule itself (a package that declares a mid-run recipients review gate is admitted; any other is refused) is
  * pinned in ./recipients-persist-primitive.test.ts with a declaring package.
  */
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { GENERATED_FIELD_RENDERER_BINDINGS } from "@/lib/generated/agent-bindings";
@@ -286,8 +288,45 @@ describe("the generated binding map no longer carries a recipient-selection reci
   });
 });
 
+describe("the recipient selection agent writes its exclusions through objects_update, read from its pinned flow", () => {
+  const flowPath = path.resolve(
+    __dirname,
+    "../../../../extensions/cinatra-ai/email-recipient-selection-agent/cinatra/oas.json",
+  );
+  const flow = JSON.parse(fs.readFileSync(flowPath, "utf8")) as {
+    $referenced_components: Record<string, { component_type: string; data?: { tool?: string; input?: Record<string, unknown> } }>;
+    control_flow_connections: Array<{
+      from_node: { $component_ref: string };
+      from_branch?: string | null;
+      to_node: { $component_ref: string };
+    }>;
+  };
+
+  it("its apply step is the one write of the flow: a passthrough call of objects_update on the list the agent saved", () => {
+    const steps = flow.$referenced_components;
+    const passthroughTools = Object.entries(steps)
+      // The refusal steps call run_refuse, which fails the run and writes nothing.
+      .filter(([, node]) => node.component_type === "ApiNode" && typeof node.data?.tool === "string" && node.data.tool !== "run_refuse")
+      .map(([id, node]) => id + ":" + node.data!.tool)
+      .sort();
+    // Besides the read of the saved list and the refusal steps, the one passthrough step is the write, and it names objects_update.
+    expect(passthroughTools).toEqual(["apply:objects_update", "read_recipients:objects_read"]);
+    expect(steps.apply.data?.input).toEqual({ objectId: "{{ listRef }}", data: "{{ patch }}" });
+  });
+
+  it("the write is reached from the recipients review through the apply branch, and the flow names no retired primitive", () => {
+    const edges = flow.control_flow_connections.map(
+      (e) => e.from_node.$component_ref + (e.from_branch ? "[" + e.from_branch + "]" : "") + "->" + e.to_node.$component_ref,
+    );
+    expect(edges).toContain("approval_gate->apply_wrap");
+    expect(edges).toContain("apply_branch[ok]->apply");
+    expect(edges.filter((e) => e.endsWith("->apply"))).toEqual(["apply_branch[ok]->apply"]);
+    expect(JSON.stringify(flow)).not.toContain("email_outreach_recipients_update");
+  });
+});
+
 describe("handleEmailOutreachRecipientsUpdate with the REAL generated binding map", () => {
-  it("refuses a recipient-selection-owned run: the agent removes recipients through the host's objects_update step, not this primitive", async () => {
+  it("refuses a recipient-selection-owned run: this primitive is not the agent's write path (see the objects_update write above)", async () => {
     storeMock.readAgentTemplateById.mockResolvedValue({ packageName: "@cinatra-ai/email-recipient-selection-agent", agentAuthPolicy: null });
     objectsMock.client.list.mockResolvedValue({ items: [bundleItem()] });
     const res = await withVerifiedRun(RUN_ID, () => invoke(removalInput));
