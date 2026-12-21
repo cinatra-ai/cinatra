@@ -46,7 +46,6 @@ import type {
   EMAIL_SEND_CAPABILITY,
   LLM_TOOLBOX_CAPABILITY,
   OBJECT_TYPE_REGISTRAR_CAPABILITY,
-  CRM_SYNC_BOOTSTRAP_CAPABILITY,
   CRM_POINTER_WRITER_CAPABILITY,
   CRM_PROVIDER_CAPABILITY,
   SOCIAL_POST_CAPABILITY,
@@ -68,7 +67,6 @@ import type {
   HostInstanceConnectionGateService,
   LlmToolboxProvider,
   ObjectTypeRegistrarProvider,
-  CrmSyncBootstrapProvider,
   CrmPointerWriterProvider,
   DevTunnelStatusProvider,
   BlogSystemProvider,
@@ -109,7 +107,6 @@ export type CapabilityContractMap = {
   [BLOG_SYSTEM_CAPABILITY]: BlogSystemProvider;
   [SOCIAL_MEDIA_SYSTEM_CAPABILITY]: SocialMediaSystemProvider;
   [SOCIAL_POST_CAPABILITY]: SocialMediaConnector;
-  [CRM_SYNC_BOOTSTRAP_CAPABILITY]: CrmSyncBootstrapProvider;
   [CRM_POINTER_WRITER_CAPABILITY]: CrmPointerWriterProvider;
   [CRM_PROVIDER_CAPABILITY]: CrmConnector;
   [CRM_LIST_READER_CAPABILITY_ID]: CrmListReader;

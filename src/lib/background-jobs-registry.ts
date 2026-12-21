@@ -4,10 +4,7 @@ import { DelayedError, UnrecoverableError, type Job } from "bullmq";
 import { z } from "zod";
 // CRM integration surfaces resolve through the capability registry at job
 // time (lazy/guarded host-access cutover) — never a named connector import.
-import {
-  ensureCrmSyncRegistrations,
-  resolveCrmPointerWriter,
-} from "@/lib/crm-integration-providers";
+import { resolveCrmPointerWriter } from "@/lib/crm-integration-providers";
 import {
   BACKGROUND_JOB_NAMES,
   type BackgroundJobName,
@@ -803,8 +800,7 @@ export async function runRecurringLoop(args: {
 //
 // WHAT BACKS OFF, AND WHY IT IS THE PROJECTION CYCLE RATHER THAN THE LOOP.
 // The ruling attaches a hard constraint: the same loop drains the
-// binding-reconcile queue and re-runs `ensureCrmSyncRegistrations`, and a
-// backoff must keep those live. Two designs satisfy the words; only one of them
+// binding-reconcile queue, and a backoff must keep that live. Two designs satisfy the words; only one of them
 // costs those duties NOTHING:
 //
 //   - relaxing the LOOP's re-delay would push reconcile latency out with it, up
@@ -814,11 +810,11 @@ export async function runRecurringLoop(args: {
 //     burst, the HSETNX silent drop — see the perpetual-system-loops gate) came
 //     from adding or re-seeding a loop.
 //
-// So the loop keeps waking every 30s and keeps doing its reconcile + CRM duties
-// on EVERY wake — their latency is byte-for-byte unchanged — and the PROJECTION
+// So the loop keeps waking every 30s and keeps draining the reconcile queue
+// on EVERY wake — its latency is byte-for-byte unchanged — and the PROJECTION
 // CYCLE is what gets skipped while idle. That removes the repeated outbox/epoch/
 // journal queries and the episode fan-out they drive, which is the cost the
-// issue reports, at zero cost to the two duties the constraint protects.
+// issue reports, at zero cost to the duty the constraint protects.
 //
 // The knobs are exported so the tests assert the real numbers, not copies.
 // ---------------------------------------------------------------------------
@@ -1158,23 +1154,10 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
       // every server restart seeded ANOTHER independent loop -> ~450-job queue
       // storm. Anonymous duplicates run once + die (id-guard in the helper).
       //
-      // Ensure the CRM object-sync adapters are registered before the outbox
-      // runs so the projector can route adapter-owned CRM types
-      // (account/contact) to the Twenty→Graphiti adapter, which hydrates via
-      // the crm_* facade before composing the episode. Resolved through the
-      // `crm-sync-bootstrap` capability the crm-connector registers at
-      // activation (idempotent connector-side; the MCP-server boot path
-      // registers the same adapters via createCrmModule()) — the dispatcher
-      // names no connector package (lazy/guarded host-access cutover). The
-      // Twenty CRM provider needs no bootstrap call here: it registers behind
-      // the `crm-provider` capability at its own activation and resolves
-      // through the SDK registry's external resolver. With no provider
-      // registered (crm-connector genuinely absent/inactive) this is a no-op
-      // and adapter-owned rows FALL THROUGH to the projector's GENERIC
-      // projection (terminal episodes without Twenty hydration — the accepted
-      // degraded mode for an absent connector; rows that DID route through a
-      // registered adapter keep the per-entry retry/failure semantics). Never
-      // a worker crash either way.
+      // cinatra#6463: the cycle copies no full CRM records into the knowledge
+      // graph. The CRM is the source of truth; Cinatra keeps only what an
+      // agent run gathered, changed or created, so no CRM sync bootstrap runs
+      // here and CRM pointer rows take the projector's generic projection.
       await runRecurringLoop({
         job,
         loopJobId: GRAPHITI_PROJECTION_REPAIR_LOOP_JOB_ID,
@@ -1183,12 +1166,11 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
         run: async () => {
           // No cycle-level try/catch here (cinatra#849): runRecurringLoop reports
           // a throw to the error reporter and always re-delays. Both the pre-work
-          // `ensureCrmSyncRegistrations()` / dynamic import AND processProjectionOutbox
+          // dynamic imports AND processProjectionOutbox
           // now propagate — a load-time import rejection or an outbox failure
           // surfaces to Sentry and the 30s loop survives, instead of the throw
           // (formerly outside the inner try) skipping moveToDelayed and silently
           // killing the loop until the next reboot re-seeded it.
-          ensureCrmSyncRegistrations();
 
           // Binding-reconcile queue drain (cinatra#1429, epic #1424). The claim
           // registry enqueues a durable 'binding-reconcile' row on every winner
@@ -1209,9 +1191,9 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
             console.log("[graphiti-projection-repair] binding-reconcile drain:", drain);
           }
 
-          // Idle backoff (cinatra#2582) — the SKIP decision, taken AFTER the two
-          // duties above have already run this cycle. Skipping defers only the
-          // projection work; reconcile + CRM registration keep their unchanged
+          // Idle backoff (cinatra#2582) — the SKIP decision, taken AFTER the
+          // reconcile drain above has already run this cycle. Skipping defers only
+          // the projection work; the reconcile drain keeps its unchanged
           // 30s cadence, which is how the ruling's constraint is met absolutely
           // rather than merely bounded. See the knobs' block comment.
           const reconciledWork = drain.processed > 0 || drain.failed > 0;
@@ -1262,7 +1244,7 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
               `[graphiti-projection-repair] projection cadence every ` +
                 `${graphitiProjectionLastIntervalCycles} -> ${intervalCycles} loop cycle(s) ` +
                 `(${idle ? `${graphitiProjectionIdleStreak} idle cycles` : "work found"}); ` +
-                "binding-reconcile + CRM registration remain on every cycle",
+                "binding-reconcile remains on every cycle",
             );
             graphitiProjectionLastIntervalCycles = intervalCycles;
           }

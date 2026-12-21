@@ -165,7 +165,7 @@
     {
       "packageName": "@cinatra-ai/crm-connector",
       "repo": "cinatra-ai/crm-connector",
-      "resolvedSha": "ef8dbf0f6873162cd9de260c0a238b00479a10b7"
+      "resolvedSha": "3b03fb4b68182ff6a43e1dff7d39649a27a52d12"
     },
     {
       "packageName": "@cinatra-ai/drupal-agent",
