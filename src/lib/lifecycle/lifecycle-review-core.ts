@@ -324,8 +324,16 @@ export type DeclaredReviewDecision =
    * No review. The caller falls open to its ordinary human gate — the run is a
    * template step that asked for a person either way, and a declined review must
    * never dead-end it.
+   *
+   * `waived` (cinatra#6532) is true ONLY when the organization's own policy
+   * forbids the review for EVERY named target: what a person set on the review
+   * policy screen. A waived review passes the step as the waiver says, with no
+   * human gate. Every other decline (an unusable marker, an agent's own declared
+   * skip, a missing policy answer, a mix) is not a waiver and keeps the
+   * ordinary human gate. A policy that cannot be read never reaches here: it
+   * throws.
    */
-  | { readonly review: false; readonly why: string };
+  | { readonly review: false; readonly why: string; readonly waived: boolean };
 
 /**
  * Decide a declared review from a proved binding and one policy answer per
@@ -354,11 +362,12 @@ export function decideDeclaredReview(input: {
   readonly perTarget: readonly PolicyDecision[];
 }): DeclaredReviewDecision {
   const { binding } = input;
-  if (!binding.bound) return { review: false, why: binding.why };
+  if (!binding.bound) return { review: false, why: binding.why, waived: false };
   if (binding.kind !== "declared-targets") {
     return {
       review: false,
       why: "a produced-output binding is decided through the produced path's own plan",
+      waived: false,
     };
   }
   const firing: ArtifactReviewTarget[] = [];
@@ -382,6 +391,14 @@ export function decideDeclaredReview(input: {
       why: first
         ? `the policy opens no review for this work: ${first.reason}`
         : "no policy answer was resolved for the named artifacts",
+      // THE PERSON'S WAIVER, told from every other decline by the policy's own
+      // answer: an organization bound that forbids the review, for every target.
+      waived:
+        input.perTarget.length === binding.targets.length &&
+        input.perTarget.length > 0 &&
+        input.perTarget.every(
+          (decision) => decision.outcome === "forbidden" && decision.decidedBy === "org-bound",
+        ),
     };
   }
   return {
