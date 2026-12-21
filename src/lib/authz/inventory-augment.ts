@@ -271,14 +271,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // reads above: connector_instance/list (effect read, connector.read).
   appointment_schedules_list: { resourceType: "connector_instance", action: "list", status: "enforced" },
 
-  // ───── email sender identities capability read (connector_instance) ─────
-  // cinatra#5649 — the host's read of the `email-sender-identities` capability
-  // for the request's user (src/lib/email-sender-identities.ts). The addresses
-  // come from a connected source, so it takes the same coarse class as the
-  // connector list reads above: connector_instance/list (effect read,
-  // connector.read).
-  email_sender_identities_list: { resourceType: "connector_instance", action: "list", status: "enforced" },
-
   // ───── crm (connector_instance) ─────
   crm_account_create:        { resourceType: "connector_instance", action: "execute", status: "enforced" },
   crm_account_get:           { resourceType: "connector_instance", action: "read",    status: "enforced" },
@@ -624,6 +616,9 @@ export function viaHostHandler(name: string): PassthroughToolClassification {
 }
 
 export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolClassification> = {
+  // cinatra#6322: the route's own branch (fileAuthorRunProposal) calls the host propose handler, for a run of the
+  // agent-author role only, with the text the person released on the step's publish card.
+  agent_creation_request_propose: viaHostHandler("agent_creation_request_propose"),
   agent_run_hitl_prompts_exclude: viaHostHandler("agent_run_hitl_prompts_exclude"),
   agent_run_hitl_prompts_list: viaHostHandler("agent_run_hitl_prompts_list"),
   artifact_content_read:   { resourceType: "artifact",  action: "read",    status: "passthrough_route" },

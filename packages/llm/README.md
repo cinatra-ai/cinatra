@@ -21,7 +21,7 @@ Unified LLM orchestration layer for the application. All LLM API calls flow thro
 ### Tools, skills, and attachments
 - `createShellTool` / `createWebSearchTool` / `createMcpServerTool` / `buildMcpTools` — tool factories
 - `selectSkillDeliveryAdapter`, `buildSkillTools`, `resolveSkillSummaries` — provider-specific skill delivery
-- `resolveAttachments`, `resolveAttachmentCapability` — attachment resolution and capability rules
+- `resolveAttachments`, `extensionForIngestibleMime`, `filenameExtensionMatchesMime` — attachment resolution by the rules a provider's adapter states (`attachmentInput`; none stated ⇒ no attachment is handed over as a file), and the file-name extension for a media type
 
 ### MCP access, telemetry, and actor context
 - `buildLlmMcpServerTool`, `getLlmMcpCredentials`, `getPublicMcpServerUrl` — self-MCP access

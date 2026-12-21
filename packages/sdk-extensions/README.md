@@ -21,7 +21,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.12.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.13.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -110,8 +110,10 @@ The ABI is semantic-versioned independently of the npm package version (see
   `validateLlmAttachmentInput`: per model, the file types a provider takes as
   attachments, their size limit, the adapter's own label for the resolved
   file, how long an uploaded file may be reused, and whether the provider's
-  file reference is a URL. Core reads a declared value before its own rules;
-  without one, nothing changes. This version is also the first to carry the
+  file reference is a URL. Core read a declared value before its own rules
+  at first; since core's own rules left (cinatra#5113), the declared value is
+  the only rule, and an adapter without one takes no attachment as a file.
+  This version is also the first to carry the
   optional `mediaInput` member of the adapter (the media types and URL hosts
   a provider accepts as media input), added without a version raise
   (cinatra#5113).
@@ -120,6 +122,13 @@ The ABI is semantic-versioned independently of the npm package version (see
   which the host stores the connector's connections. A host of this ABI checks
   the value at install and in the conformance check; it does not read it yet
   (cinatra#5317).
+- **`2.13.0`** — added the provider types of four capability ids, registered
+  through `ctx.capabilities`: `ConnectorReadinessProvider`
+  (`connector-readiness`), `ConnectionServiceSetupProvider`
+  (`connection-service-setup`), `SignInClientProvider` (`sign-in-client`) and
+  `SourceRepositoryProvider` (`source-repository`); the optional `readPricing`
+  member of `LlmProviderSurface`. Types only: a host of this ABI does not read
+  them yet (cinatra#5329).
 
 ### ABI-evolution policy
 

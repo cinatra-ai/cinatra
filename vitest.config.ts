@@ -154,17 +154,17 @@ export default defineConfig({
           "packages/llm/src/actor-context.ts",
         ),
       },
-      // Dependency-free attachment capability leaf (the ingestible-mime set +
-      // its canonical file extensions — no imports at all). Imported directly by
-      // the matcher runtime + the attachment resolver ports (and their tests)
-      // for the mime→extension helpers; like /actor-context it must be aliased
-      // BEFORE the bare entry so the prefix matcher does not rewrite it into the
-      // actor-context leaf.
+      // The attachment decision module (pure; its only value import is the
+      // SDK's attachment check; it holds no provider rule since cinatra#5113).
+      // Imported directly by the matcher runtime + the attachment resolver ports
+      // (and their tests) for the mime→extension helpers; like /actor-context it
+      // must be aliased BEFORE the bare entry so the prefix matcher does not
+      // rewrite it into the actor-context leaf.
       {
         find: "@cinatra-ai/llm/attachment-capability",
         replacement: path.join(
           __dirname,
-          "packages/llm/src/attachments/capability-registry.ts",
+          "packages/llm/src/attachments/resolve-attachments.ts",
         ),
       },
       {
@@ -434,6 +434,9 @@ export default defineConfig({
       // assertions on the toggle-group spec, plug-status icon, and mustard mark
       // (vitest env is node — no DOM render).
       "packages/connectors/src/**/__tests__/**/*.test.{ts,tsx}",
+      // Notifications service (cinatra#6437): the module read directly, its host
+      // adapters a test double (no DB).
+      "packages/notifications/src/**/__tests__/**/*.test.ts",
       // Extension inventory + dependency-graph generator (pure; reads repo).
       "scripts/extensions/__tests__/**/*.test.{ts,mjs}",
       // CI clone-back pinning helpers (pure cores; dependency-injected IO).
