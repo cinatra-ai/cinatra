@@ -21,7 +21,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.12.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.13.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -122,6 +122,15 @@ The ABI is semantic-versioned independently of the npm package version (see
   which the host stores the connector's connections. A host of this ABI checks
   the value at install and in the conformance check; it does not read it yet
   (cinatra#5317).
+- **`2.13.0`** — added optional `annotations` on `HostMcpToolRegistration`
+  (the `mcp.registerTool` argument), with the type `ExtensionMcpToolConfig`
+  already carries (`ExtensionToolAnnotations`): the five tool markings of the
+  MCP standard revision 2026-07-28, `title`, `readOnlyHint`,
+  `destructiveHint`, `idempotentHint` and `openWorldHint`. The host passes a
+  registration's markings to `tools/list` unchanged on both registration
+  shapes. Declare all five on every tool: core's border check fails a new tool
+  without them, and a tool marked `readOnlyHint: true` together with
+  `destructiveHint: true` (cinatra#6423).
 
 ### ABI-evolution policy
 

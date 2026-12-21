@@ -116,7 +116,15 @@ export type ExtensionMcpToolResult = {
  * covers BOTH input-bearing tools (pass a Standard Schema) and no-input tools
  * (omit it) without a discriminated overload.
  */
-/** Faithful copy of the vendored `ToolAnnotations` (all hints, typed). */
+/**
+ * Faithful copy of the vendored `ToolAnnotations` (all hints, typed): the five
+ * tool markings of the MCP standard revision 2026-07-28. Accepted on both
+ * registration shapes (`ExtensionMcpToolConfig.annotations` and, from ABI
+ * 2.13.0, `HostMcpToolRegistration.annotations`) and passed to `tools/list`
+ * unchanged. Every tool declares all five (core's border check, cinatra#6423):
+ * a tool that only reads declares `readOnlyHint: true` and
+ * `destructiveHint: false`; a tool that writes declares `readOnlyHint: false`.
+ */
 export type ExtensionToolAnnotations = {
   title?: string;
   readOnlyHint?: boolean;

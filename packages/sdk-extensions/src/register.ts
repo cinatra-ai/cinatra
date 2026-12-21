@@ -62,8 +62,12 @@ import type { ExtensionHostContext } from "./host-context";
  *   adapter (cinatra#5113).
  * 2.12.0: added the optional connector manifest field `cinatra.connectionKeys`
  *   — the keys under which the host stores the connector's connections; checked
- *   at install, not read yet (cinatra#5317). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.12.0" as const;
+ *   at install, not read yet (cinatra#5317).
+ * 2.13.0: added optional `annotations` on `HostMcpToolRegistration` (the
+ *   `mcp.registerTool` argument), the type `ExtensionMcpToolConfig` already
+ *   carries: the five tool markings of the MCP standard, passed to
+ *   `tools/list` unchanged (cinatra#6423). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.13.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.
