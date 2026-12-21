@@ -944,6 +944,38 @@ export async function deleteHoldNotificationForUserAsync(args: {
   return true;
 }
 
+/**
+ * cinatra#6437 — the hold-scoped delete for a hold whose run is GONE (a deleted
+ * run): there is no initiator left to address the row by, so it is addressed by
+ * the run's per-run key and the park id the hold wrote into its metadata alone.
+ * The park id is unique to one hold and no other writer sets it, so the
+ * narrowing #2835 exists for is kept: a hold still only ever deletes its own row.
+ *
+ * Same boolean as `deleteHoldNotificationForUserAsync`: `true` only after the
+ * statement COMMITTED (matched or not); a rejected query propagates to the
+ * caller, which leaves the park its obligation for the next sweep.
+ */
+export async function deleteHoldNotificationByParkAsync(args: {
+  dedupeKey: string;
+  holdParkId: string;
+}): Promise<boolean> {
+  if (!args.dedupeKey || !args.holdParkId) return false;
+  const { host, runAsync } = requireAsyncRunner();
+  host.ensurePostgresSchema();
+  await runAsync({
+    connectionString: host.getPostgresConnectionString(),
+    queries: [
+      {
+        text: `DELETE FROM ${schemaQualified("notifications")}
+          WHERE dedupe_key = $1
+            AND metadata -> 'runAwaitingHuman' ->> 'holdParkId' = $2`,
+        values: [args.dedupeKey, args.holdParkId],
+      },
+    ],
+  });
+  return true;
+}
+
 export function markAllNotificationsReadForUser(userId: string): void {
   if (!userId) return;
   const host = getNotificationsHostAdapters();
