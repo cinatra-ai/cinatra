@@ -213,7 +213,7 @@ describe('clause: "cell padding 10-14px"', () => {
       /\[data-slot="table-cell"\]\[class~="p-2"\]:not\([\s\S]*?\)\s*\{\s*padding:\s*(\d+)px;/.exec(
         globals(),
       );
-    expect(match, "the body-cell seam declares no padding in the host rules").not.toBeNull();
+    expect(match, "the body-cell seam declares no padding in globals.css").not.toBeNull();
     const padding = Number((match as RegExpExecArray)[1]);
     expect(padding, `body cell pads ${padding}px`).toBeGreaterThanOrEqual(BAND.min);
     expect(padding, `body cell pads ${padding}px`).toBeLessThanOrEqual(BAND.max);
@@ -231,7 +231,7 @@ describe('clause: "cell padding 10-14px"', () => {
       /\[data-slot="table-head"\]\[class~="px-2"\]:not\([\s\S]*?\)\s*\{\s*padding-left:\s*(\d+)px;\s*padding-right:\s*(\d+)px;/.exec(
         globals(),
       );
-    expect(head, "the header-cell seam declares no padding in the host rules").not.toBeNull();
+    expect(head, "the header-cell seam declares no padding in globals.css").not.toBeNull();
     const [, left, right] = head as RegExpExecArray;
     expect(left).toBe((body as RegExpExecArray)[1]);
     expect(right).toBe((body as RegExpExecArray)[1]);
