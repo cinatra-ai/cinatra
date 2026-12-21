@@ -18,7 +18,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runConformanceGate, checkConnectorArtifactBorder } from "../conformance-gate.mjs";
+import { runConformanceGate, checkConnectorArtifactBorder, checkConnectorManifestBorder } from "../conformance-gate.mjs";
 import { loadLiveRules } from "../lib/conformance-rules.mjs";
 
 // A README that meets the README contract (rule readme.section-contract, cinatra#3828).
@@ -202,17 +202,19 @@ describe("class 5 — a connector whose code calls a road that creates an artifa
   });
 });
 
+// The SDK files loadLiveRules reads, copied into a made-up SDK root.
+const RULE_FILES = [
+  "packages/sdk-extensions/src/host-context.ts",
+  "packages/sdk-extensions/src/artifact-contract.ts",
+  "packages/sdk-extensions/src/chat-views-contract.ts",
+  "packages/sdk-extensions/src/llm-provider-contract.ts",
+  "packages/sdk-extensions/src/access-config.ts",
+  "packages/sdk-extensions/src/artifact-client-bundle.ts",
+  "packages/sdk-extensions/package.json",
+  "packages/sdk-ui/package.json",
+];
+
 describe("the road list is derived from the SDK's declaration, fail closed", () => {
-  const RULE_FILES = [
-    "packages/sdk-extensions/src/host-context.ts",
-    "packages/sdk-extensions/src/artifact-contract.ts",
-    "packages/sdk-extensions/src/chat-views-contract.ts",
-    "packages/sdk-extensions/src/llm-provider-contract.ts",
-    "packages/sdk-extensions/src/access-config.ts",
-    "packages/sdk-extensions/src/artifact-client-bundle.ts",
-    "packages/sdk-extensions/package.json",
-    "packages/sdk-ui/package.json",
-  ];
 
   it("U-g: loadLiveRules derives the three roads in their declared order", () => {
     const rules = loadLiveRules(REPO_ROOT);
@@ -388,5 +390,56 @@ describe("the floor — the four connectors that name a road today", () => {
     const run = spawnSync(process.execPath, [cli, "--package", dir, "--sdk-root", REPO_ROOT], { encoding: "utf8" });
     expect(run.status, run.stdout + run.stderr).toBe(1);
     expect(run.stdout).toContain("FAIL  [border.connector-creates-artifact] src/tool.ts:");
+  });
+});
+
+describe("class 4 — a connector that requests a host port whose calls write artifact content (cinatra#4529)", () => {
+  const OBJECTS_REGISTER =
+    'import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions/host-context";\n' +
+    "export function register(ctx: ExtensionHostContext) {\n" +
+    '  ctx.ui.registerAction({ id: "draft", handler: (input) => ctx.objects.write("@example-org/fixture:post-draft", input) });\n' +
+    "}\n";
+
+  it("U-h: a connector that requests the objects port fails border.connector-requests-artifact-writing-port", () => {
+    const r = gate(connector({ cinatra: { requestedHostPorts: ["authSession", "objects", "capabilities"] }, register: OBJECTS_REGISTER }));
+    expect(r.infra).toBe(false);
+    // red-first-expect: expected true to be false
+    expect(r.conform).toBe(false);
+    const hit = r.blocking.filter((f) => f.rule === "border.connector-requests-artifact-writing-port");
+    expect(hit.map((f) => f.file)).toEqual(["package.json"]);
+    expect(hit[0].detail).toContain('"objects"');
+  });
+
+  it("U-h: a connector that requests only its connection and its tools carries no border finding", () => {
+    const r = gate(connector({ cinatra: { requestedHostPorts: ["authSession", "nango", "capabilities", "ui"] } }));
+    expect(r.infra).toBe(false);
+    expect(borderFindings(r)).toEqual([]);
+  });
+
+  it("U-h: an agent package may request the objects port (the rule reads connectors only)", () => {
+    const rules = loadLiveRules(REPO_ROOT);
+    const pkg = { name: "@example-org/fixture-agent", cinatra: { kind: "agent", requestedHostPorts: ["objects"] } };
+    expect(checkConnectorManifestBorder(connector(), pkg, rules)).toEqual([]);
+  });
+
+  it("U-h: loadLiveRules derives the writing ports from the SDK declaration", () => {
+    const rules = loadLiveRules(REPO_ROOT);
+    expect(rules.ok).toBe(true);
+    // red-first-expect: expected undefined to deeply equal [ 'objects' ]
+    expect(rules.artifactWritingHostPorts).toEqual(["objects"]);
+  });
+
+  it("U-h: an SDK root without the ARTIFACT_WRITING_HOST_PORTS declaration answers infra, never a silent pass", () => {
+    const files = {};
+    for (const rel of RULE_FILES) files[rel] = readFileSync(join(REPO_ROOT, rel), "utf8");
+    const contract = files["packages/sdk-extensions/src/artifact-contract.ts"];
+    const without = contract.replace(/export const ARTIFACT_WRITING_HOST_PORTS\b[\s\S]*?\]\s*(?:as const)?\s*;/, "");
+    // red-first-expect: not to be
+    expect(without).not.toBe(contract);
+    files["packages/sdk-extensions/src/artifact-contract.ts"] = without;
+    const sdkRoot = writeTree("connector-artifact-border-sdk-", files);
+    const r = runConformanceGate({ packageDir: connector(), sdkRoot });
+    expect(r.infra).toBe(true);
+    expect(r.message).toContain("ARTIFACT_WRITING_HOST_PORTS");
   });
 });
