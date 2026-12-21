@@ -1856,7 +1856,7 @@
       "@cinatra-ai/wordpress-mcp-connector": 1
     },
     "src/lib/__tests__/extension-capability-surfaces-ops.test.ts": {
-      "@cinatra-ai/crm-connector": 4
+      "@cinatra-ai/crm-connector": 1
     },
     "src/lib/__tests__/extension-config-hydration.test.ts": {
       "@cinatra-ai/anthropic-connector": 1

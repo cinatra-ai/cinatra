@@ -1351,15 +1351,6 @@ export type ObjectTypeRegistrarProvider = {
   registerObjectTypes(): void;
 };
 
-/**
- * Idempotent object-sync registration (CRM sync adapters today) the host's
- * background repair cycles invoke before processing the projection outbox.
- */
-export const CRM_SYNC_BOOTSTRAP_CAPABILITY = "crm-sync-bootstrap";
-export type CrmSyncBootstrapProvider = {
-  ensureSyncRegistrations(): void;
-};
-
 /** Payload of a durable CRM pointer write (the twenty-pointer-repair job). */
 export type CrmPointerWritePayload = {
   type: "account" | "contact";

@@ -707,7 +707,6 @@ export type {
   LlmToolboxProvider,
   HostObjectsIntegrationService,
   ObjectTypeRegistrarProvider,
-  CrmSyncBootstrapProvider,
   CrmPointerWritePayload,
   CrmPointerWriterProvider,
   DevTunnelStatusProvider,
