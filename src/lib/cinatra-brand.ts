@@ -1,6 +1,6 @@
 // The Cinatra logo for the host: the mark, the wordmark and the lockup.
 //
-// The geometry has one source, `@cinatra-ai/design/brand/logo`
+// The geometry has one source, the design package's brand/logo module
 // (packages/design/src/brand/logo.ts); this module re-exports it so host code
 // keeps importing from `@/lib/cinatra-brand`. The `CinatraLogo` component
 // (the mark) and `BrandMark` (the lockup) draw it. The logo is ink only: it
@@ -17,4 +17,4 @@
 // widget source is vendored in the plugin/module repos and carries its own
 // styles (docs/internals/contracts/widget-source-of-truth.md).
 
-export { CINATRA_LOCKUP, CINATRA_LOGO, CINATRA_WORDMARK } from "@cinatra-ai/design/brand/logo";
+export { CINATRA_LOCKUP, CINATRA_LOGO, CINATRA_WORDMARK } from "../../packages/design/src/brand/logo";

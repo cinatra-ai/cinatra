@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 /**
  * BrandMark: the horizontal lockup (the mark + the outlined "Cinatra"
  * wordmark) as a SINGLE <svg>. The geometry comes from the shared logo data
- * (`@/lib/cinatra-brand`, which re-exports `@cinatra-ai/design/brand/logo`).
+ * (`@/lib/cinatra-brand`, which re-exports packages/design/src/brand/logo.ts).
  *
  * The lockup rule (baked into CINATRA_LOCKUP, not re-derived here):
  *   - C = the cap height of the wordmark. Everything is keyed to it.
