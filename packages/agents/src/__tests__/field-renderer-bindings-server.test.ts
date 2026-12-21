@@ -156,9 +156,13 @@ describe("getMergedFieldRendererBindings — generated precedence", () => {
 
 describe("resolveRendererIdForKind", () => {
   it("resolves a kind's gate id from the generated bindings", () => {
-    expect(resolveRendererIdForKind("blog-idea-selection")).toBe(
-      "@cinatra-ai/blog-pipeline-agent:idea-selection",
-    );
+    const generated = GENERATED_FIELD_RENDERER_BINDINGS.find((b) => b.kind === "context-selector")!;
+    expect(generated).toBeDefined();
+    expect(resolveRendererIdForKind("context-selector")).toBe(generated.id);
+  });
+
+  it("a kind whose only pack binding was retired resolves to nothing (the idea step is a declared choice)", () => {
+    expect(resolveRendererIdForKind("blog-idea-selection")).toBeUndefined();
   });
 
   it("returns undefined for a kind no present/installed package binds", () => {

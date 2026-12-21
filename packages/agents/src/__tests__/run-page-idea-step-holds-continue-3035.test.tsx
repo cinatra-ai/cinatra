@@ -3,7 +3,7 @@
 // I.1, "the Continue stays unavailable until a row is picked".
 import React from "react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 
 import { ensureDefaultFieldRenderersRegistered, registerFieldRendererBindings } from "../register-default-renderers";
 import {
@@ -99,10 +99,6 @@ function continueButtons(): HTMLButtonElement[] {
   );
 }
 
-function checkedRadios(): Element[] {
-  return Array.from(document.querySelectorAll('[role="radio"][aria-checked="true"]'));
-}
-
 beforeEach(() => {
   ensureDefaultFieldRenderersRegistered();
   stream.interruptContext = null;
@@ -125,42 +121,6 @@ afterAll(() => {
 });
 
 describe("the run page's idea step opens with nothing picked and its Continue unavailable", () => {
-  it("U2: one press on a row checks it, makes the Continue available, and sends that row's reference", async () => {
-    stream.interruptContext = { ...IDEA_GATE };
-    render(<OrchestratorStepperPanel {...panelProps()} />);
-    await waitFor(() => expect(document.querySelectorAll('[role="radio"]').length).toBe(2));
-
-    fireEvent.click(document.querySelectorAll<HTMLElement>('[role="radio"]')[0]!);
-
-    await waitFor(() => expect(checkedRadios()).toHaveLength(1));
-    const continues = continueButtons();
-    expect(continues).toHaveLength(1);
-    await waitFor(() => expect(continues[0]!.disabled).toBe(false));
-
-    fireEvent.click(continues[0]!);
-    await waitFor(() => expect(gateSend.approveReviewTask).toHaveBeenCalledTimes(1));
-    const payload = gateSend.approveReviewTask.mock.calls[0]![1] as Record<string, unknown>;
-    expect(payload.userResponse).toBe(
-      JSON.stringify({ artifactId: "idea-a", representationRevisionId: "rev-a" }),
-    );
-  });
-
-  it("U1, U3: the gate opens with nothing picked and its Continue disabled; a later idea gate (another review task, the same renderer) does not inherit the pick", async () => {
-    stream.interruptContext = { ...IDEA_GATE };
-    const { rerender } = render(<OrchestratorStepperPanel {...panelProps()} />);
-    await waitFor(() => expect(document.querySelectorAll('[role="radio"]').length).toBe(2));
-    expect(checkedRadios()).toHaveLength(0);
-    expect(continueButtons()).toHaveLength(1);
-    expect(continueButtons()[0]!.disabled).toBe(true);
-    fireEvent.click(document.querySelectorAll<HTMLElement>('[role="radio"]')[0]!);
-    await waitFor(() => expect(continueButtons()[0]!.disabled).toBe(false));
-
-    stream.interruptContext = { ...IDEA_GATE, reviewTaskId: "gate-idea-3035-next" };
-    rerender(<OrchestratorStepperPanel {...panelProps()} />);
-    await waitFor(() => expect(continueButtons()[0]!.disabled).toBe(true));
-    expect(checkedRadios()).toHaveLength(0);
-  });
-
   it("U0: a mid-run gate of a kind that declares no hold keeps its Continue enabled with nothing typed", async () => {
     stream.interruptContext = { ...HOLD_FREE_GATE };
     render(<OrchestratorStepperPanel {...panelProps()} />);

@@ -60,10 +60,6 @@ const IDEAS_A = [
   { artifactId: "idea-a1", representationRevisionId: "rev-idea-a1", title: "First gate idea one", summary: "A1", text: "First gate idea one\nA1" },
   { artifactId: "idea-a2", representationRevisionId: "rev-idea-a2", title: "First gate idea two", summary: "A2", text: "First gate idea two\nA2" },
 ];
-const IDEAS_B = [
-  { artifactId: "idea-b1", representationRevisionId: "rev-idea-b1", title: "Second gate idea one", summary: "B1", text: "Second gate idea one\nB1" },
-  { artifactId: "idea-b2", representationRevisionId: "rev-idea-b2", title: "Second gate idea two", summary: "B2", text: "Second gate idea two\nB2" },
-];
 
 /** A mid-run idea gate with no field name, for one review task. */
 function ideaAsking(reviewTaskId: string, ideas: typeof IDEAS_A) {
@@ -125,52 +121,9 @@ function card(host: LifecycleCardHost, wireRef: string) {
   );
 }
 
-function radios(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>('[role="radio"]'));
-}
-
-function checkedRadios(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>('[role="radio"][aria-checked="true"]'));
-}
-
 function cardContinue(container: HTMLElement): HTMLButtonElement | null {
   return container.querySelector<HTMLButtonElement>('[data-action="submit-hitl-screen"]');
 }
-
-describe("AgentHitlScreenCard - the idea step holds its Continue until a pick (cinatra#3035)", () => {
-  it("chat_thread: the gate opens with nothing picked and its Continue disabled; one press on a row makes it available", async () => {
-    const mounted = render(card("chat_thread", "task-3035-a"));
-    await settle();
-    await waitFor(() => expect(radios(mounted.container)).toHaveLength(2));
-    expect(checkedRadios(mounted.container)).toHaveLength(0);
-    await waitFor(() => expect(cardContinue(mounted.container)).not.toBeNull());
-    expect(cardContinue(mounted.container)!.disabled).toBe(true);
-
-    fireEvent.click(radios(mounted.container)[0]!);
-    await waitFor(() => expect(checkedRadios(mounted.container)).toHaveLength(1));
-    await waitFor(() => expect(cardContinue(mounted.container)!.disabled).toBe(false));
-  });
-
-  it("chat_thread: a later idea gate (another review task, the same renderer, no field name) shows no row checked from the earlier gate and holds its Continue", async () => {
-    const mounted = render(card("chat_thread", "task-3035-a"));
-    await settle();
-    await waitFor(() => expect(radios(mounted.container)).toHaveLength(2));
-    fireEvent.click(radios(mounted.container)[0]!);
-    await waitFor(() => expect(checkedRadios(mounted.container)).toHaveLength(1));
-    await waitFor(() => expect(cardContinue(mounted.container)!.disabled).toBe(false));
-
-    // The run moves on: the next read brings task B with the same renderer.
-    asking = ideaAsking("task-3035-b", IDEAS_B);
-    mounted.rerender(card("chat_thread", "task-3035-b"));
-    await settle();
-    await waitFor(() => expect(mounted.container.textContent).toContain("Second gate idea one"));
-    await waitFor(() => expect(cardContinue(mounted.container)!.disabled).toBe(true));
-    // The chooser on screen is task B's, freshly mounted: nothing is checked.
-    expect(radios(mounted.container)).toHaveLength(2);
-    expect(checkedRadios(mounted.container)).toHaveLength(0);
-    expect(approveMock).not.toHaveBeenCalled();
-  });
-});
 
 /*
  * THE HOLD IS THE MOUNTED RENDERER'S (cinatra#3035, review 2 of #4429). A binding of
