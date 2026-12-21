@@ -196,7 +196,10 @@ vi.mock("../install-target-authz", () => authzMock);
 const accessMock = vi.hoisted(() => ({ setExtensionInstallAccess: vi.fn(async () => undefined) }));
 vi.mock("@cinatra-ai/extensions/install-access-contract", () => accessMock);
 
-import { handleAgentCreationRequestPropose } from "../mcp/agent-creation-request-handlers";
+import {
+  handleAgentCreationRequestPropose,
+  handleAgentCreationRequestRetryPublish,
+} from "../mcp/agent-creation-request-handlers";
 import { handleAgentCreationReview } from "../agent-creation-review";
 
 function req(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
@@ -279,8 +282,14 @@ function expectNothingApproved() {
 }
 
 describe("an administrator's proposal outside the chat (cinatra#6315)", () => {
+  const metadata = new Map<string, unknown>();
   beforeEach(() => {
     vi.clearAllMocks();
+    metadata.clear();
+    dbMock.readMetadataValueFromDatabase.mockImplementation((k: string, d: unknown) => (metadata.has(k) ? metadata.get(k) : d));
+    dbMock.writeMetadataValueToDatabase.mockImplementation((k: string, v: unknown) => {
+      metadata.set(k, v);
+    });
     storeMock.computeSnapshotHash.mockReturnValue("fakehash");
     dbMock.readConnectorConfigFromDatabase.mockReturnValue({ allowSelfApproval: false });
     storeReadMock.readAgentTemplates.mockResolvedValue({ items: [], total: 0 });
@@ -288,10 +297,11 @@ describe("an administrator's proposal outside the chat (cinatra#6315)", () => {
     storeMock.createAgentCreationRequest.mockReturnValue(ROW);
     storeMock.decideAgentCreationRequestCas.mockReturnValue({ ...ROW, status: "approved" });
     // The install writes the agent's template row under its published name.
-    storeMock.markAgentCreationRequestPublished.mockImplementation(() => {
+    pipelineMock.installExtensionWithDependencies.mockImplementation(async () => {
       storeReadMock.templateRowsByPackageName.set(PUBLISHED_NAME, { id: "tmpl-1", orgId: "org-1" });
-      return { ...ROW, status: "published" };
+      return {};
     });
+    storeMock.markAgentCreationRequestPublished.mockReturnValue({ ...ROW, status: "published" });
     innerHandlersMock.createAgentBuilderPrimitiveHandlers.mockReturnValue({
       agent_source_write: vi.fn(async () => ({ written: true })),
       agent_source_write_files: vi.fn(async () => ({ written: true })),
@@ -325,6 +335,43 @@ describe("an administrator's proposal outside the chat (cinatra#6315)", () => {
         }),
       }),
     );
+  });
+
+  it("after a failed install, the retry publishes with the access the administrator stated, not the default", async () => {
+    const TEAM_TARGET = { level: "team", id: "team-ops" } as const;
+    pipelineMock.installExtensionWithDependencies.mockRejectedValueOnce(new Error("registry unreachable"));
+    const first = await propose({ ...SAMPLE_INPUT, accessTarget: TEAM_TARGET });
+    expect(first.error).toBeDefined();
+    expect(storeMock.markAgentCreationRequestPublished).not.toHaveBeenCalled();
+    expect(accessMock.setExtensionInstallAccess).not.toHaveBeenCalled();
+
+    storeMock.readAgentCreationRequestById.mockReturnValue({ ...ROW, status: "approved" });
+    authzMock.assertTargetBelongsToActiveOrg.mockClear();
+    const retried = (await handleAgentCreationRequestRetryPublish(
+      req("agent_creation_request_retry_publish", { id: "req-1" }, ADMIN),
+    )) as ProposeAnswer;
+    expect(retried.error).toBeUndefined();
+    // Checked again as the approval decision checks it, then written before the request is published.
+    expect(authzMock.assertTargetBelongsToActiveOrg).toHaveBeenCalledWith(expect.anything(), TEAM_TARGET, "org-1");
+    expect(accessMock.setExtensionInstallAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resourceId: "tmpl-1",
+        policy: expect.objectContaining({ runExecuteVisibility: ["team:team-ops"] }),
+      }),
+    );
+    expect(accessMock.setExtensionInstallAccess.mock.invocationCallOrder[0]).toBeLessThan(
+      storeMock.markAgentCreationRequestPublished.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("a retry of a request with no recorded access scope publishes nothing", async () => {
+    storeMock.readAgentCreationRequestById.mockReturnValue({ ...ROW, status: "approved" });
+    const out = (await handleAgentCreationRequestRetryPublish(
+      req("agent_creation_request_retry_publish", { id: "req-1" }, ADMIN),
+    )) as ProposeAnswer;
+    expect(out.code).toBe("access_scope_missing");
+    expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+    expect(storeMock.markAgentCreationRequestPublished).not.toHaveBeenCalled();
   });
 
   it("without an access scope: stays proposed for the approval screen, and says so", async () => {

@@ -24,12 +24,14 @@ import {
   readMetadataValueFromDatabase,
   readRawMetadataStringFromDatabase,
   writeMetadataValueIfAbsentToDatabase,
+  writeMetadataValueToDatabase,
 } from "@/lib/database";
 import { countOtherPlatformAdmins, readUserIsPlatformAdmin } from "@/lib/better-auth-db";
 import { logAuditEventStrict } from "@/lib/authz/audit";
 import {
   AgentApprovalAccessTargetSchema,
   type AgentApprovalAccessDecision,
+  type AgentApprovalAccessTarget,
 } from "../auth-policy-types";
 import { reviewApprovalRefusal, reviewFilingRefusal } from "../review-merge";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -1251,6 +1253,12 @@ async function approveAndPublishCreationRequest(input: {
     if (taken) return refusalFor({ ...taken, code: "proposal_name_taken" }, true);
   }
 
+  // cinatra#6315 — the access this approval states is kept with the request, so
+  // a retry of a failed publish applies exactly it. Written before the CAS: a
+  // failed write decides nothing; a lost CAS leaves an entry the next approval
+  // of this request overwrites.
+  writeApprovedAccessTarget(orgId, cur.id, accessDecision.target);
+
   // CAS update proposed → approved. StaleProposalError if the snapshot hash
   // changed since this approval was prepared.
   let after: AgentCreationRequestRow;
@@ -1353,8 +1361,40 @@ async function approveAndPublishCreationRequest(input: {
   // lookup would hand back a FOREIGN template id — applying this reviewer's access
   // scope to somebody else's agent. The collision gates above now reject that case
   // before publishing; this is the defence-in-depth that makes a miss harmless.
+  const agentTemplateId = await approvedTemplateIdOf(result.publishResult, orgId, cur);
+  return toEnvelope(published, {
+    agentTemplateId,
+    accessDecision,
+  });
+}
+
+/** The access target an approval of this request stated (cinatra#6315). */
+function approvedAccessTargetKey(orgId: string, requestId: string): string {
+  return `agent_creation_approved_access:${JSON.stringify([orgId, requestId])}`;
+}
+
+function writeApprovedAccessTarget(orgId: string, requestId: string, target: AgentApprovalAccessTarget): void {
+  writeMetadataValueToDatabase(approvedAccessTargetKey(orgId, requestId), { level: target.level, id: target.id });
+}
+
+function readApprovedAccessTarget(orgId: string, requestId: string): AgentApprovalAccessTarget | null {
+  const parsed = AgentApprovalAccessTargetSchema.safeParse(
+    readMetadataValueFromDatabase<unknown>(approvedAccessTargetKey(orgId, requestId), null),
+  );
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * The id of the agent_template the install of an approved request wrote, or
+ * null (fail-closed). See the comment at its call in the approval pipeline.
+ */
+async function approvedTemplateIdOf(
+  publishResult: unknown,
+  orgId: string,
+  cur: AgentCreationRequestRow,
+): Promise<string | null> {
   const publishedPackageName =
-    (result.publishResult as { packageName?: string | null } | undefined)?.packageName ?? null;
+    (publishResult as { packageName?: string | null } | undefined)?.packageName ?? null;
   let agentTemplateId: string | null = null;
   if (publishedPackageName) {
     try {
@@ -1383,10 +1423,7 @@ async function approveAndPublishCreationRequest(input: {
         `Looked up published='${publishedPackageName ?? "<none>"}' (proposed was '${cur.packageName}').`,
     );
   }
-  return toEnvelope(published, {
-    agentTemplateId,
-    accessDecision,
-  });
+  return agentTemplateId;
 }
 
 // ---------------------------------------------------------------------------
@@ -1527,6 +1564,22 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
   }
   const blocker = await findPublishBlocker();
   if (blocker) return { ...blocker, request: cur };
+  // cinatra#6315 — the retry applies exactly the access the approval stated,
+  // checked again as the approval decision checks it. A request without one is
+  // not published by a retry.
+  const accessTarget = readApprovedAccessTarget(orgId, input.id);
+  if (!accessTarget) {
+    return {
+      code: "access_scope_missing",
+      error:
+        "This approved request has no recorded access scope, so a retry cannot publish it with the access " +
+        "its approval chose. Nothing was published.",
+      request: cur,
+    };
+  }
+  const { agentApprovalAccessTargetRefusal, applyAgentApprovalAccess } = await import("../agent-approval-access");
+  const targetRefusal = await agentApprovalAccessTargetRefusal({ userId, orgId, isAdmin: true, target: accessTarget });
+  if (targetRefusal) return { error: targetRefusal.message, code: targetRefusal.code, request: cur };
   await logAuditEventStrict({
     organizationId: orgId,
     actorPrincipalId: userId,
@@ -1558,12 +1611,28 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
   }
   const result = await installProposalPackage({ pkg, request: cur, adminActor: req.actor, orgId });
   if (result.error) return { error: result.error, request: cur };
+  // The stated access is on the agent before the request is marked published;
+  // if it cannot be applied the request stays `approved` and can be retried.
+  const accessRefusal = await applyAgentApprovalAccess({
+    agentTemplateId: await approvedTemplateIdOf(result.publishResult, orgId, cur),
+    target: accessTarget,
+    userId,
+  });
+  if (accessRefusal) {
+    return {
+      code: accessRefusal.code,
+      error:
+        "The agent is installed, but its access scope could not be applied, so the request stays approved. " +
+        "Retry the publish when this is solved.",
+      request: cur,
+    };
+  }
   const published = markAgentCreationRequestPublished({
     id: input.id,
     orgId,
     publishResult: result.publishResult,
   });
-  return toEnvelope(published);
+  return toEnvelope(published, { accessDecision: { mode: "scoped", target: accessTarget } });
 }
 
 // ---------------------------------------------------------------------------
