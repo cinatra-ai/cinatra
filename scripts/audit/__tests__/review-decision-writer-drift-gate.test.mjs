@@ -93,6 +93,14 @@ describe("a new parallel decision writer is caught", () => {
     expect(hits[0]).toMatchObject({ kind: "drizzle", verb: "DELETE", token: "artifactReviewAudit" });
   });
 
+  it("catches a raw MERGE INTO a decision table", () => {
+    const hits = scanSourceForDecisionWrites(
+      "await client.query(`MERGE INTO artifact_review_gates AS g USING src AS s ON g.id = s.id WHEN MATCHED THEN UPDATE SET status = 'resolved'`);",
+    );
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ kind: "raw-sql", verb: "MERGE INTO", token: "artifact_review_gates" });
+  });
+
   it("catches a write wrapped across multiple lines by the formatter", () => {
     const hits = scanSourceForDecisionWrites(`
       await tx

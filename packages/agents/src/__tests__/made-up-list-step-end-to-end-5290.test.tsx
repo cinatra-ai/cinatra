@@ -290,11 +290,20 @@ function serveFlow(doc: typeof FLOW) {
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 50)); });
 const region = () => document.querySelector<HTMLElement>("[data-a2ui-gate-surface]");
 const boxes = (role: "checkbox" | "radio") => Array.from(region()?.querySelectorAll<HTMLElement>(`[role="${role}"]`) ?? []);
-const labels = () => Array.from(region()?.querySelectorAll("label") ?? []);
+// The rows' titles: per control, the element its aria-labelledby names, else the label for it.
+const labels = () =>
+  Array.from(region()?.querySelectorAll<HTMLElement>('[role="checkbox"], [role="radio"]') ?? []).flatMap((c) => {
+    const title = document.getElementById(c.getAttribute("aria-labelledby") ?? "") ?? document.querySelector<HTMLElement>(`label[for="${c.id}"]`);
+    return title ? [title] : [];
+  });
 const button = (text: string) =>
   Array.from(region()?.querySelectorAll<HTMLButtonElement>("button:not([role])") ?? []).find((b) => b.textContent === text);
 const pick = (title: string) =>
-  fireEvent.click(document.getElementById(labels().find((l) => l.textContent === title)!.htmlFor)!);
+  fireEvent.click(
+    Array.from(region()?.querySelectorAll<HTMLElement>('[role="checkbox"], [role="radio"]') ?? []).find(
+      (c) => (document.getElementById(c.getAttribute("aria-labelledby") ?? "") ?? document.querySelector(`label[for="${c.id}"]`))?.textContent === title,
+    )!,
+  );
 
 /** Compile the flow, run it to its first pause and draw the run's panel. */
 async function startRun() {

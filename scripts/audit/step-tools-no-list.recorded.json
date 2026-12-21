@@ -42,10 +42,6 @@
       "issue": "cinatra#6431"
     },
     {
-      "item": "@cinatra-ai/code-reviewer-agent: cinatra/oas.json review",
-      "issue": "cinatra#6431"
-    },
-    {
       "item": "@cinatra-ai/company-discovery-agent: cinatra/oas.json discover",
       "issue": "cinatra#6431"
     },
@@ -103,14 +99,6 @@
     },
     {
       "item": "@cinatra-ai/media-transcript-agent: cinatra/oas.json call_bridge",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/planner-agent: cinatra/oas.json review",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/security-reviewer-agent: cinatra/oas.json review",
       "issue": "cinatra#6431"
     },
     {

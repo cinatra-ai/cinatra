@@ -34,11 +34,8 @@ import "server-only";
  */
 
 import { readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 
 import { runLintPolicyScan } from "./validate-agent-json";
-import { resolveDevExtensionSourceRoot } from "./agent-runtime-mount";
 import { probeInstalledOasPathForRead } from "./installed-oas-path";
 import {
   embeddedCopyFinding,
@@ -552,14 +549,12 @@ async function loadReviewerPrompt(
     });
   }
   } // end if preResolvedSkillIds === undefined
-  const installRoot = resolveDevExtensionSourceRoot();
-  // The on-disk location derives from the declaring package's own scoped name
-  // (`<installRoot>/<scope>/<name>/cinatra/oas.json`).
-  const [scope, dirSlug] = reviewer.packageName.replace(/^@/, "").split("/");
-  const oasPath =
-    scope && dirSlug
-      ? join(installRoot, scope, dirSlug, "cinatra", "oas.json")
-      : "";
+  // The installed flow, read as the fixed rule check reads the policy agent's:
+  // the runtime mount first (where a production image materialises its
+  // agents), the dev source tree second in strict development only
+  // (cinatra#6386).
+  const probe = probeInstalledOasPathForRead(reviewer.packageName);
+  const oasPath = probe.path;
   const withFallbackPrompt = (reason: string): ReviewerPromptTemplate => ({
     system: fallbackSystem,
     user: defaultUserTemplate(),
@@ -569,9 +564,9 @@ async function loadReviewerPrompt(
       { code: "review_lane_fallback_prompt", reason },
     ],
   });
-  if (!oasPath || !existsSync(oasPath)) {
+  if (!oasPath) {
     return withFallbackPrompt(
-      `flow file not found for ${reviewer.packageName} (${oasPath || "no path"})`,
+      `flow file not found for ${reviewer.packageName} under ${probe.roots.map((r) => r.label).join(", ")}`,
     );
   }
   try {
