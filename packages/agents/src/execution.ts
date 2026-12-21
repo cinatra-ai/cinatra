@@ -2031,6 +2031,9 @@ async function resolveWayflowXRenderer(
 //   - failed         → emit RUN_ERROR, transition to failed
 //   - other (completed) → emit TEXT_MESSAGE_*, persist stepResults, RUN_FINISHED, transition to completed
 // ---------------------------------------------------------------------------
+/** cinatra#6538: the longest wait for the flow runtime's read of the waived step's task before the waiver send. */
+const WAIVER_OPEN_TASK_READ_MS = 30_000;
+
 export type HandleWayflowTaskStateArgs = {
   runId: string;
   run: AgentRunRecord;
@@ -2072,6 +2075,14 @@ export type HandleWayflowTaskStateArgs = {
    * every other road.
    */
   claimedGate?: ResumeGateIdentity;
+  /**
+   * cinatra#6538: this call is the review-gate resume delivery's REPLAY of an
+   * answer it recorded before its handler finished
+   * (artifact-review-resume-delivery.ts). A replay sends nothing to the flow:
+   * a declared review step the organization's policy waives is not passed from
+   * a replay, because the handler that died may already have sent the waiver.
+   */
+  replay?: boolean;
   /**
    * cinatra#6532: the execution attempt the caller knows this leg runs under
    * (the first dispatch names the attempt it bound). A waived declared review
@@ -3113,6 +3124,20 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
                 `routing to it (no legacy gate)`,
             );
             routeToReviewSurface = true;
+          } else if (!coreDecision.review && coreDecision.waived === true && fromStatus === "running" && args.replay === true) {
+            // A REPLAY NEVER SENDS (cinatra#6538 review 2). The handler whose
+            // answer this replays may have died after it sent the waiver and
+            // before the run moved on: the run row still reads this step, so the
+            // fence below would pass, and a second `approved: true` sent by
+            // context would reach whatever step the flow waits at by now. Nothing
+            // is sent and nothing is written; the delivery settles the run as for
+            // any answer it could not apply.
+            console.warn(
+              `[artifact-review-gate] run=${runId} task=${task.id} the policy waives this review, but this is ` +
+                `the replay of a recorded answer, which sends nothing — not resumed`,
+            );
+            args.onAnswerNotApplied?.();
+            return;
           } else if (!coreDecision.review && coreDecision.waived === true && fromStatus === "running") {
             // WHAT A PERSON SETS ON A LIFECYCLE SCREEN TAKES EFFECT (cinatra#6532).
             // The organization's policy, as a person set it, forbids this review
@@ -3211,6 +3236,30 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           }
           if (!(await stillAtThisStep())) {
             notResumed();
+            return;
+          }
+          // THE STEP IS STILL THE OPEN ONE (cinatra#6538 review 2). Right before
+          // the send, the flow runtime itself is asked for this exact task: only
+          // this task, in this context, still waiting for an answer
+          // (`input-required`) is answered. A task the runtime reports in any
+          // other state, under another id or context, or a read that fails,
+          // gets nothing.
+          let openAtRuntime = false;
+          try {
+            const open = await prepared.client.getTask(task.id, {
+              signal: AbortSignal.timeout(WAIVER_OPEN_TASK_READ_MS),
+            });
+            openAtRuntime =
+              open?.id === task.id && open.contextId === waiverContextId && open.status?.state === "input-required";
+          } catch {
+            openAtRuntime = false;
+          }
+          if (!openAtRuntime) {
+            console.warn(
+              `[artifact-review-gate] run=${runId} task=${task.id} the policy waives this review, but the flow ` +
+                `runtime does not report this task as the open one — nothing sent`,
+            );
+            args.onAnswerNotApplied?.();
             return;
           }
           console.log(

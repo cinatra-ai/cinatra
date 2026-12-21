@@ -295,7 +295,7 @@ async function deliverWayflowResume(
     }
     const replayGate: ResumeGateIdentity = { a2aTaskId: run.a2aTaskId, executionAttemptId: run.executionAttemptId ?? null };
     const { handleWayflowTaskState } = await import("./execution");
-    await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task: recorded, authority, claimedGate: replayGate });
+    await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task: recorded, authority, claimedGate: replayGate, replay: true });
     return finishDelivery(gateId, leaseToken, run.id, `REPLAYED ${kind} resume (resultState=${recorded.status?.state})`);
   }
   if (run.status === "running") {
@@ -992,7 +992,7 @@ async function settleExhaustedResumeClaim(
         const { handleWayflowTaskState } = await import("./execution");
         await handleWayflowTaskState({
           runId: run.id, run, fromStatus: "running", task: claim.result as HandlerTask,
-          authority: mintAgentRunExecutionAuthority(run.orgId), claimedGate: replayGate,
+          authority: mintAgentRunExecutionAuthority(run.orgId), claimedGate: replayGate, replay: true,
         });
         replayed = "its recorded task was replayed";
       } catch (err: unknown) {

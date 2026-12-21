@@ -24,6 +24,9 @@
  *     until the flow's answer is terminal (the resume road's own wait).
  *   - a stop, or a stop and a new attempt, between the waiver decision and the
  *     resume: nothing is resumed and no credential is minted.
+ *   - the flow runtime no longer reports the step's task as the open one, or
+ *     the resume delivery replays a recorded answer (cinatra#6538): nothing is
+ *     sent.
  *   - not waived: the same agent stops for the review (the review surface).
  *   - a decline that is not the person's waiver (an unusable marker) keeps the
  *     ordinary human gate: no silent pass.
@@ -278,7 +281,8 @@ describe("a review waived on the lifecycle screen passes a declared review step 
   beforeEach(() => {
     vi.clearAllMocks();
     sendTaskSpy.mockResolvedValue(FLOW_WORKING);
-    getTaskSpy.mockResolvedValue(FLOW_DONE);
+    // The runtime reports the step's task as still open, and the next task's end.
+    getTaskSpy.mockImplementation(async (id: string) => (id === REVIEW_PAUSE.id ? REVIEW_PAUSE : FLOW_DONE));
     storeMock.readAgentRunById.mockResolvedValue(RUNNING_AT_THE_STEP);
     readGateSpy.mockResolvedValue(null);
     bindMadeUpAgent();
@@ -334,20 +338,19 @@ describe("a review waived on the lifecycle screen passes a declared review step 
   it("waived: a resume that answers `working` leaves the run running until the terminal answer", async () => {
     orgBound = "forbidden";
     const completedWhilePolled: number[] = [];
-    getTaskSpy
-      .mockImplementationOnce(async () => {
-        completedWhilePolled.push(completedCalls().length);
-        return FLOW_WORKING;
-      })
-      .mockImplementationOnce(async () => {
-        completedWhilePolled.push(completedCalls().length);
-        return FLOW_DONE;
-      });
+    let polls = 0;
+    getTaskSpy.mockImplementation(async (id: string) => {
+      if (id === REVIEW_PAUSE.id) return REVIEW_PAUSE;
+      completedWhilePolled.push(completedCalls().length);
+      polls += 1;
+      return polls === 1 ? FLOW_WORKING : FLOW_DONE;
+    });
     await runToTheReviewStep();
 
     // The flow was asked again while it worked, and the run did not end then.
-    expect(getTaskSpy).toHaveBeenCalledTimes(2);
-    expect(getTaskSpy.mock.calls.every((call) => call[0] === "task-next")).toBe(true);
+    const polled = getTaskSpy.mock.calls.filter((call) => call[0] !== REVIEW_PAUSE.id);
+    expect(polled).toHaveLength(2);
+    expect(polled.every((call) => call[0] === "task-next")).toBe(true);
     expect(completedWhilePolled).toEqual([0, 0]);
     // Only the terminal answer ends the run.
     expect(completedCalls()).toHaveLength(1);
@@ -386,6 +389,60 @@ describe("a review waived on the lifecycle screen passes a declared review step 
 
     expect(sendTaskSpy).not.toHaveBeenCalled();
     expect(completedCalls()).toEqual([]);
+  });
+
+  it("waived, but the flow runtime no longer reports the step's task as the open one: nothing is sent", async () => {
+    orgBound = "forbidden";
+    getTaskSpy.mockImplementation(async (id: string) =>
+      id === REVIEW_PAUSE.id ? { ...REVIEW_PAUSE, status: { state: "completed" } } : FLOW_DONE,
+    );
+    await runToTheReviewStep();
+
+    expect(getTaskSpy).toHaveBeenCalledWith("task-review", expect.anything());
+    expect(sendTaskSpy).not.toHaveBeenCalled();
+    expect(completedCalls()).toEqual([]);
+    expect(parked()).toEqual([]);
+  });
+
+  it("waived, but the flow runtime's read of the step's task fails: nothing is sent", async () => {
+    orgBound = "forbidden";
+    getTaskSpy.mockImplementation(async (id: string) => {
+      if (id === REVIEW_PAUSE.id) throw new Error("runtime unreachable");
+      return FLOW_DONE;
+    });
+    await runToTheReviewStep();
+
+    expect(sendTaskSpy).not.toHaveBeenCalled();
+    expect(completedCalls()).toEqual([]);
+  });
+
+  it("waived: the resume delivery's replay of the recorded answer after a completed waiver send sends nothing", async () => {
+    orgBound = "forbidden";
+    // The first handler sent the waiver; its worker then died before the run
+    // moved on, so the run row still reads this step in this attempt, and the
+    // runtime still holds the step's task as it was.
+    await runToTheReviewStep();
+    expect(sendTaskSpy).toHaveBeenCalledTimes(1);
+    vi.clearAllMocks();
+    storeMock.readAgentRunById.mockResolvedValue(RUNNING_AT_THE_STEP);
+    getTaskSpy.mockImplementation(async (id: string) => (id === REVIEW_PAUSE.id ? REVIEW_PAUSE : FLOW_DONE));
+    bindMadeUpAgent();
+
+    const run = { ...makeRun({ notes: NOTES }), a2aTaskId: "task-review" } as AgentRunRecord;
+    await handleWayflowTaskState({
+      authority: TEST_AUTHORITY,
+      runId: run.id,
+      run,
+      fromStatus: "running",
+      task: REVIEW_PAUSE,
+      claimedGate: { a2aTaskId: "task-review", executionAttemptId: "attempt-1" },
+      replay: true,
+    });
+
+    expect(mintResumeRunTokenMetadata).not.toHaveBeenCalled();
+    expect(sendTaskSpy).not.toHaveBeenCalled();
+    expect(completedCalls()).toEqual([]);
+    expect(parked()).toEqual([]);
   });
 
   it("not waived: the same agent still stops for the review", async () => {
