@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// red-first-expect: a selection path is not a string of at most 256 characters
 /**
  * cinatra#5290: A MADE-UP AGENT WITH A MADE-UP LIST STEP, DRAWN AND ANSWERED END
  * TO END.
@@ -337,9 +338,9 @@ function publishedSurface() {
   const read = readA2UiSurface(frames);
   if (!read.ok) throw new Error(read.reason);
   const components = world.stream.filter((e) => e.name === "a2ui").map((e) => JSON.parse(e.data)).find((m) => "updateComponents" in m)
-    .updateComponents.components as Array<{ id: string; component: string; value?: { path: string } }>;
+    .updateComponents.components as Array<{ id: string; component: string; value?: { "@path": string } }>;
   const submit = components.find((c) => c.component === "Button")!.id;
-  const selection = components.find((c) => c.component === "ChoicePicker")!.value!.path;
+  const selection = components.find((c) => c.component === "ChoicePicker")!.value!["@path"];
   return { press: (selected: string[]) => resolveA2UiAction(read.model, submit, [{ path: selection, selected }]) };
 }
 

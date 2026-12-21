@@ -1392,6 +1392,63 @@ function declaredDecisions(schema: unknown): { reading: { fields: string[]; requ
 }
 
 /**
+ * Why a gate's schema that declares a decision cannot be read as one, or null
+ * (cinatra#6455). A property that is a string with its own `oneOf` declares a
+ * decision. Such a declaration that the reader cannot read is not a gate
+ * without a decision: the step's answer is refused with this reason. The
+ * reasons: the schema as a whole cannot be read (`readSchemaFieldGate`), the
+ * `oneOf` is not a list of answers, or an answer is not an object whose
+ * `const` is a text.
+ */
+function decisionDeclarationFault(schema: unknown): string | null {
+  if (!isPlainSchemaObject(schema) || !isPlainSchemaObject(schema.properties)) return null;
+  // The members are read by position; their names only name a reason.
+  const names = Object.keys(schema.properties);
+  const members = Object.values(schema.properties);
+  const declaring = members
+    .map((sub, at) => ({ sub, at }))
+    .filter(({ sub }) => isPlainSchemaObject(sub) && ownValue(sub, "type") === "string" && ownValue(sub, "oneOf") !== undefined);
+  if (declaring.length === 0) return null;
+  if (readSchemaFieldGate(schema).kind !== "fields") return "the step's schema cannot be read";
+  for (const { sub, at } of declaring) {
+    const answers = ownValue(sub as Record<string, unknown>, "oneOf");
+    if (!Array.isArray(answers) || answers.length === 0) return `"${names[at]}" declares no list of answers`;
+    if (readDeclaredAnswers(sub as Record<string, unknown>) === null) return `"${names[at]}" declares an answer whose value is not a text`;
+  }
+  return null;
+}
+
+/**
+ * Structural equality of two JSON values: texts, numbers, booleans and null by
+ * value, arrays by position, objects by their own keys whatever the order. The
+ * answer is parsed from JSON, so a structured fact sent back is never the same
+ * reference as the stored one (cinatra#6455).
+ */
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, at) => jsonValuesEqual(item, b[at]));
+  }
+  if (!isPlainSchemaObject(a) || !isPlainSchemaObject(b)) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every(
+    (key) => Object.prototype.hasOwnProperty.call(b, key) && jsonValuesEqual(ownValue(a, key), ownValue(b, key)),
+  );
+}
+
+/**
+ * Whether a fact a caller sent back is the value the gate gave it (cinatra#6455).
+ * A fact the gate gave no value is drawn empty, so an empty text or null is
+ * that value. A structured fact is compared by its content.
+ */
+function factSentUnchanged(sent: unknown, given: unknown): boolean {
+  if (given === undefined || given === null) return sent === "" || sent === null;
+  return jsonValuesEqual(sent, given);
+}
+
+/**
  * The schema a paused flow step is drawn and answered by: its `schema`, else its
  * `inputMessageSchema`, else none. The pause (execution.ts) and the decision
  * check of every resume road read a step through this one rule, so a decision
@@ -1425,7 +1482,7 @@ function attachmentEnvelopeText(text: string, properties: Record<string, unknown
 
 /** Whether a step's schema declares a decision: a field whose `oneOf` declares answers (cinatra#6390). */
 export function schemaDeclaresDecision(schema: unknown): boolean {
-  return declaredDecisions(schema) !== null;
+  return declaredDecisions(schema) !== null || decisionDeclarationFault(schema) !== null;
 }
 
 /**
@@ -1441,11 +1498,20 @@ export function schemaDeclaresDecision(schema: unknown): boolean {
  * other text (the approval marker, a plain note) answers nothing. Then a
  * declared decision takes exactly one of its declared answers: a value that is
  * not a text, is blank once trimmed (also when it is declared) or is not one
- * of them is refused; a required decision with no value is refused. It adds no
- * rule of its own about the other fields: what an answer means for the flow is
- * the agent's business.
+ * of them is refused; a required decision with no value is refused.
+ *
+ * The flow receives the step's facts as the step declared them (cinatra#6455):
+ * an answer read as a JSON object that names a property the schema does not
+ * declare is refused, and so is one that sends back a read-only fact
+ * (`readOnly: true`) with a value other than the one the gate gave it
+ * (`gateValues`, the gate's stored values). A declaration that cannot be read
+ * as a decision (`decisionDeclarationFault`) refuses every answer with its
+ * reason. It adds no other rule about the other fields: what an answer means
+ * for the flow is the agent's business.
  */
-export function declaredDecisionRefusal(schema: unknown, resumeText: string | null): string | null {
+export function declaredDecisionRefusal(schema: unknown, resumeText: string | null, gateValues?: unknown): string | null {
+  const fault = decisionDeclarationFault(schema);
+  if (fault !== null) return `the step's decision cannot be read: ${fault}`;
   const declared = declaredDecisions(schema);
   if (declared === null) return null;
   const { reading, decisions } = declared;
@@ -1461,6 +1527,14 @@ export function declaredDecisionRefusal(schema: unknown, resumeText: string | nu
     }
     if (isPlainSchemaObject(parsed)) answer = parsed;
     else if (reading.fields.length === 1) setOwn(answer, reading.fields[0]!, text);
+  }
+  const given = isPlainSchemaObject(gateValues) ? gateValues : {};
+  for (const name of Object.keys(answer)) {
+    const sub = ownValue(reading.properties, name);
+    if (sub === undefined) return `"${name}" is not a declared property of this step`;
+    if (isPlainSchemaObject(sub) && ownValue(sub, "readOnly") === true && !factSentUnchanged(ownValue(answer, name), ownValue(given, name))) {
+      return `"${name}" is shown read-only and cannot be changed`;
+    }
   }
   for (const { name, answers } of decisions) {
     const value = ownValue(answer, name);
