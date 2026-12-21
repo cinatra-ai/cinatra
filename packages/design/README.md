@@ -67,8 +67,9 @@ The single source of truth for the logo geometry is `brand/logo.ts` (`CINATRA_LO
 
 ## The one token source
 
-Since cinatra#4726 the application declares no design token of its own. `src/app/globals.css` imports `tokens.css` and `theme.css` from this package and keeps only application rules; every `:root`, `.cinatra` and `.dark` token and every `@theme inline` registration the product reads is declared here, once. Three gates hold that, and `pnpm design:tokens:check` runs them together:
+Since cinatra#4726 the application declares no design token of its own. `src/app/globals.css` imports `tokens.css` and `theme.css` from this package and keeps only application rules; every `:root`, `.cinatra` and `.dark` token and every `@theme inline` registration the product reads is declared here, once. Four gates hold that, and `pnpm design:tokens:check` runs them together:
 
+- `scripts/design/generate-pack-tokens.mjs --check` fails when the two neutral blocks of `tokens.css` are stale or when a value of any pack block differs from the design system's built pack values. The script writes the neutral blocks between their generated-region markers from a copy of those values (`scripts/design/design-tokens/<pack>.json`) and the form map `scripts/design/pack-map.json`; the retro blocks stay hand written and are compared only (cinatra#5876).
 - `scripts/design/check-token-source.mjs` fails on a second declaration of the same property in the same scope in another file, and on a token in the host stylesheet.
 - `scripts/design/snapshot-tokens.mjs --check` fails on a value that moved against `scripts/design/baselines/tokens-snapshot.json`.
 - `scripts/generate-brand-colors.mjs --check` (this package) fails when `src/brand/colors.ts` is stale.
