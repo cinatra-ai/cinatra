@@ -12,12 +12,21 @@ import type {
   HostMcpToolRegistration,
   ExtensionMcpToolConfig,
   ExtensionToolChatStep,
+  ConnectorReadinessProvider,
+  ConnectionServiceSetupProvider,
+  SignInClientProvider,
+  SourceRepositoryProvider,
+  LlmProviderSurface,
+  HostUsageEvent,
 } from "../index";
 import { NANGO_ABI_2_2_ADDED_METHODS, AMBIENT_HOST_PORTS } from "../index";
 import { TEST_AMBIENT_PORTS } from "../test-host-context";
 import { readFileSync } from "node:fs";
 
 const contractSource = readFileSync(new URL("../mcp-connector-contract.ts", import.meta.url), "utf8");
+const indexSource = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+const servicesSource = readFileSync(new URL("../host-connector-services-contract.ts", import.meta.url), "utf8");
+const hostContextSource = readFileSync(new URL("../host-context.ts", import.meta.url), "utf8");
 
 // Tiny compile-time assertion helpers (no runtime footprint beyond the const).
 type Expect<T extends true> = T;
@@ -33,14 +42,14 @@ import type { AgentIOSpec } from "../agent-io-contract";
 // additive surface is OPTIONAL (so a host pinned to an older minor still type-checks).
 
 describe("SDK ABI 2.2.0 foundation", () => {
-  it("is at least 2.2.0 (current: 2.12.0 — see register.ts's ABI changelog)", () => {
+  it("is at least 2.2.0 (current: 2.13.0 — see register.ts's ABI changelog)", () => {
     // This file locks in the minimum-minor ABI-evolution MACHINERY introduced
     // alongside the 2.2.0 bump (AbiScopedNangoPort / SdkAbiRangeMeets22 /
     // GrantedHostContext) — it is not re-created per bump, so the live-version
     // assertion tracks the CURRENT constant rather than re-pinning "2.2.0"
     // forever. The 2.2-keyed compile-time assertions below stay valid: a
     // >=2.2 floor's semantics do not change when the ABI advances further.
-    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.12.0");
+    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.13.0");
   });
 
   it("declares the new nango render getters as OPTIONAL (additive minor)", () => {
@@ -99,7 +108,7 @@ describe("SDK ABI 2.2.0 foundation", () => {
 
   it("keeps the ABI version on the ExtensionHostContext type", () => {
     const ctxAbi: ExtensionHostContext["abiVersion"] = SDK_EXTENSIONS_ABI_VERSION;
-    expect(ctxAbi).toBe("2.12.0");
+    expect(ctxAbi).toBe("2.13.0");
   });
 
   it("declares objects.resolveType as OPTIONAL (additive 2.4.0 minor)", () => {
@@ -230,6 +239,86 @@ describe("SDK ABI 2.2.0 foundation", () => {
     expect(contractSource).toMatch(
       /export type ExtensionToolChatStep = \{\n {2}label\?: string;\n {2}hidden\?: boolean;\n\};/,
     );
+  });
+
+  it("exports the four provider types of the 2.13.0 minor from the public root, as types only", () => {
+    // cinatra#5329 S1, S2, S3, S5. Each shape is the one the plan states; the
+    // root exports them with `export type`, so no value joins the root.
+    const readiness: Expect<Equals<ConnectorReadinessProvider, {
+      read(ctx: { userId: string | null }): Promise<{ connected: boolean; connectedLabel?: string }>;
+    }>> = true;
+    const setup: Expect<Equals<ConnectionServiceSetupProvider, {
+      describe(): Promise<{
+        connected: boolean;
+        description: string;
+        fields: Array<{
+          name: string; label: string; kind: "secret" | "url" | "text";
+          required: boolean; value?: string; placeholder?: string; help?: string;
+        }>;
+      }>;
+      save(formData: FormData): Promise<void>;
+    }>> = true;
+    const signIn: Expect<Equals<SignInClientProvider, {
+      signInId: string;
+      readClient(): Promise<{ clientId: string; clientSecret: string; redirectUri?: string } | null>;
+    }>> = true;
+    const repository: Expect<Equals<SourceRepositoryProvider, {
+      parse(reference: string): { owner: string; repo: string; ref?: string } | null;
+      resolveCommit(i: { owner: string; repo: string; ref?: string; connectionId?: string }): Promise<{ ref: string; commit: string }>;
+      readTree(i: { owner: string; repo: string; commit: string; connectionId?: string }): Promise<Array<{ path: string; mode: string; size?: number; read(): Promise<Uint8Array> }>>;
+      replaceTree?(i: { owner: string; repo: string; files: Array<{ path: string; bytes: Uint8Array }>; force?: boolean }): Promise<{ commit: string }>;
+    }>> = true;
+    expect(readiness && setup && signIn && repository).toBe(true);
+
+    for (const [name, module] of [
+      ["ConnectorReadinessProvider", "connector-readiness-contract"],
+      ["ConnectionServiceSetupProvider", "connection-service-setup-contract"],
+      ["SignInClientProvider", "sign-in-client-contract"],
+      ["SourceRepositoryProvider", "source-repository-contract"],
+    ] as const) {
+      expect(indexSource).toContain(`export type { ${name} } from "./${module}";`);
+    }
+  });
+
+  it("declares readPricing as OPTIONAL on LlmProviderSurface and adds the service usage event (additive 2.13.0 minor)", () => {
+    // cinatra#5329 S6. A surface written against an older minor still
+    // type-checks; a model connector may state its prices.
+    const legacySurface: LlmProviderSurface = { providerId: "example" };
+    expect(legacySurface.readPricing).toBeUndefined();
+    const priced: LlmProviderSurface = {
+      providerId: "example",
+      readPricing: () => [{ model: "example-model", inputPerMillion: 1, outputPerMillion: 2, asOf: "2026-12-21" }],
+    };
+    expect(priced.readPricing?.()).toHaveLength(1);
+    type Pricing = ReturnType<NonNullable<LlmProviderSurface["readPricing"]>>[number];
+    const pricingShape: Expect<Equals<Pricing, {
+      model: string; inputPerMillion?: number; outputPerMillion?: number;
+      cachedInputPerMillion?: number; perImageUsd?: number; batchMultiplier?: number; asOf: string;
+    }>> = true;
+
+    // The usage event union gains a `service` member; the two earlier
+    // members stay.
+    type ServiceEvent = Extract<HostUsageEvent, { source: "service" }>;
+    const serviceShape: Expect<Equals<ServiceEvent, {
+      source: "service"; provider: string; operation: string; agentLabel: string | null;
+      requestCount: number; costUsd: number | null; idempotencyKey: string; occurredAt: string;
+    }>> = true;
+    const sources: Expect<Equals<HostUsageEvent["source"], "llm" | "apollo" | "service">> = true;
+    const event: HostUsageEvent = {
+      source: "service",
+      provider: "example",
+      operation: "lookup",
+      agentLabel: null,
+      requestCount: 1,
+      costUsd: null,
+      idempotencyKey: "k",
+      occurredAt: "2026-12-21T00:00:00Z",
+    };
+    expect(pricingShape && serviceShape && sources).toBe(true);
+    expect(event.source).toBe("service");
+
+    expect(servicesSource).toMatch(/\n {2}readPricing\?\(\): Array<\{/);
+    expect(hostContextSource).toMatch(/\| \{ source: "service"; provider: string;/);
   });
 });
 
