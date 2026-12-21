@@ -434,6 +434,9 @@ export default defineConfig({
       // assertions on the toggle-group spec, plug-status icon, and mustard mark
       // (vitest env is node — no DOM render).
       "packages/connectors/src/**/__tests__/**/*.test.{ts,tsx}",
+      // Notifications service (cinatra#6437): the module read directly, its host
+      // adapters a test double (no DB).
+      "packages/notifications/src/**/__tests__/**/*.test.ts",
       // Extension inventory + dependency-graph generator (pure; reads repo).
       "scripts/extensions/__tests__/**/*.test.{ts,mjs}",
       // CI clone-back pinning helpers (pure cores; dependency-injected IO).

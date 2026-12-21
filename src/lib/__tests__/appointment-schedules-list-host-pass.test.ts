@@ -1,10 +1,12 @@
 /**
  * The host's MCP registration pass serves `appointment_schedules_list`
- * (cinatra#5291) and `email_sender_identities_list` (cinatra#5649).
+ * (cinatra#5291) and no longer registers `email_sender_identities_list`: the
+ * agents read the sending addresses through the email connector's own tool.
  *
  * The real pass (`registerAllCapabilities` of `@/lib/mcp-server`) runs into the
- * real runtime server, as the product builds the server for an agent run. Each
- * tool is registered once, owned by the host, and in the plan's servable set.
+ * real runtime server, as the product builds the server for an agent run. The
+ * booking pages read is registered once, owned by the host, and in the plan's
+ * servable set.
  * Only the outer edges of the extension boot are stubbed, as in the tool-name
  * border test. The pass is built once for the file: it is the slow part.
  */
@@ -64,14 +66,12 @@ describe("the host's registration pass serves appointment_schedules_list", () =>
   }, PASS_TIMEOUT_MS);
 });
 
-describe("the host's registration pass serves email_sender_identities_list", () => {
-  it("registers it once, as the host's own tool, and serves it", async () => {
-    // red-first-expect: expected [] to have a length of 1 but got +0
+describe("the host's registration pass no longer registers email_sender_identities_list", () => {
+  it("has no entry for it in the plan", async () => {
     const plan = await buildHostPlan();
-    await expectServedOnceByHost(plan, "email_sender_identities_list");
-    // Registered from the connector inventory module, right after the booking
-    // pages read, so it keeps the host reads' place in the pre-connector block.
-    const order = plan!.entries.map((e) => e.registeredName);
-    expect(order.indexOf("email_sender_identities_list")).toBe(order.indexOf("appointment_schedules_list") + 1);
+    expect(plan, "the runtime server hands over its capability plan").toBeDefined();
+    const names = plan!.entries.map((e) => e.registeredName);
+    expect(names).toContain("appointment_schedules_list");
+    expect(names).not.toContain("email_sender_identities_list");
   }, PASS_TIMEOUT_MS);
 });
