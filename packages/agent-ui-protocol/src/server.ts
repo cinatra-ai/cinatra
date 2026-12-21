@@ -56,12 +56,3 @@ export {
   type MidRunTranslator,
 } from "./a2ui-translator";
 
-// ---------------------------------------------------------------------------
-// Schema enrichment (server-only)
-// ---------------------------------------------------------------------------
-export {
-  enrichSchemaWithResolvedData,
-  GMAIL_SEND_AS_DATA_SOURCE,
-  SEND_AS_DATA_SOURCE,
-  type EnrichmentContext,
-} from "./schema-enricher";
