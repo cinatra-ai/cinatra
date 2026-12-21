@@ -3,9 +3,17 @@
 // I.1, "the Continue stays unavailable until a row is picked".
 import React from "react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  translateChoiceStepToA2Ui,
+  type ChoiceStepDeclaration,
+} from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import { a2uiGateSurfaceId, readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
 
 import { ensureDefaultFieldRenderersRegistered, registerFieldRendererBindings } from "../register-default-renderers";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import {
   FIELD_RENDERER_PROPS_API_VERSION,
   __resetFieldRendererComponentMapForTests,
@@ -13,7 +21,7 @@ import {
 } from "../field-renderer-components";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 
-const stream = vi.hoisted(() => ({ interruptContext: null as unknown }));
+const stream = vi.hoisted(() => ({ interruptContext: null as unknown, surfaces: undefined as Record<string, unknown> | undefined }));
 const gateSend = vi.hoisted(() => ({ approveReviewTask: vi.fn(async (..._args: unknown[]) => ({ ok: true })) }));
 vi.mock("lucide-react", () => {
   const StubIcon: React.FC = () => null;
@@ -49,6 +57,7 @@ vi.mock("../use-ag-ui-run-stream", () => ({
   useAgUiRunStream: (_runId: string, opts: { initialStatus?: string }) => ({
     status: opts?.initialStatus ?? "pending_approval", interruptContext: stream.interruptContext, messages: [],
     streamedText: "", presentationHint: null, dataPartFrames: [], isLive: true, error: null,
+    a2uiSurfaces: stream.surfaces,
   }),
 }));
 
@@ -102,6 +111,7 @@ function continueButtons(): HTMLButtonElement[] {
 beforeEach(() => {
   ensureDefaultFieldRenderersRegistered();
   stream.interruptContext = null;
+  stream.surfaces = undefined;
   const body = JSON.stringify({ reviewGate: { ref: null, awaiting: false } });
   vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 200, headers: { "Content-Type": "application/json" } })));
 });
@@ -109,6 +119,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   stream.interruptContext = null;
+  stream.surfaces = undefined;
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   vi.useRealTimers();
@@ -208,5 +219,47 @@ describe("the run page's floor report belongs to the gate whose renderer made it
     // Held in every committed frame of gate B, the first one included.
     expect(heldInFrame).not.toContain(false);
     expect(cardContinue()!.disabled).toBe(true);
+  });
+});
+
+/*
+ * THE PINNED PIPELINE'S IDEA STEP ON THE RUN PAGE (cinatra#3035, cinatra-ai/blog-pipeline-agent#97).
+ * The idea step is a one-pick choice that Cinatra draws. Its declaration is read from the pinned
+ * flow; the run page draws the surface the run published for the paused step with exactly one
+ * Continue: unavailable with zero picks, available after one.
+ */
+describe("the run page's idea step, as the pinned pipeline declares it", () => {
+  const PACK = join(__dirname, "..", "..", "..", "..", "extensions", "cinatra-ai", "blog-pipeline-agent");
+  const oas = JSON.parse(readFileSync(join(PACK, "cinatra", "oas.json"), "utf8")) as {
+    $referenced_components?: Record<string, { metadata?: { cinatra?: { choice?: ChoiceStepDeclaration } } }>;
+  };
+  const declaration = oas.$referenced_components?.idea_selection_gate?.metadata?.cinatra?.choice as ChoiceStepDeclaration;
+  const TASK = "wayflow-task-idea-3035";
+  const ROWS = IDEAS.map((idea, i) => ({ id: `idea-${i}`, title: idea.title, detail: "One line of the idea" }));
+
+  it("zero picks: the one Continue is disabled; one press on a row makes it available", async () => {
+    expect(declaration).toMatchObject({ rowsFrom: "ideas", selection: "one", minSelected: 1 });
+    const surfaceId = a2uiGateSurfaceId("run-3035", TASK);
+    stream.surfaces = {
+      [surfaceId]: translateChoiceStepToA2Ui(surfaceId, { declaration, rows: ROWS }).map((m) => readA2UiFrame(m, "run-3035")),
+    };
+    stream.interruptContext = {
+      schema: { type: "object", properties: {} },
+      xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
+      values: { stepNumber: 1 },
+      reviewTaskId: TASK,
+    };
+    render(<OrchestratorStepperPanel {...panelProps()} />);
+    const region = () => document.querySelector<HTMLElement>("[data-a2ui-gate-surface]");
+    await waitFor(() => expect(region()?.querySelectorAll('[role="radio"]').length ?? 0).toBe(2));
+    expect(region()!.querySelectorAll('[role="radio"][aria-checked="true"]')).toHaveLength(0);
+    expect(continueButtons()).toHaveLength(1);
+    expect(continueButtons()[0]!.disabled).toBe(true);
+
+    const label = Array.from(region()!.querySelectorAll("label")).find((l) => l.textContent?.includes(IDEAS[1]!.title))!;
+    expect(label).toBeDefined();
+    fireEvent.click(document.getElementById(label.htmlFor) ?? label.querySelector("[role='radio']")!);
+    await waitFor(() => expect(continueButtons()[0]!.disabled).toBe(false));
+    expect(region()!.querySelectorAll('[role="radio"][aria-checked="true"]')).toHaveLength(1);
   });
 });

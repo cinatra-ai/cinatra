@@ -41,14 +41,28 @@ function subordinateLabelSelector(): string {
 }
 
 describe("the subordinate label rule (cinatra#3035)", () => {
-  it("the rule still reaches a field label drawn beside its control", () => {
-    const selector = subordinateLabelSelector();
-    document.body.innerHTML =
-      '<div class="lifecycle-fields-subordinate">' +
-      '<label for="note-3035">Note</label><input id="note-3035" type="text" />' +
-      "</div>";
-    const label = document.body.querySelector("label")!;
-    expect(label.matches(selector)).toBe(true);
+  const takes = (markup: string): boolean => {
+    document.body.innerHTML = `<div class="lifecycle-fields-subordinate">${markup}</div>`;
+    const result = document.body.querySelector("label")!.matches(subordinateLabelSelector());
     document.body.innerHTML = "";
+    return result;
+  };
+
+  it("the rule still reaches a field label drawn beside its control", () => {
+    expect(takes('<label for="note-3035">Note</label><input id="note-3035" type="text" />')).toBe(true);
+  });
+
+  it.each([
+    ["a radio drawn as a button with the radio role", '<label><button type="button" role="radio" aria-checked="false"></button><span>Title</span><span>Detail</span></label>'],
+    ["a checkbox drawn as a button with the checkbox role", '<label><button type="button" role="checkbox" aria-checked="false"></button><span>Title</span><span>Detail</span></label>'],
+    ["a switch drawn as a button with the switch role", '<label><button type="button" role="switch" aria-checked="false"></button><span>Title</span></label>'],
+    ["a native radio input", '<label><input type="radio" name="pick" /><span>Title</span><span>Detail</span></label>'],
+    ["a native checkbox input", '<label><input type="checkbox" /><span>Title</span><span>Detail</span></label>'],
+  ])("a label that WRAPS %s is not restyled, so its title and detail keep their own type", (_name, markup) => {
+    expect(takes(markup)).toBe(false);
+  });
+
+  it("a label that wraps a text control is left alone too", () => {
+    expect(takes('<label>Note<input type="text" /></label>')).toBe(false);
   });
 });
