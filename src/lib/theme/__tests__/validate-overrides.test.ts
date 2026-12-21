@@ -505,6 +505,52 @@ describe("the branding slot", () => {
     expect(validateOperatorTheme(candidate({}, { name: "<b>x</b>" })).ok).toBe(false);
     expect(validateOperatorTheme(candidate({}, { name: "x".repeat(81) })).ok).toBe(false);
   });
+
+  it("accepts a favicon, a dark mark and a dark wordmark under the URL rules of the mark", () => {
+    const result = validateOperatorTheme(
+      candidate(
+        {},
+        {
+          faviconUrl: "/branding/favicon.svg",
+          darkMarkUrl: "https://cdn.example.test/mark-dark.svg",
+          darkWordmarkUrl: " https://cdn.example.test/wordmark-dark.svg ",
+        },
+      ),
+    );
+    expect(result.ok).toBe(true);
+    expect(result.value?.branding).toEqual({
+      faviconUrl: "/branding/favicon.svg",
+      darkMarkUrl: "https://cdn.example.test/mark-dark.svg",
+      darkWordmarkUrl: "https://cdn.example.test/wordmark-dark.svg",
+    });
+  });
+
+  it("drops an empty favicon or dark logo instead of storing it", () => {
+    const result = validateOperatorTheme(candidate({}, { faviconUrl: "", darkMarkUrl: "  ", darkWordmarkUrl: null }));
+    expect(result.ok).toBe(true);
+    expect(result.value?.branding).toEqual({});
+  });
+
+  it("refuses a favicon or a dark logo the slot cannot load safely, with the field in the message", () => {
+    const bad = ["javascript:alert(1)", "http://insecure.example.test/x.png", "data:image/png;base64,AAAA", "//cdn.example.test/x.svg", "x.ico", `https://a.test/${"x".repeat(2048)}`];
+    for (const field of ["faviconUrl", "darkMarkUrl", "darkWordmarkUrl"]) {
+      for (const value of bad) {
+        const result = validateOperatorTheme(candidate({}, { [field]: value }));
+        expect(result.ok, `${field}: ${value}`).toBe(false);
+        expect(result.refusals[0], `${field}: ${value}`).toEqual(
+          expect.objectContaining({ rule: "branding", token: field, message: expect.stringContaining(`branding.${field}`) }),
+        );
+      }
+    }
+  });
+
+  it("returns a refusal for each bad branding URL, not only the first", () => {
+    const result = validateOperatorTheme(candidate({}, { faviconUrl: "http://a.test/f.ico", darkMarkUrl: 3 }));
+    expect(result.ok).toBe(false);
+    expect(result.refusals.map((r) => r.token).sort()).toEqual(["darkMarkUrl", "faviconUrl"]);
+    expect(result.refusals.find((r) => r.token === "darkMarkUrl")?.message).toBe("branding.darkMarkUrl must be a string");
+    expect(result.refusals.find((r) => r.token === "faviconUrl")?.message).toBe("branding.faviconUrl must be https or a path on this instance");
+  });
 });
 
 describe("the shape", () => {

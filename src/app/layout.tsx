@@ -18,6 +18,7 @@ import { Providers } from "@/app/providers";
 import { STORED_MODE_MIGRATION_SCRIPT, THEME_PACK_COOKIE } from "@/lib/mode";
 import { BrandingProvider } from "@/components/branding-slot";
 import { readOperatorTheme } from "@/lib/theme/operator-theme-store";
+import { operatorIconsOf } from "@/lib/theme/operator-theme";
 import { OPERATOR_THEME_STYLE_ID, renderOperatorThemeCss, themePackOf } from "@/lib/theme/render-operator-theme";
 import "./globals.css";
 // drizzle-cube styles + Cinatra --dc-* overrides live inside
@@ -92,14 +93,19 @@ const DEFAULT_TITLE: Metadata["title"] = {
 
 /**
  * The title carries the operator's product name when the branding slot holds
- * one (cinatra#4730); the Cinatra name otherwise. The read is the same cached,
- * never-throwing store read the layout body uses.
+ * one (cinatra#4730); the Cinatra name otherwise. The favicon of the slot
+ * becomes the icon of the page; without one, Next keeps the static Cinatra
+ * icons. The read is the same cached, never-throwing store read the layout
+ * body uses.
  */
 export async function generateMetadata(): Promise<Metadata> {
-  const name = readOperatorTheme()?.branding.name;
+  const branding = readOperatorTheme()?.branding;
+  const name = branding?.name;
+  const icons = operatorIconsOf(branding);
   return {
     title: name ? { default: name, template: `%s | ${name}` } : DEFAULT_TITLE,
     description: DESCRIPTION,
+    ...(icons ? { icons } : {}),
   };
 }
 

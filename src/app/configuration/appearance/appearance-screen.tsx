@@ -555,6 +555,36 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
               />
               <FieldDescription>Wide logo for the sidebar head and the sign-in page.</FieldDescription>
             </Field>
+            <Field>
+              <FieldLabel htmlFor="branding-favicon">Favicon URL</FieldLabel>
+              <Input
+                id="branding-favicon"
+                value={draft.branding.faviconUrl ?? ""}
+                onChange={(event) => setBranding({ faviconUrl: event.target.value })}
+                placeholder="https://cdn.example.com/favicon.svg"
+              />
+              <FieldDescription>Icon of the browser tab. https, or a path on this instance.</FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="branding-dark-mark">Dark mark URL</FieldLabel>
+              <Input
+                id="branding-dark-mark"
+                value={draft.branding.darkMarkUrl ?? ""}
+                onChange={(event) => setBranding({ darkMarkUrl: event.target.value })}
+                placeholder="https://cdn.example.com/mark-dark.svg"
+              />
+              <FieldDescription>Square logo for the dark mode. Empty: the dark mode shows the mark.</FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="branding-dark-wordmark">Dark wordmark URL</FieldLabel>
+              <Input
+                id="branding-dark-wordmark"
+                value={draft.branding.darkWordmarkUrl ?? ""}
+                onChange={(event) => setBranding({ darkWordmarkUrl: event.target.value })}
+                placeholder="https://cdn.example.com/wordmark-dark.svg"
+              />
+              <FieldDescription>Wide logo for the dark mode. Empty: the dark mode shows the wordmark.</FieldDescription>
+            </Field>
           </FieldGroup>
           {brandingRefusals.length > 0 ? (
             <ul className="mt-3 list-disc pl-5 text-sm text-destructive" data-testid="branding-refusals">
