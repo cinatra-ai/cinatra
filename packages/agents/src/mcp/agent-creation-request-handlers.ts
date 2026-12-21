@@ -50,6 +50,7 @@ import {
   placeInstalledAgentCopies,
   type PlacementRefusal,
 } from "../embedded-agent-copy";
+import { chatAgentUpdateOf, isNewerVersion, readInstalledChatAgent } from "./agent-creation-update";
 
 // ---------------------------------------------------------------------------
 // Agent-Creation Approval Workflow — MCP primitive handlers.
@@ -291,13 +292,23 @@ export async function handleAgentCreationRequestPropose(
   if (versionRefusal) return versionRefusal;
   const allowed = checkAgentCreationLimits({ orgId, authorId: userId });
   if ("code" in allowed) return allowed;
+  // cinatra#6317 — under the name of an installed chat-created agent, this is a
+  // new version of it: only a person who may edit that agent proposes one.
+  const update = await chatAgentUpdateOf({ actor: req.actor, orgId, packageSlug: input.packageSlug, version: input.packageVersion });
+  if (update && "error" in update) {
+    releaseReviewHold(allowed.ticket);
+    return update;
+  }
+  const updateMeta = update
+    ? { updateOf: { packageName: update.update.packageName, installedVersion: update.update.installedVersion } }
+    : {};
 
   // Early collision feedback (best-effort UX — the hard block runs at publish).
   // Importing readAgentTemplates lazily avoids a circular handlers.ts dep.
   let collisionWarning: string | undefined;
   try {
     const { readAgentTemplates } = await import("../store");
-    const templates = await readAgentTemplates();
+    const templates = update ? { items: [] } : await readAgentTemplates();
     if (templates.items.some((t) => t.packageName === input.packageName)) {
       collisionWarning =
         `An agent_template with packageName '${input.packageName}' already exists. ` +
@@ -368,6 +379,7 @@ export async function handleAgentCreationRequestPropose(
     if ("error" in built) {
       return toEnvelope(saved, {
         ...(collisionWarning ? { collisionWarning } : {}),
+        ...updateMeta,
         buildError: refusalFor(built, isPlatformAdminActor(req.actor)),
       });
     }
@@ -446,10 +458,11 @@ export async function handleAgentCreationRequestPropose(
     if (collisionWarning && grant.structuredContent) {
       grant.structuredContent = { ...grant.structuredContent, collisionWarning };
     }
+    if (update && grant.structuredContent) grant.structuredContent = { ...grant.structuredContent, ...updateMeta };
     return grant;
   }
 
-  return toEnvelope(row, collisionWarning ? { collisionWarning } : undefined);
+  return toEnvelope(row, collisionWarning || update ? { ...(collisionWarning ? { collisionWarning } : {}), ...updateMeta } : undefined);
 }
 
 // ---------------------------------------------------------------------------
@@ -506,6 +519,14 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
   if (editVersionRefusal) return editVersionRefusal;
   const allowed = checkAgentCreationLimits({ orgId, authorId: userId });
   if ("code" in allowed) return allowed;
+  // cinatra#6317 — an edited new version of an installed chat-created agent: as at propose.
+  const editUpdate = await chatAgentUpdateOf({
+    actor: req.actor, orgId, packageSlug: cur.packageSlug, version: typeof editedVersion === "string" ? editedVersion : "",
+  });
+  if (editUpdate && "error" in editUpdate) {
+    releaseReviewHold(allowed.ticket);
+    return editUpdate;
+  }
   // Rerun review on the edited snapshot (review-report generation also applies to edit).
   let editReviewReport: unknown | undefined;
   try {
@@ -868,6 +889,11 @@ function checkAgentCreationLimits(input: {
   return { ticket };
 }
 
+/** End the call's hold when it is refused before its review ran (cinatra#6317). */
+function releaseReviewHold(ticket: string): void {
+  globalThis.__cinatraAgentCreationInFlight?.delete(ticket);
+}
+
 /**
  * End the call's hold without a written record: the review ran, so the hold
  * stays as a SPENT run for the review window in this process.
@@ -1226,7 +1252,7 @@ async function approveAndPublishCreationRequest(input: {
     pkg = built.proposalPackage;
   }
   if (pkg) {
-    const taken = await packageNameTakenRefusal(pkg.packageName);
+    const taken = await packageNameTakenRefusal(pkg.packageName, { orgId, version: pkg.packageVersion });
     if (taken) return refusalFor({ ...taken, code: "proposal_name_taken" }, true);
   }
 
@@ -1684,7 +1710,7 @@ async function buildProposalPackage(input: {
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err), code: "proposal_slug_refused" };
   }
-  const taken = await packageNameTakenRefusal(packageName);
+  const taken = await packageNameTakenRefusal(packageName, { orgId, version: request.packageVersion });
   if (taken) return { ...taken, code: "proposal_name_taken" };
   // The version the row shows is the version the registry holds.
   const versionRefusal = proposalVersionRefusal(request.proposalSnapshot.packageJson, request.packageVersion);
@@ -1795,8 +1821,13 @@ async function buildProposalPackage(input: {
 }
 
 /** A name an agent template or a live installed package already holds is
- *  refused before a proposal build and before an approval. */
-async function packageNameTakenRefusal(packageName: string): Promise<{ error: string; adminDetail?: string } | null> {
+ *  refused before a proposal build and before an approval, except a higher
+ *  version of an installed agent this organization created through the chat
+ *  (cinatra#6317): that installs as an update of it. */
+async function packageNameTakenRefusal(
+  packageName: string,
+  update: { orgId: string; version: string },
+): Promise<{ error: string; adminDetail?: string } | null> {
   try {
     const { readAgentTemplateByPackageName } = await import("../store");
     const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
@@ -1804,6 +1835,8 @@ async function packageNameTakenRefusal(packageName: string): Promise<{ error: st
       (row) => row.status === "active" || row.status === "locked",
     );
     if (!installed && !(await readAgentTemplateByPackageName(packageName))) return null;
+    const chatAgent = await readInstalledChatAgent(packageName, update.orgId);
+    if (chatAgent && isNewerVersion(update.version, chatAgent)) return null;
     return { error: `package-name collision: '${packageName}' is already used by an installed package or agent_template.` };
   } catch (err) {
     // The read's own text stays in the server log and with an administrator.
