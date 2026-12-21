@@ -39,6 +39,8 @@ import {
   type AgentRunStatus,
 } from "./store";
 import { resolveWayflowUrl } from "./wayflow-url";
+import type { SendFence } from "./run-status";
+import { isSendFenceLost } from "./run-send-fence";
 import { claimPause, keepSenderAlive, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import { declaredPublishRowsFor } from "./publish-decision-card";
 import {
@@ -291,10 +293,14 @@ export async function holdRunAtPublishGate(args: {
   task: GateTask;
   claim: { node: string; attestation: string } | null;
   authority: OrgWriteAuthority;
+  /** cinatra#5983: the gate was reached in a sender's reply: the decision row and every move of the run here land only
+   *  while the run still holds that sender's token. */
+  sendFence?: SendFence;
 }): Promise<boolean> {
-  const { run, fromStatus, task, claim, authority } = args;
+  const { run, fromStatus, task, claim, authority, sendFence } = args;
   // cinatra#4762: the attempt that reached this gate, as the run record its caller read for the attempt names it.
-  const attempt = { attemptGeneration: run.resetGeneration ?? 0 };
+  // cinatra#5983: every move below carries the sender's token with the attempt, when the gate came in a reply.
+  const attempt = { attemptGeneration: run.resetGeneration ?? 0, ...(sendFence ? { sendFence } : {}) };
   const contextId = task.contextId ?? run.a2aContextId;
   const verified = verifyGateNodeClaim({
     key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
@@ -383,6 +389,7 @@ export async function holdRunAtPublishGate(args: {
       declaredRows: await readDispatchedPublishRows(run.id, nodeId).catch(() => null),
       // cinatra#4762: the row is written only while the run is still at this attempt, in the insert's own transaction.
       attemptGeneration: attempt.attemptGeneration,
+      ...(sendFence ? { sendFence } : {}),
     });
     // The stop belongs to an attempt that has ended: an existing row of an earlier reset generation, or a new row
     // stamped while the run was no longer held at a gate (its attempt failed and may have been reset meanwhile). It
@@ -394,6 +401,8 @@ export async function holdRunAtPublishGate(args: {
   } catch (err) {
     // A callback of an attempt a retry's reset ended: the store wrote no row, and nothing of the next attempt moves.
     if ((err as { code?: unknown } | null)?.code === "stale-attempt") return true;
+    // cinatra#5983: the run left the sender's claim (logged by the store): nothing of this reply is written.
+    if (isSendFenceLost(err)) return true;
     await moveRun(run.id, fromStatus, "failed", { error: PUBLISH_DECISION_UNRECORDED_TEXT, completedAt: new Date(), ...attempt }, authority);
     return true;
   }

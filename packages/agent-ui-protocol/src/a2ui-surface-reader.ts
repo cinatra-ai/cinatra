@@ -110,11 +110,12 @@ function pointer(v: unknown, what: string): string[] {
   return keys;
 }
 
+/** The path of a binding (the spec's DataBinding, `{ "@path": pointer }`), or null when the value is no binding. */
 function binding(v: unknown, what: string): string | null {
-  if (!isObj(v) || !Object.hasOwn(v, "path")) return null;
-  onlyKeys(v, ["path"], what);
-  pointer(v.path, what);
-  return str(v.path, what, A2UI_SURFACE_BOUNDS.pathLength);
+  if (!isObj(v) || !Object.hasOwn(v, "@path")) return null;
+  onlyKeys(v, ["@path"], what);
+  pointer(v["@path"], what);
+  return str(v["@path"], what, A2UI_SURFACE_BOUNDS.pathLength);
 }
 
 // ---------------------------------------------------------------------------
@@ -132,7 +133,8 @@ function binding(v: unknown, what: string): string | null {
 //     schema. None is declared yet; the reader does not read one and refuses
 //     it as it refuses any name that is not a default component.
 
-const TEXT_VARIANTS = ["h1", "h2", "h3", "h4", "h5", "caption", "body"] as const;
+// The spec's Text has two variants and no heading: a heading is a body text.
+const TEXT_VARIANTS = ["caption", "body"] as const;
 const BUTTON_VARIANTS = ["default", "primary", "borderless"] as const;
 const PICKER_VARIANTS = ["mutuallyExclusive", "multipleSelection"] as const;
 // The catalog's TextField also has "obscured" (a password field). It is not
@@ -144,12 +146,12 @@ export type A2UiTextFieldVariant = (typeof TEXT_FIELD_VARIANTS)[number];
 
 /**
  * A check of a text field, as the catalog's validation functions declare it
- * (Checkable `checks`, each `{ condition: { call, args }, message }`), read
+ * (Checkable `@checks`, each `{ condition: { "@call", args }, message }`), read
  * only where its `value` argument is the field's own value binding. An empty
  * value is judged by `required` only; the other checks judge a value that is
  * given. Each check is linear in the value: a publisher's pattern (the `regex`
- * check, the TextField's `validationRegexp`) is not read in this stage, so a
- * surface that carries one cannot be shown. A field holds at most
+ * check) is not read in this stage, so a surface that carries one cannot be
+ * shown. A field holds at most
  * `A2UI_SURFACE_BOUNDS.checks` of them. A date input reads `required` only.
  */
 export type A2UiFieldCheck =
@@ -241,7 +243,7 @@ function valueBinding(v: unknown, what: string): string {
 }
 
 // A checkbox always holds an answer (checked or not), so this stage reads no
-// check on it (a `checks` property is refused): it has nothing to validate but
+// check on it (a `@checks` property is refused): it has nothing to validate but
 // that its value is a boolean.
 const checkCheckBox: PropertyCheck<Extract<Checked, { component: "CheckBox" }>> = (c, cid, what) => {
   onlyKeys(c, ["id", "component", "label", "value"], what);
@@ -263,15 +265,16 @@ function checkBound(v: unknown, whole: boolean, what: string): number | null {
 /**
  * The checks of a text field, read against the installed basic catalog's
  * schema (`catalogs/basic/catalog.json` `functions`, and common_types.json
- * `CheckRule` and `FunctionCall`). As the schema says: `checks` is optional;
- * a rule has exactly `condition` and `message`, both required, the message a
- * string; a call has `call` and `args`, both required, and an optional
- * `returnType` that is "boolean"; the args of each function are exactly its
- * own, `value` required; `length` and `numeric` need a `min` or a `max`; the
- * bounds of `length` are integers of at least 0, those of `numeric` numbers.
- * Stricter than the schema, each for a stated reason:
- *   - at most `A2UI_SURFACE_BOUNDS.checks` rules, and a message of at most
- *     `textLength` characters: a field's work and its drawn text are bounded;
+ * `CheckRule` and `FunctionCall`). As the schema says: `@checks` is optional;
+ * a rule has `condition` (required) and `message`, the message a string; a
+ * call has `@call` and `args`, both required; the args of each function are
+ * exactly its own, `value` required; `length` and `numeric` need a `min` or a
+ * `max`; the bounds of `length` are integers of at least 0, those of `numeric`
+ * numbers. Stricter than the schema, each for a stated reason:
+ *   - at most `A2UI_SURFACE_BOUNDS.checks` rules, each with a message of at
+ *     most `textLength` characters: a broken check is shown by its message,
+ *     and a field's work and its drawn text are bounded;
+ *   - a call names no `catalogId`: it runs in the surface's catalog;
  *   - the condition is a call of `required`, `length`, `numeric` or `email`,
  *     never a literal boolean, a binding or another function: a check here
  *     judges the field's own value, and `regex` would evaluate a publisher's
@@ -307,9 +310,8 @@ function fieldChecks(v: unknown, valuePath: string, kind: A2UiTextFieldVariant |
     onlyKeys(rule, ["condition", "message"], where);
     const message = str(rule.message, `the message of ${where}`, A2UI_SURFACE_BOUNDS.textLength);
     const cond = rule.condition;
-    onlyKeys(cond, ["call", "args", "returnType"], where);
-    if (cond.returnType !== undefined && cond.returnType !== "boolean") refuse(`${where} does not return a boolean`);
-    const call = cond.call;
+    onlyKeys(cond, ["@call", "args"], where);
+    const call = cond["@call"];
     if (typeof call !== "string" || !Object.hasOwn(CHECK_ARGS, call)) refuse(`${where} is a check this stage does not read`);
     const name = call as CheckName;
     const args = cond.args;
@@ -354,23 +356,25 @@ function fieldChecks(v: unknown, valuePath: string, kind: A2UiTextFieldVariant |
 }
 
 const checkTextField: PropertyCheck<Extract<Checked, { component: "TextField" }>> = (c, cid, what) => {
-  // The catalog's TextField (`components.TextField`): `component` and `label`
-  // required, `value`, `variant`, `validationRegexp`, `checks`, `weight` and
-  // `accessibility` optional. Stricter than the schema, each for a reason:
-  //   - `value` is required and is a binding: the answer comes back at its path;
+  // The catalog's TextField (`components.TextField`): `component`, `label` and
+  // `value` required, `placeholder`, `variant`, `@checks` and `weight`
+  // optional, and the envelope's `@catalogId`, `@accessibility` and
+  // `@metadata`. Stricter than the schema, each for a reason:
+  //   - `value` is a binding: the answer comes back at its path;
   //   - the label is a string or a binding, not a function call: no function
   //     is evaluated in this stage (as for every component);
   //   - `obscured` is refused: a secret is never asked through a surface;
-  //   - `validationRegexp` and the `regex` check are refused: a publisher's
-  //     pattern is not evaluated in this stage (see A2UiFieldCheck);
-  //   - `weight` and `accessibility` are not read in this stage (as for every
-  //     component), so a surface that sets them cannot be shown.
-  onlyKeys(c, ["id", "component", "label", "value", "variant", "checks"], what);
+  //   - the `regex` check is refused: a publisher's pattern is not evaluated
+  //     in this stage (see A2UiFieldCheck);
+  //   - `placeholder`, `weight` and the envelope's own properties are not read
+  //     in this stage (as for every component), so a surface that sets them
+  //     cannot be shown.
+  onlyKeys(c, ["id", "component", "label", "value", "variant", "@checks"], what);
   if (c.variant === "obscured") refuse(`${what} asks for a secret, which is never asked through a surface`);
   const valuePath = valueBinding(c.value, what);
   const label = dyn(c.label, `the label of ${what}`);
   const kind = variant(TEXT_FIELD_VARIANTS, c.variant, "shortText", what);
-  return { component: "TextField", id: cid, label, variant: kind, valuePath, checks: fieldChecks(c.checks, valuePath, kind, what) };
+  return { component: "TextField", id: cid, label, variant: kind, valuePath, checks: fieldChecks(c["@checks"], valuePath, kind, what) };
 };
 
 /**
@@ -415,7 +419,7 @@ function dayBound(v: unknown, what: string): Dyn | null {
 // input. A literal bound is checked to be a day here; build() resolves a bound
 // one against the data model the frames hold and refuses the empty range.
 const checkDateTimeInput: PropertyCheck<Extract<Checked, { component: "DateTimeInput" }>> = (c, cid, what) => {
-  onlyKeys(c, ["id", "component", "label", "value", "enableDate", "enableTime", "min", "max", "checks"], what);
+  onlyKeys(c, ["id", "component", "label", "value", "enableDate", "enableTime", "min", "max", "@checks"], what);
   if (c.enableDate !== true) refuse(`${what} does not ask for a date`);
   if (c.enableTime !== undefined && c.enableTime !== false) refuse(`${what} asks for a time, which this stage does not read`);
   const valuePath = valueBinding(c.value, what);
@@ -426,7 +430,7 @@ const checkDateTimeInput: PropertyCheck<Extract<Checked, { component: "DateTimeI
     valuePath,
     min: dayBound(c.min, `the minimum of ${what}`),
     max: dayBound(c.max, `the maximum of ${what}`),
-    checks: fieldChecks(c.checks, valuePath, "date", what),
+    checks: fieldChecks(c["@checks"], valuePath, "date", what),
   };
 };
 
@@ -868,7 +872,8 @@ export function readA2UiSurface(frames: unknown): A2UiSurfaceRead {
         if (!isObj(value)) refuse(`${what} does not set the data model to an object`);
         data = value;
         written.push(body.path);
-      } else refuse(`${what} deletes the surface`);
+      } else if (kind === "deleteSurface") refuse(`${what} deletes the surface`);
+      else refuse(`${what} calls a function, which this stage does not read`);
     }
     return { ok: true, model: { surfaceId, root: build(components, data, written), data } };
   } catch (e) {
