@@ -11,11 +11,14 @@
 // THE KEY IS BOUND, NEVER STORED AS GIVEN. `agent_runs.idempotency_key` is one
 // GLOBAL unique index (`agent_runs_idempotency_key_uniq`), shared with the
 // internal dispatchers that already use it. A caller's key is therefore stored
-// only as a digest over (organization, caller scope, key) under its own prefix:
+// only as a digest over (organization, caller scope, scope ceiling, key) under
+// its own prefix:
 //   - another organization's identical key is a different stored key, so it can
 //     never answer with a foreign run;
 //   - another person's identical key in the same organization is a different
 //     stored key too;
+//   - an agent run confined to another scope is a different stored key too, so
+//     it can never be answered with a run started from outside its ceiling;
 //   - it can never collide with an internal dispatcher's key, whose prefixes
 //     are different;
 //   - the caller's own text never reaches the run row, a log or an error.
@@ -24,19 +27,20 @@
 // agent that runs again for the same person finds the run its earlier run
 // started), and otherwise the verified run that is starting the child. A frame
 // with neither has no scope to bind a key to, and such a start is refused.
+//
+// THE SCOPE CEILING is the chain an agent run's own frame carries (absent for a
+// person). It is BOUND here rather than compared with the stored run's chain,
+// because `agent_run` gives a child the chain of the child's own anchor: a
+// team-anchored manager that starts an organization-wide agent is refused a
+// READ of that child by containment, and would never find its own first run.
+// Equal ceilings share a key; every other ceiling has keys of its own.
 // ---------------------------------------------------------------------------
 
 import { createHash } from "node:crypto";
+import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
+import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE } from "./mcp/schemas";
 
-/** The longest key a caller may pass. */
-export const AGENT_RUN_START_KEY_MAX_LENGTH = 200;
-
-/** Letters, digits and `. _ : / -`, starting with a letter or a digit. */
-const START_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
-
-export const AGENT_RUN_START_KEY_INVALID =
-  `idempotencyKey must be 1 to ${AGENT_RUN_START_KEY_MAX_LENGTH} characters: ` +
-  "letters, digits and . _ : / - , starting with a letter or a digit.";
+export const AGENT_RUN_START_KEY_INVALID = `idempotencyKey must be ${AGENT_RUN_START_KEY_GRAMMAR}.`;
 
 export const AGENT_RUN_START_KEY_NO_SCOPE =
   "idempotencyKey needs a caller that is a person or a run. Nothing was started.";
@@ -48,12 +52,7 @@ export const AGENT_RUN_START_KEY_OTHER_AGENT =
 export const AGENT_RUN_START_KEY_PREFIX = "agent-run-start:";
 
 export function isValidAgentRunStartKey(key: unknown): key is string {
-  return (
-    typeof key === "string" &&
-    key.length >= 1 &&
-    key.length <= AGENT_RUN_START_KEY_MAX_LENGTH &&
-    START_KEY_RE.test(key)
-  );
+  return typeof key === "string" && AGENT_RUN_START_KEY_RE.test(key);
 }
 
 /** The caller scope a key is bound to, or null when the frame has none. */
@@ -68,20 +67,43 @@ export function agentRunStartKeyScope(input: {
   return null;
 }
 
-/** The stored key: a digest over (organization, scope, key), never the key itself. */
-export function deriveAgentRunStartKey(orgId: string, scope: string, key: string): string {
-  const digest = createHash("sha256").update(JSON.stringify([orgId, scope, key])).digest("hex");
+/**
+ * The stored key: a digest over (organization, scope, scope ceiling, key), never
+ * the key itself. The ceiling is a SET, so its order and repeats do not count.
+ */
+export function deriveAgentRunStartKey(
+  orgId: string,
+  scope: string,
+  key: string,
+  oboCeiling: OboCeilingChain | null | undefined,
+): string {
+  const ceiling = [...new Set((oboCeiling ?? []).map(({ tier, id }) => JSON.stringify([tier, id])))].sort();
+  const digest = createHash("sha256").update(JSON.stringify([orgId, scope, ceiling, key])).digest("hex");
   return `${AGENT_RUN_START_KEY_PREFIX}${digest}`;
 }
+
+/**
+ * What became of a first run that was still waiting in the queue: put back in
+ * it, or not, with the refusal that stopped it. Absent when it was not waiting.
+ */
+export type FirstRunRequeue =
+  | { readonly requeued: true }
+  | { readonly requeued: false; readonly requeueRefusal: { readonly error: string } };
 
 /** The sentence a repeated start answers with. */
 export function describeAlreadyStartedRun(input: {
   readonly packageName: string;
   readonly runId: string;
   readonly status: string;
+  readonly requeue?: FirstRunRequeue;
 }): string {
+  const again = !input.requeue
+    ? ""
+    : input.requeue.requeued
+      ? " The first run was still queued and was put in the queue again."
+      : ` The first run is still queued and could not be put in the queue again: ${input.requeue.requeueRefusal.error}`;
   return (
     `Already started \`${input.packageName}\` with this idempotencyKey ` +
-    `(runId: \`${input.runId}\`, status: \`${input.status}\`). No second run was started.`
+    `(runId: \`${input.runId}\`, status: \`${input.status}\`). No second run was started.${again}`
   );
 }

@@ -164,6 +164,23 @@ vi.mock("@/lib/authz", () => authzMock);
 // Transitive dep mocks
 // ---------------------------------------------------------------------------
 vi.mock("../compiler", () => ({ compileWorkflow: vi.fn() }));
+// The three "can it start now" gates and the runtime probe, open unless a case closes one.
+const gateMock = vi.hoisted(() => ({
+  assertAgentPackageRunnable: vi.fn(async (): Promise<{ error: string } | null> => null),
+  preflightWayflowAgent: vi.fn(async (): Promise<Record<string, unknown>> => ({ code: "OK" })),
+}));
+vi.mock("../runtime-install-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../runtime-install-gate")>()),
+  assertAgentPackageRunnable: gateMock.assertAgentPackageRunnable,
+}));
+vi.mock("../wayflow-preflight", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../wayflow-preflight")>()),
+  preflightWayflowAgent: gateMock.preflightWayflowAgent,
+}));
+vi.mock("@/lib/agent-run-readiness", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/agent-run-readiness")>()),
+  assertAgentRunReadyByPackage: vi.fn(async () => null),
+}));
 vi.mock("../wayflow-url", () => ({
   resolveWayflowUrl: vi.fn(),
   WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
@@ -258,6 +275,10 @@ function installRunTable(): void {
     const hit = rows.find((r) => r.idempotencyKey === key && r.orgId === orgId);
     return hit ? { ...hit } : null;
   }) as never);
+  storeMock.readAgentRunById.mockImplementation((async (id: string) => {
+    const hit = rows.find((r) => r.id === id);
+    return hit ? { ...hit } : null;
+  }) as never);
 }
 
 async function run(input: Record<string, unknown>, opts: { userId?: string; org?: string; chat?: boolean } = {}) {
@@ -317,9 +338,98 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
   it("a first run still queued is enqueued again, never created again (a lost job is repaired)", async () => {
     const first = await run({ idempotencyKey: "task-lost" });
     const second = await run({ idempotencyKey: "task-lost" });
-    expect(second).toMatchObject({ runId: first.runId, status: "queued", alreadyStarted: true });
+    expect(second).toMatchObject({ runId: first.runId, status: "queued", alreadyStarted: true, requeued: true });
     expect(inserts).toBe(1);
     expect(enqueueMock.mock.calls.map(([record]) => record.runId)).toEqual([first.runId, first.runId]);
+  });
+
+  describe("a queued first run that cannot be put in the queue again now", () => {
+    const PACKAGE_NAME = "@acme/thing-agent";
+    const packagedTemplate = {
+      id: "tpl-1", name: "Thing", agentAuthPolicy: null, status: "published",
+      sourceType: "internal", packageName: PACKAGE_NAME, packageVersion: "1.0.0", type: "leaf",
+    };
+    const expectFirstRunNamed = (answer: Record<string, unknown>, runId: unknown, reason: string) => {
+      expect(answer).not.toHaveProperty("error");
+      expect(answer).toMatchObject({
+        runId, status: "queued", alreadyStarted: true, requeued: false,
+        requeueRefusal: { error: expect.stringContaining(reason) },
+      });
+      expect(String(answer.message)).toContain(reason);
+      expect(inserts).toBe(1);
+      expect(enqueueMock).toHaveBeenCalledTimes(1);
+    };
+
+    beforeEach(() => {
+      storeMock.readAgentTemplateById.mockResolvedValue(packagedTemplate as never);
+      gateMock.preflightWayflowAgent.mockResolvedValue({ code: "OK" });
+      gateMock.assertAgentPackageRunnable.mockResolvedValue(null);
+      return () => {
+        storeMock.readAgentTemplateById.mockResolvedValue({ ...packagedTemplate, packageName: null } as never);
+        gateMock.preflightWayflowAgent.mockResolvedValue({ code: "OK" });
+        gateMock.assertAgentPackageRunnable.mockResolvedValue(null);
+      };
+    });
+
+    it("the runtime lost the package's mount: the answer names the first run and the reason", async () => {
+      const first = await run({ idempotencyKey: "task-mount" });
+      const lost = {
+        code: "WAYFLOW_AGENT_NOT_REGISTERED", error: `${PACKAGE_NAME} is not mounted.`,
+        packageName: PACKAGE_NAME, expectedUrl: "http://runtime/agent",
+      };
+      gateMock.preflightWayflowAgent.mockResolvedValue(lost);
+      expectFirstRunNamed(await run({ idempotencyKey: "task-mount" }), first.runId, "is not mounted");
+      expect(gateMock.preflightWayflowAgent).toHaveBeenLastCalledWith(PACKAGE_NAME);
+      // A key that has no run yet is refused as before, and starts nothing.
+      expect(await run({ idempotencyKey: "task-new" })).toEqual(lost);
+      expect(inserts).toBe(1);
+      // The mount is back: the same key puts the first run in the queue again.
+      gateMock.preflightWayflowAgent.mockResolvedValue({ code: "OK" });
+      expect(await run({ idempotencyKey: "task-mount" })).toMatchObject({ runId: first.runId, requeued: true });
+      expect(enqueueMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("the package was archived: the answer names the first run and the reason", async () => {
+      const first = await run({ idempotencyKey: "task-archived" });
+      gateMock.assertAgentPackageRunnable.mockResolvedValue({ error: "The package is archived." });
+      expectFirstRunNamed(await run({ idempotencyKey: "task-archived" }), first.runId, "is archived");
+      expect(await run({ idempotencyKey: "task-new" })).toEqual({ error: "The package is archived." });
+      expect(await run({})).toEqual({ error: "The package is archived." });
+      expect(inserts).toBe(1);
+      // A first run that already left the queue is answered without a second fact.
+      rows[0]!.status = "completed";
+      const done = await run({ idempotencyKey: "task-archived" });
+      expect(done).toMatchObject({ runId: first.runId, status: "completed", alreadyStarted: true });
+      expect(done).not.toHaveProperty("requeued");
+    });
+
+    it("the queue refuses the job: the answer names the first run and the reason", async () => {
+      const first = await run({ idempotencyKey: "task-queue" });
+      enqueueMock.mockClear();
+      enqueueMock.mockRejectedValueOnce(new Error("the queue is away"));
+      expectFirstRunNamed(await run({ idempotencyKey: "task-queue" }), first.runId, "the queue is away");
+    });
+  });
+
+  it("a first run this caller may not read is not named", async () => {
+    const first = await run({ idempotencyKey: "task-unreadable" });
+    storeMock.readAgentRunById.mockRejectedValueOnce(
+      new authzMock.AuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." }),
+    );
+    const refused = await run({ idempotencyKey: "task-unreadable" });
+    expect(refused).toEqual({ error: "Run access denied." });
+    expect(JSON.stringify(refused)).not.toContain(String(first.runId));
+    expect(inserts).toBe(1);
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([".", "_", ":", "/", "-", "a", "7"])("accepts a key that begins with %j", async (begin) => {
+    const { AGENT_BUILDER_TOOL_META } = await import("../mcp/schemas");
+    const idempotencyKey = `${begin}task`;
+    expect(AGENT_BUILDER_TOOL_META.agent_run!.inputSchema.safeParse({ templateId: "tpl-1", idempotencyKey }).success).toBe(true);
+    const first = await run({ idempotencyKey });
+    expect(first).not.toHaveProperty("error");
+    expect(await run({ idempotencyKey })).toMatchObject({ runId: first.runId, alreadyStarted: true });
   });
 
   it("a repeated start from a conversation releases nothing the first launch parked", async () => {
@@ -385,7 +495,7 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
     expect(inserts).toBe(1);
   });
 
-  it.each(["", " task", "task 1", "task\n1", "x".repeat(201), "-task", "täsk"])(
+  it.each(["", " task", "task 1", "task\n1", "x".repeat(201), "täsk"])(
     "refuses the malformed key %j before any store read",
     async (bad) => {
       const out = await run({ idempotencyKey: bad });
@@ -408,22 +518,29 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
 
 describe("the start key helpers", () => {
   it("bounds the key: 1 to 200 characters of letters, digits and . _ : / -", async () => {
-    const { isValidAgentRunStartKey, AGENT_RUN_START_KEY_MAX_LENGTH } = await import("../agent-run-start-key");
+    const { isValidAgentRunStartKey } = await import("../agent-run-start-key");
     expect(isValidAgentRunStartKey("a")).toBe(true);
     expect(isValidAgentRunStartKey("proj_1/task.2:v-3")).toBe(true);
-    expect(isValidAgentRunStartKey("x".repeat(AGENT_RUN_START_KEY_MAX_LENGTH))).toBe(true);
-    expect(isValidAgentRunStartKey("x".repeat(AGENT_RUN_START_KEY_MAX_LENGTH + 1))).toBe(false);
+    expect(isValidAgentRunStartKey("x".repeat(200))).toBe(true);
+    expect(isValidAgentRunStartKey("x".repeat(201))).toBe(false);
     expect(isValidAgentRunStartKey(7)).toBe(false);
   });
 
-  it("the tool schema states the same bound", async () => {
-    const { AGENT_RUN_START_KEY_MAX_LENGTH } = await import("../agent-run-start-key");
+  it("the tool schema checks and states the same grammar", async () => {
+    const { AGENT_RUN_START_KEY_INVALID, isValidAgentRunStartKey } = await import("../agent-run-start-key");
     const { AGENT_BUILDER_TOOL_META } = await import("../mcp/schemas");
     const accepts = (idempotencyKey?: string) =>
       AGENT_BUILDER_TOOL_META.agent_run!.inputSchema.safeParse({ templateId: "tpl-1", idempotencyKey }).success;
-    expect(accepts("x".repeat(AGENT_RUN_START_KEY_MAX_LENGTH))).toBe(true);
-    expect(accepts("x".repeat(AGENT_RUN_START_KEY_MAX_LENGTH + 1))).toBe(false);
+    expect(accepts("x".repeat(200))).toBe(true);
+    expect(accepts("x".repeat(201))).toBe(false);
     expect(accepts()).toBe(true);
+    for (const key of ["", " a", "a b", "a\n", "-", ".a", "_", ":", "/x", "a:b/c.d_e-f", "ä"]) {
+      expect([key, accepts(key)]).toEqual([key, isValidAgentRunStartKey(key)]);
+    }
+    const { AGENT_RUN_START_KEY_GRAMMAR } = await import("../mcp/schemas");
+    const shape = (AGENT_BUILDER_TOOL_META.agent_run!.inputSchema as unknown as { shape: Record<string, { description?: string }> }).shape;
+    expect(shape.idempotencyKey!.description).toContain(AGENT_RUN_START_KEY_GRAMMAR);
+    expect(AGENT_RUN_START_KEY_INVALID).toContain(AGENT_RUN_START_KEY_GRAMMAR);
   });
 
   it("binds the person first, then the verified starting run, else no scope", async () => {
@@ -435,10 +552,21 @@ describe("the start key helpers", () => {
 
   it("derives different stored keys per organization, scope and key", async () => {
     const { deriveAgentRunStartKey } = await import("../agent-run-start-key");
-    const base = deriveAgentRunStartKey("org-1", "user:u", "k");
-    expect(deriveAgentRunStartKey("org-1", "user:u", "k")).toBe(base);
-    expect(deriveAgentRunStartKey("org-2", "user:u", "k")).not.toBe(base);
-    expect(deriveAgentRunStartKey("org-1", "user:v", "k")).not.toBe(base);
-    expect(deriveAgentRunStartKey("org-1", "user:u", "k2")).not.toBe(base);
+    const base = deriveAgentRunStartKey("org-1", "user:u", "k", null);
+    expect(deriveAgentRunStartKey("org-1", "user:u", "k", null)).toBe(base);
+    expect(deriveAgentRunStartKey("org-2", "user:u", "k", null)).not.toBe(base);
+    expect(deriveAgentRunStartKey("org-1", "user:v", "k", null)).not.toBe(base);
+    expect(deriveAgentRunStartKey("org-1", "user:u", "k2", null)).not.toBe(base);
+  });
+
+  it("binds the scope ceiling as a set: equal ceilings share a key, any other has its own", async () => {
+    const { deriveAgentRunStartKey } = await import("../agent-run-start-key");
+    const org = { tier: "organization", id: "org-1" } as const;
+    const team = (id: string) => ({ tier: "team", id }) as const;
+    const key = (ceiling: Parameters<typeof deriveAgentRunStartKey>[3]) => deriveAgentRunStartKey("org-1", "user:u", "k", ceiling);
+    const base = key([team("a"), org]);
+    expect(key([org, team("a"), org])).toBe(base);
+    for (const other of [[team("b"), org], [org], null]) expect(key(other)).not.toBe(base);
+    expect(key(undefined)).toBe(key(null));
   });
 });
