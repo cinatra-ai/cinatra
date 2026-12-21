@@ -55,6 +55,7 @@ import {
   pinnedSkillRevisionFor,
   readSkillContent,
   resolveSkillSummaries,
+  uploadMatchesPinnedRevision,
 } from "./skills";
 import {
   resolveSkillDeliveryMechanism,
@@ -202,18 +203,19 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
       throw new AnthropicSkillNotSyncedError(unsynced);
     }
 
-    // A chosen skill revised after the run-start choice is referenced only by
-    // the upload made from its pinned revision (cinatra#6534). The mirror keeps
-    // one upload per skill; when it was made from another revision the step
-    // fails, never falling back to the current revision.
+    // A pinned chosen skill is referenced only by an upload made from its
+    // pinned revision (cinatra#6534), whether or not that revision is the
+    // active one. The mirror keeps one upload per skill; an upload of another
+    // revision, or one that records no revision, fails the step, never falling
+    // back to whatever bytes were uploaded last.
     for (const ref of refs) {
       const pin = pinnedSkillRevisionFor(ref.catalogSkillId);
-      if (pin === null || pinnedRevisionState(ref.catalogSkillId, pin) !== "earlier") continue;
-      if (ref.revisionId !== pin) {
+      if (pin === null || pinnedRevisionState(ref.catalogSkillId, pin) === "none") continue;
+      if (!uploadMatchesPinnedRevision(ref.catalogSkillId, pin, ref.revisionId)) {
         throw new PinnedSkillRevisionUnreadableError(
           ref.catalogSkillId,
           pin,
-          `the provider container holds the upload of ${ref.revisionId ? `revision "${ref.revisionId}"` : "another revision"}, not of the pinned one`,
+          `the provider container holds the upload of ${ref.revisionId ? `revision "${ref.revisionId}"` : "an unrecorded revision"}, not of the pinned one`,
         );
       }
     }

@@ -546,10 +546,13 @@ const CHOSEN_SETTING: SkillSetting = {
   upload: (id) => uploadOf(pinnedRevOf(id)),
 };
 
-/** (c) One model call of the chosen set on a provider, with no step tool list. */
-async function runChosen(provider: (typeof WAYS)[number]["provider"]): Promise<GenerateInput | undefined> {
+/** (c) One model call of the chosen set (or the given set) on a provider, with no step tool list. */
+async function runChosen(
+  provider: (typeof WAYS)[number]["provider"],
+  set: () => ReturnType<typeof chosenInjectedSet> = chosenSetPromise,
+): Promise<GenerateInput | undefined> {
   captured = undefined;
-  const injectedSkills = await chosenSetPromise();
+  const injectedSkills = await set();
   await withActorContext(actor, () =>
     runSkillAwareDeterministicLlmTask({ provider, system: "BASE", user: "u", injectedSkills } as never),
   );
@@ -1017,6 +1020,57 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     revisionStore.mirror.set(id, laterRevOf(id));
     await expect(runChosen("anthropic")).rejects.toThrow(`pinned to revision "${pinnedRevOf(id)}"`);
     expect(captured).toBeUndefined();
+  });
+
+  it("(c) a chosen revision that is the active one (a rollback) is delivered from the revision store, not the disk projection, on every way", async () => {
+    // A rollback made the pinned revision active again; the installed skill on disk still holds the later text.
+    for (const id of CHOSEN) revisionStore.active.set(id, pinnedRevOf(id));
+    for (const { provider, way } of WAYS) {
+      const call = await runChosen(provider);
+      expect(call, way).toBeDefined();
+      for (const id of CHOSEN) {
+        expect(await skillReached(call!, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the active pinned revision`).toBe(true);
+        expect(await skillReached(call!, id, bodyOf(id), uploadOf(laterRevOf(id))), `${way}: ${slugOf(id)} from the disk`).toBe(false);
+      }
+    }
+  });
+
+  it("(c) the provider container refuses an upload of another revision, or one that records none, whether the pin is active or earlier", async () => {
+    const id = CHOSEN[0]!;
+    for (const active of [pinnedRevOf(id), laterRevOf(id)]) {
+      revisionStore.active.set(id, active);
+      revisionStore.mirror.set(id, laterRevOf(id));
+      await expect(runChosen("anthropic"), `active ${active}: upload of another revision`).rejects.toThrow(`pinned to revision "${pinnedRevOf(id)}"`);
+      expect(captured).toBeUndefined();
+      // A legacy mirror row that records no revision.
+      revisionStore.mirror.delete(id);
+      await expect(runChosen("anthropic"), `active ${active}: upload without a revision`).rejects.toThrow(`pinned to revision "${pinnedRevOf(id)}"`);
+      expect(captured).toBeUndefined();
+      revisionStore.mirror.set(id, pinnedRevOf(id));
+      expect(await runChosen("anthropic"), `active ${active}: upload of the pinned revision`).toBeDefined();
+    }
+  });
+
+  it("(c) a skill that is both a declared dependency and chosen at run start is delivered at the chosen revision, on every way", async () => {
+    const id = CHOSEN[0]!;
+    const both = () =>
+      resolveInjectedSkillSet(
+        { kind: "agent-run", agentId: "made-up-agent", runId: "run-2", userId: USER },
+        {
+          authorizeAgentRun: async () => ({ ok: true, runOwnerUserId: USER }),
+          resolveDeclaredDependencySkills: async () => [{ skillId: id }],
+          resolveRunRecommendedSkills: async () => [{ skillId: id, revisionId: pinnedRevOf(id) }],
+          resolvePersonalDelta: async () => null,
+        } as never,
+      );
+    const members = injectedSkillMembers(await both());
+    expect(members.map((m) => [m.skillId, m.rank, m.revisionId])).toEqual([[id, "declared_dependency", pinnedRevOf(id)]]);
+    for (const { provider, way } of WAYS) {
+      const call = await runChosen(provider, both);
+      expect(call, way).toBeDefined();
+      expect(await skillReached(call!, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: at the chosen revision`).toBe(true);
+      expect(await skillReached(call!, id, bodyOf(id), uploadOf(laterRevOf(id))), `${way}: at the later revision`).toBe(false);
+    }
   });
 
   it("(d) a person's choice reaches the run on an override slot and an accumulating slot with limits", async () => {

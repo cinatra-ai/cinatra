@@ -67,8 +67,8 @@ type SkillSummary = {
    */
   source?: SkillSource | null;
   /**
-   * The SKILL.md text of the revision the run pinned for this skill, when that
-   * revision is not the skill's current one (cinatra#6534). Read once, when the
+   * The SKILL.md text of the revision the run pinned for this skill, read from
+   * the revision store, active or not (cinatra#6534). Read once, when the
    * skill is mounted; every read of the router file then returns it.
    */
   pinnedBody?: string;
@@ -134,16 +134,28 @@ export function pinnedRevisionState(
 }
 
 /**
- * The SKILL.md text of a skill's pinned revision when it is not the current one,
- * else null (deliver the installed skill). Throws when the pinned revision has no
+ * The SKILL.md text of the revision a run pinned for a skill, read from the
+ * revision store whether or not that revision is the skill's active one; null
+ * only when nothing is pinned (deliver the installed skill). The installed copy
+ * on disk is a projection a rollback does not rewrite, so a pinned revision is
+ * never delivered from it (cinatra#6534). Throws when the pinned revision has no
  * readable content.
  */
 export function readPinnedSkillBody(
   skillId: string,
   revisionId: string | null | undefined,
 ): string | null {
-  if (pinnedRevisionState(skillId, revisionId) !== "earlier") return null;
+  const state = pinnedRevisionState(skillId, revisionId);
+  if (state === "none") return null;
   const pin = (revisionId as string).trim();
+  if (pin.startsWith(CONTENT_PIN_PREFIX)) {
+    // A content pin is the active head's content (pinnedRevisionState threw otherwise).
+    const head = readSkillActiveRevisionFromDatabase(skillId);
+    if (typeof head?.content !== "string") {
+      throw new PinnedSkillRevisionUnreadableError(skillId, pin, "the revision has no stored content");
+    }
+    return head.content;
+  }
   const row = readSkillRevisionContentForRollback(skillId, pin);
   if (!row) {
     throw new PinnedSkillRevisionUnreadableError(skillId, pin, "the revision store holds no such revision of this skill");
@@ -152,6 +164,25 @@ export function readPinnedSkillBody(
     throw new PinnedSkillRevisionUnreadableError(skillId, pin, "the revision has no stored content");
   }
   return row.content;
+}
+
+/**
+ * Whether a provider upload of a skill was made from the revision the run pinned
+ * (cinatra#6534). The upload's recorded revision must BE the pin; for a content
+ * pin, the upload's revision must carry the pinned content. An upload without a
+ * recorded revision is never taken to be the pinned one.
+ */
+export function uploadMatchesPinnedRevision(
+  skillId: string,
+  pin: string,
+  uploadRevisionId: string | null | undefined,
+): boolean {
+  const upload = typeof uploadRevisionId === "string" ? uploadRevisionId.trim() : "";
+  if (upload === "") return false;
+  if (upload === pin) return true;
+  if (!pin.startsWith(CONTENT_PIN_PREFIX)) return false;
+  const row = readSkillRevisionContentForRollback(skillId, upload);
+  return !!row?.contentDigest && row.contentDigest === pin.slice(CONTENT_PIN_PREFIX.length);
 }
 
 /** The router file of a mounted skill: the file its catalog row names (SKILL.md). */
@@ -693,7 +724,7 @@ async function executeLocalSkillCommand(
     throw new Error(`Path '${targetPath}' is not within any mounted skill directory.`);
   }
 
-  // The router of a skill pinned to an earlier revision reads as that revision (cinatra#6534).
+  // The router of a pinned skill reads as the pinned revision's stored text (cinatra#6534).
   const pinnedRouter = mountedSkills.find(
     (s) => s.pinnedBody !== undefined && routerPathOf(s) === path.normalize(resolvedPath as string),
   );
@@ -754,7 +785,7 @@ const MAX_STAGED_BYTES_PER_SKILL = 4 * 1024 * 1024;
  */
 export async function resolveStagedSkillFiles(
   directoryPath: string,
-  /** The router file's text when the run pinned an earlier revision (cinatra#6534). */
+  /** The router file's text when the run pinned a revision (cinatra#6534). */
   pinnedRouter?: { path: string; content: string },
 ): Promise<SandboxStagedSkillFile[]> {
   const collected: Array<{ rel: string; abs: string }> = [];
@@ -1163,8 +1194,8 @@ export async function deliverInjectedSkillsInline(input: {
       });
       continue;
     }
-    // A chosen skill revised after the run-start choice is delivered at its
-    // pinned revision; an unreadable pin fails the step (cinatra#6534).
+    // A pinned chosen skill is delivered as its pinned revision's stored text,
+    // active or not; an unreadable pin fails the step (cinatra#6534).
     const pinnedBody = readPinnedSkillBody(member.skillId, member.revisionId);
     const installed = await resolveSkillInlineSource(member.skillId);
     const source = { body: pinnedBody ?? installed.body, directoryPath: installed.directoryPath };
