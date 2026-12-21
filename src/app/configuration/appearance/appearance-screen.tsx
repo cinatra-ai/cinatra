@@ -13,11 +13,20 @@
 // and stores nothing, so the table shows the current draft's measurements and
 // refusals, not only those of the last write. Saving PUTs the whole set to
 // /api/admin/appearance; a 422 carries every refusal and nothing is stored.
+//
+// Import and export (#4731): "Export as JSON" downloads the draft in the
+// stored record's shape (src/lib/theme/theme-file.ts). "Import JSON" reads a
+// file, sends it to the preview road and loads it into the draft only when the
+// validator passes it; else every refusal shows and the draft stays. The save
+// road checks the draft again, so an import never skips a floor. The four
+// `data-conformance-id` values are the ids of the design system's appearance
+// manifest: theme-file, theme-file-export, theme-file-import, theme-file-refusals.
 
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition, type ChangeEvent } from "react";
 import { useTheme } from "next-themes";
 import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -35,6 +44,15 @@ import {
   type OperatorThemeSet,
   type OverrideScope,
 } from "@/lib/theme/operator-theme";
+import {
+  THEME_FILE_ACCEPT,
+  THEME_FILE_MAX_BYTES,
+  THEME_FILE_NAME,
+  THEME_FILE_TYPE,
+  importOutcome,
+  parseThemeFile,
+  serializeThemeFile,
+} from "@/lib/theme/theme-file";
 import { tokensOfKind } from "@/lib/theme/theme-pack-values";
 import type { Measurement, Refusal } from "@/lib/theme/validate-overrides";
 
@@ -104,6 +122,10 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
   const [newScope, setNewScope] = useState<OverrideScope>("shared");
   const [newValue, setNewValue] = useState("");
 
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState(false);
+  const [importMessages, setImportMessages] = useState<string[]>([]);
+
   const rows = useMemo(() => appearanceRows(stored, measurements, refusals, draft), [stored, measurements, refusals, draft]);
 
   // Live checks (#4731): the draft's readings come from the server's validator,
@@ -169,6 +191,63 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
       return next;
     });
     setRefusals((current) => current.filter((r) => r.token !== token && r.against !== token));
+  }
+
+  /** Download the draft as a JSON file, in the browser; nothing goes to the server. */
+  function exportFile() {
+    const blob = new Blob([serializeThemeFile(draft)], { type: THEME_FILE_TYPE });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = THEME_FILE_NAME;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+
+  /** Check a chosen file on the preview road; only a file that passes becomes the draft. */
+  async function importFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    // Clear the picker, so the same file can be chosen again after a fix.
+    event.target.value = "";
+    if (!file) return;
+    setImportMessages([]);
+    if (file.size > THEME_FILE_MAX_BYTES) {
+      setImportMessages([`The file is larger than ${THEME_FILE_MAX_BYTES / 1024} KB.`]);
+      return;
+    }
+    setImporting(true);
+    try {
+      const parsed = parseThemeFile(await file.text());
+      if (!parsed.ok) {
+        setImportMessages([parsed.message]);
+        return;
+      }
+      const response = await fetch(PREVIEW_ROUTE, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ set: parsed.candidate, expert }),
+      });
+      const json = (await response.json()) as PreviewResponse & { error?: string };
+      if (!response.ok) {
+        setImportMessages([json.error ?? "Could not check the file."]);
+        return;
+      }
+      const outcome = importOutcome(json);
+      if (!outcome.ok) {
+        setImportMessages(outcome.messages);
+        toast.error(`Import refused: ${outcome.messages.length} ${outcome.messages.length === 1 ? "issue" : "issues"}. The draft did not change.`);
+        return;
+      }
+      setDraft(cloneSet(outcome.set));
+      setRefusals([]);
+      toast.success("File imported as draft. Save to store it.");
+    } catch {
+      setImportMessages(["Could not read or check the file."]);
+    } finally {
+      setImporting(false);
+    }
   }
 
   function setBranding(patch: Partial<OperatorBranding>) {
@@ -386,6 +465,52 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
               Admits the shadow tokens. The same checks run; expert mode never skips a floor.
             </p>
           </div>
+
+          <div className="flex flex-wrap items-center gap-3" data-testid="theme-file" data-conformance-id="theme-file">
+            <Button
+              type="button"
+              variant="outline"
+              data-conformance-id="theme-file-export"
+              onClick={exportFile}
+              disabled={refusals.length > 0}
+              title={refusals.length > 0 ? "Fix the open issues first; a file with a refused value would not import" : undefined}
+            >
+              Export as JSON
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              data-conformance-id="theme-file-import"
+              onClick={() => fileInput.current?.click()}
+              disabled={pending || importing}
+            >
+              Import JSON
+            </Button>
+            <Input
+              ref={fileInput}
+              type="file"
+              accept={THEME_FILE_ACCEPT}
+              hidden
+              aria-label="Import JSON file"
+              onChange={importFile}
+            />
+            <p className="text-sm text-muted-foreground">
+              The file holds the pack, the overrides and the branding of the draft. An imported file gets the same checks
+              before it becomes the draft.
+            </p>
+          </div>
+          {importMessages.length > 0 ? (
+            <Alert variant="destructive" data-testid="import-refusals" data-conformance-id="theme-file-refusals">
+              <AlertTitle>The file was not imported</AlertTitle>
+              <AlertDescription>
+                <ul className="list-disc pl-5">
+                  {importMessages.map((message, index) => (
+                    <li key={`${index}-${message}`}>{message}</li>
+                  ))}
+                </ul>
+              </AlertDescription>
+            </Alert>
+          ) : null}
         </CardContent>
       </Card>
 
