@@ -1342,7 +1342,11 @@ export type PreparedWayflowResume = {
 export async function prepareWayflowResume(
   runId: string,
   agentUrl: string,
-  options: { publishDecisionId?: string } = {},
+  options: {
+    publishDecisionId?: string;
+    /** cinatra#6532: the attempt the caller drives; the mint refuses unless the run still runs under it. */
+    claimed?: { executionAttemptId: string };
+  } = {},
 ): Promise<PreparedWayflowResume> {
   // Dynamic imports avoid a circular dep at module load time (review-task-actions
   // is imported by actions.ts, re-exported from index.ts; @cinatra-ai/a2a pulls in
@@ -1356,7 +1360,9 @@ export async function prepareWayflowResume(
     fetchImpl: createWayflowFetch(),
   });
   const { mintResumeRunTokenMetadata } = await import("./wayflow-run-token-carrier");
-  const metadata = await mintResumeRunTokenMetadata(runId);
+  const metadata = options.claimed
+    ? await mintResumeRunTokenMetadata(runId, options.claimed)
+    : await mintResumeRunTokenMetadata(runId);
   // cinatra#3745: a publish release names the decision it released, so the runtime can sign the calls of that visit
   // with it (the s3 value beside the source-bound pair). Any other resume carries what the mint read (cinatra#6042): the
   // same decision while no publishing call was started under it, else none.

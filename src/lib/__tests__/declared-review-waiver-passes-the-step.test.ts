@@ -20,6 +20,10 @@
  *   - waived: the step passes with no human gate. The flow runtime receives the
  *     approval marker with `review.decision` "waived", and the run goes on to
  *     its end.
+ *     The flow's answer may come back still `working`: the run stays running
+ *     until the flow's answer is terminal (the resume road's own wait).
+ *   - a stop, or a stop and a new attempt, between the waiver decision and the
+ *     resume: nothing is resumed and no credential is minted.
  *   - not waived: the same agent stops for the review (the review surface).
  *   - a decline that is not the person's waiver (an unusable marker) keeps the
  *     ordinary human gate: no silent pass.
@@ -36,9 +40,11 @@ import {
 import type { PolicyBound } from "@/lib/lifecycle/lifecycle-policy";
 import { planPerArtifactReviewGates } from "@/lib/artifacts/artifact-review-target";
 
-const { onInterruptSpy, sendTaskSpy } = vi.hoisted(() => ({
+const { onInterruptSpy, sendTaskSpy, getTaskSpy, bindResumeLegToTaskSpy } = vi.hoisted(() => ({
   onInterruptSpy: vi.fn(),
   sendTaskSpy: vi.fn(),
+  getTaskSpy: vi.fn(),
+  bindResumeLegToTaskSpy: vi.fn(async () => true),
 }));
 
 vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
@@ -68,7 +74,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
 });
 
 const storeMock = vi.hoisted(() => ({
-  readAgentRunById: vi.fn(async () => null),
+  readAgentRunById: vi.fn(async (): Promise<unknown> => null),
   readAgentTemplateById: vi.fn(),
   readRunPauseSteps: vi.fn(async (): Promise<unknown> => null),
   readAgentTemplates: vi.fn(async () => []),
@@ -123,9 +129,15 @@ vi.mock("@cinatra-ai/a2a", async (orig) => {
     rememberLatestWayflowGateTask: vi.fn(async () => undefined),
     rememberWayflowGateTask: vi.fn(async () => undefined),
     getOrAddWayflowRendererGateIndex: vi.fn(async () => 0),
-    createExternalA2AClient: vi.fn(async () => ({ sendTask: sendTaskSpy })),
+    createExternalA2AClient: vi.fn(async () => ({ sendTask: sendTaskSpy, getTask: getTaskSpy })),
   };
 });
+// The resumed leg is bound to this step and attempt; the run row is a double.
+vi.mock("../../../packages/agents/src/run-transition", async (orig) => {
+  const actual = (await orig()) as Record<string, unknown>;
+  return { ...actual, bindResumeLegToTask: bindResumeLegToTaskSpy };
+});
+import { mintResumeRunTokenMetadata } from "../../../packages/agents/src/wayflow-run-token-carrier";
 
 import { handleWayflowTaskState } from "../../../packages/agents/src/execution";
 import type { AgentRunRecord } from "../../../packages/agents/src/store";
@@ -212,6 +224,7 @@ function makeRun(inputParams: Record<string, unknown>): AgentRunRecord {
     packageVersion: null,
     a2aTaskId: null,
     a2aContextId: "ctx-made-up",
+    executionAttemptId: "attempt-1",
     parentRunId: null,
     orgId: "org-made-up",
     projectId: null,
@@ -225,8 +238,16 @@ const REVIEW_PAUSE = {
   metadata: {},
   history: [{ role: "agent", parts: [{ kind: "text", text: "One note to review." }] }],
 };
+// The flow's answer to the resume: first still working, then its end.
+const FLOW_WORKING = {
+  id: "task-next",
+  contextId: "ctx-made-up",
+  status: { state: "working" },
+  metadata: {},
+  history: [],
+};
 const FLOW_DONE = {
-  id: "task-done",
+  id: "task-next",
   contextId: "ctx-made-up",
   status: { state: "completed", message: { parts: [{ kind: "text", text: "Done." }] } },
   metadata: {},
@@ -244,13 +265,21 @@ async function runToTheReviewStep(inputParams: Record<string, unknown> = { notes
   });
 }
 
+// Where the run row stands when the waiver path reads it.
+const RUNNING_AT_THE_STEP = { id: "run-made-up", status: "running", executionAttemptId: "attempt-1", a2aTaskId: "task-review" };
+
+const completedCalls = () =>
+  storeMock.transitionRunStatus.mock.calls.filter((call) => call[2] === "completed");
+
 const parked = () =>
   storeMock.transitionRunStatus.mock.calls.filter((call) => call[2] === "pending_approval");
 
 describe("a review waived on the lifecycle screen passes a declared review step (cinatra#6532)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    sendTaskSpy.mockResolvedValue(FLOW_DONE);
+    sendTaskSpy.mockResolvedValue(FLOW_WORKING);
+    getTaskSpy.mockResolvedValue(FLOW_DONE);
+    storeMock.readAgentRunById.mockResolvedValue(RUNNING_AT_THE_STEP);
     readGateSpy.mockResolvedValue(null);
     bindMadeUpAgent();
     bindSeam();
@@ -276,6 +305,8 @@ describe("a review waived on the lifecycle screen passes a declared review step 
     };
     expect(message.contextId).toBe("ctx-made-up");
     expect(message.metadata).toEqual({ cinatra_run_token: "leg-token" });
+    // The credential is the claimed mint, under the attempt this leg runs in.
+    expect(mintResumeRunTokenMetadata).toHaveBeenCalledWith("run-made-up", { executionAttemptId: "attempt-1" });
     expect(JSON.parse(message.parts[0]!.text)).toEqual({
       approved: true,
       review: {
@@ -287,7 +318,10 @@ describe("a review waived on the lifecycle screen passes a declared review step 
       },
     });
 
-    // And the run reached the flow's end.
+    // And the run reached the flow's end, bound to this step and attempt.
+    expect(bindResumeLegToTaskSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ claimed: { a2aTaskId: "task-review", executionAttemptId: "attempt-1" }, taskId: "task-next" }),
+    );
     expect(storeMock.transitionRunStatus).toHaveBeenCalledWith(
       "run-made-up",
       "running",
@@ -295,6 +329,63 @@ describe("a review waived on the lifecycle screen passes a declared review step 
       expect.anything(),
       TEST_AUTHORITY,
     );
+  });
+
+  it("waived: a resume that answers `working` leaves the run running until the terminal answer", async () => {
+    orgBound = "forbidden";
+    const completedWhilePolled: number[] = [];
+    getTaskSpy
+      .mockImplementationOnce(async () => {
+        completedWhilePolled.push(completedCalls().length);
+        return FLOW_WORKING;
+      })
+      .mockImplementationOnce(async () => {
+        completedWhilePolled.push(completedCalls().length);
+        return FLOW_DONE;
+      });
+    await runToTheReviewStep();
+
+    // The flow was asked again while it worked, and the run did not end then.
+    expect(getTaskSpy).toHaveBeenCalledTimes(2);
+    expect(getTaskSpy.mock.calls.every((call) => call[0] === "task-next")).toBe(true);
+    expect(completedWhilePolled).toEqual([0, 0]);
+    // Only the terminal answer ends the run.
+    expect(completedCalls()).toHaveLength(1);
+    expect(parked()).toEqual([]);
+  });
+
+  it("waived, but the run was stopped before the resume: no resume and no credential", async () => {
+    orgBound = "forbidden";
+    storeMock.readAgentRunById.mockResolvedValue({ ...RUNNING_AT_THE_STEP, status: "stopped" });
+    await runToTheReviewStep();
+
+    expect(mintResumeRunTokenMetadata).not.toHaveBeenCalled();
+    expect(sendTaskSpy).not.toHaveBeenCalled();
+    expect(bindResumeLegToTaskSpy).not.toHaveBeenCalled();
+    expect(completedCalls()).toEqual([]);
+    expect(parked()).toEqual([]);
+  });
+
+  it("waived, but the run was stopped and started again under a new attempt: the old leg resumes nothing", async () => {
+    orgBound = "forbidden";
+    storeMock.readAgentRunById.mockResolvedValue({ ...RUNNING_AT_THE_STEP, executionAttemptId: "attempt-2" });
+    await runToTheReviewStep();
+
+    expect(mintResumeRunTokenMetadata).not.toHaveBeenCalled();
+    expect(sendTaskSpy).not.toHaveBeenCalled();
+    expect(completedCalls()).toEqual([]);
+    expect(parked()).toEqual([]);
+  });
+
+  it("waived, but the run was stopped after the credential and before the send: nothing is sent", async () => {
+    orgBound = "forbidden";
+    storeMock.readAgentRunById
+      .mockResolvedValueOnce(RUNNING_AT_THE_STEP)
+      .mockResolvedValue({ ...RUNNING_AT_THE_STEP, status: "stopped" });
+    await runToTheReviewStep();
+
+    expect(sendTaskSpy).not.toHaveBeenCalled();
+    expect(completedCalls()).toEqual([]);
   });
 
   it("not waived: the same agent still stops for the review", async () => {

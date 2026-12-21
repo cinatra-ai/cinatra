@@ -36,7 +36,6 @@ import {
   describeWayflowDispatchError,
   WAYFLOW_A2A_TIMEOUT_MS,
   WAYFLOW_UNDICI_TIMEOUT_MS,
-  createWayflowFetch,
 } from "./wayflow-url";
 import { runSkillAutosaveOnRunCompletion } from "./skill-autosave";
 import { isTriggerReleased } from "./trigger-gate";
@@ -2073,6 +2072,13 @@ export type HandleWayflowTaskStateArgs = {
    * every other road.
    */
   claimedGate?: ResumeGateIdentity;
+  /**
+   * cinatra#6532: the execution attempt the caller knows this leg runs under
+   * (the first dispatch names the attempt it bound). A waived declared review
+   * resumes the flow only under it. Absent: the claimed gate's, else the run
+   * record's.
+   */
+  executionAttemptId?: string | null;
 };
 
 /** The anchor version this build vouches for. Copy of
@@ -3136,7 +3142,10 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             ? waiverTemplate.packageName.trim()
             : null;
         const waiverContextId = task.contextId ?? run.a2aContextId ?? null;
-        if (waiverPackageName && waiverContextId) {
+        // The attempt this leg runs under: a claimed resume's own, else the one the
+        // caller names (the first dispatch's bound attempt), else the run record's.
+        const waiverAttemptId = claimedGate?.executionAttemptId ?? args.executionAttemptId ?? run.executionAttemptId ?? null;
+        if (waiverPackageName && waiverContextId && waiverAttemptId) {
           const waivedTargets = rawPinInventory.validPairs.map((target) => ({
             artifactId: target.artifactId,
             representationRevisionId: target.representationRevisionId,
@@ -3151,42 +3160,92 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
               targets: waivedTargets,
             },
           });
-          const { createExternalA2AClient } = await import("@cinatra-ai/a2a");
-          const waiverClient = await createExternalA2AClient({
-            agentUrl: resolveWayflowUrl(waiverPackageName),
-            timeoutMs: WAYFLOW_A2A_TIMEOUT_MS,
-            fetchImpl: createWayflowFetch(),
-          });
-          // The leg's own credential, as every resume of a paused flow carries it.
-          const { mintResumeRunTokenMetadata } = await import("./wayflow-run-token-carrier");
-          const waiverMetadata = await mintResumeRunTokenMetadata(runId);
+          // THE FENCE (cinatra#6538 review). The caller's `fromStatus` is what it
+          // knew when it called, not where the run is now: a stop, or a stop and a
+          // new attempt, may have come since. The waiver resumes only the attempt
+          // this leg runs under (the claimed gate's, else the one the caller names,
+          // else the run record's), and only while the run is still `running` at
+          // this step in that attempt: read before any credential is minted, and
+          // read again right before the send. The credential is the claimed mint
+          // (`confirmClaimedExecutionAttemptForRun`), which refuses an attempt that
+          // is no longer the running one. A run that moved on is not resumed.
+          const waiverGate: ResumeGateIdentity = legFence?.resumeLeg ?? {
+            a2aTaskId: task.id,
+            executionAttemptId: waiverAttemptId,
+          };
+          const stillAtThisStep = async (): Promise<boolean> => {
+            const now = await readAgentRunById(runId).catch(() => null);
+            return (
+              now?.status === "running" &&
+              now.executionAttemptId === waiverAttemptId &&
+              now.a2aTaskId === task.id
+            );
+          };
+          const notResumed = (): void => {
+            console.warn(
+              `[artifact-review-gate] run=${runId} task=${task.id} the policy waives this review, but the run ` +
+                `no longer runs at this step in this attempt — not resumed`,
+            );
+            args.onAnswerNotApplied?.();
+          };
+          if (!(await stillAtThisStep())) {
+            notResumed();
+            return;
+          }
+          // The SAME resume road as Continue and the publish card's Allow
+          // (review-task-actions.ts): its client, this leg's credential under the
+          // claimed attempt, then a send whose non-terminal answer is awaited
+          // until it is terminal (`awaitContinueTaskOutcome`).
+          const { prepareWayflowResume, awaitContinueTaskOutcome } = await import("./review-task-actions");
+          let prepared: Awaited<ReturnType<typeof prepareWayflowResume>>;
+          try {
+            prepared = await prepareWayflowResume(runId, resolveWayflowUrl(waiverPackageName), {
+              claimed: { executionAttemptId: waiverAttemptId },
+            });
+          } catch (err) {
+            if (err instanceof Error && err.message === "resume_attempt_not_current") {
+              notResumed();
+              return;
+            }
+            throw err;
+          }
+          if (!(await stillAtThisStep())) {
+            notResumed();
+            return;
+          }
           console.log(
             `[artifact-review-gate] run=${runId} task=${task.id} the organization's policy waives this review ` +
               `— the step passes with no human gate`,
           );
-          const nextTask = await waiverClient.sendTask({
-            message: {
-              role: "user",
-              kind: "message",
-              metadata: waiverMetadata,
-              messageId: `declared-review-waived-${reviewTaskId}`,
-              contextId: waiverContextId,
-              parts: [{ kind: "text", text: waiverText }],
+          const waiverDeadline = Date.now() + WAYFLOW_A2A_TIMEOUT_MS;
+          const answered = await prepared.client.sendTask(
+            {
+              message: {
+                role: "user",
+                kind: "message",
+                metadata: prepared.metadata,
+                messageId: `declared-review-waived-${reviewTaskId}`,
+                contextId: waiverContextId,
+                parts: [{ kind: "text", text: waiverText }],
+              },
+              configuration: { acceptedOutputModes: ["text"], blocking: true },
             },
-            configuration: { acceptedOutputModes: ["text"] },
-          });
-          // The flow goes on from the step in this same leg: the run is still
-          // `running`, and a claimed leg stays bound to the task it is at.
+            { timeoutMs: Math.max(1, waiverDeadline - Date.now()) },
+          );
+          const nextTask = await awaitContinueTaskOutcome(answered, prepared.client, waiverContextId, waiverDeadline);
+          // The flow goes on from the step in this same leg, bound to this step
+          // and attempt: an answer that comes back after the run was stopped or
+          // moved on writes nothing (bindResumeLegToTask).
           await handleWayflowTaskState({
             ...args,
             task: nextTask,
-            claimedGate: legFence ? legFence.resumeLeg : undefined,
+            claimedGate: waiverGate,
           });
           return;
         }
         console.warn(
           `[artifact-review-gate] run=${runId} task=${task.id} the policy waives this review, but the flow ` +
-            `cannot be resumed here (no package name or context) — falling back to the legacy HITL gate`,
+            `cannot be resumed here (no package name, context or attempt) — falling back to the legacy HITL gate`,
         );
       }
       if (routeToReviewSurface) {
@@ -5616,7 +5675,8 @@ async function runAgentBuilderExecutionJobInner(
       // fromStatus is the literal "running" — NOT run.status — because the
       // in-memory run object loaded at line 137 still has the stale "queued"
       // status (the DB row was just moved to "running" by the CAS at line 760).
-      await handleFirstDispatchTaskState({ runId, run, fromStatus: "running", task, authority: executionAuthority, leg: dispatchLeg });
+      await handleFirstDispatchTaskState({ runId, run, fromStatus: "running", task, authority: executionAuthority, leg: dispatchLeg,
+        executionAttemptId: currentDispatchRun.executionAttemptId });
     } catch (err) {
       // #562: a bare `TypeError: fetch failed` from the sendTask transport
       // (WayFlow runtime unreachable) was being recorded verbatim — no target
