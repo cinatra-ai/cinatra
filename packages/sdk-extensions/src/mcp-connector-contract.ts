@@ -120,7 +120,7 @@ export type ExtensionMcpToolResult = {
  * Faithful copy of the vendored `ToolAnnotations` (all hints, typed): the five
  * tool markings of the MCP standard revision 2026-07-28. Accepted on both
  * registration shapes (`ExtensionMcpToolConfig.annotations` and, from ABI
- * 2.13.0, `HostMcpToolRegistration.annotations`) and passed to `tools/list`
+ * 2.14.0, `HostMcpToolRegistration.annotations`) and passed to `tools/list`
  * unchanged. Every tool declares all five (core's border check, cinatra#6423):
  * a tool that only reads declares `readOnlyHint: true` and
  * `destructiveHint: false`; a tool that writes declares `readOnlyHint: false`.

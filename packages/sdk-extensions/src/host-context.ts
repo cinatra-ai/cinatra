@@ -353,7 +353,7 @@ export type HostMcpToolRegistration = {
   /**
    * The five tool markings of the MCP standard (revision 2026-07-28):
    * `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint` and
-   * `openWorldHint` (ABI 2.13.0, cinatra#6423): the same type and meaning as
+   * `openWorldHint` (ABI 2.14.0, cinatra#6423): the same type and meaning as
    * `ExtensionMcpToolConfig.annotations`. The host passes them to `tools/list`
    * unchanged. Declare all five on every tool; core's border check fails a new
    * tool without them.

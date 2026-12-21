@@ -149,7 +149,6 @@
     {"item": "cinatra: dashboards_update", "issue": "cinatra#6471"},
     {"item": "cinatra: email_outreach_initial_drafts_update", "issue": "cinatra#6471"},
     {"item": "cinatra: email_outreach_recipients_update", "issue": "cinatra#6471"},
-    {"item": "cinatra: email_sender_identities_list", "issue": "cinatra#6471"},
     {"item": "cinatra: email_test_delivery_parse_action", "issue": "cinatra#6471"},
     {"item": "cinatra: email_test_delivery_run_send", "issue": "cinatra#6471"},
     {"item": "cinatra: extensions_archive", "issue": "cinatra#6471"},

@@ -1,0 +1,17 @@
+{
+  "note": "Calls of a tool handler outside core's MCP server boundary, in the folders the check scripts/audit/tool-handler-boundary-gate.mjs reads (cinatra#6474). Each entry: the file, its line when recorded (--census prints the current line), the handler (defining file#name) and the use (calls: calls a handler; hands: hands a handler map or a handler to other code). An item matches an entry by file, handler and use. The list only shrinks: against the base branch a new entry fails.",
+  "calls": [
+    {
+      "file": "packages/agents/src/mcp/client/deterministic-client.ts",
+      "line": 20,
+      "handler": "packages/agents/src/mcp/handlers.ts#createAgentsPrimitiveHandlers",
+      "use": "hands"
+    },
+    {
+      "file": "packages/agents/src/skill-actions.ts",
+      "line": 39,
+      "handler": "packages/skills/src/mcp/handlers.ts#createSkillsPrimitiveHandlers",
+      "use": "hands"
+    }
+  ]
+}

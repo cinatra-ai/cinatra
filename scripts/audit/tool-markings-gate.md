@@ -50,7 +50,7 @@ Both registration shapes of the SDK take the same type,
 - a connector MCP module: `server.registerTool(name, { ..., annotations }, handler)`
   (`ExtensionMcpToolConfig.annotations`);
 - a `register(ctx)` registration: `ctx.mcp.registerTool({ name, ..., annotations, handler })`
-  (`HostMcpToolRegistration.annotations`, SDK ABI 2.13.0).
+  (`HostMcpToolRegistration.annotations`, SDK ABI 2.14.0).
 
 Core's MCP server passes a registration's `annotations` to `tools/list`
 unchanged on both shapes; the extension replay

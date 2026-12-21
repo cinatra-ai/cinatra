@@ -6,7 +6,9 @@
  * own file). An agent's instruction text is product behaviour, so a copy must
  * not drift from its source: each step of the copy equals the source agent's
  * step at the version the copy records, except for the differences the copy
- * declares, each with its reason.
+ * declares, each with its reason. The comparison is one shared rule,
+ * packages/agents/src/embedded-copy-equality.ts: the creation review of a new
+ * agent (cinatra#6408) reads a copy of an installed agent with it too.
  *
  * WHAT A COPY IS (the stated scope of this stage). A copy is recognised ONLY by
  * its source record: a Flow object nested in a pinned agent's flow (any object
@@ -102,12 +104,28 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { ScannerError } from "../extensions/lib/conformance-rules.mjs";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
+
+// The rule itself is the product's: the creation review of a new agent
+// (cinatra#6408) reads a copy with the same functions. Loaded where the
+// TypeScript sources load (vitest), as scripts/audit/input-step-surface-gate.mjs does.
+const equality = await import("../../packages/agents/src/embedded-copy-equality.ts");
+export const {
+  DIFFERENCES_KEY,
+  differences,
+  withoutPrefix,
+  isPrefixedCopy,
+  isJsonPointer,
+  valueAt,
+  differenceDigest,
+  stepPrefix,
+  nestedFlows,
+  readDeclarations,
+  compareCopy,
+} = equality;
 
 export const GATE = "embedded-copy";
 export const ISSUE = "cinatra#6403";
@@ -115,135 +133,13 @@ export const GATE_REL = "scripts/audit/embedded-copy-gate.mjs";
 export const LIST_REL = "scripts/audit/embedded-copy-gate.recorded.json";
 export const BASE_VAR = "EMBEDDED_COPY_BASE";
 export const FLOW_REL = "cinatra/oas.json";
-export const DIFFERENCES_KEY = "embeddedDifferences";
 export const WHOLE_STEP = "(whole step)";
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const ISSUE_RE = /^(?:[a-z0-9._-]+\/)?[a-z0-9._-]+#[1-9][0-9]*$/;
 const TAG = `[${GATE}]`;
 
-const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const cinatraOf = (node) => (isPlainObject(node?.metadata) && isPlainObject(node.metadata.cinatra) ? node.metadata.cinatra : null);
-
-/** One token of a JSON Pointer. */
-const token = (key) => String(key).replaceAll("~", "~0").replaceAll("/", "~1");
-
-/**
- * The places two JSON values differ, as JSON Pointers below `at`: the first
- * place on each branch (a key on one side only, a value of another kind, an
- * array of another length, or another value). Equal values give none.
- */
-export function differences(a, b, at = "") {
-  if (isDeepStrictEqual(a, b)) return [];
-  if (isPlainObject(a) && isPlainObject(b)) {
-    const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
-    return keys.flatMap((k) => (Object.hasOwn(a, k) && Object.hasOwn(b, k) ? differences(a[k], b[k], `${at}/${token(k)}`) : [`${at}/${token(k)}`]));
-  }
-  if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) return a.flatMap((v, i) => differences(v, b[i], `${at}/${i}`));
-  return [at];
-}
-
-/**
- * The copy's value with its renamed step ids read back: an object key or a text
- * value that is EXACTLY `prefix` + a source step id becomes that id. Nothing
- * else changes: a prompt or a key that only starts with the prefix stays as it is.
- */
-export function withoutPrefix(value, prefix, stepIds) {
-  const strip = (s) => (s.startsWith(prefix) && stepIds.has(s.slice(prefix.length)) ? s.slice(prefix.length) : s);
-  if (typeof value === "string") return strip(value);
-  if (Array.isArray(value)) return value.map((v) => withoutPrefix(v, prefix, stepIds));
-  if (isPlainObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [strip(k), withoutPrefix(v, prefix, stepIds)]));
-  return value;
-}
-
-/** Whether `copySteps` (the copy's `$referenced_components`) renames every step with `prefix`. */
-export const isPrefixedCopy = (copySteps, prefix) => {
-  const keys = Object.keys(copySteps);
-  return keys.length > 0 && keys.every((k) => k.startsWith(prefix));
-};
-
-/** A JSON Pointer by RFC 6901: "" or "/"-separated tokens whose only escapes are `~0` and `~1`. */
-export const isJsonPointer = (path) => typeof path === "string" && /^(?:\/(?:[^~/]|~[01])*)*$/.test(path);
-
-/** The value at a JSON Pointer, or `undefined` when nothing stands there. */
-export function valueAt(value, pointer) {
-  if (pointer === "") return value;
-  let v = value;
-  for (const raw of pointer.slice(1).split("/")) {
-    const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
-    if (v === null || typeof v !== "object" || !Object.hasOwn(v, key)) return undefined;
-    v = v[key];
-  }
-  return v;
-}
-
-/** JSON with every object's keys sorted: one text for one value. */
-const canonical = (v) =>
-  v === undefined ? "absent" : JSON.stringify(v, (_, x) => (isPlainObject(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
-
-/** The content of one difference: the first 12 hex digits of the sha256 of both sides' values at its place. */
-export const differenceDigest = (copyValue, sourceValue) =>
-  createHash("sha256").update(`copy ${canonical(copyValue)}\nsource ${canonical(sourceValue)}`).digest("hex").slice(0, 12);
-
-/** The prefix a copy may give its steps: the source package's name without its scope, then `__`. */
-export const stepPrefix = (packageName) => `${packageName.slice(packageName.indexOf("/") + 1)}__`;
-
-/** Every Flow object below the root of `doc`, in document order. */
-export function nestedFlows(doc) {
-  const out = [];
-  const walk = (node, root) => {
-    if (Array.isArray(node)) return node.forEach((v) => walk(v, false));
-    if (!isPlainObject(node)) return;
-    if (!root && node.component_type === "Flow") out.push(node);
-    for (const v of Object.values(node)) walk(v, false);
-  };
-  walk(doc, true);
-  return out;
-}
-
-/** The copy's declared differences: `{ entries }`, or `{ problem }` when the declaration cannot be read. */
-export function readDeclarations(record) {
-  const raw = record[DIFFERENCES_KEY];
-  if (raw === undefined) return { entries: [] };
-  if (!Array.isArray(raw)) return { problem: `${DIFFERENCES_KEY} is not a list` };
-  const entries = [];
-  for (const e of raw) {
-    const what = JSON.stringify(e);
-    if (!isPlainObject(e) || typeof e.step !== "string" || e.step === "") return { problem: `a declared difference names no step: ${what}` };
-    if (!isJsonPointer(e.path)) return { problem: `a declared difference has no JSON Pointer path by RFC 6901 ("", or "/"-separated tokens whose only escapes are ~0 and ~1): ${what}` };
-    if (typeof e.reason !== "string" || e.reason.trim() === "") return { problem: `a declared difference gives no reason: ${what}` };
-    entries.push({ step: e.step, path: e.path });
-  }
-  return { entries };
-}
-
-const covers = (declared, step, path) => declared.some((d) => d.step === step && (d.path === "" || path === d.path || path.startsWith(`${d.path}/`)));
-
-/**
- * Compare one copy with its source flow. Returns `{ found, unused, steps }`:
- * `found` the undeclared differences as `{ step, path, digest }` (`path` "" for
- * a step on one side only; `digest` binds both sides' values at that place),
- * `unused` the declarations that cover no difference. Step ids are read back
- * only when the copy renames EVERY step with the prefix; an unprefixed copy is
- * compared as it stands.
- */
-export function compareCopy(copy, sourceFlow, sourcePackage, declared) {
-  const prefix = stepPrefix(sourcePackage);
-  const rawCopySteps = isPlainObject(copy.$referenced_components) ? copy.$referenced_components : {};
-  const sourceSteps = isPlainObject(sourceFlow?.$referenced_components) ? sourceFlow.$referenced_components : {};
-  // The step ids a prefixed copy renames: the source's and the copy's own (a step it adds).
-  const ids = new Set([...Object.keys(sourceSteps), ...Object.keys(rawCopySteps).map((k) => k.slice(prefix.length))]);
-  const copySteps = isPrefixedCopy(rawCopySteps, prefix) ? withoutPrefix(rawCopySteps, prefix, ids) : rawCopySteps;
-  const all = [];
-  for (const step of [...new Set([...Object.keys(copySteps), ...Object.keys(sourceSteps)])].sort()) {
-    const both = Object.hasOwn(copySteps, step) && Object.hasOwn(sourceSteps, step);
-    const paths = both ? differences(copySteps[step], sourceSteps[step]) : [""];
-    for (const path of paths) all.push({ step, path, digest: differenceDigest(valueAt(copySteps[step], path), valueAt(sourceSteps[step], path)) });
-  }
-  const found = all.filter((d) => !covers(declared, d.step, d.path));
-  const unused = declared.filter((d) => !all.some((x) => covers([d], x.step, x.path)));
-  return { found, unused, steps: Object.keys(sourceSteps).length };
-}
+const { isPlainObject, cinatraOf } = equality;
 
 function requiredNames(root) {
   try {
