@@ -22,15 +22,19 @@ import { beforeAll, describe, expect, it } from "vitest";
 // the fix (red-first-gate) instead of failing to load.
 let chartColorFindings;
 let findChartColors;
+let findPackSelectors;
 let findThemeNames;
 let isPackAware;
+let packSelectorFindings;
 let themeNameFindings;
 let loadError;
 
 beforeAll(async () => {
   try {
     ({ chartColorFindings, findChartColors } = await import("../scan-chart-colors.mjs"));
-    ({ findThemeNames, isPackAware, themeNameFindings } = await import("../scan-theme-names.mjs"));
+    ({ findPackSelectors, findThemeNames, isPackAware, packSelectorFindings, themeNameFindings } = await import(
+      "../scan-theme-names.mjs"
+    ));
   } catch (err) {
     loadError = err;
   }
@@ -81,6 +85,48 @@ describe("no component names a pack", () => {
       findings.map((f) => `${f.file}:${f.line} ${f.literal}`),
       "a component names a pack; a component reads tokens and never tests a pack name (cinatra#5614)",
     ).toEqual([]);
+  });
+});
+
+describe("no stylesheet outside the retro stylesheet names a pack in a rule that draws (cinatra#5875)", () => {
+  it("finds a rule that names a pack and draws, at the top and in a layer, with its line", () => {
+    const css = [
+      `/* [data-theme="retro"] in a comment */`,
+      `[data-theme="retro"] [data-slot="card"] {`,
+      `  border-radius: 12px;`,
+      `}`,
+      `@layer base {`,
+      `  :root:not([data-theme="retro"]) .divider-etched,`,
+      `  .divider-etched-after::after {`,
+      `    height: 1px;`,
+      `  }`,
+      `}`,
+    ].join("\n");
+    expect(findPackSelectors(css).map((f) => f.line)).toEqual([2, 6]);
+  });
+  it("does not count a token block, a rule without a pack name or a comment", () => {
+    const css = [
+      `:root[data-theme="retro"]:not([data-mode="dark"]),`,
+      `.cinatra {`,
+      `  --primary: #364e81;`,
+      `  --dc-primary-rgb: 54, 78, 129;`,
+      `}`,
+      `.divider-etched { height: var(--divider-size, 1px); }`,
+      `/* :where([data-theme="retro"]) input { box-shadow: none; } */`,
+    ].join("\n");
+    expect(findPackSelectors(css)).toEqual([]);
+  });
+  it("finds none in the working tree: the retro stylesheet holds every such rule", () => {
+    const findings = packSelectorFindings(REPO_ROOT);
+    expect(
+      findings.map((f) => `${f.file}:${f.line} ${f.selector}`),
+      "a stylesheet names a pack in a rule that draws; move it into packages/design/src/retro.css or read a token",
+    ).toEqual([]);
+  });
+  it("the command line passes and counts the rules in its JSON report", () => {
+    const out = run("scripts/design/scan-theme-names.mjs", "--json");
+    expect(out.status).toBe(0);
+    expect(JSON.parse(out.out).ruleCount).toBe(0);
   });
 });
 

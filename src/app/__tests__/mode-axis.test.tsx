@@ -295,3 +295,59 @@ describe("the dark variant reads the mode", () => {
     expect(css).toMatch(/:root\[data-theme="neutral"\]\[data-mode="dark"\],\s*:root:not\(\[data-theme="retro"\]\)\[data-mode="dark"\],\s*:root:not\(\[data-theme="retro"\]\) \[data-mode="dark"\]\s*\{\s*--dc-primary-rgb:/);
   });
 });
+
+describe("the structure of a pack is a token or a rule of the retro stylesheet, never a pack test of the host (cinatra#5875)", () => {
+  const css = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+
+  /** Each rule of a stylesheet: its selector and its declarations, nested rules flattened. */
+  function rulesOf(text: string): { selector: string; body: string }[] {
+    return [...text.matchAll(/([^{};]+)\{([^{}]*)\}/g)].map((m) => ({
+      selector: m[1]!.trim().replace(/\s+/g, " "),
+      body: m[2]!.trim(),
+    }));
+  }
+  const drawsAnything = (body: string) =>
+    body
+      .split(";")
+      .map((line) => line.split(":")[0]!.trim())
+      .filter(Boolean)
+      .some((name) => !name.startsWith("--"));
+
+  it("the host stylesheet and the utilities of the design package name no pack", () => {
+    for (const rel of ["src/app/globals.css", "packages/design/src/utilities.css"]) {
+      const named = rulesOf(css(rel)).filter((rule) => rule.selector.includes("data-theme"));
+      expect(named.map((rule) => rule.selector), `${rel} tests the pack name`).toEqual([]);
+    }
+  });
+
+  it("a rule of the token source or the dashboards that names a pack is a token block: it sets custom properties only", () => {
+    for (const rel of ["packages/design/src/tokens.css", "packages/dashboards/src/components/dashboard-theme.css"]) {
+      const named = rulesOf(css(rel)).filter((rule) => rule.selector.includes("data-theme"));
+      expect(named.length, `${rel} holds its pack blocks`).toBeGreaterThan(0);
+      const drawing = named.filter((rule) => drawsAnything(rule.body)).map((rule) => rule.selector);
+      expect(drawing, `${rel} draws under a pack name`).toEqual([]);
+    }
+  });
+
+  it("the divider keys are a value of the pack, on both modes: the PACK rule of the retro stylesheet names no mode", () => {
+    // `divider-style: etched` in the retro pack; the default pack reads the
+    // stock hairline from the fallbacks of the divider rule.
+    const pack = rulesOf(css("packages/design/src/retro.css")).find((rule) => rule.selector === '[data-theme="retro"]');
+    expect(pack, "the PACK rule of the retro stylesheet").toBeDefined();
+    for (const key of ["--divider-size", "--divider-ground", "--divider-image"]) {
+      expect(pack!.body, `the retro pack sets ${key}`).toContain(`${key}:`);
+    }
+    expect(pack!.selector).not.toContain("data-mode");
+  });
+
+  it("the retro typography of light mode keeps its mode scope in the retro stylesheet", () => {
+    // The heading face and the sidebar brand held in light mode only in the
+    // host; the HOST rules of the retro stylesheet keep that scope.
+    const LIGHT = ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
+    const selectors = rulesOf(css("packages/design/src/retro.css")).map((rule) => rule.selector);
+    for (const target of ["h2", "h3", ".sidebar-brand"]) {
+      const part = `${LIGHT} ${target}`;
+      expect(selectors.some((selector) => selector === part || selector.endsWith(`, ${part}`) || selector.includes(`${part},`)), part).toBe(true);
+    }
+  });
+});
