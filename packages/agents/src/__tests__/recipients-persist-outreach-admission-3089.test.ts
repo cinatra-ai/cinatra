@@ -289,10 +289,11 @@ describe("the generated binding map no longer carries a recipient-selection reci
 });
 
 describe("the recipient selection agent writes its exclusions through objects_update, read from its pinned flow", () => {
-  const flowPath = path.resolve(
-    __dirname,
-    "../../../../extensions/cinatra-ai/email-recipient-selection-agent/cinatra/oas.json",
-  );
+  // The pack is read by the kind of its result binding, not by name (a core test does not name a pinned pack, cinatra#4531).
+  const resultBinding = GENERATED_FIELD_RENDERER_BINDINGS.find((b) => b.kind === "campaign-recipients-review");
+  if (!resultBinding) throw new Error("no bundled binding of the campaign recipients review kind");
+  const packDir = resultBinding.id.split(":")[0]!.replace(/^@/, "");
+  const flowPath = path.resolve(__dirname, "../../../../extensions", packDir, "cinatra/oas.json");
   const flow = JSON.parse(fs.readFileSync(flowPath, "utf8")) as {
     $referenced_components: Record<string, { component_type: string; data?: { tool?: string; input?: Record<string, unknown> } }>;
     control_flow_connections: Array<{
