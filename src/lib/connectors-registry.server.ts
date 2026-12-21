@@ -13,6 +13,7 @@ import {
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import {
   asConnectorVendorKey,
+  type ConnectorReadinessProvider,
   type ConnectorVendorKey,
   type ConnectorVendorIdentity,
 } from "@cinatra-ai/sdk-extensions";
@@ -24,6 +25,7 @@ import {
   type InstallRowForPick,
 } from "@/lib/extension-install-resolution";
 import { readInstalledExtensionsByPackageName } from "@cinatra-ai/extensions/canonical-store";
+import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import type { ActorContext } from "@/lib/authz/actor-context";
 
 export type ConnectorDescriptor = (typeof CONNECTOR_DESCRIPTORS)[number];
@@ -241,22 +243,107 @@ const DEFAULT_PROBE: ConnectorReadinessProbe = async () => ({
   connected: false,
 });
 
+/**
+ * The SDK capability a connector registers to state its own readiness
+ * (`ConnectorReadinessProvider`, SDK ABI 2.13.0). The connector registers it
+ * from its `register(ctx)` through `ctx.capabilities` under its own package
+ * name; core finds it by that name and names no connector.
+ */
+export const CONNECTOR_READINESS_CAPABILITY_ID = "connector-readiness";
+
+function isConnectorReadinessProvider(impl: unknown): impl is ConnectorReadinessProvider {
+  return (
+    typeof impl === "object" &&
+    impl !== null &&
+    typeof (impl as { read?: unknown }).read === "function"
+  );
+}
+
+/** The provider value as core trusts it: `connected` a boolean, a label a
+ *  string or absent. Any other field is dropped. `null` = malformed. */
+function toConnectorReadiness(value: unknown): ConnectorReadiness | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { connected, connectedLabel } = value as {
+    connected?: unknown;
+    connectedLabel?: unknown;
+  };
+  if (typeof connected !== "boolean") return null;
+  if (connectedLabel !== undefined && typeof connectedLabel !== "string") return null;
+  return connectedLabel === undefined ? { connected } : { connected, connectedLabel };
+}
+
+/**
+ * The `connector-readiness` provider the connector itself registered, as a
+ * probe, or `null` when it registered none. FAIL-CLOSED: a provider without a
+ * `read` function, a `read` that throws or rejects, and a malformed answer all
+ * read "not connected". The log names the package and the error NAME only,
+ * never the error message or the answer (a provider may put a secret there).
+ */
+function capabilityReadinessProbe(packageId: string): ConnectorReadinessProbe | null {
+  const provider = resolveCapabilityProviders(CONNECTOR_READINESS_CAPABILITY_ID).find(
+    (candidate) => candidate.packageName === packageId,
+  );
+  if (!provider) return null;
+  const impl = provider.impl;
+  return async (ctx) => {
+    if (!isConnectorReadinessProvider(impl)) {
+      console.warn(
+        "[connectors-registry] connector-readiness provider of \"%s\" has no read function " +
+          "(reading not connected)",
+        packageId,
+      );
+      return { connected: false };
+    }
+    let answer: unknown;
+    try {
+      answer = await impl.read({ userId: ctx.userId });
+    } catch (err) {
+      console.warn(
+        "[connectors-registry] connector-readiness provider of \"%s\" failed " +
+          "(reading not connected):",
+        packageId,
+        err instanceof Error ? err.name : typeof err,
+      );
+      return { connected: false };
+    }
+    const readiness = toConnectorReadiness(answer);
+    if (!readiness) {
+      console.warn(
+        "[connectors-registry] connector-readiness provider of \"%s\" returned a malformed " +
+          "value (reading not connected)",
+        packageId,
+      );
+      return { connected: false };
+    }
+    return readiness;
+  };
+}
+
+/**
+ * The readiness probe for a connector. A connector that registered a
+ * `connector-readiness` provider is read through it; a connector without one
+ * keeps its built-in probe where one exists, else "not connected".
+ */
 export function getConnectorReadinessProbe(
   packageId: string,
 ): ConnectorReadinessProbe {
-  return READINESS_PROBES[packageId] ?? DEFAULT_PROBE;
+  return capabilityReadinessProbe(packageId) ?? READINESS_PROBES[packageId] ?? DEFAULT_PROBE;
 }
 
 /**
  * Whether the host has an ACTUAL registered readiness probe for this connector
- * (cinatra#3214). `getConnectorReadinessProbe` cannot answer this: it fail-softs
+ * (cinatra#3214): a `connector-readiness` provider the connector registered,
+ * or a built-in probe. `getConnectorReadinessProbe` cannot answer this: it fail-softs
  * to `DEFAULT_PROBE`, which always reads "not connected". The setup page uses it
  * to decide whether the Connection status card gets a re-check road at all - a
  * connector with no registered probe gets Check in the drawing's disabled
  * treatment instead of a control that can only ever repeat "Disconnected".
  */
 export function hasConnectorReadinessProbe(packageId: string): boolean {
-  return Object.prototype.hasOwnProperty.call(READINESS_PROBES, packageId);
+  return (
+    capabilityReadinessProbe(packageId) !== null ||
+    Object.prototype.hasOwnProperty.call(READINESS_PROBES, packageId)
+  );
 }
 
 /**
