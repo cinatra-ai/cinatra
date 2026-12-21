@@ -211,6 +211,28 @@ const shippedMock = vi.hoisted(() => ({
 }));
 vi.mock("../install-from-package", () => shippedMock);
 
+// cinatra#6408 — the host places the steps of each named agent from its
+// installed package; here the installed flow of an installed agent is a
+// fixture (embedded-agent-copy-6408.test.ts reads a real package folder).
+const installedFlowMock = vi.hoisted(() => ({ flows: new Map<string, Record<string, unknown>>() }));
+vi.mock("../embedded-agent-copy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../embedded-agent-copy")>()),
+  installedAgentFlowReader: () => async (packageName: string) => {
+    const trust = agentTrustMock.states.get(packageName);
+    if (trust?.state !== "installed-trusted") return null;
+    return {
+      packageName,
+      version: trust.version ?? "0.0.0",
+      flow: installedFlowMock.flows.get(packageName) ?? {
+        component_type: "Flow",
+        id: "installed",
+        name: "installed",
+        $referenced_components: { start: { component_type: "StartNode", id: "start", name: "start" } },
+      },
+    };
+  },
+}));
+
 
 import {
   handleAgentCreationRequestPropose,
@@ -562,5 +584,109 @@ describe("the source tools' private publish returns the install guard's refusal 
     expect(agentDependencyRefusalOf(guard)).toEqual({ error: guard.message, code: "AGENT_DEPENDENCY_NOT_INSTALLED" });
     expect(agentDependencyRefusalOf(Object.assign(new Error("other"), { code: "INSTALLED_VERSION_CONFLICT" }))).toBeNull();
     expect(agentDependencyRefusalOf("AGENT_DEPENDENCY_NOT_INSTALLED")).toBeNull();
+  });
+});
+
+describe("the host places the steps of the agents a proposal uses (cinatra#6408)", () => {
+  it("the saved proposal and its review carry the host's copy, with the agent and version recorded", async () => {
+    const input = proposal({ subflows: [MARKET_AGENT], agentDeps: [MARKET_AGENT] });
+    const out = await propose(input);
+    expect(out.error).toBeUndefined();
+    const saved = (storeMock.createAgentCreationRequest.mock.calls[0] as unknown[])[0] as {
+      proposalSnapshot: { oas: { nodes: Array<Record<string, unknown>>; $referenced_components: Record<string, Record<string, unknown>> } };
+    };
+    const copy = saved.proposalSnapshot.oas.$referenced_components["step_0-flow"]!;
+    expect(copy.metadata).toEqual({ cinatra: { packageName: MARKET_AGENT, packageVersion: "1.1.0" } });
+    expect(Object.keys(copy.$referenced_components as object)).toEqual(["summary-agent__start"]);
+    // The proposal as given is not changed; the review reads the flow as saved.
+    expect((input.oas as { $referenced_components?: unknown }).$referenced_components).toBeUndefined();
+    const { handleAgentCreationReview } = await import("../agent-creation-review");
+    const call = vi.mocked(handleAgentCreationReview).mock.calls[0] as unknown as [
+      { input: { oasJson: string } },
+      string,
+      { readInstalledAgentFlow?: unknown },
+    ];
+    expect(JSON.parse(call[0].input.oasJson)).toEqual(saved.proposalSnapshot.oas);
+    expect(call[1]).toBe("agent");
+    expect(typeof call[2].readInstalledAgentFlow).toBe("function");
+  });
+
+  it("the agents the placed steps name are checked as installed, through the real placement, and need no dependency of the new agent", async () => {
+    // The installed helper's own flow uses the marketplace agent in a subflow.
+    installedFlowMock.flows.set(LOCAL_AGENT, {
+      component_type: "Flow",
+      id: "helper",
+      name: "helper",
+      $referenced_components: { inner: subflowTo(MARKET_AGENT, "inner") },
+    });
+    try {
+      const input = proposal({ subflows: [LOCAL_AGENT], agentDeps: [LOCAL_AGENT] });
+      expect((await propose(input)).error).toBeUndefined();
+      expect(storeMock.createAgentCreationRequest).toHaveBeenCalledTimes(1);
+      agentTrustMock.states.delete(MARKET_AGENT);
+      const refused = await propose(input);
+      expect(refused.code).toBe("proposal_names_unavailable_agent");
+      expect(refused.agents?.map((a) => a.packageName)).toEqual([MARKET_AGENT]);
+      expect(storeMock.createAgentCreationRequest).toHaveBeenCalledTimes(1);
+    } finally {
+      installedFlowMock.flows.delete(LOCAL_AGENT);
+    }
+  });
+});
+
+describe("the approval reads a copy the review left out again (cinatra#6408)", () => {
+  const approve = () =>
+    handleAgentCreationRequestDecide(
+      req(
+        "agent_creation_request_decide",
+        { id: "req-1", decision: "approve", expectedSnapshotHash: "fakehash", accessTarget: { level: "organization", id: "org-1" } },
+        ADMIN,
+      ),
+    ) as Promise<{ error?: string; code?: string; request?: unknown }>;
+
+  /** A proposal saved through the real placement, with a review that left its copy out as unchanged. */
+  async function reviewedRow() {
+    const input = proposal({ subflows: [LOCAL_AGENT], agentDeps: [LOCAL_AGENT] });
+    expect((await propose(input)).error).toBeUndefined();
+    const saved = (storeMock.createAgentCreationRequest.mock.calls[0] as unknown[])[0] as {
+      proposalSnapshot: { oas: unknown; packageJson: unknown; skillMd: null };
+    };
+    // What the approval does is read from here on.
+    publisherMock.publishAgentPackageFromGitDir.mockClear();
+    pipelineMock.installExtensionWithDependencies.mockClear();
+    storeMock.decideAgentCreationRequestCas.mockClear();
+    return savedRow(input, {
+      authorId: "user-other",
+      proposalSnapshot: saved.proposalSnapshot,
+      reviewReport: {
+        ...CLEAN_REPORT,
+        embeddedCopies: [
+          { copyId: "step_0-flow", packageName: LOCAL_AGENT, recordedVersion: "1.0.0", installedVersion: "1.0.0", state: "unchanged" },
+        ],
+      },
+    });
+  }
+
+  it("refuses when the installed agent moved to another version after the review: nothing is decided or published", async () => {
+    storeMock.readAgentCreationRequestById.mockReturnValue(await reviewedRow());
+    agentTrustMock.states.set(LOCAL_AGENT, { state: "installed-trusted", version: "1.2.0", tier: "trusted-bootstrap" });
+    const out = await approve();
+    expect(out.code).toBe("proposal_copy_changed_since_review");
+    expect(out.error).toContain("reviewed again");
+    expect(out.error).toContain(LOCAL_AGENT);
+    expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+    expect(publisherMock.publishAgentPackageFromGitDir).not.toHaveBeenCalled();
+    expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+  });
+
+  it("approves when the copy still equals the agent installed at the version the review read", async () => {
+    const row = await reviewedRow();
+    storeMock.readAgentCreationRequestById.mockReturnValue(row);
+    storeMock.decideAgentCreationRequestCas.mockReturnValue({ ...row, status: "approved" });
+    storeMock.markAgentCreationRequestPublished.mockReturnValue({ id: "req-1", status: "published" });
+    const out = await approve();
+    expect(out.code).toBeUndefined();
+    expect(out.error).toBeUndefined();
+    expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalled();
   });
 });

@@ -43,6 +43,13 @@ import {
   resolveInstanceVendorSegment,
   stripLegacyOasCinatraKeys,
 } from "./agent-source-paths";
+import {
+  copiesChangedSinceReview,
+  installedAgentFlowReader,
+  isEmbeddedCopy,
+  placeInstalledAgentCopies,
+  type PlacementRefusal,
+} from "../embedded-agent-copy";
 
 // ---------------------------------------------------------------------------
 // Agent-Creation Approval Workflow — MCP primitive handlers.
@@ -88,15 +95,18 @@ function instructionBodyOf(skillText: string | null | undefined): string {
   return body === "# SKILL" ? "" : body;
 }
 
-function collectAgentComponents(node: unknown, out: Record<string, unknown>[]): void {
+// The model steps of the agent's OWN steps: a copy of an installed agent's
+// steps (cinatra#6408) carries that agent's instructions, not this one's.
+function collectAgentComponents(node: unknown, out: Record<string, unknown>[], root = true): void {
   if (Array.isArray(node)) {
-    for (const item of node) collectAgentComponents(item, out);
+    for (const item of node) collectAgentComponents(item, out, false);
     return;
   }
   if (!node || typeof node !== "object") return;
+  if (!root && isEmbeddedCopy(node)) return;
   const record = node as Record<string, unknown>;
   if (record.component_type === "Agent") out.push(record);
-  for (const value of Object.values(record)) collectAgentComponents(value, out);
+  for (const value of Object.values(record)) collectAgentComponents(value, out, false);
 }
 
 /**
@@ -254,6 +264,17 @@ export async function handleAgentCreationRequestPropose(
     ...snapshot, orgId, stage: "proposal", viewer: { userId, admin: isPlatformAdminActor(req.actor) },
   });
   if (namedRefusal) return namedRefusal;
+  // cinatra#6408 — the host places the steps of each installed agent the flow
+  // uses, from the installed package at its installed version.
+  const copies = await placeInstalledAgentCopies(snapshot.oas, installedAgentFlowReader(orgId));
+  if (!copies.ok) return placementRefusalOf(copies);
+  snapshot.oas = copies.oas as Record<string, unknown>;
+  // The agents the placed steps name are asked the same question: each must be
+  // installed here and approved.
+  const placedNamed = copies.placed.length === 0 ? null : await refuseUnavailableNamedAgents({
+    ...snapshot, orgId, stage: "proposal", viewer: { userId, admin: isPlatformAdminActor(req.actor) },
+  });
+  if (placedNamed) return placedNamed;
   // cinatra#6316 — refused before anything is saved when the skill text has no
   // unambiguous place in the flow.
   const placement = placeSkillTextIntoFlow(snapshot.oas, snapshot.skillMd);
@@ -298,7 +319,8 @@ export async function handleAgentCreationRequestPropose(
       primitiveName: "agent_creation_review",
       input: {
         // agent_creation_review expects oasJson as a STRING (not a parsed object).
-        oasJson: JSON.stringify(input.oas),
+        // The flow as saved: with the copies the host placed (cinatra#6408).
+        oasJson: JSON.stringify(snapshot.oas),
         packageJson:
           typeof input.packageJson === "string"
             ? input.packageJson
@@ -309,7 +331,7 @@ export async function handleAgentCreationRequestPropose(
       actor: req.actor as Record<string, unknown>,
       mode: "deterministic",
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    } as any)) as Record<string, unknown>;
+    } as any, "agent", { readInstalledAgentFlow: installedAgentFlowReader(orgId) })) as Record<string, unknown>;
     reviewReport = { ...reviewResult, ...(collisionWarning ? { collisionWarning } : {}) };
   } catch (err) {
     // Non-fatal — admins can still decide on the proposal; surface the failure.
@@ -459,6 +481,15 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
     packageJson: input.packageVersion ? { ...basePackageJson, version: input.packageVersion } : basePackageJson,
     skillMd: input.skillMd ?? cur.proposalSnapshot.skillMd,
   };
+  // cinatra#6408 — the host places the steps of each installed agent the edited flow uses.
+  const editCopies = await placeInstalledAgentCopies(newSnapshot.oas, installedAgentFlowReader(orgId));
+  if (!editCopies.ok) return placementRefusalOf(editCopies);
+  newSnapshot.oas = editCopies.oas as Record<string, unknown>;
+  const editPlacedNamed = editCopies.placed.length === 0 ? null : await refuseUnavailableNamedAgents({
+    oas: newSnapshot.oas, packageJson: newSnapshot.packageJson, orgId, stage: "proposal",
+    viewer: { userId, admin: isPlatformAdminActor(req.actor) },
+  });
+  if (editPlacedNamed) return editPlacedNamed;
   const editPlacement = placeSkillTextIntoFlow(newSnapshot.oas, newSnapshot.skillMd);
   if (!editPlacement.ok) return { error: editPlacement.error, code: editPlacement.code };
   // cinatra#6318 — only a rejected request can be edited: refused before its
@@ -493,7 +524,7 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
       actor: req.actor as Record<string, unknown>,
       mode: "deterministic",
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    } as any)) as unknown;
+    } as any, "agent", { readInstalledAgentFlow: installedAgentFlowReader(orgId) })) as unknown;
   } catch {
     editReviewReport = { reviewError: "edit-time review failed; admin should decide based on the snapshot." };
   }
@@ -1156,6 +1187,24 @@ async function approveAndPublishCreationRequest(input: {
       })
     : null;
   if (named) return named;
+  // cinatra#6408 — a copy the review left out as unchanged must still equal the
+  // agent installed here at the version it records; otherwise its steps were
+  // never reviewed against what is installed now, and the proposal is reviewed again.
+  if (cur.status === "proposed") {
+    const changed = await copiesChangedSinceReview(cur.proposalSnapshot.oas, cur.reviewReport, installedAgentFlowReader(orgId));
+    if (changed.length > 0) {
+      return {
+        code: PROPOSAL_COPY_CHANGED_SINCE_REVIEW,
+        agents: changed.map((c) => ({ packageName: c.packageName, reason: c.reason })),
+        error:
+          "This agent cannot be approved: its review left out the steps of " +
+          changed.map((c) => `${c.packageName} (${c.reason})`).join(", ") +
+          " as an unchanged copy of the installed agent, and that is no longer true. The proposal has to be reviewed " +
+          "again: reject it with a reason; the author can then edit and resubmit it, which places the steps again " +
+          "and runs the review. Nothing was decided and nothing was installed.",
+      };
+    }
+  }
   // cinatra#6316 — a proposal saved before this rule whose skill text has no
   // place in its flow is refused here, before the approval is recorded.
   const placement = placeSkillTextIntoFlow(cur.proposalSnapshot.oas, cur.proposalSnapshot.skillMd);
@@ -2031,6 +2080,7 @@ export async function installPublishedAgentThroughPipeline(input: {
 export const PROPOSAL_NAMES_UNAVAILABLE_AGENT = "proposal_names_unavailable_agent" as const;
 export const PROPOSAL_AGENT_LISTS_DISAGREE = "proposal_agent_lists_disagree" as const;
 export const PROPOSAL_DEPENDENCIES_INVALID = "proposal_dependencies_invalid" as const;
+export const PROPOSAL_COPY_CHANGED_SINCE_REVIEW = "proposal_copy_changed_since_review" as const;
 
 export type NamedAgentRefusal = {
   error: string;
@@ -2051,18 +2101,25 @@ export type NamedAgentDeps = {
   parseEdges: (packageJson: unknown) => Promise<Array<{ packageName: string; kind?: string }>>;
 };
 
-function collectFlowNames(node: unknown, out: Set<string>): void {
+/**
+ * The agents a flow's subflows name. `own` collects the new agent's own steps
+ * only: a copy of an installed agent's steps (a Flow below the root that
+ * records its source, cinatra#6408) names that agent's subflows, not this
+ * agent's. Without `own`, the names inside copies are collected too.
+ */
+function collectFlowNames(node: unknown, out: Set<string>, own = false, root = true): void {
   if (Array.isArray(node)) {
-    for (const item of node) collectFlowNames(item, out);
+    for (const item of node) collectFlowNames(item, out, own, false);
     return;
   }
   if (!node || typeof node !== "object") return;
+  if (own && !root && isEmbeddedCopy(node)) return;
   const record = node as Record<string, unknown>;
   if (record.component_type === "FlowNode" || record.component_type === "A2AAgent") {
     const cinatra = (record.metadata as { cinatra?: { packageName?: unknown } } | undefined)?.cinatra;
     if (typeof cinatra?.packageName === "string" && cinatra.packageName.trim() !== "") out.add(cinatra.packageName);
   }
-  for (const value of Object.values(record)) collectFlowNames(value, out);
+  for (const value of Object.values(record)) collectFlowNames(value, out, own, false);
 }
 
 function cinatraBlockOf(packageJson: unknown): Record<string, unknown> | null {
@@ -2084,9 +2141,11 @@ export async function namedAgentsOf(
   oas: unknown,
   packageJson: unknown,
   parseEdges: NamedAgentDeps["parseEdges"],
-): Promise<{ subflows: string[]; dependencies: string[] }> {
+): Promise<{ subflows: string[]; dependencies: string[]; inCopies: string[] }> {
   const flow = new Set<string>();
-  collectFlowNames(oas, flow);
+  collectFlowNames(oas, flow, true);
+  const everywhere = new Set<string>();
+  collectFlowNames(oas, everywhere);
   const cinatra = cinatraBlockOf(packageJson);
   const declares = cinatra !== null && (cinatra.dependencies !== undefined || cinatra.agentDependencies !== undefined);
   const dependencies = new Set<string>();
@@ -2099,7 +2158,11 @@ export async function namedAgentsOf(
       if (edge.kind === "agent" || legacyNames.includes(edge.packageName)) dependencies.add(edge.packageName);
     }
   }
-  return { subflows: [...flow].sort(), dependencies: [...dependencies].sort() };
+  return {
+    subflows: [...flow].sort(),
+    dependencies: [...dependencies].sort(),
+    inCopies: [...everywhere].filter((n) => !flow.has(n)).sort(),
+  };
 }
 
 async function defaultNamedAgentDeps(): Promise<NamedAgentDeps> {
@@ -2186,7 +2249,7 @@ export async function refuseUnavailableNamedAgents(input: {
     return null;
   }
   const deps = input.deps ?? (await defaultNamedAgentDeps());
-  let named: { subflows: string[]; dependencies: string[] };
+  let named: { subflows: string[]; dependencies: string[]; inCopies: string[] };
   try {
     named = await namedAgentsOf(input.oas, input.packageJson, deps.parseEdges);
   } catch (err) {
@@ -2197,7 +2260,9 @@ export async function refuseUnavailableNamedAgents(input: {
         `(${err instanceof Error ? err.message : String(err)}).${after}`,
     };
   }
-  const all = [...new Set([...named.subflows, ...named.dependencies])].sort();
+  // The agents the copies of installed agents name are checked too; only the
+  // new agent's own subflows have to agree with its declared dependencies.
+  const all = [...new Set([...named.subflows, ...named.dependencies, ...named.inCopies])].sort();
   if (all.length === 0) return null;
 
   let proposals: Array<{ names: string[]; status: string; authorId: string }> = [];
@@ -2268,4 +2333,10 @@ export async function refuseUnavailableNamedAgents(input: {
     };
   }
   return null;
+}
+
+/** The answer of a proposal whose installed agents' steps the host cannot place (cinatra#6408). */
+function placementRefusalOf(refusal: PlacementRefusal): PlacementRefusal {
+  console.warn(`[agent_creation_request] proposal refused, ${refusal.code}: ${refusal.agents.map((a) => `${a.packageName}: ${a.reason}`).join("; ")}`);
+  return { error: refusal.error, code: refusal.code, agents: refusal.agents };
 }
