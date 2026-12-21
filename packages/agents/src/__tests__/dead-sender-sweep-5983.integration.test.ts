@@ -176,7 +176,15 @@ describe.skipIf(!HAS_DB)("cinatra#5983 the dead-sender sweep (real database)", (
     expect(asked).toHaveBeenLastCalledWith(id, taskOf(id));
     const row = await runRow(id);
     expect(row).toMatchObject({ status: "failed", error: sweep.DEAD_SEND_REASON.notFinal, token: null, phase: null, alive: null });
+    expect(row.error).toBe(
+      "Cinatra could not confirm that your answer reached the flow or what the flow did with it, so the run was ended. " +
+        "Start it again.",
+    );
     expect(row.error).not.toMatch(/task-gate|ctx-5983|tok|http|run-/);
+    // Nothing was sent on this road: no reason may claim a send, a stopped process or a publish.
+    for (const reason of Object.values(sweep.DEAD_SEND_REASON)) {
+      expect(reason).not.toMatch(/was sent|stopped|publish/i);
+    }
   });
 
   it("a send that fails after the person's answer: the sender's settle hands the run to the next pass, without a person acting", async () => {
@@ -190,6 +198,28 @@ describe.skipIf(!HAS_DB)("cinatra#5983 the dead-sender sweep (real database)", (
     // The flow runtime no longer knows the task the run waits at: the run ends failed with that reason.
     expect(await pass({ kind: "unknown" }, [id])).toEqual(["failed"]);
     expect(await runRow(id)).toMatchObject({ status: "failed", error: sweep.DEAD_SEND_REASON.unknown, token: null, alive: null });
+  });
+
+  it("two sweeps at once: one takes the run and ends it, the other skips it", async () => {
+    const id = await seedWaitingRun();
+    const token = await claimAndFence(id, true);
+    await ageAliveTime(id);
+    const [candidate] = (await sweep.listDeadSends(500)).filter((c) => c.runId === id);
+    expect(candidate).toEqual({ runId: id, orgId: ORG, token });
+    const ask = vi.fn(async () => ({ kind: "unknown" as const }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let outcomes: string[];
+    try {
+      outcomes = await Promise.all([
+        sweep.endDeadSend(candidate!, SESSION, { askRuntime: ask as never }),
+        sweep.endDeadSend(candidate!, SESSION, { askRuntime: ask as never }),
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+    expect([...outcomes].sort()).toEqual(["alive", "failed"]);
+    expect(ask, "only the sweep that took the run asks the runtime").toHaveBeenCalledTimes(1);
+    expect(await runRow(id)).toMatchObject({ status: "failed", error: sweep.DEAD_SEND_REASON.unknown, token: null });
   });
 
   it("a send whose runtime cannot be asked ends with that reason", async () => {

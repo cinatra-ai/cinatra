@@ -40,17 +40,20 @@ const SWEEP_BATCH_LIMIT = 25;
 /** How long one question to the flow runtime may take. */
 const RUNTIME_ASK_TIMEOUT_MS = 30_000;
 
-/** The reasons a person reads on the run. They name no task, token or address. */
+/** The reasons a person reads on the run. They say only what the sweep knows on every road that reaches it: the
+ *  answer may never have been sent (a stop between the fence and the send, a refused connection), may have been sent
+ *  and its reply lost, or may have been handled in part. So they never say that the answer was or was not sent, that
+ *  the sending process stopped, or that anything was or was not published. They name no task, token or address. */
 export const DEAD_SEND_REASON = {
   unknown:
-    "The answer was sent to the flow runtime, but the process that sent it stopped before the reply came back, and the " +
-    "flow runtime no longer knows this run's step (it may have restarted). The run was ended. Start it again.",
+    "Cinatra could not confirm that your answer reached the flow, and the flow no longer knows this step of the run " +
+    "(its runtime may have restarted), so the run was ended. Start it again.",
   notFinal:
-    "The answer was sent to the flow runtime, but the process that sent it stopped before the reply came back, so " +
-    "what the run did after the answer is not known. The run was ended. Start it again.",
+    "Cinatra could not confirm that your answer reached the flow or what the flow did with it, so the run was ended. " +
+    "Start it again.",
   unreachable:
-    "The answer was sent to the flow runtime, but the process that sent it stopped before the reply came back, and " +
-    "the flow runtime could not be asked what happened. The run was ended. Start it again.",
+    "Cinatra could not confirm that your answer reached the flow, and the flow could not be asked, so the run was " +
+    "ended. Start it again.",
 } as const;
 
 /** What the flow runtime says about the task a run waits at. */
