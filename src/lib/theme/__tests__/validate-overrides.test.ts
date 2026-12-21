@@ -10,8 +10,10 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { contrastAgainst } from "@/lib/color-contrast";
+import packMap from "../../../../scripts/design/pack-map.json";
 import { emptyOperatorTheme } from "../operator-theme";
-import { PINNED_TOKEN_NAMES, RAW_TOKEN_NAMES, tokenKind } from "../theme-pack-values";
+import { PINNED_TOKEN_NAMES, RAW_TOKEN_NAMES, packValues, resolveTokenValue, tokenKind } from "../theme-pack-values";
 import {
   FLOOR_ROLES,
   TEXT_CONTRAST_FLOOR,
@@ -361,6 +363,86 @@ describe("the default pack against the floors (cinatra#5902)", () => {
     expect(reading(onNeutral)).toBeDefined();
     // The two packs carry different sidebar grounds, so one ink reads differently on each.
     expect(reading(onRetro)).not.toBeCloseTo(reading(onNeutral) as number, 3);
+  });
+});
+
+// THE PAIRS LEFT OUT BY NAME (cinatra#5874, item 2). The floors file lists
+// pairs with keys of the pack that the application does not declare as tokens
+// today: the faint ink, the status text keys and the soft grounds. The pack
+// map names those keys (`contract.notInTheApplication`). The validator leaves
+// out exactly the pairs that name one of them, and measures a pair the day the
+// token source declares its keys.
+const NOT_IN_THE_APPLICATION = new Set(
+  Object.keys(packMap.contract.notInTheApplication).flatMap((list) => list.split(",").map((key) => key.trim())),
+);
+
+describe("the pairs the validator leaves out", () => {
+  it("leaves out only the pairs that name a key the application does not declare", () => {
+    const leftOut: string[] = [];
+    for (const [name, role] of Object.entries(FLOOR_ROLES)) {
+      const measured = new Set(rolePairs(name).map(([ink, ground]) => `${ink.slice(2)} ${ground.slice(2)}`));
+      for (const [ink, ground] of role.pairs) {
+        if (measured.has(`${ink} ${ground}`)) continue;
+        leftOut.push(`${name} ${ink} on ${ground}`);
+        expect(
+          NOT_IN_THE_APPLICATION.has(ink) || NOT_IN_THE_APPLICATION.has(ground),
+          `${name}: ${ink} on ${ground} is left out, but the pack map does not list its keys as keys the application does not declare`,
+        ).toBe(true);
+      }
+    }
+    expect(leftOut.sort()).toEqual([
+      "faint-text faint on background",
+      "faint-text faint on surface",
+      "status-text accent-text on background",
+      "status-text destructive-text on background",
+      "status-text destructive-text on destructive-soft",
+      "status-text mustard-ink on warning-soft",
+      "status-text success on success-soft",
+      "status-text warning on warning-soft",
+    ]);
+  });
+
+  it("no key that the pack map lists as not declared is a token of the application", () => {
+    const declared = [...NOT_IN_THE_APPLICATION].filter((key) => RAW_TOKEN_NAMES.has(`--${key}`));
+    expect(declared, "the token source declares these keys: remove them from the list, and the validator measures their pairs").toEqual([]);
+  });
+});
+
+// THE RECORDED PAIR OF THE DEFAULT PACK. The ink of the stock avatar fallback,
+// `muted-foreground` on the grey accent ground `muted`, reads 4.34:1 in light
+// mode and 5.83:1 in dark mode. The light reading is under 4.5:1; the owners
+// decided to keep it (2026-12-18). It is a recorded value, not a floor: no
+// role with an error floor lists the pair, so it never refuses a write.
+describe("the recorded pair of the default pack: muted-foreground on muted", () => {
+  const RECORDED = { light: 4.34, dark: 5.83 } as const;
+
+  it("is in no role with an error floor", () => {
+    for (const [name, role] of Object.entries(FLOOR_ROLES)) {
+      if (role.error === null) continue;
+      const listed = role.pairs.some(([ink, ground]) => ink === "muted-foreground" && ground === "muted");
+      expect(listed, `${name} would refuse the recorded pair under ${role.error}:1`).toBe(false);
+    }
+  });
+
+  it("reads 4.34:1 in light mode and 5.83:1 in dark mode", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const values = packValues("neutral", mode);
+      const ink = resolveTokenValue(values, "--muted-foreground");
+      const ground = resolveTokenValue(values, "--muted");
+      expect(ink, `${mode} --muted-foreground`).not.toBeNull();
+      expect(ground, `${mode} --muted`).not.toBeNull();
+      expect(contrastAgainst(ink as string, ground as string), mode).toBeCloseTo(RECORDED[mode], 2);
+    }
+    expect(RECORDED.light).toBeLessThan(TEXT_CONTRAST_FLOOR);
+  });
+
+  it("stores the pack's own grey ground, written as an override, with no refusal and no warning", () => {
+    const light = resolveTokenValue(packValues("neutral", "light"), "--muted") as string;
+    const dark = resolveTokenValue(packValues("neutral", "dark"), "--muted") as string;
+    const result = validateOperatorTheme({ pack: "neutral", overrides: { light: { "--muted": light }, dark: { "--muted": dark } } });
+    expect(result.refusals).toEqual([]);
+    expect(result.warnings).toEqual([]);
+    expect(result.ok).toBe(true);
   });
 });
 
