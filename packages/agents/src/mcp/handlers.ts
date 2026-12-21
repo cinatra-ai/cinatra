@@ -263,7 +263,7 @@ import { assertProjectReadAccess } from "@/lib/sealed-room";
 // `agent_run_move_with_outputs` cascade.
 import { assertProjectWritable } from "@/lib/project-writable";
 import { runResourceProjectMove, runAgentRunMoveWithOutputs } from "@/lib/resource-project-move";
-import { getAuthSession, isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
+import { getAuthSession, isPlatformAdmin, resolveActorGrantsForUserInOrg, resolveOrgRoleForUser } from "@/lib/auth-session";
 // cinatra#1939 wave 2: run_stop threads the FORWARDED FRAME authority (§2e —
 // chat/session SESSION auth, or agent_run OBO RUN auth self-bound to its own
 // run); resume grounds on the RESUMING PRINCIPAL (§2d D-OBO-RESUME), minting a
@@ -755,6 +755,67 @@ async function handleAgentBuilderSave(
 // agent_run
 // ---------------------------------------------------------------------------
 
+/**
+ * The agent's own trusted parties for the start check: the user owner of a
+ * user-level agent, its creator, its installer and its co-owners. Mirrors the
+ * owner / installer / co-owner parties of the agent's published access. A
+ * failed read of the install records admits nobody extra (fail closed): those
+ * callers still pass when the agent's execute policy admits them.
+ */
+async function readAgentTemplateTrustedUserIds(
+  template: Pick<AgentTemplateRecord, "id" | "ownerLevel" | "ownerId" | "creatorId">,
+): Promise<string[]> {
+  const ids = new Set<string>();
+  if (template.ownerLevel === "user" && template.ownerId) ids.add(template.ownerId);
+  if (template.creatorId) ids.add(template.creatorId);
+  try {
+    const { readExtensionInstalledBy, readExtensionCoOwners } = await import(
+      "@cinatra-ai/extensions/permissions-store"
+    );
+    const [installedBy, coOwners] = await Promise.all([
+      readExtensionInstalledBy("agent_template", template.id),
+      readExtensionCoOwners("agent_template", template.id),
+    ]);
+    if (installedBy) ids.add(installedBy);
+    for (const row of coOwners) if (row.userId) ids.add(row.userId);
+  } catch {
+    // Fail closed: no extra trusted parties.
+  }
+  return [...ids];
+}
+
+/**
+ * The caller's standing for the start check, read from the store for the
+ * ACTOR'S OWN user id in the run's organization. Never the cookie session: on a
+ * same-origin frame that may belong to another signed-in person, and a model
+ * envelope carries no memberships. An actor without a user id, or a failed
+ * read, has no team or project memberships (fail closed).
+ */
+async function resolveStartProbeRoleHints(
+  actor: PrimitiveActorContext,
+  organizationId: string,
+): Promise<ActorRoleHints> {
+  const standing: ActorRoleHints = {
+    platformRole: actor.platformRole === "platform_admin" ? "platform_admin" : "member",
+    actorOrganizationId: organizationId,
+    teamIds: [],
+    projectGrants: [],
+  };
+  if (!actor.userId) return standing;
+  try {
+    const grants = await resolveActorGrantsForUserInOrg(actor.userId, organizationId);
+    return {
+      ...standing,
+      teamIds: grants.teamIds,
+      projectGrants: grants.projectGrants,
+      ...(grants.teamRoles ? { teamRoles: grants.teamRoles } : {}),
+      ...(grants.orgRole ? { orgRole: grants.orgRole } : {}),
+    };
+  } catch {
+    return standing;
+  }
+}
+
 async function handleAgentBuilderRun(
   request: PrimitiveRequest<{
     templateId?: string;
@@ -869,7 +930,12 @@ async function handleAgentBuilderRun(
   // cinatra#2935 (lifecycle-b W5d): the agent-creation preflight used to run ONLY on the removed chat sentence-matcher; it now guards EVERY start, and the role hints are the FRAME's own standing when it has one (never a cookie that may belong to somebody else).
   const creationRefusal = await refuseIfCreationPreflightFails(template.packageName, identifierForError);
   if (creationRefusal) return creationRefusal;
-  const roles = await resolveRoleHintsFromSession(actor);
+  // The standing of the actor's OWN user, read from the store (never a cookie).
+  const roles = await resolveStartProbeRoleHints(actor, organizationId);
+  // The probe stands for a run that does not exist yet, so the caller is not
+  // its owner for this check: `templateExecuteProbe` makes enforceRunAccess
+  // apply the agent's own execute policy and admit directly only the agent's
+  // trusted parties (owner, installer, creator, co-owners).
   const probeRun = {
     id: "probe",
     runBy: actor.userId ?? null,
@@ -877,6 +943,7 @@ async function handleAgentBuilderRun(
     authPolicy: template.agentAuthPolicy ?? null,
     effectivePolicy: template.agentAuthPolicy ?? null,
     coOwnerUserIds: [] as string[],
+    templateExecuteProbe: { trustedUserIds: await readAgentTemplateTrustedUserIds(template) },
   };
   try {
     await enforceRunAccess(probeRun, actor, "execute", roles);
