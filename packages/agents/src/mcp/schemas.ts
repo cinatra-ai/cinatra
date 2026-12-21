@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { RUN_START_REPLY_RULE } from "../run-status";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "../wayflow-url";
+import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
 
 export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny };
 
@@ -805,10 +806,13 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "limit); correct them and propose again. For a NON-ADMIN author " +
       "the proposal NEVER calls live agent_source_* tools or touches agent_templates and queues at " +
       "'proposed'; an admin then reviews + approves at /configuration/agents/approvals, where the gated " +
-      "publish runs (private-scoped, under the admin's actor frame). For a platform_admin author the " +
-      "documented 'instant grant' fires: the proposal is immediately auto-approved + published under the " +
-      "admin actor via that same gated pipeline (no manual approval step) — only platform_admin reaches " +
-      "the publish path here.",
+      "publish runs (private-scoped, under the admin's actor frame). A platform_admin author outside " +
+      "the chat who gives accessTarget publishes at once through that same gated pipeline: the target is " +
+      "checked as an approval checks it before anything is saved, the approval is refused and the request " +
+      "stays 'proposed' while its review report holds a blocker or has no report, and that access is " +
+      "written to the published agent. Without accessTarget nothing is published: the request stays " +
+      "'proposed' (accessScopeRequired in the answer) for the approval screen, where the access is chosen. " +
+      "From the chat a proposal always waits at 'proposed'.",
     inputSchema: z
       .object({
         packageSlug: z.string().describe("On-disk slug (no path separators)."),
@@ -825,6 +829,13 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
               "appended to the system_prompt of the flow's single model step (Agent component); a flow with " +
               "no or several model steps refuses it. Prefer writing the instructions into the flow directly; " +
               "knowledge belongs in its own skill package.",
+          ),
+        accessTarget: AgentApprovalAccessTargetSchema
+          .optional()
+          .describe(
+            "Who can access the agent when a platform_admin outside the chat publishes it at once: the " +
+              "organization, a team or a project, with its id. Read only for that publish; a proposal that " +
+              "waits at 'proposed' gets its access on the approval screen.",
           ),
       })
       .strict(),
