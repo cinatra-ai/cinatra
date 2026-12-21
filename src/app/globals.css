@@ -9,11 +9,13 @@
    declared once, in the design package: the `:root` defaults, the two packs
    (neutral, the default, and retro, cinatra#4728) in both modes, and the
    Tailwind `@theme inline` registrations. This
-   stylesheet imports those two files and declares no token of its own;
+   stylesheet imports those two files (and `fonts.css`, which lets the pack
+   pick the font faces) and declares no token of its own;
    `scripts/design/check-token-source.mjs` fails on a second declaration of the
    same property in the same scope here. The import is relative because the
    workspace package is reached by path alias, not through node_modules (the
    katex import above takes the same road). */
+@import "../../packages/design/src/fonts.css";
 @import "../../packages/design/src/tokens.css";
 @import "../../packages/design/src/theme.css";
 @import "../../packages/design/src/retro.css";
