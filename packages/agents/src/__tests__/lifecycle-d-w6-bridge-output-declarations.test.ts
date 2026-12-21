@@ -89,9 +89,17 @@ const INTENTIONALLY_FREE_FORM = [
     path: "items[]",
     because: "each item conforms to the caller-supplied",
   },
+  {
+    // The pipeline embeds a copy of the web reading agent's steps; the copy's
+    // output stays open for the same reason as its source.
+    slug: "blog-pipeline-agent",
+    node: "web-scrape-agent__extract",
+    path: "items[]",
+    because: "each item conforms to the caller-supplied",
+  },
 ] as const;
 
-/** The phrase every one of the four carries in its own OAS description. */
+/** The phrase every one of the five carries in its own OAS description. */
 const RECORDED_REASON = /intentionally free-form/i;
 
 type Finding = {
@@ -320,7 +328,7 @@ describe("cinatra#2959 — every bridge output declares the members it reaches",
     expect(undeclared).toEqual([]);
   });
 
-  it("the outputs that stay open are exactly the four whose description says why", () => {
+  it("the outputs that stay open are exactly the five whose description says why", () => {
     const exempt = pinnedSlugs()
       .flatMap((slug) => findingsFor(slug))
       .filter((f) => f.reasonRecorded)
