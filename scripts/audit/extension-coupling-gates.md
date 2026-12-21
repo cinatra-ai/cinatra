@@ -2115,8 +2115,8 @@ names.
 
 - **What a tool handler is.** The check takes the handlers from where core
   registers them. A registration file is a code file under `src/` or
-  `packages/<dir>/src/` (no tests) that calls `<server>.registerTool(...)`; its
-  third argument is the tool's handler. A handler map factory is a function
+  `packages/<dir>/src/` (no tests) that calls `<server>.registerTool(...)`, also
+  in the typed form `<server>.registerTool<Input>(...)`; its third argument is the tool's handler. A handler map factory is a function
   that a registration file imports and calls to get the map whose members it
   registers (the handler argument calls a same-file variable that holds
   `M[name]`, `M.name`, or the value of `for ... of Object.entries(M)` /
@@ -2133,11 +2133,17 @@ names.
   registration files and 18 handlers (15 factories that registrations import,
   one derived factory and two derived maps).
 - **What it reads (first stage).** The code files under `packages/agents/src/`,
-  `packages/mcp-server/src/` and `src/lib/authz/`, without tests, mocks,
-  fixtures and declaration files. A registration file is the boundary itself
+  `packages/mcp-server/src/` and `src/lib/authz/`, without declaration files and
+  test-only files, by the rule of the other border checks
+  (`core-outside-system-gate.mjs`, `application-border-gate.mjs`): `*.test.*` and
+  `*.spec.*` files, and files under a `__tests__`, `__fixtures__`, `__mocks__`,
+  `__stubs__`, `test(s)`, `mock(s)` or `fixture(s)` folder. A registration file is the boundary itself
   and is not read. In the other files: the names bound by a static
   `import { a as b }` or `import * as ns` of a handler, a handler map or a
-  factory, and same-file variables and functions derived from them. An item is
+  factory, and same-file variables and functions derived from them: a
+  same-file alias of a factory (`const make = create...Handlers; make()`) and a
+  name destructured from a map (`const { some_tool } = create...Handlers()`,
+  `const { ...rest } = M`) included. An item is
   a call that calls a tool handler (`M[name](...)`, `M.name(...)`, a variable
   that holds such a member, the value of a loop over `Object.entries(M)` or
   `Object.values(M)`, an imported handler function), or that hands a handler
@@ -2158,7 +2164,9 @@ names.
 - **Stated limits.** A handler reached through a function parameter, a class
   field, a callback of `Object.entries(M).forEach(...)`, a computed import, or
   an alias made in another module than by an export, is not followed; shadowing
-  of a name is not modelled. These need a deliberate step around the check. A
+  of a name is not modelled. A handler called as a constructor
+  (`new handler(input)`) is not read as a call: a tool handler is a function,
+  not a constructor. These need a deliberate step around the check. A
   handler written in place at its registration is the registration's own code;
   the functions it calls are core's services, not handlers. Core naming an
   extension's handler module is held by the coupling gates (property 1 above).

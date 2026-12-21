@@ -265,6 +265,111 @@ export const f = () => exampleNotifyHandler({});
   });
 });
 
+describe("the forms a review named (typed registration, aliases, destructuring, test-only files)", () => {
+  it("a registration in the typed form `server.registerTool<Input>(...)` is read: its factory's direct call fails", () => {
+    // red-first-expect: tool-handler-boundary-gate
+    const typed = {
+      "packages/typed/package.json": { name: "@cinatra-ai/typed", exports: { ".": "./src/handlers.ts" } },
+      "packages/typed/src/handlers.ts": `
+export function createTypedHandlers() {
+  return { typed_send: async (request: { id: string }) => ({ sent: true, request }) };
+}
+`,
+      "packages/typed/src/registry.ts": `
+import { createTypedHandlers } from "./handlers";
+type Server = { registerTool<I>(name: string, config: unknown, handler: (input: I) => unknown): void };
+export function registerTypedPrimitives(server: Server) {
+  for (const [name, handler] of Object.entries(createTypedHandlers())) {
+    server.registerTool<{ id: string }>(name, { title: name }, async (input) => handler(input));
+  }
+}
+`,
+      "packages/agents/src/made-up-typed.ts": `import { createTypedHandlers } from "@cinatra-ai/typed";
+export const typed = () => createTypedHandlers().typed_send({ id: "1" });
+`,
+    };
+    const r = check({ files: typed });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("+ packages/agents/src/made-up-typed.ts:2 :: packages/typed/src/handlers.ts#createTypedHandlers :: calls");
+  });
+
+  it("a same-file alias of a factory is followed (`const make = createExampleHandlers; make().tool(...)`)", () => {
+    // red-first-expect: tool-handler-boundary-gate
+    const alias = `import { createExampleHandlers } from "@cinatra-ai/example/mcp-handlers";
+const make = createExampleHandlers;
+export async function g(input: unknown) {
+  const build = make;
+  return build().example_send({ input });
+}
+export const transport = (t: (h: unknown) => unknown) => t(make());
+`;
+    const r = check({ files: { "packages/mcp-server/src/made-up-alias.ts": alias } });
+    expect(r.ok).toBe(false);
+    const t = text(r);
+    // A top-level alias is a derived factory of its own name (as a top-level map is), taken from the original.
+    const ALIAS = "packages/mcp-server/src/made-up-alias.ts#make";
+    expect(t).toContain(`+ packages/mcp-server/src/made-up-alias.ts:5 :: ${ALIAS} :: calls`);
+    expect(t).toContain(`+ packages/mcp-server/src/made-up-alias.ts:7 :: ${ALIAS} :: hands`);
+    expect(r.counts.items).toBe(2);
+  });
+
+  it("a name destructured from a handler map is followed (a member, a renamed member, the rest)", () => {
+    // red-first-expect: tool-handler-boundary-gate
+    const destructured = `import { createExampleHandlers } from "@cinatra-ai/example/mcp-handlers";
+export async function h(input: unknown) {
+  const { example_send } = createExampleHandlers();
+  return example_send({ input });
+}
+export async function i() {
+  const { example_list: list, ...rest } = createExampleHandlers();
+  await list({});
+  return rest.example_send({});
+}
+`;
+    const r = check({ files: { "src/lib/authz/made-up-destructured.ts": destructured } });
+    expect(r.ok).toBe(false);
+    const t = text(r);
+    expect(t).toContain(`+ src/lib/authz/made-up-destructured.ts:4 :: ${FACTORY} :: calls`);
+    expect(t).toContain(`+ src/lib/authz/made-up-destructured.ts:8 :: ${FACTORY} :: calls`);
+    expect(t).toContain(`+ src/lib/authz/made-up-destructured.ts:9 :: ${FACTORY} :: calls`);
+    expect(r.counts.items).toBe(3);
+  });
+
+  it("a destructured value that is not a member of a handler map is no item", () => {
+    const plain = `import { createExampleHandlers } from "@cinatra-ai/example/mcp-handlers";
+export async function j() {
+  const { length } = Object.keys(createExampleHandlers());
+  const { sent } = (await createExampleHandlers().example_list({})) as { sent?: () => void };
+  return [length, sent];
+}
+`;
+    const r = check({ files: { "packages/agents/src/made-up-plain-destructure.ts": plain } });
+    expect(r.ok).toBe(false);
+    // only the one direct call of example_list; neither destructured name is an item
+    expect(r.counts.items).toBe(1);
+    expect(text(r)).toContain(`+ packages/agents/src/made-up-plain-destructure.ts:4 :: ${FACTORY} :: calls`);
+  });
+
+  it("test-only files are not read: fixture, test and mock folders, and *.test.* / *.spec.* files", () => {
+    // red-first-expect: tool-handler-boundary-gate
+    const r = check({
+      files: {
+        "packages/agents/src/fixtures/made-up.ts": DIRECT,
+        "packages/agents/src/fixture/made-up.ts": DIRECT,
+        "packages/mcp-server/src/tests/made-up.ts": DIRECT,
+        "packages/mcp-server/src/test/made-up.ts": DIRECT,
+        "src/lib/authz/mocks/made-up.ts": DIRECT,
+        "src/lib/authz/mock/made-up.ts": DIRECT,
+        "src/lib/authz/__stubs__/made-up.ts": DIRECT,
+        "packages/agents/src/made-up.spec.ts": DIRECT,
+        "packages/agents/src/made-up.test.mts": DIRECT,
+      },
+    });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.counts.items).toBe(0);
+  });
+});
+
 describe("the real tree", () => {
   it("the check passes over core's folders that run an agent's tool calls (the test of record)", () => {
     const r = runCheck({ repoRoot: REPO_ROOT, env: process.env });

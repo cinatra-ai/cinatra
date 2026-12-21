@@ -44,8 +44,14 @@
  * registration file is the boundary itself and is not read. In the others, the
  * names bound by a static `import { a as b }` or `import * as ns` of a handler,
  * a handler map or a handler map factory, and (derived in the same file) a
- * same-file variable or top-level function whose value is a handler map. An
- * item is a call that:
+ * same-file variable or top-level function whose value is a handler map, a
+ * same-file alias of a factory (`const make = create...Handlers; make()`), and a
+ * name destructured from a map (`const { some_tool } = create...Handlers()`,
+ * `const { ...rest } = M`). The typed form `server.registerTool<Input>(...)` is a
+ * registration too. Test-only files are not read, by the rule of the other
+ * border checks: `*.test.*` / `*.spec.*` files and files under a `__tests__`,
+ * `__fixtures__`, `__mocks__`, `__stubs__`, `test(s)`, `mock(s)` or `fixture(s)`
+ * folder. An item is a call that:
  *   - CALLS a tool handler: `M[name](...)`, `M.name(...)`, a same-file variable
  *     that holds such a member or the value of a `for ... of Object.entries(M)`
  *     / `Object.values(M)`, or an imported handler function; or
@@ -69,7 +75,9 @@
  * A handler reached through a function parameter, a class field, a callback of
  * `Object.entries(M).forEach(...)`, a computed import or an alias made through
  * another module than an export is not followed; shadowing of a name is not
- * modelled. A tool handler written in place at its registration is the
+ * modelled. A handler called as a constructor (`new handler(input)`) is not read
+ * as a call: a tool handler is a function, not a constructor, so that form needs
+ * a deliberate disguise. A tool handler written in place at its registration is the
  * registration's own code; the functions it calls are core's services, not
  * handlers. Core naming an extension's handler module is the coupling gates'
  * matter. Scope and next stage: scripts/audit/extension-coupling-gates.md,
@@ -103,8 +111,13 @@ export const SCAN_DIRS = Object.freeze(["packages/agents/src", "packages/mcp-ser
 export const USES = Object.freeze(new Set(["calls", "hands"]));
 const LISTING_CALLS = new Set(["Object.keys", "Object.entries", "Object.values"]);
 const CODE_RE = /\.(?:ts|tsx|mts|js|mjs|jsx)$/;
-const SKIP_DIRS = new Set(["node_modules", ".next", "dist", "build", "coverage", "__tests__", "__mocks__", "__fixtures__"]);
-const REGISTER_RE = /\.registerTool\s*\(/;
+// Test-only folders and files are not read, by the rule of the other border checks
+// (scripts/audit/core-outside-system-gate.mjs HOST_TEST_PATH_RE, application-border-gate.mjs TEST_PATH_RE).
+const TEST_DIRS = ["__tests__", "__fixtures__", "__mocks__", "__stubs__", "test", "tests", "mock", "mocks", "fixture", "fixtures"];
+const SKIP_DIRS = new Set(["node_modules", ".next", "dist", "build", "coverage", ...TEST_DIRS]);
+const TEST_PATH_RE = /(?:\.(?:test|spec)\.[mc]?[tj]sx?$|(?:^|\/)(?:__tests__|__fixtures__|__mocks__|__stubs__|tests?|mocks?|fixtures?)\/)/;
+// A text prefilter only: the syntax reading decides. `\b` also lets the typed form `server.registerTool<Input>(...)` through.
+const REGISTER_RE = /\.registerTool\b/;
 
 export const WHAT_TO_DO =
   "Core's MCP server stops every write of an agent run for a person's confirmation; a tool handler called directly skips it. " +
@@ -113,7 +126,7 @@ export const WHAT_TO_DO =
 class ScannerError extends Error {}
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const isTestRel = (rel) => /\.(?:test|spec)\.[cm]?[tj]sx?$/.test(rel) || /\.d\.[cm]?ts$/.test(rel);
+export const isTestRel = (rel) => TEST_PATH_RE.test(rel) || /\.d\.[cm]?ts$/.test(rel);
 
 // ---------------------------------------------------------------------------
 // FILES
@@ -437,14 +450,30 @@ function readers(ctx, rel, known, allow) {
     const k = known.get(ref.key);
     return k ? { kind: k.kind, key: ref.key } : null;
   };
+  /** The handler map factory key an expression is, following same-file aliases (`const make = createXHandlers`), or null. */
+  const factoryOf = (e, seen = new Set()) => {
+    e = unwrap(e);
+    if (!e) return null;
+    const k = kindOf(e);
+    if (k) return k.kind === "factory" ? k.key : null;
+    if (ts.isConditionalExpression(e)) return factoryOf(e.whenTrue, seen) ?? factoryOf(e.whenFalse, seen);
+    if (!ts.isIdentifier(e)) return null;
+    const d = localDecl(idx, e.text, e);
+    if (!d || seen.has(d) || !d.initializer || !ts.isIdentifier(d.name)) return null;
+    seen.add(d);
+    return factoryOf(d.initializer, seen);
+  };
+  /** The handler map key a destructured name of `d` yields: `const { ...rest } = M` is a map, `const { name } = M` a member. */
+  const bindingOf = (d, name) => {
+    if (!d?.initializer || !ts.isObjectBindingPattern(d.name)) return null;
+    const el = d.name.elements.find((b) => ts.isIdentifier(b.name) && b.name.text === name);
+    return el ? { rest: !!el.dotDotDotToken, map: el } : null;
+  };
   /** The handler map key an expression yields, or null. */
   const mapOf = (e, seen = new Set()) => {
     e = unwrap(e);
     if (!e) return null;
-    if (ts.isCallExpression(e)) {
-      const k = kindOf(e.expression);
-      return k?.kind === "factory" ? k.key : null;
-    }
+    if (ts.isCallExpression(e)) return factoryOf(e.expression);
     if (ts.isConditionalExpression(e)) return mapOf(e.whenTrue, seen) ?? mapOf(e.whenFalse, seen);
     if (ts.isBinaryExpression(e) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(e.operatorToken.kind)) return mapOf(e.left, seen) ?? mapOf(e.right, seen);
     if (ts.isObjectLiteralExpression(e)) {
@@ -459,9 +488,11 @@ function readers(ctx, rel, known, allow) {
       if (k?.kind === "map") return k.key;
       if (!ts.isIdentifier(e)) return null;
       const d = localDecl(idx, e.text, e);
-      if (!d || seen.has(d) || !d.initializer || !ts.isIdentifier(d.name)) return null;
+      if (!d || seen.has(d) || !d.initializer) return null;
       seen.add(d);
-      return mapOf(d.initializer, seen);
+      if (ts.isIdentifier(d.name)) return mapOf(d.initializer, seen);
+      // `const { ...rest } = M`: the rest is the map too.
+      return bindingOf(d, e.text)?.rest ? mapOf(d.initializer, seen) : null;
     }
     return null;
   };
@@ -482,6 +513,9 @@ function readers(ctx, rel, known, allow) {
     if (!d || seen.has(d)) return null;
     seen.add(d);
     if (d.initializer && ts.isIdentifier(d.name)) return handlerOf(d.initializer, seen);
+    // `const { some_tool } = createXHandlers()` / `const { some_tool: run } = M`: a member of the map.
+    const b = bindingOf(d, e.text);
+    if (b && !b.rest) return mapOf(d.initializer);
     // `for (const [name, handler] of Object.entries(M))` / `for (const handler of Object.values(M))`
     const list = d.parent;
     const loop = list?.parent;
@@ -498,7 +532,7 @@ function readers(ctx, rel, known, allow) {
     }
     return null;
   };
-  return { mapOf, handlerOf };
+  return { mapOf, handlerOf, factoryOf };
 }
 
 // ---------------------------------------------------------------------------
@@ -625,7 +659,7 @@ function derive(ctx, files, known) {
       for (const n of names) if (text.includes(n)) { hit = true; break; }
       if (!hit) continue;
       const idx = ctx.index(rel);
-      const { mapOf } = readers(ctx, rel, known, () => true);
+      const { mapOf, factoryOf } = readers(ctx, rel, known, () => true);
       for (const [name, decl] of idx.top) {
         const key = `${rel}#${name}`;
         if (known.has(key)) continue;
@@ -636,6 +670,7 @@ function derive(ctx, files, known) {
         } else if (ts.isVariableDeclaration(decl) && decl.initializer) {
           via = mapOf(decl.initializer);
           if (via) known.set(key, { kind: "map", via, derived: true });
+          else if ((via = factoryOf(decl.initializer))) known.set(key, { kind: "factory", via, derived: true });
         }
         if (via) changed = true;
       }
