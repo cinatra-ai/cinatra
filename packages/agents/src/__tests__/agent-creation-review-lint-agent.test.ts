@@ -470,3 +470,62 @@ describe("agent_creation_review — a reviewer lane whose dispatch fails (cinatr
     expect(result.blockers[0]?.message).toContain("made-up-skill");
   });
 });
+
+describe("agent_creation_review — a declared reviewer's own prompt is read where its agent is installed (cinatra#6386)", () => {
+  const REVIEWER = "@example-org/alpha-review-agent";
+  const reviewerFlow = (system: string) => ({
+    $referenced_components: {
+      review: { component_type: "ApiNode", data: { system, user: "{{ oasJson }}" } },
+    },
+  });
+  const systems = () => mockLlmTask.mock.calls.map((c) => (c[0] as { system: string }).system);
+  const fallbackWarnings = (r: Review) =>
+    r.warnings.filter((w) => w.code === "review_lane_fallback_prompt").map((w) => w.source);
+  const warnLog = () =>
+    (console.warn as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => c.map(String).join(" ")).join("\n");
+
+  beforeEach(async () => {
+    await writeAgentFlow(RULE_AGENT, ruleAgentFlow());
+    generated.reviewers = [{ lane: "alpha-review", packageName: REVIEWER, skipOneStepFlow: false }];
+  });
+
+  it("runs a reviewer whose flow is only in the runtime mount on its own prompt, and nothing warns", async () => {
+    await writeAgentFlow(REVIEWER, reviewerFlow("own prompt from the mount"), "mount");
+    const result = await review(candidateFlow());
+    expect(result.ranAdvisoryAgents).toEqual(["agent-alpha-review"]);
+    expect(systems()).toEqual(["own prompt from the mount"]);
+    expect(result.warnings).toEqual([]);
+    expect(warnLog()).not.toContain("alpha-review");
+    expect(result.ok).toBe(true);
+  });
+
+  it("never reads the dev source tree of a production runtime", async () => {
+    await writeAgentFlow(REVIEWER, reviewerFlow("own prompt from the dev tree"), "dev");
+    const result = await review(candidateFlow());
+    expect(systems()).toHaveLength(1);
+    expect(systems()).not.toContain("own prompt from the dev tree");
+    expect(fallbackWarnings(result)).toEqual(["agent-alpha-review"]);
+  });
+
+  it("reads the dev source tree in strict development, after the runtime mount", async () => {
+    vi.stubEnv("CINATRA_RUNTIME_MODE", "development");
+    await writeAgentFlow(REVIEWER, reviewerFlow("own prompt from the dev tree"), "dev");
+    const result = await review(candidateFlow());
+    expect(systems()).toEqual(["own prompt from the dev tree"]);
+    expect(fallbackWarnings(result)).toEqual([]);
+    await writeAgentFlow(REVIEWER, reviewerFlow("own prompt from the mount"), "mount");
+    mockLlmTask.mockClear();
+    await review(candidateFlow());
+    expect(systems()).toEqual(["own prompt from the mount"]);
+  });
+
+  it("keeps the fallback prompt and its warning for a reviewer that is not installed", async () => {
+    const result = await review(candidateFlow());
+    expect(result.ranAdvisoryAgents).toEqual(["agent-alpha-review"]);
+    expect(systems()).toHaveLength(1);
+    expect(systems()[0]).toContain('"alpha-review" review agent');
+    expect(fallbackWarnings(result)).toEqual(["agent-alpha-review"]);
+    expect(warnLog()).toContain("flow file not found");
+    expect(result.ok).toBe(true);
+  });
+});
