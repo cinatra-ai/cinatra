@@ -15,6 +15,8 @@
 // red-first-pin: a connector without a provider keeps its built-in probe result
 // red-first-pin: a connector with neither a provider nor a built-in probe reads not connected
 // red-first-pin: a provider registered by another package does not answer for this connector
+// red-first-pin: an unknown bare slug has no probe and reads not connected
+// red-first-pin: a known name still runs its built-in probe beside the inherited names
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -181,6 +183,61 @@ describe("core reads the connector-readiness capability", () => {
       connected: false,
     });
     expect(await hasConnectorReadinessProbe(WITH_NOTHING)).toBe(false);
+  });
+
+  // The name can come from the URL. Only a REGISTERED name picks a probe: the
+  // name of a member every object inherits is an unknown connector.
+  it.each(["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"])(
+    "the inherited member name %s has no probe and reads not connected",
+    async (name) => {
+      expect(await resolveConnectorBadgeState(name, { userId: "u-1" })).toEqual({
+        connected: false,
+      });
+      // An unknown connector is no failure: nothing threw, so nothing is logged.
+      expect(warn).not.toHaveBeenCalled();
+      expect(await getConnectorReadinessProbe(name)({ userId: "u-1" })).toEqual({
+        connected: false,
+      });
+      expect(await getConnectorReadinessProbe(name)({ userId: "u-1", actor: ACTOR })).toEqual({
+        connected: false,
+      });
+      expect(await hasConnectorReadinessProbe(name)).toBe(false);
+      expect(await hasConnectorReadinessProbe(name, ACTOR)).toBe(false);
+    },
+  );
+
+  it("a probe registered under the name __proto__ answers for that name only", async () => {
+    vi.resetModules();
+    const registry = await import("@/lib/connectors-registry.server");
+    registry.registerConnectorReadinessProbe("__proto__", async () => ({ connected: true }));
+
+    expect(await registry.hasConnectorReadinessProbe("__proto__")).toBe(true);
+    expect(await registry.getConnectorReadinessProbe("__proto__")({ userId: "u-1" })).toEqual({
+      connected: true,
+    });
+    expect(await registry.hasConnectorReadinessProbe("constructor")).toBe(false);
+  });
+
+  it("an unknown bare slug has no probe and reads not connected", async () => {
+    expect(await hasConnectorReadinessProbe("no-such-connector")).toBe(false);
+    expect(await resolveConnectorBadgeState("no-such-connector", { userId: "u-1" })).toEqual({
+      connected: false,
+    });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("a known name still runs its built-in probe beside the inherited names", async () => {
+    const packageId = "@example-vendor/known-probe-connector";
+    const probe = vi.fn(async () => ({ connected: true, connectedLabel: "1" }));
+    registerConnectorReadinessProbe(packageId, probe);
+    const ctx = { userId: "u-1" };
+
+    expect(await hasConnectorReadinessProbe(packageId)).toBe(true);
+    expect(await getConnectorReadinessProbe(packageId)(ctx)).toEqual({
+      connected: true,
+      connectedLabel: "1",
+    });
+    expect(probe).toHaveBeenCalledExactlyOnceWith(ctx);
   });
 
   it("a provider registered by another package does not answer for this connector", async () => {

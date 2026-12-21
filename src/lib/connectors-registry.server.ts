@@ -239,13 +239,24 @@ function resolveSetupPageLoader(
   return getConnectorSetupPageLoader(slug);
 }
 
-const READINESS_PROBES: Record<string, ConnectorReadinessProbe> = {};
+/**
+ * The built-in probes by package name. A `Map`, not an object: the name can
+ * come from the URL, and only a registered name may pick a probe. On a plain
+ * object `constructor`, `toString` or `__proto__` would pick an inherited member.
+ */
+const READINESS_PROBES = new Map<string, ConnectorReadinessProbe>();
 
 export function registerConnectorReadinessProbe(
   packageId: string,
   probe: ConnectorReadinessProbe,
 ): void {
-  READINESS_PROBES[packageId] = probe;
+  READINESS_PROBES.set(packageId, probe);
+}
+
+/** The built-in probe registered under exactly this package name, if any. */
+function builtInReadinessProbe(packageId: string): ConnectorReadinessProbe | undefined {
+  const probe = READINESS_PROBES.get(packageId);
+  return typeof probe === "function" ? probe : undefined;
 }
 
 const DEFAULT_PROBE: ConnectorReadinessProbe = async () => ({
@@ -399,7 +410,7 @@ export function getConnectorReadinessProbe(
     const lookup = await lookupReadinessProvider(packageId, ctx.actor);
     if (lookup.kind === "provider") return readReadinessProvider(packageId, lookup.provider, ctx);
     if (lookup.kind === "unreadable") return { connected: false };
-    return (READINESS_PROBES[packageId] ?? DEFAULT_PROBE)(ctx);
+    return (builtInReadinessProbe(packageId) ?? DEFAULT_PROBE)(ctx);
   };
 }
 
@@ -418,10 +429,7 @@ export async function hasConnectorReadinessProbe(
   actor?: ActorContext | null,
 ): Promise<boolean> {
   const lookup = await lookupReadinessProvider(packageId, actor);
-  return (
-    lookup.kind === "provider" ||
-    Object.prototype.hasOwnProperty.call(READINESS_PROBES, packageId)
-  );
+  return lookup.kind === "provider" || builtInReadinessProbe(packageId) !== undefined;
 }
 
 /**
