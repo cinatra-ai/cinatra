@@ -22,12 +22,23 @@
  * `scanSourceForTableWrites`), over comment-stripped source: Drizzle builder DML
  * (`.insert(<sym>)`, `.update(<sym>)`, `.delete(<sym>)`, also through a
  * namespace, an import rename or a same-file `const x = <sym>`) and raw SQL DML
- * (`INSERT INTO`, `UPDATE`, `DELETE FROM`, `TRUNCATE`, `COPY ... FROM`) whose
- * target is the table, bare, quoted, schema-qualified or interpolated as its
- * Drizzle symbol. Reads and DDL are not writes.
+ * (`INSERT INTO`, `UPDATE`, `DELETE FROM`, `TRUNCATE`, `MERGE INTO`, `COPY ...
+ * FROM`), in any letter case, whose target is the table, bare, quoted,
+ * schema-qualified or interpolated as its Drizzle symbol. Reads and DDL are not
+ * writes.
+ *
+ * RAW SQL IS COUNTED WHERE IT IS SQL. The product writes raw SQL as a string or
+ * template literal (a tagged `sql` template, the text handed to `.query(...)`,
+ * `.execute(...)`, a `text:` field or a variable that is handed on). A raw write
+ * counts when its verb stands where a statement starts in such a literal: at
+ * the literal's start, or after `;`, `(` (a CTE or a subquery) or an
+ * interpolation's closing `}`, with only blanks between. A verb in prose
+ * ("Never UPDATE agent_run_publish_decisions directly"), behind `EXPLAIN`, or
+ * outside any literal is no write.
  *
  * WHAT IT READS. Tracked `.ts` and `.tsx` files under src/ and packages/;
- * tests, `__tests__/`, `__fixtures__/`, `.d.ts` and the roots the review guard
+ * tests (`__tests__/`, `tests/`, `*.test.*`, `*.spec.*`), fixtures
+ * (`__fixtures__/`, `fixtures/`, `e2e/`), `.d.ts` and the roots the review guard
  * exempts (migrations, `scripts/`, `docs/`) are not read. Each table's symbol
  * is anchored: packages/agents/src/schema.ts must declare `export const <sym>
  * = cinatraSchema.table("<table>"`, else the guard fails closed (a renamed
@@ -43,7 +54,9 @@
  * STATED LIMITS. Those of the review guard's reading: a table object passed
  * through a generic helper, an alias minted in another module, SQL assembled
  * from fragments in separate variables. Each needs a deliberate step around the
- * guard. Scope: scripts/audit/extension-coupling-gates.md, section "No second
+ * guard. A message string that itself starts with a write statement on the
+ * table is counted (the count errs toward a finding). Scope:
+ * scripts/audit/extension-coupling-gates.md, section "No second
  * implementation of the publish decision (cinatra#6424)".
  *
  * WHERE IT RUNS. In the root vitest suite (`pnpm test:root`) through its test
@@ -55,7 +68,10 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import ts from "typescript";
+
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
+import { stripComments } from "./lib/strip-comments.mjs";
 
 // The review guard's file name is assembled from parts, as that guard and
 // scripts/ci/closeout-suite.mjs do: spelled whole in file content it reads as an
@@ -80,11 +96,11 @@ export const PUBLISH_DECISION_TABLES = Object.freeze([
 
 export class ScannerError extends Error {}
 
-/** True when a tracked file is source this guard reads. */
+/** True when a tracked file is source this guard reads (the call check's rule for tests and fixtures). */
 export function isReadFile(rel) {
   if (!/^(src|packages)\//.test(rel) || !/\.tsx?$/.test(rel) || rel.endsWith(".d.ts")) return false;
   if (ROOT_ALLOWLIST.some((root) => rel.startsWith(root))) return false;
-  if (/(^|\/)(__tests__|tests|__fixtures__|node_modules)\//.test(rel)) return false;
+  if (/(^|\/)(__tests__|tests|__fixtures__|fixtures|e2e|node_modules)\//.test(rel)) return false;
   return !/\.(test|spec)\.tsx?$/.test(rel);
 }
 
@@ -107,6 +123,41 @@ export function checkAnchors(repoRoot) {
   }
 }
 
+/** The string and template literals of comment-stripped `code`, innermost last: `[start, end)` spans. */
+function literalSpans(rel, code) {
+  const sf = ts.createSourceFile(rel, code, ts.ScriptTarget.Latest, true, rel.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const spans = [];
+  const visit = (n) => {
+    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) || ts.isTemplateExpression(n)) spans.push([n.getStart(sf), n.getEnd()]);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return spans;
+}
+
+/**
+ * True when the raw SQL verb at `index` of comment-stripped `code` starts a
+ * statement inside a string or template literal: only blanks lie between it and
+ * the literal's opening quote, a `;`, a `(` or an interpolation's `}`.
+ */
+export function startsStatementInLiteral(rel, code, index, spans = literalSpans(rel, code)) {
+  let inner = null;
+  for (const s of spans) if (s[0] < index && index < s[1] && (!inner || s[0] >= inner[0])) inner = s;
+  if (!inner) return false;
+  let k = index - 1;
+  while (k > inner[0] && /\s/.test(code[k])) k -= 1;
+  return k === inner[0] || code[k] === ";" || code[k] === "(" || code[k] === "}";
+}
+
+/** The writes of one module's source: Drizzle writes, and raw SQL writes where they start a statement in a literal. */
+export function writesInSource(rel, text, { table, symbol }) {
+  const found = scanSourceForTableWrites(text, { tables: [table], symbols: [symbol] });
+  if (!found.some((f) => f.kind === "raw-sql")) return found;
+  const code = stripComments(text);
+  const spans = literalSpans(rel, code);
+  return found.filter((f) => f.kind !== "raw-sql" || startsStatementInLiteral(rel, code, f.index, spans));
+}
+
 /** Every write of a publish decision table outside its one writer: `{ file, table, verb, line, text }`. */
 export function scan(repoRoot = REPO_ROOT, files = trackedFiles(repoRoot)) {
   checkAnchors(repoRoot);
@@ -114,9 +165,11 @@ export function scan(repoRoot = REPO_ROOT, files = trackedFiles(repoRoot)) {
   for (const rel of files) {
     if (!isReadFile(rel)) continue;
     const text = readFileSync(join(repoRoot, rel), "utf8");
+    // A cheap precheck, as loose as the matcher: SQL names a table in any letter case.
+    const lower = text.toLowerCase();
     for (const { table, symbol, writer } of PUBLISH_DECISION_TABLES) {
-      if (rel === writer || (!text.includes(symbol) && !text.includes(table))) continue;
-      for (const f of scanSourceForTableWrites(text, { tables: [table], symbols: [symbol] })) {
+      if (rel === writer || (!lower.includes(symbol.toLowerCase()) && !lower.includes(table))) continue;
+      for (const f of writesInSource(rel, text, { table, symbol })) {
         writes.push({ file: rel, table, verb: f.verb, line: f.line, text: f.text });
       }
     }

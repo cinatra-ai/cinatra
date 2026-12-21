@@ -4,7 +4,7 @@
 // made-up tools (`example_*`) and made-up dialogs, routes and actions. One test
 // runs the check over the real tree (the test of record: this file runs in the
 // root suite).
-// red-first-expect: outward-call-decision-road-gate
+// red-first-expect: [outward-call-decision-road]
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -210,6 +210,54 @@ describe("a second dialog that calls an outward tool directly fails", () => {
   }, 120_000);
 });
 
+describe("a factory's result held in a variable, and a helper in an export list", () => {
+  it("a factory whose result a variable holds before the transport takes it is a map source", () => {
+    const r = check({
+      "src/lib/transport-held.ts": `import { createInProcessPrimitiveTransport } from "@cinatra-ai/mcp-client";
+import { createLocalHandlers } from "@example-org/local/mcp-handlers";
+export function localTransport() {
+  const handlers = createLocalHandlers();
+  return createInProcessPrimitiveTransport(handlers);
+}
+`,
+      "src/lib/send-j.ts": action(`  return createLocalHandlers().example_post_publish({ input: { text } });`,
+        `import { createLocalHandlers } from "@example-org/local/mcp-handlers";`),
+    });
+    expect(added(r), text(r)).toEqual(["src/lib/send-j.ts publishNow [handler map] example_post_publish"]);
+  }, 120_000);
+
+  it("a factory whose result a variable holds before the registry spreads it is a map source", () => {
+    const r = check({
+      [ANCHORS.registry]: `
+import { createHeldHandlers } from "@example-org/held/mcp-handlers";
+export async function collectAllPrimitiveHandlers() {
+  const held = createHeldHandlers();
+  return { ...held };
+}
+`,
+      "src/lib/send-k.ts": action(`  const { example_mail_send } = createHeldHandlers();
+  return example_mail_send({ input: { text } });`, `import { createHeldHandlers } from "@example-org/held/mcp-handlers";`),
+    });
+    expect(added(r), text(r)).toEqual(["src/lib/send-k.ts publishNow [handler map] example_mail_send"]);
+  }, 120_000);
+
+  it("a helper exported through an export list can be called with any name, so its call reaches any tool", () => {
+    const helper = `async function call(name: string, input: unknown) {
+  const handlers = await collectAllPrimitiveHandlers();
+  return handlers[name]({ input });
+}`;
+    const r = check({
+      "src/lib/send-l.ts": action(`  return call("example_search", { text });`, `${helper}\nexport { call };`),
+      "src/lib/send-m.ts": action(`  return run("example_search", { text });`, `${helper.replace("function call", "function run")}\nexport default run;`),
+      "src/lib/read-c.ts": action(`  return call("example_search", { text });`, helper),
+    });
+    expect(added(r).sort(), text(r)).toEqual([
+      "src/lib/send-l.ts call [handler map] (any)",
+      "src/lib/send-m.ts run [handler map] (any)",
+    ]);
+  }, 120_000);
+});
+
 describe("the publish card's own road passes", () => {
   it("the passthrough's form: the person's decision is used up in the same function before the handler runs", () => {
     const r = check({
@@ -283,6 +331,26 @@ describe("the list", () => {
     const gone = check({}, { ...EMPTY, reaches: [REACH] });
     expect(gone.ok).toBe(false);
     expect(text(gone)).toContain("- src/app/example/actions.ts publishNow [handler map] example_post_publish");
+  }, 120_000);
+
+  it("each call site counts: a further unguarded call in a listed function fails, and a count only shrinks", () => {
+    const TWICE = `  const handlers = await collectAllPrimitiveHandlers();
+  await handlers["example_post_publish"]({ input: { text } });
+  return handlers.example_post_publish({ input: { text } });`;
+    const grown = check(dialogWith(TWICE), { ...EMPTY, reaches: [REACH] });
+    expect(grown.ok, text(grown)).toBe(false);
+    expect(text(grown)).toContain("more calls that reach the outward tool without the one decision road than its entry records");
+    expect(text(grown)).toContain("src/app/example/actions.ts publishNow [handler map] example_post_publish: 2 calls, recorded 1");
+    const counted = check(dialogWith(TWICE), { ...EMPTY, reaches: [{ ...REACH, count: 2 }] });
+    expect(counted.ok, text(counted)).toBe(true);
+    const shrunk = check(dialogWith(BODY), { ...EMPTY, reaches: [{ ...REACH, count: 2 }] });
+    expect(shrunk.ok).toBe(false);
+    expect(text(shrunk)).toContain("fewer such calls than its entry records");
+    expect(recordedGrowth({ reaches: [REACH] }, { reaches: [{ ...REACH, count: 2 }] })).toEqual([
+      "src/app/example/actions.ts publishNow [handler map] example_post_publish (count 1 -> 2)",
+    ]);
+    const bad = check({}, { ...EMPTY, reaches: [{ ...REACH, count: 0 }] });
+    expect(text(bad)).toContain("reaches[0] has a count that is no whole number of 1 or more");
   }, 120_000);
 
   it("an entry without its issue makes the list not well formed", () => {

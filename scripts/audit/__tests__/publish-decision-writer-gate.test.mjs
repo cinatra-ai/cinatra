@@ -127,6 +127,59 @@ export async function markUsed(client: any, schema: string, gateId: string) {
     expect(r.ok, text(r)).toBe(true);
   }, 60_000);
 
+  it("raw SQL in upper case, and a MERGE INTO, are writes", () => {
+    const r = check({
+      "src/lib/example/upper.ts": `
+export async function closeAll(client: any) {
+  await client.query("UPDATE AGENT_RUN_PUBLISH_DECISIONS SET status = 'expired'");
+}
+`,
+      "packages/example/src/merge.ts": `
+export async function upsertUsed(client: any) {
+  await client.query(\`MERGE INTO artifact_review_action_consumptions AS u USING incoming AS i ON u.gate_id = i.gate_id
+    WHEN NOT MATCHED THEN INSERT (gate_id) VALUES (i.gate_id)\`);
+}
+`,
+    });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("src/lib/example/upper.ts:3 [UPDATE]");
+    expect(text(r)).toContain("packages/example/src/merge.ts:3 [MERGE INTO]");
+  }, 60_000);
+
+  it("only SQL counts: a verb in a message or behind EXPLAIN is no write; a statement after ; or ( is", () => {
+    const quiet = check({
+      "src/lib/example/messages.ts": `
+import { agentRunPublishDecisions } from "@cinatra-ai/agents/schema";
+export async function guardRail(db: any) {
+  if (!db) throw new Error("Never UPDATE agent_run_publish_decisions directly; call the store");
+  await db.execute(sql\`EXPLAIN UPDATE \${agentRunPublishDecisions} SET status = 'expired'\`);
+  return true;
+}
+`,
+    });
+    expect(quiet.ok, text(quiet)).toBe(true);
+    expect(quiet.counts.writesOutside).toBe(0);
+    const loud = check({
+      "src/lib/example/statements.ts": `
+export async function sweep(client: any) {
+  await client.query(\`SELECT 1; DELETE FROM agent_run_publish_decisions WHERE status = 'expired'\`);
+  await client.query(\`WITH gone AS (DELETE FROM artifact_review_action_consumptions RETURNING gate_id) SELECT count(*) FROM gone\`);
+}
+`,
+    });
+    expect(loud.ok).toBe(false);
+    expect(text(loud)).toContain("writes agent_run_publish_decisions");
+    expect(text(loud)).toContain("writes artifact_review_action_consumptions");
+  }, 60_000);
+
+  it("fixtures and end-to-end trees are not read, as in the call check", () => {
+    const r = check({
+      "src/lib/example/fixtures/seed.ts": `await db.insert(agentRunPublishDecisions).values({});`,
+      "packages/example/e2e/setup.ts": `await client.query("UPDATE agent_run_publish_decisions SET status = 'released'");`,
+    });
+    expect(r.ok, text(r)).toBe(true);
+  }, 60_000);
+
   it("a table the schema no longer declares under its symbol is a scanner error, never a pass", () => {
     const r = check({ [SCHEMA_REL]: SCHEMA.replace("agentRunPublishDecisions =", "publishDecisionRows =") });
     expect(r.ok).toBe(false);

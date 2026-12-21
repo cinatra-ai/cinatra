@@ -36,7 +36,11 @@
  *       tool (src/lib/extension-authorized-dispatch.ts).
  * The tool's name is the string the call gives (a literal, a same-file
  * constant, a `?:` of literals, or the literal arguments of every same-file
- * call of a non-exported function whose parameter carries it). A call whose
+ * call of a non-exported function whose parameter carries it; a function in a
+ * local export list, `export { call }`, or `export default call` is exported).
+ * A factory's result may be held in a same-file variable before it is handed
+ * to the transport or spread into the registry's map (`const h = createX();
+ * createInProcessPrimitiveTransport(h)`). A call whose
  * name is one of the outward tools reaches an outward tool. The outward tools
  * are `OUTWARD_EFFECT_TOOL_NAMES` as src/lib/authz/mcp-boundary.ts declares it
  * (read from that file's source, never copied). A call whose name the check
@@ -63,10 +67,14 @@
  * read. Extensions live in their own repositories and are not read here.
  *
  * KNOWN CASES. The reaches on main when the check landed are recorded in
- * RECORDED_REL. The list only shrinks: a reach not on it fails, a listed reach
- * that is gone fails until its entry is removed, and against the base branch
- * (scripts/audit/lib/floor-base-guard.mjs, OUTWARD_CALL_DECISION_ROAD_BASE,
- * else the pull request's base branch) a new entry fails.
+ * RECORDED_REL, by file, function, road and tool, each with the number of its
+ * call sites (`count`, 1 when absent). The list only shrinks: a reach not on it
+ * fails, a further unguarded call in a listed function fails (its call sites
+ * outnumber the count), a listed reach that is gone or a count above what is
+ * found fails until the entry is removed or lowered, and against the base
+ * branch (scripts/audit/lib/floor-base-guard.mjs,
+ * OUTWARD_CALL_DECISION_ROAD_BASE, else the pull request's base branch) a new
+ * entry or a higher count fails.
  *
  * STATED LIMITS (review standard: a check catches what an ordinary change does;
  * a way around it that needs a deliberate disguise is a limit, written here).
@@ -75,7 +83,10 @@
  * caller in another file is read only through the wrapper's own body. A direct
  * import and call of a tool's handler function outside the MCP server's
  * boundary is the handler call rule's matter, not this check's; so are the
- * lower extension dispatch functions under road (3). The check proves the road,
+ * lower extension dispatch functions under road (3). The tool's name is read
+ * from the `primitiveName` the request object writes; an object spread in the
+ * same literal that writes it again (`{ primitiveName: "x", ...request }`) is
+ * not followed. The check proves the road,
  * not what the boundary decides on it: off a run's frame the boundary asks for
  * no recorded decision, which is the boundary's own rule. An outward effect
  * that is no tool at all (a module that talks to an outside system without a
@@ -200,13 +211,27 @@ function unitName(fn) {
   return `(function at line ${fn.getSourceFile().getLineAndCharacterOfPosition(fn.getStart()).line + 1})`;
 }
 
-/** True when the declaration of a function is exported from its module. */
+/**
+ * True when the declaration of a function is exported from its module: an
+ * `export` on its declaration, or its name in a local export list (`export {
+ * call }`, `export { call as run }`) or an `export default call`.
+ */
 function isExported(fn) {
   const hasExport = (n) => Array.isArray(n?.modifiers) && n.modifiers.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
-  if (ts.isFunctionDeclaration(fn)) return hasExport(fn);
+  if (ts.isFunctionDeclaration(fn) && hasExport(fn)) return true;
   const decl = fn.parent;
-  if (decl && ts.isVariableDeclaration(decl)) return hasExport(decl.parent?.parent);
-  return true; // a method, a property: reachable from outside the file
+  if (decl && ts.isVariableDeclaration(decl)) {
+    if (hasExport(decl.parent?.parent)) return true;
+  } else if (!ts.isFunctionDeclaration(fn)) {
+    return true; // a method, a property: reachable from outside the file
+  }
+  const name = functionName(fn);
+  if (!name) return false;
+  return fn.getSourceFile().statements.some((st) => {
+    if (ts.isExportAssignment(st)) return ts.isIdentifier(unwrap(st.expression)) && unwrap(st.expression).text === name;
+    if (!ts.isExportDeclaration(st) || st.moduleSpecifier || !st.exportClause || !ts.isNamedExports(st.exportClause)) return false;
+    return st.exportClause.elements.some((el) => (el.propertyName ?? el.name).text === name);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -283,6 +308,25 @@ function scopedBindingIn(sf, id) {
     }
   }
   return null;
+}
+
+/**
+ * The factories whose call yields `expr`: the callee of a call, or of every
+ * call a same-file variable that `expr` names holds (`const h = createX();`).
+ */
+function factoryCalls(expr, vars, seen = new Set()) {
+  const e = unwrap(expr);
+  if (!e) return [];
+  if (ts.isCallExpression(e)) {
+    const f = calleeName(e.expression);
+    return f ? [f] : [];
+  }
+  if (ts.isBinaryExpression(e) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(e.operatorToken.kind)) {
+    return [...factoryCalls(e.left, vars, seen), ...factoryCalls(e.right, vars, seen)];
+  }
+  if (!ts.isIdentifier(e) || seen.has(e.text)) return [];
+  seen.add(e.text);
+  return (vars.get(e.text) ?? []).flatMap((i) => factoryCalls(i, vars, seen));
 }
 
 // ---------------------------------------------------------------------------
@@ -489,11 +533,8 @@ export function readFile(rel, text, ctx) {
     const name = calleeName(n.expression);
     if (name && Object.hasOwn(DECISION_ROAD, name)) decisionUnits.add(outermostFunction(n));
     if (name === TRANSPORT_FN && n.arguments[0]) {
-      const a = unwrap(n.arguments[0]);
-      if (a && ts.isCallExpression(a)) {
-        const f = calleeName(a.expression);
-        if (f) transportFactories.add(f);
-      }
+      // `createInProcessPrimitiveTransport(createX())`, or a value that holds `createX()`.
+      for (const f of factoryCalls(n.arguments[0], b.vars)) transportFactories.add(f);
     }
     let road = null;
     let names;
@@ -515,7 +556,8 @@ export function readFile(rel, text, ctx) {
     const tools = names === null ? [ANY] : names.filter((t) => ctx.outward.has(t));
     for (const tool of tools) {
       const fn = outermostFunction(n);
-      reaches.push({ file: rel, unit: unitName(fn), road, tool, line: sf.getLineAndCharacterOfPosition(n.getStart()).line + 1, fnNode: fn });
+      const at = sf.getLineAndCharacterOfPosition(n.getStart());
+      reaches.push({ file: rel, unit: unitName(fn), road, tool, line: at.line + 1, column: at.character + 1, fnNode: fn });
     }
   });
   for (const r of reaches) {
@@ -582,15 +624,17 @@ export function readAnchors(repoRoot) {
   if (!registry) throw new ScannerError(`${ANCHORS.registry} declares no \`${REGISTRY_FN}\`; the check fails closed`);
   // The factories the registry composes: a call spread into its map (`...createX()`), or a call whose map one of its
   // entries reads a member of (`createX().tool_name`).
+  // A spread factory's result may be held in a same-file variable first (`const x = createX(); return { ...x }`).
   const mapSources = new Set([REGISTRY_FN, HOST_CAPTURE_FN]);
+  const registryVars = bindingsOf(registrySf).vars;
   walk(registry, (n) => {
-    let call = null;
-    if (ts.isSpreadAssignment(n) || ts.isSpreadElement(n)) call = unwrap(n.expression);
-    else if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && ts.isCallExpression(unwrap(n.expression))) call = unwrap(n.expression);
-    if (call && ts.isCallExpression(call)) {
-      const f = calleeName(call.expression);
-      if (f) mapSources.add(f);
+    let found = [];
+    if (ts.isSpreadAssignment(n) || ts.isSpreadElement(n)) found = factoryCalls(n.expression, registryVars);
+    else if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && ts.isCallExpression(unwrap(n.expression))) {
+      const f = calleeName(unwrap(n.expression).expression);
+      if (f) found = [f];
     }
+    for (const f of found) mapSources.add(f);
   });
   for (const [rel, fnName] of [[ANCHORS.hostCapture, HOST_CAPTURE_FN], [ANCHORS.transport, TRANSPORT_FN], [ANCHORS.transport, INVOKE_FN], [ANCHORS.extensionDispatch, EXTENSION_DISPATCH_FN]]) {
     if (!declaredFunction(parse(rel, readText(repoRoot, rel)), fnName)) throw new ScannerError(`${rel} declares no \`${fnName}\`: a road of a tool call moved; the check fails closed`);
@@ -623,6 +667,8 @@ export function scan(repoRoot = REPO_ROOT, files = trackedFiles(repoRoot)) {
 // THE LIST
 
 export const keyOf = (e) => `${e.file} ${e.unit} [${e.road}] ${e.tool}`;
+/** How many call sites an entry records (`count`, 1 when absent). */
+export const countOf = (e) => (e && e.count !== undefined ? e.count : 1);
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const ISSUE_RE = /^cinatra#\d+$/;
 
@@ -633,16 +679,22 @@ export function dataProblems(recorded) {
   recorded.reaches.forEach((e, i) => {
     if (!isPlainObject(e) || ["file", "unit", "road", "tool"].some((k) => typeof e[k] !== "string")) { out.push(`reaches[${i}] needs file, unit, road and tool (strings)`); return; }
     if (typeof e.issue !== "string" || !ISSUE_RE.test(e.issue)) out.push(`reaches[${i}] names no issue (cinatra#<n>)`);
+    if (e.count !== undefined && (!Number.isInteger(e.count) || e.count < 1)) out.push(`reaches[${i}] has a count that is no whole number of 1 or more`);
     if (seen.has(keyOf(e))) out.push(`reaches[${i}] records ${keyOf(e)} a second time`);
     seen.add(keyOf(e));
   });
   return out;
 }
 
-/** The growth of the list against the base's copy: an entry the base does not hold. */
+/** The growth of the list against the base's copy: an entry the base does not hold, or a count above the base's. */
 export function recordedGrowth(base, head) {
-  const have = new Set((isPlainObject(base) && Array.isArray(base.reaches) ? base.reaches : []).map(keyOf));
-  return (Array.isArray(head?.reaches) ? head.reaches : []).filter((e) => !have.has(keyOf(e))).map((e) => `${keyOf(e)} (new)`).sort();
+  const have = new Map((isPlainObject(base) && Array.isArray(base.reaches) ? base.reaches : []).map((e) => [keyOf(e), countOf(e)]));
+  const out = [];
+  for (const e of Array.isArray(head?.reaches) ? head.reaches : []) {
+    if (!have.has(keyOf(e))) out.push(`${keyOf(e)} (new)`);
+    else if (countOf(e) > have.get(keyOf(e))) out.push(`${keyOf(e)} (count ${have.get(keyOf(e))} -> ${countOf(e)})`);
+  }
+  return out.sort();
 }
 
 const WHAT_TO_DO =
@@ -693,15 +745,28 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, files } = {}
   } catch (e) {
     return { ok: false, lines: [...lines, `${TAG} scanner error (never a pass): ${e?.message ?? e}`], counts: null };
   }
-  const failing = new Map();
-  for (const r of found.reaches) if (!r.passes) failing.set(keyOf(r), r);
-  const listed = new Set(recorded.reaches.map(keyOf));
+  // Each failing CALL SITE counts: a second unguarded call in a function already on the list is a new reach.
+  const failing = new Map(); // key -> Map(call site -> reach)
+  for (const r of found.reaches) {
+    if (r.passes) continue;
+    const sites = failing.get(keyOf(r)) ?? failing.set(keyOf(r), new Map()).get(keyOf(r));
+    sites.set(`${r.line}:${r.column}`, r);
+  }
+  const listed = new Map(recorded.reaches.map((e) => [keyOf(e), countOf(e)]));
+  const linesOf = (sites) => [...sites.values()].map((r) => r.line).sort((a, c) => a - c).join(", ");
   fail(`a call in core reaches an outward tool without the one decision road and is not on the list. ${WHAT_TO_DO}`,
-    [...failing.entries()].filter(([k]) => !listed.has(k)).map(([k, r]) => `${k} (line ${r.line})`), "+");
-  fail(`a listed reach is gone (remove its entry from ${RECORDED_REL}; the list only shrinks)`, [...listed].filter((k) => !failing.has(k)), "-");
+    [...failing.entries()].filter(([k]) => !listed.has(k)).map(([k, sites]) => `${k} (line ${linesOf(sites)})`), "+");
+  fail(`a listed function has more calls that reach the outward tool without the one decision road than its entry records. ${WHAT_TO_DO}`,
+    [...failing.entries()].filter(([k, sites]) => listed.has(k) && sites.size > listed.get(k))
+      .map(([k, sites]) => `${k}: ${sites.size} calls, recorded ${listed.get(k)} (line ${linesOf(sites)})`), "+");
+  fail(`a listed reach is gone (remove its entry from ${RECORDED_REL}; the list only shrinks)`, [...listed.keys()].filter((k) => !failing.has(k)), "-");
+  fail(`a listed function has fewer such calls than its entry records (lower its count in ${RECORDED_REL}; the list only shrinks)`,
+    [...failing.entries()].filter(([k, sites]) => listed.has(k) && sites.size < listed.get(k))
+      .map(([k, sites]) => `${k}: ${sites.size} calls, recorded ${listed.get(k)}`), "-");
 
   const ok = guardOk && !lines.some((l) => l.startsWith(`${TAG} FAIL`));
-  const counts = { filesRead: found.filesRead, outwardTools: found.outward, reaches: found.reaches.length, passing: found.reaches.filter((r) => r.passes).length, failing: failing.size, recorded: recorded.reaches.length };
+  const failingSites = [...failing.values()].reduce((sum, sites) => sum + sites.size, 0);
+  const counts = { filesRead: found.filesRead, outwardTools: found.outward, reaches: found.reaches.length, passing: found.reaches.filter((r) => r.passes).length, failing: failingSites, recorded: recorded.reaches.length };
   lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — files read ${counts.filesRead}, outward tools ${counts.outwardTools}; calls that reach an outward tool ${counts.reaches} ` +
     `(through the decision road ${counts.passing}, without it ${counts.failing}); recorded ${counts.recorded}. See scripts/audit/extension-coupling-gates.md (${ISSUE}).`);
   return { ok, lines, counts, reaches: found.reaches };
@@ -712,10 +777,16 @@ export function census(repoRoot = REPO_ROOT) {
   const recorded = JSON.parse(readFileSync(join(repoRoot, RECORDED_REL), "utf8"));
   const byKey = new Map(recorded.reaches.map((e) => [keyOf(e), e]));
   const out = new Map();
+  const sites = new Map();
   for (const r of scan(repoRoot).reaches) {
     if (r.passes) continue;
     const e = { file: r.file, unit: r.unit, road: r.road, tool: r.tool };
-    out.set(keyOf(e), byKey.get(keyOf(e)) ?? { ...e, issue: ISSUE });
+    (sites.get(keyOf(e)) ?? sites.set(keyOf(e), new Set()).get(keyOf(e))).add(`${r.line}:${r.column}`);
+    out.set(keyOf(e), { ...(byKey.get(keyOf(e)) ?? { ...e, issue: ISSUE }) });
+  }
+  for (const [k, e] of out) {
+    delete e.count;
+    if (sites.get(k).size > 1) e.count = sites.get(k).size;
   }
   return { reaches: [...out.values()] };
 }

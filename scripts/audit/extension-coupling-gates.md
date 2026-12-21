@@ -2118,12 +2118,15 @@ component's name.
   a member). The maps are `collectAllPrimitiveHandlers()` (the in-process
   registry), `buildHostSelfPrimitiveHandlers()` (the host capture of the MCP
   server's tools), every handler factory the registry composes (read from the
-  registry's body), every factory handed to the in-process transport anywhere
-  in core, and a same-file function that returns one of them; (3)
+  registry's body, also when its result is held in a same-file variable
+  before the spread), every factory handed to the in-process transport
+  anywhere in core (also through a same-file variable that holds its result),
+  and a same-file function that returns one of them; (3)
   `dispatchAuthorizedExtensionPrimitive(...)`, which runs an extension's tool.
   The name is the string the call gives (a literal, a same-file constant, a
   `?:` of literals, a loop over literals, or the literal arguments of every
-  same-file call of a non-exported helper). A name in
+  same-file call of a non-exported helper; a helper in a local export list,
+  `export { call }`, or `export default call` is exported). A name in
   `OUTWARD_EFFECT_TOOL_NAMES` (read from `src/lib/authz/mcp-boundary.ts`) is
   outward; a name the check cannot fix, and road (3), can reach any tool and
   are read as outward.
@@ -2145,11 +2148,19 @@ component's name.
   `artifact_review_action_consumptions` (the used decisions) has one writer,
   `packages/agents/src/run-action-decision-consumption.ts`. A write is read by
   the review decision writer guard's shared matcher (Drizzle builder DML, also
-  through an import rename or a same-file alias, and raw SQL DML), in the same
-  files, with the same exempt roots. Each table's symbol is anchored in
-  `packages/agents/src/schema.ts`.
+  through an import rename or a same-file alias, and raw SQL DML: `INSERT
+  INTO`, `UPDATE`, `DELETE FROM`, `TRUNCATE`, `MERGE INTO`, `COPY ... FROM`,
+  in any letter case), in the same files, with the same exempt roots, and with
+  the call check's rule for tests and fixtures (`__tests__/`, `tests/`,
+  `__fixtures__/`, `fixtures/`, `e2e/`, `*.test.*`, `*.spec.*`). Raw SQL counts
+  where it is SQL: its verb starts a statement in a string or template literal
+  (at the literal's start, or after `;`, `(` or an interpolation's `}`). A verb
+  in a prose message, behind `EXPLAIN`, or outside a literal is no write. Each
+  table's symbol is anchored in `packages/agents/src/schema.ts`.
 - **The lists.** `scripts/audit/outward-call-decision-road-gate.recorded.json`
-  (`{ file, unit, road, tool, issue }`) and
+  (`{ file, unit, road, tool, issue }`, with `count` when the function holds
+  more than one such call site; each call site counts, so a further unguarded
+  call in a listed function fails) and
   `scripts/audit/publish-decision-writer-gate.recorded.json`
   (`{ file, table, issue }`). On main when the checks landed: two server
   actions of the agent creation approval page call a tool of the agent
@@ -2158,7 +2169,7 @@ component's name.
   and `packages/agents/src/run-transition.ts` closes a run's parked decisions
   as `run_ended` when an attempt ends. Each list only shrinks: an item not on
   it fails, a listed item that is gone fails until its entry is removed, and
-  against the base a new entry fails.
+  against the base a new entry (or a higher count) fails.
 - **Stated limits.** A map or a handler carried into another module (an
   exported wrapper, an argument, a field of an object passed on) is not
   followed there; nor is a table object passed through a generic helper, an
@@ -2168,8 +2179,13 @@ component's name.
   the handler call rule's matter, and so are the lower extension dispatch
   functions under road (3). The call check proves the road, not what the
   boundary decides on it: off a run's frame the boundary asks for no recorded
-  decision, which is the boundary's own rule. An outward effect that is no
-  tool call is the outside-system checks' matter.
+  decision, which is the boundary's own rule. The call check reads a tool's
+  name from the `primitiveName` the request object writes; an object spread
+  in the same literal that writes it again (`{ primitiveName: "x",
+  ...request }`) is not followed. The writer guard counts a message string
+  that itself starts with a write statement on the table (it errs toward a
+  finding). An outward effect that is no tool call is the outside-system
+  checks' matter.
 - **Next stage.** Delete the dead publish dialog and the dead text
   confirmation. Take the step-screen kinds named after a pack's confirm step
   out of core's step-screen table. The extension rule: a flow's own input step
