@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import * as Sentry from "@sentry/nextjs";
 
-import { DEFAULT_PACK_DARK } from "@cinatra-ai/design/brand/colors";
+import { DEFAULT_PACK_DARK } from "../../packages/design/src/brand/colors";
 
 import { Button } from "@/components/ui/button";
 import { shouldExposeErrorDetails } from "@/lib/client-trust";

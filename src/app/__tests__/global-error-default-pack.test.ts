@@ -71,7 +71,7 @@ describe("crash page colours", () => {
   it("global-error.tsx takes its colours from DEFAULT_PACK_DARK", () => {
     const source = read("src/app/global-error.tsx");
     expect(source).toMatch(
-      /import\s*\{\s*DEFAULT_PACK_DARK\s*\}\s*from\s*["']@cinatra-ai\/design\/brand\/colors["']/,
+      /import\s*\{\s*DEFAULT_PACK_DARK\s*\}\s*from\s*["']\.\.\/\.\.\/packages\/design\/src\/brand\/colors["']/,
     );
     const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
     expect(code).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
