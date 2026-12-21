@@ -31,7 +31,15 @@ import {
   transitionRunStatus,
 } from "./store";
 import { claimPause } from "./run-pause-claim";
-import { choiceAnswerRefusalForPause, failPreSendStep, givePauseBackOnHoldFault, settleSendOrDescribe } from "./run-resume-under-claim";
+import {
+  choiceAnswerRefusalForPause,
+  DECISION_REFUSAL_PREFIX,
+  decisionAnswerRefusalForPause,
+  decisionRefusalMessage,
+  failPreSendStep,
+  givePauseBackOnHoldFault,
+  settleSendOrDescribe,
+} from "./run-resume-under-claim";
 import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuccessfulContinue, continueBindingDigest, continueGateDigest } from "./agent-run-hitl-prompts";
 // cinatra#1939 wave 2 (§7.1): the guarded setup-resume writer — the setup-*
 // inputParams-merge + pending_approval->queued CAS now runs inside the org-write
@@ -39,8 +47,6 @@ import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuc
 // ruling 1: "now").
 import { resumeRunFromSetupApproval } from "./resume-run-from-setup-approval";
 import { readWayflowSubmittedValues } from "./hitl-gate-submit";
-import { declaredDecisionRefusal, pausedStepSchema, schemaDeclaresDecision } from "./hitl-gate-submit";
-import { readRunPauseSteps } from "./store";
 // cinatra#2484: the setup-resume path is the LAST place a type-violating setup
 // value can be stopped before it becomes `agent_runs.inputParams` and reaches
 // the run. It needs the SAME effective schema the setup loop rendered from —
@@ -1471,65 +1477,9 @@ export async function awaitContinueTaskOutcome<T extends {
   return task;
 }
 
-/**
- * cinatra#6390 — why the text a road sends into a paused flow step does not
- * answer the decision that step declares, or null; same call shape as the
- * resume roads' check of a declared choice (the pause, and the text the flow
- * will receive). The caller answers the step the run waits at: the run is
- * pending approval at `taskId`.
- *
- *  - The run's flow steps are read the way the pause reads them (those bound to
- *    the run's source, else the template's). A flow none of whose steps
- *    declares a decision (a field whose `oneOf` declares answers) has nothing
- *    to check.
- *  - Otherwise the gate's stored record is read. A read that throws refuses:
- *    an answer that cannot be checked is not sent.
- *  - No record refuses too. The run waits at this step, so the record is
- *    missing, not the step: a pause whose record failed to persist cannot be
- *    told from a step that declares nothing, and the flow declares a decision.
- *  - A record: its stored schema decides (`declaredDecisionRefusal`).
- *
- * Stated limit: a decision declared only inside a child flow's gate is not in
- * the run's steps, so it is not checked here.
- */
-export async function decisionAnswerRefusalForPause(input: {
-  run: { id: string; orgId: string | null; templateId?: string | null };
-  taskId: string;
-  /** The text the road sends into the flow. */
-  resumeText: string;
-  /** The template's steps, when the caller has read the template; read here otherwise. */
-  templateSteps?: unknown;
-}): Promise<string | null> {
-  const { run, taskId, resumeText } = input;
-  const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
-  const steps = bound
-    ? (bound.approvalPolicy as { steps?: unknown }).steps
-    : input.templateSteps !== undefined || !run.templateId
-      ? input.templateSteps
-      : (await readAgentTemplateById(run.templateId))?.approvalPolicy?.steps;
-  const declaresDecision =
-    Array.isArray(steps) && steps.some((s) => schemaDeclaresDecision(pausedStepSchema(s as Parameters<typeof pausedStepSchema>[0])));
-  if (!declaresDecision) return null;
-  let gate: Awaited<ReturnType<typeof readDurableHitlGateForContinue>>;
-  try {
-    gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
-  } catch {
-    return "the paused step's record cannot be read, so its decision cannot be checked; stop the run and start it again";
-  }
-  if (gate === null) return "the paused step has no record, so its decision cannot be checked; stop the run and start it again";
-  return declaredDecisionRefusal(gate.inputSchema, resumeText);
-}
-
-/**
- * The refusal every road gives for an answer that does not answer the paused
- * step's declared decision (cinatra#6390). It names no run, and its prefix is
- * what a route reads to answer the caller with a client error, as it does for
- * a declared choice's refusal.
- */
-export const DECISION_REFUSAL_PREFIX = "Decision answer rejected:";
-export function decisionRefusalMessage(refused: string): string {
-  return `${DECISION_REFUSAL_PREFIX} ${refused}`;
-}
+// cinatra#6455: the decision check sits beside the check of a declared choice,
+// in the one place every road calls (run-resume-under-claim.ts).
+export { DECISION_REFUSAL_PREFIX, decisionAnswerRefusalForPause, decisionRefusalMessage };
 
 /** The resume tool's answer when the text it sends does not answer the paused step's declared decision (cinatra#6390), else null. */
 export async function resumeToolDecisionRefusal(
