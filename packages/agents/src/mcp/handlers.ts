@@ -5327,6 +5327,25 @@ async function publishDeclarativePackage(
         alreadyPublished: true,
       };
     }
+    // cinatra#6400 — an administrator's publish to the instance's own
+    // registry is recorded, as agent_source_publish records its own: the
+    // listing then shows that version and the installers take its bytes.
+    if (destination === "private" && result.integrity) {
+      try {
+        const { recordInstanceLocalPublish } = await import("@/lib/extension-trust-config");
+        await recordInstanceLocalPublish({ packageName: result.packageName, version: result.packageVersion, integrity: result.integrity });
+      } catch (recordErr) {
+        return {
+          error:
+            `${result.packageName}@${result.packageVersion} was published, but its record could not be written, so it is not ` +
+            `listed or installable from this instance's registry: ${recordErr instanceof Error ? recordErr.message : String(recordErr)}`,
+          code: "publish_record_failed",
+          packageName: result.packageName,
+          packageVersion: result.packageVersion,
+          published: true,
+        };
+      }
+    }
     return {
       packageName: result.packageName,
       packageVersion: result.packageVersion,
