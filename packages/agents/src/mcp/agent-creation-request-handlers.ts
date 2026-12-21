@@ -1518,6 +1518,22 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
     ...cur.proposalSnapshot, orgId, stage: "retry", viewer: { userId, admin: true },
   });
   if (named) return { ...named, request: cur };
+  // The approval's copy question too: a copy the review left out as unchanged
+  // must still equal the agent installed here now, or its steps were never
+  // reviewed against what would run.
+  const changed = await copiesChangedSinceReview(cur.proposalSnapshot.oas, cur.reviewReport, installedAgentFlowReader(orgId));
+  if (changed.length > 0) {
+    return {
+      code: PROPOSAL_COPY_CHANGED_SINCE_REVIEW,
+      agents: changed.map((c) => ({ packageName: c.packageName, reason: c.reason })),
+      error:
+        "This agent cannot be installed: its review left out the steps of " +
+        changed.map((c) => `${c.packageName} (${c.reason})`).join(", ") +
+        " as an unchanged copy of the installed agent, and that is no longer true. Its steps have to be reviewed " +
+        "again: the agent is proposed again, which places the steps again and runs the review. Nothing was installed.",
+      request: cur,
+    };
+  }
   await logAuditEventStrict({
     organizationId: orgId,
     actorPrincipalId: userId,
@@ -2105,6 +2121,8 @@ type InstalledAgentTrust = import("@/lib/extension-install-anchor").InstalledAge
 type DependencyEdge = {
   packageName: string;
   kind?: string;
+  requirement?: string;
+  edgeType?: string;
   versionConstraint?: { kind: string; range?: string; version?: string; ref?: string };
 };
 
@@ -2114,15 +2132,27 @@ export type NamedAgentDeps = {
    *  proposed name and the name it is published under here) and its state. */
   listProposals: (orgId: string) => Promise<Array<{ names: string[]; status: string; authorId: string }>>;
   parseEdges: (packageJson: unknown) => Promise<DependencyEdge[]>;
+  /** The installer's own rule for the edges it resolves and installs
+   *  (`isAutoInstallableEdge`: required, not peer); only those are pinned by the
+   *  install, so only those have their version checked here. */
+  isAutoInstallableEdge: (edge: DependencyEdge) => Promise<boolean>;
   /**
    * The version the install road takes for an agent dependency's constraint
    * (an exact version or a range), by the planner's own rule: the registry's
    * answer (the highest version it lists in the range); when it lists none in
    * a range, the installed version if that satisfies the range and the registry
-   * still carries it (cinatra#6400). Null when the install can take no version.
-   * Throws when the registry cannot be read.
+   * still carries it (cinatra#6400). `version: null` when the install can take
+   * no version. `notKnown` on the gatekept install road: there the version comes
+   * from the marketplace's exact-pinned closure of the install batch's root,
+   * which does not exist before the approval's install, so it is not refused
+   * here (the install guard still refuses another version). Throws when the
+   * registry cannot be read.
    */
-  resolveVersion: (packageName: string, constraint: string, installed: string | null) => Promise<string | null>;
+  resolveVersion: (
+    packageName: string,
+    constraint: string,
+    installed: string | null,
+  ) => Promise<{ version: string | null } | "notKnown">;
 };
 
 /**
@@ -2165,12 +2195,14 @@ export async function namedAgentsOf(
   oas: unknown,
   packageJson: unknown,
   parseEdges: NamedAgentDeps["parseEdges"],
+  isAutoInstallableEdge: NamedAgentDeps["isAutoInstallableEdge"] = async () => false,
 ): Promise<{
   subflows: string[];
   dependencies: string[];
   inCopies: string[];
-  /** Per declared agent dependency, its constraint as the install reads it
-   *  (the range, or the exact version); null for a git reference. */
+  /** Per declared agent dependency the install resolves (`isAutoInstallableEdge`),
+   *  its constraint as the install reads it (the range, or the exact version);
+   *  null for a git reference. */
   constraints: Record<string, string | null>;
   /** cinatra.dependencies entries without a `kind` (the legacy map's names excepted). */
   withoutKind: string[];
@@ -2192,6 +2224,7 @@ export async function namedAgentsOf(
     for (const edge of await parseEdges(parsed)) {
       if (edge.kind === "agent" || legacyNames.includes(edge.packageName)) {
         dependencies.add(edge.packageName);
+        if (!(await isAutoInstallableEdge(edge))) continue;
         const vc = edge.versionConstraint;
         constraints[edge.packageName] =
           vc?.kind === "semver-range" ? (vc.range ?? null) : vc?.kind === "exact" ? (vc.version ?? null) : null;
@@ -2241,22 +2274,30 @@ async function defaultNamedAgentDeps(): Promise<NamedAgentDeps> {
       const { parseManifestDependencyEdges } = await import("@cinatra-ai/extensions/manifest-dependencies");
       return parseManifestDependencyEdges(packageJson).edges;
     },
+    isAutoInstallableEdge: async (edge) => {
+      const { isAutoInstallableEdge } = await import("@cinatra-ai/extensions/dependency-closure");
+      return isAutoInstallableEdge(edge as Parameters<typeof isAutoInstallableEdge>[0]);
+    },
     resolveVersion: async (packageName, constraint, installed) => {
+      // The gatekept road pins members from the marketplace closure of the
+      // batch's root, read under its grant: not known before that install.
+      const { isGatekeptInstallEnabled } = await import("@/lib/gatekept-install");
+      if (isGatekeptInstallEnabled()) return "notKnown";
       // The planner's registry read (`fetchSummary` of the install batch) and
       // its cinatra#6400 fallback, so the proposal and the install agree.
       const { fetchRegistryExtensionSummary } = await import("@/lib/extension-install-batch");
       const { NO_SATISFYING_VERSION_CODE } = await import("@/lib/extension-dependency-plan");
       try {
-        return (await fetchRegistryExtensionSummary(packageName, constraint)).resolvedVersion;
+        return { version: (await fetchRegistryExtensionSummary(packageName, constraint)).resolvedVersion };
       } catch (err) {
         if ((err as { code?: unknown } | null)?.code !== NO_SATISFYING_VERSION_CODE) throw err;
         const { maxSatisfyingVersion } = await import("@cinatra-ai/registries");
-        if (installed === null || maxSatisfyingVersion([installed], constraint) !== installed) return null;
+        if (installed === null || maxSatisfyingVersion([installed], constraint) !== installed) return { version: null };
         try {
           const exact = await fetchRegistryExtensionSummary(packageName, installed);
-          return exact.resolvedVersion === installed ? installed : null;
+          return { version: exact.resolvedVersion === installed ? installed : null };
         } catch {
-          return null;
+          return { version: null };
         }
       }
     },
@@ -2320,7 +2361,7 @@ export async function refuseUnavailableNamedAgents(input: {
   const deps = input.deps ?? (await defaultNamedAgentDeps());
   let named: Awaited<ReturnType<typeof namedAgentsOf>>;
   try {
-    named = await namedAgentsOf(input.oas, input.packageJson, deps.parseEdges);
+    named = await namedAgentsOf(input.oas, input.packageJson, deps.parseEdges, deps.isAutoInstallableEdge);
   } catch (err) {
     return {
       code: PROPOSAL_DEPENDENCIES_INVALID,
@@ -2424,11 +2465,14 @@ export async function refuseUnavailableNamedAgents(input: {
   // the version installed here must be that version; otherwise the approval's
   // install would be refused after the decision. An installed row without a
   // registry version (a development checkout's own) is present for any range,
-  // as the planner reads it.
+  // as the planner reads it. Only the edges the install resolves are checked
+  // (required, not peer); on the gatekept road the version is not known before
+  // the install, and nothing is refused here.
   const mismatched: Array<{ packageName: string; reason: string; detail: string }> = [];
   for (const packageName of named.dependencies) {
     const installed = installedVersions.get(packageName) ?? null;
-    if (installed === null) continue;
+    // Not resolved by the install (optional or peer): any installed version stays.
+    if (installed === null || !(packageName in named.constraints)) continue;
     const constraint = named.constraints[packageName] ?? null;
     if (constraint === null) {
       const reason = "its declared version is not a registry version or range; the install takes registry versions only";
@@ -2437,7 +2481,9 @@ export async function refuseUnavailableNamedAgents(input: {
     }
     let takes: string | null;
     try {
-      takes = await deps.resolveVersion(packageName, constraint, installed);
+      const resolved = await deps.resolveVersion(packageName, constraint, installed);
+      if (resolved === "notKnown") continue;
+      takes = resolved.version;
     } catch (err) {
       mismatched.push({
         packageName,
