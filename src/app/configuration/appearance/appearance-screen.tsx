@@ -21,6 +21,10 @@
 // road checks the draft again, so an import never skips a floor. The four
 // `data-conformance-id` values are the ids of the design system's appearance
 // manifest: theme-file, theme-file-export, theme-file-import, theme-file-refusals.
+//
+// The preview (#4731): a sixth card frames the design fixtures page and paints
+// the draft into it as the draft changes (./preview-frame.tsx), so the operator
+// sees the draft on real components before a save.
 
 import { useEffect, useMemo, useRef, useState, useTransition, type ChangeEvent } from "react";
 import { useTheme } from "next-themes";
@@ -57,6 +61,7 @@ import { tokensOfKind } from "@/lib/theme/theme-pack-values";
 import type { Measurement, Refusal } from "@/lib/theme/validate-overrides";
 
 import { BrandBuilder, PREVIEW_ROUTE } from "./brand-builder";
+import { PreviewFrame } from "./preview-frame";
 
 type Props = {
   initialSet: OperatorThemeSet;
@@ -513,6 +518,8 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
           ) : null}
         </CardContent>
       </Card>
+
+      <PreviewFrame set={draft} initialMode={mode} />
 
       <Card>
         <CardHeader>
