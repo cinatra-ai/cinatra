@@ -150,14 +150,14 @@
   --destructive-foreground: #ffffff;
   --success: #3f6e6b;
   --success-foreground: #ffffff;
-  --warning: #c79545;
+  --warning: #9c7434;
   --warning-foreground: #15213a;
   --info: #364e81;
   --info-foreground: #ffffff;
   /* Dedicated brand mustard for page-title display and wordmark on light
      surfaces. Shares the hex value of --warning but stays separate so status
      semantics are not hijacked by brand chrome (`text-brand-mustard`). */
-  --brand-mustard: #c79545;
+  --brand-mustard: #9c7434;
   /* The drawing's MUSTARD INK (`--mustard-ink`, specs/app-artifact-review.html):
      the darkened mustard the drawing writes text and glyphs in when they sit
      on a warm mustard tint (the review gate's header glyph, the
@@ -193,7 +193,7 @@
 
   --chart-1: #364e81;
   --chart-2: #3f6e6b;
-  --chart-3: #c79545;
+  --chart-3: #9c7434;
   --chart-4: #7a2e3a;
   --chart-5: #a6384f;
 
@@ -397,7 +397,7 @@
   --brand-navy: #15213a;
   --logo-tile: #ffffff;
   /* Brand chrome, the same in both modes (cinatra#5160 owns the gold). */
-  --brand-mustard: #c79545;
+  --brand-mustard: #9c7434;
   /* The mid stripe is drawn by no utility in the product (see --stripe-light
      above); it carries the light literal so the name resolves in a nested
      dark frame too. */

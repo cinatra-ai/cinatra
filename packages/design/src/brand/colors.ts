@@ -18,7 +18,7 @@
  * with their reasons.
  */
 
-export const WORDMARK_COLOR = "#c79545" as const;
+export const WORDMARK_COLOR = "#9c7434" as const;
 
 export const CINATRA_THEME = {
   background: "#f1f1ed",
@@ -52,7 +52,7 @@ export const CINATRA_THEME = {
 export const CINATRA_STATUS = {
   success: "#3f6e6b",
   successForeground: "#ffffff",
-  warning: "#c79545",
+  warning: "#9c7434",
   warningForeground: "#15213a",
   info: "#364e81",
   infoForeground: "#ffffff",
@@ -63,7 +63,7 @@ export const CINATRA_STATUS = {
 export const CINATRA_CHART_PALETTE = [
   "#364e81", // chart-1 indigo
   "#3f6e6b", // chart-2 sea-green
-  "#c79545", // chart-3 mustard
+  "#9c7434", // chart-3 mustard
   "#7a2e3a", // chart-4 burgundy
   "#a6384f", // chart-5 red
 ] as const;

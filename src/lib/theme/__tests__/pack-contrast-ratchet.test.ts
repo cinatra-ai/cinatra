@@ -53,12 +53,12 @@ const RATCHET: Record<ThemePack, Record<string, Record<Mode, number>>> = {
   retro: {
     text: { light: 11.71, dark: 14 },
     "muted-text": { light: 5.1, dark: 6.74 },
-    "status-ink": { light: 5.74, dark: 5.24 },
+    "status-ink": { light: 3.78, dark: 5.24 },
     "control-boundary": { light: 14.15, dark: 3.72 },
     "focus-ring": { light: 7.01, dark: 15.65 },
     mark: { light: 5.61, dark: 3.16 },
     hairline: { light: 1.31, dark: 1.23 },
-    chart: { light: 2.37, dark: 2.95 },
+    chart: { light: 3.73, dark: 2.95 },
     "status-separation": { light: 24.8, dark: 36.58 },
   },
 };
