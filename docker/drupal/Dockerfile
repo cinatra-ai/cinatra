@@ -18,7 +18,7 @@
 # MULTI-ARCH OCI INDEX digest (amd64 + arm64 + …), so the same reference builds
 # on an arm64 laptop and an amd64 CI runner. Re-resolve at bump time with:
 #   docker buildx imagetools inspect drupal:11-apache
-FROM drupal:11-apache@sha256:19d937805c0ad5e5dde5750237633b5da5d367779ebb9b694b53a4e1cdf79ef5
+FROM drupal:11-apache@sha256:99934fcea67bb0d5d77448db6db1a84bb6bfa7bc7589449fa9c60b2d5ca18fe2
 
 # ---------------------------------------------------------------------------
 # LAYOUT BRIDGE — /drupal is the Cinatra-side contract path.
