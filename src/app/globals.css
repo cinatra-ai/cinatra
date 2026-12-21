@@ -253,28 +253,6 @@ body {
   100% { transform: scale(2.0); opacity: 0;   }
 }
 
-/* BrandMark sparkle rhythm. Single canonical definition; component instances
-   do not need a per-instance <style> block. 4s cycle, 10% duty (≈400ms
-   visible per spark), nine sparkles staggered with irregular delays so peak
-   overlap stays at 1–2 sparkles and reads as a quiet flicker. */
-@keyframes bm-spark {
-  0%, 85%, 100% { opacity: 0; transform: scale(0.6); }
-  5%            { opacity: 1; transform: scale(1.2); }
-  15%           { opacity: 0; transform: scale(0.6); }
-}
-.bm-spark {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: bm-spark 4s ease-in-out infinite;
-  opacity: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-  .bm-spark {
-    animation: none;
-    opacity: 0;
-  }
-}
-
 /* =====================================================================
    RENDERED-MARKDOWN TYPOGRAPHY (cinatra#3141 item 5)
 
