@@ -2186,10 +2186,9 @@ component's name.
   that itself starts with a write statement on the table (it errs toward a
   finding). An outward effect that is no tool call is the outside-system
   checks' matter.
-- **Next stage.** Delete the dead publish dialog and the dead text
-  confirmation. Take the step-screen kinds named after a pack's confirm step
-  out of core's step-screen table. The extension rule: a flow's own input step
-  may not stand in front of an outward step in place of the card.
+- **Next stage.** Take the step-screen kinds named after a pack's confirm step
+  out of core's step-screen table. The rule for the extensions' flows is the
+  section below.
 - **Where they run.** In the root vitest suite (`pnpm test:root`) through
   their tests of record `scripts/audit/__tests__/outward-call-decision-road-gate.test.mjs`
   and `scripts/audit/__tests__/publish-decision-writer-gate.test.mjs`. On a
@@ -2198,6 +2197,63 @@ component's name.
   `PUBLISH_DECISION_WRITER_BASE` name another base). Alone: `node
   scripts/audit/outward-call-decision-road-gate.mjs` (`--census` prints what it
   finds as list entries) and `node scripts/audit/publish-decision-writer-gate.mjs`.
+
+## A pinned agent's own input step does not stand in place of the publish card (cinatra#6424)
+
+A person decides to publish or send on core's one publish card. An input step of
+a flow's own whose answer decides whether the next outward step runs is a second
+implementation of that decision, also when the outward step declares
+`metadata.cinatra.publishes: true` and the card follows (the person is then
+asked twice). The check
+`scripts/audit/input-step-before-outward-step-gate.mjs` reads every pinned agent
+on every change. Findings at the pins are recorded in
+`scripts/audit/input-step-before-outward-step-gate.recorded.json` (`findings`,
+each `{ item, issue }`, item
+`<package>: cinatra/oas.json <input step> before <outward step>`); the list may
+only shrink. It was empty when the check landed.
+
+- **What it reads.** Both extension locks and `cinatra.devExtensions`, each pack
+  at its pinned commit; the `cinatra/oas.json` of each pack whose pinned
+  `package.json` says `cinatra.kind` "agent"; in it, the root flow and each flow
+  its listed nodes embed, each on its own nodes, control edges and data edges.
+  An outward step is a listed node of an action kind that declares
+  `publishes: true`, an ApiNode that names a tool of core's outward set, or a
+  node that embeds a flow holding one of these. An input step is a listed
+  InputMessageNode; one that declares a readable artifact review is core's
+  review card and is not judged. The input step is in front of the outward step
+  when a control path leads from it to that step past no other outward step.
+  The answer is followed along the data edges, through the nodes that only
+  reshape a value (template, extract, regular expression).
+- **What is a finding.** (1) The answer feeds a branch on the way, one way of
+  which leads to the outward step and another does not, and neither the outward
+  step nor a working step on the way takes the answer. (2) The same, and the
+  branch is keyed by the options the input step declares (an `enum` in its
+  `inputMessageSchema`), one of which leads to the outward step and another does
+  not; also when the form asks for a value beside them. (3) No working step and
+  no branch takes the answer, so the step only holds the run. An input step that
+  asks for a value the work takes passes, also when a bad value ends the run
+  before the card.
+- **Stated limits.** Not judged: an input step inside an embedded flow against
+  an outward step of the flow around it. An answer that a model or tool step
+  reads on the way counts as that step's input, also when the step only
+  interprets a yes or a no. A reshaping node is read as a whole, so a yes or no
+  field on a form that also asks for a value the outward step takes is not seen,
+  unless rule (2) reads its options. A step's wording and the rows of a declared
+  choice are never read. A step that declares no `publishes: true` and names no
+  tool of core's outward set is not known as outward here (a tool a connector
+  states as outward must be on a publishing step already, cinatra#6422). Flow
+  files other than `cinatra/oas.json` are not read; a child agent's flow is
+  judged in its own pack. An answer wired into a step that does not use it is
+  deliberate disguise.
+- **An absent pack.** A pack pinned only for development that is not checked out
+  is named and its recorded items are not judged; a pack of the required lock
+  that is missing is a scanner error. So is a flow with an input step and an
+  outward step that writes no data edges.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its test
+  of record `scripts/audit/__tests__/input-step-before-outward-step-gate.test.mjs`.
+  On a pull request's run the list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `INPUT_STEP_BEFORE_OUTWARD_STEP_BASE` names
+  another base).
 
 ## Every tool call during a run passes core's MCP server boundary (cinatra#6474)
 

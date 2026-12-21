@@ -81,7 +81,7 @@ export async function importAgentTemplateCore(
   options?: {
     redirect?: boolean;
     status?: "draft" | "published";
-    /** Destination chosen via PublishDestinationPicker; callers use it to call
+    /** Publish destination; callers use it to call
      *  resolvePublishDestination(destination) before registering. */
     destination?: "private" | "public";
     /** Set true after user acknowledges LicenseWarningDialog for copyleft.
