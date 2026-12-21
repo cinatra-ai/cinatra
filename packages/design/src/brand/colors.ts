@@ -68,5 +68,23 @@ export const CINATRA_CHART_PALETTE = [
   "#a6384f", // chart-5 red
 ] as const;
 
+/**
+ * The default pack's dark values (`:root[data-theme="neutral"][data-mode="dark"]` in
+ * tokens.css), for a surface that has no style sheet: the crash page
+ * `src/app/global-error.tsx` replaces the root layout and paints these
+ * values inline (cinatra#4729).
+ */
+export const DEFAULT_PACK_DARK = {
+  background: "oklch(0.145 0 0)",
+  foreground: "oklch(0.985 0 0)",
+  card: "oklch(0.205 0 0)",
+  border: "oklch(1 0 0 / 10%)",
+  mutedForeground: "oklch(0.708 0 0)",
+  destructive: "oklch(0.704 0.191 22.216)",
+  primary: "#8fb0cc",
+  primaryForeground: "#0b1620",
+} as const;
+
 export type CinatraTheme = typeof CINATRA_THEME;
 export type CinatraStatus = typeof CINATRA_STATUS;
+export type DefaultPackDark = typeof DEFAULT_PACK_DARK;
