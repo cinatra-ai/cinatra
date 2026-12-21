@@ -84,7 +84,21 @@ vi.mock("../agent-creation-review", () => ({
 }));
 
 // The installed agent: its template row and its install row.
-type Template = { id: string; orgId: string | null; ownerLevel: string | null; ownerId: string | null; packageVersion: string };
+type Template = {
+  id: string;
+  orgId: string | null;
+  ownerLevel: string | null;
+  ownerId: string | null;
+  packageVersion: string;
+  agentAuthPolicy: Record<string, unknown> | null;
+};
+/** The access scope an approval writes (agentApprovalAccessPolicy). */
+const accessFor = (token: string) => ({
+  runListVisibility: [token],
+  runDataVisibility: [token],
+  runExecuteVisibility: [token],
+  allowRunSharing: false,
+});
 const installed = vi.hoisted(() => ({
   templates: new Map<string, Template>(),
   rows: new Map<string, Array<{ status: string; kind: string; source: { version: string } }>>(),
@@ -124,7 +138,7 @@ vi.mock("../install-from-package", () => ({ shippedRowImage: vi.fn(async () => n
 // grants and its teams. The kernel (`can`) and the access-scope rule are real.
 const people = vi.hoisted(() => ({
   orgRoles: new Map<string, "org_owner" | "org_admin" | "member">(),
-  grants: new Map<string, string[]>(),
+  grants: new Map<string, Array<{ role: string; scopeLevel: string; scopeRecordId: string }>>(),
   teams: new Map<string, string[]>(),
 }));
 vi.mock("../auth-policy", async (importOriginal) => ({
@@ -141,13 +155,14 @@ vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: vi.fn(async (_orgId: string, userId: string) => people.orgRoles.get(userId)),
 }));
 vi.mock("@/lib/authz/role-grant-store", () => ({
-  resolveEffectiveRoleNamesForUser: vi.fn(async (userId: string) => people.grants.get(userId) ?? []),
+  readRoleGrantsForUser: vi.fn(async (userId: string) => people.grants.get(userId) ?? []),
 }));
 
 import {
   handleAgentCreationRequestPropose,
   handleAgentCreationRequestEdit,
   handleAgentCreationRequestDecide,
+  handleAgentCreationRequestRetryPublish,
 } from "../mcp/agent-creation-request-handlers";
 
 function req(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
@@ -193,9 +208,14 @@ function savedRow(input: ReturnType<typeof proposal>, extra: Record<string, unkn
   };
 }
 
-/** The row of a proposal whose version is in the local registry (cinatra#6332). */
-function publishedProposalRow(version: string) {
-  return savedRow(proposal(version), {
+const RECORDED = { packageName: AGENT, templateId: "tmpl-meadow", installedVersion: "0.1.0" };
+
+/** The row of a proposal whose version is in the local registry (cinatra#6332),
+ *  filed as a new version of the installed agent unless `updateOf` says otherwise. */
+function publishedProposalRow(version: string, updateOf: typeof RECORDED | null = RECORDED) {
+  const input = proposal(version);
+  return savedRow(input, {
+    proposalSnapshot: { oas: input.oas, packageJson: input.packageJson, skillMd: null, ...(updateOf ? { updateOf } : {}) },
     publishResult: {
       stage: "proposal",
       snapshotHash: "fakehash",
@@ -221,7 +241,11 @@ type Answer = {
 
 async function propose(version: string, actor: Record<string, unknown> = EDITOR): Promise<Answer> {
   const input = proposal(version);
-  storeMock.createAgentCreationRequest.mockReturnValue(savedRow(input));
+  // The store keeps the snapshot it is given (the recorded update with it).
+  storeMock.createAgentCreationRequest.mockImplementation((row: { proposalSnapshot: unknown }) => ({
+    ...savedRow(input),
+    proposalSnapshot: row.proposalSnapshot,
+  }));
   return (await handleAgentCreationRequestPropose(req("agent_creation_request_propose", input, actor))) as Answer;
 }
 
@@ -235,15 +259,18 @@ async function approve(): Promise<Answer> {
   )) as Answer;
 }
 
-function installAgent(opts: { ownerLevel?: string; ownerId?: string; createdInChat?: boolean } = {}) {
+function installAgent(opts: { access?: string; createdInChat?: boolean; version?: string } = {}) {
+  const version = opts.version ?? "0.1.0";
+  // As the approval leaves it: anchored to the organization, its access scope in the policy.
   installed.templates.set(AGENT, {
     id: "tmpl-meadow",
     orgId: "org-1",
-    ownerLevel: opts.ownerLevel ?? "organization",
-    ownerId: opts.ownerId ?? "org-1",
-    packageVersion: "0.1.0",
+    ownerLevel: "organization",
+    ownerId: "org-1",
+    packageVersion: version,
+    agentAuthPolicy: accessFor(opts.access ?? "workspace"),
   });
-  installed.rows.set(AGENT, [{ status: "active", kind: "agent", source: { version: "0.1.0" } }]);
+  installed.rows.set(AGENT, [{ status: "active", kind: "agent", source: { version } }]);
   // The proposal that created it, published under its name.
   storeMock.listAgentCreationRequests.mockReturnValue(
     opts.createdInChat === false
@@ -261,7 +288,7 @@ beforeEach(() => {
   people.teams.clear();
   people.orgRoles.set("user-editor", "org_admin");
   people.orgRoles.set("user-developer", "member");
-  people.grants.set("user-developer", ["developer"]);
+  people.grants.set("user-developer", [{ role: "developer", scopeLevel: "organization", scopeRecordId: "org-1" }]);
   people.orgRoles.set("user-member", "member");
   storeMock.computeSnapshotHash.mockReturnValue("fakehash");
   storeMock.listAgentCreationRequests.mockReturnValue([]);
@@ -277,6 +304,10 @@ describe("a new version of an installed chat-created agent, proposed from the ch
     expect(out.structuredContent?.updateOf).toEqual({ packageName: AGENT, installedVersion: "0.1.0" });
     expect(storeMock.createAgentCreationRequest).toHaveBeenCalledTimes(1);
     expect(publisherMock.publishAgentPackageFromGitDir).toHaveBeenCalledTimes(1);
+    // The row records which installed agent it is a new version of.
+    expect(storeMock.createAgentCreationRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ proposalSnapshot: expect.objectContaining({ updateOf: RECORDED }) }),
+    );
     expect(storeMock.recordAgentCreationRequestProposalPackage).toHaveBeenCalledWith(
       expect.objectContaining({ proposalPackage: expect.objectContaining({ packageName: AGENT, packageVersion: "0.2.0" }) }),
     );
@@ -335,11 +366,31 @@ describe("a new version of an installed chat-created agent, proposed from the ch
     expect(publisherMock.publishAgentPackageFromGitDir).not.toHaveBeenCalled();
   });
 
-  it("refuses a person outside the agent's access scope, even with agent.update", async () => {
-    installAgent({ ownerLevel: "team", ownerId: "team-meadow" });
+  it("refuses an organization administrator outside the team the approval gave the agent to", async () => {
+    installAgent({ access: "team:team-meadow" });
     expect((await propose("0.2.0")).code).toBe("proposal_update_not_permitted");
     people.teams.set("user-editor", ["team-meadow"]);
     expect((await propose("0.2.0")).error).toBeUndefined();
+  });
+
+  it("counts a developer grant only where its scope covers the agent", async () => {
+    installAgent({ access: "team:team-meadow" });
+    people.teams.set("user-developer", ["team-meadow", "team-heron"]);
+    // Developer on another team the person also belongs to: not this agent.
+    people.grants.set("user-developer", [{ role: "developer", scopeLevel: "team", scopeRecordId: "team-heron" }]);
+    expect((await propose("0.2.0", DEVELOPER)).code).toBe("proposal_update_not_permitted");
+    // Developer on the team the agent is given to.
+    people.grants.set("user-developer", [{ role: "developer", scopeLevel: "team", scopeRecordId: "team-meadow" }]);
+    expect((await propose("0.2.0", DEVELOPER)).error).toBeUndefined();
+  });
+
+  it("refuses, and saves nothing, when the installed agent cannot be read", async () => {
+    const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
+    vi.mocked(readInstalledExtensionsByPackageName).mockRejectedValueOnce(new Error("database unavailable"));
+    const out = await propose("0.2.0", MEMBER);
+    expect(out.code).toBe("proposal_update_check_failed");
+    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
+    expect(publisherMock.publishAgentPackageFromGitDir).not.toHaveBeenCalled();
   });
 
   it("refuses a version that is not higher than the installed one", async () => {
@@ -378,5 +429,66 @@ describe("a new version of an installed chat-created agent, proposed from the ch
     expect(out.error).toBeUndefined();
     expect(out.structuredContent?.updateOf).toBeUndefined();
     expect(out.structuredContent?.buildError).toBeUndefined();
+  });
+
+  async function retry(): Promise<Answer> {
+    return (await handleAgentCreationRequestRetryPublish(req("agent_creation_request_retry_publish", { id: "req-2" }, ADMIN))) as Answer;
+  }
+
+  it("a proposal filed while the name was free is refused at approval once an installed agent holds the name", async () => {
+    // Filed for a free name (no recorded update); the agent was installed under that name since.
+    storeMock.readAgentCreationRequestById.mockReturnValue(publishedProposalRow("0.2.0", null));
+    const out = await approve();
+    expect(out.code).toBe("proposal_name_taken");
+    expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+    expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+  });
+
+  it("the same at a retry of a failed install: nothing is installed over the agent that holds the name", async () => {
+    storeMock.readAgentCreationRequestById.mockReturnValue({ ...publishedProposalRow("0.2.0", null), status: "approved" });
+    const out = await retry();
+    expect(out.code).toBe("proposal_name_taken_since_filed");
+    expect(out.request?.status).toBe("approved");
+    expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+    expect(storeMock.markAgentCreationRequestPublished).not.toHaveBeenCalled();
+  });
+
+  it("an author who lost the right to edit the agent since the proposal is refused at approval and at retry", async () => {
+    people.orgRoles.set("user-editor", "member");
+    storeMock.readAgentCreationRequestById.mockReturnValue(publishedProposalRow("0.2.0"));
+    const approved = await approve();
+    expect(approved.code).toBe("proposal_update_not_permitted");
+    expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+    storeMock.readAgentCreationRequestById.mockReturnValue({ ...publishedProposalRow("0.2.0"), status: "approved" });
+    expect((await retry()).code).toBe("proposal_update_not_permitted");
+    expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+  });
+
+  it("a new version filed for an agent that was removed and replaced under the same name is not installed over the new one", async () => {
+    installAgent();
+    installed.templates.set(AGENT, { ...installed.templates.get(AGENT)!, id: "tmpl-replacement" });
+    storeMock.readAgentCreationRequestById.mockReturnValue({ ...publishedProposalRow("0.2.0"), status: "approved" });
+    expect((await retry()).code).toBe("proposal_update_target_changed");
+    expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+  });
+
+  it("a retry of a recorded update by an author who still may edit it installs it as an update", async () => {
+    storeMock.readAgentCreationRequestById.mockReturnValue({ ...publishedProposalRow("0.2.0"), status: "approved" });
+    storeMock.markAgentCreationRequestPublished.mockReturnValue({ ...publishedProposalRow("0.2.0"), status: "published" });
+    const out = await retry();
+    expect(out.error).toBeUndefined();
+    expect(pipelineMock.installExtensionWithDependencies).toHaveBeenCalledWith(
+      expect.objectContaining({ packageName: AGENT, version: "0.2.0", rootAction: "update" }),
+    );
+  });
+
+  it("a retry never installs an older version over a newer one installed since", async () => {
+    // 0.2.0 failed and waits for a retry; 0.3.0 was installed since.
+    installAgent({ version: "0.3.0" });
+    storeMock.readAgentCreationRequestById.mockReturnValue({ ...publishedProposalRow("0.2.0"), status: "approved" });
+    const out = await retry();
+    expect(out.code).toBe("proposal_update_version_not_newer");
+    expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+    expect(publisherMock.setRegistryDistTag).not.toHaveBeenCalled();
   });
 });

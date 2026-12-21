@@ -789,14 +789,32 @@ describe.skipIf(!hasDb)("cinatra#6317 — a chat-created agent is updated, archi
   });
 
   const ADMIN = { actorType: "human", source: "ui", userId: ADMIN_ID, organizationId: ORG_ID, platformRole: "platform_admin" };
+  // An administrator of the organization (agent.update), not a platform administrator.
+  const EDITOR_ID = `editor-6317-${randomUUID().slice(0, 8)}`;
+  beforeAll(async () => {
+    await pg(
+      `INSERT INTO public."user" (id,name,email,"emailVerified","createdAt","updatedAt",role)
+       VALUES ($1,$1,$2,true,now(),now(),'user') ON CONFLICT (id) DO NOTHING`,
+      [EDITOR_ID, `${EDITOR_ID}@local.test`],
+    );
+    await pg(
+      `INSERT INTO public."member" (id,"userId","organizationId",role,"createdAt")
+       VALUES ($1,$2,$3,'admin',now()) ON CONFLICT (id) DO NOTHING`,
+      [`mem-${EDITOR_ID}`, EDITOR_ID, ORG_ID],
+    );
+  });
 
-  /** File one version of the agent (as the chat proposal does) and approve it. */
-  async function fileAndApprove(slug: string, version: string, description: string) {
+  type Filed = { slug: string; version: string; description: string; author?: string; updateOf?: Record<string, string> };
+
+  /** File one version of the agent as the chat proposal does: the store row,
+   *  with the installed agent it is a new version of when it is one. */
+  async function file(input: Filed) {
+    const { slug, version, description } = input;
     const packageName = `@${INSTANCE_VENDOR}/${slug}`;
     const { createAgentCreationRequest } = await import("@/lib/agent-creation-requests-store");
-    const row = createAgentCreationRequest({
+    return createAgentCreationRequest({
       orgId: ORG_ID,
-      authorId: AUTHOR_ID,
+      authorId: input.author ?? AUTHOR_ID,
       packageSlug: slug,
       packageName,
       packageVersion: version,
@@ -807,10 +825,14 @@ describe.skipIf(!hasDb)("cinatra#6317 — a chat-created agent is updated, archi
         oas: { ...smallestAgent(slug), description },
         packageJson: { name: packageName, version, license: "MIT", description },
         skillMd: null,
+        ...(input.updateOf ? { updateOf: input.updateOf } : {}),
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any,
       reviewReport: CLEAN_REVIEW_REPORT,
     });
+  }
+
+  async function approve(row: { id: string; snapshotHash: string }) {
     const { handleAgentCreationRequestDecide } = await import("../mcp/agent-creation-request-handlers");
     const out = (await handleAgentCreationRequestDecide({
       primitiveName: "agent_creation_request_decide",
@@ -823,8 +845,35 @@ describe.skipIf(!hasDb)("cinatra#6317 — a chat-created agent is updated, archi
       request?: { status?: string };
       structuredContent?: { agentTemplateId?: string | null; request?: { status?: string } };
     };
-    return { packageName, out, requestId: row.id };
+    return out;
   }
+
+  async function fileAndApprove(input: Filed) {
+    const row = await file(input);
+    return { packageName: `@${INSTANCE_VENDOR}/${input.slug}`, out: await approve(row), requestId: row.id };
+  }
+
+  /** The access scope the approval applies in the app layer (decision-helpers):
+   *  the whole organization. */
+  async function applyApprovalAccess(templateId: string | null | undefined) {
+    const { setExtensionInstallAccess } = await import("@cinatra-ai/extensions/install-access-contract");
+    const { agentApprovalAccessPolicy } = await import("../auth-policy-types");
+    await setExtensionInstallAccess({
+      kind: "agent_template",
+      resourceId: String(templateId),
+      policy: agentApprovalAccessPolicy({ level: "organization", id: ORG_ID }),
+      installedByUserId: ADMIN_ID,
+    });
+  }
+
+  /** The new version an editor files for the installed first version. */
+  const newVersionOf = (slug: string, templateId: string | null | undefined, description = "second version"): Filed => ({
+    slug,
+    version: "0.2.0",
+    description,
+    author: EDITOR_ID,
+    updateOf: { packageName: `@${INSTANCE_VENDOR}/${slug}`, templateId: String(templateId), installedVersion: "0.1.0" },
+  });
 
   /** What every process runs: the install record, the template row, the runtime mount. */
   async function installedState(packageName: string, slug: string) {
@@ -849,12 +898,13 @@ describe.skipIf(!hasDb)("cinatra#6317 — a chat-created agent is updated, archi
 
   it("a new version proposed for an installed chat-created agent is approved and runs as that version", async () => {
     const slug = `uat6317-${randomUUID().slice(0, 8)}`;
-    const first = await fileAndApprove(slug, "0.1.0", "first version");
+    const first = await fileAndApprove({ slug, version: "0.1.0", description: "first version" });
     expect(first.out.error).toBeUndefined();
     const templateId = first.out.structuredContent?.agentTemplateId;
     expect(templateId).toBeTruthy();
+    await applyApprovalAccess(templateId);
 
-    const second = await fileAndApprove(slug, "0.2.0", "second version");
+    const second = await fileAndApprove(newVersionOf(slug, templateId));
     expect(second.out.error).toBeUndefined();
     expect(second.out.structuredContent?.request?.status).toBe("published");
     // The same agent, updated: one live install at 0.2.0, the same template at
@@ -870,13 +920,14 @@ describe.skipIf(!hasDb)("cinatra#6317 — a chat-created agent is updated, archi
 
   it("a failing update leaves the installed version running", async () => {
     const slug = `uat6317-${randomUUID().slice(0, 8)}`;
-    const first = await fileAndApprove(slug, "0.1.0", "first version");
+    const first = await fileAndApprove({ slug, version: "0.1.0", description: "first version" });
     expect(first.out.error).toBeUndefined();
+    await applyApprovalAccess(first.out.structuredContent?.agentTemplateId);
     const before = await installedState(first.packageName, slug);
     expect(before.rows).toEqual([{ status: "active", version: "0.1.0" }]);
 
     road.failActivationOf = `${first.packageName}@0.2.0`;
-    const second = await fileAndApprove(slug, "0.2.0", "second version");
+    const second = await fileAndApprove(newVersionOf(slug, first.out.structuredContent?.agentTemplateId));
     expect(second.out.error?.startsWith(`${first.packageName}@0.2.0 could not be installed: `)).toBe(true);
     expect(second.out.request?.status).toBe("approved");
     // The installed version is the one that runs: install record, template and runtime mount.
@@ -887,7 +938,7 @@ describe.skipIf(!hasDb)("cinatra#6317 — a chat-created agent is updated, archi
 
   it("an admin archives and removes a chat-created agent with the actions every installed agent uses", async () => {
     const slug = `uat6317-${randomUUID().slice(0, 8)}`;
-    const first = await fileAndApprove(slug, "0.1.0", "first version");
+    const first = await fileAndApprove({ slug, version: "0.1.0", description: "first version" });
     expect(first.out.error).toBeUndefined();
     // The Extensions settings screen's Archive, then Delete on the archived extension.
     const { archiveExtensionPackageFormAction, forceDeleteExtensionPackageFormAction } = await import(
@@ -907,5 +958,19 @@ describe.skipIf(!hasDb)("cinatra#6317 — a chat-created agent is updated, archi
     expect(redirects).toEqual(["/configuration/extensions", "/configuration/extensions?tab=archived"]);
     // Nothing of it is left to run: no install record, no template row, nothing on the runtime mount.
     expect(await installedState(first.packageName, slug)).toEqual({ rows: [], template: null, mounted: null });
+  }, 180_000);
+
+  it("a proposal filed while the name was free is not installed over the agent another person installed since", async () => {
+    const slug = `uat6317-${randomUUID().slice(0, 8)}`;
+    // B files a higher version while the name is free; then A's agent is installed under it.
+    const later = await file({ slug, version: "0.2.0", description: "filed while free" });
+    const first = await fileAndApprove({ slug, version: "0.1.0", description: "first version" });
+    expect(first.out.error).toBeUndefined();
+    const before = await installedState(first.packageName, slug);
+
+    const out = await approve(later);
+    expect(out.error).toMatch(/package-name collision/i);
+    expect(out.request).toBeUndefined();
+    expect(await installedState(first.packageName, slug)).toEqual(before);
   }, 180_000);
 });

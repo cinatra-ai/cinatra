@@ -50,7 +50,14 @@ import {
   placeInstalledAgentCopies,
   type PlacementRefusal,
 } from "../embedded-agent-copy";
-import { chatAgentUpdateOf, isNewerVersion, readInstalledChatAgent } from "./agent-creation-update";
+import {
+  chatAgentUpdateOf,
+  installTargetRefusal,
+  isNewerVersion,
+  readInstalledChatAgent,
+  recordedUpdateOf,
+  type RecordedUpdate,
+} from "./agent-creation-update";
 
 // ---------------------------------------------------------------------------
 // Agent-Creation Approval Workflow — MCP primitive handlers.
@@ -299,6 +306,9 @@ export async function handleAgentCreationRequestPropose(
     releaseReviewHold(allowed.ticket);
     return update;
   }
+  // The proposal records which installed agent it is a new version of; the
+  // approval and a retry install it over exactly that agent only.
+  if (update) snapshot.updateOf = recordedUpdateOf(update.update);
   const updateMeta = update
     ? { updateOf: { packageName: update.update.packageName, installedVersion: update.update.installedVersion } }
     : {};
@@ -527,6 +537,7 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
     releaseReviewHold(allowed.ticket);
     return editUpdate;
   }
+  if (editUpdate) newSnapshot.updateOf = recordedUpdateOf(editUpdate.update);
   // Rerun review on the edited snapshot (review-report generation also applies to edit).
   let editReviewReport: unknown | undefined;
   try {
@@ -1252,8 +1263,18 @@ async function approveAndPublishCreationRequest(input: {
     pkg = built.proposalPackage;
   }
   if (pkg) {
-    const taken = await packageNameTakenRefusal(pkg.packageName, { orgId, version: pkg.packageVersion });
+    const taken = await packageNameTakenRefusal(pkg.packageName, {
+      orgId, version: pkg.packageVersion, updateOf: cur.proposalSnapshot.updateOf,
+    });
     if (taken) return refusalFor({ ...taken, code: "proposal_name_taken" }, true);
+    // cinatra#6317 — the check above admits a held name only for the agent the
+    // proposal was filed as a new version of; its author must still be allowed to edit it.
+    const target = cur.proposalSnapshot.updateOf
+      ? await installTargetRefusal({
+          packageName: pkg.packageName, version: pkg.packageVersion, orgId, authorId: cur.authorId, updateOf: cur.proposalSnapshot.updateOf,
+        })
+      : null;
+    if (target) return target;
   }
 
   // CAS update proposed → approved. StaleProposalError if the snapshot hash
@@ -1566,6 +1587,11 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
       pkg = built.proposalPackage;
     }
   }
+  // cinatra#6317 — what holds the name now, asked again before the install.
+  const target = await installTargetRefusal({
+    packageName: pkg.packageName, version: pkg.packageVersion, orgId, authorId: cur.authorId, updateOf: cur.proposalSnapshot.updateOf,
+  });
+  if (target) return { ...target, request: cur };
   const result = await installProposalPackage({ pkg, request: cur, adminActor: req.actor, orgId });
   if (result.error) return { error: result.error, request: cur };
   const published = markAgentCreationRequestPublished({
@@ -1710,7 +1736,9 @@ async function buildProposalPackage(input: {
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err), code: "proposal_slug_refused" };
   }
-  const taken = await packageNameTakenRefusal(packageName, { orgId, version: request.packageVersion });
+  const taken = await packageNameTakenRefusal(packageName, {
+    orgId, version: request.packageVersion, updateOf: request.proposalSnapshot.updateOf,
+  });
   if (taken) return { ...taken, code: "proposal_name_taken" };
   // The version the row shows is the version the registry holds.
   const versionRefusal = proposalVersionRefusal(request.proposalSnapshot.packageJson, request.packageVersion);
@@ -1822,11 +1850,12 @@ async function buildProposalPackage(input: {
 
 /** A name an agent template or a live installed package already holds is
  *  refused before a proposal build and before an approval, except a higher
- *  version of an installed agent this organization created through the chat
- *  (cinatra#6317): that installs as an update of it. */
+ *  version of an installed agent this organization created through the chat,
+ *  filed as a new version of exactly that agent (cinatra#6317): that installs
+ *  as an update of it. */
 async function packageNameTakenRefusal(
   packageName: string,
-  update: { orgId: string; version: string },
+  update: { orgId: string; version: string; updateOf: RecordedUpdate | null | undefined },
 ): Promise<{ error: string; adminDetail?: string } | null> {
   try {
     const { readAgentTemplateByPackageName } = await import("../store");
@@ -1836,7 +1865,10 @@ async function packageNameTakenRefusal(
     );
     if (!installed && !(await readAgentTemplateByPackageName(packageName))) return null;
     const chatAgent = await readInstalledChatAgent(packageName, update.orgId);
-    if (chatAgent && isNewerVersion(update.version, chatAgent)) return null;
+    if (
+      chatAgent && update.updateOf && chatAgent.template.id === update.updateOf.templateId
+      && isNewerVersion(update.version, chatAgent)
+    ) return null;
     return { error: `package-name collision: '${packageName}' is already used by an installed package or agent_template.` };
   } catch (err) {
     // The read's own text stays in the server log and with an administrator.
