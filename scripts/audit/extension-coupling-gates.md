@@ -2099,6 +2099,89 @@ agents' declarations of a key that the hold reads. It keeps no word list.
   base). Alone: `node scripts/audit/agent-confirmation-switch-gate.mjs`
   (`--census` prints what it finds as list entries).
 
+## Every tool call during a run passes core's MCP server boundary (cinatra#6474)
+
+Core's MCP server stops every write of an agent run to an outside system, and
+a person confirms it on one confirmation card. That stop exists only in the MCP
+server: core registers each tool's handler on the server
+(`server.registerTool(name, config, handler)`), and the server runs every
+registered handler behind its boundary (`enforceMcpBoundary` of
+`src/lib/authz/mcp-boundary.ts`, called from
+`packages/mcp-server/src/runtime-server.ts`). Code that imports a tool handler
+and calls it skips that boundary. The check
+`scripts/audit/tool-handler-boundary-gate.mjs` fails when a source file that
+runs an agent's tool calls does so. It keeps no list of tool names or handler
+names.
+
+- **What a tool handler is.** The check takes the handlers from where core
+  registers them. A registration file is a code file under `src/` or
+  `packages/<dir>/src/` (no tests) that calls `<server>.registerTool(...)`; its
+  third argument is the tool's handler. A handler map factory is a function
+  that a registration file imports and calls to get the map whose members it
+  registers (the handler argument calls a same-file variable that holds
+  `M[name]`, `M.name`, or the value of `for ... of Object.entries(M)` /
+  `Object.values(M)`, and `M` is, through same-file variables, `as`, `await`,
+  `?:` and object spreads, the call of an imported function). An imported
+  variable in that place is a handler map; an imported function passed by its
+  name as the handler argument is a handler function. Derived to a fixed
+  point: a function whose returned value is a handler map is a handler map
+  factory (`collectAllPrimitiveHandlers()` of `src/lib/primitive-handlers.ts`),
+  and a top-level variable whose value is a handler map is a handler map
+  (`export const handlers = create...Handlers()`). Imports are followed through
+  relative paths, `@/`, the export map of each `packages/<dir>/package.json`
+  and `export { } from` / `export * from`. On main the check finds 26
+  registration files and 18 handlers (15 factories that registrations import,
+  one derived factory and two derived maps).
+- **What it reads (first stage).** The code files under `packages/agents/src/`,
+  `packages/mcp-server/src/` and `src/lib/authz/`, without tests, mocks,
+  fixtures and declaration files. A registration file is the boundary itself
+  and is not read. In the other files: the names bound by a static
+  `import { a as b }` or `import * as ns` of a handler, a handler map or a
+  factory, and same-file variables and functions derived from them. An item is
+  a call that calls a tool handler (`M[name](...)`, `M.name(...)`, a variable
+  that holds such a member, the value of a loop over `Object.entries(M)` or
+  `Object.values(M)`, an imported handler function), or that hands a handler
+  map or a handler to other code as an argument of a call or `new` (as
+  `createInProcessPrimitiveTransport(create...Handlers())` does).
+  `Object.keys`, `Object.entries` and `Object.values` only list or walk the
+  map, and reading the tool names of a map is no item.
+- **The list.** `scripts/audit/tool-handler-boundary-gate.recorded.json`,
+  `calls` (`{ file, line, handler, use }`). On main when the check landed: two
+  files hand a handler map to an in-process transport,
+  `packages/agents/src/mcp/client/deterministic-client.ts` (line 20, the agents
+  handlers) and `packages/agents/src/skill-actions.ts` (line 39, the skills
+  handlers). An item matches an entry by file, handler and use; the line is
+  where the call stood when it was recorded (`--census` prints the current
+  lines), so a moved line is no failure. The list only shrinks: an item not on
+  it fails, a listed item that is gone fails until its entry is removed, and
+  against the base a new entry fails.
+- **Stated limits.** A handler reached through a function parameter, a class
+  field, a callback of `Object.entries(M).forEach(...)`, a computed import, or
+  an alias made in another module than by an export, is not followed; shadowing
+  of a name is not modelled. These need a deliberate step around the check. A
+  handler written in place at its registration is the registration's own code;
+  the functions it calls are core's services, not handlers. Core naming an
+  extension's handler module is held by the coupling gates (property 1 above).
+- **Next stage.** A dynamic `await import(...)` of a handler module in the
+  folders read (`packages/agents/src/mcp/agent-creation-request-handlers.ts`
+  calls the agent builder handlers that way). The calls outside the three
+  folders: `src/app/api/agents/passthrough/route.ts`,
+  `src/lib/extension-objects-port.ts`, `src/lib/approvals/decision-helpers.ts`,
+  `src/app/configuration/agents/approvals/[id]/actions.ts`,
+  `src/app/configuration/skills/actions.ts`,
+  `src/app/api/auditor/run-skills/route.ts`, and the deterministic clients of
+  the objects, skills and blog handlers. Connector handlers that core loads
+  from the generated extension manifest (`loadConnectorPrimitiveHandlers` of
+  `src/lib/connector-mcp-registration.server.ts`) when they are called without
+  `collectAllPrimitiveHandlers()`.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its
+  test of record `scripts/audit/__tests__/tool-handler-boundary-gate.test.mjs`.
+  On a pull request's run the list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `TOOL_HANDLER_BOUNDARY_BASE` names another
+  base). Alone: `node scripts/audit/tool-handler-boundary-gate.mjs`
+  (`--census` prints what it finds as list entries; `--handlers` prints the
+  handlers it takes from the registrations).
+
 ## Floors compared with the base branch (cinatra#3832)
 
 A ratchet gate compares a live count or list with a committed floor and fails
