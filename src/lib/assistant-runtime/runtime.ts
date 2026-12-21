@@ -120,9 +120,6 @@ import {
 } from "./scripted-self-mcp-dispatch";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import type { ActorContext } from "@/lib/authz/actor-context";
-import {
-  buildExtensionImplementationConfirmationPolicy,
-} from "@/app/api/chat/extension-confirmation";
 // cinatra#2020 S5 (PR-4) — the bounded pending-confirmation outcome section
 // (§6.3): one term in the system-context assembly below; empty string when
 // the viewer has no recent confirmation transitions.
@@ -1386,8 +1383,6 @@ export async function runAssistantTurn(
   const { identity: instanceContext, freezeState: instanceFreezeState } =
     buildInstanceContext();
 
-  const extensionConfirmationPolicy = buildExtensionImplementationConfirmationPolicy();
-
   // cinatra#2020 S5 (PR-4): the viewer's recent destructive-confirmation
   // outcomes (max 5 lines, last hour; "" when none — byte-identical system
   // string for users with no confirmation activity).
@@ -1673,7 +1668,6 @@ export async function runAssistantTurn(
     // skill bodies.
     skillSystemContext,
     instanceContext,
-    extensionConfirmationPolicy,
     userContext,
     // Volatile: `agent_source_publish` can flip this mid-conversation, so it
     // must not sit in the head (convergence round 2, finding 2). It follows

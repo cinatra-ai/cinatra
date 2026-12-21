@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { createAgUiSinkAdapter } from "@/lib/assistant-runtime/ag-ui-sink-adapter";
+import { createAgUiSinkAdapter, heldToolCallRecordMatches } from "@/lib/assistant-runtime/ag-ui-sink-adapter";
 import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
 import {
   appendAssistantTurn,
@@ -337,11 +337,23 @@ export async function streamAgUiChatTurn(params: {
   if (request.signal.aborted) tailAbort.abort();
   request.signal.addEventListener("abort", () => tailAbort.abort(), { once: true });
   let publishFailure: unknown = null;
+  // cinatra#6324: a held tool call is recognised only from its stored park
+  // record, made for this turn's person during this turn.
+  const turnStartedAt = Date.now();
 
   const adapter = createAgUiSinkAdapter({
     runId,
     threadId,
     publish: (event) => publishToRunLog(runId, event),
+    verifyHeldToolCall: async ({ pendingCallId, toolName }) => {
+      const { readPendingCall } = await import("@/lib/connector-instance-pending-call-store");
+      return heldToolCallRecordMatches(await readPendingCall(pendingCallId), {
+        pendingCallId,
+        toolName,
+        userId,
+        turnStartedAt,
+      });
+    },
     onPublishFailure: (err) => {
       // The durable log IS the wire — a lost append strands every subscriber.
       // Stop the runtime (don't burn work onto a dead wire) and release the

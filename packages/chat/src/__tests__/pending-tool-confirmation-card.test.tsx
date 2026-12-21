@@ -16,7 +16,10 @@ vi.mock("../pending-call-actions", () => ({
     decidePendingToolCall(id as never, action as never, token as never),
 }));
 
-import { PendingToolConfirmationCards as RawPendingToolConfirmationCards } from "../pending-tool-confirmation-card";
+import {
+  PendingToolConfirmationCards as RawPendingToolConfirmationCards,
+  pendingConfirmationSignalOf,
+} from "../pending-tool-confirmation-card";
 import { LifecycleCardSurfaceProvider } from "@cinatra-ai/agents/lifecycle-card-runtime";
 
 /**
@@ -182,5 +185,49 @@ describe("PendingToolConfirmationCards", () => {
     await waitFor(() => expect(listPendingToolConfirmations).toHaveBeenCalledTimes(1));
     rerender(<PendingToolConfirmationCards pollSignal={1} />);
     await waitFor(() => expect(listPendingToolConfirmations).toHaveBeenCalledTimes(2));
+  });
+});
+
+// cinatra#6324 review finding 2: a turn whose run ended on a confirmation
+// interrupt (a held tool call) moves the cards' signal, so the cards reload at
+// once in a focused tab; the live wire carries neither the held text nor the
+// result label.
+// Before the change the function does not exist:
+// red-first-expect: is not a function
+describe("pendingConfirmationSignalOf", () => {
+  it("counts a turn that ended on a confirmation interrupt", () => {
+    const held = { id: "a1", role: "assistant" as const, content: "Please confirm.", pendingConfirmationIds: ["cipc_1"] };
+    const quiet = { id: "a2", role: "assistant" as const, content: "Done." };
+    expect(pendingConfirmationSignalOf([quiet])).toBe(0);
+    expect(pendingConfirmationSignalOf([quiet, held])).toBe(1);
+    expect(pendingConfirmationSignalOf([held, { ...held, id: "a3", pendingConfirmationIds: ["cipc_2", "cipc_3"] }])).toBe(3);
+  });
+
+  it("still counts the held text and a held result label", () => {
+    expect(pendingConfirmationSignalOf([{ id: "a1", role: "assistant", content: "pending_confirmation: parked" }])).toBe(1);
+    expect(
+      pendingConfirmationSignalOf([
+        {
+          id: "a1",
+          role: "assistant",
+          content: "",
+          parts: [{ kind: "tool_call", id: "c1", name: "x", status: "completed", resultLabel: "pending_confirmation: parked" }],
+        } as never,
+      ]),
+    ).toBe(1);
+  });
+
+  it("reloads the cards when the signal moves, without a focus change", async () => {
+    listPendingToolConfirmations.mockResolvedValue({ rows: [] });
+    const { rerender } = render(<PendingToolConfirmationCards pollSignal={0} />);
+    await waitFor(() => expect(listPendingToolConfirmations).toHaveBeenCalledTimes(1));
+    listPendingToolConfirmations.mockResolvedValue({ rows: [pendingRow()] });
+    rerender(
+      <PendingToolConfirmationCards
+        pollSignal={pendingConfirmationSignalOf([{ id: "a1", role: "assistant", content: "", pendingConfirmationIds: ["cipc_1"] }])}
+      />,
+    );
+    await screen.findByRole("button", { name: "Confirm" });
+    expect(listPendingToolConfirmations).toHaveBeenCalledTimes(2);
   });
 });
