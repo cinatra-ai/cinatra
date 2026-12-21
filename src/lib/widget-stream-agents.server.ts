@@ -103,6 +103,11 @@ import { resolveWidgetStreamStoreOwner } from "@/lib/widget-stream-ownership-pro
 import type { InstallProvenanceDeps } from "@/lib/widget-auth-install-provenance";
 import { isPackageSignedActivated } from "@/lib/extension-capabilities-registry";
 import type { InstallTrustAnchor } from "@/lib/extension-package-store";
+import {
+  consumesDeclarationOfStoreRecord,
+  declaredPrimitivesOf,
+  type ConsumesDeclaration,
+} from "@/lib/extension-declared-consumes";
 
 export type WidgetStreamAgent = GeneratedWidgetStreamAgentEntry;
 
@@ -214,6 +219,14 @@ export type WidgetStreamRuntimeResolveDeps = {
   /** Re-read the CURRENT on-disk widget-stream claims (default: the slice-1
    * strict canonicalizing reader — any invalid entry means NO claims). */
   readClaimsFromStore?: (storeDir: string) => Promise<WidgetStreamMetadataGrantClaim[]>;
+  /** Read the declared `cinatra.consumes` of a runtime-installed package from
+   * the store record of its install at the anchor-bound, integrity-verified
+   * store dir (cinatra#4530; default: the store record's own reading,
+   * `consumesDeclarationOfStoreRecord`). Null when it cannot be read. */
+  readConsumesDeclaration?: (
+    packageName: string,
+    verified: VerifiedWidgetStreamStoreDir,
+  ) => Promise<ConsumesDeclaration | null>;
   /** Import the runtime widget-chat-tool module from the integrity-verified
    * store dir. Default order (security contract): re-verify integrity at the
    * pinned digest FIRST (the last store-content gate), then — bound to that
@@ -274,6 +287,27 @@ async function defaultResolveVerifiedStoreDir(
   });
   if (!ok) return null;
   return { storeDir: record.storeDir, digest: anchor.digest };
+}
+
+/**
+ * The declared `cinatra.consumes` of a runtime-installed package (cinatra#4530):
+ * the reading its store record carries (taken from the materialized manifest at
+ * discovery, `discoverStoreRecordsV2`), of the ONE record at the anchor-bound,
+ * integrity-verified store dir — the same reading the runtime package loader
+ * hands to a pack's host context. Null on a missing or ambiguous record, or a
+ * record without the reading.
+ */
+async function defaultReadConsumesDeclaration(
+  packageName: string,
+  verified: VerifiedWidgetStreamStoreDir,
+): Promise<ConsumesDeclaration | null> {
+  const { resolveExtensionDataRoot } = await import("@/lib/extension-data-root");
+  const { discoverStoreRecordsV2, realStoreFs } = await import("@/lib/extension-store-io");
+  const records = (await discoverStoreRecordsV2(resolveExtensionDataRoot(), realStoreFs)).filter(
+    (r) => r.packageName === packageName && r.storeDir === verified.storeDir,
+  );
+  if (records.length !== 1) return null;
+  return consumesDeclarationOfStoreRecord(records[0]!);
 }
 
 /**
@@ -386,6 +420,10 @@ type ResolvedRuntimeDeps = {
     anchor: InstallTrustAnchor,
   ) => Promise<VerifiedWidgetStreamStoreDir | null>;
   readClaimsFromStore: (storeDir: string) => Promise<WidgetStreamMetadataGrantClaim[]>;
+  readConsumesDeclaration: (
+    packageName: string,
+    verified: VerifiedWidgetStreamStoreDir,
+  ) => Promise<ConsumesDeclaration | null>;
   importRuntimeModule: (args: {
     storeDir: string;
     moduleExportKey: string;
@@ -404,6 +442,7 @@ function withRuntimeDefaults(deps?: WidgetStreamRuntimeResolveDeps): ResolvedRun
     resolveInstallAnchor: deps?.resolveInstallAnchor ?? defaultResolveInstallAnchor,
     resolveVerifiedStoreDir: deps?.resolveVerifiedStoreDir ?? defaultResolveVerifiedStoreDir,
     readClaimsFromStore: deps?.readClaimsFromStore ?? readWidgetStreamMetadataClaimsFromStore,
+    readConsumesDeclaration: deps?.readConsumesDeclaration ?? defaultReadConsumesDeclaration,
     importRuntimeModule: deps?.importRuntimeModule ?? defaultImportRuntimeWidgetChatToolModule,
   };
 }
@@ -1006,27 +1045,31 @@ export function resolveContentEditorRelay(
   };
 }
 
+/** An active in-admin CMS content-editor agent: compiled in (build-time map)
+ * or installed at run time and approved (a serve-time-verified grant). */
+type InAdminCmsContentEditorAgent = { packageName: string; runtime: boolean };
+
 /**
- * The set of in-admin CMS content-editor agent packages (#1214) — every
- * `relayAgentPackage` declared by a widget-stream agent entry, derived from
- * the SAME union the serving surfaces resolve: the generated build-time map ∪
- * the approved-and-serve-time-verified runtime entries (full re-verification
- * per approved grant — hash equality, ownership conjunction, trust, integrity;
- * a build-colliding runtime row contributes nothing because build wins). NEVER
- * the raw on-disk manifest. Data-driven, so core names NO specific extension
- * instance (core→extension instance-coupling ban): an in-admin CMS content
- * editor IS, by definition, the relay target of an in-admin content-editor
- * widget. A runtime-arm enumeration failure logs and contributes nothing (the
- * build-time set is never disturbed — same posture as the resolver arm).
+ * The in-admin CMS content-editor agents (#1214) — every `relayAgentPackage`
+ * declared by a widget-stream agent entry, derived from the SAME union the
+ * serving surfaces resolve: the generated build-time map ∪ the
+ * approved-and-serve-time-verified runtime entries (full re-verification per
+ * approved grant — hash equality, ownership conjunction, trust, integrity; a
+ * build-colliding runtime row contributes nothing because build wins). NEVER
+ * the raw on-disk manifest. A runtime-arm enumeration failure logs and
+ * contributes nothing (the build-time set is never disturbed — same posture as
+ * the resolver arm). A package that is a build-time relay target stays
+ * build-time even when a runtime entry names it too.
  */
-export async function inAdminCmsContentEditorAgentPackages(
-  deps?: WidgetStreamRuntimeResolveDeps,
-): Promise<ReadonlySet<string>> {
-  const packages = new Set<string>();
+async function listInAdminCmsContentEditorAgents(
+  runtimeDeps: ResolvedRuntimeDeps,
+): Promise<InAdminCmsContentEditorAgent[]> {
+  const agents = new Map<string, InAdminCmsContentEditorAgent>();
   for (const entry of Object.values(GENERATED_WIDGET_STREAM_AGENTS)) {
-    if (entry.relayAgentPackage) packages.add(entry.relayAgentPackage);
+    if (entry.relayAgentPackage) {
+      agents.set(entry.relayAgentPackage, { packageName: entry.relayAgentPackage, runtime: false });
+    }
   }
-  const runtimeDeps = withRuntimeDefaults(deps);
   try {
     const approved = await listApprovedWidgetStreamMetadataGrants(
       { orgId: null },
@@ -1035,8 +1078,9 @@ export async function inAdminCmsContentEditorAgentPackages(
     for (const grant of approved) {
       if (lookupBuildWidgetStreamEntry(grant.agentSlug)) continue; // build wins
       const resolved = await resolveRuntimeWidgetStreamAgent(grant.agentSlug, runtimeDeps);
-      if (resolved?.entry.relayAgentPackage && resolved.grant?.packageName === grant.packageName) {
-        packages.add(resolved.entry.relayAgentPackage);
+      const relay = resolved?.entry.relayAgentPackage;
+      if (relay && resolved?.grant?.packageName === grant.packageName && !agents.has(relay)) {
+        agents.set(relay, { packageName: relay, runtime: true });
       }
     }
   } catch (err) {
@@ -1046,7 +1090,67 @@ export async function inAdminCmsContentEditorAgentPackages(
       err instanceof Error ? err.message : err,
     );
   }
-  return packages;
+  return [...agents.values()];
+}
+
+/**
+ * The set of in-admin CMS content-editor agent packages (#1214): the packages
+ * of {@link listInAdminCmsContentEditorAgents}. Data-driven, so core names NO
+ * specific extension instance (core→extension instance-coupling ban): an
+ * in-admin CMS content editor IS, by definition, the relay target of an
+ * in-admin content-editor widget.
+ */
+export async function inAdminCmsContentEditorAgentPackages(
+  deps?: WidgetStreamRuntimeResolveDeps,
+): Promise<ReadonlySet<string>> {
+  const agents = await listInAdminCmsContentEditorAgents(withRuntimeDefaults(deps));
+  return new Set(agents.map((agent) => agent.packageName));
+}
+
+/**
+ * The cinatra self-MCP tools an in-admin CMS content-editor run is pinned to
+ * (#1214; cinatra#4530): the union of the tools the ACTIVE content-editor agents
+ * declare in their own `cinatra.consumes`, read through the host's readers of
+ * declared consumes (`declaredPrimitivesOf`):
+ *   - a build-time agent: the generated map the manifest generator writes;
+ *   - an agent installed and approved at run time (an approved,
+ *     serve-time-verified widget-stream grant names it): the store record of
+ *     its install, at the store dir its trusted install anchor binds and that
+ *     is integrity-verified against that anchor.
+ * Core names none of them.
+ *
+ * WHICH runs get this list is decided elsewhere and is not changed by it (the
+ * run-level carriers and `isInAdminCmsContentEditorPackage` in the bridge).
+ *
+ * Fail closed: an agent whose declaration is missing or unreadable adds
+ * nothing; a runtime agent that is not approved is not active and adds
+ * nothing; no content-editor agent gives NO tools (an empty list), never all
+ * tools.
+ */
+export async function inAdminCmsContentEditorDeclaredTools(
+  deps?: WidgetStreamRuntimeResolveDeps,
+): Promise<string[]> {
+  const runtimeDeps = withRuntimeDefaults(deps);
+  const tools = new Set<string>();
+  const agents = await listInAdminCmsContentEditorAgents(runtimeDeps);
+  for (const agent of [...agents].sort((a, b) => a.packageName.localeCompare(b.packageName))) {
+    try {
+      let declaration: ConsumesDeclaration | null | undefined;
+      if (agent.runtime) {
+        const anchor = await runtimeDeps.resolveInstallAnchor(agent.packageName);
+        const verified =
+          anchor && anchor.digest ? await runtimeDeps.resolveVerifiedStoreDir(agent.packageName, anchor) : null;
+        declaration = verified ? await runtimeDeps.readConsumesDeclaration(agent.packageName, verified) : null;
+      }
+      for (const tool of (await declaredPrimitivesOf(agent.packageName, declaration)) ?? []) tools.add(tool);
+    } catch (err) {
+      console.error(
+        "[widget-stream] a content-editor agent's declared tools could not be read (it adds no tool):",
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+  return [...tools];
 }
 
 /**
