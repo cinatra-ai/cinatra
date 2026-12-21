@@ -3036,6 +3036,8 @@ export type CreateAgentRunMessageInput = {
  */
 export async function appendAgentRunMessage(
   input: CreateAgentRunMessageInput,
+  /** cinatra#5983: a transaction of the caller's (the fenced final message); the pooled db otherwise. */
+  executor: Pick<typeof db, "insert" | "select"> = db,
 ): Promise<AgentRunMessageRecord> {
   const id = randomUUID();
   const body = input.body;
@@ -3052,7 +3054,7 @@ export async function appendAgentRunMessage(
       ? body.toolName
       : null;
 
-  await db.insert(agentRunMessages).values({
+  await executor.insert(agentRunMessages).values({
     id,
     runId: input.runId,
     sequence: input.sequence,
@@ -3064,7 +3066,7 @@ export async function appendAgentRunMessage(
     contentJson: JSON.stringify(body),
   });
 
-  const rows = await db
+  const rows = await executor
     .select()
     .from(agentRunMessages)
     .where(eq(agentRunMessages.id, id))

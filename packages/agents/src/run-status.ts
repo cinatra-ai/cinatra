@@ -450,6 +450,15 @@ export type PauseFence = { readonly token: string; readonly generation: number }
 /** `→ stopped` only while the pause carries the change-request end mark at this
  *  generation (seam rule 5). */
 export type PauseEndMark = { readonly generation: number };
+/** cinatra#5983: the claim token of the sender whose reply is being handled. A write of that handling lands only while
+ *  the run still holds this token in phase `sending` (run-send-fence.ts). A stop, a sweep, any status change and a newer
+ *  claim all replace or clear the token, so a write fenced by it never lands on a run that was ended or fenced again. */
+export type SendFence = {
+  readonly token: string;
+  /** Called once per write that was skipped because the run no longer holds the token (the handler then applies
+   *  nothing more of the reply and records no end of its leg). */
+  readonly onLost?: () => void;
+};
 
 export class RunTransitionError extends Error {
   readonly code: RunTransitionErrorCode;
