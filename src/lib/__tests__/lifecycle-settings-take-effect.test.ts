@@ -77,11 +77,18 @@
  *   (d) The CONTEXT a person selects for a run reaches the run, whatever the
  *       slot declares. For each slot the run asks a person for (`selectionMode`
  *       "interactive"), the real resolve route (src/app/api/context-resolve)
- *       shows the person the planned refs; each choice a person can make there
- *       (each single ref, and for an accumulating slot all of them, in both
- *       orders, inside the slot's item limits) goes through the real finalize
- *       route (src/app/api/context-finalize), and the answer the route hands
- *       the run's flow must carry exactly that choice, in that order.
+ *       shows the person the planned refs; the choices a person can make there
+ *       go through the real finalize route (src/app/api/context-finalize), and
+ *       the answer the route hands the run's flow must carry exactly that
+ *       choice, in that order. The choices are every count the slot allows,
+ *       from its minimum (an empty choice, clearing, when the minimum is zero)
+ *       up to its maximum: at count one, each planned ref alone; at each larger
+ *       count, one representative subset (the first refs in the screen's order)
+ *       and the last refs of the screen in reverse order, which at the maximum
+ *       are the full set in both orders. The check runs once for each type the
+ *       slot accepts (the artifacts in reach are of that type alone) and, for a
+ *       slot that accepts several types, once with all of its types in reach.
+ *       (b) too runs once for each type each slot accepts.
  *   (e) The REVIEW WAIVER a person sets on the review policy screen (a
  *       `forbidden` bound on the review checkpoint for every artifact type,
  *       parsed by the screen's own `parsePolicyBoundInput`) keeps a run's
@@ -90,9 +97,23 @@
  *       answers no gate, so the run neither parks nor holds an effect, for every
  *       type the agent declares it produces, every destination class, origin
  *       kind and continuation mode, under the agent's own compiled lifecycle
- *       declaration and a run elevation that asks for the review.
+ *       declaration and a run elevation that asks for the review. It runs
+ *       for every pinned agent, a config-only assistant (an agent pack without
+ *       a flow) included: its produced types come from its package.json.
  *
  * STAGE 2 LIMITS.
+ *   - (c) does not assert that the PINNED REVISION's body is the text delivered:
+ *       on main no delivery way reads the pinned revision. The resolved set's
+ *       members carry the revision (asserted here), but the production delivery
+ *       reduces them to skill ids (`injectedCatalogSkillIds`,
+ *       packages/skills/src/injection/index.ts:851, used at
+ *       packages/llm/src/index.ts:1192), and each way then reads the skill by id:
+ *       the instruction text way reads the installed skill
+ *       (`resolveSkillInlineSource`, packages/llm/src/tools/skills.ts:830, called
+ *       at :1043), the hosted skill reader mounts the installed skill by id
+ *       (`buildSkillTools`, packages/llm/src/tools/skill-delivery.ts:116), and
+ *       the provider container resolves the id in the sync map
+ *       (packages/llm/src/tools/skill-delivery.ts:176).
  *   - (c) The selection store and the bridge's port are doubles that apply the
  *     port's rule (a non-empty selected set replaces the computed assignment,
  *     each row with its pinned revision).
@@ -109,8 +130,9 @@
  *
  * NEXT STAGES (not read here): the schedule a person sets, the confirmation
  * card's consent ("do not ask me again"), the optional step, triggers,
- * permissions, limits, and the skill delivery of a config-only assistant (an
- * agent pack without a flow).
+ * permissions, limits, the pinned revision of a skill chosen at run start, and
+ * the skill and context delivery of a config-only assistant (an agent pack
+ * without a flow; only (e) reads it).
  *
  * Run `node scripts/ci/sync-dev-extensions.mjs --pinned` before this suite or
  * its fleet cases fail by design.
@@ -273,7 +295,7 @@ import type { GenerateInput, LlmResponse, LlmTool } from "../../../packages/llm/
 import { forEachRunStep, isModelBridgeApiNode } from "../../../packages/agents/src/validate-oas-runtime-invariants";
 import { readTrustedStepToolDeclaration } from "../../../packages/agents/src/agent-run-serde";
 import { resolveEffectiveAssignedSkills } from "../../../packages/agents/src/effective-assigned-skills";
-import { resolveInjectedSkillSet } from "@cinatra-ai/skills/injection";
+import { injectedSkillMembers, resolveInjectedSkillSet } from "@cinatra-ai/skills/injection";
 import { WORKSPACE_SCOPE_SENTINEL } from "@/lib/assignment-scope";
 import { readTrustedContextSlots } from "@/lib/scope-assignment/context-slot-manifest.server";
 import { __clearContextAllocationGateCache, planAllocationForGate } from "@/lib/artifacts/context-allocation-gate";
@@ -518,13 +540,20 @@ const scopeProject = (scope: Scope) => (scope === "project" ? PROJECT : null);
 /** The production resolver's tier (deriveSourceScope, src/lib/artifacts/context-resolver.ts): a
  *  project-bound artifact is a project artifact; an unbound one is its owner's, here the workspace's. */
 const sourceScopeOf = (projectId: string | null): Scope => (projectId ? "project" : "workspace");
-/** Findings of (b) for one agent: each offered slot and scope whose run allocation lacks the assigned artifact. */
-async function contextFindings(name: string, flow: unknown): Promise<{ findings: string[]; slots: number }> {
+/** The type a slot is read with in run `t` (a slot with fewer types repeats its types, its findings are read once). */
+const typeOfRun = (slot: { acceptedArtifactExtensions: string[] }, t: number) =>
+  slot.acceptedArtifactExtensions[t % slot.acceptedArtifactExtensions.length]!;
+/** How many runs cover every type of every slot: the most types any one slot accepts. */
+const typeRunsOf = (slots: Array<{ acceptedArtifactExtensions: string[] }>) =>
+  Math.max(1, ...slots.map((s) => s.acceptedArtifactExtensions.length));
+/** Findings of (b) for one agent: each offered slot, accepted type and scope whose run allocation lacks the assigned artifact. */
+async function contextFindings(name: string, flow: unknown): Promise<{ findings: string[]; slots: number; cases: number }> {
   const findings: string[] = [];
+  let cases = 0;
   contextState.manifests.set(name, flow);
   const offered = await readTrustedContextSlots(name, { readInstalledOas: async () => flow as Record<string, unknown> });
-  if (!offered.ok) return { findings: [`${name}: the screen cannot read the agent's slots (${offered.reason})`], slots: 0 };
-  for (const scope of SCOPES) for (const placement of PLACEMENTS) {
+  if (!offered.ok) return { findings: [`${name}: the screen cannot read the agent's slots (${offered.reason})`], slots: 0, cases: 0 };
+  for (let t = 0; t < typeRunsOf(offered.slots); t++) for (const scope of SCOPES) for (const placement of PLACEMENTS) {
     const artifactProject = placement === "bound to the run's project" ? PROJECT : null;
     // The screen and the write path refuse a project's artifact at a broader scope.
     if (!artifactFitsScopeProject(artifactProject, scopeProject(scope))) continue;
@@ -540,15 +569,15 @@ async function contextFindings(name: string, flow: unknown): Promise<{ findings:
     // The assigned artifact is bound to no project (owned at the workspace)
     // or to the run's own project; the resolver also discovers an artifact of
     // the same kind in the run's project, so only the assigned layer puts the
-    // assignment first.
+    // assignment first. Run `t` uses the `t`-th accepted type of each slot.
     contextState.world = offered.slots.flatMap((slot) => [
       {
         id: assignedId(slot.slotId),
-        extension: slot.acceptedArtifactExtensions[0]!,
+        extension: typeOfRun(slot, t),
         sourceScope: sourceScopeOf(artifactProject),
         projectId: artifactProject,
       },
-      { id: `discovered-${slot.slotId}`, extension: slot.acceptedArtifactExtensions[0]!, sourceScope: "project" as const, projectId: PROJECT },
+      { id: `discovered-${slot.slotId}`, extension: typeOfRun(slot, t), sourceScope: "project" as const, projectId: PROJECT },
     ]);
     __clearContextAllocationGateCache();
     const { allocation } = await planAllocationForGate(
@@ -562,14 +591,16 @@ async function contextFindings(name: string, flow: unknown): Promise<{ findings:
       { fresh: true },
     );
     for (const slot of offered.slots) {
+      if (t >= slot.acceptedArtifactExtensions.length) continue;
+      cases += 1;
       const refs = allocation.slots.find((s) => s.slotId === slot.slotId)?.refs ?? [];
       if (!refs.some((r) => r.artifactId === assignedId(slot.slotId))) {
-        findings.push(`${name}: slot ${slot.slotId}: a context (${placement}) assigned at the ${scope} scope does not reach the run's slot`);
+        findings.push(`${name}: slot ${slot.slotId}: a ${typeOfRun(slot, t)} context (${placement}) assigned at the ${scope} scope does not reach the run's slot`);
       }
     }
   }
   contextState.manifests.delete(name);
-  return { findings, slots: offered.slots.length };
+  return { findings, slots: offered.slots.length, cases };
 }
 
 // --- (d) the context a person selects for a run reaches the run ------------
@@ -579,7 +610,15 @@ const RUN_ID = "run-selects";
 const post = (body: unknown) =>
   new Request("https://made-up.example.invalid/api/context", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
 
-/** Findings of (d) for one agent: each choice a person can make on a slot's screen that does not reach the run as made. */
+/** The artifacts in a person's reach for a slot: enough of each type in play to fill the slot's maximum and one over. */
+const reachFor = (slot: { maxItems?: unknown; resolutionMode: string }) =>
+  slot.resolutionMode === "override" ? 2 : typeof slot.maxItems === "number" ? slot.maxItems + 1 : 4;
+
+/**
+ * Findings of (d) for one agent: each choice a person can make on a slot's screen that does not reach the run as made.
+ * The check runs for each type each slot accepts (that type alone in reach) and, for a slot that accepts several
+ * types, once with all its types in reach.
+ */
 async function selectionFindings(
   name: string,
   flow: unknown,
@@ -587,7 +626,7 @@ async function selectionFindings(
   afterScreen?: () => void,
 ): Promise<{ findings: string[]; slots: number; choices: number }> {
   const findings: string[] = [];
-  let slots = 0;
+  const askedSlots = new Set<string>();
   let choices = 0;
   contextState.manifests.set(name, flow);
   const offered = await readTrustedContextSlots(name, { readInstalledOas: async () => flow as Record<string, unknown> });
@@ -595,65 +634,86 @@ async function selectionFindings(
     contextState.manifests.delete(name);
     return { findings: [`${name}: the screen cannot read the agent's slots (${offered.reason})`], slots: 0, choices: 0 };
   }
-  // Nothing assigned; three artifacts of each slot's kind in the run's project for the person to choose from.
-  contextState.stored = [];
-  contextState.world = [...new Set(offered.slots.map((slot) => slot.acceptedArtifactExtensions[0]!))].flatMap((extension) =>
-    [1, 2, 3].map((i) => ({ id: `in-project-${extension}-${i}`, extension, sourceScope: "project" as const, projectId: PROJECT })),
-  );
-  for (const slot of offered.slots) {
-    if (slot.selectionMode !== "interactive") continue;
-    slots += 1;
-    __clearContextAllocationGateCache();
-    const resolved = await contextResolvePost(post({ parentRunId: RUN_ID, parentPackageName: name, slotId: slot.slotId, projectId: PROJECT }));
-    const shown = (await resolved.json()) as {
-      candidates?: Ref[];
-      plannedRefs?: Ref[];
-      allocationToken?: string;
-      error?: string;
-      selectionMode?: string;
-    };
-    if (resolved.status !== 200 || !Array.isArray(shown.plannedRefs) || shown.selectionMode !== "interactive") {
-      findings.push(`${name}: slot ${slot.slotId}: the run does not ask the person (${resolved.status} ${shown.error ?? shown.selectionMode ?? ""})`);
-      continue;
-    }
-    const planned = shown.plannedRefs;
-    if (planned.length === 0 && (shown.candidates?.length ?? 0) > 0) {
-      findings.push(`${name}: slot ${slot.slotId}: the screen offers the person nothing to choose though ${shown.candidates!.length} artifact(s) of its kind are in reach`);
-      continue;
-    }
-    const min = typeof slot.minItems === "number" ? slot.minItems : 0;
-    const max = slot.resolutionMode === "override" ? 1 : typeof slot.maxItems === "number" ? slot.maxItems : Infinity;
-    const possible: Ref[][] = [...planned.map((r) => [r])];
-    if (slot.resolutionMode === "accumulate" && planned.length > 1) possible.push([...planned], [...planned].reverse());
-    afterScreen?.();
-    for (const choice of possible.filter((c) => c.length >= min && c.length <= max)) {
-      choices += 1;
-      const finalized = await contextFinalizePost(
-        post({
-          parentRunId: RUN_ID,
-          parentPackageName: name,
-          slotId: slot.slotId,
-          projectId: PROJECT,
-          selectionMode: "interactive",
-          userResponse: JSON.stringify({
+  const typeRuns = typeRunsOf(offered.slots);
+  // Run `t` < typeRuns: the t-th accepted type of each slot alone; the last run (only when a slot accepts several types): all types.
+  const runs = typeRuns + (typeRuns > 1 ? 1 : 0);
+  for (let t = 0; t < runs; t++) {
+    const all = t === typeRuns;
+    const inReach = (slot: { acceptedArtifactExtensions: string[] }) => (all ? slot.acceptedArtifactExtensions : [typeOfRun(slot, t)]);
+    // Nothing assigned; in the run's project, for each slot, artifacts of the types in play for the person to choose from.
+    contextState.stored = [];
+    const reach = Math.max(1, ...offered.slots.map(reachFor));
+    contextState.world = [...new Set(offered.slots.flatMap((slot) => inReach(slot)))].flatMap((extension) =>
+      Array.from({ length: reach }, (_, i) => ({ id: `in-project-${extension}-${i + 1}`, extension, sourceScope: "project" as const, projectId: PROJECT })),
+    );
+    for (const slot of offered.slots) {
+      if (slot.selectionMode !== "interactive") continue;
+      // The all-types run is for a slot with several types; a slot with fewer types than run `t` was read in its own runs.
+      if (all ? slot.acceptedArtifactExtensions.length < 2 : t >= slot.acceptedArtifactExtensions.length) continue;
+      askedSlots.add(slot.slotId);
+      const kind = inReach(slot).join(" + ");
+      __clearContextAllocationGateCache();
+      const resolved = await contextResolvePost(post({ parentRunId: RUN_ID, parentPackageName: name, slotId: slot.slotId, projectId: PROJECT }));
+      const shown = (await resolved.json()) as {
+        candidates?: Ref[];
+        plannedRefs?: Ref[];
+        allocationToken?: string;
+        error?: string;
+        selectionMode?: string;
+      };
+      if (resolved.status !== 200 || !Array.isArray(shown.plannedRefs) || shown.selectionMode !== "interactive") {
+        findings.push(`${name}: slot ${slot.slotId} (${kind}): the run does not ask the person (${resolved.status} ${shown.error ?? shown.selectionMode ?? ""})`);
+        continue;
+      }
+      const planned = shown.plannedRefs;
+      if (planned.length === 0 && (shown.candidates?.length ?? 0) > 0) {
+        findings.push(`${name}: slot ${slot.slotId} (${kind}): the screen offers the person nothing to choose though ${shown.candidates!.length} artifact(s) of its kind are in reach`);
+        continue;
+      }
+      const min = typeof slot.minItems === "number" ? slot.minItems : 0;
+      const max = slot.resolutionMode === "override" ? 1 : typeof slot.maxItems === "number" ? slot.maxItems : Infinity;
+      // Every count the slot allows, from its minimum up to the most the screen shows: the empty choice (clearing),
+      // each ref alone, and at each larger count the first refs of the screen in its order and, for an
+      // accumulating slot, the last refs in reverse order (at the full set, both orders).
+      const possible: Ref[][] = [];
+      for (let k = min; k <= Math.min(max, planned.length); k++) {
+        if (k === 0) possible.push([]);
+        else if (k === 1) possible.push(...planned.map((r) => [r]));
+        else {
+          possible.push(planned.slice(0, k));
+          if (slot.resolutionMode === "accumulate") possible.push(planned.slice(-k).reverse());
+        }
+      }
+      afterScreen?.();
+      for (const choice of possible) {
+        choices += 1;
+        const finalized = await contextFinalizePost(
+          post({
+            parentRunId: RUN_ID,
+            parentPackageName: name,
             slotId: slot.slotId,
-            resolutionMode: slot.resolutionMode,
-            selectedRefs: choice.map(({ artifactId, representationRevisionId, semanticAssertionId }) => ({ artifactId, representationRevisionId, semanticAssertionId })),
+            projectId: PROJECT,
+            selectionMode: "interactive",
+            userResponse: JSON.stringify({
+              slotId: slot.slotId,
+              resolutionMode: slot.resolutionMode,
+              selectedRefs: choice.map(({ artifactId, representationRevisionId, semanticAssertionId }) => ({ artifactId, representationRevisionId, semanticAssertionId })),
+            }),
+            allocationToken: shown.allocationToken,
           }),
-          allocationToken: shown.allocationToken,
-        }),
-      );
-      const answer = (await finalized.json()) as { contextSlotBindings?: Array<{ slotId: string; refs: Ref[] }>; error?: string };
-      const bound = answer.contextSlotBindings?.find((b) => b.slotId === slot.slotId)?.refs ?? [];
-      if (finalized.status !== 200 || bound.map(refKey).join(",") !== choice.map(refKey).join(",")) {
-        findings.push(
-          `${name}: slot ${slot.slotId}: a person's choice of ${choice.map((r) => r.artifactId).join(", ")} does not reach the run (${finalized.status} ${answer.error ?? bound.map((r) => r.artifactId).join(", ")})`,
         );
+        const answer = (await finalized.json()) as { contextSlotBindings?: Array<{ slotId: string; refs: Ref[] }>; error?: string };
+        const bound = answer.contextSlotBindings?.find((b) => b.slotId === slot.slotId)?.refs ?? [];
+        if (finalized.status !== 200 || bound.map(refKey).join(",") !== choice.map(refKey).join(",")) {
+          findings.push(
+            `${name}: slot ${slot.slotId} (${kind}): a person's choice of ${choice.length === 0 ? "nothing" : choice.map((r) => r.artifactId).join(", ")} does not reach the run (${finalized.status} ${answer.error ?? bound.map((r) => r.artifactId).join(", ")})`,
+          );
+        }
       }
     }
   }
   contextState.manifests.delete(name);
-  return { findings, slots, choices };
+  return { findings, slots: askedSlots.size, choices };
 }
 
 // --- (e) the review waiver keeps a run's produced output from a review ------
@@ -754,9 +814,9 @@ function flowOf(steps: Array<Record<string, unknown>>, contextSlots?: unknown[])
     },
   };
 }
-const slotOf = (slotId: string, extension: string, resolutionMode: "override" | "accumulate", maxItems?: number) => ({
+const slotOf = (slotId: string, extension: string | string[], resolutionMode: "override" | "accumulate", maxItems?: number) => ({
   slotId,
-  acceptedArtifactExtensions: [extension],
+  acceptedArtifactExtensions: Array.isArray(extension) ? extension : [extension],
   selectionMode: "autonomous",
   resolutionMode,
   ...(maxItems ? { maxItems } : {}),
@@ -802,6 +862,19 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     ]);
     const r = await contextFindings(MADE_UP, flow);
     expect(r.slots).toBe(2);
+    expect(r.cases).toBe(2 * 6);
+    expect(r.findings).toEqual([]);
+  });
+
+  it("an assigned context reaches a slot for each of the several types the slot accepts", async () => {
+    const flow = flowOf([], [
+      slotOf("offering", ["@example/made-up-icp-artifact", "@example/made-up-strategy-artifact", "@example/made-up-portfolio-artifact"], "accumulate", 5),
+      slotOf("voice", "@example/made-up-voice-artifact", "override", 1),
+    ]);
+    const r = await contextFindings(MADE_UP, flow);
+    // Three types of the first slot and one of the second, at the six (scope, placement) pairs the screen allows
+    // (a project's artifact only at the project scope).
+    expect(r.cases).toBe((3 + 1) * 6);
     expect(r.findings).toEqual([]);
   });
 
@@ -815,7 +888,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     ]);
     const r = await contextFindings(MADE_UP, flow);
     expect(r.findings).toEqual([
-      `${MADE_UP}: slot second: a context (bound to the run's project) assigned at the project scope does not reach the run's slot`,
+      `${MADE_UP}: slot second: a @example/made-up-notes-artifact context (bound to the run's project) assigned at the project scope does not reach the run's slot`,
     ]);
   });
 
@@ -837,6 +910,9 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const ids = JSON.stringify(set);
     for (const id of CHOSEN) expect(ids).toContain(id);
     for (const id of Object.values(ASSIGNED)) expect(ids).not.toContain(id);
+    // Each chosen member carries the revision the person's choice pinned (the delivery does not read it: see STAGE 2 LIMITS).
+    const members = injectedSkillMembers(set).filter((m) => CHOSEN.includes(m.skillId));
+    expect(members.map((m) => [m.skillId, m.revisionId])).toEqual(CHOSEN.map((id) => [id, `${slugOf(id)}-rev-1`]));
     const r = await skillFindings(MADE_UP, flowOf([modelStep("refused-list", ["Made Up Tool"])]), () => true, CHOSEN_SETTING);
     expect(r.findings).toEqual([
       `${MADE_UP}: ${FLOW_REL} refused-list: the run refuses the step's tool list (step_tool_declaration_invalid), so no chosen at run start skill reaches it`,
@@ -850,10 +926,23 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       slotOf("ambient", "@example/made-up-links-artifact", "accumulate", 3),
     ]);
     const r = await selectionFindings(MADE_UP, flow);
-    // The autonomous slot asks no person; the voice slot offers one ref, the background slot two
-    // (each alone and both in either order).
+    // The autonomous slot asks no person. The voice slot (zero or one) takes the empty choice and its one
+    // ref; the background slot (one or two, three artifacts in reach) takes each ref alone, then the first
+    // two refs and the last two reversed (the full set is not reachable: two is its maximum).
     expect(r.slots).toBe(2);
-    expect(r.choices).toBe(1 + 4);
+    expect(r.choices).toBe(2 + (2 + 2));
+    expect(r.findings).toEqual([]);
+  });
+
+  it("(d) every count a slot allows reaches the run: empty, each size up to the maximum, and each of several accepted types", async () => {
+    const TYPES = ["@example/made-up-notes-artifact", "@example/made-up-links-artifact"];
+    const flow = flowOf([], [{ ...slotOf("pool", TYPES, "accumulate", 4), selectionMode: "interactive" }]);
+    const r = await selectionFindings(MADE_UP, flow);
+    // Three runs (each type alone, then both types in reach) over a slot of zero to four, five artifacts in
+    // reach per type: the empty choice, four singles, and at sizes two, three and four a first subset and a
+    // reversed last subset: 1 + 4 + 3 * 2 = 11 choices per run.
+    expect(r.slots).toBe(1);
+    expect(r.choices).toBe(3 * 11);
     expect(r.findings).toEqual([]);
   });
 
@@ -864,7 +953,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     ]);
     const r = await selectionFindings(MADE_UP, flow);
     expect(r.findings).toEqual([
-      `${MADE_UP}: slot second: the screen offers the person nothing to choose though 3 artifact(s) of its kind are in reach`,
+      `${MADE_UP}: slot second (@example/made-up-notes-artifact): the screen offers the person nothing to choose though 4 artifact(s) of its kind are in reach`,
     ]);
   });
 
@@ -875,9 +964,11 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const r = await selectionFindings(MADE_UP, flow, () => {
       contextState.world = contextState.world.filter((a) => a.id !== "in-project-@example/made-up-voice-artifact-1");
     });
-    expect(r.choices).toBe(1);
+    // The empty choice (the slot allows zero) and the one ref: the world moved under both.
+    expect(r.choices).toBe(2);
     expect(r.findings).toEqual([
-      `${MADE_UP}: slot voice: a person's choice of in-project-@example/made-up-voice-artifact-1 does not reach the run (409 allocation_drift)`,
+      `${MADE_UP}: slot voice (@example/made-up-voice-artifact): a person's choice of nothing does not reach the run (409 allocation_drift)`,
+      `${MADE_UP}: slot voice (@example/made-up-voice-artifact): a person's choice of in-project-@example/made-up-voice-artifact-1 does not reach the run (409 allocation_drift)`,
     ]);
   });
 
@@ -923,7 +1014,9 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
 
 // --- the pinned fleet -------------------------------------------------------
 type PinnedAgent = { name: string; pkg: unknown; flow: unknown; served: Served };
-function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; withoutFlow: string[] } {
+/** An agent pack without a flow (a config-only assistant): only its package.json is read, by (e). */
+type ConfigOnlyAgent = { name: string; pkg: unknown };
+function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; configOnly: ConfigOnlyAgent[] } {
   expect(existsSync(path.join(REPO_ROOT, "extensions")), "run `node scripts/ci/sync-dev-extensions.mjs --pinned` first").toBe(true);
   const required = new Set<string>(
     (JSON.parse(readFileSync(path.join(REPO_ROOT, REQUIRED_LOCK), "utf8")).packages ?? []).map(
@@ -932,7 +1025,7 @@ function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; without
   );
   const agents: PinnedAgent[] = [];
   const notRead: string[] = [];
-  const withoutFlow: string[] = [];
+  const configOnly: ConfigOnlyAgent[] = [];
   const read: Array<{ name: string; pkg: { cinatra?: { kind?: string } }; flow: unknown }> = [];
   for (const { name, sha } of pinnedPacks(REPO_ROOT) as Array<{ name: string; sha: string }>) {
     if (!existsSync(path.join(REPO_ROOT, "extensions", name.slice(1)))) {
@@ -949,7 +1042,7 @@ function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; without
     }
     const flowEntry = entries.get(FLOW_REL);
     if (!flowEntry) {
-      withoutFlow.push(name);
+      configOnly.push({ name, pkg });
       continue;
     }
     read.push({ name, pkg, flow: readPinnedJson(dir, sha, flowEntry, `${rel}/${FLOW_REL}`) });
@@ -967,7 +1060,7 @@ function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; without
       judgeTool({ kind: "model", tool, reason: undefined }, { passthrough: new Set(), coreMcp, declared, connectors, builtinKinds: new Set() }) === null;
     agents.push({ name: p.name, pkg: p.pkg, flow: p.flow, served });
   }
-  return { agents, notRead, withoutFlow };
+  return { agents, notRead, configOnly };
 }
 
 describe("every pinned agent: what a person sets on the scope assignment screen reaches its runs", () => {
@@ -979,6 +1072,11 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
 
   it("reads the pinned agents and their flows", () => {
     expect(fleet.agents.length).toBeGreaterThan(0);
+  });
+
+  it("a config-only assistant is read by (e), not dropped", () => {
+    // Every pinned agent is read either with its flow or, without one, from its package.json alone.
+    for (const { name, pkg } of fleet.configOnly) expect((pkg as { cinatra?: { kind?: string } }).cinatra?.kind, name).toBe("agent");
   });
 
   it("(a) a skill assigned at any scope reaches every model step of every pinned agent, on every delivery way", async () => {
@@ -1042,14 +1140,15 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     const findings: string[] = [];
     let types = 0;
     let events = 0;
-    for (const { name, pkg } of fleet.agents) {
+    // Every pinned agent, a config-only assistant (no flow) included.
+    for (const { name, pkg } of [...fleet.agents, ...fleet.configOnly]) {
       const r = reviewWaiverFindings(name, pkg);
       findings.push(...r.findings);
       types += r.types;
       events += r.events;
     }
     savedRules = [];
-    console.info(`[lifecycle-settings] (e) ${types} produced types, ${events} produced outputs`);
+    console.info(`[lifecycle-settings] (e) ${fleet.agents.length} agents with a flow and ${fleet.configOnly.length} config-only, ${types} produced types, ${events} produced outputs`);
     if (fleet.notRead.length === 0) expect(events).toBeGreaterThan(0);
     expect(findings).toEqual([]);
   });
