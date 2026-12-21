@@ -47,6 +47,39 @@ describe("cinatra#6455 — facts and declared properties", () => {
     );
   });
 
+  it("accepts a structured fact sent back with the content the gate gave, whatever the key order", () => {
+    const schema = review();
+    const properties = schema.properties as Record<string, unknown>;
+    properties.tally = { type: "object", title: "Tally", readOnly: true };
+    properties.rounds = { type: "array", title: "Rounds", readOnly: true };
+    const given = { tally: { count: 12, by: { north: 7, south: 5 } }, rounds: [{ id: 1 }, [2, "x", null, true]] };
+    const sent = {
+      rounds: [{ id: 1 }, [2, "x", null, true]],
+      verdict: "light",
+      tally: { by: { south: 5, north: 7 }, count: 12 },
+    };
+    expect(declaredDecisionRefusal(schema, send(sent), given)).toBeNull();
+  });
+
+  it("refuses a structured fact sent back with a changed nested value, a changed order or another shape", () => {
+    const schema = review();
+    const properties = schema.properties as Record<string, unknown>;
+    properties.tally = { type: "object", title: "Tally", readOnly: true };
+    properties.rounds = { type: "array", title: "Rounds", readOnly: true };
+    const given = { tally: { count: 12, by: { north: 7, south: 5 } }, rounds: [1, 2, 3] };
+    const refused = (tally: unknown, rounds: unknown, name: string) =>
+      expect(declaredDecisionRefusal(schema, send({ verdict: "light", tally, rounds }), given)).toBe(
+        `"${name}" is shown read-only and cannot be changed`,
+      );
+    refused({ count: 12, by: { north: 7, south: 6 } }, [1, 2, 3], "tally");
+    refused({ count: 12, by: { north: 7, south: 5 }, extra: 1 }, [1, 2, 3], "tally");
+    refused({ count: 12, by: { north: 7 } }, [1, 2, 3], "tally");
+    refused(given.tally, [3, 2, 1], "rounds");
+    refused(given.tally, [1, 2], "rounds");
+    refused([given.tally], [1, 2, 3], "tally");
+    refused(given.tally, { 0: 1, 1: 2, 2: 3 }, "rounds");
+  });
+
   it("refuses an undeclared property, a bookkeeping key included", () => {
     expect(declaredDecisionRefusal(review(), send({ verdict: "light", extra: "x" }), GIVEN)).toBe(
       '"extra" is not a declared property of this step',

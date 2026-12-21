@@ -1419,13 +1419,33 @@ function decisionDeclarationFault(schema: unknown): string | null {
 }
 
 /**
+ * Structural equality of two JSON values: texts, numbers, booleans and null by
+ * value, arrays by position, objects by their own keys whatever the order. The
+ * answer is parsed from JSON, so a structured fact sent back is never the same
+ * reference as the stored one (cinatra#6455).
+ */
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, at) => jsonValuesEqual(item, b[at]));
+  }
+  if (!isPlainSchemaObject(a) || !isPlainSchemaObject(b)) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every(
+    (key) => Object.prototype.hasOwnProperty.call(b, key) && jsonValuesEqual(ownValue(a, key), ownValue(b, key)),
+  );
+}
+
+/**
  * Whether a fact a caller sent back is the value the gate gave it (cinatra#6455).
  * A fact the gate gave no value is drawn empty, so an empty text or null is
- * that value.
+ * that value. A structured fact is compared by its content.
  */
 function factSentUnchanged(sent: unknown, given: unknown): boolean {
   if (given === undefined || given === null) return sent === "" || sent === null;
-  return sent === given;
+  return jsonValuesEqual(sent, given);
 }
 
 /**
