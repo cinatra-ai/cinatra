@@ -26,7 +26,6 @@ import { readFileSync } from "node:fs";
 const contractSource = readFileSync(new URL("../mcp-connector-contract.ts", import.meta.url), "utf8");
 const indexSource = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
 const servicesSource = readFileSync(new URL("../host-connector-services-contract.ts", import.meta.url), "utf8");
-const hostContextSource = readFileSync(new URL("../host-context.ts", import.meta.url), "utf8");
 
 // Tiny compile-time assertion helpers (no runtime footprint beyond the const).
 type Expect<T extends true> = T;
@@ -280,7 +279,7 @@ describe("SDK ABI 2.2.0 foundation", () => {
     }
   });
 
-  it("declares readPricing as OPTIONAL on LlmProviderSurface and adds the service usage event (additive 2.13.0 minor)", () => {
+  it("declares readPricing as OPTIONAL on LlmProviderSurface (additive 2.13.0 minor)", () => {
     // cinatra#5329 S6. A surface written against an older minor still
     // type-checks; a model connector may state its prices.
     const legacySurface: LlmProviderSurface = { providerId: "example" };
@@ -296,29 +295,14 @@ describe("SDK ABI 2.2.0 foundation", () => {
       cachedInputPerMillion?: number; perImageUsd?: number; batchMultiplier?: number; asOf: string;
     }>> = true;
 
-    // The usage event union gains a `service` member; the two earlier
-    // members stay.
-    type ServiceEvent = Extract<HostUsageEvent, { source: "service" }>;
-    const serviceShape: Expect<Equals<ServiceEvent, {
-      source: "service"; provider: string; operation: string; agentLabel: string | null;
-      requestCount: number; costUsd: number | null; idempotencyKey: string; occurredAt: string;
-    }>> = true;
-    const sources: Expect<Equals<HostUsageEvent["source"], "llm" | "apollo" | "service">> = true;
-    const event: HostUsageEvent = {
-      source: "service",
-      provider: "example",
-      operation: "lookup",
-      agentLabel: null,
-      requestCount: 1,
-      costUsd: null,
-      idempotencyKey: "k",
-      occurredAt: "2026-12-21T00:00:00Z",
-    };
-    expect(pricingShape && serviceShape && sources).toBe(true);
-    expect(event.source).toBe("service");
+    expect(pricingShape).toBe(true);
+
+    // The usage event union is unchanged: a service member lands together
+    // with the metric contract and the cost subscriber.
+    const sources: Expect<Equals<HostUsageEvent["source"], "llm" | "apollo">> = true;
+    expect(sources).toBe(true);
 
     expect(servicesSource).toMatch(/\n {2}readPricing\?\(\): Array<\{/);
-    expect(hostContextSource).toMatch(/\| \{ source: "service"; provider: string;/);
   });
 });
 

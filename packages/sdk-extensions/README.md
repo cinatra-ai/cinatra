@@ -127,9 +127,8 @@ The ABI is semantic-versioned independently of the npm package version (see
   (`connector-readiness`), `ConnectionServiceSetupProvider`
   (`connection-service-setup`), `SignInClientProvider` (`sign-in-client`) and
   `SourceRepositoryProvider` (`source-repository`); the optional `readPricing`
-  member of `LlmProviderSurface`; and the `service` member of
-  `HostUsageEvent`, a metered call with its own cost. Types only: a host of
-  this ABI does not read them yet (cinatra#5329).
+  member of `LlmProviderSurface`. Types only: a host of this ABI does not read
+  them yet (cinatra#5329).
 
 ### ABI-evolution policy
 

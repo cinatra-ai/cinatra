@@ -65,9 +65,9 @@ import type { ExtensionHostContext } from "./host-context";
  *   at install, not read yet (cinatra#5317).
  * 2.13.0: added four provider types — `ConnectorReadinessProvider`,
  *   `ConnectionServiceSetupProvider`, `SignInClientProvider`,
- *   `SourceRepositoryProvider` — the optional `readPricing` on
- *   `LlmProviderSurface`, and the `service` member of `HostUsageEvent`; types
- *   only, not read yet (cinatra#5329 S1, S2, S3, S5, S6). */
+ *   `SourceRepositoryProvider` — and the optional `readPricing` on
+ *   `LlmProviderSurface`; types only, not read yet (cinatra#5329 S1, S2, S3,
+ *   S5, S6). */
 export const SDK_EXTENSIONS_ABI_VERSION = "2.13.0" as const;
 
 /**

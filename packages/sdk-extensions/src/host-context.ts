@@ -587,16 +587,7 @@ export type HostApolloUsageEvent = {
   occurredAt: string;
 };
 
-/**
- * The third member (ABI 2.13.0, cinatra#5329 S6): a metered service reports a
- * call with its own cost (`costUsd`, or `null` when it has none). A host of
- * this ABI does not read it yet.
- */
-export type HostUsageEvent =
-  | HostLlmUsageEvent
-  | HostApolloUsageEvent
-  | { source: "service"; provider: string; operation: string; agentLabel: string | null;
-      requestCount: number; costUsd: number | null; idempotencyKey: string; occurredAt: string };
+export type HostUsageEvent = HostLlmUsageEvent | HostApolloUsageEvent;
 
 /**
  * Usage / cost telemetry emission — the inverted `@cinatra-ai/metric-usage-api`
