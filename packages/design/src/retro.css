@@ -7,7 +7,9 @@
  * Four kinds of rules:
  *
  * The PACK rule sets values on the retro root and draws nothing. It holds
- * custom properties that the theme reads: the radius scale of the retro pack.
+ * custom properties that the theme reads: the radius scale of the retro pack
+ * and the three divider values (`--divider-size`, `--divider-ground`,
+ * `--divider-image`).
  * It is the one rule that names no slot.
  *
  * A REMAP rule gives the retro value of one stock class. It matches the slot
@@ -48,6 +50,19 @@
      theme gives the stock shadcn scale. */
   [data-theme="retro"] {
     --retro-radius-scale: 1;
+    /* The divider of the retro pack (`divider-style: etched`, cinatra#5875):
+       two 1px lines of the section ink with a 5px gap, 7px high, on no
+       ground. `.divider-etched` reads the three values; without them it
+       draws the stock hairline. */
+    --divider-size: 7px;
+    --divider-ground: transparent;
+    --divider-image: linear-gradient(to bottom,
+      var(--line-strong) 0,
+      var(--line-strong) 1px,
+      transparent 1px,
+      transparent 6px,
+      var(--line-strong) 6px,
+      var(--line-strong) 7px);
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
      wide tracking. A class that a call site sets wins against each value. */
