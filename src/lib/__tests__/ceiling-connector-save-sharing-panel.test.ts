@@ -140,6 +140,7 @@ const auth = vi.hoisted(() => ({
   // "throws" — a boot/background road with no request context at all.
   mode: "session" as "session" | "none" | "throws",
 }));
+
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: async () => {
     if (auth.mode === "throws") throw new Error("no request context");
@@ -432,8 +433,10 @@ describe("a ceiling connector's own save road registers the connection identity 
     expect(identityRows).toHaveLength(0);
   });
 
-  it("a connector key with no known connector package never fails the save", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  // cinatra#5317: a key no installed connector declares has no owner, so the save is
+  // refused BEFORE the gateway writes the pointer (it was written, without an identity row).
+  // red-first-expect: instead of rejecting
+  it("a connector key with no known connector package is refused before the pointer is written", async () => {
     const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"]);
     const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0]
       ?.impl as unknown as {
@@ -447,9 +450,9 @@ describe("a ceiling connector's own save road registers the connection identity 
         connectionId: "c-1",
         providerConfigKey: "p-1",
       }),
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow(/No installed connector owns the connection key/);
+    expect(savedPointerRecords).toHaveLength(0);
     expect(identityRows).toHaveLength(0);
-    expect(warn).toHaveBeenCalled();
   });
 
   it("re-saving the same connection is idempotent — still exactly one panel", async () => {

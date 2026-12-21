@@ -36,6 +36,7 @@ vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
 const deleteNangoConnection = vi.fn(async (..._a: unknown[]) => {});
 const removeNangoConnectionRecord = vi.fn(async (..._a: unknown[]) => {});
 vi.mock("@/lib/nango-system", () => ({
+  getNangoSystem: () => null,
   deleteNangoConnection: (...a: unknown[]) => deleteNangoConnection(...a),
   removeNangoConnectionRecord: (...a: unknown[]) => removeNangoConnectionRecord(...a),
 }));

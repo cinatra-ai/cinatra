@@ -1,4 +1,5 @@
 import "server-only";
+import "@/lib/register-connection-ownership-readers";
 
 // Static-bundle lifecycle seeding (manifest-completeness for bundled
 // `serverEntry` extensions AND bundled required-in-prod extensions).
@@ -876,16 +877,9 @@ export function declaredConnectionKeys(entry: InstalledConnectorEntry): string[]
   return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === "string" && k.length > 0) : [];
 }
 
-/**
- * The packages that declare a connection key NOW: read from the install records
- * on every call, never from the view. The view of this process does not learn of
- * a write of another process, and its own refresh runs in a queue, so it cannot
- * carry a decision about who owns a key.
- */
-export async function readConnectionKeyDeclarers(connectorKey: string): Promise<string[]> {
-  const live = [...group(await readAllConnectorRows()).values()].flat();
-  return [...new Set(live.filter((e) => declaredConnectionKeys(e).includes(connectorKey)).map((e) => e.packageName))];
-}
+/** The packages that declare a connection key NOW, read from the install records (never the view). */
+export { readConnectionKeyDeclarers } from "@/lib/extension-capabilities-registry";
+import { readConnectionKeyDeclarers } from "@/lib/extension-capabilities-registry";
 
 /**
  * The connector package that owns a connection key: the one installed connector

@@ -419,7 +419,7 @@ const googlePresence = vi.fn();
 const configurationProviders = vi.fn();
 const externalRows = vi.fn();
 const listSavedNangoConnections = vi.fn();
-vi.mock("@/lib/extension-capabilities-registry", () => ({ resolveCapabilityProviders: (...a: unknown[]) => configurationProviders(...a) }));
+vi.mock("@/lib/extension-capabilities-registry", async (importOriginal) => ({ ...(await importOriginal<object>()), resolveCapabilityProviders: (...a: unknown[]) => configurationProviders(...a) }));
 vi.mock("@/lib/database-metadata", () => ({ readConnectorConfigurationForPreflight: (...a: unknown[]) => configRead(...a) }));
 vi.mock("@/lib/external-mcp-registry", () => ({ listExternalMcpServersForPreflight: (...a: unknown[]) => externalRows(...a), externalMcpKeylessConnectionId: (id: string) => "external-mcp-keyless-" + id }));
 vi.mock("@/lib/nango-system", () => ({

@@ -1,4 +1,6 @@
 import "server-only";
+// cinatra#5317: the readings of the ownership decision of every road that changes a connection.
+import "@/lib/register-connection-ownership-readers";
 
 // The host `ExtensionHostContext` factory.
 //
@@ -58,6 +60,7 @@ import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   registerCapabilityProvider,
   registerExtensionJobWorker,
+  providersForCaller,
   resolveCapabilityProviders,
   isLoadedExtensionIdentityCurrent,
   isLoadedExtensionIdentityMinted,
@@ -708,11 +711,16 @@ function resolveProvidersEdgeBound(
   identity: ExtensionRecordIdentityInput | undefined,
   capability: string,
 ) {
-  const providers = substituteEdgeBoundCapabilityProviders(
-    packageName,
-    effectiveIdentity(identity),
+  // cinatra#5317: a connector changes connections only under a key it owns.
+  const providers = providersForCaller(
     capability,
-    resolveCapabilityProviders(capability),
+    substituteEdgeBoundCapabilityProviders(
+      packageName,
+      effectiveIdentity(identity),
+      capability,
+      resolveCapabilityProviders(capability),
+    ),
+    packageName,
   );
   // cinatra#3460 — the connection-identity road for a connector's OWN save.
   // A schema-config connector's Setup form persists its verified connection
@@ -917,7 +925,7 @@ function makeMcp(
 // connectionId).
 // ---------------------------------------------------------------------------
 
-function makeNango(): ExtensionHostContext["nango"] {
+function makeNango(packageName: string): ExtensionHostContext["nango"] {
   return {
     isConfigured: async () => {
       const { isNangoConfigured } = await import("@/lib/nango-system");
@@ -928,8 +936,10 @@ function makeNango(): ExtensionHostContext["nango"] {
       return getNangoConnection(providerConfigKey, connectionId);
     },
     ensureConnectSession: async (input) => {
-      const { createNangoConnectSession } = await import("@/lib/nango-system");
-      return createNangoConnectSession(input as Parameters<typeof createNangoConnectSession>[0]);
+      const { requireNangoSystem } = await import("@/lib/nango-system");
+      // cinatra#5317: opened as this connector, so only for a key it owns.
+      const [{ impl: gateway }] = providersForCaller(NANGO_SYSTEM_CAPABILITY, [{ impl: requireNangoSystem() }], packageName);
+      return gateway.createNangoConnectSession(input as Parameters<typeof gateway.createNangoConnectSession>[0]);
     },
     // Render-time getters for connector setup/settings pages (ABI 2.2.0). The
     // SDK takes `connectorKey: string`; we narrow to the host roster union at the
@@ -1618,7 +1628,7 @@ export function createExtensionHostContext(
     }),
     settings: gated("settings", () => makeSettings(packageName, envByPort.settings)),
     secrets: gated("secrets", () => makeSecrets(packageName, envByPort.secrets)),
-    nango: gated("nango", () => makeNango()),
+    nango: gated("nango", () => makeNango(packageName)),
     authSession: gated("authSession", () => makeAuthSession(packageName)),
     mcp: gated("mcp", () => makeMcp(packageName, identity)),
     objects: gated("objects", () => makeObjects(packageName, identity)),

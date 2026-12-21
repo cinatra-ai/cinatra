@@ -35,6 +35,7 @@ import { seedExtensionAccessPolicyIfAbsent } from "@cinatra-ai/extensions/permis
 import { EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL } from "@/lib/connection-use-gate";
 import {
   deleteNangoConnection,
+  getNangoSystem,
   removeNangoConnectionRecord,
   type NangoConnectorKey,
 } from "@/lib/nango-system";
@@ -61,7 +62,18 @@ export async function connectorPackageForKey(connectorKey: string): Promise<stri
   return readConnectionKeyOwner(connectorKey);
 }
 
-export class ConnectionIdentityConflictError extends Error {}
+// The errors and the ownership decision of every road that changes a connection
+// (cinatra#5317) live in the capability registry, which every route already
+// reaches; re-exported here, where the callers of the seam find them.
+export {
+  ConnectionIdentityConflictError,
+  ConnectionKeyOwnershipError,
+  requireConnectionKeyOwner,
+  type ConnectionChange,
+} from "@/lib/extension-capabilities-registry";
+import { ConnectionIdentityConflictError, requireConnectionKeyOwner } from "@/lib/extension-capabilities-registry";
+import "@/lib/register-connection-ownership-readers";
+
 
 /**
  * Idempotent save-seam insert + one-time owner-scoped grant seed.
@@ -200,6 +212,11 @@ export async function revokeConnection(input: {
   hasBlobRecord?: boolean;
 }): Promise<void> {
   const { connectorKey, connectionId, providerConfigKey, hasBlobRecord = true } = input;
+  // Before the identity row goes: a refused delete changes nothing (cinatra#5317).
+  await requireConnectionKeyOwner(
+    { connectorKey, providerConfigKey, connectionIds: [connectionId] },
+    getNangoSystem(),
+  );
   const identity = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
   if (identity) {
     await softDeleteNangoConnection(identity.id);

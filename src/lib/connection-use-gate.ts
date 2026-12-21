@@ -334,6 +334,11 @@ export async function decideConnectionUse(input: {
 
   // 0. The key's ownership comes before every grant, the owner's own use included.
   if ((await rowsNoOtherConnectorClaims(identity.connectorKey, [identity])).length === 0) {
+    // A person of another organization learns nothing about the connection.
+    const own = subjectUserId != null && identity.ownerUserId === subjectUserId;
+    if (!own && identity.organizationId !== null && actor?.organizationId !== identity.organizationId) {
+      return { allowed: false, reason: "cross_org" };
+    }
     return { allowed: false, reason: "not_visible", keyConflict: true };
   }
 
