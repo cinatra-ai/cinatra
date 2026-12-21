@@ -49,7 +49,13 @@ export type {
   SkillDeliveryAdapter,
   SkillDeliveryFloor,
 };
-import { buildSkillTools, readSkillContent, resolveSkillSummaries } from "./skills";
+import {
+  buildSkillTools,
+  pinnedRevisionState,
+  pinnedSkillRevisionFor,
+  readSkillContent,
+  resolveSkillSummaries,
+} from "./skills";
 import {
   resolveSkillDeliveryMechanism,
   type SkillDeliveryTransportDeclaration,
@@ -72,6 +78,7 @@ import {
 import {
   AnthropicSkillNotSyncedError,
   AnthropicSkillCapError,
+  PinnedSkillRevisionUnreadableError,
 } from "../errors";
 
 // Anthropic's hard per-request Custom Skills maximum. Inlined here (the
@@ -193,6 +200,22 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
     // dropped by rank-and-truncate to hide it: it is ALWAYS a config error.
     if (unsynced.length > 0) {
       throw new AnthropicSkillNotSyncedError(unsynced);
+    }
+
+    // A chosen skill revised after the run-start choice is referenced only by
+    // the upload made from its pinned revision (cinatra#6534). The mirror keeps
+    // one upload per skill; when it was made from another revision the step
+    // fails, never falling back to the current revision.
+    for (const ref of refs) {
+      const pin = pinnedSkillRevisionFor(ref.catalogSkillId);
+      if (pin === null || pinnedRevisionState(ref.catalogSkillId, pin) !== "earlier") continue;
+      if (ref.revisionId !== pin) {
+        throw new PinnedSkillRevisionUnreadableError(
+          ref.catalogSkillId,
+          pin,
+          `the provider container holds the upload of ${ref.revisionId ? `revision "${ref.revisionId}"` : "another revision"}, not of the pinned one`,
+        );
+      }
     }
 
     // Dedupe by Anthropic skill id (a catalog set may map to the same

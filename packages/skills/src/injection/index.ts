@@ -856,6 +856,23 @@ export function injectedCatalogSkillIds(
     .map((m) => m.skillId);
 }
 
+/**
+ * The pinned revision of each CATALOG member that carries one, by skill id: the
+ * revision a delivery way must deliver instead of the skill's current one
+ * (cinatra#6534). A member without a pinned revision is absent.
+ */
+export function injectedCatalogSkillRevisions(
+  set: ResolvedInjectedSkillSet,
+): ReadonlyMap<string, string> {
+  const pins = new Map<string, string>();
+  for (const m of set.members) {
+    if (m.deliveryMode === "catalog" && typeof m.revisionId === "string" && m.revisionId !== "") {
+      pins.set(m.skillId, m.revisionId);
+    }
+  }
+  return pins;
+}
+
 /** The personal delta member, when one survived the cap. */
 export function injectedPersonalDelta(
   set: ResolvedInjectedSkillSet,
