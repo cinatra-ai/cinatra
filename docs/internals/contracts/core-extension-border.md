@@ -672,6 +672,51 @@ vendor set are not read. A table whose key type is named against its meaning tak
 
 Next stage: the type position (`T["<name>"]`), and the declared identity property of cinatra#5481.
 
+Stage 9 (cinatra#5481, stage 7, rule `vendor-short-name-type-in-core`) reads a vendor short name (the
+same derived set) in a type position that picks or names one extension's entry, in a product file of
+any source kind. The name is a string literal type (a string or a template without a substitution,
+also a member of a union, through parentheses) at one of four positions:
+
+- the index of an indexed access type, `T["<name>"]`;
+- the extends type of a conditional type, `P extends "<name>" ? A : B`;
+- the second type argument of `Pick`, `Omit`, `Extract` or `Exclude`;
+- the declared type of a declaration whose name ends like an identity value (`provider`,
+  `connectorId`, `connectorKey`, `slug`, `vendor`, `packageName`, case ignored): a property
+  signature, a class property, a parameter, a variable or a type alias, when every member of the
+  type other than `null` and `undefined` is a short name (`provider: "<name>"`).
+
+In a JavaScript file the types are JSDoc type expressions, read at the same positions: the three picks
+anywhere in a JSDoc type, and the identity position on `@param`, `@property`, `@typedef` and on `@type`
+over a declaration of one name. A JSDoc comment in a TypeScript file declares no type and is not read.
+
+Not read: a short name that is also a host port name the SDK declares (`ExtensionHostContext["<port>"]`
+picks a port of the host's own port set, as in stages 7 and 8); a union that
+`pack-short-name-set-in-core` reports as a closed set, which stays with that rule; a short name as one
+member of a union anywhere else (a set member, as in core's share networks and install source kinds);
+a declaration whose name does not end like an identity value (a tag such as `source: "<name>"`); the
+property names of a type literal. The position is read from the code alone; the check names no vendor
+and no word.
+
+It landed with the one place core held on main, recorded with its removing issue: a usage event type
+that fixes the provider the knowledge graph service bills against to one LLM provider.
+
+The same stage widens the reading of stage 8, from its review notes: a table type declared through a
+name of the same file (`type M = Record<string, V>`, or an interface with an index signature, both
+without type parameters), resolved to its own declaration in scope by the TypeScript checker over the
+file alone, so an imported name is no same-file table and a local type reads its own declaration; the
+key type `PropertyKey`; and an object that is the value of a member of a declared table, read with the
+value type of the index signature that matches the member's key kind (a number key the `number`
+signature, any other key the `string` one), so the inner table of `Record<string, Record<string, V>>`
+is read too. Nothing new on main.
+
+Stated limits of stage 9: a type argument of any other generic type or of a call (`port<"<name>">()`),
+a type predicate (`x is "<name>"`), a mapped type over a literal key, a template literal type with a
+substitution, a literal type reached through another type name, a table type name imported from
+another file, and names outside the vendor set are not read. An identity value declared under a name that does
+not end like one takes a disguise.
+
+Next stage: the declared identity property of cinatra#5481.
+
 ### `unbounded-port-member` (cinatra#4872)
 
 A host port member that takes a FREE NAME together with an UNTYPED PAYLOAD, the shape

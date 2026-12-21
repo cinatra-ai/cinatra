@@ -583,14 +583,11 @@ export {
   resumeStoppedOrchestratorAction,
 } from "./orchestrator-actions";
 
-// ---------------------------------------------------------------------------
-// OrchestratorStepperPanel (state-driven Run tab UX)
-// ---------------------------------------------------------------------------
-export { OrchestratorStepperPanel } from "./orchestrator-stepper-panel";
-export type {
-  StepperStep,
-  OrchestratorStepperPanelProps,
-} from "./orchestrator-stepper-panel";
+// `OrchestratorStepperPanel` is NOT re-exported here (cinatra#6267, route-graph
+// ratchet), for the reason the five screens above are not: no consumer imports
+// it from this bare barrel (the run page reaches it through
+// `./instance-screens`), and the re-export put the stepper, and the step
+// surface mount it draws, on every route that imports anything from here.
 
 // ---------------------------------------------------------------------------
 // AgentAuthPolicy framework.
