@@ -10,7 +10,7 @@ import {
 describe("chat extension implementation confirmation", () => {
   it("requires confirmation for agent and future extension authoring tools", () => {
     expect(requiresExtensionImplementationConfirmation("agent_source_write_files")).toBe(true);
-    expect(requiresExtensionImplementationConfirmation("agent_compile")).toBe(true);
+    expect(requiresExtensionImplementationConfirmation("agent_source_compile")).toBe(true);
     expect(requiresExtensionImplementationConfirmation("agent_registry_publish")).toBe(true);
     expect(requiresExtensionImplementationConfirmation("connector_source_write")).toBe(true);
     expect(requiresExtensionImplementationConfirmation("extension_registry_publish")).toBe(true);
@@ -19,6 +19,13 @@ describe("chat extension implementation confirmation", () => {
     expect(requiresExtensionImplementationConfirmation("agent_source_read")).toBe(false);
     expect(requiresExtensionImplementationConfirmation("extensions_search")).toBe(false);
     expect(requiresExtensionImplementationConfirmation("agent_run")).toBe(false);
+  });
+
+  it("no longer gates agent_compile and agent_save, which are not tools any more", () => {
+    // #6311: these two names were removed from the agent MCP surface (they wrote an agent
+    // row without a package). The package-authoring tools above keep the gate.
+    expect(requiresExtensionImplementationConfirmation("agent_compile")).toBe(false);
+    expect(requiresExtensionImplementationConfirmation("agent_save")).toBe(false);
   });
 
   it("requires confirmation for workflow PACKAGE authoring (workflow_source_*), NOT workflow draft/instance tools", () => {

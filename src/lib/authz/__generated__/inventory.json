@@ -3,11 +3,6 @@
   "note": "DO NOT EDIT BY HAND. Re-run `pnpm authz:inventory`. Classification lives in src/lib/authz/inventory-augment.ts.",
   "primitives": [
     {
-      "primitiveName": "agent_compile",
-      "file": "packages/agents/src/mcp/schemas.ts",
-      "road": "mcp"
-    },
-    {
       "primitiveName": "agent_creation_request_decide",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp"
@@ -163,11 +158,6 @@
       "road": "mcp"
     },
     {
-      "primitiveName": "agent_save",
-      "file": "packages/agents/src/mcp/schemas.ts",
-      "road": "mcp"
-    },
-    {
       "primitiveName": "agent_source_compile",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp"
@@ -204,11 +194,6 @@
     },
     {
       "primitiveName": "agent_source_write_files",
-      "file": "packages/agents/src/mcp/schemas.ts",
-      "road": "mcp"
-    },
-    {
-      "primitiveName": "agent_template_duplicate",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp"
     },
