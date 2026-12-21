@@ -181,6 +181,11 @@ export type ResolvedWidgetStreamAgent = {
 export type VerifiedWidgetStreamStoreDir = {
   storeDir: string;
   digest: string;
+  /** The declared `cinatra.consumes` (cinatra#4530) carried by the SAME store
+   * record that was integrity-verified: taken from that one reading, never
+   * looked up again after the verification. Absent or null = the record
+   * carries none. */
+  consumesDeclaration?: ConsumesDeclaration | null;
 };
 
 /**
@@ -219,14 +224,6 @@ export type WidgetStreamRuntimeResolveDeps = {
   /** Re-read the CURRENT on-disk widget-stream claims (default: the slice-1
    * strict canonicalizing reader — any invalid entry means NO claims). */
   readClaimsFromStore?: (storeDir: string) => Promise<WidgetStreamMetadataGrantClaim[]>;
-  /** Read the declared `cinatra.consumes` of a runtime-installed package from
-   * the store record of its install at the anchor-bound, integrity-verified
-   * store dir (cinatra#4530; default: the store record's own reading,
-   * `consumesDeclarationOfStoreRecord`). Null when it cannot be read. */
-  readConsumesDeclaration?: (
-    packageName: string,
-    verified: VerifiedWidgetStreamStoreDir,
-  ) => Promise<ConsumesDeclaration | null>;
   /** Import the runtime widget-chat-tool module from the integrity-verified
    * store dir. Default order (security contract): re-verify integrity at the
    * pinned digest FIRST (the last store-content gate), then — bound to that
@@ -286,28 +283,13 @@ async function defaultResolveVerifiedStoreDir(
     trustedContentHash: anchor.contentHash,
   });
   if (!ok) return null;
-  return { storeDir: record.storeDir, digest: anchor.digest };
-}
-
-/**
- * The declared `cinatra.consumes` of a runtime-installed package (cinatra#4530):
- * the reading its store record carries (taken from the materialized manifest at
- * discovery, `discoverStoreRecordsV2`), of the ONE record at the anchor-bound,
- * integrity-verified store dir — the same reading the runtime package loader
- * hands to a pack's host context. Null on a missing or ambiguous record, or a
- * record without the reading.
- */
-async function defaultReadConsumesDeclaration(
-  packageName: string,
-  verified: VerifiedWidgetStreamStoreDir,
-): Promise<ConsumesDeclaration | null> {
-  const { resolveExtensionDataRoot } = await import("@/lib/extension-data-root");
-  const { discoverStoreRecordsV2, realStoreFs } = await import("@/lib/extension-store-io");
-  const records = (await discoverStoreRecordsV2(resolveExtensionDataRoot(), realStoreFs)).filter(
-    (r) => r.packageName === packageName && r.storeDir === verified.storeDir,
-  );
-  if (records.length !== 1) return null;
-  return consumesDeclarationOfStoreRecord(records[0]!);
+  // The declared consumes (cinatra#4530) come from THIS record, the one just
+  // verified, so no second store lookup can swap in another reading.
+  return {
+    storeDir: record.storeDir,
+    digest: anchor.digest,
+    consumesDeclaration: consumesDeclarationOfStoreRecord(record),
+  };
 }
 
 /**
@@ -420,10 +402,6 @@ type ResolvedRuntimeDeps = {
     anchor: InstallTrustAnchor,
   ) => Promise<VerifiedWidgetStreamStoreDir | null>;
   readClaimsFromStore: (storeDir: string) => Promise<WidgetStreamMetadataGrantClaim[]>;
-  readConsumesDeclaration: (
-    packageName: string,
-    verified: VerifiedWidgetStreamStoreDir,
-  ) => Promise<ConsumesDeclaration | null>;
   importRuntimeModule: (args: {
     storeDir: string;
     moduleExportKey: string;
@@ -442,7 +420,6 @@ function withRuntimeDefaults(deps?: WidgetStreamRuntimeResolveDeps): ResolvedRun
     resolveInstallAnchor: deps?.resolveInstallAnchor ?? defaultResolveInstallAnchor,
     resolveVerifiedStoreDir: deps?.resolveVerifiedStoreDir ?? defaultResolveVerifiedStoreDir,
     readClaimsFromStore: deps?.readClaimsFromStore ?? readWidgetStreamMetadataClaimsFromStore,
-    readConsumesDeclaration: deps?.readConsumesDeclaration ?? defaultReadConsumesDeclaration,
     importRuntimeModule: deps?.importRuntimeModule ?? defaultImportRuntimeWidgetChatToolModule,
   };
 }
@@ -1140,7 +1117,8 @@ export async function inAdminCmsContentEditorDeclaredTools(
         const anchor = await runtimeDeps.resolveInstallAnchor(agent.packageName);
         const verified =
           anchor && anchor.digest ? await runtimeDeps.resolveVerifiedStoreDir(agent.packageName, anchor) : null;
-        declaration = verified ? await runtimeDeps.readConsumesDeclaration(agent.packageName, verified) : null;
+        // From the verified record itself (one reading, no second lookup).
+        declaration = verified ? (verified.consumesDeclaration ?? null) : null;
       }
       for (const tool of (await declaredPrimitivesOf(agent.packageName, declaration)) ?? []) tools.add(tool);
     } catch (err) {

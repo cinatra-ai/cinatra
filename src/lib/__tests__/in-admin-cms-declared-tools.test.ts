@@ -114,12 +114,16 @@ function grantRow(status: "approved" | "pending"): GrantRow {
 }
 
 /** Runtime seams: the grant rows, and the declaration the store record of each
- * runtime-installed package carries (`null` = the record carries none). */
+ * runtime-installed package carries (`null` = the record carries none). The
+ * declaration rides on the verified store dir, as the default store reading
+ * hands it over. `defaultStore` leaves the verified-dir seam out, so the real
+ * resolver runs over a store double (see `loadWithStore`). */
 function runtimeDeps(input: {
   rows: GrantRow[];
   storeDeclarations?: Record<string, ConsumesDeclaration | null>;
+  defaultStore?: boolean;
 }): WidgetStreamRuntimeResolveDeps {
-  return {
+  const deps: WidgetStreamRuntimeResolveDeps = {
     metadataGrantDeps: {
       query: async <T>(text: string, values?: readonly unknown[]): Promise<T[]> => {
         if (text.includes("ORDER BY agent_slug")) {
@@ -154,14 +158,18 @@ function runtimeDeps(input: {
       digest: DIGEST,
       kind: "connector",
     }),
-    resolveVerifiedStoreDir: async (pkg) => ({ storeDir: `/data/${pkg}/${DIGEST}`, digest: DIGEST }),
-    readClaimsFromStore: async () => [runtimeClaim()],
-    readConsumesDeclaration: async (pkg, verified) => {
-      expect(verified.storeDir).toBe(`/data/${pkg}/${DIGEST}`);
+    resolveVerifiedStoreDir: async (pkg) => {
       const declarations = input.storeDeclarations ?? {};
-      return Object.prototype.hasOwnProperty.call(declarations, pkg) ? declarations[pkg]! : null;
+      return {
+        storeDir: `/data/${pkg}/${DIGEST}`,
+        digest: DIGEST,
+        consumesDeclaration: Object.prototype.hasOwnProperty.call(declarations, pkg) ? declarations[pkg]! : null,
+      };
     },
+    readClaimsFromStore: async () => [runtimeClaim()],
   };
+  if (input.defaultStore) delete deps.resolveVerifiedStoreDir;
+  return deps;
 }
 
 function relayEntry(relayAgentPackage?: string) {
@@ -189,8 +197,38 @@ async function loadWith(agents: Record<string, unknown>, declarations: Record<st
   return import("@/lib/widget-stream-agents.server");
 }
 
+/** The widget-stream module over a made-up generated map AND a store double:
+ * the REAL resolver of the verified store dir runs over `discoverStoreRecordsV2`
+ * and `verifyMaterializedPackageIntegrity` as the double answers them. */
+async function loadWithStore(store: {
+  discover: () => Record<string, unknown>[];
+  verify: (record: unknown) => boolean;
+}) {
+  vi.resetModules();
+  vi.doMock("@/lib/generated/extensions.server", () => ({
+    GENERATED_WIDGET_STREAM_AGENTS: { c: relayEntry() },
+    GENERATED_EXTENSION_CONSUMES_DECLARATIONS: {},
+  }));
+  vi.doMock("@/lib/extension-data-root", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/lib/extension-data-root")>()),
+    resolveExtensionDataRoot: () => "/data",
+  }));
+  vi.doMock("@/lib/extension-store-io", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/lib/extension-store-io")>()),
+    discoverStoreRecordsV2: async () => store.discover(),
+  }));
+  vi.doMock("@/lib/extension-package-store", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/lib/extension-package-store")>()),
+    verifyMaterializedPackageIntegrity: async (record: unknown) => store.verify(record),
+  }));
+  return import("@/lib/widget-stream-agents.server");
+}
+
 afterEach(() => {
   vi.doUnmock("@/lib/generated/extensions.server");
+  vi.doUnmock("@/lib/extension-data-root");
+  vi.doUnmock("@/lib/extension-store-io");
+  vi.doUnmock("@/lib/extension-package-store");
   vi.resetModules();
   vi.restoreAllMocks();
 });
@@ -281,6 +319,42 @@ describe("the pin reads the active content-editor agents' declarations (made-up 
       storeDeclarations: { [RUNTIME_RELAY]: { consumes: [{ primitive: "runtime_read", requirement: "required" }] } },
     });
     expect(await widgetStream.inAdminCmsContentEditorDeclaredTools(deps)).toEqual([]);
+  });
+
+  // The declaration is taken from the store record that was integrity-verified,
+  // never from a second lookup of the store after the verification.
+  // red-first-expect: TypeError: widgetStream.inAdminCmsContentEditorDeclaredTools is not a function
+  it("a store record that changes after its verification adds only the verified record's tools", async () => {
+    // The connector's own install (the approved grant) and the content-editor
+    // agent's install (whose declaration the pin reads) are both in the store.
+    const records = (primitive: string) =>
+      [RUNTIME_PKG, RUNTIME_RELAY].map((packageName) => ({
+        packageName,
+        kind: "connector",
+        declaredDigest: DIGEST,
+        storeDir: `/data/${packageName}/${DIGEST}`,
+        consumesDeclaration: { consumes: [{ primitive, requirement: "required" }] },
+      }));
+    // The store holds the verified record until `replaceAfter` verifications
+    // are done, then a different record (a manifest swapped after the check).
+    const run = async (replaceAfter: number) => {
+      let verifications = 0;
+      const widgetStream = await loadWithStore({
+        discover: () => records(verifications >= replaceAfter ? "injected_write" : "verified_read"),
+        verify: () => {
+          verifications += 1;
+          return true;
+        },
+      });
+      const tools = await widgetStream.inAdminCmsContentEditorDeclaredTools(
+        runtimeDeps({ rows: [grantRow("approved")], defaultStore: true }),
+      );
+      return { tools, verifications };
+    };
+    const baseline = await run(Number.POSITIVE_INFINITY);
+    expect(baseline.tools).toEqual(["verified_read"]);
+    const swapped = await run(baseline.verifications);
+    expect(swapped.tools).toEqual(["verified_read"]);
   });
 
   it.each([
