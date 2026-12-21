@@ -72,6 +72,9 @@ describe("derivePalette: three brand inputs, pinned", () => {
     `);
   });
 
+  // The retro light warning is the gold of the design system, #9c7434; the
+  // case starts from it. Before that value the pinned snapshot does not match.
+  // red-first-expect: mismatched
   it("bright amber: white text fails on it, so the light accent darkens and the warning colour steps away", () => {
     const result = derivePalette(BRIGHT_AMBER, "retro");
     expect(result.refusals).toEqual([]);
@@ -93,7 +96,7 @@ describe("derivePalette: three brand inputs, pinned", () => {
           "--chart-1": "#a66900",
           "--primary": "#a66900",
           "--sidebar-accent": "#e6e3d7",
-          "--warning": "#deab5c",
+          "--warning": "#d2a868",
         },
         "shared": {},
       }
@@ -110,10 +113,10 @@ describe("derivePalette: three brand inputs, pinned", () => {
         },
         {
           "field": "accent",
-          "from": "#c79545",
+          "from": "#9c7434",
           "mode": "light",
-          "reason": "warning was 14.6 apart from the accent on the CIEDE2000 scale, the floor is 20; lightness moved from 0.70 to 0.77 on the same hue",
-          "to": "#deab5c",
+          "reason": "warning was 6.7 apart from the accent on the CIEDE2000 scale, the floor is 20; lightness moved from 0.59 to 0.76 on the same hue",
+          "to": "#d2a868",
           "token": "--warning",
         },
         {

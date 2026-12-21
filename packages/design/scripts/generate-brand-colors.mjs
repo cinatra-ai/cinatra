@@ -6,6 +6,10 @@
 // cascade resolves them. They were kept by hand before; now the CSS is the one
 // source and this script writes the TypeScript.
 //
+// DEFAULT_PACK_DARK (cinatra#4729) is the default pack's dark block, the
+// neutral pack in dark mode, with `var()` followed inside that block. The
+// crash page `src/app/global-error.tsx` has no style sheet and paints it inline.
+//
 // RATIFIED ENTRIES. Three values are not read from the CSS, because the CSS
 // has no counterpart and the embed bundles have shipped them as they are:
 //   accentHover      #2d416c  hand-tuned darker indigo; the app's own hover
@@ -95,6 +99,26 @@ function hex(token, seen = new Set()) {
   return raw.toLowerCase();
 }
 
+/** The selector of the default pack's dark block (the neutral pack, dark mode). */
+const DEFAULT_PACK_DARK_SELECTOR = ':root[data-theme="neutral"][data-mode="dark"]';
+const NEUTRAL_DARK = block(css, DEFAULT_PACK_DARK_SELECTOR);
+
+/**
+ * The default pack's dark literal of a token, `var()` followed inside the same
+ * block. The crash page (`src/app/global-error.tsx`) replaces the root layout
+ * and has no style sheet, so it paints these values inline (cinatra#4729).
+ */
+function neutralDark(token, seen = new Set()) {
+  if (seen.has(token)) throw new Error(`token cycle at ${token}`);
+  seen.add(token);
+  const raw = NEUTRAL_DARK.get(token);
+  if (raw === undefined) throw new Error(`${token} is not declared in ${DEFAULT_PACK_DARK_SELECTOR}`);
+  const alias = /^var\(\s*(--[A-Za-z0-9-]+)\s*\)$/.exec(raw);
+  if (alias) return neutralDark(alias[1], seen);
+  if (raw.includes("var(")) throw new Error(`${token} resolves to ${raw}, not a literal`);
+  return raw;
+}
+
 const q = (v) => JSON.stringify(v);
 
 export function render() {
@@ -168,8 +192,26 @@ export const CINATRA_CHART_PALETTE = [
   ${q(hex("--chart-5"))}, // chart-5 red
 ] as const;
 
+/**
+ * The default pack's dark values (\`${DEFAULT_PACK_DARK_SELECTOR}\` in
+ * tokens.css), for a surface that has no style sheet: the crash page
+ * \`src/app/global-error.tsx\` replaces the root layout and paints these
+ * values inline (cinatra#4729).
+ */
+export const DEFAULT_PACK_DARK = {
+  background: ${q(neutralDark("--background"))},
+  foreground: ${q(neutralDark("--foreground"))},
+  card: ${q(neutralDark("--card"))},
+  border: ${q(neutralDark("--border"))},
+  mutedForeground: ${q(neutralDark("--muted-foreground"))},
+  destructive: ${q(neutralDark("--destructive"))},
+  primary: ${q(neutralDark("--primary"))},
+  primaryForeground: ${q(neutralDark("--primary-foreground"))},
+} as const;
+
 export type CinatraTheme = typeof CINATRA_THEME;
 export type CinatraStatus = typeof CINATRA_STATUS;
+export type DefaultPackDark = typeof DEFAULT_PACK_DARK;
 `;
 }
 
