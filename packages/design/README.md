@@ -8,7 +8,7 @@ Cinatra design tokens, fonts, and brand assets — the tech-stack-independent fo
 - ✓ Tailwind v4 `@theme inline` mapping (`bg-foreground`, `text-primary`, `border-line`, etc.)
 - ✓ Cinatra-canonical utility classes (`.soft-panel`, `.divider-etched`, `.ink-button`, `.section-kicker`)
 - ✓ Inter / Archivo / JetBrains Mono font binding (via Google Fonts CDN — self-hosted fonts are a consumer concern)
-- ✓ Brand asset exports (logo SVG path data, favicon `icon.svg`, app icon `apple-icon.png`)
+- ✓ Brand asset exports (logo SVG path data: mark, wordmark, lockup; favicon `icon.svg`, app icon `apple-icon.png`)
 - ✓ TypeScript exports for embed bundles and third-party widgets
 
 ## Works with
@@ -44,23 +44,26 @@ For finer control, import individual layers:
 
 ```ts
 import { CINATRA_THEME, CINATRA_STATUS, CINATRA_CHART_PALETTE } from "@cinatra-ai/design/brand/colors";
-import { CINATRA_LOGO } from "@cinatra-ai/design/brand/logo";
+import { CINATRA_LOGO, CINATRA_LOCKUP, CINATRA_WORDMARK } from "@cinatra-ai/design/brand/logo";
 
 // Use the indigo accent in an embed bundle's inline style:
 const buttonStyle = { background: CINATRA_THEME.accent, color: CINATRA_THEME.accentForeground };
 
-// Render the fedora logo as a raw SVG:
-const logoSvg = `<svg viewBox="${CINATRA_LOGO.viewBox}"><path d="${CINATRA_LOGO.brim}" /><path d="${CINATRA_LOGO.crown}" /></svg>`;
+// Render the mark as a raw SVG. The logo is ink only: it takes the text colour.
+const markSvg = `<svg viewBox="${CINATRA_LOGO.viewBox}" fill="currentColor" fill-rule="evenodd"><path d="${CINATRA_LOGO.mark}" /></svg>`;
+
+// Render the lockup (mark + wordmark):
+const lockupSvg = `<svg viewBox="${CINATRA_LOCKUP.viewBox}" fill="currentColor" fill-rule="evenodd"><path transform="${CINATRA_LOCKUP.markTransform}" d="${CINATRA_LOGO.mark}" /><path transform="${CINATRA_LOCKUP.wordmarkTransform}" d="${CINATRA_WORDMARK.path}" /></svg>`;
 ```
 
 ## Brand assets
 
 The package ships two static assets:
 
-- `@cinatra-ai/design/brand/icon.svg` — 512×512 favicon SVG (white surface, mustard fedora, navy hairline border, rx=88)
-- `@cinatra-ai/design/brand/apple-icon.png` — 180×180 app icon (mustard fedora on navy ground, larger corner radius)
+- `@cinatra-ai/design/brand/icon.svg`: 192×192 favicon SVG, the mark only, in the ink of the light or dark colour scheme
+- `@cinatra-ai/design/brand/apple-icon.png`: 180×180 app icon, the mark in ink on a white square
 
-The single source of truth for fedora path geometry is `CINATRA_LOGO` from `brand/logo.ts`. When updating the path, manually re-sync `icon.svg` (static SVG cannot import a TS module).
+The single source of truth for the logo geometry is `brand/logo.ts` (`CINATRA_LOGO`, `CINATRA_WORDMARK`, `CINATRA_LOCKUP`). When you update a path, re-sync `icon.svg` and `apple-icon.png` by hand (a static asset cannot import a TS module).
 
 ## The one token source
 

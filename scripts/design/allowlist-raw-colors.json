@@ -10,10 +10,6 @@
       "reason": "the brand marks and the generated brand colours (tokens/brand.json)"
     },
     {
-      "path": "src/components/brand-mark.tsx",
-      "reason": "the brand mark"
-    },
-    {
       "path": "src/components/connector-brand-icons.tsx",
       "reason": "third-party connector brand marks carry their owner's colours (Apollo, LinkedIn); a host mark reads tokens"
     },
