@@ -318,12 +318,31 @@ export type StepSnapshotRow = VerifiedStepSnapshot & { orgId: string; runId: str
 export type StepSnapshotWriteOutcome = "inserted" | "equal" | "ambiguous";
 export type StepSnapshotWriter = (row: StepSnapshotRow) => Promise<StepSnapshotWriteOutcome>;
 
-/** The store write: insert once per (run, node); a different second value marks the row ambiguous. */
-export async function writeStepSnapshotRow(row: StepSnapshotRow): Promise<StepSnapshotWriteOutcome> {
+/** The store write: insert once per (run, node); a different second value marks the row ambiguous.
+ *  cinatra#5983: with `sendFence` (the row of a sender's reply), the write runs in one transaction that first holds the
+ *  run row while the run still holds that sender's token (lockSendFenceInTx); a lost token throws SendFenceLostError
+ *  with nothing written. */
+export async function writeStepSnapshotRow(
+  row: StepSnapshotRow,
+  opts?: { sendFence?: import("./run-status").SendFence },
+): Promise<StepSnapshotWriteOutcome> {
   const { db } = await import("./db");
+  const fence = opts?.sendFence;
+  if (!fence) return writeStepSnapshotRowVia(db, row);
+  const { lockSendFenceInTx } = await import("./run-send-fence");
+  return db.transaction(async (tx) => {
+    await lockSendFenceInTx(tx, row.runId, fence, `the step snapshot of node ${row.nodeId}`);
+    return writeStepSnapshotRowVia(tx, row);
+  });
+}
+
+async function writeStepSnapshotRowVia(
+  executor: Pick<(typeof import("./db"))["db"], "insert" | "select" | "update">,
+  row: StepSnapshotRow,
+): Promise<StepSnapshotWriteOutcome> {
   const { agentRunStepSnapshots: t } = await import("./schema");
   const { and, eq } = await import("drizzle-orm");
-  const inserted = await db
+  const inserted = await executor
     .insert(t)
     .values({
       orgId: row.orgId,
@@ -337,7 +356,7 @@ export async function writeStepSnapshotRow(row: StepSnapshotRow): Promise<StepSn
     .returning({ nodeId: t.nodeId });
   if (inserted.length > 0) return "inserted";
   const where = and(eq(t.runId, row.runId), eq(t.nodeId, row.nodeId));
-  const [existing] = await db
+  const [existing] = await executor
     .select({ inputsSha256: t.inputsSha256, flowSha256: t.flowSha256 })
     .from(t)
     .where(where)
@@ -345,7 +364,7 @@ export async function writeStepSnapshotRow(row: StepSnapshotRow): Promise<StepSn
   if (existing && existing.inputsSha256 === row.inputsSha256 && existing.flowSha256 === row.flowSha256) {
     return "equal";
   }
-  await db.update(t).set({ ambiguous: true }).where(where);
+  await executor.update(t).set({ ambiguous: true }).where(where);
   return "ambiguous";
 }
 
