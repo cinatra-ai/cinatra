@@ -55,5 +55,5 @@ export async function recheckConnectorReadiness(
 
   const userId =
     actor.principalType === "HumanUser" ? actor.principalId : null;
-  return resolveConnectorBadgeState(packageId, { userId });
+  return resolveConnectorBadgeState(packageId, { userId, actor });
 }

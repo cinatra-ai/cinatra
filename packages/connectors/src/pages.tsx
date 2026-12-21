@@ -29,6 +29,7 @@ import { readExtensionAccessPolicies } from "@cinatra-ai/extensions/permissions-
 // built-in probe module registers them (side effect).
 import "@/lib/connector-readiness.server";
 import {
+  getConnectorReadinessProbe,
   listConnectorRegistryEntries,
 } from "@/lib/connectors-registry.server";
 import {
@@ -127,7 +128,7 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
   // Readiness resolves through each registry entry's probe (registered by the
   // built-in probe module or at runtime); a connector without a probe reports
   // not connected. Probes run only for the cards the actor can see.
-  const readinessContext = { userId: session.user?.id ?? null };
+  const readinessContext = { userId: session.user?.id ?? null, actor };
   // cinatra#658 (F1): the card filter is now RUNTIME-SOURCED (the #657 payoff).
   // A catalog connector is shown iff it is "installed" for THIS actor — a live
   // (active|locked) addressable canonical `installed_extension` row OR (no
@@ -193,15 +194,24 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
     }),
   );
   // Runtime-only cards: their setup href is the dispatch route derived from the
-  // trusted package-name identity. Readiness is "not connected" (no catalog
-  // readiness probe exists for a non-catalog connector).
-  const runtimeOnlyCardData: ConnectorCardData[] = runtimeOnlyCards.map((card) => ({
-    slug: card.slug,
-    name: card.displayName,
-    logo: card.logo,
-    connected: false,
-    href: `/connectors/${card.vendor}/${card.slug}/setup`,
-  }));
+  // trusted package-name identity. Readiness is read through the SAME probe the
+  // setup page reads (`getConnectorReadinessProbe`): the connector's own
+  // `connector-readiness` provider where its installed version registered one,
+  // else "not connected" (no built-in probe exists for a non-catalog connector).
+  const runtimeOnlyCardData: ConnectorCardData[] = await Promise.all(
+    runtimeOnlyCards.map(async (card) => {
+      const readiness: ReadinessSnapshot = await resolveReadinessFailSoft(card.slug, () =>
+        getConnectorReadinessProbe(card.packageName)(readinessContext),
+      );
+      return {
+        slug: card.slug,
+        name: card.displayName,
+        logo: card.logo,
+        connected: readiness.connected,
+        href: `/connectors/${card.vendor}/${card.slug}/setup`,
+      };
+    }),
+  );
   const cards: ConnectorCardData[] = [...catalogCards, ...runtimeOnlyCardData];
 
   // cinatra#2357 scope 4: both install affordances on this page (the toolbar's

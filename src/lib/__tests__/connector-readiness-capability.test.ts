@@ -6,6 +6,11 @@
 // without the error message. Core names no extension: the connectors here are
 // made up.
 //
+// The provider of the version INSTALLED for the actor answers: a non-default
+// install is served its own version's provider, never the default's. Every
+// access of the provider and of its answer is inside the fail-closed path, so
+// a throwing accessor or getter also reads "not connected".
+//
 // These cases pass before and with the change.
 // red-first-pin: a connector without a provider keeps its built-in probe result
 // red-first-pin: a connector with neither a provider nor a built-in probe reads not connected
@@ -15,10 +20,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
+const installForActor = vi.hoisted(() => ({
+  current: null as { id: string; isDefault: boolean; version: string | null } | null,
+}));
+vi.mock("@/lib/extension-install-resolution", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/extension-install-resolution")>()),
+  resolveActiveInstallForActor: vi.fn(async () => installForActor.current),
+}));
+
 import {
   __resetCapabilityRegistry,
   registerCapabilityProvider,
 } from "@/lib/extension-capabilities-registry";
+import {
+  __resetVersionKeyedServingForTests,
+  beginVersionKeyedRegistration,
+} from "@/lib/extension-version-keyed-serving";
+import type { ActorContext } from "@/lib/authz/actor-context";
 import {
   getConnectorReadinessProbe,
   hasConnectorReadinessProbe,
@@ -35,16 +53,29 @@ function registerReadiness(packageName: string, impl: unknown): void {
   registerCapabilityProvider(CAPABILITY, { packageName, impl });
 }
 
+/** A committed non-default version's registrations (what the host retains
+ *  when a non-default sibling's register(ctx) succeeds). */
+function retainVersionReadiness(packageName: string, version: string, impl?: unknown): void {
+  const sink = beginVersionKeyedRegistration(packageName, version);
+  if (impl !== undefined) sink.retainCapabilityProvider(CAPABILITY, { packageName, impl });
+  sink.commit();
+}
+
+const ACTOR = { principalId: "u-1", organizationId: "org-1" } as unknown as ActorContext;
+
 describe("core reads the connector-readiness capability", () => {
   let warn: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
     __resetCapabilityRegistry();
+    __resetVersionKeyedServingForTests();
+    installForActor.current = null;
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   });
 
   afterEach(() => {
     __resetCapabilityRegistry();
+    __resetVersionKeyedServingForTests();
     vi.restoreAllMocks();
   });
 
@@ -61,7 +92,7 @@ describe("core reads the connector-readiness capability", () => {
       connected: true,
       connectedLabel: "3 accounts",
     });
-    expect(hasConnectorReadinessProbe(WITH_PROVIDER)).toBe(true);
+    expect(await hasConnectorReadinessProbe(WITH_PROVIDER)).toBe(true);
   });
 
   it("passes the user id, and a null user id, to the provider", async () => {
@@ -142,14 +173,14 @@ describe("core reads the connector-readiness capability", () => {
       connected: true,
       connectedLabel: "2",
     });
-    expect(hasConnectorReadinessProbe(WITH_BUILT_IN)).toBe(true);
+    expect(await hasConnectorReadinessProbe(WITH_BUILT_IN)).toBe(true);
   });
 
   it("a connector with neither a provider nor a built-in probe reads not connected", async () => {
     expect(await getConnectorReadinessProbe(WITH_NOTHING)({ userId: "u-1" })).toEqual({
       connected: false,
     });
-    expect(hasConnectorReadinessProbe(WITH_NOTHING)).toBe(false);
+    expect(await hasConnectorReadinessProbe(WITH_NOTHING)).toBe(false);
   });
 
   it("a provider registered by another package does not answer for this connector", async () => {
@@ -160,6 +191,79 @@ describe("core reads the connector-readiness capability", () => {
     expect(await getConnectorReadinessProbe(WITH_NOTHING)({ userId: "u-1" })).toEqual({
       connected: false,
     });
-    expect(hasConnectorReadinessProbe(WITH_NOTHING)).toBe(false);
+    expect(await hasConnectorReadinessProbe(WITH_NOTHING)).toBe(false);
+  });
+  it("reads a provider whose read accessor throws as not connected and logs no error message", async () => {
+    const packageId = "@example-vendor/throwing-accessor-connector";
+    registerConnectorReadinessProbe(packageId, async () => ({ connected: true }));
+    registerReadiness(packageId, {
+      get read(): never {
+        throw new Error("token sk-secret-accessor rejected");
+      },
+    });
+
+    expect(await resolveConnectorBadgeState(packageId, { userId: "u-1" })).toEqual({
+      connected: false,
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain(packageId);
+    expect(logged).not.toContain("sk-secret-accessor");
+  });
+
+  it("reads an answer whose connected getter throws as not connected and logs no error message", async () => {
+    const packageId = "@example-vendor/throwing-getter-connector";
+    registerConnectorReadinessProbe(packageId, async () => ({ connected: true }));
+    registerReadiness(packageId, {
+      read: async () => ({
+        get connected(): never {
+          throw new Error("token sk-secret-getter rejected");
+        },
+      }),
+    });
+
+    expect(await resolveConnectorBadgeState(packageId, { userId: "u-1" })).toEqual({
+      connected: false,
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain(packageId);
+    expect(logged).not.toContain("sk-secret-getter");
+  });
+
+  it("a non-default install is read through its own version's provider, not the default's", async () => {
+    const packageId = "@example-vendor/two-version-connector";
+    registerReadiness(packageId, { read: async () => ({ connected: false, connectedLabel: "v1" }) });
+    retainVersionReadiness(packageId, "2.0.0", {
+      read: async () => ({ connected: true, connectedLabel: "v2" }),
+    });
+    installForActor.current = { id: "install-v2", isDefault: false, version: "2.0.0" };
+
+    expect(
+      await resolveConnectorBadgeState(packageId, { userId: "u-1", actor: ACTOR }),
+    ).toEqual({ connected: true, connectedLabel: "v2" });
+  });
+
+  it("a non-default install whose version alone registered a provider reads it", async () => {
+    const packageId = "@example-vendor/new-in-v2-connector";
+    retainVersionReadiness(packageId, "2.0.0", { read: async () => ({ connected: true }) });
+    installForActor.current = { id: "install-v2", isDefault: false, version: "2.0.0" };
+
+    expect(
+      await getConnectorReadinessProbe(packageId)({ userId: "u-1", actor: ACTOR }),
+    ).toEqual({ connected: true });
+    expect(await hasConnectorReadinessProbe(packageId, ACTOR)).toBe(true);
+  });
+
+  it("a non-default install whose version registered no provider never reads the default's", async () => {
+    const packageId = "@example-vendor/dropped-in-v2-connector";
+    registerReadiness(packageId, { read: async () => ({ connected: true }) });
+    retainVersionReadiness(packageId, "2.0.0");
+    installForActor.current = { id: "install-v2", isDefault: false, version: "2.0.0" };
+
+    expect(
+      await getConnectorReadinessProbe(packageId)({ userId: "u-1", actor: ACTOR }),
+    ).toEqual({ connected: false });
+    expect(await hasConnectorReadinessProbe(packageId, ACTOR)).toBe(false);
   });
 });

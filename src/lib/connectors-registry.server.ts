@@ -20,12 +20,14 @@ import {
 import { isConnectorInstalledFromRuntime } from "@cinatra-ai/extensions/connector-installed-predicate";
 import {
   pickActiveInstallId,
+  resolveActiveInstallForActor,
   isInstallRowAddressableByActor,
   buildActorScopeForPick,
   type InstallRowForPick,
 } from "@/lib/extension-install-resolution";
 import { readInstalledExtensionsByPackageName } from "@cinatra-ai/extensions/canonical-store";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { resolveVersionKeyedCapabilityProviders } from "@/lib/extension-version-keyed-serving";
 import type { ActorContext } from "@/lib/authz/actor-context";
 
 export type ConnectorDescriptor = (typeof CONNECTOR_DESCRIPTORS)[number];
@@ -37,6 +39,13 @@ export type ConnectorReadiness = {
 
 export type ConnectorReadinessContext = {
   userId: string | null;
+  /**
+   * The actor whose install of the connector is read. With an actor, a
+   * connector-readiness provider is taken from the version installed for that
+   * actor (a non-default install is served its own version's provider, never
+   * the default's). Without one, the default version's provider is read.
+   */
+  actor?: ActorContext | null;
 };
 
 export type ConnectorReadinessProbe = (
@@ -251,16 +260,10 @@ const DEFAULT_PROBE: ConnectorReadinessProbe = async () => ({
  */
 export const CONNECTOR_READINESS_CAPABILITY_ID = "connector-readiness";
 
-function isConnectorReadinessProvider(impl: unknown): impl is ConnectorReadinessProvider {
-  return (
-    typeof impl === "object" &&
-    impl !== null &&
-    typeof (impl as { read?: unknown }).read === "function"
-  );
-}
-
 /** The provider value as core trusts it: `connected` a boolean, a label a
- *  string or absent. Any other field is dropped. `null` = malformed. */
+ *  string or absent. Any other field is dropped. `null` = malformed. A
+ *  property read can throw (a getter): the caller reads it inside its
+ *  fail-closed path. */
 function toConnectorReadiness(value: unknown): ConnectorReadiness | null {
   if (typeof value !== "object" || value === null) return null;
   const { connected, connectedLabel } = value as {
@@ -272,21 +275,86 @@ function toConnectorReadiness(value: unknown): ConnectorReadiness | null {
   return connectedLabel === undefined ? { connected } : { connected, connectedLabel };
 }
 
+/** The error NAME only: a provider may put a secret in the message. Reading
+ *  the name can itself throw (a getter), so that is contained too. */
+function errorName(err: unknown): string {
+  try {
+    return err instanceof Error ? String(err.name) : typeof err;
+  } catch {
+    return "unknown";
+  }
+}
+
 /**
- * The `connector-readiness` provider the connector itself registered, as a
- * probe, or `null` when it registered none. FAIL-CLOSED: a provider without a
- * `read` function, a `read` that throws or rejects, and a malformed answer all
+ * Which `connector-readiness` provider answers for this connector:
+ *   - `provider`: the provider record of the version that answers;
+ *   - `none`: that version registered no provider (the built-in probe, if
+ *     any, answers);
+ *   - `unreadable`: the install could not be read (reads "not connected").
+ */
+type ReadinessProviderLookup =
+  | { kind: "provider"; provider: unknown }
+  | { kind: "none" }
+  | { kind: "unreadable" };
+
+/**
+ * The provider of the version INSTALLED for the actor. A non-default install
+ * is served its own version's provider from the version-keyed registrations
+ * (`resolveVersionKeyedCapabilityProviders`); when that version registered
+ * none (or is not servable), the answer is `none`, never the default
+ * version's provider. A default install, or no actor, reads the default
+ * registry. The log names the package and the error NAME only.
+ */
+async function lookupReadinessProvider(
+  packageId: string,
+  actor: ActorContext | null | undefined,
+): Promise<ReadinessProviderLookup> {
+  try {
+    if (actor) {
+      const install = await resolveActiveInstallForActor(packageId, actor);
+      if (install && !install.isDefault) {
+        const served = resolveVersionKeyedCapabilityProviders(
+          packageId,
+          install.version,
+          CONNECTOR_READINESS_CAPABILITY_ID,
+        );
+        if (served.kind !== "serve" || served.value.length === 0) return { kind: "none" };
+        return { kind: "provider", provider: served.value[0] };
+      }
+    }
+    const provider = resolveCapabilityProviders(CONNECTOR_READINESS_CAPABILITY_ID).find(
+      (candidate) => candidate.packageName === packageId,
+    );
+    return provider ? { kind: "provider", provider } : { kind: "none" };
+  } catch (err) {
+    console.warn(
+      "[connectors-registry] connector-readiness provider lookup for \"%s\" failed " +
+        "(reading not connected):",
+      packageId,
+      errorName(err),
+    );
+    return { kind: "unreadable" };
+  }
+}
+
+/**
+ * Read a `connector-readiness` provider. FAIL-CLOSED: every access of the
+ * provider and of its answer happens here, inside one guard. A provider
+ * without a `read` function, a `read` accessor or call that throws or
+ * rejects, a getter on the answer that throws, and a malformed answer all
  * read "not connected". The log names the package and the error NAME only,
  * never the error message or the answer (a provider may put a secret there).
  */
-function capabilityReadinessProbe(packageId: string): ConnectorReadinessProbe | null {
-  const provider = resolveCapabilityProviders(CONNECTOR_READINESS_CAPABILITY_ID).find(
-    (candidate) => candidate.packageName === packageId,
-  );
-  if (!provider) return null;
-  const impl = provider.impl;
-  return async (ctx) => {
-    if (!isConnectorReadinessProvider(impl)) {
+async function readReadinessProvider(
+  packageId: string,
+  provider: unknown,
+  ctx: ConnectorReadinessContext,
+): Promise<ConnectorReadiness> {
+  try {
+    const impl = (provider as { impl?: unknown }).impl;
+    const read =
+      typeof impl === "object" && impl !== null ? (impl as { read?: unknown }).read : undefined;
+    if (typeof read !== "function") {
       console.warn(
         "[connectors-registry] connector-readiness provider of \"%s\" has no read function " +
           "(reading not connected)",
@@ -294,18 +362,9 @@ function capabilityReadinessProbe(packageId: string): ConnectorReadinessProbe | 
       );
       return { connected: false };
     }
-    let answer: unknown;
-    try {
-      answer = await impl.read({ userId: ctx.userId });
-    } catch (err) {
-      console.warn(
-        "[connectors-registry] connector-readiness provider of \"%s\" failed " +
-          "(reading not connected):",
-        packageId,
-        err instanceof Error ? err.name : typeof err,
-      );
-      return { connected: false };
-    }
+    const answer: unknown = await (read as ConnectorReadinessProvider["read"]).call(impl, {
+      userId: ctx.userId,
+    });
     const readiness = toConnectorReadiness(answer);
     if (!readiness) {
       console.warn(
@@ -316,32 +375,51 @@ function capabilityReadinessProbe(packageId: string): ConnectorReadinessProbe | 
       return { connected: false };
     }
     return readiness;
-  };
+  } catch (err) {
+    console.warn(
+      "[connectors-registry] connector-readiness provider of \"%s\" failed " +
+        "(reading not connected):",
+      packageId,
+      errorName(err),
+    );
+    return { connected: false };
+  }
 }
 
 /**
- * The readiness probe for a connector. A connector that registered a
- * `connector-readiness` provider is read through it; a connector without one
- * keeps its built-in probe where one exists, else "not connected".
+ * The readiness probe for a connector. A connector whose installed version
+ * registered a `connector-readiness` provider is read through it; a connector
+ * without one keeps its built-in probe where one exists, else "not connected".
+ * The provider is looked up when the probe runs, for the actor in its context.
  */
 export function getConnectorReadinessProbe(
   packageId: string,
 ): ConnectorReadinessProbe {
-  return capabilityReadinessProbe(packageId) ?? READINESS_PROBES[packageId] ?? DEFAULT_PROBE;
+  return async (ctx) => {
+    const lookup = await lookupReadinessProvider(packageId, ctx.actor);
+    if (lookup.kind === "provider") return readReadinessProvider(packageId, lookup.provider, ctx);
+    if (lookup.kind === "unreadable") return { connected: false };
+    return (READINESS_PROBES[packageId] ?? DEFAULT_PROBE)(ctx);
+  };
 }
 
 /**
  * Whether the host has an ACTUAL registered readiness probe for this connector
- * (cinatra#3214): a `connector-readiness` provider the connector registered,
+ * (cinatra#3214): a `connector-readiness` provider the connector's installed
+ * version registered (for `actor`, as `getConnectorReadinessProbe` reads it),
  * or a built-in probe. `getConnectorReadinessProbe` cannot answer this: it fail-softs
  * to `DEFAULT_PROBE`, which always reads "not connected". The setup page uses it
  * to decide whether the Connection status card gets a re-check road at all - a
  * connector with no registered probe gets Check in the drawing's disabled
  * treatment instead of a control that can only ever repeat "Disconnected".
  */
-export function hasConnectorReadinessProbe(packageId: string): boolean {
+export async function hasConnectorReadinessProbe(
+  packageId: string,
+  actor?: ActorContext | null,
+): Promise<boolean> {
+  const lookup = await lookupReadinessProvider(packageId, actor);
   return (
-    capabilityReadinessProbe(packageId) !== null ||
+    lookup.kind === "provider" ||
     Object.prototype.hasOwnProperty.call(READINESS_PROBES, packageId)
   );
 }
@@ -358,7 +436,8 @@ export function hasConnectorReadinessProbe(packageId: string): boolean {
  * and a probe that THROWS (the connector's host deps were never registered, a
  * status read fails) degrades to "not connected" rather than 500-ing the setup
  * page. A runtime-only connector (no catalog descriptor, hence no built-in
- * probe) therefore renders a disconnected badge — exactly as its card does.
+ * probe) reads its own `connector-readiness` provider where it registered one,
+ * else a disconnected badge — exactly as its card does.
  *
  * SECURITY: this is a READ-ONLY status read. It exposes nothing the card grid
  * does not already expose to the same actor, and it runs AFTER the dispatch
@@ -373,11 +452,12 @@ export async function resolveConnectorBadgeState(
   } catch (err) {
     // Same rule as the canonical-store read above: the user-provided
     // packageId is a positional argument, never part of the format string.
+    // The error NAME only: a probe's message may carry a secret.
     console.warn(
       "[connectors-registry] setup-page readiness probe failed for \"%s\" " +
         "(rendering the badge as not connected):",
       packageId,
-      err instanceof Error ? err.message : err,
+      errorName(err),
     );
     return { connected: false };
   }
