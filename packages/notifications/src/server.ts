@@ -77,6 +77,7 @@ export {
   // caller (`onClearRecommendationHold`) is async, and its boolean ack keeps
   // meaning "the statement committed".
   deleteHoldNotificationForUserAsync,
+  deleteHoldNotificationByParkAsync,
 } from "./service";
 
 // Ergonomic-only re-export for NON-boot callers (adapter-mocking tests).

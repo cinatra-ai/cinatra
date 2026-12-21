@@ -721,12 +721,20 @@ export const runWaitNotifier: RunWaitNotifier = {
       const { readAgentRunById } = await import("@cinatra-ai/agents");
       const run = await readAgentRunById(runId);
       const userId = run?.runBy;
-      // The row is addressed by (user, key, park). Without the initiator there is
-      // no address — and no row either: the enter writes only for a resolvable
-      // initiator, so a park marked `live` always had one. An unreadable run here
-      // is a purged run, and retrying forever would never find it, so the
-      // obligation is retired rather than left to spin.
-      if (!userId) return true;
+      // The row is addressed by (user, key, park). An unreadable run here is a
+      // deleted run (cinatra#6437: the sweeper ends the wait of a run that is gone),
+      // but its row may still stand: the enter wrote it while the run had its
+      // initiator. So the row is deleted by the key and the park id alone, which
+      // no other writer sets, and the ack is only given once that delete committed.
+      if (!userId) {
+        const { deleteHoldNotificationByParkAsync } = await import(
+          "@cinatra-ai/notifications/server"
+        );
+        return await deleteHoldNotificationByParkAsync({
+          dedupeKey: runAwaitingHumanDedupeKey(runId),
+          holdParkId: parkId,
+        });
+      }
       // cinatra#2882 — the ASYNC seam, same as the three status-transition
       // clears above. The synchronous twin parks this thread on `Atomics.wait`
       // for the whole round trip (up to POSTGRES_SYNC_TIMEOUT_MS, 30s), freezing

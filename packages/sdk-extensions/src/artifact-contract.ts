@@ -459,6 +459,21 @@ export const ARTIFACT_CREATING_ROADS = [
 ] as const;
 
 /**
+ * The host ports whose calls write artifact content (cinatra#4529): the
+ * `objects` port registers object types and writes object rows, and an object
+ * row is the content of an artifact. An agent extension's flow may request
+ * them; a connector must not — a connector gives an agent its connection and
+ * its tools, and the agent files the content. The host grants a port only when
+ * the manifest's `requestedHostPorts` names it, so a connector that does not
+ * request one of these ports cannot call it.
+ *
+ * Pure data, each entry a name of `HOST_PORT_NAMES`. Read AS A LITERAL by the
+ * conformance gate's rule derivation (`scripts/extensions/lib/conformance-rules.mjs`)
+ * — never a re-listed copy.
+ */
+export const ARTIFACT_WRITING_HOST_PORTS = ["objects"] as const;
+
+/**
  * The shadcn item-name grammar for the `<component>` token: strict lowercase
  * kebab (a leading alnum segment, hyphen-joined alnum segments). This is the
  * SAME strict-lowercase slug grammar the registry-identity `registryNamespace`
