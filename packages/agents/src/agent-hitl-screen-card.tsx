@@ -154,6 +154,7 @@ import {
   buildChatGateSubmitPayload,
   choiceGateAnswerFromAction,
   gateAwaitsRendererValue,
+  gateDrawingHint,
   hitlGateIdentityKey,
   hitlRendererFieldName,
   isAlreadyResolvedError,
@@ -571,21 +572,14 @@ function classifyHitlGate(gate: AgentHitlScreenGate): {
 }
 
 /**
- * The PRESENTATION HINT a mid-run gate may embed in its current values — the
- * same guard the panel applies, and the same short-circuit through the generic
- * dispatch renderer when one is present.
+ * The DRAWING HINT of a step during the run, read as the panel reads it
+ * (`gateDrawingHint`, cinatra#5951): from the pause's own road, never from its
+ * current values, and none for a question about one of the outer agent's
+ * inputs. The same short-circuit through the generic dispatch renderer when
+ * one is present.
  */
 function presentationHintOf(gate: AgentHitlScreenGate): PresentationHint | null {
-  const candidate = (gate.currentValues as { presentation?: unknown }).presentation;
-  if (
-    candidate !== null &&
-    typeof candidate === "object" &&
-    !Array.isArray(candidate) &&
-    typeof (candidate as { type?: unknown }).type === "string"
-  ) {
-    return candidate as PresentationHint;
-  }
-  return null;
+  return gateDrawingHint(gate) as PresentationHint | null;
 }
 
 /**
