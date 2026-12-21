@@ -309,10 +309,8 @@ jobs:
         run: |
           node scripts/ci/chat-hitl-evidence-gate.mjs --github-annotations
 
-      # design-system.html §Toolbar: ground tokens pinned in the retro light
-      # block, the readings of each pack and mode held to
-      # scripts/audit/toolbar-tokens.recorded.json (cinatra#4728), no
-      # non-canonical role="toolbar" JSX, no spec hexes outside the tokens.
+      # design-system.html §Toolbar: ground tokens pinned in both token homes,
+      # no non-canonical role="toolbar" JSX, no spec hexes outside the tokens.
       # The lint allow list for arbitrary type values is compared with the
       # event's base commit (cinatra#3832; full history from the checkout above).
       - name: Toolbar Design-System Gate — Toolbar design-system gate
