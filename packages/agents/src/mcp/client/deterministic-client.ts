@@ -42,6 +42,7 @@ export function createDeterministicAgentsClient(input: {
         packageName?: string;
         inputParams?: string;
         timeoutSeconds?: number;
+        idempotencyKey?: string;
       }) => invoke<{ runId: string; status: string } | { error: string }>("agent_run", input),
     },
   };

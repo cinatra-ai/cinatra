@@ -39,6 +39,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       packageName: z.string().optional().describe("Package name of the agent to run (canonical scoped form '@cinatra-ai/<slug>-agent'). Resolved against `agent_templates.package_name` with current-vendor → `@cinatra-ai/<slug>` alias fallback. Mutually exclusive with `templateId`."),
       inputParams: z.string().optional().describe("JSON string of input parameters for the workflow run."),
       timeoutSeconds: z.number().int().min(1).max(AGENT_RUN_TIMEOUT_MAX_SECONDS).optional().describe(`Optional server-side timeout in seconds. The run self-terminates with a 'timed_out' error state if execution exceeds this limit. Max ${AGENT_RUN_TIMEOUT_MAX_SECONDS}s (24h) — aligned with the WayFlow ApiNode + A2A batch-LLM SLA. Omit for no timeout (default behavior).`),
+      idempotencyKey: z.string().min(1).max(200).optional().describe("Optional key that makes this start happen at most once: a later agent_run with the same key from the same caller in the same organization starts nothing and returns the first run (with alreadyStarted: true). That holds when the first run failed or had other inputs too; pass a new key to start again. Use a stable key per piece of work, for example a task id. 1 to 200 characters: letters, digits and . _ : / -. Omit to start a new run every time."),
     }),
   },
   "agent_list": {

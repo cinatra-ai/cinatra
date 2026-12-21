@@ -44,8 +44,18 @@ import {
   readRunCoOwners,
   resolveRunCoOwnerUserIds,
   readAgentRunsByTemplateRaw,
+  readAgentRunByIdempotencyKey,
   type AgentRunRecord,
 } from "../store";
+import {
+  AGENT_RUN_START_KEY_INVALID,
+  AGENT_RUN_START_KEY_NO_SCOPE,
+  AGENT_RUN_START_KEY_OTHER_AGENT,
+  agentRunStartKeyScope,
+  deriveAgentRunStartKey,
+  describeAlreadyStartedRun,
+  isValidAgentRunStartKey,
+} from "../agent-run-start-key";
 import { resumeMessageFromInput } from "./resume-message";
 // Run-scoped test-delivery send + parse primitives (#1625): the two handlers
 // live in ./test-delivery-handlers (extracted to keep this primitive hub under
@@ -761,9 +771,10 @@ async function handleAgentBuilderRun(
     packageName?: string;
     inputParams?: string;
     timeoutSeconds?: number;
+    idempotencyKey?: string;
   }>,
 ): Promise<unknown> {
-  const { templateId, packageName, inputParams, timeoutSeconds } = request.input;
+  const { templateId, packageName, inputParams, timeoutSeconds, idempotencyKey } = request.input;
 
   // XOR templateId/packageName. Either identifies the
   // same template, but accepting both silently risks running the wrong agent
@@ -775,6 +786,10 @@ async function handleAgentBuilderRun(
   }
   if (!hasTemplateId && !hasPackageName) {
     return { error: "Pass exactly one of templateId or packageName to agent_run." };
+  }
+  // The optional start key (../agent-run-start-key), checked before any store read.
+  if (idempotencyKey !== undefined && !isValidAgentRunStartKey(idempotencyKey)) {
+    return { error: AGENT_RUN_START_KEY_INVALID };
   }
 
   let inputParamsParsed: Record<string, unknown> = {};
@@ -978,6 +993,31 @@ async function handleAgentBuilderRun(
     }
   }
 
+  // THE START KEY, after every gate above: a repeated start still needs a caller
+  // who may start this agent. Bound to this org and caller and stored as a digest
+  // (../agent-run-start-key); a key seen before answers with its first run. A first
+  // run still `queued` goes on to the launch fence, which repairs a lost job.
+  let startKey: string | undefined;
+  if (idempotencyKey !== undefined) {
+    let scope: string | null;
+    try {
+      const { runStartedByFromFrame } = await import("../agent-run-serde");
+      scope = agentRunStartKeyScope({
+        userId: actor.userId ?? null,
+        startedByRunId: actor.userId ? null : runStartedByFromFrame(mcpRequestContextStorage.getStore()),
+      });
+    } catch (err) {
+      return startFailureAnswer(err, identifierForError);
+    }
+    if (!scope) return { error: AGENT_RUN_START_KEY_NO_SCOPE };
+    startKey = deriveAgentRunStartKey(organizationId, scope, idempotencyKey);
+    const prior = await readAgentRunByIdempotencyKey(startKey, organizationId);
+    if (prior && prior.templateId !== resolvedTemplateId) return { error: AGENT_RUN_START_KEY_OTHER_AGENT };
+    if (prior && prior.status !== "queued") {
+      return { runId: prior.id, status: prior.status, alreadyStarted: true, message: describeAlreadyStartedRun({ packageName: template.packageName ?? identifierForError, runId: prior.id, status: prior.status }) };
+    }
+  }
+
   // Preflight WayFlow agent-card registration before enqueueing. If the
   // runtime hasn't loaded this freshly published package, return the
   // structured error immediately so the chat assistant can surface it
@@ -1073,6 +1113,7 @@ async function handleAgentBuilderRun(
         orgId: organizationId,
         projectId: projectIdForRun,
         delegatedActorSnapshot: delegatedActorSnapshotJson,
+        idempotencyKey: startKey,
         // cinatra#2485 C — install-scope run gate (see scopeActorFromFrame).
         scopeActor: request.actor?.userId ? (scopeActorFromFrame as unknown as ActorContext) : null,
       },
@@ -1081,6 +1122,10 @@ async function handleAgentBuilderRun(
       enqueueOptions: enqueueDepsForTemplate(template),
     });
     const run = launched.run;
+    // A concurrent start with the same key lost the insert and got the first run back.
+    if (run.id !== runId) {
+      return { runId: run.id, status: launched.status, alreadyStarted: true, message: describeAlreadyStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) };
+    }
 
     void logAuditEvent({
       actorPrincipalId: request.actor?.userId,
