@@ -61,6 +61,18 @@ type PresentationHint =
 // Internal helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * The binding of one field of a list template's item. Spec 1.0 resolves a
+ * path without a leading slash against the data context of the item the
+ * template draws (its basic catalog's examples, e.g. coffee-order.json binds
+ * `{ "@path": "name" }` inside the `/items` template; @a2ui/web_core
+ * DataContext.resolvePath). An absolute path would read the root instead.
+ * The field name is one JSON Pointer token (RFC 6901: `~` as `~0`, `/` as `~1`).
+ */
+function itemField(name: string): { "@path": string } {
+  return { "@path": name.replace(/~/g, "~0").replace(/\//g, "~1") };
+}
+
 function translateContactsTable(
   surfaceId: string,
   hint: ContactsTableHint,
@@ -82,7 +94,7 @@ function translateContactsTable(
     ...hint.columns.map((col, i) => ({
       id: `col_${i}`,
       component: "Text",
-      text: { "@path": `/${col}` },
+      text: itemField(col),
     })),
   ];
 
@@ -114,8 +126,8 @@ function translateCardList(
     },
     { id: "item_card", component: "Card", child: "card_body" },
     { id: "card_body", component: "Column", children: ["item_title", "item_desc"] },
-    { id: "item_title", component: "Text", text: { "@path": "/title" } },
-    { id: "item_desc", component: "Text", text: { "@path": "/description" } },
+    { id: "item_title", component: "Text", text: itemField("title") },
+    { id: "item_desc", component: "Text", text: itemField("description") },
   ];
 
   const updateComponents: UpdateComponentsMessage = {
@@ -181,24 +193,11 @@ function translateTextSections(
  *
  * Pure function. No side effects. Safe in any context (client or server).
  *
- * ==========================================================================
- * createSurface idempotency contract:
- *
  * This function emits `createSurface` for the passed `surfaceId` on every
- * call. Because `A2UiAdapter.onInterrupt` may be invoked repeatedly for the
- * same grouped interrupt (resume paths, worker retries, state-snapshot
- * re-emission), downstream A2UI consumers WILL see duplicate `createSurface`
- * messages with the same `surfaceId`.
- *
- * Consumers MUST treat a duplicate `createSurface` as a NO-OP (replace-or-
- * ignore), NEVER as a stack/duplicate. Two valid implementations:
- *   (a) no-op: keep the existing surface, drop the duplicate message
- *   (b) replace: tear down the existing surface and create fresh
- * What consumers MUST NOT do: leave two surfaces with the same id active.
- *
- * The translator does NOT dedupe here — adapter-level state would conflict
- * with the fire-and-forget publish model used by A2UiAdapter.
- * ==========================================================================
+ * call. A spec 1.0 processor refuses a second creation of an existing
+ * surface, so A2UiAdapter publishes the `createSurface` of a surface id only
+ * once per stream and sends only the updates for a surface it already
+ * created (A2UiAdapter.surfaceLifecycle).
  */
 export function translateSetupGroupToA2UiMessages(
   surfaceId: string,
