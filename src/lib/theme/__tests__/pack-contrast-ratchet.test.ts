@@ -42,7 +42,9 @@ const RATCHET: Record<ThemePack, Record<string, Record<Mode, number>>> = {
   neutral: {
     text: { light: 18.14, dark: 14.47 },
     "muted-text": { light: 4.53, dark: 6.9 },
+    "faint-text": { light: 4.73, dark: 6.9 },
     "status-ink": { light: 3.19, dark: 2.89 },
+    "status-text": { light: 3.07, dark: 4.69 },
     "control-boundary": { light: 1.25, dark: 1.47 },
     "focus-ring": { light: 5.89, dark: 7.89 },
     mark: { light: 4.76, dark: 6.84 },
@@ -53,7 +55,9 @@ const RATCHET: Record<ThemePack, Record<string, Record<Mode, number>>> = {
   retro: {
     text: { light: 11.71, dark: 14 },
     "muted-text": { light: 5.1, dark: 6.74 },
+    "faint-text": { light: 5.26, dark: 7.33 },
     "status-ink": { light: 3.78, dark: 5.24 },
+    "status-text": { light: 3.44, dark: 2.3 },
     "control-boundary": { light: 14.15, dark: 3.72 },
     "focus-ring": { light: 7.01, dark: 15.65 },
     mark: { light: 5.61, dark: 3.16 },
@@ -87,8 +91,8 @@ const STOCK: Record<Mode, Record<string, string>> = {
 
 /**
  * The reference column of the design source's measurement table, for every
- * pair whose two keys the application declares: mode, role, ink on ground,
- * reading. The design source's port of the maths wrote these values; the
+ * pair of the floors file (the application declares every key it names):
+ * mode, role, ink on ground, reading. The design source's port of the maths wrote these values; the
  * application's maths must read the default pack to the same two decimals.
  * A change of a default pack value changes a reading here, and the design
  * source must show the same reading.
@@ -110,6 +114,8 @@ const REFERENCE_READINGS = [
     "light muted-text muted-foreground on surface 4.73",
     "light muted-text muted-foreground on surface-strong 4.73",
     "light muted-text muted-foreground on sidebar 4.53",
+    "light faint-text faint on background 4.73",
+    "light faint-text faint on surface 4.73",
     "light status-ink primary-foreground on primary 5.89",
     "light status-ink destructive-foreground on destructive 4.76",
     "light status-ink success-foreground on success 3.22",
@@ -117,6 +123,12 @@ const REFERENCE_READINGS = [
     "light status-ink info-foreground on info 5.89",
     "light status-ink attention-foreground on cinatra-red 4.76",
     "light status-ink sidebar-primary-foreground on sidebar-primary 5.89",
+    "light status-text accent-text on background 6.15",
+    "light status-text destructive-text on background 4.76",
+    "light status-text destructive-text on destructive-soft 4.36",
+    "light status-text success on success-soft 3.07",
+    "light status-text warning on warning-soft 3.08",
+    "light status-text mustard-ink on warning-soft 4.87",
     "light control-boundary line-control on background 1.26",
     "light control-boundary line-control on surface 1.26",
     "light control-boundary line-control on surface-strong 1.26",
@@ -157,6 +169,8 @@ const REFERENCE_READINGS = [
     "dark muted-text muted-foreground on surface 6.91",
     "dark muted-text muted-foreground on surface-strong 6.91",
     "dark muted-text muted-foreground on sidebar 6.91",
+    "dark faint-text faint on background 7.63",
+    "dark faint-text faint on surface 6.91",
     "dark status-ink primary-foreground on primary 8.04",
     "dark status-ink destructive-foreground on destructive 2.89",
     "dark status-ink success-foreground on success 11.15",
@@ -164,6 +178,12 @@ const REFERENCE_READINGS = [
     "dark status-ink info-foreground on info 8.04",
     "dark status-ink attention-foreground on cinatra-red 6.19",
     "dark status-ink sidebar-primary-foreground on sidebar-primary 8.04",
+    "dark status-text accent-text on background 8.72",
+    "dark status-text destructive-text on background 6.84",
+    "dark status-text destructive-text on destructive-soft 5.58",
+    "dark status-text success on success-soft 8.40",
+    "dark status-text warning on warning-soft 4.70",
+    "dark status-text mustard-ink on warning-soft 10.37",
     "dark control-boundary line-control on background 1.47",
     "dark control-boundary line-control on surface 1.57",
     "dark control-boundary line-control on surface-strong 1.57",
@@ -251,8 +271,10 @@ describe("the shipped packs against the contrast floors", () => {
     // hold the two maths together.
     const readings = lowest("neutral", STOCK);
     const full = Object.entries(FLOOR_ROLES).filter(([name, role]) => rolePairs(name).length === role.pairs.length);
+    expect(full.map(([name]) => name)).toEqual(Object.keys(FLOOR_ROLES));
     expect(full.map(([name]) => name)).toEqual([
-      "text", "muted-text", "status-ink", "control-boundary", "focus-ring", "mark", "hairline", "chart", "status-separation",
+      "text", "muted-text", "faint-text", "status-ink", "status-text", "control-boundary", "focus-ring", "mark", "hairline",
+      "chart", "status-separation",
     ]);
     for (const [name, role] of full) {
       for (const mode of ["light", "dark"] as const) {
@@ -268,7 +290,7 @@ describe("the shipped packs against the contrast floors", () => {
     const readings = measurements.map(
       (m) => `${m.mode} ${m.role} ${m.token.slice(2)} on ${m.against.slice(2)} ${m.measured.toFixed(2)}`,
     );
-    expect(REFERENCE_READINGS.length).toBe(94);
+    expect(REFERENCE_READINGS.length).toBe(110);
     expect(new Set(REFERENCE_READINGS).size, "the table lists each pair once").toBe(REFERENCE_READINGS.length);
     expect([...readings].sort()).toEqual([...REFERENCE_READINGS].sort());
   });

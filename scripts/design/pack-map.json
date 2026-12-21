@@ -64,6 +64,22 @@
         "light": "oklch(0.555 0.163 48.998)",
         "dark": "oklch(0.879 0.169 91.605)"
       },
+      "destructive-text": {
+        "light": "oklch(0.577 0.245 27.325)",
+        "dark": "oklch(0.704 0.191 22.216)"
+      },
+      "destructive-soft": {
+        "light": "oklch(0.971 0.013 17.38)",
+        "dark": "oklch(0.258 0.092 26.042)"
+      },
+      "success-soft": {
+        "light": "oklch(0.982 0.018 155.826)",
+        "dark": "oklch(0.266 0.065 152.934)"
+      },
+      "warning-soft": {
+        "light": "oklch(0.987 0.022 95.277)",
+        "dark": "oklch(0.279 0.077 45.635)"
+      },
       "sidebar": {
         "light": "oklch(0.985 0 0)",
         "dark": "oklch(0.205 0 0)"
@@ -190,7 +206,7 @@
       }
     },
     "notInTheApplication": {
-      "accent-text, destructive-soft, destructive-text, divider-style, faint, font-heading, font-mono, font-text, highlight, hover, kicker-display, logo-mark, success-soft, table-band, tint-agent-bg, tint-agent-fg, tint-artifact-bg, tint-artifact-fg, tint-connector-bg, tint-connector-fg, tint-skill-bg, tint-skill-fg, warning-soft": "keys of the pack that the application does not declare as tokens today. The contrast floors leave out the pairs that name them (cinatra#5874)."
+      "divider-style, font-heading, font-mono, font-text, highlight, hover, kicker-display, logo-mark, table-band, tint-agent-bg, tint-agent-fg, tint-artifact-bg, tint-artifact-fg, tint-connector-bg, tint-connector-fg, tint-skill-bg, tint-skill-fg": "keys of the pack that the application does not declare as tokens today. No pair of the contrast floors names one of them (cinatra#5874)."
     }
   },
   "tokens": {
@@ -284,6 +300,32 @@
     "--mustard-ink": {
       "kind": "mapped",
       "from": "mustard-ink"
+    },
+    "--faint": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the faint ink; the pack aliases it to the muted ink (shadcn has one secondary ink)"
+    },
+    "--accent-text": {
+      "kind": "derived",
+      "value": "var(--primary)",
+      "rule": "the link ink; the pack aliases it to the action colour"
+    },
+    "--destructive-text": {
+      "kind": "mapped",
+      "from": "destructive-text"
+    },
+    "--destructive-soft": {
+      "kind": "mapped",
+      "from": "destructive-soft"
+    },
+    "--success-soft": {
+      "kind": "mapped",
+      "from": "success-soft"
+    },
+    "--warning-soft": {
+      "kind": "mapped",
+      "from": "warning-soft"
     },
     "--sidebar": {
       "kind": "mapped",
