@@ -40,8 +40,10 @@
  *      through the input step itself does not count), and the answer is taken neither
  *      by the outward step nor by a step that works on the way to it.
  *   2. ITS OWN OPTIONS DECIDE. As in 1, and the branch is keyed by the options the input
- *      step itself declares (an `enum` of a property of its `inputMessageSchema`): one
- *      option leads to the outward step and another does not. This holds also when the
+ *      step itself declares (an `enum` of a property of its form, read in the two places
+ *      the compiler reads it: `metadata.cinatra.inputMessageSchema`, else
+ *      `inputs[0].schema`; see `readInputSchema`): one option leads to the outward step
+ *      and another does not. This holds also when the
  *      form asks for a value beside it that the outward step takes.
  *   3. IT ONLY HOLDS THE RUN. No step that works and no branch takes the answer, so the
  *      step does nothing but hold the outward step until the person goes on.
@@ -160,9 +162,23 @@ function reach(starts, next, closed, stops = new Set()) {
   return seen;
 }
 
-/** The sets of options an input step declares: the `enum` of each property of its `inputMessageSchema`. */
+/**
+ * The form an input step declares, read as the compiler reads it (the InputMessageNode
+ * branch of `compileOasAgentJson`, packages/agents/src/oas-compiler.ts): the step's
+ * `metadata.cinatra.inputMessageSchema`, else the `schema` of its first declared input
+ * (`inputs[0].schema`); a form with no key stands for `{ type: "object" }`. The first
+ * position wins whenever it is present, also when it is empty (the second is then not
+ * read). The test of this check compiles each form with the real compiler and holds the
+ * two readings to the same answer.
+ */
+export function readInputSchema(node) {
+  const declared = node.metadata?.cinatra?.inputMessageSchema ?? node.inputs?.[0]?.schema;
+  return declared && Object.keys(declared).length > 0 ? declared : { type: "object" };
+}
+
+/** The sets of options an input step declares: the `enum` of each property of its form (`readInputSchema`). */
 function declaredOptions(node) {
-  const properties = node.metadata?.cinatra?.inputMessageSchema?.properties;
+  const properties = readInputSchema(node).properties;
   return Object.values(isPlainObject(properties) ? properties : {})
     .map((p) => p?.enum)
     .filter((e) => Array.isArray(e) && e.length > 1)

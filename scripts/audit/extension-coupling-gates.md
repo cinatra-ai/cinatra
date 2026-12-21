@@ -2227,9 +2227,13 @@ only shrink. It was empty when the check landed.
 - **What is a finding.** (1) The answer feeds a branch on the way, one way of
   which leads to the outward step and another does not, and neither the outward
   step nor a working step on the way takes the answer. (2) The same, and the
-  branch is keyed by the options the input step declares (an `enum` in its
-  `inputMessageSchema`), one of which leads to the outward step and another does
-  not; also when the form asks for a value beside them. (3) No working step and
+  branch is keyed by the options the input step declares (an `enum` of a
+  property of its form), one of which leads to the outward step and another does
+  not; also when the form asks for a value beside them. The form is read in the
+  two places the compiler reads it, in its order: the step's
+  `metadata.cinatra.inputMessageSchema`, else `inputs[0].schema`. The first
+  wins whenever it is present, also when it is empty. The test compiles each
+  form with the compiler and holds the two readings to the same answer. (3) No working step and
   no branch takes the answer, so the step only holds the run. An input step that
   asks for a value the work takes passes, also when a bad value ends the run
   before the card.

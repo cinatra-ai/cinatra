@@ -52,8 +52,12 @@ const publishStep = (id) => ({ component_type: "ApiNode", id, name: id, url: "{{
 /** A step that names a tool of core's outward set and declares nothing. */
 const passStep = (id, tool) => ({ component_type: "ApiNode", id, name: id, url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", http_method: "POST", data: { tool, input: {} } });
 const workStep = (id) => passStep(id, "example_lookup");
-const inputStep = (id, cinatra = {}) => ({ component_type: "InputMessageNode", id, name: id, message: "?", outputs: [{ title: "answer", type: "string" }], metadata: { cinatra } });
-const options = (...values) => ({ inputMessageSchema: { type: "object", properties: { decision: { type: "string", enum: values }, title: { type: "string" } } } });
+const inputStep = (id, cinatra = {}, beside = {}) => ({ component_type: "InputMessageNode", id, name: id, message: "?", outputs: [{ title: "answer", type: "string" }], metadata: { cinatra }, ...beside });
+const formOf = (...values) => ({ type: "object", properties: { decision: { type: "string", enum: values }, title: { type: "string" } } });
+/** The form in the place the author's flows write it most: `metadata.cinatra.inputMessageSchema`. */
+const options = (...values) => ({ inputMessageSchema: formOf(...values) });
+/** The same form in the compiler's second place: the `schema` of the first declared input. */
+const optionsInInputs = (...values) => ({ inputs: [{ title: "answer", type: "string", schema: formOf(...values) }] });
 const template = (id) => ({ component_type: "PluginTemplateNode", id, name: id, template: "" });
 const extract = (id) => ({ component_type: "PluginExtractNode", id, name: id, output_values: {} });
 const branch = (id, mapping) => ({ component_type: "BranchingNode", id, name: id, mapping, branches: [...Object.values(mapping), "default"] });
@@ -164,6 +168,18 @@ describe("an input step in place of the publish card fails, naming the agent, th
     expect(text(r)).toContain("its own options (go, stop) decide at route whether the outward step runs");
   }, 120_000);
 
+  it("its own options decide in each place the compiler reads the form from", async () => {
+    const mapping = { go: "go", stop: "default" };
+    // inputs[0].schema alone
+    const second = await expectFinding(asking({ ask: inputStep("ask", {}, optionsInInputs("go", "stop")), mapping, extra: ["read > send"] }));
+    expect(text(second)).toContain("its own options (go, stop) decide at route whether the outward step runs");
+    // an input's schema beside a metadata block that declares no form
+    await expectFinding(asking({ ask: inputStep("ask", { description: "d" }, optionsInInputs("go", "stop")), mapping, extra: ["read > send"] }));
+    // both places: the metadata form is the one that is read
+    const both = await expectFinding(asking({ ask: inputStep("ask", options("go", "stop"), optionsInInputs("a", "b")), mapping, extra: ["read > send"] }));
+    expect(text(both)).toContain("its own options (go, stop) decide");
+  }, 120_000);
+
   it("the outward step sits in a flow that a node embeds, and both sit in one embedded flow", async () => {
     const around = (cinatra) => ({ component_type: "FlowNode", id: "send", name: "send", subflow: ref("inner"), metadata: { cinatra } });
     const outer = asking({ send: around({}) });
@@ -190,6 +206,21 @@ describe("an input step that asks for a value passes", () => {
     await expectClean(oas);
   }, 120_000);
 
+  it("a value-asking step passes in each place the compiler reads the form from", async () => {
+    // every option leads to the outward step
+    await expectClean(asking({ ask: inputStep("ask", {}, optionsInInputs("long", "short")), mapping: { long: "go", short: "go2" }, extra: ["read > send"], control: ["route (go2) > send"] }));
+    // a form of plain values
+    await expectClean(asking({ ask: inputStep("ask", {}, { inputs: [{ title: "answer", type: "string", schema: { type: "object", properties: { address: { type: "string" } } } }] }), extra: ["read > send"] }));
+    // an enum of one option is no choice
+    await expectClean(asking({ ask: inputStep("ask", {}, optionsInInputs("go")), extra: ["read > send"] }));
+  }, 120_000);
+
+  it("a form the compiler does not read decides nothing: an empty metadata form hides the input's schema, and a metadata form hides it too", async () => {
+    const mapping = { go: "go", stop: "default" };
+    await expectClean(asking({ ask: inputStep("ask", { inputMessageSchema: {} }, optionsInInputs("go", "stop")), mapping, extra: ["read > send"] }));
+    await expectClean(asking({ ask: inputStep("ask", { inputMessageSchema: { type: "object", properties: { title: { type: "string" } } } }, optionsInInputs("go", "stop")), mapping, extra: ["read > send"] }));
+  }, 120_000);
+
   it("core's review card is not an input step of the flow's own", async () => {
     await expectClean(asking({ ask: inputStep("ask", { artifactReview: { targetsInput: "targets" } }) }));
   }, 120_000);
@@ -200,6 +231,37 @@ describe("an input step that asks for a value passes", () => {
     // The first outward step's card stands between the question and the second one.
     const r = await checkFlow(flow([inputStep("ask"), publishStep("send"), publishStep("second")], ["start > ask", "ask > send", "send > second", "second > end"], []));
     expect([...r.found.keys()]).toEqual([ITEM]);
+  }, 120_000);
+});
+
+describe("the check reads an input step's form as the compiler does", () => {
+  const forms = {
+    "metadata form": inputStep("ask", options("go", "stop")),
+    "inputs[0].schema": inputStep("ask", {}, optionsInInputs("go", "stop")),
+    "both places": inputStep("ask", options("go", "stop"), optionsInInputs("a", "b")),
+    "an empty metadata form beside an input's schema": inputStep("ask", { inputMessageSchema: {} }, optionsInInputs("go", "stop")),
+    "an input without a schema": inputStep("ask", {}, { inputs: [{ title: "answer", type: "string" }] }),
+    "an empty input's schema": inputStep("ask", {}, { inputs: [{ title: "answer", type: "string", schema: {} }] }),
+    "no form": inputStep("ask"),
+    "a metadata form that is not an object": inputStep("ask", { inputMessageSchema: null }, optionsInInputs("go", "stop")),
+  };
+
+  it("the same answer as `compileOasAgentJson` for each place and precedence", async () => {
+    const g = await gate();
+    const { compileOasAgentJson, __resetRegistryCacheForTests } = await import("../../../packages/agents/src/oas-compiler.ts");
+    const dir = mkdtempSync(join(tmpdir(), "input-step-form-"));
+    roots.push(dir);
+    for (const [label, ask] of Object.entries(forms)) {
+      __resetRegistryCacheForTests();
+      const oas = { ...flow([ask], ["start > ask", "ask > end"], []), inputs: [], outputs: [] };
+      const path = join(dir, "agent.json");
+      writeFile(path, oas);
+      const compiled = await compileOasAgentJson({ packageName: "@example-org/form-agent", oasSourcePath: path, registryPath: join(dir, "components.json") });
+      expect(compiled.ok, `${label}: ${compiled.ok ? "" : compiled.error}`).toBe(true);
+      const step = compiled.value.approvalPolicy.steps.find((s) => s.nodeType === "input_message");
+      expect(step, label).toBeTruthy();
+      expect(g.readInputSchema(ask), label).toEqual(step.inputMessageSchema);
+    }
   }, 120_000);
 });
 
