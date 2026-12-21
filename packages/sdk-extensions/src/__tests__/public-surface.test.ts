@@ -34,7 +34,6 @@ const FENCED_CAPABILITY_CONSTANTS = [
   "PM_WORK_STORE_CAPABILITY",
   "EMAIL_SEND_CAPABILITY",
   "OBJECT_TYPE_REGISTRAR_CAPABILITY",
-  "CRM_SYNC_BOOTSTRAP_CAPABILITY",
   "CRM_POINTER_WRITER_CAPABILITY",
   "DEV_TUNNEL_STATUS_CAPABILITY",
   "BLOG_SYSTEM_CAPABILITY",
@@ -111,7 +110,7 @@ describe("@cinatra-ai/sdk-extensions public surface fence", () => {
     expect(publicRoot.HOST_PORT_NAMES).toBeTruthy();
     expect(typeof publicRoot.defineExtension).toBe("function");
     expect(typeof publicRoot.isSdkAbiRangeSatisfied).toBe("function");
-    expect(publicRoot.SDK_EXTENSIONS_ABI_VERSION).toBe("2.12.0");
+    expect(publicRoot.SDK_EXTENSIONS_ABI_VERSION).toBe("2.13.0");
   });
 
   it("KEEPS the ABI-evolution policy metadata reachable on the root (HOST_PORT_TIER et al.)", () => {

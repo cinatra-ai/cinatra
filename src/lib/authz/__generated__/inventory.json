@@ -573,11 +573,6 @@
       "road": "register_ctx"
     },
     {
-      "primitiveName": "email_sender_identities_list",
-      "file": "src/lib/connector-inventory-mcp.ts",
-      "road": "mcp"
-    },
-    {
       "primitiveName": "email_test_delivery_parse_action",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp"

@@ -5,11 +5,11 @@
 // checks are read as the installed catalog's schema states them, rule by rule;
 // where the reader is stricter, the test names the reason.
 //
-// red-first-expect: is a component this stage does not read
+// red-first-expect: has a property this stage does not read
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { installedUpstreamFolder } from "./upstream-spec-support";
+import { installedUpstreamFolder, specSchemaDir } from "./upstream-spec-support";
 import { A2UI_ENVELOPE_VERSION } from "../a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "../a2ui-translator";
 import type * as Reader from "../a2ui-surface-reader";
@@ -29,15 +29,15 @@ const frame = (kind: string, body: Any): Any => ({
   message: { version: A2UI_ENVELOPE_VERSION, [kind]: { surfaceId: SID, ...body } },
 });
 
-const req = (path: string, message = "Fill this in.") => ({ condition: { call: "required", args: { value: { path } } }, message });
+const req = (path: string, message = "Fill this in.") => ({ condition: { "@call": "required", args: { value: { "@path": path } } }, message });
 
 const baseComponents = (): Any[] => [
   { id: "root", component: "Column", children: ["name", "note", "count", "agree", "go"] },
-  { id: "name", component: "TextField", label: "Zorbel name", value: { path: "/form/name" }, checks: [req("/form/name")] },
-  { id: "note", component: "TextField", label: "Plinth note", variant: "longText", value: { path: "/form/note" } },
-  { id: "count", component: "TextField", label: "Zorbel count", variant: "number", value: { path: "/form/count" } },
-  { id: "agree", component: "CheckBox", label: "Keep the plinth", value: { path: "/form/agree" } },
-  { id: "go", component: "Button", child: "go-label", variant: "primary", action: { event: { name: "send", context: { name: { path: "/form/name" } } } } },
+  { id: "name", component: "TextField", label: "Zorbel name", value: { "@path": "/form/name" }, "@checks": [req("/form/name")] },
+  { id: "note", component: "TextField", label: "Plinth note", variant: "longText", value: { "@path": "/form/note" } },
+  { id: "count", component: "TextField", label: "Zorbel count", variant: "number", value: { "@path": "/form/count" } },
+  { id: "agree", component: "CheckBox", label: "Keep the plinth", value: { "@path": "/form/agree" } },
+  { id: "go", component: "Button", child: "go-label", variant: "primary", action: { event: { name: "send", context: { name: { "@path": "/form/name" } } } } },
   { id: "go-label", component: "Text", text: "Send" },
 ];
 const baseData = (): Any => ({ form: { name: "", note: "", count: "", agree: false }, other: "x" });
@@ -83,12 +83,12 @@ describe("a well-formed surface of text fields", () => {
 
   it("reads each validation check of the catalog that needs no publisher pattern", async () => {
     const m = await model((c) => {
-      byId(c, "name").checks = [
+      byId(c, "name")["@checks"] = [
         req("/form/name"),
-        { condition: { call: "length", args: { value: { path: "/form/name" }, min: 2, max: 8 }, returnType: "boolean" }, message: "Two to eight." },
-        { condition: { call: "email", args: { value: { path: "/form/name" } } }, message: "An address." },
+        { condition: { "@call": "length", args: { value: { "@path": "/form/name" }, min: 2, max: 8 } }, message: "Two to eight." },
+        { condition: { "@call": "email", args: { value: { "@path": "/form/name" } } }, message: "An address." },
       ];
-      byId(c, "count").checks = [{ condition: { call: "numeric", args: { value: { path: "/form/count" }, min: 1 } }, message: "At least one." }];
+      byId(c, "count")["@checks"] = [{ condition: { "@call": "numeric", args: { value: { "@path": "/form/count" }, min: 1 } }, message: "At least one." }];
     });
     expect(child(m, 0)).toMatchObject({
       checks: [
@@ -102,7 +102,7 @@ describe("a well-formed surface of text fields", () => {
 
   it("counts the writes to its path as a checkbox does: a rebinding and back counts none, a write while elsewhere counts", async () => {
     const [create, comps, data] = surface();
-    const rebind = (path: string) => frame("updateComponents", { components: baseComponents().map((x) => (x.id === "name" ? { ...x, value: { path }, checks: [req(path)] } : x)) });
+    const rebind = (path: string) => frame("updateComponents", { components: baseComponents().map((x) => (x.id === "name" ? { ...x, value: { "@path": path }, "@checks": [req(path)] } : x)) });
     const writesOf = async (frames: unknown[]) => {
       const out = await read(frames);
       if (!out.ok) expect.fail(out.reason);
@@ -116,7 +116,7 @@ describe("a well-formed surface of text fields", () => {
 });
 
 const B = { textLength: 2000, checks: 8 };
-const lengthCheck = (path: string) => ({ condition: { call: "length", args: { value: { path }, max: 9 } }, message: "Nine at most." });
+const lengthCheck = (path: string) => ({ condition: { "@call": "length", args: { value: { "@path": path }, max: 9 } }, message: "Nine at most." });
 
 // Each row: the fault, the surface that holds it, and the reason that names that fault (not any refusal).
 const PROPERTY = "component name has a property this stage does not read";
@@ -139,29 +139,31 @@ const malformed: [string, (c: Any[], d: Any) => void, string][] = [
   // The data model's own text bound refuses it before any field is read.
   ["a value over its bound", (_c, d) => (d.form.name = "x".repeat(B.textLength + 1)), `a data model string is not a string of at most ${B.textLength} characters`],
   ["a number field holding no number", (_c, d) => (d.form.count = "twelve"), "the value of component count is not a number"],
-  ["checks that are no list", (c) => (byId(c, "name").checks = req("/form/name")), `the checks of component name is not a list of at most ${B.checks}`],
-  ["more checks than the bound", (c) => (byId(c, "name").checks = Array.from({ length: B.checks + 1 }, () => lengthCheck("/form/name"))), `the checks of component name is not a list of at most ${B.checks}`],
-  ["a check that does not read its input's value", (c) => (byId(c, "name").checks = [req("/form/note")]), "check 0 of component name does not read the value of its input"],
-  ["a check this stage does not read", (c) => (byId(c, "name").checks = [{ condition: { call: "formatString", args: { value: { path: "/form/name" } } }, message: "x" }]), UNREAD_CHECK],
-  ["a check named by a prototype key", (c) => (byId(c, "name").checks = [{ condition: { call: "toString", args: { value: { path: "/form/name" } } }, message: "x" }]), UNREAD_CHECK],
-  ["a check that is a literal condition", (c) => (byId(c, "name").checks = [{ condition: true, message: "x" }]), "check 0 of component name is not a check of a function call"],
-  ["a check without a message", (c) => (byId(c, "name").checks = [{ condition: req("/form/name").condition }]), `the message of check 0 of component name is not a string of at most ${B.textLength} characters`],
-  ["a check with an argument it does not have", (c) => (byId(c, "name").checks = [{ condition: { call: "required", args: { value: { path: "/form/name" }, extra: 1 } }, message: "x" }]), "check 0 of component name has a property this stage does not read"],
-  ["a check returning another type", (c) => (byId(c, "name").checks = [{ condition: { ...req("/form/name").condition, returnType: "string" }, message: "x" }]), "check 0 of component name does not return a boolean"],
-  ["a length check without a range", (c) => (byId(c, "name").checks = [{ condition: { call: "length", args: { value: { path: "/form/name" } } }, message: "x" }]), "check 0 of component name needs a minimum or a maximum"],
-  ["a length check with an empty range", (c) => (byId(c, "name").checks = [{ condition: { call: "length", args: { value: { path: "/form/name" }, min: 5, max: 2 } }, message: "x" }]), "check 0 of component name has an empty range"],
-  ["a length check with a bound that is no whole number", (c) => (byId(c, "name").checks = [{ condition: { call: "length", args: { value: { path: "/form/name" }, min: 1.5 } }, message: "x" }]), "the minimum of check 0 of component name is not a whole number of at least 0"],
+  ["checks that are no list", (c) => (byId(c, "name")["@checks"] = req("/form/name")), `the checks of component name is not a list of at most ${B.checks}`],
+  ["more checks than the bound", (c) => (byId(c, "name")["@checks"] = Array.from({ length: B.checks + 1 }, () => lengthCheck("/form/name"))), `the checks of component name is not a list of at most ${B.checks}`],
+  ["a check that does not read its input's value", (c) => (byId(c, "name")["@checks"] = [req("/form/note")]), "check 0 of component name does not read the value of its input"],
+  ["a check this stage does not read", (c) => (byId(c, "name")["@checks"] = [{ condition: { "@call": "formatString", args: { value: { "@path": "/form/name" } } }, message: "x" }]), UNREAD_CHECK],
+  ["a check named by a prototype key", (c) => (byId(c, "name")["@checks"] = [{ condition: { "@call": "toString", args: { value: { "@path": "/form/name" } } }, message: "x" }]), UNREAD_CHECK],
+  ["a check that is a literal condition", (c) => (byId(c, "name")["@checks"] = [{ condition: true, message: "x" }]), "check 0 of component name is not a check of a function call"],
+  ["a check without a message", (c) => (byId(c, "name")["@checks"] = [{ condition: req("/form/name").condition }]), `the message of check 0 of component name is not a string of at most ${B.textLength} characters`],
+  ["a check with an argument it does not have", (c) => (byId(c, "name")["@checks"] = [{ condition: { "@call": "required", args: { value: { "@path": "/form/name" }, extra: 1 } }, message: "x" }]), "check 0 of component name has a property this stage does not read"],
+  ["a call with a return type, which a call of the spec does not carry", (c) => (byId(c, "name")["@checks"] = [{ condition: { ...req("/form/name").condition, returnType: "boolean" }, message: "x" }]), "check 0 of component name has a property this stage does not read"],
+  ["a call that names a catalog", (c) => (byId(c, "name")["@checks"] = [{ condition: { ...req("/form/name").condition, catalogId: "x" }, message: "x" }]), "check 0 of component name has a property this stage does not read"],
+  ["a length check without a range", (c) => (byId(c, "name")["@checks"] = [{ condition: { "@call": "length", args: { value: { "@path": "/form/name" } } }, message: "x" }]), "check 0 of component name needs a minimum or a maximum"],
+  ["a length check with an empty range", (c) => (byId(c, "name")["@checks"] = [{ condition: { "@call": "length", args: { value: { "@path": "/form/name" }, min: 5, max: 2 } }, message: "x" }]), "check 0 of component name has an empty range"],
+  ["a length check with a bound that is no whole number", (c) => (byId(c, "name")["@checks"] = [{ condition: { "@call": "length", args: { value: { "@path": "/form/name" }, min: 1.5 } }, message: "x" }]), "the minimum of check 0 of component name is not a whole number of at least 0"],
+  ["a text field with a placeholder", (c) => (byId(c, "name").placeholder = "Zorbel"), PROPERTY],
   // A publisher's pattern is not evaluated in this stage, in any of its forms.
   ["a text field with a pattern property", (c) => (byId(c, "name").pattern = "^[a-z]+$"), PROPERTY],
-  ["a text field with a validationRegexp", (c) => (byId(c, "name").validationRegexp = "^[a-z]+$"), PROPERTY],
-  ["a regex check", (c) => (byId(c, "name").checks = [{ condition: { call: "regex", args: { value: { path: "/form/name" }, pattern: "^z" } }, message: "x" }]), UNREAD_CHECK],
+  ["a text field with a validationRegexp (a property of an older spec)", (c) => (byId(c, "name").validationRegexp = "^[a-z]+$"), PROPERTY],
+  ["a regex check", (c) => (byId(c, "name")["@checks"] = [{ condition: { "@call": "regex", args: { value: { "@path": "/form/name" }, pattern: "^z" } }, message: "x" }]), UNREAD_CHECK],
   // What a field shows is what it submits.
   ["a short text value holding a line break", (_c, d) => (d.form.name = "A\nB"), unshown("name")],
   ["a short text value holding a tab", (_c, d) => (d.form.name = "A\tB"), unshown("name")],
   ["a long text value holding a carriage return", (_c, d) => (d.form.note = "A\rB"), unshown("note")],
   ["a number value holding a line break", (_c, d) => (d.form.count = "1\n"), unshown("count")],
   // Value places
-  ["a text field and a checkbox on one value", (c) => (byId(c, "agree").value = { path: "/form/name" }), "two inputs share the value of component agree"],
+  ["a text field and a checkbox on one value", (c) => (byId(c, "agree").value = { "@path": "/form/name" }), "two inputs share the value of component agree"],
   ["a button whose child is a text field", (c) => ((byId(c, "root").children = ["note", "count", "agree", "go"]), (byId(c, "go").child = "name")), "the child of component go is not a Text"],
 ];
 
@@ -176,10 +178,10 @@ describe("each malformed text field yields cannot be shown, with the reason that
   it("the obscured variant, a pattern and a check past the bound are refused with their own reasons", async () => {
     expect(await read(surface((c) => (byId(c, "name").variant = "obscured")))).toEqual({ ok: false, reason: "component name asks for a secret, which is never asked through a surface" });
     expect(await read(surface((c) => (byId(c, "name").validationRegexp = "^(a+)+$")))).toEqual({ ok: false, reason: "component name has a property this stage does not read" });
-    const regex = { condition: { call: "regex", args: { value: { path: "/form/name" }, pattern: "^(a+)+$" } }, message: "x" };
-    expect(await read(surface((c) => (byId(c, "name").checks = [regex])))).toEqual({ ok: false, reason: "check 0 of component name is a check this stage does not read" });
+    const regex = { condition: { "@call": "regex", args: { value: { "@path": "/form/name" }, pattern: "^(a+)+$" } }, message: "x" };
+    expect(await read(surface((c) => (byId(c, "name")["@checks"] = [regex])))).toEqual({ ok: false, reason: "check 0 of component name is a check this stage does not read" });
     const many = Array.from({ length: B.checks + 1 }, () => lengthCheck("/form/name"));
-    expect(await read(surface((c) => (byId(c, "name").checks = many)))).toEqual({ ok: false, reason: `the checks of component name is not a list of at most ${B.checks}` });
+    expect(await read(surface((c) => (byId(c, "name")["@checks"] = many)))).toEqual({ ok: false, reason: `the checks of component name is not a list of at most ${B.checks}` });
   });
 
   it("a line break is refused on one line and kept in a long text", async () => {
@@ -220,9 +222,9 @@ describe("the action answers the surface's text fields", () => {
     ["a value over its bound", [{ path: "/form/name", value: "x".repeat(B.textLength + 1) }], GIVEN_TEXT],
     ["a number field given no number", [{ path: "/form/name", value: "Z" }, { path: "/form/count", value: "1x" }], "a given value is not a number"],
     ["a short text given a line break", [{ path: "/form/name", value: "A\nB" }], "a given value holds a character its field does not show"],
-    ["a value that breaks the email check", [{ path: "/form/name", value: "zorbel" }], BREAKS, (c) => byId(c, "name").checks.push({ condition: { call: "email", args: { value: { path: "/form/name" } } }, message: "An address." })],
-    ["a value that breaks a length check", [{ path: "/form/name", value: "Zorbel" }], BREAKS, (c) => byId(c, "name").checks.push({ condition: { call: "length", args: { value: { path: "/form/name" }, max: 3 } }, message: "Short." })],
-    ["a value that breaks a numeric check", [{ path: "/form/name", value: "Z" }, { path: "/form/count", value: "0" }], BREAKS, (c) => (byId(c, "count").checks = [{ condition: { call: "numeric", args: { value: { path: "/form/count" }, min: 1 } }, message: "At least one." }])],
+    ["a value that breaks the email check", [{ path: "/form/name", value: "zorbel" }], BREAKS, (c) => byId(c, "name")["@checks"].push({ condition: { "@call": "email", args: { value: { "@path": "/form/name" } } }, message: "An address." })],
+    ["a value that breaks a length check", [{ path: "/form/name", value: "Zorbel" }], BREAKS, (c) => byId(c, "name")["@checks"].push({ condition: { "@call": "length", args: { value: { "@path": "/form/name" }, max: 3 } }, message: "Short." })],
+    ["a value that breaks a numeric check", [{ path: "/form/name", value: "Z" }, { path: "/form/count", value: "0" }], BREAKS, (c) => (byId(c, "count")["@checks"] = [{ condition: { "@call": "numeric", args: { value: { "@path": "/form/count" }, min: 1 } }, message: "At least one." }])],
   ];
   for (const [name, values, reason, edit] of refused) {
     it(`${name} is refused with the reason that names it, never thrown`, async () => {
@@ -236,7 +238,7 @@ describe("the action answers the surface's text fields", () => {
 
   it("a field's problem: its own check's message, or a reason naming it by its label; an empty optional value passes its other checks", async () => {
     const { a2uiFieldProblem } = await load();
-    const m = await model((c) => (byId(c, "note").checks = [{ condition: { call: "length", args: { value: { path: "/form/note" }, min: 3 } }, message: "Three at least." }]));
+    const m = await model((c) => (byId(c, "note")["@checks"] = [{ condition: { "@call": "length", args: { value: { "@path": "/form/note" }, min: 3 } }, message: "Three at least." }]));
     const [name, note, count] = [child(m, 0), child(m, 1), child(m, 2)];
     if (name?.component !== "TextField" || note?.component !== "TextField" || count?.component !== "TextField") expect.fail("no text fields");
     expect(a2uiFieldProblem!(name, "")).toBe("Fill this in.");
@@ -258,8 +260,8 @@ describe("the action answers the surface's text fields", () => {
       { id: "root", component: "Column", children: ["col-a", "col-b", "go"] },
       { id: "col-a", component: "Column", children: ids.slice(0, bounds!.items) },
       { id: "col-b", component: "Column", children: ids.slice(bounds!.items) },
-      ...ids.map((id) => ({ id, component: "TextField", label: `Field ${id}`, value: { path: `/form/${id}` }, checks: [req(`/form/${id}`)] })),
-      { id: "go", component: "Button", child: "go-label", action: { event: { name: "send", context: { first: { path: "/form/f0" } } } } },
+      ...ids.map((id) => ({ id, component: "TextField", label: `Field ${id}`, value: { "@path": `/form/${id}` }, "@checks": [req(`/form/${id}`)] })),
+      { id: "go", component: "Button", child: "go-label", action: { event: { name: "send", context: { first: { "@path": "/form/f0" } } } } },
       { id: "go-label", component: "Text", text: "Send" },
     ];
     expect(components).toHaveLength(bounds!.components);
@@ -288,7 +290,7 @@ describe("a length or numeric check needs a bound, as the installed catalog's sc
   };
   /** The `anyOf` of a check's arguments in the installed basic catalog: the bound names each alternative requires. */
   const anyOf = (call: string): string[][] => {
-    const catalog = JSON.parse(readFileSync(path.join(folder!, "src", "v0_9", "schemas", "catalogs", "basic", "catalog.json"), "utf8"));
+    const catalog = JSON.parse(readFileSync(path.join(specSchemaDir(folder!), "catalogs", "basic", "catalog.json"), "utf8"));
     return (catalog.functions[call].properties.args.anyOf as { required: string[] }[]).map((alt) => alt.required);
   };
   const cases: [string, Any][] = [
@@ -304,7 +306,7 @@ describe("a length or numeric check needs a bound, as the installed catalog's sc
         need(ctx);
         const schemaHolds = anyOf(call).some((required) => required.every((k) => k in bounds));
         const field = call === "numeric" ? "count" : "name";
-        const out = await read(surface((c) => (byId(c, field).checks = [{ condition: { call, args: { value: { path: `/form/${field}` }, ...bounds } }, message: "Out of range." }])));
+        const out = await read(surface((c) => (byId(c, field)["@checks"] = [{ condition: { "@call": call, args: { value: { "@path": `/form/${field}` }, ...bounds } }, message: "Out of range." }])));
         expect(out.ok, name).toBe(schemaHolds);
         if (!schemaHolds) expect(out).toEqual({ ok: false, reason: `check 0 of component ${field} needs a minimum or a maximum` });
       });
@@ -314,7 +316,7 @@ describe("a length or numeric check needs a bound, as the installed catalog's sc
   it("a numeric check judges what is given: numeric text within its bounds passes, other text holds the submit", async () => {
     const { a2uiFieldProblem, resolveA2UiAction } = await load();
     // A numeric check is read on the number variant only (every field the reader accepts can be answered).
-    const withCheck = (bounds: Any) => model((c) => (byId(c, "count").checks = [{ condition: { call: "numeric", args: { value: { path: "/form/count" }, ...bounds } }, message: "A number from 1 to 9." }]));
+    const withCheck = (bounds: Any) => model((c) => (byId(c, "count")["@checks"] = [{ condition: { "@call": "numeric", args: { value: { "@path": "/form/count" }, ...bounds } }, message: "A number from 1 to 9." }]));
     const judge = async (bounds: Any, value: string) => {
       const count = child(await withCheck(bounds), 2);
       if (count?.component !== "TextField") expect.fail("no text field");
@@ -347,7 +349,7 @@ describe("the text field and its checks follow the installed catalog's schema ru
       if (process.env.CI) expect.fail("@a2ui/web_core is not installed; CI must install it");
       ctx.skip("@a2ui/web_core is not installed here");
     }
-    const dir = path.join(folder!, "src", "v0_9", "schemas");
+    const dir = specSchemaDir(folder!);
     const catalog = JSON.parse(readFileSync(path.join(dir, "catalogs", "basic", "catalog.json"), "utf8"));
     const common = JSON.parse(readFileSync(path.join(dir, "common_types.json"), "utf8")).$defs;
     return {
@@ -360,9 +362,9 @@ describe("the text field and its checks follow the installed catalog's schema ru
   /** Whether a JSON value meets a schema property's `type` and `minimum` (the two a bound declares). */
   const meets = (p: Prop, v: unknown) =>
     (p.type === "integer" ? Number.isInteger(v) : p.type === "number" ? typeof v === "number" : true) && (p.minimum === undefined || (typeof v === "number" && v >= p.minimum));
-  const withCheck = (rule: Any, field = "name") => surface((c) => (byId(c, field).checks = [rule]));
+  const withCheck = (rule: Any, field = "name") => surface((c) => (byId(c, field)["@checks"] = [rule]));
   const fieldOf = (call: string) => (call === "numeric" ? "count" : "name");
-  const callOf = (call: string, args: Any) => ({ condition: { call, args: { value: { path: `/form/${fieldOf(call)}` }, ...args } }, message: "Not so." });
+  const callOf = (call: string, args: Any) => ({ condition: { "@call": call, args: { value: { "@path": `/form/${fieldOf(call)}` }, ...args } }, message: "Not so." });
 
   it("the bounds of a length or numeric check are the schema's type and minimum: min 1.5 and min -1 are refused for a length because the schema says so", async (ctx) => {
     const { fn } = schemas(ctx);
@@ -385,14 +387,17 @@ describe("the text field and its checks follow the installed catalog's schema ru
   const refusal = (field: string, fault: string) => ({ ok: false, reason: `check 0 of component ${field} ${fault}` });
   const MESSAGE = `the message of check 0 of component name is not a string of at most ${B.textLength} characters`;
 
-  it("a check rule has exactly the schema's keys: each required one missing, or another key, is refused with its reason", async (ctx) => {
+  it("a check rule has exactly the schema's keys: each one missing, or another key, is refused with its reason", async (ctx) => {
     const { checkRule } = schemas(ctx);
     expect(checkRule.additionalProperties).toBe(false);
     const good = callOf("required", {});
     expect((await read(withCheck(good))).ok).toBe(true);
     const missing: Record<string, unknown> = { condition: refusal("name", "is not a check of a function call"), message: { ok: false, reason: MESSAGE } };
-    expect(checkRule.required).toEqual(Object.keys(missing));
-    for (const key of checkRule.required!) {
+    // The schema requires the condition only; the reader also requires the
+    // message, as a broken check is shown by it.
+    expect(checkRule.required).toEqual(["condition"]);
+    expect(Object.keys(checkRule.properties).sort()).toEqual(Object.keys(missing).sort());
+    for (const key of Object.keys(missing)) {
       const rule: Any = { ...good };
       delete rule[key];
       expect(await read(withCheck(rule)), `without ${key}`).toEqual(missing[key]);
@@ -402,9 +407,9 @@ describe("the text field and its checks follow the installed catalog's schema ru
     expect(await read(withCheck({ ...good, message: 7 }))).toEqual({ ok: false, reason: MESSAGE });
   });
 
-  it("a call has the schema's required keys and its constant return type, each refused with its reason; an absent return type is read", async (ctx) => {
+  it("a call has the schema's required keys, each refused with its reason; a return type or a catalog is refused", async (ctx) => {
     const { fn } = schemas(ctx);
-    const missing: Record<string, string> = { call: "is a check this stage does not read", args: "has no arguments" };
+    const missing: Record<string, string> = { "@call": "is a check this stage does not read", args: "has no arguments" };
     for (const call of ["required", "length", "numeric", "email"]) {
       const schema = fn(call);
       const bounds = call === "length" || call === "numeric" ? { max: 9 } : {};
@@ -416,10 +421,12 @@ describe("the text field and its checks follow the installed catalog's schema ru
         delete condition[key];
         expect(await read(withCheck({ ...good, condition }, fieldOf(call))), `${call} without ${key}`).toEqual(refusal(fieldOf(call), missing[key]!));
       }
-      const returns = schema.properties.returnType!.const;
-      expect(returns, call).toBe("boolean");
-      expect((await read(withCheck({ ...good, condition: { ...good.condition, returnType: returns } }, fieldOf(call)))).ok).toBe(true);
-      expect(await read(withCheck({ ...good, condition: { ...good.condition, returnType: "string" } }, fieldOf(call)))).toEqual(refusal(fieldOf(call), "does not return a boolean"));
+      // A call of the spec has no return type: the function declares it (`returnType` beside `properties`).
+      expect(schema.properties.returnType, call).toBeUndefined();
+      expect((schema as Any).returnType, call).toBe("validationResult");
+      expect(await read(withCheck({ ...good, condition: { ...good.condition, returnType: "boolean" } }, fieldOf(call)))).toEqual(refusal(fieldOf(call), "has a property this stage does not read"));
+      // A call may name a catalog in the schema; here it runs in the surface's own.
+      expect(await read(withCheck({ ...good, condition: { ...good.condition, catalogId: "x" } }, fieldOf(call)))).toEqual(refusal(fieldOf(call), "has a property this stage does not read"));
     }
   });
 
@@ -443,18 +450,19 @@ describe("the text field and its checks follow the installed catalog's schema ru
     schemas(ctx);
     // The schema's condition may be a literal boolean or a binding; a check here judges the field's own value.
     expect(await read(withCheck({ condition: true, message: "x" }))).toEqual(refusal("name", "is not a check of a function call"));
-    expect(await read(withCheck({ condition: { path: "/form/other" }, message: "x" }))).toEqual(refusal("name", "has a property this stage does not read"));
+    expect(await read(withCheck({ condition: { "@path": "/form/other" }, message: "x" }))).toEqual(refusal("name", "has a property this stage does not read"));
     // The schema's `value` may be a literal; a check here judges the field's own value.
-    expect(await read(withCheck({ condition: { call: "required", args: { value: "x" } }, message: "x" }))).toEqual(refusal("name", "does not read the value of its input"));
+    expect(await read(withCheck({ condition: { "@call": "required", args: { value: "x" } }, message: "x" }))).toEqual(refusal("name", "does not read the value of its input"));
     // The schema allows a min above the max; no value could pass it.
     expect(await read(withCheck(callOf("length", { min: 5, max: 2 })))).toEqual(refusal("name", "has an empty range"));
   });
 
-  it("the TextField's own properties: the schema's required keys and variants; stricter, for stated reasons, on value, obscured and the pattern", async (ctx) => {
+  it("the TextField's own properties: the schema's required keys and variants; stricter, for stated reasons, on value, obscured and the placeholder", async (ctx) => {
     const { textField } = schemas(ctx);
     const missing: Record<string, string> = {
       component: "component name is a component this stage does not read",
       label: `the label of component name is not a string of at most ${B.textLength} characters`,
+      value: "the value of component name is not a binding to the data model",
     };
     expect(textField.required).toEqual(Object.keys(missing));
     for (const key of textField.required!) {
@@ -466,12 +474,12 @@ describe("the text field and its checks follow the installed catalog's schema ru
       if (v === "obscured") expect(out).toEqual({ ok: false, reason: "component note asks for a secret, which is never asked through a surface" });
       else expect(out.ok, v).toBe(true);
     }
-    // The schema makes `value` optional; the answer needs a place to come back to.
-    expect(textField.required).not.toContain("value");
-    expect(await read(surface((c) => delete byId(c, "note").value))).toEqual({ ok: false, reason: "the value of component note is not a binding to the data model" });
-    // The schema allows a validationRegexp; a publisher's pattern is not evaluated.
-    expect(textField.properties.validationRegexp!.type).toBe("string");
-    expect(await read(surface((c) => (byId(c, "note").validationRegexp = "^a$")))).toEqual({ ok: false, reason: "component note has a property this stage does not read" });
+    // The schema allows a literal value; the answer needs a place in the data model to come back to.
+    expect(await read(surface((c) => (byId(c, "note").value = "text")))).toEqual({ ok: false, reason: "the value of component note is not a binding to the data model" });
+    // The schema has no pattern property any more (the pattern is the regex check's); a placeholder is not read in this stage.
+    expect(textField.properties.validationRegexp).toBeUndefined();
+    expect(textField.properties.placeholder).toBeDefined();
+    expect(await read(surface((c) => (byId(c, "note").placeholder = "Plinth")))).toEqual({ ok: false, reason: "component note has a property this stage does not read" });
   });
 });
 
@@ -481,8 +489,8 @@ describe("a line end never passes a number or email check: without the m flag, `
   // line separator (no control character) reaches the expression and fails it.
   const UNSHOWN = "a given value holds a character its field does not show";
   const cases: [string, string, number, string, string, (c: Any[]) => void][] = [
-    ["numeric", "count", 2, "5", "Zorbel count is not a number", (c) => (byId(c, "count").checks = [{ condition: { call: "numeric", args: { value: { path: "/form/count" }, min: 0 } }, message: "Not so." }])],
-    ["email", "name", 0, "user@example.com", "Not so.", (c) => byId(c, "name").checks.push({ condition: { call: "email", args: { value: { path: "/form/name" } } }, message: "Not so." })],
+    ["numeric", "count", 2, "5", "Zorbel count is not a number", (c) => (byId(c, "count")["@checks"] = [{ condition: { "@call": "numeric", args: { value: { "@path": "/form/count" }, min: 0 } }, message: "Not so." }])],
+    ["email", "name", 0, "user@example.com", "Not so.", (c) => byId(c, "name")["@checks"].push({ condition: { "@call": "email", args: { value: { "@path": "/form/name" } } }, message: "Not so." })],
   ];
   for (const [call, id, at, good, separated, edit] of cases) {
     it(`a ${call} check: "${good}" passes; with a line feed, a carriage return and line feed, or a line separator, it holds the submit`, async () => {
@@ -515,43 +523,43 @@ describe("a line end never passes a number or email check: without the m flag, `
 });
 
 describe("a field no value could answer is refused: every button would stay disabled for good", () => {
-  const length = (path: string, bounds: Any) => ({ condition: { call: "length", args: { value: { path }, ...bounds } }, message: "Out of range." });
-  const numeric = (path: string, bounds: Any) => ({ condition: { call: "numeric", args: { value: { path }, ...bounds } }, message: "Out of range." });
+  const length = (path: string, bounds: Any) => ({ condition: { "@call": "length", args: { value: { "@path": path }, ...bounds } }, message: "Out of range." });
+  const numeric = (path: string, bounds: Any) => ({ condition: { "@call": "numeric", args: { value: { "@path": path }, ...bounds } }, message: "Out of range." });
   const NONE = (id: string) => ({ ok: false, reason: `the checks of component ${id} leave no value it could be answered with` });
 
   it("a length minimum above the text bound has a minimum no value within the text bound can meet; at the bound it is read", async () => {
     const above = `check 1 of component name has a minimum no value within the text bound of ${B.textLength} can meet`;
-    expect(await read(surface((c) => byId(c, "name").checks.push(length("/form/name", { min: B.textLength + 1 }))))).toEqual({ ok: false, reason: above });
+    expect(await read(surface((c) => byId(c, "name")["@checks"].push(length("/form/name", { min: B.textLength + 1 }))))).toEqual({ ok: false, reason: above });
     // Also on an optional field: the check could never pass a value.
-    expect(await read(surface((c) => (byId(c, "note").checks = [length("/form/note", { min: B.textLength + 1 })])))).toEqual({
+    expect(await read(surface((c) => (byId(c, "note")["@checks"] = [length("/form/note", { min: B.textLength + 1 })])))).toEqual({
       ok: false,
       reason: `check 0 of component note has a minimum no value within the text bound of ${B.textLength} can meet`,
     });
-    expect((await read(surface((c) => byId(c, "name").checks.push(length("/form/name", { min: B.textLength }))))).ok).toBe(true);
+    expect((await read(surface((c) => byId(c, "name")["@checks"].push(length("/form/name", { min: B.textLength }))))).ok).toBe(true);
   });
 
   it("a required field whose length checks together leave no value of 1 to the text bound's characters is refused: leave no value it could be answered with", async () => {
-    expect(await read(surface((c) => byId(c, "name").checks.push(length("/form/name", { max: 0 }))))).toEqual(NONE("name"));
-    expect(await read(surface((c) => byId(c, "name").checks.push(length("/form/name", { min: 5 }), length("/form/name", { max: 3 }))))).toEqual(NONE("name"));
-    expect((await read(surface((c) => byId(c, "name").checks.push(length("/form/name", { min: 3 }), length("/form/name", { max: 3 }))))).ok).toBe(true);
+    expect(await read(surface((c) => byId(c, "name")["@checks"].push(length("/form/name", { max: 0 }))))).toEqual(NONE("name"));
+    expect(await read(surface((c) => byId(c, "name")["@checks"].push(length("/form/name", { min: 5 }), length("/form/name", { max: 3 }))))).toEqual(NONE("name"));
+    expect((await read(surface((c) => byId(c, "name")["@checks"].push(length("/form/name", { min: 3 }), length("/form/name", { max: 3 }))))).ok).toBe(true);
   });
 
   it("a required field whose numeric checks together leave no number is refused: leave no value it could be answered with", async () => {
-    const both = (a: Any, b: Any) => surface((c) => (byId(c, "count").checks = [req("/form/count"), numeric("/form/count", a), numeric("/form/count", b)]));
+    const both = (a: Any, b: Any) => surface((c) => (byId(c, "count")["@checks"] = [req("/form/count"), numeric("/form/count", a), numeric("/form/count", b)]));
     expect(await read(both({ min: 5 }, { max: 3 }))).toEqual(NONE("count"));
     expect((await read(both({ min: 3 }, { max: 3 }))).ok).toBe(true);
   });
 
   it("an optional field with such checks is read: it can be answered empty", async () => {
-    expect((await read(surface((c) => (byId(c, "note").checks = [length("/form/note", { min: 5 }), length("/form/note", { max: 3 })])))).ok).toBe(true);
-    expect((await read(surface((c) => (byId(c, "count").checks = [numeric("/form/count", { min: 5 }), numeric("/form/count", { max: 3 })])))).ok).toBe(true);
+    expect((await read(surface((c) => (byId(c, "note")["@checks"] = [length("/form/note", { min: 5 }), length("/form/note", { max: 3 })])))).ok).toBe(true);
+    expect((await read(surface((c) => (byId(c, "count")["@checks"] = [numeric("/form/count", { min: 5 }), numeric("/form/count", { max: 3 })])))).ok).toBe(true);
   });
 });
 
 describe("every field the reader accepts can be answered", () => {
-  const check = (call: string, bounds: Any = {}): Any => ({ condition: { call, args: { value: { path: "/form/note" }, ...bounds } }, message: `Not a ${call}.` });
+  const check = (call: string, bounds: Any = {}): Any => ({ condition: { "@call": call, args: { value: { "@path": "/form/note" }, ...bounds } }, message: `Not a ${call}.` });
   /** The surface with the "note" field set to `variant` and `checks` (its value path /form/note, its value empty). */
-  const noteAs = (variant: string, checks: Any[]) => surface((c) => Object.assign(byId(c, "note"), { variant, checks }));
+  const noteAs = (variant: string, checks: Any[]) => surface((c) => Object.assign(byId(c, "note"), { variant, "@checks": checks }));
   const refusedAt = (i: number, fault: string) => ({ ok: false, reason: `check ${i} of component note ${fault}` });
   /** The shortest length a pattern of character classes, escapes and literals can match, each with an optional +, *, ? or {n,} quantifier. */
   const shortestMatch = (source: string) => {
@@ -620,7 +628,7 @@ describe("every field the reader accepts can be answered", () => {
         for (const ls of has(2) ? lengths : [[]]) {
           for (const ns of has(4) ? numbers : [[]]) {
             const checks = [...(has(1) ? [check("required")] : []), ...ls.map((b) => check("length", b)), ...ns.map((b) => check("numeric", b)), ...(has(8) ? [check("email")] : [])];
-            const label = `${variant} ${JSON.stringify(checks.map((c) => [c.condition.call, c.condition.args.min, c.condition.args.max]))}`;
+            const label = `${variant} ${JSON.stringify(checks.map((c) => [c.condition["@call"], c.condition.args.min, c.condition.args.max]))}`;
             const out = await read(noteAs(variant, checks));
             if (!out.ok) continue;
             const note = child(out.model, 1);

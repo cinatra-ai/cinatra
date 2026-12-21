@@ -34,12 +34,16 @@ import "server-only";
  */
 
 import { readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 
 import { runLintPolicyScan } from "./validate-agent-json";
-import { resolveDevExtensionSourceRoot } from "./agent-runtime-mount";
 import { probeInstalledOasPathForRead } from "./installed-oas-path";
+import {
+  embeddedCopyFinding,
+  installedAgentFlowReader,
+  recognizeEmbeddedCopies,
+  type EmbeddedCopyReport,
+  type ReadInstalledAgentFlow,
+} from "./embedded-agent-copy";
 import {
   declaredNewAgentReviewers,
   findAgentRole,
@@ -235,7 +239,26 @@ export type AgentCreationReviewResult = MergedReviewReport & {
    *  the `agent-lint-policy` role, cinatra#6323), or null when the check ran
    *  without it or the review stopped before it. */
   ranPolicyAgent: string | null;
+  /** cinatra#6408: each subflow copied from an installed agent, unchanged
+   *  (not reviewed again) or differing (reviewed as the agent's own steps).
+   *  Absent when the flow holds no such copy. */
+  embeddedCopies?: EmbeddedCopyReport[];
 };
+
+/** What the review reads besides its input (cinatra#6408). */
+export type AgentCreationReviewDeps = {
+  /** Reads an installed agent's flow at its installed version, for the copies
+   *  the flow holds. Default: the installed package of an agent installed here
+   *  at an approved version, for the organization of the actor (none: every
+   *  copy is reviewed as the agent's own steps). */
+  readInstalledAgentFlow?: ReadInstalledAgentFlow;
+};
+
+function actorOrgIdOf(actor: unknown): string | null {
+  const a = actor as { orgId?: unknown; organizationId?: unknown } | undefined;
+  const orgId = a?.orgId ?? a?.organizationId;
+  return typeof orgId === "string" && orgId !== "" ? orgId : null;
+}
 
 // ---------------------------------------------------------------------------
 // Lane 1 — the fixed rule check, through the lint policy agent (cinatra#6323).
@@ -526,14 +549,12 @@ async function loadReviewerPrompt(
     });
   }
   } // end if preResolvedSkillIds === undefined
-  const installRoot = resolveDevExtensionSourceRoot();
-  // The on-disk location derives from the declaring package's own scoped name
-  // (`<installRoot>/<scope>/<name>/cinatra/oas.json`).
-  const [scope, dirSlug] = reviewer.packageName.replace(/^@/, "").split("/");
-  const oasPath =
-    scope && dirSlug
-      ? join(installRoot, scope, dirSlug, "cinatra", "oas.json")
-      : "";
+  // The installed flow, read as the fixed rule check reads the policy agent's:
+  // the runtime mount first (where a production image materialises its
+  // agents), the dev source tree second in strict development only
+  // (cinatra#6386).
+  const probe = probeInstalledOasPathForRead(reviewer.packageName);
+  const oasPath = probe.path;
   const withFallbackPrompt = (reason: string): ReviewerPromptTemplate => ({
     system: fallbackSystem,
     user: defaultUserTemplate(),
@@ -543,9 +564,9 @@ async function loadReviewerPrompt(
       { code: "review_lane_fallback_prompt", reason },
     ],
   });
-  if (!oasPath || !existsSync(oasPath)) {
+  if (!oasPath) {
     return withFallbackPrompt(
-      `flow file not found for ${reviewer.packageName} (${oasPath || "no path"})`,
+      `flow file not found for ${reviewer.packageName} under ${probe.roots.map((r) => r.label).join(", ")}`,
     );
   }
   try {
@@ -1017,6 +1038,7 @@ function isTrivialOas(parsedOas: Record<string, unknown>): boolean {
 export async function handleAgentCreationReview(
   request: { input: AgentCreationReviewInput; actor?: PrimitiveActorContext },
   kind: CreationReviewKind = "agent",
+  deps: AgentCreationReviewDeps = {},
 ): Promise<AgentCreationReviewResult> {
   const { oasJson, packageJson, packageSlug, reviewContext, progressContext } =
     request.input ?? {};
@@ -1146,10 +1168,22 @@ export async function handleAgentCreationReview(
     }
   }
 
+  // ---- cinatra#6408 — the copies of installed agents. ---------------------
+  // A copy equal to the installed agent at the version it records is named as
+  // unchanged, and the rule check and the reviewer agents read only its
+  // interface; every other step, a differing copy included, is reviewed.
+  const orgIdForCopies = actorOrgIdOf(request.actor);
+  const readInstalled: ReadInstalledAgentFlow =
+    deps.readInstalledAgentFlow ?? (orgIdForCopies ? installedAgentFlowReader(orgIdForCopies) : async () => null);
+  const { copies: embeddedCopies, reviewed: reviewedOas } = await recognizeEmbeddedCopies(parsedOas, readInstalled);
+  const copyFindings: ReviewFinding[] = embeddedCopies.map((c) => ({ ...embeddedCopyFinding(c), source: "deterministic" as const }));
+  const copyReport = embeddedCopies.length > 0 ? { embeddedCopies } : {};
+  const someUnchanged = embeddedCopies.some((c) => c.state === "unchanged");
+
   // ---- Lane 1 — the fixed rule check, through the lint policy agent. ------
   // Validating milestone (always emitted when progressContext threaded).
   await emitMilestoneIfThreaded(progressContext, request.actor, progressPackageName, "validating");
-  const policyLane = await runLintPolicyLane(parsedOas, parsedPackageJson);
+  const policyLane = await runLintPolicyLane(reviewedOas, parsedPackageJson);
   const ranPolicyAgent = policyLane.policyAgent;
   const lintFindings = restampLaneSource(policyLane.findings, "agent-lint-policy");
 
@@ -1158,10 +1192,10 @@ export async function handleAgentCreationReview(
   const lintBlockerCount = lintFindings.filter((f) => f.severity === "blocker").length;
   if (lintBlockerCount > 0) {
     const merged = mergeReviewLanes({
-      lintFindings,
+      lintFindings: [...lintFindings, ...copyFindings],
       advisoryFindings: [],
     });
-    return { ok: false, ...merged, ranAdvisoryAgents: [], ranPolicyAgent };
+    return { ok: false, ...merged, ranAdvisoryAgents: [], ranPolicyAgent, ...copyReport };
   }
 
   // ---- Derive actor context for the LLM orchestration ALS frame. ---------
@@ -1176,7 +1210,11 @@ export async function handleAgentCreationReview(
   // ---- Lanes 2-4 — LLM advisors in parallel. ------------------------------
   const slugForVars = packageSlug ?? "(unknown)";
   const contextForVars = reviewContext ?? "{}";
-  const vars = { packageSlug: slugForVars, reviewContext: contextForVars, oasJson };
+  const vars = {
+    packageSlug: slugForVars,
+    reviewContext: contextForVars,
+    oasJson: someUnchanged ? JSON.stringify(reviewedOas) : oasJson,
+  };
 
   // Every reviewer declared for the proposal's kind runs, except one that
   // declares `skipOneStepFlow` when the OAS is trivial. Dispatch is parallel
@@ -1309,7 +1347,7 @@ export async function handleAgentCreationReview(
             source: "deterministic",
           },
         ];
-  const merged = mergeReviewLanes({ lintFindings: [...lintFindings, ...ruleCheckScope], advisoryFindings });
+  const merged = mergeReviewLanes({ lintFindings: [...lintFindings, ...ruleCheckScope, ...copyFindings], advisoryFindings });
 
   return {
     ok: merged.blockers.length === 0,
@@ -1317,6 +1355,7 @@ export async function handleAgentCreationReview(
     reviewedKind: kind,
     ranAdvisoryAgents,
     ranPolicyAgent,
+    ...copyReport,
   };
 }
 

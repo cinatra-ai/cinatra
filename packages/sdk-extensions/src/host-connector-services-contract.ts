@@ -1351,15 +1351,6 @@ export type ObjectTypeRegistrarProvider = {
   registerObjectTypes(): void;
 };
 
-/**
- * Idempotent object-sync registration (CRM sync adapters today) the host's
- * background repair cycles invoke before processing the projection outbox.
- */
-export const CRM_SYNC_BOOTSTRAP_CAPABILITY = "crm-sync-bootstrap";
-export type CrmSyncBootstrapProvider = {
-  ensureSyncRegistrations(): void;
-};
-
 /** Payload of a durable CRM pointer write (the twenty-pointer-repair job). */
 export type CrmPointerWritePayload = {
   type: "account" | "contact";
@@ -1612,6 +1603,15 @@ export type LlmProviderSurface = {
     /** Optional bound so a hung provider cannot stall the setup saga. */
     timeoutMs?: number;
   }): Promise<LlmNativeSkillsProbeResult>;
+  /**
+   * PRICES (ABI 2.13.0, cinatra#5329 S6). OPTIONAL: the provider's price per
+   * model, in US dollars, as of `asOf`. A model without a price shows an
+   * unknown cost. A host of this ABI does not read it yet.
+   */
+  readPricing?(): Array<{
+    model: string; inputPerMillion?: number; outputPerMillion?: number;
+    cachedInputPerMillion?: number; perImageUsd?: number; batchMultiplier?: number; asOf: string;
+  }>;
 };
 
 /**

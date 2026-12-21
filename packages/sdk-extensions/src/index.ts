@@ -707,7 +707,6 @@ export type {
   LlmToolboxProvider,
   HostObjectsIntegrationService,
   ObjectTypeRegistrarProvider,
-  CrmSyncBootstrapProvider,
   CrmPointerWritePayload,
   CrmPointerWriterProvider,
   DevTunnelStatusProvider,
@@ -785,6 +784,15 @@ export type {
   AppointmentScheduleEntry,
   AppointmentSchedulesProvider,
 } from "./appointment-schedules-contract";
+
+// Provider shapes for four capability ids (SDK ABI 2.13.0, cinatra#5329 S1,
+// S2, S3, S5): `connector-readiness`, `connection-service-setup`,
+// `sign-in-client` and `source-repository`. TYPES ONLY; an extension inlines
+// the capability-id literal when it registers.
+export type { ConnectorReadinessProvider } from "./connector-readiness-contract";
+export type { ConnectionServiceSetupProvider } from "./connection-service-setup-contract";
+export type { SignInClientProvider } from "./sign-in-client-contract";
+export type { SourceRepositoryProvider } from "./source-repository-contract";
 
 // The nango-system capability contract (the nango serverEntry cutover): the
 // nango gateway registers its full host-facing surface from `register(ctx)`;

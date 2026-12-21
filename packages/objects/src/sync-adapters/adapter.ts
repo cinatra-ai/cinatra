@@ -51,14 +51,10 @@ export type ExportedEntry = {
  * Register concrete adapters from a connector package's
  * `integration/module.ts` via `objectSyncAdapterRegistry.register(adapter)`.
  *
- * CRM note (Twenty migration): the `@cinatra-ai/entity-accounts:account` and
- * `@cinatra-ai/entity-contacts:contact` object types are adapter-owned — their
- * canonical store is Twenty CRM, reached through the provider-agnostic
- * crm-connector facade, and the Graphiti projection target is wired via the
- * Twenty→Graphiti sync adapter. cinatra holds only a `cinatra.objects` pointer
- * row per record (the deprecated `@cinatra-ai/entity-{accounts,contacts}`
- * packages are type-alias stubs that merely register the object TYPE so the
- * substrate can classify those pointer rows).
+ * CRM pointer rows (cinatra#6463): the CRM is the source of truth, and no
+ * adapter mirrors CRM records into the knowledge graph. The CRM account and
+ * contact pointer rows hold only what a write set, and they take the
+ * projector's generic projection.
  *
  * No `server-only` on this file — it is a pure-type file, safe in client
  * bundles. The sync-adapter administration UI imports this interface for form

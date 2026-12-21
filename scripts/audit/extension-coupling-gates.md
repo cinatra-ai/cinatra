@@ -2099,6 +2099,197 @@ agents' declarations of a key that the hold reads. It keeps no word list.
   base). Alone: `node scripts/audit/agent-confirmation-switch-gate.mjs`
   (`--census` prints what it finds as list entries).
 
+## No second implementation of the publish decision (cinatra#6424)
+
+Publishing and sending on a person's behalf go through core's one publish
+card. The person's answer on the card is the recorded decision; core records it
+in one table, uses it up once in another, and the MCP boundary's
+recorded-decision road is the one place an outward tool call takes it. Two
+checks hold that for core: one reads the calls that reach an outward tool, the
+other the writers of the two tables. Neither keeps a word list or reads a
+component's name.
+
+- **What "reaches an outward tool" means.** Read from how the product calls a
+  tool in process: (1) the in-process transport of `@cinatra-ai/mcp-client`
+  (`invokePrimitive(transport, { primitiveName })`, `.invoke(...)` on a value
+  that holds `createInProcessPrimitiveTransport(...)`); (2) a member of a tool
+  handler map, called (`map[name](...)`, `map.name(...)`,
+  `map.get(name).handler(...)`, a same-file variable or destructuring of such
+  a member). The maps are `collectAllPrimitiveHandlers()` (the in-process
+  registry), `buildHostSelfPrimitiveHandlers()` (the host capture of the MCP
+  server's tools), every handler factory the registry composes (read from the
+  registry's body, also when its result is held in a same-file variable
+  before the spread), every factory handed to the in-process transport
+  anywhere in core (also through a same-file variable that holds its result),
+  and a same-file function that returns one of them; (3)
+  `dispatchAuthorizedExtensionPrimitive(...)`, which runs an extension's tool.
+  The name is the string the call gives (a literal, a same-file constant, a
+  `?:` of literals, a loop over literals, or the literal arguments of every
+  same-file call of a non-exported helper; a helper in a local export list,
+  `export { call }`, or `export default call` is exported). A name in
+  `OUTWARD_EFFECT_TOOL_NAMES` (read from `src/lib/authz/mcp-boundary.ts`) is
+  outward; a name the check cannot fix, and road (3), can reach any tool and
+  are read as outward.
+- **The call check.** `scripts/audit/outward-call-decision-road-gate.mjs`
+  reads the tracked `.ts` and `.tsx` files under `src/` and `packages/`
+  (tests, fixtures and `.d.ts` not), parsed with the TypeScript parser. A call
+  that reaches an outward tool passes when the outermost function around it
+  also calls `enforceMcpBoundary` or `consumePassthroughOutwardCall` (the
+  boundary's recorded-decision road and the passthrough road's use of the same
+  consumption). The host's own roads (`callHostPrimitive`,
+  `callDeclaredStepPrimitive`) and the passthrough route pass by that rule.
+  The anchors fail closed: both decision functions must be declared where the
+  check reads them and call `consumeOutwardRunAction`, the outward set must be
+  a `new Set` of string literals, and the registry, the host capture, the
+  transport and the extension dispatch must be declared in their files.
+- **The writer guard.** `scripts/audit/publish-decision-writer-gate.mjs`:
+  `agent_run_publish_decisions` has one writer,
+  `packages/agents/src/publish-decision-store.ts`, and
+  `artifact_review_action_consumptions` (the used decisions) has one writer,
+  `packages/agents/src/run-action-decision-consumption.ts`. A write is read by
+  the review decision writer guard's shared matcher (Drizzle builder DML, also
+  through an import rename or a same-file alias, and raw SQL DML: `INSERT
+  INTO`, `UPDATE`, `DELETE FROM`, `TRUNCATE`, `MERGE INTO`, `COPY ... FROM`,
+  in any letter case), in the same files, with the same exempt roots, and with
+  the call check's rule for tests and fixtures (`__tests__/`, `tests/`,
+  `__fixtures__/`, `fixtures/`, `e2e/`, `*.test.*`, `*.spec.*`). Raw SQL counts
+  where it is SQL: its verb starts a statement in a string or template literal
+  (at the literal's start, or after `;`, `(` or an interpolation's `}`). A verb
+  in a prose message, behind `EXPLAIN`, or outside a literal is no write. Each
+  table's symbol is anchored in `packages/agents/src/schema.ts`.
+- **The lists.** `scripts/audit/outward-call-decision-road-gate.recorded.json`
+  (`{ file, unit, road, tool, issue }`, with `count` when the function holds
+  more than one such call site; each call site counts, so a further unguarded
+  call in a listed function fails) and
+  `scripts/audit/publish-decision-writer-gate.recorded.json`
+  (`{ file, table, issue }`). On main when the checks landed: two server
+  actions of the agent creation approval page call a tool of the agent
+  builder's handler map by name outside the boundary
+  (`agent_creation_request_retry_publish`, `agent_creation_request_decide`),
+  and `packages/agents/src/run-transition.ts` closes a run's parked decisions
+  as `run_ended` when an attempt ends. Each list only shrinks: an item not on
+  it fails, a listed item that is gone fails until its entry is removed, and
+  against the base a new entry (or a higher count) fails.
+- **Stated limits.** A map or a handler carried into another module (an
+  exported wrapper, an argument, a field of an object passed on) is not
+  followed there; nor is a table object passed through a generic helper, an
+  alias minted in another module, or SQL assembled from fragments in separate
+  variables. These need a deliberate step around the checks. A direct import
+  and call of a tool's handler function outside the MCP server's boundary is
+  the handler call rule's matter, and so are the lower extension dispatch
+  functions under road (3). The call check proves the road, not what the
+  boundary decides on it: off a run's frame the boundary asks for no recorded
+  decision, which is the boundary's own rule. The call check reads a tool's
+  name from the `primitiveName` the request object writes; an object spread
+  in the same literal that writes it again (`{ primitiveName: "x",
+  ...request }`) is not followed. The writer guard counts a message string
+  that itself starts with a write statement on the table (it errs toward a
+  finding). An outward effect that is no tool call is the outside-system
+  checks' matter.
+- **Next stage.** Delete the dead publish dialog and the dead text
+  confirmation. Take the step-screen kinds named after a pack's confirm step
+  out of core's step-screen table. The extension rule: a flow's own input step
+  may not stand in front of an outward step in place of the card.
+- **Where they run.** In the root vitest suite (`pnpm test:root`) through
+  their tests of record `scripts/audit/__tests__/outward-call-decision-road-gate.test.mjs`
+  and `scripts/audit/__tests__/publish-decision-writer-gate.test.mjs`. On a
+  pull request's run each list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `OUTWARD_CALL_DECISION_ROAD_BASE` and
+  `PUBLISH_DECISION_WRITER_BASE` name another base). Alone: `node
+  scripts/audit/outward-call-decision-road-gate.mjs` (`--census` prints what it
+  finds as list entries) and `node scripts/audit/publish-decision-writer-gate.mjs`.
+
+## Every tool call during a run passes core's MCP server boundary (cinatra#6474)
+
+Core's MCP server stops every write of an agent run to an outside system, and
+a person confirms it on one confirmation card. That stop exists only in the MCP
+server: core registers each tool's handler on the server
+(`server.registerTool(name, config, handler)`), and the server runs every
+registered handler behind its boundary (`enforceMcpBoundary` of
+`src/lib/authz/mcp-boundary.ts`, called from
+`packages/mcp-server/src/runtime-server.ts`). Code that imports a tool handler
+and calls it skips that boundary. The check
+`scripts/audit/tool-handler-boundary-gate.mjs` fails when a source file that
+runs an agent's tool calls does so. It keeps no list of tool names or handler
+names.
+
+- **What a tool handler is.** The check takes the handlers from where core
+  registers them. A registration file is a code file under `src/` or
+  `packages/<dir>/src/` (no tests) that calls `<server>.registerTool(...)`, also
+  in the typed form `<server>.registerTool<Input>(...)`; its third argument is the tool's handler. A handler map factory is a function
+  that a registration file imports and calls to get the map whose members it
+  registers (the handler argument calls a same-file variable that holds
+  `M[name]`, `M.name`, or the value of `for ... of Object.entries(M)` /
+  `Object.values(M)`, and `M` is, through same-file variables, `as`, `await`,
+  `?:` and object spreads, the call of an imported function). An imported
+  variable in that place is a handler map; an imported function passed by its
+  name as the handler argument is a handler function. Derived to a fixed
+  point: a function whose returned value is a handler map is a handler map
+  factory (`collectAllPrimitiveHandlers()` of `src/lib/primitive-handlers.ts`),
+  and a top-level variable whose value is a handler map is a handler map
+  (`export const handlers = create...Handlers()`). Imports are followed through
+  relative paths, `@/`, the export map of each `packages/<dir>/package.json`
+  and `export { } from` / `export * from`. On main the check finds 26
+  registration files and 18 handlers (15 factories that registrations import,
+  one derived factory and two derived maps).
+- **What it reads (first stage).** The code files under `packages/agents/src/`,
+  `packages/mcp-server/src/` and `src/lib/authz/`, without declaration files and
+  test-only files, by the rule of the other border checks
+  (`core-outside-system-gate.mjs`, `application-border-gate.mjs`): `*.test.*` and
+  `*.spec.*` files, and files under a `__tests__`, `__fixtures__`, `__mocks__`,
+  `__stubs__`, `test(s)`, `mock(s)` or `fixture(s)` folder. A registration file is the boundary itself
+  and is not read. In the other files: the names bound by a static
+  `import { a as b }` or `import * as ns` of a handler, a handler map or a
+  factory, and same-file variables and functions derived from them: a
+  same-file alias of a factory (`const make = create...Handlers; make()`) and a
+  name destructured from a map (`const { some_tool } = create...Handlers()`,
+  `const { ...rest } = M`) included. An item is
+  a call that calls a tool handler (`M[name](...)`, `M.name(...)`, a variable
+  that holds such a member, the value of a loop over `Object.entries(M)` or
+  `Object.values(M)`, an imported handler function), or that hands a handler
+  map or a handler to other code as an argument of a call or `new` (as
+  `createInProcessPrimitiveTransport(create...Handlers())` does).
+  `Object.keys`, `Object.entries` and `Object.values` only list or walk the
+  map, and reading the tool names of a map is no item.
+- **The list.** `scripts/audit/tool-handler-boundary-gate.recorded.json`,
+  `calls` (`{ file, line, handler, use }`). On main when the check landed: two
+  files hand a handler map to an in-process transport,
+  `packages/agents/src/mcp/client/deterministic-client.ts` (line 20, the agents
+  handlers) and `packages/agents/src/skill-actions.ts` (line 39, the skills
+  handlers). An item matches an entry by file, handler and use; the line is
+  where the call stood when it was recorded (`--census` prints the current
+  lines), so a moved line is no failure. The list only shrinks: an item not on
+  it fails, a listed item that is gone fails until its entry is removed, and
+  against the base a new entry fails.
+- **Stated limits.** A handler reached through a function parameter, a class
+  field, a callback of `Object.entries(M).forEach(...)`, a computed import, or
+  an alias made in another module than by an export, is not followed; shadowing
+  of a name is not modelled. A handler called as a constructor
+  (`new handler(input)`) is not read as a call: a tool handler is a function,
+  not a constructor. These need a deliberate step around the check. A
+  handler written in place at its registration is the registration's own code;
+  the functions it calls are core's services, not handlers. Core naming an
+  extension's handler module is held by the coupling gates (property 1 above).
+- **Next stage.** A dynamic `await import(...)` of a handler module in the
+  folders read (`packages/agents/src/mcp/agent-creation-request-handlers.ts`
+  calls the agent builder handlers that way). The calls outside the three
+  folders: `src/app/api/agents/passthrough/route.ts`,
+  `src/lib/extension-objects-port.ts`, `src/lib/approvals/decision-helpers.ts`,
+  `src/app/configuration/agents/approvals/[id]/actions.ts`,
+  `src/app/configuration/skills/actions.ts`,
+  `src/app/api/auditor/run-skills/route.ts`, and the deterministic clients of
+  the objects, skills and blog handlers. Connector handlers that core loads
+  from the generated extension manifest (`loadConnectorPrimitiveHandlers` of
+  `src/lib/connector-mcp-registration.server.ts`) when they are called without
+  `collectAllPrimitiveHandlers()`.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its
+  test of record `scripts/audit/__tests__/tool-handler-boundary-gate.test.mjs`.
+  On a pull request's run the list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `TOOL_HANDLER_BOUNDARY_BASE` names another
+  base). Alone: `node scripts/audit/tool-handler-boundary-gate.mjs`
+  (`--census` prints what it finds as list entries; `--handlers` prints the
+  handlers it takes from the registrations).
+
 ## Floors compared with the base branch (cinatra#3832)
 
 A ratchet gate compares a live count or list with a committed floor and fails

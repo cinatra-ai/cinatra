@@ -1,6 +1,6 @@
 /**
  * WHAT A PERSON SETS ON AN AGENT LIFECYCLE SCREEN TAKES EFFECT, WHATEVER THE
- * AGENT DECLARES (cinatra#6457, stage 1).
+ * AGENT DECLARES (cinatra#6457, stages 1 and 2).
  *
  * THE RULE. A setting a person makes on core's lifecycle screens reaches the
  * agent's runs for every agent; a declaration of the agent's own that cancels
@@ -66,10 +66,89 @@
  *   - A connector's MCP tools are offered as action tools named as the list
  *     names them, not through the run's MCP server.
  *
- * NEXT STAGES (not read here): the schedule a person sets, the review waiver,
- * the confirmation card's consent ("do not ask me again"), the skills chosen
- * at run start, the context selected for a run, and the skill delivery of a
- * config-only assistant (an agent pack without a flow).
+ * STAGE 2 adds, in the same form, over every pinned agent:
+ *   (c) The SKILLS a person chooses at run start reach every model step on
+ *       each delivery way, whatever the step's tool list. The person's choice
+ *       on the offered chips becomes the run's selection rows through the real
+ *       confirm derivation (`deriveSelectionFromOfferedSet`); the run's selected
+ *       set replaces the computed assignment as the bridge's port reads it
+ *       (src/app/api/llm-bridge/route.ts, `runSelectedSkills`); the real
+ *       resolver and the real model orchestration then deliver it, as in (a).
+ *   (d) The CONTEXT a person selects for a run reaches the run, whatever the
+ *       slot declares. For each slot the run asks a person for (`selectionMode`
+ *       "interactive"), the real resolve route (src/app/api/context-resolve)
+ *       shows the person the planned refs; the choices a person can make there
+ *       go through the real finalize route (src/app/api/context-finalize), and
+ *       the answer the route hands the run's flow must carry exactly that
+ *       choice, in that order. The choices are every count the slot allows,
+ *       from its minimum (an empty choice, clearing, when the minimum is zero)
+ *       up to its maximum: at count one, each planned ref alone; at each larger
+ *       count, one representative subset (the first refs in the screen's order)
+ *       and the last refs of the screen in reverse order, which at the maximum
+ *       are the full set in both orders. The check runs once for each type the
+ *       slot accepts (the artifacts in reach are of that type alone) and, for a
+ *       slot that accepts several types, once with all of its types in reach.
+ *       (b) too runs once for each type each slot accepts.
+ *   (e) The REVIEW WAIVER a person sets on the review policy screen (a
+ *       `forbidden` bound on the review checkpoint for every artifact type,
+ *       parsed by the screen's own `parsePolicyBoundInput`) keeps a run's
+ *       produced output from opening a review: the real plan
+ *       (`planReviewForEvent`, src/lib/lifecycle/lifecycle-orchestration.ts)
+ *       answers no gate, so the run neither parks nor holds an effect, for every
+ *       type the agent declares it produces, every destination class, origin
+ *       kind and continuation mode, under the agent's own compiled lifecycle
+ *       declaration and a run elevation that asks for the review. That
+ *       produced-output reading runs for every pinned agent, a config-only
+ *       assistant (an agent pack without a flow) included: its produced types
+ *       come from its package.json.
+ *       The same waiver also reads the review a flow ITSELF declares (an
+ *       InputMessageNode with the `artifactReview.targetsInput` marker, found
+ *       with the run's own step walk and marker reader), for every pinned agent
+ *       whose flow declares one and for a made-up agent: the production
+ *       declared-review decision (`proveReviewBinding`, `decideReviewPolicy`,
+ *       `decideDeclaredReview`, src/lib/lifecycle/lifecycle-review-core.ts)
+ *       over the same rule store passes the step with no human gate when the
+ *       review is waived (the answer `review: false, waived: true`, the one
+ *       answer on which the run executor passes a step, `passWaivedReview` in
+ *       packages/agents/src/execution.ts), and stops it for the review when it
+ *       is not waived (`review: true`, with the targets pinned).
+ *
+ * STAGE 2 LIMITS.
+ *   - (c) does not assert that the PINNED REVISION's body is the text delivered:
+ *       on main no delivery way reads the pinned revision. The resolved set's
+ *       members carry the revision (asserted here), but the production delivery
+ *       reduces them to skill ids (`injectedCatalogSkillIds`,
+ *       packages/skills/src/injection/index.ts:851, used at
+ *       packages/llm/src/index.ts:1192), and each way then reads the skill by id:
+ *       the instruction text way reads the installed skill
+ *       (`resolveSkillInlineSource`, packages/llm/src/tools/skills.ts:830, called
+ *       at :1043), the hosted skill reader mounts the installed skill by id
+ *       (`buildSkillTools`, packages/llm/src/tools/skill-delivery.ts:116), and
+ *       the provider container resolves the id in the sync map
+ *       (packages/llm/src/tools/skill-delivery.ts:176).
+ *   - (c) The selection store and the bridge's port are doubles that apply the
+ *     port's rule (a non-empty selected set replaces the computed assignment,
+ *     each row with its pinned revision).
+ *   - (d) The run binding, the slot loading (it reads the slots with the real
+ *     `readAgentContextSlotsFromOas`), the finalize write and the artifact type
+ *     registry are doubles. The answer is read as the finalize route returns it
+ *     to the context subflow; the loader's subflow and how a step uses the
+ *     bound context are not read here. A slot the agent declares "autonomous"
+ *     asks no person and is not read.
+ *   - (e) The rule store is a double that applies the production lookup (an
+ *     exact type beats the wildcard). The declared review's decision is read
+ *     over that store; the facts the production store resolves from the
+ *     database are doubles: the artifact's type (each type the agent produces,
+ *     and one more) and the agent's compiled declaration. The executor's own
+ *     pass of the step (the resume with the waiver's approval marker, and the
+ *     fences for a stopped or restarted run) is driven in
+ *     src/lib/__tests__/declared-review-waiver-passes-the-step.test.ts, not here.
+ *
+ * NEXT STAGES (not read here): the schedule a person sets, the confirmation
+ * card's consent ("do not ask me again"), the optional step, triggers,
+ * permissions, limits, the pinned revision of a skill chosen at run start, and
+ * the skill and context delivery of a config-only assistant (an agent pack
+ * without a flow; only (e) reads it).
  *
  * Run `node scripts/ci/sync-dev-extensions.mjs --pinned` before this suite or
  * its fleet cases fail by design.
@@ -171,6 +250,49 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
       ownerId: "owner-1",
     }));
   },
+  // (d) The slot, read from the same manifest with the real slot reader, as the
+  // real `loadTrustedSlot` reads it.
+  loadTrustedSlot: async (packageName: string, slotId: string) => {
+    const { readAgentContextSlotsFromOas } = await import("@cinatra-ai/extensions/agent-context-slots-reader");
+    const oas = contextState.manifests.get(packageName);
+    if (!oas) throw new Error(`no manifest for ${packageName}`);
+    const matches = readAgentContextSlotsFromOas(oas as Record<string, unknown>).filter((s) => s.slotId === slotId);
+    if (matches.length !== 1) throw new Error(`slot ${slotId} is not one slot of ${packageName}`);
+    return matches[0];
+  },
+  // (d) The run binding: an ordinary run (not a repair) of the package the body names.
+  deriveContextRouteContext: async (_req: Request, body: { parentRunId: string; parentPackageName: string }) => ({
+    actor: { principalType: "HumanUser", principalId: "user-1", organizationId: "org-1", authSource: "ui", policyVersion: "v2" },
+    run: {
+      id: body.parentRunId,
+      orgId: "org-1",
+      runBy: "user-1",
+      sourceType: null,
+      parentRunId: null,
+      inputParams: {},
+      assignmentScopeSnapshot: { v: 1, orgId: "org-1", projectId: "project-1", teamIds: ["team-1"], originatingHumanUserId: "user-1" },
+    },
+    projectId: "project-1",
+    servedBy: "run-token",
+    trustedPackageName: body.parentPackageName,
+    trustedSlotPackageName: body.parentPackageName,
+  }),
+}));
+// (d) The finalize write: it records nothing and answers that each row was written.
+vi.mock("@/lib/artifacts/context-selection-finalize", () => ({
+  SelectionCoherenceError: class SelectionCoherenceError extends Error {},
+  MissingRepresentationError: class MissingRepresentationError extends Error {},
+  finalizeContextSelectionPinsAtomic: (rows: unknown[]) => rows.map(() => ({ selectionWritten: true })),
+}));
+vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({ ensureArtifactTypesRegistered: () => undefined }));
+// An ordinary run is no repair, so the repair reads are never reached.
+vi.mock("@/lib/artifacts/run-context-selections-store", () => ({
+  readLatestRunContextAnswer: () => {
+    throw new Error("an ordinary run reads no producing run's answer");
+  },
+  readRunContextSelectionsForRun: () => {
+    throw new Error("an ordinary run reads no producing run's selections");
+  },
 }));
 // The context store, read at ONE exact scope and ordered by position, like the real one.
 vi.mock("@/lib/agent-assigned-context-store", () => ({
@@ -187,9 +309,10 @@ import { resetAnthropicSkillSyncMap, setAnthropicSkillSyncMap } from "../../../p
 import { withActorContext } from "../../../packages/llm/src/actor-context";
 import type { GenerateInput, LlmResponse, LlmTool } from "../../../packages/llm/src/types";
 import { forEachRunStep, isModelBridgeApiNode } from "../../../packages/agents/src/validate-oas-runtime-invariants";
+import { readArtifactReviewTargetsInput } from "../../../packages/agents/src/artifact-binding";
 import { readTrustedStepToolDeclaration } from "../../../packages/agents/src/agent-run-serde";
 import { resolveEffectiveAssignedSkills } from "../../../packages/agents/src/effective-assigned-skills";
-import { resolveInjectedSkillSet } from "@cinatra-ai/skills/injection";
+import { injectedSkillMembers, resolveInjectedSkillSet } from "@cinatra-ai/skills/injection";
 import { WORKSPACE_SCOPE_SENTINEL } from "@/lib/assignment-scope";
 import { readTrustedContextSlots } from "@/lib/scope-assignment/context-slot-manifest.server";
 import { __clearContextAllocationGateCache, planAllocationForGate } from "@/lib/artifacts/context-allocation-gate";
@@ -197,6 +320,33 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
 import { declaredDependencies, declaredPrefixes, judgeTool, readCoreMcpTools } from "../../../scripts/audit/step-tools-provided-gate.mjs";
 import { artifactFitsScopeProject } from "@/lib/scope-assignment/scope-assignment-reads.server";
+import { deriveSelectionFromOfferedSet, type OfferedSkill } from "@cinatra-ai/skills/recommendation";
+import { POST as contextResolvePost } from "@/app/api/context-resolve/route";
+import { POST as contextFinalizePost } from "@/app/api/context-finalize/route";
+import { planReviewForEvent } from "@/lib/lifecycle/lifecycle-orchestration";
+import {
+  decideDeclaredReview,
+  decideReviewPolicy,
+  proveReviewBinding,
+  DECLARED_REVIEW_DESTINATION_CLASS,
+  DECLARED_REVIEW_ORIGIN_KIND,
+  type DeclaredReviewDecision,
+} from "@/lib/lifecycle/lifecycle-review-core";
+import { CONTINUATION_MODES } from "@/lib/lifecycle/lifecycle-produced-event";
+import {
+  DESTINATION_CLASSES,
+  LIFECYCLE_ORIGIN_KINDS,
+  parseLifecycleConfigText,
+  parsePolicyBoundInput,
+  readManifestLifecycle,
+  serializeLifecycleConfig,
+  type CompiledManifestLifecycle,
+  type DestinationClass,
+  type LifecycleOriginKind,
+  type OrgPolicyRule,
+  type ParsedPolicyBoundInput,
+  type RunElevation,
+} from "@/lib/lifecycle/lifecycle-policy";
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
@@ -217,7 +367,9 @@ const ASSIGNED: Record<Scope, string> = Object.fromEntries(
   SCOPES.map((s) => [s, `@example/made-up-skill-pack:assigned-at-${s}`]),
 ) as Record<Scope, string>;
 const DEPENDENCY = "@example/made-up-skill-pack:declared-dependency";
-const CATALOG = [...Object.values(ASSIGNED), DEPENDENCY];
+/** (c) The skills a person chooses at run start: a recommended chip, a chip below the threshold, one settled through ADJUST. */
+const CHOSEN = ["chosen-recommended", "chosen-below-threshold", "chosen-adjusted"].map((s) => `@example/made-up-skill-pack:${s}`);
+const CATALOG = [...Object.values(ASSIGNED), DEPENDENCY, ...CHOSEN];
 const OWN = "@example/made-up-agent-pack:own-skill";
 const slugOf = (id: string) => id.split(":")[1]!;
 const bodyOf = (id: string) => `BODY-OF-${slugOf(id)}`;
@@ -318,8 +470,56 @@ function modelStepIds(flow: unknown): string[] {
   return [...ids].sort();
 }
 
-/** Findings of (a) for one agent: each model step and delivery way on which an assigned skill does not arrive. */
-async function skillFindings(name: string, flow: unknown, served: Served): Promise<{ findings: string[]; steps: number }> {
+// --- (c) the skills a person chooses at run start --------------------------
+/** The run's selection rows for the person's choice on the offered chips, by the real confirm derivation. */
+function chosenSelectionRows() {
+  const offered: OfferedSkill[] = CHOSEN.map((skillId, i) => ({
+    skillId,
+    skillRevisionId: `${slugOf(skillId)}-rev-1`,
+    recommended: i === 0,
+    rank: i + 1,
+  }));
+  const derived = deriveSelectionFromOfferedSet({
+    offered,
+    confirmedSkillIds: [...CHOSEN],
+    adjustedSkillIds: [CHOSEN[2]!],
+    honourableSkillIds: [...CHOSEN],
+  });
+  if (!derived.ok) throw new Error(`the made-up choice is refused: ${derived.staleSkillIds.join(", ")}`);
+  return derived.selection;
+}
+
+async function chosenInjectedSet() {
+  const rows = chosenSelectionRows();
+  // The bridge's port (src/app/api/llm-bridge/route.ts, `runSelectedSkills`): a non-empty selected set
+  // replaces the computed assignment, each row with its pinned revision.
+  const selected = [...new Map(rows.map((r) => [r.skillId, { skillId: r.skillId, revisionId: r.skillRevisionId }])).values()];
+  return resolveInjectedSkillSet(
+    { kind: "agent-run", agentId: "made-up-agent", runId: "run-1", userId: USER },
+    {
+      authorizeAgentRun: async () => ({ ok: true, runOwnerUserId: USER }),
+      resolveDeclaredDependencySkills: async () => [{ skillId: DEPENDENCY }],
+      resolveRunRecommendedSkills: async () => (selected.length > 0 ? selected : assignedSkillIds().map((skillId) => ({ skillId }))),
+      resolvePersonalDelta: async () => null,
+    } as never,
+  );
+}
+
+let chosenSetCache: ReturnType<typeof chosenInjectedSet> | undefined;
+const chosenSetPromise = () => (chosenSetCache ??= chosenInjectedSet());
+
+/** What a skill check delivers and expects: (a) the assigned skills, (c) the skills chosen at run start. */
+type SkillSetting = { label: string; expected: readonly string[]; injected: () => ReturnType<typeof injectedSet> };
+const ASSIGNED_SETTING: SkillSetting = { label: "assigned", expected: Object.values(ASSIGNED), injected: injectedSetPromise };
+const CHOSEN_SETTING: SkillSetting = { label: "chosen at run start", expected: CHOSEN, injected: chosenSetPromise };
+
+/** Findings of (a) or (c) for one agent: each model step and delivery way on which a skill of the setting does not arrive. */
+async function skillFindings(
+  name: string,
+  flow: unknown,
+  served: Served,
+  setting: SkillSetting = ASSIGNED_SETTING,
+): Promise<{ findings: string[]; steps: number }> {
   const findings: string[] = [];
   const steps = modelStepIds(flow);
   const source = JSON.stringify(flow);
@@ -329,7 +529,7 @@ async function skillFindings(name: string, flow: unknown, served: Served): Promi
       policy = readTrustedStepToolDeclaration(source, stepId);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
-      findings.push(`${name}: ${FLOW_REL} ${stepId}: the run refuses the step's tool list (${reason}), so no assigned skill reaches it`);
+      findings.push(`${name}: ${FLOW_REL} ${stepId}: the run refuses the step's tool list (${reason}), so no ${setting.label} skill reaches it`);
       continue;
     }
     // Every name of the list that the run's server serves stays on the server, whatever the name (a
@@ -337,7 +537,7 @@ async function skillFindings(name: string, flow: unknown, served: Served): Promi
     const listed = policy.kind === "declared" ? policy.tools.filter(served) : [];
     for (const { provider, way } of WAYS) {
       captured = undefined;
-      const injectedSkills = await injectedSetPromise();
+      const injectedSkills = await setting.injected();
       await withActorContext(actor, () =>
         runSkillAwareDeterministicLlmTask({
           provider,
@@ -349,9 +549,9 @@ async function skillFindings(name: string, flow: unknown, served: Served): Promi
         } as never),
       );
       const call = captured as GenerateInput | undefined;
-      const lost = Object.values(ASSIGNED).filter((id) => !call || !skillReached(call, id));
+      const lost = setting.expected.filter((id) => !call || !skillReached(call, id));
       if (lost.length > 0) {
-        findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way the assigned skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`);
+        findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`);
       }
     }
   }
@@ -365,13 +565,20 @@ const scopeProject = (scope: Scope) => (scope === "project" ? PROJECT : null);
 /** The production resolver's tier (deriveSourceScope, src/lib/artifacts/context-resolver.ts): a
  *  project-bound artifact is a project artifact; an unbound one is its owner's, here the workspace's. */
 const sourceScopeOf = (projectId: string | null): Scope => (projectId ? "project" : "workspace");
-/** Findings of (b) for one agent: each offered slot and scope whose run allocation lacks the assigned artifact. */
-async function contextFindings(name: string, flow: unknown): Promise<{ findings: string[]; slots: number }> {
+/** The type a slot is read with in run `t` (a slot with fewer types repeats its types, its findings are read once). */
+const typeOfRun = (slot: { acceptedArtifactExtensions: string[] }, t: number) =>
+  slot.acceptedArtifactExtensions[t % slot.acceptedArtifactExtensions.length]!;
+/** How many runs cover every type of every slot: the most types any one slot accepts. */
+const typeRunsOf = (slots: Array<{ acceptedArtifactExtensions: string[] }>) =>
+  Math.max(1, ...slots.map((s) => s.acceptedArtifactExtensions.length));
+/** Findings of (b) for one agent: each offered slot, accepted type and scope whose run allocation lacks the assigned artifact. */
+async function contextFindings(name: string, flow: unknown): Promise<{ findings: string[]; slots: number; cases: number }> {
   const findings: string[] = [];
+  let cases = 0;
   contextState.manifests.set(name, flow);
   const offered = await readTrustedContextSlots(name, { readInstalledOas: async () => flow as Record<string, unknown> });
-  if (!offered.ok) return { findings: [`${name}: the screen cannot read the agent's slots (${offered.reason})`], slots: 0 };
-  for (const scope of SCOPES) for (const placement of PLACEMENTS) {
+  if (!offered.ok) return { findings: [`${name}: the screen cannot read the agent's slots (${offered.reason})`], slots: 0, cases: 0 };
+  for (let t = 0; t < typeRunsOf(offered.slots); t++) for (const scope of SCOPES) for (const placement of PLACEMENTS) {
     const artifactProject = placement === "bound to the run's project" ? PROJECT : null;
     // The screen and the write path refuse a project's artifact at a broader scope.
     if (!artifactFitsScopeProject(artifactProject, scopeProject(scope))) continue;
@@ -387,15 +594,15 @@ async function contextFindings(name: string, flow: unknown): Promise<{ findings:
     // The assigned artifact is bound to no project (owned at the workspace)
     // or to the run's own project; the resolver also discovers an artifact of
     // the same kind in the run's project, so only the assigned layer puts the
-    // assignment first.
+    // assignment first. Run `t` uses the `t`-th accepted type of each slot.
     contextState.world = offered.slots.flatMap((slot) => [
       {
         id: assignedId(slot.slotId),
-        extension: slot.acceptedArtifactExtensions[0]!,
+        extension: typeOfRun(slot, t),
         sourceScope: sourceScopeOf(artifactProject),
         projectId: artifactProject,
       },
-      { id: `discovered-${slot.slotId}`, extension: slot.acceptedArtifactExtensions[0]!, sourceScope: "project" as const, projectId: PROJECT },
+      { id: `discovered-${slot.slotId}`, extension: typeOfRun(slot, t), sourceScope: "project" as const, projectId: PROJECT },
     ]);
     __clearContextAllocationGateCache();
     const { allocation } = await planAllocationForGate(
@@ -409,14 +616,245 @@ async function contextFindings(name: string, flow: unknown): Promise<{ findings:
       { fresh: true },
     );
     for (const slot of offered.slots) {
+      if (t >= slot.acceptedArtifactExtensions.length) continue;
+      cases += 1;
       const refs = allocation.slots.find((s) => s.slotId === slot.slotId)?.refs ?? [];
       if (!refs.some((r) => r.artifactId === assignedId(slot.slotId))) {
-        findings.push(`${name}: slot ${slot.slotId}: a context (${placement}) assigned at the ${scope} scope does not reach the run's slot`);
+        findings.push(`${name}: slot ${slot.slotId}: a ${typeOfRun(slot, t)} context (${placement}) assigned at the ${scope} scope does not reach the run's slot`);
       }
     }
   }
   contextState.manifests.delete(name);
-  return { findings, slots: offered.slots.length };
+  return { findings, slots: offered.slots.length, cases };
+}
+
+// --- (d) the context a person selects for a run reaches the run ------------
+type Ref = { artifactId: string; representationRevisionId: string; semanticAssertionId: string };
+const refKey = (r: Ref) => `${r.artifactId}|${r.representationRevisionId}|${r.semanticAssertionId}`;
+const RUN_ID = "run-selects";
+const post = (body: unknown) =>
+  new Request("https://made-up.example.invalid/api/context", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+
+/** The artifacts in a person's reach for a slot: enough of each type in play to fill the slot's maximum and one over. */
+const reachFor = (slot: { maxItems?: unknown; resolutionMode: string }) =>
+  slot.resolutionMode === "override" ? 2 : typeof slot.maxItems === "number" ? slot.maxItems + 1 : 4;
+
+/**
+ * Findings of (d) for one agent: each choice a person can make on a slot's screen that does not reach the run as made.
+ * The check runs for each type each slot accepts (that type alone in reach) and, for a slot that accepts several
+ * types, once with all its types in reach.
+ */
+async function selectionFindings(
+  name: string,
+  flow: unknown,
+  /** A change of the world after the screen is drawn (only the made-up check that the check can fail uses it). */
+  afterScreen?: () => void,
+): Promise<{ findings: string[]; slots: number; choices: number }> {
+  const findings: string[] = [];
+  const askedSlots = new Set<string>();
+  let choices = 0;
+  contextState.manifests.set(name, flow);
+  const offered = await readTrustedContextSlots(name, { readInstalledOas: async () => flow as Record<string, unknown> });
+  if (!offered.ok) {
+    contextState.manifests.delete(name);
+    return { findings: [`${name}: the screen cannot read the agent's slots (${offered.reason})`], slots: 0, choices: 0 };
+  }
+  const typeRuns = typeRunsOf(offered.slots);
+  // Run `t` < typeRuns: the t-th accepted type of each slot alone; the last run (only when a slot accepts several types): all types.
+  const runs = typeRuns + (typeRuns > 1 ? 1 : 0);
+  for (let t = 0; t < runs; t++) {
+    const all = t === typeRuns;
+    const inReach = (slot: { acceptedArtifactExtensions: string[] }) => (all ? slot.acceptedArtifactExtensions : [typeOfRun(slot, t)]);
+    // Nothing assigned; in the run's project, for each slot, artifacts of the types in play for the person to choose from.
+    contextState.stored = [];
+    const reach = Math.max(1, ...offered.slots.map(reachFor));
+    contextState.world = [...new Set(offered.slots.flatMap((slot) => inReach(slot)))].flatMap((extension) =>
+      Array.from({ length: reach }, (_, i) => ({ id: `in-project-${extension}-${i + 1}`, extension, sourceScope: "project" as const, projectId: PROJECT })),
+    );
+    for (const slot of offered.slots) {
+      if (slot.selectionMode !== "interactive") continue;
+      // The all-types run is for a slot with several types; a slot with fewer types than run `t` was read in its own runs.
+      if (all ? slot.acceptedArtifactExtensions.length < 2 : t >= slot.acceptedArtifactExtensions.length) continue;
+      askedSlots.add(slot.slotId);
+      const kind = inReach(slot).join(" + ");
+      __clearContextAllocationGateCache();
+      const resolved = await contextResolvePost(post({ parentRunId: RUN_ID, parentPackageName: name, slotId: slot.slotId, projectId: PROJECT }));
+      const shown = (await resolved.json()) as {
+        candidates?: Ref[];
+        plannedRefs?: Ref[];
+        allocationToken?: string;
+        error?: string;
+        selectionMode?: string;
+      };
+      if (resolved.status !== 200 || !Array.isArray(shown.plannedRefs) || shown.selectionMode !== "interactive") {
+        findings.push(`${name}: slot ${slot.slotId} (${kind}): the run does not ask the person (${resolved.status} ${shown.error ?? shown.selectionMode ?? ""})`);
+        continue;
+      }
+      const planned = shown.plannedRefs;
+      if (planned.length === 0 && (shown.candidates?.length ?? 0) > 0) {
+        findings.push(`${name}: slot ${slot.slotId} (${kind}): the screen offers the person nothing to choose though ${shown.candidates!.length} artifact(s) of its kind are in reach`);
+        continue;
+      }
+      const min = typeof slot.minItems === "number" ? slot.minItems : 0;
+      const max = slot.resolutionMode === "override" ? 1 : typeof slot.maxItems === "number" ? slot.maxItems : Infinity;
+      // Every count the slot allows, from its minimum up to the most the screen shows: the empty choice (clearing),
+      // each ref alone, and at each larger count the first refs of the screen in its order and, for an
+      // accumulating slot, the last refs in reverse order (at the full set, both orders).
+      const possible: Ref[][] = [];
+      for (let k = min; k <= Math.min(max, planned.length); k++) {
+        if (k === 0) possible.push([]);
+        else if (k === 1) possible.push(...planned.map((r) => [r]));
+        else {
+          possible.push(planned.slice(0, k));
+          if (slot.resolutionMode === "accumulate") possible.push(planned.slice(-k).reverse());
+        }
+      }
+      afterScreen?.();
+      for (const choice of possible) {
+        choices += 1;
+        const finalized = await contextFinalizePost(
+          post({
+            parentRunId: RUN_ID,
+            parentPackageName: name,
+            slotId: slot.slotId,
+            projectId: PROJECT,
+            selectionMode: "interactive",
+            userResponse: JSON.stringify({
+              slotId: slot.slotId,
+              resolutionMode: slot.resolutionMode,
+              selectedRefs: choice.map(({ artifactId, representationRevisionId, semanticAssertionId }) => ({ artifactId, representationRevisionId, semanticAssertionId })),
+            }),
+            allocationToken: shown.allocationToken,
+          }),
+        );
+        const answer = (await finalized.json()) as { contextSlotBindings?: Array<{ slotId: string; refs: Ref[] }>; error?: string };
+        const bound = answer.contextSlotBindings?.find((b) => b.slotId === slot.slotId)?.refs ?? [];
+        if (finalized.status !== 200 || bound.map(refKey).join(",") !== choice.map(refKey).join(",")) {
+          findings.push(
+            `${name}: slot ${slot.slotId} (${kind}): a person's choice of ${choice.length === 0 ? "nothing" : choice.map((r) => r.artifactId).join(", ")} does not reach the run (${finalized.status} ${answer.error ?? bound.map((r) => r.artifactId).join(", ")})`,
+          );
+        }
+      }
+    }
+  }
+  contextState.manifests.delete(name);
+  return { findings, slots: askedSlots.size, choices };
+}
+
+// --- (e) the review waiver keeps a run's produced output from a review ------
+/** The rules a person saved on the review policy screen, as the screen's own parse admits them. */
+let savedRules: ParsedPolicyBoundInput[] = [];
+/** A person waives the review for every artifact type, for each destination class and origin kind. */
+function waiveReview(): void {
+  savedRules = [];
+  for (const destinationClass of DESTINATION_CLASSES) for (const originKind of LIFECYCLE_ORIGIN_KINDS) {
+    const parsed = parsePolicyBoundInput({ checkpoint: "review", artifactType: "*", destinationClass, originKind, bound: "forbidden" });
+    if (!parsed.ok) throw new Error(`the screen refuses the waiver: ${parsed.error}`);
+    savedRules.push(parsed.value);
+  }
+}
+/** The rule store's lookup (packages/agents/src/lifecycle-policy-store.ts, `resolveOrgPolicyRule`): an exact type beats the wildcard. */
+function orgRuleFor(key: { artifactType: string; destinationClass: DestinationClass; originKind: LifecycleOriginKind }): OrgPolicyRule {
+  const rows = savedRules.filter(
+    (r) => r.checkpoint === "review" && r.destinationClass === key.destinationClass && r.originKind === key.originKind,
+  );
+  const chosen = rows.find((r) => r.artifactType === key.artifactType) ?? rows.find((r) => r.artifactType === "*");
+  return chosen ? { bound: chosen.bound } : { bound: "silent" };
+}
+/** The agent's lifecycle declaration as the install compiles and the review store reads it back. */
+const compiledLifecycle = (pkg: unknown): CompiledManifestLifecycle | undefined =>
+  parseLifecycleConfigText(serializeLifecycleConfig(readManifestLifecycle(pkg))) ?? undefined;
+/** The artifact types an agent declares it produces (`cinatra.produces`, `cinatra.lifecycle.producedTypes`). */
+function producedTypes(pkg: unknown, lifecycle: CompiledManifestLifecycle | undefined): string[] {
+  const produces = (pkg as { cinatra?: { produces?: unknown } })?.cinatra?.produces;
+  const fromProduces = Array.isArray(produces)
+    ? produces.map((p) => (typeof p === "string" ? p : (p as { objectTypeId?: unknown })?.objectTypeId)).filter((t): t is string => typeof t === "string" && t.length > 0)
+    : [];
+  return [...new Set([...fromProduces, ...(lifecycle?.producedTypes ?? [])])].sort();
+}
+const ELEVATIONS: Array<{ label: string; elevation: RunElevation | undefined }> = [
+  { label: "no run elevation", elevation: undefined },
+  { label: "a run elevation that asks for the review", elevation: { forceOn: ["review"] } },
+];
+
+/** Findings of (e) for one agent: each produced output the run would still be stopped or held for. */
+function reviewWaiverFindings(name: string, pkg: unknown): { findings: string[]; types: number; events: number } {
+  const findings: string[] = [];
+  const manifest = compiledLifecycle(pkg);
+  const types = producedTypes(pkg, manifest);
+  let events = 0;
+  for (const artifactType of types)
+    for (const destinationClass of DESTINATION_CLASSES)
+      for (const originKind of LIFECYCLE_ORIGIN_KINDS)
+        for (const continuationMode of CONTINUATION_MODES)
+          for (const { label, elevation } of ELEVATIONS) {
+            events += 1;
+            const plan = planReviewForEvent(
+              { eventId: `event-${events}`, artifactId: "artifact-1", representationRevisionId: "revision-1", originKind, destinationClass, continuationMode },
+              { artifactType, humanPresent: false, orgRule: orgRuleFor({ artifactType, destinationClass, originKind }), manifest, elevation },
+            );
+            if (plan.action !== "no-gate") {
+              findings.push(
+                `${name}: a ${artifactType} output (${destinationClass}, ${originKind}, ${continuationMode}, ${label}) opens a review the person waived (${plan.reason})`,
+              );
+            }
+          }
+  return { findings, types: types.length, events };
+}
+
+// --- (e) the review a flow itself declares ------------------------------------
+/** The review steps a flow declares: an InputMessageNode with the `artifactReview.targetsInput` marker, as the run reads it. */
+function declaredReviewSteps(flow: unknown): Array<{ id: string; targetsInput: string }> {
+  const steps: Array<{ id: string; targetsInput: string }> = [];
+  forEachRunStep(flow, ({ node, id }) => {
+    const targetsInput = readArtifactReviewTargetsInput(node);
+    if (node.component_type === "InputMessageNode" && targetsInput !== undefined) steps.push({ id: id ?? "(no id)", targetsInput });
+  });
+  return steps;
+}
+/** The artifacts the declared step's flow input names, as the run pins them. */
+const DECLARED_TARGETS = [{ artifactId: "artifact-1", representationRevisionId: "revision-1" }];
+/**
+ * The declared review's decision as the review store answers it
+ * (packages/agents/src/lifecycle-declared-review-store.ts, `decideDeclaredReviewForGate`): the real
+ * core over the rule store's lookup. The artifact's type and the compiled declaration are the caller's.
+ */
+function declaredReviewDecision(artifactType: string, manifest: CompiledManifestLifecycle | undefined): DeclaredReviewDecision {
+  const binding = proveReviewBinding({ kind: "declared-targets", targets: DECLARED_TARGETS });
+  if (!binding.bound || binding.kind !== "declared-targets") throw new Error("the made-up targets are not a usable binding");
+  const key = { artifactType, destinationClass: DECLARED_REVIEW_DESTINATION_CLASS, originKind: DECLARED_REVIEW_ORIGIN_KIND };
+  return decideDeclaredReview({
+    binding,
+    perTarget: binding.targets.map(() =>
+      decideReviewPolicy({ ...key, humanPresent: false, orgRule: orgRuleFor(key), manifest }),
+    ),
+  });
+}
+/** The run executor passes a declared review step with no human gate on exactly this answer (`passWaivedReview`). */
+const passesWithNoHumanGate = (decision: DeclaredReviewDecision): boolean => !decision.review && decision.waived === true;
+/** A type the made-up agent does not produce: the artifact a declared review names is not tied to what the agent produces. */
+const OTHER_DECLARED_TYPE = "@example/made-up-other-artifact:other";
+
+/** Findings of (e) for one agent's flow: each declared review step that does not pass for a type of artifact once the review is waived. */
+function declaredReviewFindings(name: string, pkg: unknown, flow: unknown): { findings: string[]; steps: number; decisions: number } {
+  const findings: string[] = [];
+  const manifest = compiledLifecycle(pkg);
+  const types = [...new Set([...producedTypes(pkg, manifest), OTHER_DECLARED_TYPE])].sort();
+  const steps = declaredReviewSteps(flow);
+  let decisions = 0;
+  for (const step of steps)
+    for (const artifactType of types) {
+      decisions += 1;
+      const decision = declaredReviewDecision(artifactType, manifest);
+      if (!passesWithNoHumanGate(decision)) {
+        findings.push(
+          `${name}: ${FLOW_REL} ${step.id}: a ${artifactType} the step names (${step.targetsInput}) stops for a review the person waived (${
+            decision.review ? decision.reason : decision.why
+          })`,
+        );
+      }
+    }
+  return { findings, steps: steps.length, decisions };
 }
 
 // --- made-up agents ---------------------------------------------------------
@@ -456,12 +894,20 @@ function flowOf(steps: Array<Record<string, unknown>>, contextSlots?: unknown[])
     },
   };
 }
-const slotOf = (slotId: string, extension: string, resolutionMode: "override" | "accumulate", maxItems?: number) => ({
+const slotOf = (slotId: string, extension: string | string[], resolutionMode: "override" | "accumulate", maxItems?: number) => ({
   slotId,
-  acceptedArtifactExtensions: [extension],
+  acceptedArtifactExtensions: Array.isArray(extension) ? extension : [extension],
   selectionMode: "autonomous",
   resolutionMode,
   ...(maxItems ? { maxItems } : {}),
+});
+/** A review step the flow itself declares over the flow input `notes`, as the compiler reads it. */
+const declaredReviewStep = (id: string, targetsInput: string) => ({
+  component_type: "InputMessageNode",
+  id,
+  name: id,
+  inputs: [{ title: targetsInput }],
+  metadata: { cinatra: { artifactReview: { targetsInput }, surfaceGateInputs: true } },
 });
 const MADE_UP = "@example/made-up-agent";
 /** The tools a made-up connector serves to the made-up agent. */
@@ -504,6 +950,19 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     ]);
     const r = await contextFindings(MADE_UP, flow);
     expect(r.slots).toBe(2);
+    expect(r.cases).toBe(2 * 6);
+    expect(r.findings).toEqual([]);
+  });
+
+  it("an assigned context reaches a slot for each of the several types the slot accepts", async () => {
+    const flow = flowOf([], [
+      slotOf("offering", ["@example/made-up-icp-artifact", "@example/made-up-strategy-artifact", "@example/made-up-portfolio-artifact"], "accumulate", 5),
+      slotOf("voice", "@example/made-up-voice-artifact", "override", 1),
+    ]);
+    const r = await contextFindings(MADE_UP, flow);
+    // Three types of the first slot and one of the second, at the six (scope, placement) pairs the screen allows
+    // (a project's artifact only at the project scope).
+    expect(r.cases).toBe((3 + 1) * 6);
     expect(r.findings).toEqual([]);
   });
 
@@ -517,14 +976,203 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     ]);
     const r = await contextFindings(MADE_UP, flow);
     expect(r.findings).toEqual([
-      `${MADE_UP}: slot second: a context (bound to the run's project) assigned at the project scope does not reach the run's slot`,
+      `${MADE_UP}: slot second: a @example/made-up-notes-artifact context (bound to the run's project) assigned at the project scope does not reach the run's slot`,
     ]);
+  });
+
+  it("(c) the skills chosen at run start reach a step with no list, an empty list, a list of data tools and a list naming a skill reader's name", async () => {
+    const flow = flowOf([
+      modelStep("no-list"),
+      modelStep("empty-list", []),
+      modelStep("data-tools", ["made_up_records_list"]),
+      modelStep("builtin-kinds", ["shell", "container_skills", "web_search"]),
+      modelStep("reader-name", ["bash", "skill_file_read"]),
+    ]);
+    const r = await skillFindings(MADE_UP, flow, (t) => MADE_UP_SERVED.has(t), CHOSEN_SETTING);
+    expect(r.steps).toBe(5);
+    expect(r.findings).toEqual([]);
+  }, 120_000);
+
+  it("(c) the chosen set replaces the computed assignment, and a refused tool list cancels it and is a finding", async () => {
+    const set = await chosenSetPromise();
+    const ids = JSON.stringify(set);
+    for (const id of CHOSEN) expect(ids).toContain(id);
+    for (const id of Object.values(ASSIGNED)) expect(ids).not.toContain(id);
+    // Each chosen member carries the revision the person's choice pinned (the delivery does not read it: see STAGE 2 LIMITS).
+    const members = injectedSkillMembers(set).filter((m) => CHOSEN.includes(m.skillId));
+    expect(members.map((m) => [m.skillId, m.revisionId])).toEqual(CHOSEN.map((id) => [id, `${slugOf(id)}-rev-1`]));
+    const r = await skillFindings(MADE_UP, flowOf([modelStep("refused-list", ["Made Up Tool"])]), () => true, CHOSEN_SETTING);
+    expect(r.findings).toEqual([
+      `${MADE_UP}: ${FLOW_REL} refused-list: the run refuses the step's tool list (step_tool_declaration_invalid), so no chosen at run start skill reaches it`,
+    ]);
+  }, 60_000);
+
+  it("(d) a person's choice reaches the run on an override slot and an accumulating slot with limits", async () => {
+    const flow = flowOf([], [
+      { ...slotOf("voice", "@example/made-up-voice-artifact", "override", 1), selectionMode: "interactive" },
+      { ...slotOf("background", "@example/made-up-notes-artifact", "accumulate", 2), selectionMode: "interactive", minItems: 1 },
+      slotOf("ambient", "@example/made-up-links-artifact", "accumulate", 3),
+    ]);
+    const r = await selectionFindings(MADE_UP, flow);
+    // The autonomous slot asks no person. The voice slot (zero or one) takes the empty choice and its one
+    // ref; the background slot (one or two, three artifacts in reach) takes each ref alone, then the first
+    // two refs and the last two reversed (the full set is not reachable: two is its maximum).
+    expect(r.slots).toBe(2);
+    expect(r.choices).toBe(2 + (2 + 2));
+    expect(r.findings).toEqual([]);
+  });
+
+  it("(d) every count a slot allows reaches the run: empty, each size up to the maximum, and each of several accepted types", async () => {
+    const TYPES = ["@example/made-up-notes-artifact", "@example/made-up-links-artifact"];
+    const flow = flowOf([], [{ ...slotOf("pool", TYPES, "accumulate", 4), selectionMode: "interactive" }]);
+    const r = await selectionFindings(MADE_UP, flow);
+    // Three runs (each type alone, then both types in reach) over a slot of zero to four, five artifacts in
+    // reach per type: the empty choice, four singles, and at sizes two, three and four a first subset and a
+    // reversed last subset: 1 + 4 + 3 * 2 = 11 choices per run.
+    expect(r.slots).toBe(1);
+    expect(r.choices).toBe(3 * 11);
+    expect(r.findings).toEqual([]);
+  });
+
+  it("(d) two slots of one kind, the first accumulating, leave the second nothing to choose and are a finding", async () => {
+    const flow = flowOf([], [
+      { ...slotOf("first", "@example/made-up-notes-artifact", "accumulate", 3), selectionMode: "interactive" },
+      { ...slotOf("second", "@example/made-up-notes-artifact", "override"), selectionMode: "interactive" },
+    ]);
+    const r = await selectionFindings(MADE_UP, flow);
+    expect(r.findings).toEqual([
+      `${MADE_UP}: slot second (@example/made-up-notes-artifact): the screen offers the person nothing to choose though 4 artifact(s) of its kind are in reach`,
+    ]);
+  });
+
+  it("(d) a choice the run does not take is a finding", async () => {
+    // The world moves between the screen and the person's answer (the artifact the screen showed is
+    // gone from the project): the finalize refuses the drifted allocation, so the choice does not reach the run.
+    const flow = flowOf([], [{ ...slotOf("voice", "@example/made-up-voice-artifact", "override", 1), selectionMode: "interactive" }]);
+    const r = await selectionFindings(MADE_UP, flow, () => {
+      contextState.world = contextState.world.filter((a) => a.id !== "in-project-@example/made-up-voice-artifact-1");
+    });
+    // The empty choice (the slot allows zero) and the one ref: the world moved under both.
+    expect(r.choices).toBe(2);
+    expect(r.findings).toEqual([
+      `${MADE_UP}: slot voice (@example/made-up-voice-artifact): a person's choice of nothing does not reach the run (409 allocation_drift)`,
+      `${MADE_UP}: slot voice (@example/made-up-voice-artifact): a person's choice of in-project-@example/made-up-voice-artifact-1 does not reach the run (409 allocation_drift)`,
+    ]);
+  });
+
+  it("(e) a waived review opens no gate for an output of an agent that declares a lifecycle, under a run elevation, and a review not waived does", () => {
+    const pkg = {
+      name: MADE_UP,
+      cinatra: {
+        kind: "agent",
+        produces: [{ extension: "@example/made-up-notes-artifact", objectTypeId: "@example/made-up-notes-artifact:note" }],
+        lifecycle: { producedTypes: ["@example/made-up-voice-artifact:voice"], repairCapable: true },
+      },
+    };
+    savedRules = [];
+    const notWaived = reviewWaiverFindings(MADE_UP, pkg);
+    expect(notWaived.types).toBe(2);
+    // Without the waiver the core default opens a review for an agent's output, so the check can fail.
+    expect(notWaived.findings.length).toBeGreaterThan(0);
+    waiveReview();
+    const waived = reviewWaiverFindings(MADE_UP, pkg);
+    expect(waived.events).toBe(2 * DESTINATION_CLASSES.length * LIFECYCLE_ORIGIN_KINDS.length * CONTINUATION_MODES.length * ELEVATIONS.length);
+    expect(waived.findings).toEqual([]);
+  });
+
+  it("(e) a waiver for another artifact type leaves this type's review in place", () => {
+    const pkg = { name: MADE_UP, cinatra: { kind: "agent", produces: [{ objectTypeId: "@example/made-up-notes-artifact:note" }] } };
+    savedRules = [];
+    const parsed = parsePolicyBoundInput({
+      checkpoint: "review",
+      artifactType: "@example/made-up-voice-artifact:voice",
+      destinationClass: "none",
+      originKind: "agent_produced",
+      bound: "forbidden",
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    savedRules.push(parsed.value);
+    const r = reviewWaiverFindings(MADE_UP, pkg);
+    expect(r.findings).toContain(
+      `${MADE_UP}: a @example/made-up-notes-artifact:note output (none, agent_produced, checkpointed, no run elevation) opens a review the person waived (core default fires review)`,
+    );
+    savedRules = [];
+  });
+
+  // red-first-pin: (e) a review the flow itself declares: waived, the step passes with no human gate; not waived, it stops for the review
+  it("(e) a review the flow itself declares: waived, the step passes with no human gate; not waived, it stops for the review", () => {
+    const pkg = {
+      name: MADE_UP,
+      cinatra: {
+        kind: "agent",
+        produces: [{ extension: "@example/made-up-notes-artifact", objectTypeId: "@example/made-up-notes-artifact:note" }],
+        lifecycle: { producedTypes: ["@example/made-up-voice-artifact:voice"] },
+      },
+    };
+    // Two steps that are not review steps: a model step, and an input step with no marker.
+    const flow = flowOf([
+      modelStep("write"),
+      { component_type: "InputMessageNode", id: "ask", name: "ask", inputs: [{ title: "notes" }], metadata: { cinatra: {} } },
+      declaredReviewStep("review-notes", "notes"),
+    ]);
+    expect(declaredReviewSteps(flow)).toEqual([{ id: "review-notes", targetsInput: "notes" }]);
+
+    // Not waived: the same step stops for the review, with the targets it names pinned.
+    savedRules = [];
+    const notWaived = declaredReviewFindings(MADE_UP, pkg, flow);
+    expect(notWaived.steps).toBe(1);
+    expect(notWaived.decisions).toBe(3);
+    // Without the waiver the core default opens the review, so the check can fail.
+    expect(notWaived.findings).toHaveLength(notWaived.decisions);
+    const stopped = declaredReviewDecision("@example/made-up-notes-artifact:note", compiledLifecycle(pkg));
+    expect(stopped).toMatchObject({ review: true, targets: DECLARED_TARGETS });
+    expect(passesWithNoHumanGate(stopped)).toBe(false);
+
+    // Waived on the review policy screen: the step passes, for every type the agent produces and any other.
+    waiveReview();
+    const waived = declaredReviewFindings(MADE_UP, pkg, flow);
+    const passed = declaredReviewDecision("@example/made-up-notes-artifact:note", compiledLifecycle(pkg));
+    savedRules = [];
+    expect(waived.decisions).toBe(3);
+    expect(waived.findings).toEqual([]);
+    expect(passed).toMatchObject({ review: false, waived: true });
+    expect(passesWithNoHumanGate(passed)).toBe(true);
+  });
+
+  // red-first-pin: (e) a waiver for another artifact type leaves a declared review step stopping for the review
+  it("(e) a waiver for another artifact type leaves a declared review step stopping for the review", () => {
+    const pkg = { name: MADE_UP, cinatra: { kind: "agent", produces: [{ objectTypeId: "@example/made-up-notes-artifact:note" }] } };
+    const flow = flowOf([declaredReviewStep("review-notes", "notes")]);
+    savedRules = [];
+    const parsed = parsePolicyBoundInput({
+      checkpoint: "review",
+      artifactType: "@example/made-up-voice-artifact:voice",
+      destinationClass: "none",
+      originKind: "agent_produced",
+      bound: "forbidden",
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    savedRules.push(parsed.value);
+    const r = declaredReviewFindings(MADE_UP, pkg, flow);
+    const stopped = declaredReviewDecision("@example/made-up-notes-artifact:note", compiledLifecycle(pkg));
+    savedRules = [];
+    expect(stopped).toMatchObject({ review: true, targets: DECLARED_TARGETS });
+    expect(r.findings).toContain(
+      `${MADE_UP}: ${FLOW_REL} review-notes: a @example/made-up-notes-artifact:note the step names (notes) stops for a review the person waived (core default fires review)`,
+    );
   });
 });
 
 // --- the pinned fleet -------------------------------------------------------
-type PinnedAgent = { name: string; flow: unknown; served: Served };
-function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; withoutFlow: string[] } {
+type PinnedAgent = { name: string; pkg: unknown; flow: unknown; served: Served };
+/** An agent pack without a flow (a config-only assistant): only its package.json is read, by (e). */
+type ConfigOnlyAgent = { name: string; pkg: unknown };
+/** How a pinned pack is read: not an agent, an agent pack without a flow (config-only), or an agent with a flow. */
+function classifyPack(pkg: { cinatra?: { kind?: string } } | null | undefined, hasFlow: boolean): "not-agent" | "config-only" | "with-flow" {
+  if (pkg?.cinatra?.kind !== "agent") return "not-agent";
+  return hasFlow ? "with-flow" : "config-only";
+}
+function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; configOnly: ConfigOnlyAgent[] } {
   expect(existsSync(path.join(REPO_ROOT, "extensions")), "run `node scripts/ci/sync-dev-extensions.mjs --pinned` first").toBe(true);
   const required = new Set<string>(
     (JSON.parse(readFileSync(path.join(REPO_ROOT, REQUIRED_LOCK), "utf8")).packages ?? []).map(
@@ -533,7 +1181,7 @@ function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; without
   );
   const agents: PinnedAgent[] = [];
   const notRead: string[] = [];
-  const withoutFlow: string[] = [];
+  const configOnly: ConfigOnlyAgent[] = [];
   const read: Array<{ name: string; pkg: { cinatra?: { kind?: string } }; flow: unknown }> = [];
   for (const { name, sha } of pinnedPacks(REPO_ROOT) as Array<{ name: string; sha: string }>) {
     if (!existsSync(path.join(REPO_ROOT, "extensions", name.slice(1)))) {
@@ -544,13 +1192,14 @@ function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; without
     const { dir, rel } = packCheckout(REPO_ROOT, name, sha);
     const entries = new Map((packFiles(dir, sha, rel) as Array<{ rel: string; mode: string }>).map((e) => [e.rel, e]));
     const pkg = readPinnedJson(dir, sha, entries.get("package.json"), `${rel}/package.json`) as { cinatra?: { kind?: string } };
-    if (pkg?.cinatra?.kind !== "agent") {
+    const flowEntry = entries.get(FLOW_REL);
+    const packClass = classifyPack(pkg, flowEntry !== undefined);
+    if (packClass === "not-agent") {
       read.push({ name, pkg, flow: null });
       continue;
     }
-    const flowEntry = entries.get(FLOW_REL);
-    if (!flowEntry) {
-      withoutFlow.push(name);
+    if (packClass === "config-only" || !flowEntry) {
+      configOnly.push({ name, pkg });
       continue;
     }
     read.push({ name, pkg, flow: readPinnedJson(dir, sha, flowEntry, `${rel}/${FLOW_REL}`) });
@@ -566,9 +1215,9 @@ function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; without
     const declared = declaredDependencies(p.name, p.pkg);
     const served: Served = (tool) =>
       judgeTool({ kind: "model", tool, reason: undefined }, { passthrough: new Set(), coreMcp, declared, connectors, builtinKinds: new Set() }) === null;
-    agents.push({ name: p.name, flow: p.flow, served });
+    agents.push({ name: p.name, pkg: p.pkg, flow: p.flow, served });
   }
-  return { agents, notRead, withoutFlow };
+  return { agents, notRead, configOnly };
 }
 
 describe("every pinned agent: what a person sets on the scope assignment screen reaches its runs", () => {
@@ -580,6 +1229,37 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
 
   it("reads the pinned agents and their flows", () => {
     expect(fleet.agents.length).toBeGreaterThan(0);
+  });
+
+  it("a config-only assistant is read by (e), not dropped", () => {
+    // Every pinned agent is read either with its flow or, without one, from its package.json alone.
+    for (const { name, pkg } of fleet.configOnly) expect((pkg as { cinatra?: { kind?: string } }).cinatra?.kind, name).toBe("agent");
+    // With only the required extensions present no pinned agent may be config-only, so the reading is proved
+    // on a made-up one: a pack of a package.json alone, classified as a pinned pack is and read by (e) as
+    // a pinned config-only agent is.
+    const madeUpName = "@example/made-up-config-only-agent";
+    const pkg = JSON.parse(
+      JSON.stringify({
+        name: madeUpName,
+        cinatra: {
+          kind: "agent",
+          produces: [{ extension: "@example/made-up-notes-artifact", objectTypeId: "@example/made-up-notes-artifact:note" }],
+          lifecycle: { producedTypes: ["@example/made-up-voice-artifact:voice"] },
+        },
+      }),
+    ) as { cinatra?: { kind?: string } };
+    expect(classifyPack(pkg, false)).toBe("config-only");
+    savedRules = [];
+    const notWaived = reviewWaiverFindings(madeUpName, pkg);
+    expect(notWaived.types).toBe(2);
+    // Without the waiver the core default opens a review for its output, so the check can fail.
+    expect(notWaived.findings.length).toBeGreaterThan(0);
+    waiveReview();
+    const waived = reviewWaiverFindings(madeUpName, pkg);
+    savedRules = [];
+    expect(waived.types).toBe(2);
+    expect(waived.events).toBe(2 * DESTINATION_CLASSES.length * LIFECYCLE_ORIGIN_KINDS.length * CONTINUATION_MODES.length * ELEVATIONS.length);
+    expect(waived.findings).toEqual([]);
   });
 
   it("(a) a skill assigned at any scope reaches every model step of every pinned agent, on every delivery way", async () => {
@@ -609,4 +1289,73 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     if (fleet.notRead.length === 0) expect(slots).toBeGreaterThan(0);
     expect(findings).toEqual([]);
   }, 600_000);
+
+  it("(c) the skills chosen at run start reach every model step of every pinned agent, on every delivery way", async () => {
+    const findings: string[] = [];
+    let steps = 0;
+    for (const { name, flow, served } of fleet.agents) {
+      const r = await skillFindings(name, flow, served, CHOSEN_SETTING);
+      findings.push(...r.findings);
+      steps += r.steps;
+    }
+    console.info(`[lifecycle-settings] (c) ${fleet.agents.length} pinned agents, ${steps} model steps, ${WAYS.length} delivery ways each`);
+    if (fleet.notRead.length === 0) expect(steps).toBeGreaterThan(0);
+    expect(findings).toEqual([]);
+  }, 600_000);
+
+  it("(d) the context a person selects for a run reaches the run, for every slot of every pinned agent that asks a person", async () => {
+    const findings: string[] = [];
+    let slots = 0;
+    let choices = 0;
+    for (const { name, flow } of fleet.agents) {
+      const r = await selectionFindings(name, flow);
+      findings.push(...r.findings);
+      slots += r.slots;
+      choices += r.choices;
+    }
+    console.info(`[lifecycle-settings] (d) ${slots} slots that ask a person, ${choices} choices`);
+    if (fleet.notRead.length === 0) expect(choices).toBeGreaterThan(0);
+    expect(findings).toEqual([]);
+  }, 600_000);
+
+  it("(e) a waived review opens no gate for any output of any pinned agent", () => {
+    waiveReview();
+    const findings: string[] = [];
+    let types = 0;
+    let events = 0;
+    // Every pinned agent, a config-only assistant (no flow) included.
+    for (const { name, pkg } of [...fleet.agents, ...fleet.configOnly]) {
+      const r = reviewWaiverFindings(name, pkg);
+      findings.push(...r.findings);
+      types += r.types;
+      events += r.events;
+    }
+    savedRules = [];
+    console.info(`[lifecycle-settings] (e) ${fleet.agents.length} agents with a flow and ${fleet.configOnly.length} config-only, ${types} produced types, ${events} produced outputs`);
+    if (fleet.notRead.length === 0) expect(events).toBeGreaterThan(0);
+    expect(findings).toEqual([]);
+  });
+
+  // red-first-pin: (e) a waived review passes every review step the flow of any pinned agent declares
+  it("(e) a waived review passes every review step the flow of any pinned agent declares", () => {
+    waiveReview();
+    const findings: string[] = [];
+    let steps = 0;
+    let decisions = 0;
+    for (const { name, pkg, flow } of fleet.agents) {
+      const r = declaredReviewFindings(name, pkg, flow);
+      findings.push(...r.findings);
+      steps += r.steps;
+      decisions += r.decisions;
+    }
+    savedRules = [];
+    console.info(`[lifecycle-settings] (e) ${steps} declared review steps, ${decisions} declared decisions`);
+    // Refuse to pass vacuously: with every pinned pack read, the fleet declares review steps (8 today), and each one is decided
+    // for at least one type, so an empty `findings` means the steps passed and not that none were read.
+    if (fleet.notRead.length === 0) {
+      expect(steps).toBeGreaterThan(0);
+      expect(decisions).toBeGreaterThanOrEqual(steps);
+    }
+    expect(findings).toEqual([]);
+  });
 });

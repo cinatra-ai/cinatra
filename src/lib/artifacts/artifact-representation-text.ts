@@ -12,6 +12,7 @@ import "server-only";
 
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { getArtifact } from "./artifact-service";
+import { isJsonDocumentMime } from "./artifact-content-channel";
 
 /** "the text of a representation up to a cap" — the cap. */
 export const EXTENSION_ARTIFACT_CONTENT_MAX_BYTES = 256 * 1024;
@@ -19,6 +20,16 @@ export const EXTENSION_ARTIFACT_CONTENT_MAX_BYTES = 256 * 1024;
 /** The forms a content read is admitted for: text, and nothing else. */
 export const EXTENSION_ARTIFACT_TEXT_MIME_RE =
   /^(text\/|application\/(json|xml|x-ndjson|yaml|x-yaml)\b)/i;
+
+/**
+ * Whether a content read is admitted for this mime: the text forms above, and
+ * every JSON document form, `application/<x>+json` included (cinatra#6285
+ * follow-up). An artifact extension that stores JSON declares such a type, and
+ * its agents read it here like `application/json`.
+ */
+export function isExtensionArtifactTextMime(mime: string): boolean {
+  return EXTENSION_ARTIFACT_TEXT_MIME_RE.test(mime) || isJsonDocumentMime(mime);
+}
 
 export class ArtifactContentRefusal extends Error {
   readonly reason: string;
@@ -95,7 +106,7 @@ export async function readArtifactRepresentationText(input: {
       `artifact_content_read: representation ${revisionId} of ${request.artifactId} does not resolve`,
     );
   }
-  if (!EXTENSION_ARTIFACT_TEXT_MIME_RE.test(resolved.mime)) {
+  if (!isExtensionArtifactTextMime(resolved.mime)) {
     throw new ArtifactContentRefusal(
       "not-text",
       `artifact_content_read: ${resolved.mime} is not a text representation — the tool admits ` +

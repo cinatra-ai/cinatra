@@ -601,6 +601,10 @@ function checkFsAndEnvBans(pkg, relFiles) {
 //     in package.json, or metadata.cinatra.produces in cinatra/oas.json) and
 //     `border.connector-claims-artifact` (a cinatra.artifact block: objectTypes
 //     is a claimed object type, ui a registered artifact display).
+//   class 4 (manifest, cinatra#4529): `border.connector-requests-artifact-writing-port`
+//     (cinatra.requestedHostPorts names a port of ARTIFACT_WRITING_HOST_PORTS,
+//     derived from the SDK; the host grants a port only when the manifest
+//     requests it, so a connector without the request cannot call it).
 //   class 5 (source): `border.connector-creates-artifact`, one finding per
 //     (file, road) whose comment-stripped text names a road of
 //     ARTIFACT_CREATING_ROADS (derived from the SDK) as a whole token. Findings
@@ -615,9 +619,9 @@ function checkFsAndEnvBans(pkg, relFiles) {
 //
 // WHAT THESE RULES CANNOT SEE: a road id assembled at run time or passed in a
 // variable; a road reached through another package the connector depends on;
-// an object written through the objects port with an artifact type; and a
-// creating road the application adds without declaring it in
-// ARTIFACT_CREATING_ROADS.
+// a creating road the application adds without declaring it in
+// ARTIFACT_CREATING_ROADS; and a writing port the SDK adds without declaring it
+// in ARTIFACT_WRITING_HOST_PORTS.
 // ---------------------------------------------------------------------------
 
 function escapeRegExp(s) {
