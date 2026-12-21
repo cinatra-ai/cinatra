@@ -1,8 +1,10 @@
 // Tests for the toolbar design-system gate.
 //
 // Contract lives in scripts/audit/toolbar-tokens.mjs:
-//   1. token drift — spec ground values pinned in the light blocks of both
-//      token homes;
+//   1. token drift: spec ground values pinned in the retro light block of the
+//      token home, found by the pack scope the application sets;
+//   1b. pack readings: the three tokens of each pack and mode, recorded in
+//      scripts/audit/toolbar-tokens.recorded.json (cinatra#4728);
 //   2. non-canonical toolbars — role="toolbar" outside the canonical
 //      component (allowlist mechanism, comment-stripped scan, tests skipped);
 //   3. ground-hex leaks — spec hexes hardcoded outside the token files.
@@ -23,6 +25,17 @@ import {
   scanRoleToolbar,
   scanGroundHexes,
   runGate,
+  PACK_SCOPES,
+  RECORDED_REL,
+  TOKEN_HOME_REL,
+  splitSelectorList,
+  readRules,
+  declaredValue,
+  readPackReadings,
+  compareReadings,
+  checkRetroLightReading,
+  formatReadings,
+  recordDocument,
 } from "../toolbar-tokens.mjs";
 import * as toolbarGate from "../toolbar-tokens.mjs";
 import {
@@ -44,6 +57,7 @@ describe("toolbar-tokens — live smoke", () => {
   it("the working tree passes the gate", async () => {
     const findings = await runGate(REPO_ROOT);
     expect(findings.drift).toEqual([]);
+    expect(findings.packs).toEqual([]);
     expect(findings.role).toEqual([]);
     expect(findings.hex).toEqual([]);
   });
@@ -214,6 +228,149 @@ describe("extractBlocks", () => {
     const css = `:root[data-theme="retro"]:not([data-mode="dark"]),\n[data-theme="retro"] [data-mode="light"],\n.cinatra { --a: 1; }\n.dark .cinatra { --b: 2; }`;
     const blocks = extractBlocks(css, [".cinatra"]);
     expect(blocks.get(".cinatra")).toEqual([" --a: 1; "]);
+  });
+
+  it("reads a selector at any place of a selector list, the first one too (cinatra#4728)", () => {
+    const css = `:root[data-theme="retro"]:not([data-mode="dark"]),\n.cinatra { --a: 1; }\n:root[data-theme="retro"] .x { --b: 2; }`;
+    const blocks = extractBlocks(css, [':root[data-theme="retro"]:not([data-mode="dark"])']);
+    expect(blocks.get(':root[data-theme="retro"]:not([data-mode="dark"])')).toEqual([" --a: 1; "]);
+  });
+
+  it("reads a rule inside a group rule", () => {
+    const blocks = extractBlocks(`@media (min-width: 1px) {\n  :root { --a: 1; }\n}`, [":root"]);
+    expect(blocks.get(":root")).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Pack scopes and readings (cinatra#4728)
+
+describe("splitSelectorList and readRules", () => {
+  it("splits only at commas outside parentheses, brackets and quotes", () => {
+    expect(splitSelectorList(`:is(.a, .b) .c,\n  [x="1,2"],  .d`)).toEqual([":is(.a, .b) .c", '[x="1,2"]', ".d"]);
+  });
+
+  it("reads each style rule with its selector list and body", () => {
+    const rules = readRules(`/* c { } */ .a, .b { --x: 1; }\n.c { --y: 2; }`);
+    expect(rules.map((r) => r.selectors)).toEqual([[".a", ".b"], [".c"]]);
+  });
+
+  it("reads the last declaration of a property, never a longer name that ends with it", () => {
+    expect(declaredValue(" --foo-toolbar: 1; --toolbar: 2; --toolbar: 3; ", "--toolbar")).toBe("3");
+    expect(declaredValue(" --foo-toolbar: 1; ", "--toolbar")).toBeUndefined();
+  });
+});
+
+const packCss = ({ neutralLight = PACK_SCOPES.neutral.light } = {}) =>
+  [
+    `:root { --radius: 4px; --muted: #010101; }`,
+    `${PACK_SCOPES.retro.light.join(",\n")},\n.cinatra {\n${SPEC_DECLS}\n}`,
+    `${PACK_SCOPES.retro.dark.join(",\n")},\n.dark {\n  --muted: #222222;\n  --surface-muted: var(--muted);\n  --toolbar: var(--surface-muted);\n  --toolbar-l2: color-mix(in oklab, var(--toolbar) 72%, black);\n  --toolbar-l3: #333333;\n}`,
+    `${neutralLight.join(",\n")} {\n  --toolbar: var(--muted);\n  --toolbar-l2: #444444;\n  --toolbar-l3: #555555;\n}`,
+    `${PACK_SCOPES.neutral.dark.join(",\n")} {\n  --toolbar: #666666;\n  --toolbar-l2: #777777;\n  --toolbar-l3: #888888;\n}`,
+  ].join("\n");
+
+describe("readPackReadings", () => {
+  it("reads both packs in both modes and follows a var() alias in the block, else in :root", () => {
+    const { readings, findings } = readPackReadings(packCss(), "f.css");
+    expect(findings).toEqual([]);
+    expect(Object.keys(readings)).toEqual(["retro", "neutral"]);
+    expect(Object.keys(readings.retro)).toEqual(["light", "dark"]);
+    expect(Object.keys(readings.neutral)).toEqual(["light", "dark"]);
+    expect(readings.retro.light["--toolbar"]).toEqual({ declared: "#dcddd5", resolved: "#dcddd5" });
+    expect(readings.retro.dark["--toolbar"]).toEqual({ declared: "var(--surface-muted)", resolved: "#222222" });
+    expect(readings.retro.dark["--toolbar-l2"].resolved).toBe("color-mix(in oklab, var(--toolbar) 72%, black)");
+    expect(readings.neutral.light["--toolbar"]).toEqual({ declared: "var(--muted)", resolved: "#010101" });
+    expect(readings.neutral.dark["--toolbar-l3"].declared).toBe("#888888");
+  });
+
+  it("does not read a pack block by the legacy class alone", () => {
+    const css = `.cinatra {\n${SPEC_DECLS}\n}\n${PACK_SCOPES.neutral.light.join(",")} { --toolbar: #1; --toolbar-l2: #2; --toolbar-l3: #3; }`;
+    const { findings } = readPackReadings(css, "f.css");
+    expect(findings.map((f) => f.message)).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^retro light: no block lists all of/)]),
+    );
+  });
+
+  it("fails a default-pack block that has lost the catch-all selector", () => {
+    const { findings } = readPackReadings(packCss({ neutralLight: [PACK_SCOPES.neutral.light[0]] }), "f.css");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].message).toMatch(/^neutral light: no block lists all of/);
+    expect(findings[0].message).toContain(':root:not([data-theme="retro"]):not([data-mode="dark"])');
+  });
+
+  it("names a token the block does not declare", () => {
+    const css = packCss().replace("  --toolbar-l3: #888888;\n", "");
+    const { findings } = readPackReadings(css, "f.css");
+    expect(findings).toEqual([{ file: "f.css", token: "--toolbar-l3", message: "neutral dark: the block does not declare --toolbar-l3" }]);
+  });
+
+  it("formats one report line per pack and mode", () => {
+    const lines = formatReadings(readPackReadings(packCss(), "f.css").readings);
+    expect(lines).toHaveLength(4);
+    expect(lines[1]).toContain("retro dark: --toolbar var(--surface-muted) = #222222");
+  });
+});
+
+describe("compareReadings and checkRetroLightReading", () => {
+  const { readings } = readPackReadings(packCss(), "f.css");
+
+  it("passes readings that equal the record", () => {
+    expect(compareReadings(readings, recordDocument(readings))).toEqual([]);
+  });
+
+  it("flags a changed, a new and a lost reading", () => {
+    const recorded = structuredClone(recordDocument(readings));
+    recorded.readings.neutral.dark["--toolbar"].declared = "#000000";
+    recorded.readings.neutral.dark["--toolbar"].resolved = "#000000";
+    delete recorded.readings.retro.light["--toolbar-l3"];
+    recorded.readings.retro.light["--toolbar-l4"] = { declared: "#1", resolved: "#1" };
+    const messages = compareReadings(readings, recorded).map((f) => f.message);
+    expect(messages).toEqual(
+      expect.arrayContaining([
+        "neutral dark --toolbar: reads #666666, recorded #000000",
+        "retro light --toolbar-l3: reads #e9eae2, recorded (none)",
+        "retro light --toolbar-l4: reads (none), recorded #1",
+      ]),
+    );
+    expect(messages).toHaveLength(3);
+  });
+
+  it("holds the retro light reading to the spec values", () => {
+    expect(checkRetroLightReading(readings)).toEqual([]);
+    const drifted = readPackReadings(packCss().replace("--toolbar: #dcddd5", "--toolbar: #dcddd6"), "f.css").readings;
+    expect(checkRetroLightReading(drifted).map((f) => f.token)).toEqual(["--toolbar"]);
+  });
+});
+
+describe("toolbar-tokens: the live pack readings (cinatra#4728)", () => {
+  it("the gate keys on the pack scopes, not on the legacy `.cinatra` class", () => {
+    expect(TOKEN_FILES[TOKEN_HOME_REL]).toEqual([':root[data-theme="retro"]:not([data-mode="dark"])']);
+    for (const selectors of Object.values(TOKEN_FILES)) expect(selectors).not.toContain(".cinatra");
+    for (const modes of Object.values(PACK_SCOPES)) {
+      for (const selectors of Object.values(modes)) {
+        expect(selectors.some((s) => /\.cinatra|\.dark/.test(s))).toBe(false);
+      }
+    }
+  });
+
+  it("the token home has a reading for both packs in both modes, equal to the record", () => {
+    const { readings, findings } = readPackReadings(readFileSync(resolve(REPO_ROOT, TOKEN_HOME_REL), "utf8"));
+    expect(findings).toEqual([]);
+    const recorded = JSON.parse(readFileSync(resolve(REPO_ROOT, RECORDED_REL), "utf8"));
+    expect(compareReadings(readings, recorded)).toEqual([]);
+    for (const pack of ["retro", "neutral"]) {
+      for (const mode of ["light", "dark"]) {
+        expect(Object.keys(readings[pack][mode]), `${pack} ${mode}`).toEqual(Object.keys(SPEC_TOOLBAR_TOKENS));
+      }
+    }
+  });
+
+  it("the retro light reading is the spec, as before the pack scopes", () => {
+    const { readings } = readPackReadings(readFileSync(resolve(REPO_ROOT, TOKEN_HOME_REL), "utf8"));
+    for (const [token, value] of Object.entries(SPEC_TOOLBAR_TOKENS)) {
+      expect(readings.retro.light[token]).toEqual({ declared: value, resolved: value });
+    }
   });
 });
 
