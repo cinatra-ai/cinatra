@@ -139,8 +139,8 @@ describe("BrandingSlot", () => {
     );
     expect(container.querySelector('img[data-branding-mode="light"]')).toBeNull();
     expect(container.querySelector('img[data-branding-mode="dark"]')!.getAttribute("src")).toBe("/mark-dark.svg");
-    const name = [...container.querySelectorAll("span")].find((node) => node.textContent === "Nordlicht")!;
-    expect(name.getAttribute("data-branding-mode")).toBe("light");
+    const name = container.querySelector('span[data-branding-mode="light"]')!;
+    expect(name.textContent).toBe("Nordlicht");
   });
 
   it("globals.css shows the logo of the mode, in the scope of the dark variant", () => {
