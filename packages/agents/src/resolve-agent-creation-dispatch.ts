@@ -8,7 +8,10 @@
  * Standing invariants honoured:
  *   1. INACTIVE pin -> provider openai with the operator-configured OpenAI
  *      default model (openai_connection.defaultModel), falling back to the
- *      canonical DEFAULT_OPENAI_MODEL_ID ("gpt-5.5") — never base gpt-5.
+ *      default model the provider's ACTIVE connector declares
+ *      (`models.default` of its activated declaration, cinatra#5115) — never
+ *      base gpt-5, and never a model id core keeps itself. With neither, no
+ *      model is passed and the provider adapter applies its own default.
  *   2. ACTIVE pin -> admin-configured provider/model. Anthropic ALWAYS routes
  *      via the skill-aware path (SkillDeliveryAdapter container.skills) - never
  *      function tools. The dispatch site also refuses to fire when provider
@@ -24,11 +27,12 @@
 
 import "server-only";
 
-// Canonical OpenAI fallback model id — same package, no circular import. Used
-// as the last-resort default when the inactive-pin path cannot read the
-// operator-configured openai_connection.defaultModel (e.g. DB unavailable), so
-// dispatch NEVER falls through to base gpt-5.
-import { DEFAULT_OPENAI_MODEL_ID } from "./llm-provider-policy";
+// The default model the provider's active connector declares — same package,
+// no circular import. Used when the inactive-pin path has no
+// operator-configured openai_connection.defaultModel (unset, or the DB is
+// unavailable), so dispatch NEVER falls through to base gpt-5 (cinatra#5115:
+// core keeps no default model id of its own).
+import { defaultModelIdFor } from "./llm-provider-policy";
 
 // ---------------------------------------------------------------------------
 // Sentinel error classes
@@ -65,7 +69,9 @@ export class AgentCreationDispatchAbortError extends Error {
 
 export type ResolvedAgentCreationDispatch = {
   provider: "openai" | "anthropic" | "gemini";
-  model: string;
+  /** Undefined only on the inactive-pin path when no model is saved and no
+   *  active connector declares one: the provider adapter's own default applies. */
+  model: string | undefined;
   /** True => caller routes via `runSkillAwareDeterministicLlmTask`. */
   useSkillAware: boolean;
 };
@@ -76,9 +82,10 @@ const VALID_PROVIDERS: ReadonlySet<string> = new Set(["openai", "anthropic", "ge
  * Resolve the agent-creation LLM dispatch parameters.
  *
  *   - When `isAgentCreationPinActive()` returns false, returns provider openai
- *     with the operator-configured OpenAI default model (or the canonical
- *     `DEFAULT_OPENAI_MODEL_ID` fallback) and `useSkillAware` mirroring the
- *     caller hint.
+ *     with the operator-configured OpenAI default model (or the default model
+ *     the provider's active connector declares) and `useSkillAware` mirroring
+ *     the caller hint. With neither, `model` is undefined and the provider
+ *     adapter applies its own default.
  *
  *   - When ACTIVE, reads `agent_creation_llm_provider` +
  *     `agent_creation_model`. Returns those values; for Anthropic,
@@ -115,20 +122,22 @@ export async function resolveAgentCreationDispatch(input: {
     // returns false unconditionally). Provider stays openai, but the MODEL
     // honors the operator-configured OpenAI default
     // (`cinatra.metadata openai_connection.defaultModel`, set via /setup/model +
-    // /configuration/llm). `readOpenAIConnectionFromDatabase` resolves that
-    // stored value and itself falls back to the canonical
-    // `DEFAULT_OPENAI_MODEL_ID` ("gpt-5.5") when unset.
+    // /configuration/llm). `readOpenAIConnectionFromDatabase` returns that
+    // stored value, or none when unset.
     //
     // The read can throw if the DB is unavailable (this path previously read
     // no config and never threw); a throw must still NOT fall through to base
-    // gpt-5, so we catch and use the canonical default. Either way the model is
-    // the operator-configured value or "gpt-5.5" — never base gpt-5.
-    let model: string;
+    // gpt-5. With no stored value the model is the default the provider's
+    // ACTIVE connector declares (cinatra#5115); core keeps no model id of its
+    // own. With neither, no model is passed and the provider adapter applies
+    // its own default.
+    let stored: string | undefined;
     try {
-      model = readOpenAIConnectionFromDatabase().defaultModel;
+      stored = readOpenAIConnectionFromDatabase().defaultModel;
     } catch {
-      model = DEFAULT_OPENAI_MODEL_ID;
+      stored = undefined;
     }
+    const model = stored || defaultModelIdFor("openai");
     return {
       provider: "openai",
       model,

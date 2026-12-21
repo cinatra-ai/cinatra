@@ -4254,16 +4254,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "packages/agents/src/index.ts::export DEFAULT_OPENAI_MODEL_ID carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/agents/src/llm-provider-policy.ts::export DEFAULT_OPENAI_MODEL_ID carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "packages/agents/src/upload-repository-link-form.tsx::export ImportPackageFromGitHubForm carries github",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
     },
