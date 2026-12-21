@@ -77,8 +77,11 @@ const PARITY_TABLE: ReadonlyArray<
   // (cinatra#1625) — now the ExtensionFieldRenderer wrapper at priority 100,
   // still context-gated. Asserted in the gmail-sender migrated block below (it needs
   // GMAIL_CONTEXT, so it is not in this context-free frozen table).
-  ["@cinatra-ai/email-outreach-agent:list-picker", ListPickerRenderer as never, 90],
-  ["list-picker", ListPickerRenderer as never, 90],
+  // The outreach agent's `:list-picker` binding (and the bare `list-picker` alias) LEFT the
+  // table with the email artifact package's pin of c41b8292 (cinatra#3828): the list step is
+  // a declared choice the application draws. The kind stays in the host table; the retirement
+  // case and the runtime-path case below pin that the ids resolve to nothing at this pin and
+  // that an older pack installed at runtime still gets the host's list picker at priority 90.
   ["@cinatra-ai/context-selection-agent:context-selector", ContextSelectorRenderer as never, 90],
   ["context-selector", ContextSelectorRenderer as never, 90],
   // MIGRATED field-renderer COMPONENTS (cinatra#1625 S8/M3): list-curator's
@@ -186,30 +189,11 @@ describe("resolution parity with the retired hand map", () => {
   it.each([
     ["@cinatra-ai/list-curator-agent:scrape-schema-review", 90],
     ["@cinatra-ai/list-curator-agent:final-list-review", 90],
-    // follow-up-cadence relocated into @cinatra-ai/email-artifacts
-    // (cinatra#1625): BOTH scoped ids load the same pack component, priority 90.
-    ["@cinatra-ai/email-follow-up-agent:follow-up-cadence", 90],
-    ["@cinatra-ai/email-drafting-agent:follow-up-cadence", 90],
-    // email-drafts-review gate renderer relocated into
-    // @cinatra-ai/email-artifacts (cinatra#1959): BOTH agent-namespaced ids load
-    // the same pack component at the pre-cutover priority 80.
-    ["@cinatra-ai/email-drafting-agent:email-drafts-review", 80],
-    ["@cinatra-ai/email-follow-up-agent:email-drafts-review", 80],
-    // campaign-recipients-review non-reviewer gate renderer relocated into
-    // @cinatra-ai/email-artifacts (cinatra#1960): the agent-namespaced id loads the
-    // pack component at the pre-cutover priority 80. The reviewer `:contacts-output`
-    // gate + this agent's own `:output` id keep the host renderer (retain-host).
-    ["@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review", 80],
-    // test-delivery-input relocated into @cinatra-ai/email-artifacts
-    // (cinatra#1958, S8 successor): the pure snapshot->onChange input form is
-    // pack-shipped, priority 80.
-    ["@cinatra-ai/email-test-delivery-agent:input", 80],
-    // send-confirmation SHELL relocated into @cinatra-ai/email-artifacts
-    // (cinatra#1961, S8 successor): both agent-namespaced ids load the same pack
-    // component at the pre-cutover priority 80. Single-family (no reviewer
-    // coupling), so BOTH ids repoint (no host renderer retained).
-    ["@cinatra-ai/email-delivery-agent:output", 80],
-    ["@cinatra-ai/email-delivery-agent:send-confirmation", 80],
+    // The email artifact package's relocated step screens (follow-up-cadence,
+    // email-drafts-review, campaign-recipients-review, test-delivery-input,
+    // send-confirmation, gmail-sender; cinatra#1958 to #1961) left the generated
+    // component map with the pin of c41b8292: no pinned flow names them. They are
+    // asserted gone in the retirement case below.
   ] as const)(
     "migrated field-renderer binding %s resolves to the extension wrapper at the pre-cutover priority",
     (id, priority) => {
@@ -264,31 +248,120 @@ describe("resolution parity with the retired hand map", () => {
     expect(resolveWith(id), id).toBeNull();
   });
 
-  it.each([
-    ["@cinatra-ai/email-outreach-agent:gmail-sender"],
-    // bare unscoped compat alias (stored interrupts) — KEPT (codex Q2).
-    ["gmail-sender"],
-  ])(
-    "migrated gmail-sender binding %s resolves to the extension wrapper at priority 100 WHEN gmail is connected",
-    (xRenderer) => {
-      const entry = resolveWith(xRenderer, GMAIL_CONTEXT);
-      expect(entry, xRenderer).toBeTruthy();
-      expect(entry!.priority, xRenderer).toBe(100);
-      const resolved = entry!.renderer as ComponentType & { displayName?: string };
-      // Both the scoped id and the bare alias resolve to the SAME migrated
-      // binding's wrapper (there is only one gmail-sender binding).
-      expect(resolved.displayName).toBe(
-        "ExtensionFieldRenderer(@cinatra-ai/email-outreach-agent:gmail-sender)",
-      );
+  // cinatra#3828: the email artifact package at c41b8292 ships no step screen and
+  // the agents that named its screens declare no such binding any more (the list
+  // step and the recipients review are declared choices; the send waits on the
+  // publish card). Every id below was a bundled binding at the previous pin; each
+  // is now in no bundled binding and resolves to no renderer. The KINDS stay in the
+  // host's vocabulary for an older version of a pack installed at runtime (the
+  // runtime-path cases below).
+  const RETIRED_EMAIL_SCREEN_IDS = [
+    "@cinatra-ai/email-outreach-agent:list-picker",
+    "list-picker",
+    "@cinatra-ai/email-outreach-agent:gmail-sender",
+    "gmail-sender",
+    "@cinatra-ai/email-follow-up-agent:follow-up-cadence",
+    "@cinatra-ai/email-drafting-agent:follow-up-cadence",
+    "follow-up-cadence",
+    "@cinatra-ai/email-drafting-agent:email-drafts-review",
+    "@cinatra-ai/email-follow-up-agent:email-drafts-review",
+    "email-drafts-review",
+    "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review",
+    "@cinatra-ai/email-test-delivery-agent:input",
+    "test-delivery-input",
+    "@cinatra-ai/email-delivery-agent:output",
+    "@cinatra-ai/email-delivery-agent:send-confirmation",
+    "send-confirmation",
+  ];
+
+  it.each(RETIRED_EMAIL_SCREEN_IDS)(
+    "the retired email step screen id %s has no bundled binding at this pin and resolves to NO custom entry",
+    (id) => {
+      expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.id === id), id).toBe(false);
+      expect(resolveWith(id, GMAIL_CONTEXT), id).toBeNull();
     },
   );
 
-  it("migrated gmail-sender keeps its CONTEXT GATING (no gmail connection => no match)", () => {
+  it("the bundled bindings of the email agents are the recipient selection's `:output` only", () => {
+    expect(
+      GENERATED_FIELD_RENDERER_BINDINGS.filter((b) => /^@cinatra-ai\/email-/.test(b.id)).map((b) => b.id),
+    ).toEqual(GENERATED_FIELD_RENDERER_BINDINGS.filter((b) => b.kind === "campaign-recipients-review").map((b) => b.id));
+    // ... and that one is the recipient selection's result binding, which no step screen of the email packages replaces.
+    expect(GENERATED_FIELD_RENDERER_BINDINGS.filter((b) => b.kind === "campaign-recipients-review")).toHaveLength(1);
+  });
+
+  it.each([
+    "list-picker",
+    "gmail-sender",
+    "follow-up-cadence",
+    "email-drafts-review",
+    "campaign-recipients-review",
+    "test-delivery-input",
+    "send-confirmation",
+  ])("the %s kind stays in the host's vocabulary", (kind) => {
+    expect(KNOWN_FIELD_RENDERER_KINDS).toContain(kind);
+    expect(knownFieldRendererKinds()).toContain(kind);
+  });
+
+  it("an older outreach pack installed at runtime keeps its list step on the host's list picker, mid-run, at priority 90", () => {
+    // The declaration the pack shipped before this pin (version 0.1.10).
+    const id = "@example-org/older-outreach-agent:list-picker";
+    registerFieldRendererBindings([{ id, kind: "list-picker", priority: 90 }]);
+    const entry = resolveWith(id);
+    expect(entry?.renderer).toBe(ListPickerRenderer);
+    expect(entry?.priority).toBe(90);
+    // No manifest flag: the `:list-picker` suffix makes it mid-run, as before.
+    expect(hasMidRunHitlBinding(id)).toBe(false);
+    expect(classifyMidRunHitl(id)).toBe(true);
+  });
+
+  it("an older delivery pack installed at runtime keeps its send-confirmation gate on the floor, with its Continue and held mid-run", () => {
+    // The declaration the pack shipped before this pin: the gate binding flagged
+    // midRunHitl, so the renderer's mount-time onChange can never auto-approve a send.
+    const id = "@example-org/older-delivery-agent:send-confirmation";
+    registerFieldRendererBindings([{ id, kind: "send-confirmation", priority: 80, midRunHitl: true }]);
+    const entry = resolveWith(id);
+    expect(entry?.renderer).toBe(SchemaOnlyFloorRenderer);
+    expect(entry?.drawsOwnSubmit).toBe(true);
+    expect(entry?.priority).toBe(80);
+    expect(hasMidRunHitlBinding(id)).toBe(true);
+    expect(classifyMidRunHitl(id)).toBe(true);
+  });
+
+  it.each([
+    ["follow-up-cadence", 90],
+    ["email-drafts-review", 80],
+    ["test-delivery-input", 80],
+  ] as const)(
+    "an older email pack installed at runtime keeps a %s step on its kind at priority %i",
+    (kind, priority) => {
+      const id = `@example-org/older-email-pack:${kind}`;
+      registerFieldRendererBindings([{ id, kind, priority }]);
+      const entry = resolveWith(id);
+      expect(entry, id).toBeTruthy();
+      expect(entry!.priority, id).toBe(priority);
+    },
+  );
+
+  it("an older email pack's re-entrant gate bindings stay strictly mid-run when the pack flags them (no mount-time auto-approve)", () => {
+    for (const kind of ["email-drafts-review", "campaign-recipients-review"]) {
+      const id = `@example-org/older-email-pack:${kind}-gate`;
+      registerFieldRendererBindings([{ id, kind, priority: 80, midRunHitl: true }]);
+      expect(hasMidRunHitlBinding(id), id).toBe(true);
+      expect(classifyMidRunHitl(id), id).toBe(true);
+    }
+  });
+
+  it("a gmail-sender step of an older pack keeps its CONTEXT GATING (no gmail connection => no match)", () => {
     // The host-owned condition (makeGmailSenderCondition, now in
     // ./gmail-sender-condition) still gates on gmail connected + aliases, so with
     // no gmail the binding does not match and nothing else claims the id.
-    expect(resolveWith("@cinatra-ai/email-outreach-agent:gmail-sender", EMPTY_CONTEXT)).toBeNull();
-    expect(resolveWith("gmail-sender", EMPTY_CONTEXT)).toBeNull();
+    const id = "@example-org/older-outreach-agent:gmail-sender";
+    registerFieldRendererBindings([{ id, kind: "gmail-sender", priority: 100 }]);
+    const gated = resolveWith(id, GMAIL_CONTEXT);
+    expect(gated?.id).toBe(id);
+    expect(gated?.priority).toBe(100);
+    expect(resolveWith(id, EMPTY_CONTEXT)).toBeNull();
   });
 
   it("a sender field that names no renderer is claimed by none, whatever its name (cinatra#5849)", () => {
@@ -304,68 +377,15 @@ describe("resolution parity with the retired hand map", () => {
     expect(fieldRendererRegistry.resolve("plinth", named, GMAIL_CONTEXT as never)?.id).toBe(MADE_UP_SENDER);
   });
 
-  it("migrated follow-up-cadence bare alias still resolves (stored-interrupt compat, KEPT — codex Q2)", () => {
-    // Both cadence bindings load the same pack component, so the bare alias
-    // resolving to whichever registered first is harmless. Assert it resolves to
-    // an ExtensionFieldRenderer wrapper (not null, not a host component) at 90.
-    const entry = resolveWith("follow-up-cadence");
-    expect(entry).toBeTruthy();
-    expect(entry!.priority).toBe(90);
-    const resolved = entry!.renderer as ComponentType & { displayName?: string };
-    expect(resolved.displayName).toMatch(
-      /^ExtensionFieldRenderer\(@cinatra-ai\/email-(follow-up|drafting)-agent:follow-up-cadence\)$/,
-    );
-  });
-
-  it("migrated email-drafts-review bare alias resolves to the pack wrapper (cinatra#1959 hybrid kind)", () => {
-    // email-drafts-review is now a HYBRID kind: the non-reviewer gates are
-    // pack-served (component in the build map) while the reviewer `:output` gates
-    // KEEP the host renderer. The unscoped bare alias resolves map-first to a
-    // pack-served binding's ExtensionFieldRenderer wrapper (whichever of the two
-    // email-drafts-review bindings registered first — both load the same pack
-    // component, so the ambiguity is harmless; the same documented shared-alias
-    // caveat as follow-up-cadence). Priority 80 unchanged.
-    const entry = resolveWith("email-drafts-review");
-    expect(entry).toBeTruthy();
-    expect(entry!.priority).toBe(80);
-    const resolved = entry!.renderer as ComponentType & { displayName?: string };
-    expect(resolved.displayName).toMatch(
-      /^ExtensionFieldRenderer\(@cinatra-ai\/email-(follow-up|drafting)-agent:email-drafts-review\)$/,
-    );
-  });
-
-  it("migrated campaign-recipients-review bare alias resolves to the pack wrapper (cinatra#1960 hybrid kind)", () => {
-    // campaign-recipients-review is now a HYBRID kind: the non-reviewer gate is
-    // pack-served (component in the build map) while the reviewer `:contacts-output`
-    // + agent `:output` gates KEEP the host renderer. The unscoped bare alias
-    // resolves map-first to the pack-served binding's ExtensionFieldRenderer
-    // wrapper (the same documented shared-alias caveat as email-drafts-review).
-    // Priority 80 unchanged.
+  it("the campaign-recipients-review bare alias resolves to the host renderer through the recipient selection's `:output` binding", () => {
+    // The kind is no longer pack-served: its one bundled binding is the agent's
+    // `:output` result (a2ui translator `recipients-output`), which keeps the host
+    // renderer at priority 80.
     const entry = resolveWith("campaign-recipients-review");
-    expect(entry).toBeTruthy();
+    expect(entry?.id).toBe("@cinatra-ai/email-recipient-selection-agent:output");
     expect(entry!.priority).toBe(80);
-    const resolved = entry!.renderer as ComponentType & { displayName?: string };
-    expect(resolved.displayName).toBe(
-      "ExtensionFieldRenderer(@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review)",
-    );
+    expect(entry!.renderer).toBe(CampaignRecipientsReviewRenderer);
   });
-
-  it("migrated send-confirmation bare alias resolves to the pack wrapper (cinatra#1961 full repoint)", () => {
-    // send-confirmation is single-family (email-delivery-agent only): BOTH ids
-    // (`:output` + `:send-confirmation`) are pack-served, so the unscoped bare
-    // alias resolves map-first to whichever of the two bindings registered first —
-    // both load the same pack component, so the ambiguity is harmless (same
-    // documented shared-alias caveat as follow-up-cadence / email-drafts-review).
-    // Priority 80 unchanged, so stored/in-flight runs still resolve the SAME kind.
-    const entry = resolveWith("send-confirmation");
-    expect(entry).toBeTruthy();
-    expect(entry!.priority).toBe(80);
-    const resolved = entry!.renderer as ComponentType & { displayName?: string };
-    expect(resolved.displayName).toMatch(
-      /^ExtensionFieldRenderer\(@cinatra-ai\/email-delivery-agent:(output|send-confirmation)\)$/,
-    );
-  });
-
 
   it("an unknown namespaced id resolves to NO custom entry (schema-fallback path)", () => {
     expect(resolveWith("@cinatra-ai/unknown-agent:whatever")).toBeNull();
@@ -432,24 +452,23 @@ describe("the idea step's binding holds its Continue until a pick", () => {
 describe("mid-run HITL classification parity", () => {
   it.each([
     "@cinatra-ai/context-selection-agent:context-selector",
-    // cinatra#1959: the pack-served re-entrant drafts / follow-ups gates carry
-    // midRunHitl:true in the merged bindings (email-artifacts declares it), so the
-    // new -review ids classify strictly (they match NO :output/-output suffix).
-    "@cinatra-ai/email-drafting-agent:email-drafts-review",
-    "@cinatra-ai/email-follow-up-agent:email-drafts-review",
-    // cinatra#1960: the pack-served re-entrant campaign-recipients gate carries
-    // midRunHitl:true in the merged bindings (email-artifacts declares it), so the
-    // new -review id classifies strictly (it matches NO :output/-output suffix).
-    "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review",
-    // cinatra#1961: the send-confirmation APPROVAL gate must classify strictly as
-    // mid-run HITL (the id matches no :output/-output suffix). Without it the
-    // run panel routes the renderer's mount-time onChange straight to
-    // performGateSubmit, auto-approving the send with no operator click — the
-    // owner ruling 2026-07-22 requires an explicit confirmation.
-    "@cinatra-ai/email-delivery-agent:send-confirmation",
+    // cinatra#3828: the drafts, follow-ups, recipients-review and send-confirmation
+    // gate bindings the email artifact package declared left the bundled map (their
+    // flows name no screen); an older pack installed at runtime that flags them
+    // midRunHitl is asserted in the runtime-path cases above.
   ])("manifest-flagged strict id %s classifies as mid-run", (id) => {
     expect(hasMidRunHitlBinding(id)).toBe(true);
     expect(classifyMidRunHitl(id)).toBe(true);
+  });
+
+  it.each([
+    "@cinatra-ai/email-drafting-agent:email-drafts-review",
+    "@cinatra-ai/email-follow-up-agent:email-drafts-review",
+    "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review",
+    "@cinatra-ai/email-delivery-agent:send-confirmation",
+  ])("the retired gate id %s carries no strict classification at this pin", (id) => {
+    expect(hasMidRunHitlBinding(id)).toBe(false);
+    expect(classifyMidRunHitl(id)).toBe(false);
   });
 
   it("non-flagged ids do NOT carry the strict classification", () => {
@@ -509,7 +528,9 @@ describe("kind vocabulary cannot drift", () => {
     expect(byId.get("@cinatra-ai/email-recipient-selection-agent:output")?.a2uiTranslator).toBe("recipients-output");
     // The drafting agent's `:output` binding left its package (email-drafting-agent#61).
     expect(byId.has("@cinatra-ai/email-drafting-agent:output")).toBe(false);
-    expect(byId.get("@cinatra-ai/email-delivery-agent:output")?.a2uiTranslator).toBe("send-output");
+    // The delivery agent's `:output` binding left with the email artifact package's pin
+    // (cinatra#3828): its send waits on the publish card and no step names the binding.
+    expect(byId.has("@cinatra-ai/email-delivery-agent:output")).toBe(false);
   });
 });
 

@@ -74,7 +74,51 @@ const ORG = SHARED_TEST_DELIVERY_ORG;
 const AUTH = { orgId: ORG, can: () => true };
 // The gate-owning agent package (binding-ID owner of the test-delivery renderer);
 // the send-authz gate admits ONLY a run whose package hosts the gate (#1958).
-const GATE_OWNER_PKG = "@cinatra-ai/email-test-delivery-agent";
+const GATE_OWNER_PKG = "@example-org/older-delivery-agent";
+const RENDERER_SHIPPER_PKG = "@example-org/older-artifacts-pack";
+
+// The gate-owning agent and the pack that ships its renderer are made-up packs
+// installed at RUNTIME: since cinatra#3828 no pinned pack declares a binding of the
+// test-delivery-input kind, so the gate this suite proves is declared the way an older
+// pack installed at runtime declares it, through a manifest in the agent runtime mount
+// that the host's merged binding snapshot reads (the same source the send-authz gate
+// reads). The ledger, the authz decision and the handler stay real.
+let mountRoot: string | null = null;
+let previousDataRoot: string | undefined;
+
+async function installOlderPacksAtRuntime(): Promise<void> {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const nodePath = await import("node:path");
+  mountRoot = mkdtempSync(nodePath.join(tmpdir(), "older-delivery-mount-"));
+  const dir = nodePath.join(mountRoot, ".agent-mount", "example-org", "older-artifacts-pack");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    nodePath.join(dir, "package.json"),
+    JSON.stringify({
+      name: RENDERER_SHIPPER_PKG,
+      cinatra: {
+        fieldRenderers: [{ id: `${GATE_OWNER_PKG}:input`, kind: "test-delivery-input", priority: 80 }],
+      },
+    }),
+  );
+  previousDataRoot = process.env.CINATRA_EXTENSION_DATA_ROOT;
+  process.env.CINATRA_EXTENSION_DATA_ROOT = mountRoot;
+  const { __clearInstalledFieldRendererBindingsCache } = await import("../field-renderer-bindings.server");
+  __clearInstalledFieldRendererBindingsCache();
+}
+
+async function removeOlderPacksFromRuntime(): Promise<void> {
+  if (previousDataRoot === undefined) delete process.env.CINATRA_EXTENSION_DATA_ROOT;
+  else process.env.CINATRA_EXTENSION_DATA_ROOT = previousDataRoot;
+  const { __clearInstalledFieldRendererBindingsCache } = await import("../field-renderer-bindings.server");
+  __clearInstalledFieldRendererBindingsCache();
+  if (mountRoot) {
+    const { rmSync } = await import("node:fs");
+    rmSync(mountRoot, { recursive: true, force: true });
+    mountRoot = null;
+  }
+}
 const PLAN_DRAFT_IDS = ["draft-1", "draft-2"];
 
 type Store = typeof import("../store");
@@ -137,11 +181,13 @@ beforeAll(async () => {
   const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
   handlers = createAgentBuilderPrimitiveHandlers() as Handlers;
   setTestDeliverySendPort(countingPort);
+  await installOlderPacksAtRuntime();
 });
 
 afterAll(async () => {
   if (!hasDb) return;
   setTestDeliverySendPort(null);
+  await removeOlderPacksFromRuntime();
   await pg.query(`DELETE FROM public."member" WHERE "userId" = ANY($1)`, [seededUsers]).catch(() => {});
   await pg.query(`DELETE FROM public."user" WHERE id = ANY($1)`, [seededUsers]).catch(() => {});
   // The SHARED fixture org is deliberately NOT deleted: the sibling suite anchors
