@@ -303,7 +303,8 @@ describe("agent_run owner-only execute gate", () => {
       expect.objectContaining({ runBy: "owner-1" }),
       expect.objectContaining({ userId: "owner-1" }),
       "execute",
-      undefined,
+      // the actor's own standing, read from the store for its user id
+      expect.objectContaining({ actorOrganizationId: "org-1", platformRole: "member" }),
     );
   });
 
@@ -378,7 +379,7 @@ describe("agent_run owner-only execute gate", () => {
       expect.objectContaining({ runBy: "admin-user" }),
       expect.objectContaining({ userId: "admin-user" }),
       "execute",
-      undefined,
+      expect.objectContaining({ actorOrganizationId: "org-1", platformRole: "platform_admin" }),
     );
   });
 
@@ -434,7 +435,7 @@ describe("agent_run owner-only execute gate", () => {
       expect.objectContaining({ runBy: "owner-1" }),
       expect.objectContaining({ actorType: "a2a", tokenScopes: ["agent.execute"] }),
       "execute",
-      undefined,
+      expect.objectContaining({ actorOrganizationId: "org-1", platformRole: "member" }),
     );
   });
 
