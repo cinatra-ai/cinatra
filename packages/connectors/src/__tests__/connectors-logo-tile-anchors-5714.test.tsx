@@ -90,6 +90,38 @@ describe("cinatra#5714 — /connectors: the logo tile is white in both palettes"
   });
 });
 
+describe("cinatra#5714 — the paired tile's Cinatra mark stays visible on the white tile", () => {
+  // The neutral packs set `--brand-mustard` to the page foreground (near-white in
+  // dark mode) while `--logo-tile` stays white, so a mark inked with the
+  // unconditional mustard token disappears on the tile. The mark's own ink must
+  // be the tile's navy, one token for every palette.
+  function markClasses(): string[] {
+    const container = renderPage();
+    const mark = tileOf(container, "wordpress-assistant-connector").querySelector<SVGElement>('svg[aria-label="Cinatra logo"]');
+    expect(mark, "the paired tile draws the Cinatra mark").not.toBeNull();
+    return (mark!.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+  }
+
+  it("the mark inks the tile's navy in every palette: no variant, no mustard, no foreground", () => {
+    const classes = markClasses();
+    expect(classes).toContain("text-brand-navy");
+    expect(classes.filter((c) => c.includes(":"))).toEqual([]);
+    expect(classes).not.toContain("text-brand-mustard");
+    expect(classes).not.toContain("text-foreground");
+  });
+
+  it("the ink resolves to a dark value in the neutral dark palette, where mustard is the near-white foreground", () => {
+    const tokens = readFileSync(path.join(process.cwd(), "packages/design/src/tokens.css"), "utf8");
+    const start = tokens.indexOf('\n:root[data-theme="neutral"][data-mode="dark"],');
+    expect(start).toBeGreaterThan(-1);
+    const block = tokens.slice(start, tokens.indexOf("\n}", start));
+    expect(block).toMatch(/--foreground:\s*oklch\(0\.985 0 0\)/);
+    expect(block).toMatch(/--brand-mustard:\s*var\(--foreground\)/);
+    expect(block).toMatch(/--brand-navy:\s*oklch\(0\.145 0 0\)/);
+    expect(block).toMatch(/--logo-tile:\s*oklch\(1 0 0\)/);
+  });
+});
+
 describe("cinatra#5714 — /connectors carries the anchors spec §I names", () => {
   it("the connection filter's All segment carries connector-connection-filter", () => {
     const container = renderPage();
