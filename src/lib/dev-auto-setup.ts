@@ -47,7 +47,7 @@ import type {
 } from "@cinatra-ai/sdk-extensions";
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 import { normalizeConcreteOrigin } from "@cinatra-ai/streams/origin-policy";
-import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { providersForCaller, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import {
   devReownRefusedFixtureConnection,
   setDevActorForExternalMcp,
@@ -372,7 +372,9 @@ function buildDevSetupContext(packageName: string): ExtensionDevSetupContext {
   const logPrefix = `[dev-auto-setup:${packageName}]`;
   return {
     capabilities: {
-      resolveProviders: (capability: string) => resolveCapabilityProviders(capability),
+      // cinatra#5317: a hook changes connections only under a key its connector owns.
+      resolveProviders: (capability: string) =>
+        providersForCaller(capability, resolveCapabilityProviders(capability), packageName),
     },
     helpers: DEV_SETUP_HELPERS,
     log: (message: string) => console.log(`${logPrefix} ${message}`),
