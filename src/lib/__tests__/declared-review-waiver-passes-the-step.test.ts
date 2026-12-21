@@ -110,6 +110,13 @@ const intentStoreMock = vi.hoisted(() => ({
   markResumeIntentDelivered: vi.fn(async () => true),
 }));
 vi.mock("../../../packages/agents/src/artifact-review-gate-store", () => intentStoreMock);
+// The publish hold every resume reads before it sends (cinatra#4150): no
+// decision is open for this run, unless a test opens one.
+const publishHold = vi.hoisted(() => ({ latest: null as unknown }));
+vi.mock("../../../packages/agents/src/publish-decision-store", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  readLatestDecisionForRun: async () => publishHold.latest,
+}));
 // The made-up agent declares no artifact output, so its end files none.
 vi.mock("@/lib/artifacts/run-artifact-materializer", () => ({
   materializeRunArtifacts: vi.fn(async () => []),
@@ -307,6 +314,7 @@ describe("a review waived on the lifecycle screen passes a declared review step 
   afterEach(() => {
     delete (globalThis as { __cinatraArtifactReviewGateSeam?: unknown }).__cinatraArtifactReviewGateSeam;
     orgBound = "silent";
+    publishHold.latest = null;
   });
 
   it("waived: the run goes past the step with no human gate", async () => {
@@ -446,6 +454,17 @@ describe("a review waived on the lifecycle screen passes a declared review step 
     // And the intent is done: the run is settled at its gate, not left running.
     expect(intentStoreMock.markResumeIntentDelivered).toHaveBeenCalledWith("gate-earlier", "lease-1");
     expect(outcome).toBe("delivered");
+  });
+
+  it("waived, but a publish decision of the run is open: nothing is sent and the step keeps the human gate", async () => {
+    orgBound = "forbidden";
+    publishHold.latest = { id: "decision-1", status: "pending", current: true };
+    await runToTheReviewStep();
+
+    expect(mintResumeRunTokenMetadata).not.toHaveBeenCalled();
+    expect(sendTaskSpy).not.toHaveBeenCalled();
+    expect(onInterruptSpy).toHaveBeenCalledTimes(1);
+    expect(parked()).toHaveLength(1);
   });
 
   it("not waived: the same agent still stops for the review", async () => {

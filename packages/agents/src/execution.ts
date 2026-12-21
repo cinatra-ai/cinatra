@@ -607,7 +607,7 @@ import {
   refusedAnswerReason,
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
-import { holdRunAtPublishGate } from "./publish-decision-actions";
+import { assertNoOpenPublishDecision, holdRunAtPublishGate } from "./publish-decision-actions";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
 // the review-gate + verification store graph into the run executor to mint one
@@ -3194,60 +3194,53 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             notResumed();
             return;
           }
-          // The SAME resume road as Continue and the publish card's Allow
-          // (review-task-actions.ts): its client, this leg's credential under the
-          // claimed attempt, then a send whose non-terminal answer is awaited
-          // until it is terminal (`awaitContinueTaskOutcome`).
-          const { prepareWayflowResume, awaitContinueTaskOutcome } = await import("./review-task-actions");
-          let prepared: Awaited<ReturnType<typeof prepareWayflowResume>>;
-          try {
-            prepared = await prepareWayflowResume(runId, resolveWayflowUrl(waiverPackageName), {
-              claimed: { executionAttemptId: waiverAttemptId },
-            });
-          } catch (err) {
-            if (err instanceof Error && err.message === "resume_attempt_not_current") {
+          // THE PUBLISH HOLD (cinatra#4150): no road sends into a run's context
+          // while a publish decision of the run is open. A hold that is open, or
+          // that cannot be read, waives nothing: the step keeps the ordinary
+          // human gate below.
+          const holdClear = await assertNoOpenPublishDecision(runId).then(() => true, () => false);
+          if (holdClear) {
+            // The SAME resume road as Continue and the publish card's Allow
+            // (review-task-actions.ts): its client, this leg's credential under the
+            // claimed attempt, then its one send, whose non-terminal answer is
+            // awaited until it is terminal (`sendPreparedWayflowAnswer`).
+            const { prepareWayflowResume, sendPreparedWayflowAnswer } = await import("./review-task-actions");
+            let prepared: Awaited<ReturnType<typeof prepareWayflowResume>>;
+            try {
+              prepared = await prepareWayflowResume(runId, resolveWayflowUrl(waiverPackageName), {
+                claimed: { executionAttemptId: waiverAttemptId },
+              });
+            } catch (err) {
+              if (err instanceof Error && err.message === "resume_attempt_not_current") {
+                notResumed();
+                return;
+              }
+              throw err;
+            }
+            if (!(await stillAtThisStep())) {
               notResumed();
               return;
             }
-            throw err;
-          }
-          if (!(await stillAtThisStep())) {
-            notResumed();
+            console.log(
+              `[artifact-review-gate] run=${runId} task=${task.id} the organization's policy waives this review ` +
+                `— the step passes with no human gate`,
+            );
+            const nextTask = await sendPreparedWayflowAnswer({ prepared, contextId: waiverContextId, text: waiverText });
+            // The flow goes on from the step in this same leg, bound to this step
+            // and attempt: an answer that comes back after the run was stopped or
+            // moved on writes nothing (bindResumeLegToTask).
+            await handleWayflowTaskState({
+              ...args,
+              task: nextTask,
+              claimedGate: waiverGate,
+            });
             return;
           }
-          console.log(
-            `[artifact-review-gate] run=${runId} task=${task.id} the organization's policy waives this review ` +
-              `— the step passes with no human gate`,
-          );
-          const waiverDeadline = Date.now() + WAYFLOW_A2A_TIMEOUT_MS;
-          const answered = await prepared.client.sendTask(
-            {
-              message: {
-                role: "user",
-                kind: "message",
-                metadata: prepared.metadata,
-                messageId: `declared-review-waived-${reviewTaskId}`,
-                contextId: waiverContextId,
-                parts: [{ kind: "text", text: waiverText }],
-              },
-              configuration: { acceptedOutputModes: ["text"], blocking: true },
-            },
-            { timeoutMs: Math.max(1, waiverDeadline - Date.now()) },
-          );
-          const nextTask = await awaitContinueTaskOutcome(answered, prepared.client, waiverContextId, waiverDeadline);
-          // The flow goes on from the step in this same leg, bound to this step
-          // and attempt: an answer that comes back after the run was stopped or
-          // moved on writes nothing (bindResumeLegToTask).
-          await handleWayflowTaskState({
-            ...args,
-            task: nextTask,
-            claimedGate: waiverGate,
-          });
-          return;
         }
         console.warn(
           `[artifact-review-gate] run=${runId} task=${task.id} the policy waives this review, but the flow ` +
-            `cannot be resumed here (no package name, context or attempt) — falling back to the legacy HITL gate`,
+            `cannot be resumed here (no package name, context or attempt, or a publish decision is open or ` +
+            `unreadable) — falling back to the legacy HITL gate`,
         );
       }
       if (routeToReviewSurface) {
