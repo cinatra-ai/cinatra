@@ -11,11 +11,15 @@
  * retired src/actions.ts: the manage boundary now lives in register.ts as a
  * lazily resolved host action-guard (the same value the SDK
  * `requireExtensionAction` slot binds — SDK VALUE imports are rejected in a
- * runtime serverEntry graph). This test pins that boundary the same way the
- * openai gate test pins its register.ts guard layer:
- *   1. requireManage resolves "@cinatra-ai/host:extension-action-guard" and
+ * runtime serverEntry graph). The guard resolution is one function,
+ * `requireAccess(mode)`, shared by the credential writes ("manage") and the
+ * people search server action ("read"); `requireManage` delegates to it. This
+ * test pins that boundary the same way the openai gate test pins its
+ * register.ts guard layer:
+ *   1. requireAccess resolves "@cinatra-ai/host:extension-action-guard" and
  *      THROWS when the service is missing (fail-closed, never a silent skip);
- *   2. requireManage delegates to `guard.require(PACKAGE_NAME, "manage")`;
+ *   2. requireAccess delegates to `guard.require(PACKAGE_NAME, mode)` and
+ *      requireManage calls it with "manage";
  *   3. every credential WRITE handler's FIRST executable statement is
  *      `await requireManage();`;
  *   4. PACKAGE_NAME resolves to the apollo-connector package id.
@@ -45,10 +49,10 @@ function extractBraceBlock(source: string, from: number): string {
   return source.slice(bodyStart + 1, i);
 }
 
-/** Body of the `const requireManage = async ... => { ... }` arrow. */
-function extractRequireManageBody(source: string): string {
-  const at = source.indexOf("const requireManage = async");
-  if (at === -1) throw new Error("requireManage not found");
+/** Body of the `const requireAccess = async (mode ...) => { ... }` arrow. */
+function extractRequireAccessBody(source: string): string {
+  const at = source.indexOf("const requireAccess = async");
+  if (at === -1) throw new Error("requireAccess not found");
   return extractBraceBlock(source, source.indexOf("=>", at));
 }
 
@@ -90,8 +94,9 @@ const SOURCE = readFileSync(
 );
 
 describe("apollo connection actions — register.ts manage gate", () => {
-  it("requireManage resolves the host action-guard and FAILS CLOSED when it is absent", () => {
-    const body = extractRequireManageBody(SOURCE);
+  // red-first-expect: requireAccess not found
+  it("requireAccess resolves the host action-guard and FAILS CLOSED when it is absent", () => {
+    const body = extractRequireAccessBody(SOURCE);
     expect(body).toContain('"@cinatra-ai/host:extension-action-guard"');
 
     // Pin the fail-closed BRANCH structurally, not by substring: the
@@ -107,8 +112,12 @@ describe("apollo connection actions — register.ts manage gate", () => {
     ).toBe(true);
 
     // ...and the delegation to the guard happens AFTER the fail-closed check.
-    const delegateAt = body.indexOf('await guard.require(PACKAGE_NAME, "manage");');
-    expect(delegateAt, "manage delegation present").toBeGreaterThan(checkAt);
+    const delegateAt = body.indexOf("await guard.require(PACKAGE_NAME, mode);");
+    expect(delegateAt, "guard delegation present").toBeGreaterThan(checkAt);
+  });
+
+  it('requireManage is requireAccess at the "manage" tier', () => {
+    expect(SOURCE).toContain('const requireManage = (): Promise<void> => requireAccess("manage");');
   });
 
   for (const actionId of ["saveConnection", "clearConnection"]) {

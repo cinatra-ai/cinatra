@@ -24,7 +24,9 @@ const VALID_PACKAGE = {
   license: "Apache-2.0",
 };
 
-const VALID_DRAFT: AuthorDraft = {
+// The wire draft: what the author emits. `packageJson` is the extractor's own
+// copy of `package` (cinatra#6322), so it is not on the wire.
+const VALID_DRAFT: Omit<AuthorDraft, "packageJson"> = {
   package: VALID_PACKAGE,
   oas: { agentspec_version: "26.1.0" },
   skills: [],
@@ -82,6 +84,23 @@ describe("extractAuthorDraftFromText — happy paths", () => {
       const draft = extractAuthorDraftFromText(text);
       expect(draft.package.cinatra.kind).toBe(kind);
     }
+  });
+});
+
+describe("extractAuthorDraftFromText — the whole package file (cinatra#6322)", () => {
+  it("keeps every field of draft.package as packageJson, beyond the validated ones", () => {
+    const pkg = {
+      ...VALID_PACKAGE,
+      files: ["cinatra"],
+      cinatra: {
+        ...VALID_PACKAGE.cinatra,
+        dependencies: [{ packageName: "@cinatra-ai/example-skill", kind: "skill", requirement: "required" }],
+      },
+    };
+    const draft = extractAuthorDraftFromText(jsonEnvelope({ ...VALID_DRAFT, package: pkg }));
+    expect(draft.packageJson).toEqual(pkg);
+    // The validated view stays the fixed shape.
+    expect(draft.package.cinatra).toEqual({ apiVersion: "cinatra.ai/v1", kind: "agent" });
   });
 });
 

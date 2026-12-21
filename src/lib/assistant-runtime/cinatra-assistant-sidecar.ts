@@ -7,7 +7,7 @@
 
 import { assistantConfigSchema, type AssistantConfig } from "@/lib/assistant-config";
 
-// The chat guidance is delivered as five consolidated router bundles (the
+// The chat guidance is delivered as four consolidated router bundles (the
 // assistant-skills S3 fold, cinatra#2090): each slug below is the single
 // router SKILL.md of one successor `kind:"skill"` extension, and the absorbed
 // sub-skill bodies ride as `references/*.md` beside the router, read on demand
@@ -15,14 +15,18 @@ import { assistantConfigSchema, type AssistantConfig } from "@/lib/assistant-con
 // is the always-loaded system prompt. Order is load-bearing: skillBundle[0]
 // is the system skill. This IS the former `CHAT_SKILL_SLUGS`.
 //
-// SIZE CONTRACT (#2188 merge-safety): keep this bundle at 5 slugs — at most 7.
+// cinatra#6322: the extension-authoring router left this bundle. The chat does
+// not draft a new agent; its part (recognise the request, confirm it, hand it
+// to the author agent) is in the core skill, and the drafting knowledge is the
+// skill package the author agent declares as its dependency.
+//
+// SIZE CONTRACT (#2188 merge-safety): keep this bundle at 4 slugs — at most 7.
 // The typed injection contract caps the resolved set at 8 INCLUDING the
-// personal delta, so 5 + delta = 6 ≤ 8 never truncates; a bundle larger than
+// personal delta, so 4 + delta = 5 ≤ 8 never truncates; a bundle larger than
 // 7 would let the cap silently drop assistant skills again. Pinned by
 // cinatra-assistant-config.test.ts.
 export const CINATRA_ASSISTANT_SKILL_BUNDLE = [
   "chat-assistant-core",
-  "chat-extension-authoring",
   "chat-automation-authoring",
   "company-research",
   "blog-content",

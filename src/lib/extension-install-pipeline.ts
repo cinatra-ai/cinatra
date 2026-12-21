@@ -1565,6 +1565,7 @@ async function runInstallPipelineCore(
     }
   }
 
+  if (activated && !rolledBack) await deps.admitInstalledChatTools?.({ packageName: input.packageName, version: resolvedVersion }); // cinatra#5365
   return {
     packageName: input.packageName,
     version: resolvedVersion,

@@ -73,6 +73,7 @@ import {
   useLifecycleCardDeclarationRefused,
   useRunReviewSlot,
   useRunReviewRailRefresh,
+  useRunStepSurfacesRelay,
   type RunReviewSlot,
   type RunReviewSlotReader,
 } from "./lifecycle-card-runtime";
@@ -984,6 +985,16 @@ export function AgenticRunPanel({
   // The run's A2UI surfaces (cinatra#5650), per surface id; empty when the
   // stream is off.
   const a2uiSurfaces = streamResult.a2uiSurfaces ?? {};
+  // cinatra#6267: inside a conversation the step's question is the sibling
+  // card's, and this panel holds the only stream, so it hands the run's
+  // surfaces to the conversation's relay; the card draws the step's surface.
+  const surfacesRelay = useRunStepSurfacesRelay();
+  const streamedSurfaces = streamResult.a2uiSurfaces;
+  useEffect(() => {
+    if (!surfacesRelay || panelMountsHitlScreenCard) return;
+    surfacesRelay.publish(runId, streamedSurfaces);
+    return () => surfacesRelay.publish(runId, undefined);
+  }, [surfacesRelay, panelMountsHitlScreenCard, runId, streamedSurfaces]);
 
   // Rendering guards use the SSE-merged status (drives badge + HITL bubble visibility).
   const isLive = status === "running" || status === "queued";

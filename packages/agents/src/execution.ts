@@ -572,7 +572,6 @@ import {
   A2UiAdapter,
   publishA2UiEvent,
   DualAdapterDispatch,
-  enrichSchemaWithResolvedData,
   readLatestAgUiInterrupt,
 } from "@cinatra-ai/agent-ui-protocol/server";
 // The ONE seam that parks a run on a human approval gate. It materializes the
@@ -602,11 +601,6 @@ import {
   withoutKeys,
 } from "./gate-keys-not-from-run-inputs";
 import { getOrAddWayflowRendererGateIndex, rememberWayflowGateTask, rememberLatestWayflowGateTask, rememberWayflowGateNodeClaim } from "@cinatra-ai/a2a";
-// Host capability resolution for the HITL schema enricher: the enricher itself
-// is provider-agnostic (agent-ui-protocol imports no provider package); THIS
-// host-side caller injects the live `email-send` providers so sender-alias
-// enums resolve registration-driven.
-import { resolveEmailSendProviders } from "@/lib/email-send-providers";
 import {
   mintRunToken,
   CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY,
@@ -649,11 +643,6 @@ import {
   planPerArtifactReviewGates,
   resolveDeclaredReviewTargets,
 } from "@/lib/artifacts/artifact-review-target";
-
-/** EnrichmentContext for a run owner — injects the email-send provider source. */
-function enrichmentContextFor(userId: string | null) {
-  return { userId, resolveEmailSendProviders };
-}
 
 // ---------------------------------------------------------------------------
 // Credential keys are stripped from WayFlow task.history before persistence:
@@ -3326,12 +3315,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       asksForContext: gateAsksForContext,
       alreadyParked: fromStatus === "pending_approval",
       buildArtifact: async () => ({
-        schema: await enrichSchemaWithResolvedData(
-          gateKeysNotFromRunInputs.length > 0
-            ? { ...gateSchemaBase, [GATE_KEYS_NOT_FROM_RUN_INPUTS]: gateKeysNotFromRunInputs }
-            : gateSchemaBase,
-          enrichmentContextFor(run.runBy),
-        ),
+        schema: gateKeysNotFromRunInputs.length > 0
+          ? { ...gateSchemaBase, [GATE_KEYS_NOT_FROM_RUN_INPUTS]: gateKeysNotFromRunInputs }
+          : gateSchemaBase,
         xRenderer: wayflowXRenderer,
         values: enrichedValues,
         reviewTaskId: wayflowGateId,
@@ -4744,17 +4730,6 @@ async function runAgentBuilderExecutionJobInner(
       asksForContext: false,
       alreadyParked: false,
       buildArtifact: async () => {
-        // Wrap in an object-schema envelope so the enricher can match the field
-        // by name against the whitelist. Without the envelope, schema-enricher.ts
-        // short-circuits at the `properties` guard and emits no enum.
-        const fieldSchemaEnvelope = {
-          type: "object" as const,
-          properties: { [fieldName]: fieldSchema as Record<string, unknown> },
-        };
-        const enrichedEnvelope = await enrichSchemaWithResolvedData(fieldSchemaEnvelope, enrichmentContextFor(run.runBy));
-        const enrichedFieldSchema =
-          (enrichedEnvelope.properties as Record<string, Record<string, unknown>>)[fieldName]
-          ?? (fieldSchema as Record<string, unknown>);
         return {
           // cinatra#3582 — THE DECLARATION RIDES WITH THE FIELD'S OWN SCHEMA.
           // This gate is minted only for a field `inputSchema.required` names
@@ -4765,7 +4740,7 @@ async function runAgentBuilderExecutionJobInner(
           // not know the key ignores it — so no protocol argument, no new
           // column and no migration. Without it the screen is handed no
           // requiredness at all and draws a required field as "(optional)".
-          schema: { ...enrichedFieldSchema, "x-required": true },
+          schema: { ...(fieldSchema as Record<string, unknown>), "x-required": true },
           xRenderer,
           values: run.inputParams as Record<string, unknown>,
           reviewTaskId: syntheticId,
@@ -4891,12 +4866,8 @@ async function runAgentBuilderExecutionJobInner(
       asksForContext: false,
       alreadyParked: false,
       buildArtifact: async () => {
-        const enrichedGroupedSchema = await enrichSchemaWithResolvedData(
-          groupedSchema as unknown as Record<string, unknown>,
-          enrichmentContextFor(run.runBy),
-        );
         return {
-          schema: enrichedGroupedSchema,
+          schema: groupedSchema as unknown as Record<string, unknown>,
           xRenderer,
           values: run.inputParams as Record<string, unknown>,
           reviewTaskId: syntheticId,
