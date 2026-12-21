@@ -38,7 +38,7 @@ import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuc
 // kernel guard instead of directly on the module `db` (owner ruling 2026-07-26,
 // ruling 1: "now").
 import { resumeRunFromSetupApproval } from "./resume-run-from-setup-approval";
-import { readWayflowSubmittedValues } from "./hitl-gate-submit";
+import { readWayflowSubmittedValues, requireGivenAnswer } from "./hitl-gate-submit";
 import { declaredDecisionRefusal, pausedStepSchema, schemaDeclaresDecision } from "./hitl-gate-submit";
 import { readRunPauseSteps } from "./store";
 // cinatra#2484: the setup-resume path is the LAST place a type-violating setup
@@ -126,6 +126,34 @@ export function assertSetupValuesMatchDeclaredObjectTypes(
 // enqueueBackgroundJob (Redis) runs AFTER that write resolves — it is a
 // separate system and must only fire after the DB commit succeeds.
 // ---------------------------------------------------------------------------
+
+/**
+ * The values to resume a paused gate with, or `GateAnswerMissingError`
+ * (`requireGivenAnswer`, cinatra#5649). Used by the approve core below and by
+ * the `agent_run_resume` tool. The question (its schema and the renderer that
+ * draws it) is read from the gate row the pause wrote, else from the run's latest
+ * interrupt when that names this gate. A gate
+ * neither of them holds cannot be read as a question and keeps its values.
+ */
+export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: string, values: T): Promise<T> {
+  let gate: { schema: unknown; xRenderer: string } | null = null;
+  try {
+    const stored = await readDurableHitlGateForContinue(runId, reviewTaskId);
+    if (stored) gate = { schema: stored.inputSchema, xRenderer: stored.xRenderer };
+  } catch {
+    // Read from the run's latest interrupt instead.
+  }
+  if (!gate) {
+    try {
+      const { readLatestAgUiInterrupt } = await import("@cinatra-ai/agent-ui-protocol/server");
+      const latest = await readLatestAgUiInterrupt(runId);
+      if (latest?.reviewTaskId === reviewTaskId) gate = { schema: latest.schema, xRenderer: latest.xRenderer };
+    } catch {
+      // Neither can be read: the gate cannot be read as a question.
+    }
+  }
+  return gate ? (requireGivenAnswer(gate.schema, values, gate.xRenderer) as T) : values;
+}
 
 /**
  * Core HITL approval logic — no auth checks.
@@ -968,6 +996,11 @@ export async function approveReviewTaskInternal(
       );
     }
     const resumeAuthority = sessionAuthorityFromResolvedRole(run.orgId, resumeRole);
+
+    // A question that has fields is never resumed as an approval without its
+    // answer (cinatra#5649): refused here, before the gate is claimed, nothing
+    // is recorded or sent and the question stays open.
+    values = await requireAnswerToPausedGate(run.id, reviewTaskId, values);
 
     // -------------------------------------------------------------------
     // THE GATE IS DECIDED ONCE (cinatra#3423).
