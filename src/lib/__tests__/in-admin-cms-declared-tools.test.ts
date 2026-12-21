@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs";
 
 // cinatra#4530: the in-admin CMS content-editor run's cinatra self-MCP pin is
 // read from the content-editor agents' declared `cinatra.consumes`, no longer
@@ -66,9 +67,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// The next block reads the REAL content-editor agents, which are optional
+// extensions: with only the required extensions present the generated maps hold
+// no such agent and there is nothing to compare (the block after it, on made-up
+// agents, still runs there). So it runs in the full tree only.
+const onlyTheRequiredExtensions = requiredOnlyTree();
+
 // Before cinatra#4530 the host had no reader of the agents' declared tools:
 // red-first-expect: TypeError: widgetStream.inAdminCmsContentEditorDeclaredTools is not a function
-describe("the content-editor pin on the pinned agents (real generated maps)", () => {
+describe.skipIf(onlyTheRequiredExtensions)("the content-editor pin on the pinned agents (real generated maps)", () => {
   it("the agents' declared union is exactly the list core carried before", async () => {
     const { widgetStream } = await loadReal();
     const tools = await widgetStream.inAdminCmsContentEditorDeclaredTools();

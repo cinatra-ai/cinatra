@@ -3,7 +3,8 @@
   "signalReaders": {
     "scripts/audit/__tests__/agent-confirmation-switch-gate.test.mjs": "cinatra#5323",
     "scripts/audit/__tests__/connector-artifact-road-gate.test.mjs": "cinatra#5323",
-    "scripts/audit/__tests__/core-extension-instance-coupling-ban.test.mjs": "cinatra#5323"
+    "scripts/audit/__tests__/core-extension-instance-coupling-ban.test.mjs": "cinatra#5323",
+    "src/lib/__tests__/in-admin-cms-declared-tools.test.ts": "cinatra#4530"
   },
   "machinery": {
     "scripts/ci/__tests__/required-only-root-suite.test.mjs": "its full-tree proof of skippedInBothTrees skips itself in the required-only run",
