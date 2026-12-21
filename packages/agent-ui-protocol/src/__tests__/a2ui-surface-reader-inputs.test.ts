@@ -2,7 +2,7 @@
 // reader reads it, and its value as resolveA2UiAction answers it. Made-up
 // surfaces only.
 //
-// red-first-expect: is a component this stage does not read
+// red-first-expect: is not a binding to the data model
 import { describe, expect, it } from "vitest";
 import { A2UI_ENVELOPE_VERSION } from "../a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "../a2ui-translator";
@@ -25,9 +25,9 @@ const frame = (kind: string, body: Any): Any => ({
 
 const baseComponents = (): Any[] => [
   { id: "root", component: "Column", children: ["agree", "copy", "go"] },
-  { id: "agree", component: "CheckBox", label: "Keep the plinth", value: { path: "/form/agree" } },
-  { id: "copy", component: "CheckBox", label: { path: "/copyLabel" }, value: { path: "/form/copy" } },
-  { id: "go", component: "Button", child: "go-label", variant: "primary", action: { event: { name: "send", context: { agree: { path: "/form/agree" } } } } },
+  { id: "agree", component: "CheckBox", label: "Keep the plinth", value: { "@path": "/form/agree" } },
+  { id: "copy", component: "CheckBox", label: { "@path": "/copyLabel" }, value: { "@path": "/form/copy" } },
+  { id: "go", component: "Button", child: "go-label", variant: "primary", action: { event: { name: "send", context: { agree: { "@path": "/form/agree" } } } } },
   { id: "go-label", component: "Text", text: "Send" },
 ];
 const baseData = (): Any => ({ form: { agree: false, copy: true }, copyLabel: "Send a zorbel copy", other: "x" });
@@ -69,7 +69,7 @@ describe("each checkbox counts the data model updates that wrote its value, from
     edit(c);
     return frame("updateComponents", { components: c });
   };
-  const rebind = (path: string) => update((c) => (byId(c, "agree").value = { path }));
+  const rebind = (path: string) => update((c) => (byId(c, "agree").value = { "@path": path }));
   const data = (edit: (d: Any) => void = () => {}) => {
     const d = baseData();
     edit(d);
@@ -100,7 +100,7 @@ const B = { textLength: 2000 };
 const malformed: [string, (c: Any[], d: Any) => void][] = [
   ["a checkbox with a property it does not have", (c) => (byId(c, "agree").variant = "switch")],
   ["a checkbox with a weight (not read in this stage)", (c) => (byId(c, "agree").weight = 1)],
-  ["a checkbox with a check (this stage reads none on it)", (c) => (byId(c, "agree").checks = [{ condition: { call: "required", args: { value: { path: "/form/agree" } } }, message: "x" }])],
+  ["a checkbox with a check (this stage reads none on it)", (c) => (byId(c, "agree")["@checks"] = [{ condition: { "@call": "required", args: { value: { "@path": "/form/agree" } } }, message: "x" }])],
   ["a checkbox without a label", (c) => delete byId(c, "agree").label],
   ["a label that is no string", (c) => (byId(c, "agree").label = 7)],
   ["a label over its bound", (c) => (byId(c, "agree").label = "x".repeat(B.textLength + 1))],
@@ -110,8 +110,8 @@ const malformed: [string, (c: Any[], d: Any) => void][] = [
   ["a checkbox holding no boolean", (_c, d) => (d.form.agree = "yes")],
   ["a checkbox holding null", (_c, d) => (d.form.agree = null)],
   // Value places
-  ["two inputs on one value", (c) => (byId(c, "copy").value = { path: "/form/agree" })],
-  ["an action that binds a part of an input's value holder", (c) => (byId(c, "go").action.event.context.all = { path: "/form" })],
+  ["two inputs on one value", (c) => (byId(c, "copy").value = { "@path": "/form/agree" })],
+  ["an action that binds a part of an input's value holder", (c) => (byId(c, "go").action.event.context.all = { "@path": "/form" })],
 ];
 
 describe("each malformed input yields cannot be shown and no exception", () => {
@@ -129,8 +129,8 @@ describe("each malformed input yields cannot be shown and no exception", () => {
     const out = await read(
       surface((c, d) => {
         byId(c, "root").children.push("name", "day");
-        c.push({ id: "name", component: "TextField", label: "Name", value: { path: "/other" } });
-        c.push({ id: "day", component: "DateTimeInput", label: "Day", enableDate: true, value: { path: "/form/day" } });
+        c.push({ id: "name", component: "TextField", label: "Name", value: { "@path": "/other" } });
+        c.push({ id: "day", component: "DateTimeInput", label: "Day", enableDate: true, value: { "@path": "/form/day" } });
         d.form.day = "2026-03-04";
       }),
     );
@@ -207,8 +207,8 @@ describe("the action answers the surface's checkboxes", () => {
       { id: "root", component: "Column", children: ["col-a", "col-b", "go"] },
       { id: "col-a", component: "Column", children: ids.slice(0, bounds!.items) },
       { id: "col-b", component: "Column", children: ids.slice(bounds!.items) },
-      ...ids.map((id) => ({ id, component: "CheckBox", label: `Box ${id}`, value: { path: `/form/${id}` } })),
-      { id: "go", component: "Button", child: "go-label", action: { event: { name: "send", context: { first: { path: "/form/k0" } } } } },
+      ...ids.map((id) => ({ id, component: "CheckBox", label: `Box ${id}`, value: { "@path": `/form/${id}` } })),
+      { id: "go", component: "Button", child: "go-label", action: { event: { name: "send", context: { first: { "@path": "/form/k0" } } } } },
       { id: "go-label", component: "Text", text: "Send" },
     ];
     expect(components).toHaveLength(bounds!.components);
