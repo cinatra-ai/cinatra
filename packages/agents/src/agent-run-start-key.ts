@@ -38,7 +38,7 @@
 
 import { createHash } from "node:crypto";
 import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
-import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE } from "./mcp/schemas";
+import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE } from "./agent-run-start-key-grammar";
 
 export const AGENT_RUN_START_KEY_INVALID = `idempotencyKey must be ${AGENT_RUN_START_KEY_GRAMMAR}.`;
 

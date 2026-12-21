@@ -537,7 +537,7 @@ describe("the start key helpers", () => {
     for (const key of ["", " a", "a b", "a\n", "-", ".a", "_", ":", "/x", "a:b/c.d_e-f", "ä"]) {
       expect([key, accepts(key)]).toEqual([key, isValidAgentRunStartKey(key)]);
     }
-    const { AGENT_RUN_START_KEY_GRAMMAR } = await import("../mcp/schemas");
+    const { AGENT_RUN_START_KEY_GRAMMAR } = await import("../agent-run-start-key-grammar");
     const shape = (AGENT_BUILDER_TOOL_META.agent_run!.inputSchema as unknown as { shape: Record<string, { description?: string }> }).shape;
     expect(shape.idempotencyKey!.description).toContain(AGENT_RUN_START_KEY_GRAMMAR);
     expect(AGENT_RUN_START_KEY_INVALID).toContain(AGENT_RUN_START_KEY_GRAMMAR);

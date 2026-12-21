@@ -5,14 +5,7 @@
 import { z } from "zod";
 import { RUN_START_REPLY_RULE } from "../run-status";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "../wayflow-url";
-
-/**
- * The ONE grammar of an `agent_run` start key: the tool schema below and the
- * handler (../agent-run-start-key) both check this expression, and both state it
- * in these words.
- */
-export const AGENT_RUN_START_KEY_RE = /^[A-Za-z0-9._:/-]{1,200}$/;
-export const AGENT_RUN_START_KEY_GRAMMAR = "1 to 200 characters: letters, digits and . _ : / -";
+import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE } from "../agent-run-start-key-grammar";
 
 export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny };
 

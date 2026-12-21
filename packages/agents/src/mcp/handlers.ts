@@ -1152,7 +1152,7 @@ async function handleAgentBuilderRun(
     const run = launched.run;
     // The key's first run came back: a concurrent start won the insert, or the run was
     // still queued and the launch fence has just put it in the queue again.
-    if (run.id !== runId) return await answerFirstRun(run.id, launched.status === "queued" ? { requeued: true } : undefined);
+    if (startKey && run.id !== runId) return await answerFirstRun(run.id, launched.status === "queued" ? { requeued: true } : undefined);
 
     void logAuditEvent({
       actorPrincipalId: request.actor?.userId,
