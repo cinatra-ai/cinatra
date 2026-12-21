@@ -27,12 +27,12 @@ Cinatra design tokens, fonts, and brand assets — the tech-stack-independent fo
 
 That single import wires the font names + tokens + Tailwind v4 theme + canonical utilities in the correct order.
 
-The package loads no font file and makes no request to a third party. Serve Inter, Archivo and JetBrains Mono from your own origin (for example with `next/font/local` or your own `@font-face` rules); without the files, the system fallback of each family is drawn.
+The package loads no font file and makes no request to a third party. The pack picks the faces in `fonts.css`: the default pack sets Geist and Geist Mono, the retro pack sets Inter, Archivo and JetBrains Mono. Serve these families from your own origin (for example with `next/font/local` or your own `@font-face` rules); without the files, the system fallback of each family is drawn.
 
 For finer control, import individual layers:
 
 ```css
-@import "@cinatra-ai/design/fonts.css";      /* the three font family names; loads no file */
+@import "@cinatra-ai/design/fonts.css";      /* the font family names and the faces of each pack; loads no file */
 @import "@cinatra-ai/design/tokens.css";     /* :root / .cinatra / .dark vars */
 @import "@cinatra-ai/design/theme.css";      /* Tailwind v4 @theme inline */
 @import "@cinatra-ai/design/utilities.css";  /* .soft-panel / .divider-etched / ... */
@@ -105,9 +105,9 @@ The design source keeps the applied interface tokens in `tokens/ui.json`; its na
 | `accent.clay` | `--extension-accent-clay` | same | As above. |
 | `decoration.stripe-mid` | `--stripe-mid` | same | |
 | `decoration.stripe-light` | `--stripe-light` | same | |
-| `font.font-sans` | `--font-sans` | approved | ui.json names Archivo as the sans face. The package binds Inter as the body sans and Archivo as `--font-display`; this deviation is kept against the spec. |
-| `font.font-body` | `--font-sans` | approved | The same role (Inter body). The package binds the family through the `--font-inter` variable, so the strings differ. |
-| `font.font-mono` | `--font-mono` | approved | The same family (JetBrains Mono) through `--font-jetbrains-mono`; the fallback list differs. |
+| `font.font-sans` | `--font-sans` | approved | ui.json names Archivo as the sans face. The retro pack binds Inter as the body sans and Archivo as `--font-display`; this deviation is kept against the spec. The default pack binds Geist (`fonts.css`). |
+| `font.font-body` | `--font-sans` | approved | The same role (Inter body in the retro pack). The package binds the family through `--font-pack-sans`, which `fonts.css` sets per pack, so the strings differ. |
+| `font.font-mono` | `--font-mono` | approved | The same family (JetBrains Mono in the retro pack) through `--font-pack-mono`; the fallback list differs. The default pack binds Geist Mono. |
 | `type.page-title-sm` | `--page-title-sm` | same | |
 | `type.page-title-md` | `--page-title-md` | same | |
 | `type.page-title-lg` | `--page-title-lg` | same | |

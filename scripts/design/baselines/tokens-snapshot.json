@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-21T17:45:07.836Z",
+  "generatedAt": "2026-12-21T19:17:33.783Z",
   "source": [
     "packages/design/src/tokens.css",
     "packages/design/src/theme.css"
@@ -476,9 +476,9 @@
       "--radius-2xl": "calc(var(--radius) * 1.8 * (1 - var(--retro-radius-scale, 0)) + 1rem * var(--retro-radius-scale, 0))",
       "--radius-3xl": "calc(var(--radius) * 2.2 * (1 - var(--retro-radius-scale, 0)) + 1.5rem * var(--retro-radius-scale, 0))",
       "--radius-4xl": "calc(var(--radius) * 2.6 * (1 - var(--retro-radius-scale, 0)) + 2rem * var(--retro-radius-scale, 0))",
-      "--font-sans": "var(--font-inter), ui-sans-serif, system-ui, sans-serif",
-      "--font-display": "var(--font-archivo), ui-sans-serif, system-ui, sans-serif",
-      "--font-mono": "var(--font-jetbrains-mono), \"SFMono-Regular\", \"IBM Plex Mono\", \"Menlo\", monospace",
+      "--font-sans": "var(--font-pack-sans), ui-sans-serif, system-ui, sans-serif",
+      "--font-display": "var(--font-pack-display), ui-sans-serif, system-ui, sans-serif",
+      "--font-mono": "var(--font-pack-mono), \"SFMono-Regular\", \"IBM Plex Mono\", \"Menlo\", monospace",
       "--text-page-title-sm": "var(--page-title-sm)",
       "--text-page-title-sm--line-height": "var(--page-title-line-height)",
       "--text-page-title-sm--letter-spacing": "var(--title-tracking-tight)",
