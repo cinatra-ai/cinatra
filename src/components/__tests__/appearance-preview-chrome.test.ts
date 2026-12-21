@@ -15,7 +15,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { bypassesAppShellForPathname } from "@/components/app-shell";
-import { APPEARANCE_PREVIEW_PATH } from "@/lib/theme/preview-frame";
+import { APPEARANCE_PREVIEW_PATH } from "../../lib/theme/preview-frame";
 
 describe("the appearance preview frame renders without the app shell", () => {
   it("bypasses the shell at the path the screen frames", () => {
