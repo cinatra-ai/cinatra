@@ -95,27 +95,52 @@ function isTaskNotFound(err: unknown): boolean {
   return e?.name === "TaskNotFoundError" || e?.code === -32001 || e?.errorResponse?.error?.code === -32001;
 }
 
-/** Asks the flow runtime for the task the run waits at (`a2a_task_id`). */
-export async function askFlowRuntime(run: AgentRunRecord): Promise<RuntimeAnswer> {
+/**
+ * Asks the flow runtime for the task the run waits at (`a2a_task_id`). The WHOLE probe (the template read, the client
+ * with its agent-card discovery, and the task read) is bounded by RUNTIME_ASK_TIMEOUT_MS: one signal aborts every
+ * request of the probe (the discovery fetch included, through the fetch the client is given), and the probe is raced
+ * against the same bound, so a runtime that never answers costs the sweep at most that long and reads as "could not be
+ * asked". The probe runs after the take-over committed, so it holds no row lock.
+ */
+export async function askFlowRuntime(
+  run: AgentRunRecord,
+  opts?: { /** TEST-ONLY bound override (production: RUNTIME_ASK_TIMEOUT_MS). */ readonly timeoutMs?: number },
+): Promise<RuntimeAnswer> {
   const taskId = run.a2aTaskId;
   if (!taskId) return { kind: "not-final" };
-  try {
+  const boundMs = opts?.timeoutMs ?? RUNTIME_ASK_TIMEOUT_MS;
+  const signal = AbortSignal.timeout(boundMs);
+  const probe = async (): Promise<RuntimeAnswer> => {
     const template = await readAgentTemplateById(run.templateId);
     if (!template?.packageName || template.sourceType !== "internal") return { kind: "unreachable" };
     const { createExternalA2AClient } = await import("@cinatra-ai/a2a");
+    const wayflowFetch = createWayflowFetch();
+    const boundedFetch: typeof fetch = (input, init) =>
+      wayflowFetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal });
     const client = await createExternalA2AClient({
       agentUrl: resolveWayflowUrl(template.packageName),
-      timeoutMs: RUNTIME_ASK_TIMEOUT_MS,
-      fetchImpl: createWayflowFetch(),
+      timeoutMs: boundMs,
+      fetchImpl: boundedFetch,
+      signal,
     });
-    const task = (await client.getTask(taskId, { signal: AbortSignal.timeout(RUNTIME_ASK_TIMEOUT_MS) })) as unknown as DeadSendTask;
+    const task = (await client.getTask(taskId, { signal })) as unknown as DeadSendTask;
     const state = task?.status?.state;
     if (task?.id === taskId && task.contextId === run.a2aContextId && (state === "completed" || state === "failed")) {
       return { kind: "final", task };
     }
     return { kind: "not-final" };
-  } catch (err) {
-    return isTaskNotFound(err) ? { kind: "unknown" } : { kind: "unreachable" };
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<RuntimeAnswer>((resolve) => {
+    timer = setTimeout(() => resolve({ kind: "unreachable" }), boundMs);
+  });
+  try {
+    return await Promise.race([
+      probe().catch((err: unknown): RuntimeAnswer => (isTaskNotFound(err) ? { kind: "unknown" } : { kind: "unreachable" })),
+      bound,
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

@@ -30,7 +30,8 @@ vi.mock("../db", () => {
 });
 vi.mock("../wayflow-url", () => ({ resolveWayflowUrl: () => "http://wayflow.test", createWayflowFetch: () => globalThis.fetch }));
 const getTask = vi.hoisted(() => vi.fn());
-vi.mock("@cinatra-ai/a2a", () => ({ createExternalA2AClient: vi.fn(async () => ({ getTask })) }));
+const createClient = vi.hoisted(() => vi.fn());
+vi.mock("@cinatra-ai/a2a", () => ({ createExternalA2AClient: createClient }));
 const handleWayflowTaskState = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("../execution", () => ({ handleWayflowTaskState }));
 
@@ -49,6 +50,7 @@ beforeEach(async () => {
   claims.takeOverDeadSend.mockResolvedValue({ kind: "taken", token: "tok-sweep" });
   storeMock.readAgentRunById.mockResolvedValue({ ...RUN });
   storeMock.readAgentTemplateById.mockResolvedValue({ packageName: "@example/flow", sourceType: "internal" });
+  createClient.mockImplementation(async () => ({ getTask }));
 });
 
 describe("cinatra#5983 the runtime's answer about the run's task", () => {
@@ -74,6 +76,42 @@ describe("cinatra#5983 the runtime's answer about the run's task", () => {
     expect(await sweep.askFlowRuntime(RUN as never)).toEqual({ kind: "unknown" });
     getTask.mockRejectedValueOnce({ errorResponse: { error: { code: -32001 } } });
     expect(await sweep.askFlowRuntime(RUN as never)).toEqual({ kind: "unknown" });
+  });
+
+  it("the whole probe is bounded: an agent-card discovery that never answers ends within the bound as 'could not be asked'", async () => {
+    // Creating the client discovers the agent card before any task read; here that discovery never answers.
+    let discoverySignal: AbortSignal | undefined;
+    createClient.mockImplementationOnce((options: { signal?: AbortSignal }) => {
+      discoverySignal = options.signal;
+      return new Promise(() => undefined);
+    });
+    const started = Date.now();
+    const answer = await Promise.race([
+      sweep.askFlowRuntime(RUN as never, { timeoutMs: 50 }),
+      new Promise((resolve) => setTimeout(() => resolve("still waiting after two seconds"), 2_000)),
+    ]);
+    expect(answer).toEqual({ kind: "unreachable" });
+    expect(Date.now() - started).toBeLessThan(1_500);
+    // The same bound aborts the discovery's own requests.
+    expect(discoverySignal?.aborted).toBe(true);
+  });
+
+  it("a discovery that never answers ends the run with the 'could not be asked' reason", async () => {
+    createClient.mockImplementationOnce(() => new Promise(() => undefined));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let outcome: unknown;
+    try {
+      outcome = await Promise.race([
+        sweep.endDeadSend(CANDIDATE, AUTH, { askRuntime: (run) => sweep.askFlowRuntime(run, { timeoutMs: 50 }) }),
+        new Promise((resolve) => setTimeout(() => resolve("still waiting after two seconds"), 2_000)),
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(outcome).toBe("failed");
+    expect(handleWayflowTaskState).toHaveBeenCalledWith(expect.objectContaining({
+      task: expect.objectContaining({ status: { state: "failed", message: { parts: [{ kind: "text", text: sweep.DEAD_SEND_REASON.unreachable }] } } }),
+    }));
   });
 
   it("a runtime that cannot be reached, or a template that names no flow", async () => {
