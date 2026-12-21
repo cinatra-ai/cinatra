@@ -108,3 +108,36 @@ export async function assertPrimitiveDeclared(
       `(add { "primitive": "${shown}", "requirement": "required" | "optional" } to its manifest).`,
   );
 }
+
+/**
+ * The union of the host primitives that the named compiled-in packs declare in
+ * `cinatra.consumes` (a "required" and an "optional" entry both count), read
+ * from the generated map `GENERATED_EXTENSION_CONSUMES_DECLARATIONS` with the
+ * same parser `assertPrimitiveDeclared` uses. Each primitive appears once, in
+ * the order of the given package names and then of each declaration.
+ *
+ * Fail closed: returns `null` when the declaration of ANY named pack cannot be
+ * determined (no generated entry, or a malformed list), so the caller grants
+ * nothing, never everything. A pack whose manifest has no `consumes` declares
+ * nothing and adds nothing. This function names no pack and no primitive.
+ */
+export async function declaredPrimitivesOfCompiledInPackages(
+  packageNames: Iterable<string>,
+): Promise<string[] | null> {
+  const { GENERATED_EXTENSION_CONSUMES_DECLARATIONS } = await import("@/lib/generated/extensions.server");
+  const { parseConsumedPrimitives } = await import("@cinatra-ai/sdk-extensions/consumes");
+  const union = new Set<string>();
+  for (const packageName of packageNames) {
+    if (!Object.prototype.hasOwnProperty.call(GENERATED_EXTENSION_CONSUMES_DECLARATIONS, packageName)) return null;
+    const declaration = GENERATED_EXTENSION_CONSUMES_DECLARATIONS[packageName];
+    if (!isPlainObject(declaration)) return null;
+    try {
+      for (const entry of parseConsumedPrimitives({ cinatra: declaration }, { packageName })) {
+        union.add(entry.primitive);
+      }
+    } catch {
+      return null;
+    }
+  }
+  return [...union];
+}

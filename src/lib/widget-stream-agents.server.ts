@@ -100,6 +100,7 @@ import {
   type WidgetStreamMetadataGrantDeps,
 } from "@/lib/extension-capability-ownership-grants";
 import { resolveWidgetStreamStoreOwner } from "@/lib/widget-stream-ownership-provenance";
+import { declaredPrimitivesOfCompiledInPackages } from "@/lib/extension-declared-consumes";
 import type { InstallProvenanceDeps } from "@/lib/widget-auth-install-provenance";
 import { isPackageSignedActivated } from "@/lib/extension-capabilities-registry";
 import type { InstallTrustAnchor } from "@/lib/extension-package-store";
@@ -1047,6 +1048,40 @@ export async function inAdminCmsContentEditorAgentPackages(
     );
   }
   return packages;
+}
+
+/**
+ * The cinatra self-MCP tools an in-admin CMS content-editor run is pinned to
+ * (#1214; cinatra#4530): the union of the tools the content-editor agents
+ * declare in their own `cinatra.consumes`, read through the host's reader of
+ * declared consumes (`declaredPrimitivesOfCompiledInPackages`). The agents are
+ * the `relayAgentPackage` targets of the generated build-time widget-stream
+ * map, i.e. the compiled-in (pinned) content editors; core names none of them.
+ *
+ * WHICH runs get this list is decided elsewhere and is not changed by it (the
+ * run-level carriers and `isInAdminCmsContentEditorPackage` in the bridge). A
+ * runtime-granted relay agent's run keeps getting this same list; its own
+ * declaration never widens it.
+ *
+ * Fail closed: no build-time content editor, or any of them with a missing or
+ * unreadable declaration, gives NO tools (an empty list), never all tools.
+ */
+export async function inAdminCmsContentEditorDeclaredTools(): Promise<string[]> {
+  const packages = new Set<string>();
+  for (const entry of Object.values(GENERATED_WIDGET_STREAM_AGENTS)) {
+    if (entry.relayAgentPackage) packages.add(entry.relayAgentPackage);
+  }
+  if (packages.size === 0) return [];
+  try {
+    return (await declaredPrimitivesOfCompiledInPackages([...packages].sort())) ?? [];
+  } catch (err) {
+    console.error(
+      "[widget-stream] the content-editor agents' declared tools could not be read " +
+        "(the content-editor run gets no tool):",
+      err instanceof Error ? err.message : err,
+    );
+    return [];
+  }
 }
 
 /**
