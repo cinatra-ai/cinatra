@@ -1350,6 +1350,12 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     }
     savedRules = [];
     console.info(`[lifecycle-settings] (e) ${steps} declared review steps, ${decisions} declared decisions`);
+    // Refuse to pass vacuously: with every pinned pack read, the fleet declares review steps (8 today), and each one is decided
+    // for at least one type, so an empty `findings` means the steps passed and not that none were read.
+    if (fleet.notRead.length === 0) {
+      expect(steps).toBeGreaterThan(0);
+      expect(decisions).toBeGreaterThanOrEqual(steps);
+    }
     expect(findings).toEqual([]);
   });
 });
