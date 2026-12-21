@@ -34,7 +34,7 @@ function layers(css) {
       if (css[at] === "}") depth -= 1;
       at += 1;
     }
-    found.push({ name: match[1], body: css.slice(open.lastIndex, at - 1) });
+    found.push({ name: match[1], body: css.slice(open.lastIndex, at - 1), end: at });
     open.lastIndex = at;
   }
   return found;
@@ -69,6 +69,14 @@ function splitTop(selector) {
 
 const LAYERS = layers(CSS);
 const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ?? "";
+/** The text of the stylesheet outside every layer. */
+const OUTSIDE = LAYERS.reduce((rest, layer) => rest.replace(layer.body, ""), CSS).replace(/@layer\s+[a-z]+\s*\{\s*\}/g, "");
+/** The HOST rules: the rules outside every layer (cinatra#5875). */
+const hostRules = () => rules(OUTSIDE);
+// A HOST rule names the retro pack first: the retro root, the retro root at
+// zero specificity, or the light-mode list of the host with the legacy class
+// of the review island.
+const HOST_SCOPE = /^(?:\[data-theme="retro"\] |:where\(\[data-theme="retro"\]\) |:is\(\.cinatra, :where\(:root\[data-theme="retro"\]:not\(\[data-mode="dark"\]\)\)\) )/;
 // A REMAP selector: `:where(<keys>).<stock class><state>`, optionally followed
 // by one descendant (the icon of a button, the heading that cmdk draws in a group) or by `::after` (the hairline of an avatar). A key is the retro scope, then a
 // slot or the marker class of a component, then an optional `:is()` / `:not()`
@@ -319,10 +327,49 @@ function openingTags(source, tag) {
 }
 
 describe("the retro stylesheet", () => {
-  it("holds rules in the base layer and the utilities layer only", () => {
+  it("holds rules in the base layer and the utilities layer, and the HOST rules after them", () => {
     expect(LAYERS.map((layer) => layer.name).sort()).toEqual(["base", "utilities"]);
-    const outside = LAYERS.reduce((rest, layer) => rest.replace(layer.body, ""), CSS).replace(/@layer\s+[a-z]+\s*\{\s*\}/g, "");
-    expect(outside.trim()).toBe("");
+    // Outside the layers there are rules only: no at-rule, no other text.
+    expect(OUTSIDE.replace(/([^{}]+)\{([^{}]*)\}/g, "").trim()).toBe("");
+    expect(OUTSIDE).not.toContain("@");
+    // Each HOST rule comes after the last layer.
+    const tail = CSS.slice(Math.max(...LAYERS.map((layer) => layer.end)));
+    expect(rules(tail).length).toBe(hostRules().length);
+  });
+
+  it("a HOST rule matches under the retro pack only and draws a value, no token, with no `!important`", () => {
+    // The host stylesheet held these rules outside every layer. They keep that
+    // place here, so they win against each utility as they did there.
+    expect(hostRules().length).toBeGreaterThan(0);
+    for (const rule of hostRules()) {
+      for (const part of splitTop(rule.selector)) {
+        expect(part, `${part} matches outside the retro pack`).toMatch(HOST_SCOPE);
+      }
+      expect(rule.declarations, `${rule.selector} draws with !important`).not.toContain("!important");
+      // A custom property is a value of the PACK rule, in the base layer.
+      expect(rule.declarations, `${rule.selector} sets a custom property`).not.toMatch(/(?:^|;)\s*--/);
+    }
+  });
+
+  it("the host stylesheet names no pack: its retro rules are the HOST rules", () => {
+    // The light-mode typography, the control grounds, the sidebar brand and
+    // the seams of the card, the table and the badge (cinatra#5875).
+    const host = read("src/app/globals.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(host).not.toContain("data-theme");
+    const selectors = hostRules().map((rule) => rule.selector).join("\n");
+    for (const key of [
+      " h2",
+      " h3",
+      ".sidebar-brand",
+      '[data-slot="sidebar-header"] a',
+      '[data-slot="sidebar-rail"]',
+      '[data-slot="card"]',
+      '[data-slot="table-cell"][class~="p-2"]',
+      '[data-slot="table-head"][class~="px-2"]',
+      '[data-slot="badge"][data-variant="secondary"]',
+    ]) {
+      expect(selectors, `no HOST rule for ${key}`).toContain(key);
+    }
   });
 
   it("matches under the retro pack only", () => {

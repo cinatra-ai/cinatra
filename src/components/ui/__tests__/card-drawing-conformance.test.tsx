@@ -124,10 +124,12 @@ function slot(container: HTMLElement, name: string): HTMLElement {
 // import.meta.url: the file is transformed, so its module URL is not a file
 // URL and cannot be turned into a path.
 /** The stylesheet as the app composes it: the one token source
- *  (the design package, cinatra#4726), then the host's own rules. */
+ *  (the design package, cinatra#4726), the retro stylesheet (its HOST rules
+ *  hold the corner of the retro card, cinatra#5875), then the host's own rules. */
 const STYLESHEET_SOURCES = [
   "packages/design/src/tokens.css",
   "packages/design/src/theme.css",
+  "packages/design/src/retro.css",
   "src/app/globals.css",
 ];
 

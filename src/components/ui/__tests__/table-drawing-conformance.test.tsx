@@ -173,8 +173,13 @@ describe('clause: "right-align numerics and timestamps" / "IDs/times mono 11px s
 // import.meta.url: the file is transformed, so its module URL is not a file
 // URL and cannot be turned into a path. Same helper shape as the card
 // checklist, which grades its own seam out of this file.
+// The HOST rules of the retro stylesheet hold the seams of the retro table
+// (cinatra#5875); the host loads that file before its own rules. Both sit
+// outside every layer.
 function globals(): string {
-  return readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+  return ["packages/design/src/retro.css", "src/app/globals.css"]
+    .map((rel) => readFileSync(join(process.cwd(), rel), "utf8"))
+    .join("\n");
 }
 
 /**
@@ -208,7 +213,7 @@ describe('clause: "cell padding 10-14px"', () => {
       /\[data-slot="table-cell"\]\[class~="p-2"\]:not\([\s\S]*?\)\s*\{\s*padding:\s*(\d+)px;/.exec(
         globals(),
       );
-    expect(match, "the body-cell seam declares no padding in globals.css").not.toBeNull();
+    expect(match, "the body-cell seam declares no padding in the host rules").not.toBeNull();
     const padding = Number((match as RegExpExecArray)[1]);
     expect(padding, `body cell pads ${padding}px`).toBeGreaterThanOrEqual(BAND.min);
     expect(padding, `body cell pads ${padding}px`).toBeLessThanOrEqual(BAND.max);
@@ -226,7 +231,7 @@ describe('clause: "cell padding 10-14px"', () => {
       /\[data-slot="table-head"\]\[class~="px-2"\]:not\([\s\S]*?\)\s*\{\s*padding-left:\s*(\d+)px;\s*padding-right:\s*(\d+)px;/.exec(
         globals(),
       );
-    expect(head, "the header-cell seam declares no padding in globals.css").not.toBeNull();
+    expect(head, "the header-cell seam declares no padding in the host rules").not.toBeNull();
     const [, left, right] = head as RegExpExecArray;
     expect(left).toBe((body as RegExpExecArray)[1]);
     expect(right).toBe((body as RegExpExecArray)[1]);
