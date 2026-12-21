@@ -178,6 +178,15 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // launches anything. status enforced.
   agent_named_start:                { resourceType: "agent_run", action: "create", status: "enforced" },
   lifecycle_bound_screen_fill:      { resourceType: "agent_run", action: "update", status: "enforced" },
+  // cinatra#6304 — the proposal tools of artifact types and skill packages, the
+  // counterpart of agent_creation_request_* (propose = create, edit = update,
+  // list, get = read, on the kind's base resource). A proposal is a row of the
+  // isolated extension_creation_request store; the handler binds it to its
+  // author and organization.
+  artifact_creation_request_edit:    { resourceType: "artifact", action: "update", status: "enforced" },
+  artifact_creation_request_get:     { resourceType: "artifact", action: "read",   status: "enforced" },
+  artifact_creation_request_list:    { resourceType: "artifact", action: "list",   status: "enforced" },
+  artifact_creation_request_propose: { resourceType: "artifact", action: "create", status: "enforced" },
   // artifact_source_* — admin-only ARTIFACT EXTENSION PACKAGE authoring (SDK-P5).
   // DISTINCT from artifact_authoring_emit (an artifact INSTANCE emit,
   // artifact::create). There is no dedicated artifact_extension resourceType (cf.
@@ -499,6 +508,11 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // handler gate is the TRUE boundary); publish = create (no skill publish/share
   // action exists). Interim/least-privilege; promote to skill_extension::publish
   // if non-admin release_manager publish is later wanted. status enforced.
+  // cinatra#6304 — skill package proposals, as artifact_creation_request_* above.
+  skill_creation_request_edit:                { resourceType: "skill", action: "update",  status: "enforced" },
+  skill_creation_request_get:                 { resourceType: "skill", action: "read",    status: "enforced" },
+  skill_creation_request_list:                { resourceType: "skill", action: "list",    status: "enforced" },
+  skill_creation_request_propose:             { resourceType: "skill", action: "create",  status: "enforced" },
   skill_source_compile:                       { resourceType: "skill", action: "update",  status: "enforced" },
   skill_source_publish:                       { resourceType: "skill", action: "create",  status: "enforced" },
   skill_source_validate:                      { resourceType: "skill", action: "read",    status: "enforced" },
