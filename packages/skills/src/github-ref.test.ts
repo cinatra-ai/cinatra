@@ -477,6 +477,32 @@ describe("installSkillPackageFromGitHub (ref resolution)", () => {
     );
   });
 
+  it.each([404, 422])(
+    "ends in the could-not-be-resolved error when the raw sha lookup answers %i (a sha GitHub does not know)",
+    async (status) => {
+      octokitInstance.rest.git.getRef.mockRejectedValue(Object.assign(new Error("Not Found"), { status: 404 }));
+      octokitInstance.rest.repos.getBranch.mockRejectedValue(Object.assign(new Error("Not Found"), { status: 404 }));
+      octokitInstance.rest.git.getCommit.mockRejectedValue(Object.assign(new Error("No commit found"), { status }));
+
+      await expect(installSkillPackageFromGitHub("owner/repo", { ref: "abc1234" })).rejects.toThrow(
+        /GitHub ref "abc1234" could not be resolved/,
+      );
+    },
+  );
+
+  it.each([401, 403, 500])(
+    "rethrows a %i from the raw sha lookup instead of reporting the ref as unresolved",
+    async (status) => {
+      octokitInstance.rest.git.getRef.mockRejectedValue(Object.assign(new Error("Not Found"), { status: 404 }));
+      octokitInstance.rest.repos.getBranch.mockRejectedValue(Object.assign(new Error("Not Found"), { status: 404 }));
+      octokitInstance.rest.git.getCommit.mockRejectedValue(Object.assign(new Error(`GitHub answered ${status}`), { status }));
+
+      await expect(installSkillPackageFromGitHub("owner/repo", { ref: "abc1234" })).rejects.toThrow(
+        `GitHub answered ${status}`,
+      );
+    },
+  );
+
   it("propagates non-404 errors from the tag lookup (does NOT classify as miss)", async () => {
     // 403 (rate-limit / auth) errors must propagate instead of being
     // classified as ref misses. The implementation uses Octokit's `status`

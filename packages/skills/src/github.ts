@@ -591,8 +591,12 @@ async function resolveCommitTreeSha(input: {
     try {
       const commit = await client.rest.git.getCommit({ owner, repo, commit_sha: ref });
       return commit.data.tree.sha;
-    } catch {
-      // fall through
+    } catch (err) {
+      // GitHub answers 404 or 422 for a sha it does not know; anything else
+      // (auth, rate limit, server, network) must surface, not read as a miss.
+      if (!hasHttpStatus(err, 404) && !hasHttpStatus(err, 422)) {
+        throw err;
+      }
     }
   }
 
