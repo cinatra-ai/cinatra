@@ -13,6 +13,14 @@ export type PrimitiveActorContext = {
   jobId?: string;
   operationId?: string;
   source: "ui" | "route" | "worker" | "scheduler" | "agent" | "a2a" | "mcp";
+  // The origin STORED on an object row this call writes, when it is not the way
+  // the call came in (cinatra#6464). A run's own flow step reaches the host over
+  // the passthrough route (`source: "a2a"`), but the object it saves is the
+  // agent's own, as one saved by a model step of the same run is. It names the
+  // row's origin only: authorization and audit read `source`. Trust boundary:
+  // only that route stamps it, for a call whose executing step and source it
+  // verified; no input is read into it.
+  storedSource?: "agent";
   approvedByUserId?: string;
   // JWT scope claim, threaded from /api/a2a route through the MCP boundary
   // into the auth-policy bridge. Undefined for non-A2A actors (HumanUser via

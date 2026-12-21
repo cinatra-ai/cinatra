@@ -396,6 +396,9 @@ function getActorExt(actor: PrimitiveActorContext) {
       (ext["runId"] as string | null | undefined) ?? ctx?.runId ?? null,
     userId: actor.userId ?? null,
     source: actor.source,
+    // The origin the written row keeps (cinatra#6464): the call's own source,
+    // unless the host stamped another on the envelope.
+    storedSource: actor.storedSource ?? actor.source,
   };
 }
 
@@ -2641,7 +2644,7 @@ export function createObjectsPrimitiveHandlers() {
           data: dataForWrite,
           createdBy: actorExt.userId,
           orgId,
-          source: actorExt.source ?? null,
+          source: actorExt.storedSource ?? null,
           runId: actorExt.runId,
           agentId: actorExt.agentId,
           packageVersion: actorExt.packageVersion,
@@ -3527,7 +3530,7 @@ export function createObjectsPrimitiveHandlers() {
           data: mergedData,
           createdBy: existing.createdBy,
           orgId,
-          source: actorExt.source ?? existing.source,
+          source: actorExt.storedSource ?? existing.source,
           runId: actorExt.runId ?? existing.runId,
           agentId: actorExt.agentId ?? existing.agentId,
           packageVersion: actorExt.packageVersion ?? existing.packageVersion,

@@ -57,6 +57,9 @@ the halves meet: the core test ends at the model's answer and the run's stored r
 writes the flow runtime's last answer by hand; the route test turns the text into the
 response; this test takes the response and runs the flow runtime from it. Not proven by
 any of them: one single run through all of it, and the run token over HTTP.
+
+After it, a flow with a MapNode saves each contact of a list with one objects_save call
+(cinatra#6464): one call per contact, three tries for a failing one, then a failed run.
 """
 
 from __future__ import annotations
@@ -64,6 +67,7 @@ from __future__ import annotations
 import asyncio
 import json
 import warnings
+from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 import pytest
@@ -1477,3 +1481,87 @@ def test_a_model_steps_answer_reaches_the_next_step_and_the_end_of_the_run(
     assert json.loads(second.content)["user"] == MODEL_ANSWER
     # The end of the run holds the model step's answer, and the second step's reply.
     assert _end_outputs(run.result) == {"answer": MODEL_ANSWER, "reply": SECOND_ANSWER}
+
+
+# ---------------------------------------------------------------------------
+# One objects_save call for each item of a list (cinatra#6464)
+#
+# The made-up flow of fixtures/map_node_save_each_contact.json: a model step answers a list of
+# contacts, and a MapNode runs a subflow with one passthrough step, objects_save, for each of
+# them. THE OTHER HALF is packages/agents/src/__tests__/flow-step-save-origin-6464.integration.test.ts:
+# it posts the bodies this test reads here (it renders them from the same fixture) to the real
+# passthrough route on a real Postgres. REAL here: the mount, the pinned runtime library and the
+# loader's patches. STOOD IN: the host's answers.
+# ---------------------------------------------------------------------------
+
+EXAMPLE_CONTACTS = [{"id": f"crm-{n}", "name": f"Contact \"{n}\""} for n in (1, 2, 3)]
+
+
+def _save_each_flow() -> Dict[str, Any]:
+    path = Path(__file__).resolve().parent / "fixtures" / "map_node_save_each_contact.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _saved(contact: Dict[str, str]) -> Tuple[int, Dict[str, Any]]:
+    return (200, {"objectId": f"object-of-{contact['id']}", "isNew": True})
+
+
+def _save_bodies(bridge: _CountingBridge) -> List[Dict[str, Any]]:
+    saves = [sent for sent in bridge.requests if sent.url.path == "/api/agents/passthrough"]
+    assert all(_cinatra_headers(sent) == HEADERS_OF[PASSTHROUGH] for sent in saves)
+    # The signed step is the one inside the subflow, which the host finds in the bound flow.
+    assert {sent.headers["X-Cinatra-Step-Node"] for sent in saves} <= {"save_pointer"}
+    return [json.loads(sent.content) for sent in saves]
+
+
+def _save_body(contact: Dict[str, str]) -> Dict[str, Any]:
+    return {
+        "tool": "objects_save",
+        "agent_run_id": "run-under-test",
+        "input": {
+            "typeHint": "@example-org/example-crm:contact",
+            "rawData": {"type": "contact", "external_id": contact["id"], "name": contact["name"]},
+        },
+    }
+
+
+def test_a_map_node_sends_one_save_for_each_contact(bridge: _CountingBridge, mounted: Any) -> None:
+    bridge.script = [(200, {"contacts": EXAMPLE_CONTACTS}), *map(_saved, EXAMPLE_CONTACTS)]
+    run = mounted(_save_each_flow())
+
+    assert run.send(json.dumps({"cinatra_run_id": "run-under-test"})) == "completed"
+
+    assert _save_bodies(bridge) == [_save_body(contact) for contact in EXAMPLE_CONTACTS]
+    assert _end_outputs(run.result) == {"pointerIds": [f"object-of-{c['id']}" for c in EXAMPLE_CONTACTS]}
+
+
+def test_a_failed_save_of_one_contact_is_sent_again_and_the_run_goes_on(
+    bridge: _CountingBridge, mounted: Any
+) -> None:
+    one, two, three = EXAMPLE_CONTACTS
+    failed = (500, {"error": "The tool call failed."})
+    bridge.script = [(200, {"contacts": EXAMPLE_CONTACTS}), _saved(one), failed, failed, _saved(two), _saved(three)]
+    run = mounted(_save_each_flow())
+
+    assert run.send(json.dumps({"cinatra_run_id": "run-under-test"})) == "completed"
+
+    assert _save_bodies(bridge) == [_save_body(c) for c in (one, two, two, two, three)]
+
+
+def test_a_save_that_keeps_failing_ends_the_run_failed(
+    bridge: _CountingBridge, mounted: Any
+) -> None:
+    """Three tries, then the run is failed. The contacts before the failing one were saved.
+
+    STATED LIMITS: a MapNode goes through its list in order and stops at the first step that
+    fails, so the contacts AFTER the failing one are not tried in that run (pinned here). The
+    failed task carries no text, so the run shows that it failed, not which contact or why; the
+    host answer is in the log of the flow service.
+    """
+    one, two, _three = EXAMPLE_CONTACTS
+    bridge.script = [(200, {"contacts": EXAMPLE_CONTACTS}), _saved(one), (500, {"error": "The tool call failed."})]
+    run = mounted(_save_each_flow())
+
+    assert run.send(json.dumps({"cinatra_run_id": "run-under-test"})) == "failed"
+
+    assert _save_bodies(bridge) == [_save_body(c) for c in (one, two, two, two)]
