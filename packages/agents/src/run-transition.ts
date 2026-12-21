@@ -427,7 +427,9 @@ export async function recordExecutionLegEnded(
 //      sets the phase `sending`, raises the generation by 1, keeps the token
 //      and sets the send lease;
 //   4. no `→ stopped` edge lands while a live `sending` lease holds the row
-//      (transitionRunStatus then throws `pause_resume_in_flight`);
+//      (transitionRunStatus then throws `pause_resume_in_flight`), except the
+//      stop of the sender that owns the lease: its `sendFence` names the token
+//      the row must hold (cinatra#5983);
 //   5. `pauseEndMark` on `→ stopped` lands only while the pause carries the
 //      change-request end mark at that generation.
 // Every expiry is compared with the database clock (`now()`). The other inline
@@ -533,7 +535,7 @@ function pauseClaimWhere(nextStatus: string, pause: PauseSeamFields | undefined)
       sql`${agentRuns.pauseClaimExpiresAt} > now()`,
     );
   }
-  if (nextStatus === "stopped") {
+  if (nextStatus === "stopped" && !pause?.sendFence) {
     // NULL-safe: a row with no claim has phase NULL, and `NOT (NULL AND x)`
     // would be NULL and refuse every ordinary stop.
     where.push(sql`(${agentRuns.pauseClaimPhase} IS DISTINCT FROM 'sending' OR ${agentRuns.pauseClaimExpiresAt} <= now())`);
@@ -1187,8 +1189,9 @@ export async function transitionRunStatus(
       // Rolls back the guarded tx; the meta write below never runs and the
       // post-commit side-effects never fire (codex #2 — the transition did not
       // commit, so no waiter wakeup / stream expiry). cinatra#4245 rule 4: a stop
-      // refused by a live send says so; every other lost CAS is a stale read.
-      if (to === "stopped" && (await heldBySend(guardedTx, runId, orgId))) {
+      // refused by a live send says so; every other lost CAS is a stale read. A stop that carries its own sender's
+      // token (cinatra#5983) is never refused by a lease, only by a lost token: a stale read.
+      if (to === "stopped" && !meta?.sendFence && (await heldBySend(guardedTx, runId, orgId))) {
         throw new RunTransitionError({ code: "pause_resume_in_flight", runId, from, to });
       }
       // cinatra#5983: a reply's edge that lost its sender's token is logged as a skipped write (no token, no value).

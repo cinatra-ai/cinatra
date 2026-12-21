@@ -33,6 +33,7 @@ import {
   TEXT_AUTHORING_COMPATIBLE_MIMES,
 } from "./artifact-authoring";
 import { isArtifactExtensionWriteAllowed } from "./artifact-extension-access";
+import { holdArtifactWriteGuard, type ArtifactWriteGuard } from "./artifact-write-guard";
 import {
   claimMaterialization,
   buildFinalizeMaterializationQuery,
@@ -1176,6 +1177,10 @@ export async function writeClaimedArtifact(input: {
     artifactId: string;
     representationRevisionId: string;
   }) => Array<{ text: string; values: unknown[] }>;
+  /** cinatra#5983: the write lands only while this guard holds. It is checked, and its lock held, before anything is
+   *  stored (holdArtifactWriteGuard), and checked again in the artifact's own transaction; a failed guard throws and
+   *  leaves nothing stored. */
+  writeGuard?: ArtifactWriteGuard;
 }): Promise<
   | {
       ok: true;
@@ -1201,6 +1206,35 @@ export async function writeClaimedArtifact(input: {
     };
   }
 
+  const written = input.writeGuard
+    ? await holdArtifactWriteGuard(input.writeGuard, () => claimAndCreateArtifact(input))
+    : await claimAndCreateArtifact(input);
+  // A refusal or a reused revision wrote nothing new to match.
+  if (!written.ok || written.deduped) return written;
+
+  // cinatra#1891 scope 7: enqueue the MEANING-matcher after agent-emit
+  // materialization. The create above set `skipFallbackClassification: true` so
+  // the matcher did NOT race the producer assertion — that assertion is now
+  // committed (atomic in the create's Tx2), so we enqueue EXPLICITLY here,
+  // post-commit. The matcher layers a meaning DRAFT on top of the producer's
+  // structural type (a suggestion chip below the producer's classic assertion,
+  // or an auto-surface if it out-confidences at/above threshold on a DIFFERENT
+  // meaning extension). Best-effort — never fails the materialized write.
+  const { enqueueArtifactMatchRun } = await import("./matcher-enqueue");
+  await enqueueArtifactMatchRun({
+    orgId: input.orgId,
+    artifactId: written.artifactId,
+    representationRevisionId: written.representationRevisionId,
+    createdByRunId: input.runId,
+  });
+
+  return written;
+}
+
+/** The storing half of `writeClaimedArtifact`: the ledger claim, the artifact and its finalize. */
+async function claimAndCreateArtifact(
+  input: Parameters<typeof writeClaimedArtifact>[0],
+): Promise<Awaited<ReturnType<typeof writeClaimedArtifact>>> {
   // ------------------------------------------------------------------
   // Ledger claim → write-through (finalize atomic with the write).
   // ------------------------------------------------------------------
@@ -1280,6 +1314,8 @@ export async function writeClaimedArtifact(input: {
         // committed atomically with the artifact + finalize (a stale lease aborts
         // the whole Tx). Empty for every other caller.
         ...(input.extraTx2Queries?.(ids) ?? []),
+        // cinatra#5983: the guard once more, in the transaction that commits the artifact.
+        ...(input.writeGuard ? [input.writeGuard] : []),
       ],
     });
   } catch (err) {
@@ -1299,22 +1335,6 @@ export async function writeClaimedArtifact(input: {
     }
     throw err;
   }
-
-  // cinatra#1891 scope 7: enqueue the MEANING-matcher after agent-emit
-  // materialization. The create above set `skipFallbackClassification: true` so
-  // the matcher did NOT race the producer assertion — that assertion is now
-  // committed (atomic in the create's Tx2), so we enqueue EXPLICITLY here,
-  // post-commit. The matcher layers a meaning DRAFT on top of the producer's
-  // structural type (a suggestion chip below the producer's classic assertion,
-  // or an auto-surface if it out-confidences at/above threshold on a DIFFERENT
-  // meaning extension). Best-effort — never fails the materialized write.
-  const { enqueueArtifactMatchRun } = await import("./matcher-enqueue");
-  await enqueueArtifactMatchRun({
-    orgId: input.orgId,
-    artifactId: created.artifactId,
-    representationRevisionId: created.representationRevisionId,
-    createdByRunId: input.runId,
-  });
 
   return {
     ok: true,
@@ -1368,9 +1388,9 @@ export async function materializeRunArtifacts(input: {
    * `null`: the run surfaced none.
    */
   endNodeOutputs: Record<string, unknown> | null;
-  /** cinatra#5983: one query the caller composes into every artifact write's own transaction (a sender's reply: the
-   *  write lands only while the run still holds that sender's token, else the whole write rolls back). */
-  writeGuard?: { text: string; values: unknown[] };
+  /** cinatra#5983: the guard of every artifact write of this pass (a sender's reply: a write lands only while the run
+   *  still holds that sender's token, else nothing of it is stored; see writeClaimedArtifact). */
+  writeGuard?: ArtifactWriteGuard;
 }): Promise<RunArtifactMaterializationOutcome[]> {
   let bindings: CollectedArtifactBinding[];
   let producesRefs: SemanticArtifactProducesRef[] = [];
@@ -1659,7 +1679,7 @@ export async function materializeRunArtifacts(input: {
             continue;
           }
           const memberResult = await writeClaimedArtifact({
-            ...(input.writeGuard ? { extraTx2Queries: () => [input.writeGuard!] } : {}),
+            ...(input.writeGuard ? { writeGuard: input.writeGuard } : {}),
             runId: input.runId,
             orgId: input.orgId,
             createdBy: input.createdBy,
@@ -1765,7 +1785,7 @@ export async function materializeRunArtifacts(input: {
       // driving the #925 tool path).
       // ------------------------------------------------------------------
       const result = await writeClaimedArtifact({
-        ...(input.writeGuard ? { extraTx2Queries: () => [input.writeGuard!] } : {}),
+        ...(input.writeGuard ? { writeGuard: input.writeGuard } : {}),
         runId: input.runId,
         orgId: input.orgId,
         createdBy: input.createdBy,

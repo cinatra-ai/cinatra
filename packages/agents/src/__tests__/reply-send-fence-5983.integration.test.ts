@@ -10,7 +10,10 @@
  *   - a reply arriving after the run was stopped writes nothing;
  *   - a reply for an older claim after a newer send fenced the run again writes nothing, and its terminal move does
  *     not land on the newer send's running row;
- *   - the share lock holds off a stop while a fenced write is in its transaction (no read-then-write race).
+ *   - the share lock holds off a stop while a fenced write is in its transaction (no read-then-write race);
+ *   - the sender's own stop (a publish gate reached with no approved review) lands under its live lease, and a stop of
+ *     anyone else is still refused there.
+ * The artifacts and the run folder of a reply: reply-artifact-fence-5983.integration.test.ts.
  *
  * Red at the base commit: ../run-send-fence does not exist and the writers take no fence.
  *
@@ -18,7 +21,7 @@
  * throws instead of skipping.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
@@ -49,6 +52,7 @@ let fence: typeof import("../run-send-fence");
 let snapshots: typeof import("../step-snapshots");
 let receipt: typeof import("../run-final-response-receipt");
 let decisions: typeof import("../publish-decision-store");
+let gate: typeof import("../publish-decision-actions");
 
 async function pool(text: string, values: unknown[] = []) {
   return dbMod.agentBuilderPool.query(text, values);
@@ -150,6 +154,9 @@ beforeAll(async () => {
   snapshots = await import("../step-snapshots");
   receipt = await import("../run-final-response-receipt");
   decisions = await import("../publish-decision-store");
+  gate = await import("../publish-decision-actions");
+  // The publish gate reads the reviews of the run through the seam the boot binds; here the real one, on this schema.
+  (await import("../artifact-review-gate-seam")).bindArtifactReviewGateSeam();
 }, 90_000);
 
 afterAll(async () => {
@@ -160,6 +167,7 @@ afterAll(async () => {
   await admin.query(`DROP SCHEMA IF EXISTS "${q(TEST_SCHEMA)}" CASCADE`).catch(() => {});
   await admin.end().catch(() => {});
   delete (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized;
+  delete (globalThis as { __cinatraArtifactReviewGateSeam?: unknown }).__cinatraArtifactReviewGateSeam;
 });
 
 describe.skipIf(!HAS_DB)("cinatra#5983 the reply's writes are fenced by the sender's token (real database)", () => {
@@ -237,6 +245,48 @@ describe.skipIf(!HAS_DB)("cinatra#5983 the reply's writes are fenced by the send
     expect(await runRow(id)).toMatchObject({ status: "running", token: "tok-new", phase: "sending", context: null });
     expect(await count("agent_run_step_snapshots", id)).toBe(0);
     expect(await count("agent_run_messages", id)).toBe(0);
+  });
+
+  /** The reply of `token`'s sender reaches a publish gate of a run that has no approved review. */
+  async function reachPublishGate(id: string, token: string): Promise<boolean> {
+    const node = `${gate.PUBLISH_GATE_NODE_PREFIX}publish-node`;
+    const key = "attest-key-5983";
+    vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", key);
+    try {
+      return await gate.holdRunAtPublishGate({
+        run: { id, orgId: ORG, templateId: "tpl-5983", resetGeneration: 0, a2aContextId: "ctx-5983" } as never,
+        fromStatus: "running",
+        task: { id: "task-5983", contextId: "ctx-5983" } as never,
+        claim: { node, attestation: `g1:${createHmac("sha256", key).update(`g1\nctx-5983\ntask-5983\n${node}`).digest("hex")}` },
+        authority: SESSION,
+        sendFence: { token },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }
+
+  it("the sender's own reply stops the run at a publish gate with no review, under its live lease", async () => {
+    const id = await seedSendingRun("tok-a");
+    await expect(reachPublishGate(id, "tok-a")).resolves.toBe(true);
+    expect(await runRow(id)).toMatchObject({ status: "stopped", token: null, phase: null });
+    const { rows } = await pool(`SELECT error FROM ${T("agent_runs")} WHERE id = $1`, [id]);
+    expect((rows[0] as { error: string }).error).toBe(gate.PUBLISH_REVIEW_MISSING_REASON);
+    expect(await count("agent_run_publish_decisions", id)).toBe(0);
+  });
+
+  it("a stop of anyone else, or of an older sender's reply, is refused while a live send runs", async () => {
+    const id = await seedSendingRun("tok-new");
+    await expect(
+      store.transitionRunStatus(id, "running", "stopped", { completedAt: new Date() }, SESSION),
+    ).rejects.toMatchObject({ code: "pause_resume_in_flight" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await expect(reachPublishGate(id, "tok-old")).resolves.toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await runRow(id)).toMatchObject({ status: "running", token: "tok-new", phase: "sending" });
   });
 
   it("while a fenced write holds its transaction, a stop of the run waits for it", async () => {

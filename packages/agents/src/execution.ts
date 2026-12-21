@@ -708,7 +708,7 @@ export type DefaultRoadPickupRunner = {
     createdBy: string | null;
     endNodeOutputs: Record<string, unknown>;
     boundOutputIds: string[];
-    /** cinatra#5983: composed into every artifact write's own transaction (sendFenceTx2Guard). */
+    /** cinatra#5983: the guard of every artifact write and of the pickup receipt (sendFenceTx2Guard). */
     writeGuard?: { text: string; values: unknown[] };
   }) => Promise<ReadonlyArray<Record<string, unknown>>>;
 };

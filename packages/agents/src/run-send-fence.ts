@@ -147,9 +147,10 @@ export async function writeFencedHitlGateArtifact(artifact: DurableHitlGateArtif
 }
 
 /**
- * One query to compose into an artifact writer's own transaction (its `additionalTx2Queries`): it takes the run row
- * FOR SHARE only while the run holds the sender's token, and otherwise fails with SEND_FENCE_LOST_MARKER, which aborts
- * that whole transaction, so no artifact of the reply is committed on a run that left the sender's claim.
+ * The guard of an artifact write (`writeGuard`): one query that takes the run row FOR SHARE only while the run holds
+ * the sender's token, and otherwise fails with SEND_FENCE_LOST_MARKER, which aborts its transaction. The artifact
+ * writer holds it from before the first stored byte to the end of the write (src/lib/artifacts/artifact-write-guard.ts)
+ * and repeats it in the artifact's own transaction, so a run that left the sender's claim stores nothing of the reply.
  */
 export function sendFenceTx2Guard(runId: string, fence: SendFence): { text: string; values: unknown[] } {
   assertSendFence(runId, fence);
