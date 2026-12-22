@@ -418,14 +418,15 @@ export async function recordExecutionLegEnded(
 // own row (core__0126; the claim writers are ./run-pause-claim). The rules sit in
 // the ONE status compare-and-set, so no status writer that goes through it can
 // skip them:
-//   1. every status change clears the claim (token, phase, expiry), except the
-//      fence (rule 3);
+//   1. every status change clears the claim (token, phase, expiry) and the
+//      sender's alive time (cinatra#5983), except the fence (rule 3);
 //   2. every entry into `pending_approval` raises `pause_generation` by 1, and
 //      writes `a2a_task_id` when the caller names the pause's task;
 //   3. the fence: `pending_approval → running` requires `pauseFence` and lands
 //      only under the live `claimed` lease of that token at that generation; it
 //      sets the phase `sending`, raises the generation by 1, keeps the token
-//      and sets the send lease;
+//      and sets the send lease; it starts the sender's alive time when the
+//      sender keeps it (`keepsSenderAlive`) and clears it otherwise (cinatra#5983);
 //   4. no `→ stopped` edge lands while a live `sending` lease holds the row
 //      (transitionRunStatus then throws `pause_resume_in_flight`), except the
 //      stop of the sender that owns the lease: its `sendFence` names the token
@@ -509,12 +510,16 @@ function pauseClaimSet(
       pauseClaimPhase: "sending",
       pauseGeneration: sql`${agentRuns.pauseGeneration} + 1`,
       pauseClaimExpiresAt: sql`now() + make_interval(secs => ${sql.raw(String(PAUSE_SEND_LEASE_SECONDS))})`,
+      // cinatra#5983: the alive time belongs to THIS token's send: started here for a sender that keeps it, else
+      // cleared, so an earlier send's time never stands for this one.
+      pauseSendAliveAt: pause.pauseFence.keepsSenderAlive === true ? sql`clock_timestamp()` : null,
     };
   }
   return {
     pauseClaimToken: null,
     pauseClaimPhase: null,
     pauseClaimExpiresAt: null,
+    pauseSendAliveAt: null,
     ...(nextStatus === "pending_approval"
       ? {
           pauseGeneration: sql`${agentRuns.pauseGeneration} + 1`,
@@ -809,6 +814,8 @@ function assertResumeLegEdge(
  * left that claim (stopped, failed, retried under a fresh attempt, or moved on
  * by another driver), and nothing was written. A database error is thrown: the
  * caller writes nothing more, and the run stays `running`.
+ * cinatra#5983: with `sendFence` the row must also still hold that sender's
+ * token in phase `sending`; a lost token is logged as a skipped write.
  */
 export async function bindResumeLegToTask(input: {
   runId: string;
@@ -816,6 +823,7 @@ export async function bindResumeLegToTask(input: {
   claimed: ResumeGateIdentity;
   taskId: string;
   contextId?: string | null;
+  sendFence?: SendFence;
 }): Promise<boolean> {
   const { runId, orgId, claimed, taskId } = input;
   if (!runId || !taskId) throw new Error("bindResumeLegToTask: runId and taskId are required");
@@ -834,9 +842,11 @@ export async function bindResumeLegToTask(input: {
             claimed.executionAttemptId === null
               ? isNull(agentRuns.executionAttemptId)
               : eq(agentRuns.executionAttemptId, claimed.executionAttemptId),
+            ...(input.sendFence ? sendFenceHolds(input.sendFence) : []),
           ),
         )
         .returning({ id: agentRuns.id });
+      if (rows.length !== 1 && input.sendFence) sendFenceLost(runId, input.sendFence, "the leg's task");
       return rows.length === 1;
     } catch (err) {
       // The same transient collision updateAgentRunA2ATaskId retries (store.ts).

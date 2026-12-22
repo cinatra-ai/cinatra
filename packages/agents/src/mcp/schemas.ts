@@ -812,7 +812,14 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "stays 'proposed' while its review report holds a blocker or has no report, and that access is " +
       "written to the published agent. Without accessTarget nothing is published: the request stays " +
       "'proposed' (accessScopeRequired in the answer) for the approval screen, where the access is chosen. " +
-      "From the chat a proposal always waits at 'proposed'.",
+      "From the chat a proposal always waits at 'proposed'. " +
+      "A new agent may use as a subflow only an agent installed on this instance at an approved version. " +
+      "Declare each subflow agent as a dependency with kind \"agent\" in package.json cinatra.dependencies, " +
+      "at the installed version (an exact version, or a range in which the installed version is the newest the registry has), " +
+      "and give every dependency its kind. " +
+      "The chat and the author agent name the installed agent and its inputs and outputs (a FlowNode whose " +
+      "metadata.cinatra.packageName names it) without writing its steps: the host places the installed " +
+      "agent's steps.",
     inputSchema: z
       .object({
         packageSlug: z.string().describe("On-disk slug (no path separators)."),
