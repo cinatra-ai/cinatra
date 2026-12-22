@@ -317,6 +317,27 @@ describe("rule 4: no stop under a live send", () => {
   });
 });
 
+describe("rule 4 and the sender's own stop (cinatra#5983)", () => {
+  const sendFence = { token: "tok-1" };
+
+  it("a stop that carries the live sender's token is bound to that token, not refused by its lease", async () => {
+    const { tx, rec } = casTx();
+    await updateAgentRunStatusConditional(RUN, "running", "stopped", undefined, ORG, tx, { sendFence });
+    const where = render(rec.where[0]);
+    expect(where.sql).not.toContain(`"pause_claim_phase" IS DISTINCT FROM 'sending'`);
+    expect(where.sql).toContain(`${RUNS}."pause_claim_token" = `);
+    expect(where.params).toEqual(expect.arrayContaining(["tok-1", "sending"]));
+  });
+
+  it("such a stop whose token is gone is a stale read, also while a newer send is live", async () => {
+    shared.returningRows = [[]];
+    shared.executeRows = [{ live: true }];
+    await expect(transitionRunStatus(RUN, "running", "stopped", { sendFence }, SESSION)).rejects.toMatchObject({
+      code: "stale_from_status",
+    });
+  });
+});
+
 describe("rule 5: the change-request end mark", () => {
   it("→ stopped with pauseEndMark lands only at that generation's end mark", async () => {
     const { tx, rec } = casTx();
@@ -519,7 +540,6 @@ describe("PauseClaimReleaseError", () => {
 });
 
 describe("cinatra#5961: the execution leg and the record that it ended", () => {
-  // red-first-expect: expected undefined to be null
   it("an edge into running raises the leg in the CAS, clears the end record, and hands the leg back", async () => {
     const { tx, rec } = casTx([{ id: RUN, executionLeg: 4 } as never]);
     const legs: number[] = [];
@@ -545,7 +565,6 @@ describe("cinatra#5961: the execution leg and the record that it ended", () => {
     expect(legs).toEqual([]);
   });
 
-  // red-first-expect: expected undefined to be 2
   it("transitionRunStatus hands the started leg to its caller and never writes the callback as a column", async () => {
     shared.returningRows = [[{ id: RUN, executionLeg: 2 } as never]];
     let leg: number | undefined;
@@ -557,7 +576,6 @@ describe("cinatra#5961: the execution leg and the record that it ended", () => {
     for (const payload of shared.setPayloads) expect(payload).not.toHaveProperty("onLegStarted");
   });
 
-  // red-first-expect: is not a function
   it("the end record lands only on the leg it names, and a write that fails answers false", async () => {
     const { recordExecutionLegEnded } = await import("../run-transition");
     expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3 }, SESSION as never)).toBe(true);

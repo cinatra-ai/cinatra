@@ -40,7 +40,8 @@ import { db } from "./db";
 import { agentRunPublishDecisions, agentRuns, agentRunWaitingConversations } from "./schema";
 import { dispatchRunWaitTransition } from "./run-wait-notifier"; // #1559/E9: zero-dep leaf seam
 import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS, WAITING_CONVERSATION_MAX_AGE_DAYS } from "./run-status";
-import type { AgentRunStatus, PauseFence, PauseEndMark } from "./run-status";
+import type { AgentRunStatus, PauseFence, PauseEndMark, SendFence } from "./run-status";
+import { assertSendFence, sendFenceLost, sendFenceHolds } from "./run-send-fence";
 // cinatra#1939 wave 2 — the agent-run org-write seam. transitionRunStatus runs
 // its CAS + delegated meta write inside guardOrgMutation's org-locked
 // transaction; the required `authority` param is the compile-time ratchet that
@@ -417,16 +418,19 @@ export async function recordExecutionLegEnded(
 // own row (core__0126; the claim writers are ./run-pause-claim). The rules sit in
 // the ONE status compare-and-set, so no status writer that goes through it can
 // skip them:
-//   1. every status change clears the claim (token, phase, expiry), except the
-//      fence (rule 3);
+//   1. every status change clears the claim (token, phase, expiry) and the
+//      sender's alive time (cinatra#5983), except the fence (rule 3);
 //   2. every entry into `pending_approval` raises `pause_generation` by 1, and
 //      writes `a2a_task_id` when the caller names the pause's task;
 //   3. the fence: `pending_approval → running` requires `pauseFence` and lands
 //      only under the live `claimed` lease of that token at that generation; it
 //      sets the phase `sending`, raises the generation by 1, keeps the token
-//      and sets the send lease;
+//      and sets the send lease; it starts the sender's alive time when the
+//      sender keeps it (`keepsSenderAlive`) and clears it otherwise (cinatra#5983);
 //   4. no `→ stopped` edge lands while a live `sending` lease holds the row
-//      (transitionRunStatus then throws `pause_resume_in_flight`);
+//      (transitionRunStatus then throws `pause_resume_in_flight`), except the
+//      stop of the sender that owns the lease: its `sendFence` names the token
+//      the row must hold (cinatra#5983);
 //   5. `pauseEndMark` on `→ stopped` lands only while the pause carries the
 //      change-request end mark at that generation.
 // Every expiry is compared with the database clock (`now()`). The other inline
@@ -441,6 +445,9 @@ export type PauseSeamFields = {
   readonly pauseEndMark?: PauseEndMark;
   /** Rule 2: the pause's A2A task id, legal only on `→ pending_approval`. */
   readonly pauseTaskId?: string;
+  /** cinatra#5983: an edge out of `running` that handles a sender's reply lands only while the run still holds that
+   *  sender's token in phase `sending` (run-send-fence.ts). Legal only on an edge out of `running`. */
+  readonly sendFence?: SendFence;
 };
 
 /** A misplaced control field is a programmer error, as the dispatch guard's. */
@@ -473,6 +480,14 @@ function assertPauseSeamFields(
       throw new Error(`updateAgentRunStatusConditional: malformed pauseEndMark on run ${id}`);
     }
   }
+  if (pause.sendFence !== undefined) {
+    if (expectedStatus !== "running") {
+      throw new Error(
+        `updateAgentRunStatusConditional: sendFence supplied for ${expectedStatus}→${nextStatus} on run ${id}; it is legal only on an edge out of running`,
+      );
+    }
+    assertSendFence(id, pause.sendFence);
+  }
   if (pause.pauseTaskId !== undefined) {
     if (nextStatus !== "pending_approval") {
       throw new Error(
@@ -495,12 +510,16 @@ function pauseClaimSet(
       pauseClaimPhase: "sending",
       pauseGeneration: sql`${agentRuns.pauseGeneration} + 1`,
       pauseClaimExpiresAt: sql`now() + make_interval(secs => ${sql.raw(String(PAUSE_SEND_LEASE_SECONDS))})`,
+      // cinatra#5983: the alive time belongs to THIS token's send: started here for a sender that keeps it, else
+      // cleared, so an earlier send's time never stands for this one.
+      pauseSendAliveAt: pause.pauseFence.keepsSenderAlive === true ? sql`clock_timestamp()` : null,
     };
   }
   return {
     pauseClaimToken: null,
     pauseClaimPhase: null,
     pauseClaimExpiresAt: null,
+    pauseSendAliveAt: null,
     ...(nextStatus === "pending_approval"
       ? {
           pauseGeneration: sql`${agentRuns.pauseGeneration} + 1`,
@@ -521,11 +540,12 @@ function pauseClaimWhere(nextStatus: string, pause: PauseSeamFields | undefined)
       sql`${agentRuns.pauseClaimExpiresAt} > now()`,
     );
   }
-  if (nextStatus === "stopped") {
+  if (nextStatus === "stopped" && !pause?.sendFence) {
     // NULL-safe: a row with no claim has phase NULL, and `NOT (NULL AND x)`
     // would be NULL and refuse every ordinary stop.
     where.push(sql`(${agentRuns.pauseClaimPhase} IS DISTINCT FROM 'sending' OR ${agentRuns.pauseClaimExpiresAt} <= now())`);
   }
+  if (pause?.sendFence) where.push(...sendFenceHolds(pause.sendFence));
   if (pause?.pauseEndMark) {
     where.push(
       sql`${agentRuns.pauseClaimPhase} = 'changes_requested'`,
@@ -794,6 +814,8 @@ function assertResumeLegEdge(
  * left that claim (stopped, failed, retried under a fresh attempt, or moved on
  * by another driver), and nothing was written. A database error is thrown: the
  * caller writes nothing more, and the run stays `running`.
+ * cinatra#5983: with `sendFence` the row must also still hold that sender's
+ * token in phase `sending`; a lost token is logged as a skipped write.
  */
 export async function bindResumeLegToTask(input: {
   runId: string;
@@ -801,6 +823,7 @@ export async function bindResumeLegToTask(input: {
   claimed: ResumeGateIdentity;
   taskId: string;
   contextId?: string | null;
+  sendFence?: SendFence;
 }): Promise<boolean> {
   const { runId, orgId, claimed, taskId } = input;
   if (!runId || !taskId) throw new Error("bindResumeLegToTask: runId and taskId are required");
@@ -819,9 +842,11 @@ export async function bindResumeLegToTask(input: {
             claimed.executionAttemptId === null
               ? isNull(agentRuns.executionAttemptId)
               : eq(agentRuns.executionAttemptId, claimed.executionAttemptId),
+            ...(input.sendFence ? sendFenceHolds(input.sendFence) : []),
           ),
         )
         .returning({ id: agentRuns.id });
+      if (rows.length !== 1 && input.sendFence) sendFenceLost(runId, input.sendFence, "the leg's task");
       return rows.length === 1;
     } catch (err) {
       // The same transient collision updateAgentRunA2ATaskId retries (store.ts).
@@ -972,6 +997,7 @@ const CONTROL_META_KEYS = [
   "pauseFence",
   "pauseEndMark",
   "pauseTaskId",
+  "sendFence",
   "resumeIntentLease",
   "resumeGate",
   "resumeLeg",
@@ -1014,6 +1040,8 @@ export async function transitionRunStatus(
         pauseEndMark?: PauseEndMark;
         /** cinatra#4245 pause claim rule 2: the pause's A2A task id, written with a `→ pending_approval` edge. Written by the CAS, stripped from the meta write. */
         pauseTaskId?: string;
+        /** cinatra#5983: the edge handles a sender's reply and lands only while the run still holds that sender's token in phase `sending`, in the CAS. Legal only on an edge out of `running`, not with derivationOutbox. Not a DB column. */
+        sendFence?: SendFence;
         /** cinatra#3745: the resume delivery's lease. The edge lands only while the intent row is `delivering` under this token, in the same transaction (fenceResumeIntentLeaseInTx); legal only on the delivery's four edges. Not a DB column. */
         resumeIntentLease?: ResumeIntentLease;
         /** cinatra#3745: the gate a resume claim (`pending_approval -> running`) or its release (`running -> pending_approval`) is bound to, in the CAS; the claim reports the park it cleared and the release puts it back. Legal only on those two edges. Not a DB column. */
@@ -1109,7 +1137,7 @@ export async function transitionRunStatus(
   if (meta?.derivationOutbox) {
     // cinatra#4245: the pause claim control fields ride only the plain CAS
     // below; the outbox delegate (→completed) clears the claim itself (rule 1).
-    if (meta.pauseFence || meta.pauseEndMark || meta.pauseTaskId !== undefined) {
+    if (meta.pauseFence || meta.pauseEndMark || meta.pauseTaskId !== undefined || meta.sendFence !== undefined) {
       throw new Error(
         `transitionRunStatus: pause claim fields supplied with derivationOutbox for ${from}→${to} on run ${runId}`,
       );
@@ -1159,6 +1187,7 @@ export async function transitionRunStatus(
         pauseFence: meta?.pauseFence,
         pauseEndMark: meta?.pauseEndMark,
         pauseTaskId: meta?.pauseTaskId,
+        sendFence: meta?.sendFence,
       },
       casGate ? { a2aTaskId: casGate.a2aTaskId, executionAttemptId: casGate.executionAttemptId } : undefined,
       meta?.runningAttempt,
@@ -1170,10 +1199,13 @@ export async function transitionRunStatus(
       // Rolls back the guarded tx; the meta write below never runs and the
       // post-commit side-effects never fire (codex #2 — the transition did not
       // commit, so no waiter wakeup / stream expiry). cinatra#4245 rule 4: a stop
-      // refused by a live send says so; every other lost CAS is a stale read.
-      if (to === "stopped" && (await heldBySend(guardedTx, runId, orgId))) {
+      // refused by a live send says so; every other lost CAS is a stale read. A stop that carries its own sender's
+      // token (cinatra#5983) is never refused by a lease, only by a lost token: a stale read.
+      if (to === "stopped" && !meta?.sendFence && (await heldBySend(guardedTx, runId, orgId))) {
         throw new RunTransitionError({ code: "pause_resume_in_flight", runId, from, to });
       }
+      // cinatra#5983: a reply's edge that lost its sender's token is logged as a skipped write (no token, no value).
+      if (meta?.sendFence) sendFenceLost(runId, meta.sendFence, `the move ${from} → ${to}`);
       throw new RunTransitionError({ code: "stale_from_status", runId, from, to });
     }
     // cinatra#3745: no lease, no edge — a lost lease rolls the CAS back with it.
