@@ -445,8 +445,10 @@ export const PAUSE_SEND_LEASE_SECONDS = 86_700;
 export const WAITING_CONVERSATION_MAX_AGE_DAYS = 30;
 
 /** `pending_approval → running` under a live `claimed` lease of this token at
- *  this generation (seam rule 3). */
-export type PauseFence = { readonly token: string; readonly generation: number };
+ *  this generation (seam rule 3). `keepsSenderAlive`: the sender keeps its alive time
+ *  (run-pause-claim.ts keepSenderAlive), so the fence starts that time at its own clock
+ *  (cinatra#5983); without it the fence clears the time and no sweep reads the send. */
+export type PauseFence = { readonly token: string; readonly generation: number; readonly keepsSenderAlive?: true };
 /** `→ stopped` only while the pause carries the change-request end mark at this
  *  generation (seam rule 5). */
 export type PauseEndMark = { readonly generation: number };

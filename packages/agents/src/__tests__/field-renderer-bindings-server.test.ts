@@ -68,7 +68,8 @@ describe("collectInstalledFieldRendererBindings", () => {
     ]);
   });
 
-  it("SKIP-WARNs invalid runtime declarations (hostile data cannot break the host)", () => {
+  it("SKIP-WARNs invalid runtime declarations and keeps an unknown kind with a warning (hostile data cannot break the host)", () => {
+    // red-first-expect: expected [ '@s/bad-agent:fine' ] to deeply equal [ '@s/bad-agent:fine', …(1) ]
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     writePkg("s", "bad-agent", {
       name: "@s/bad-agent",
@@ -81,8 +82,15 @@ describe("collectInstalledFieldRendererBindings", () => {
       },
     });
     const entries = collectInstalledFieldRendererBindings();
-    expect(entries.map((e) => e.id)).toEqual(["@s/bad-agent:fine"]);
-    expect(warn).toHaveBeenCalled();
+    // The bad id is skipped; the unknown kind is kept for the plain form (cinatra#5849).
+    expect(entries.map((e) => e.id)).toEqual(["@s/bad-agent:fine", "@s/bad-agent:ok"]);
+    expect(entries.find((e) => e.id === "@s/bad-agent:ok")?.kind).toBe("no-such-kind");
+    // Each warning is its own assertion: the skipped invalid declaration…
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/skipped invalid declaration: .*cinatra\.fieldRenderers\[0\]: id must match/),
+    );
+    // …and the kept unknown kind.
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/unknown kind "no-such-kind".*kept/));
     warn.mockRestore();
   });
 
