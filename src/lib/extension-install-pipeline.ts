@@ -30,6 +30,7 @@ import {
   enforceSkillPackagingGateInertly,
 } from "@/lib/skill-packaging-install-gate";
 import { enforceKindRoleRulesInertly } from "@/lib/extension-kind-role-install-gate";
+import { enforceRuntimeInstalledClaimsInertly, releaseRuntimeInstalledClaimsOnFailure } from "@/lib/runtime-installed-declarations";
 import { resolveSignatureVerdict } from "@/lib/extension-signature";
 import {
   computeClosureHash,
@@ -267,7 +268,7 @@ export async function installExtensionFromRegistry(
     expectedClosureHash: closureHash,
   });
 
-  return runInstallPipelineCore(input, deps, {
+  return releaseRuntimeInstalledClaimsOnFailure(input.packageName, runInstallPipelineCore(input, deps, {
     resolvedVersion,
     registryUrl,
     integrity,
@@ -280,7 +281,7 @@ export async function installExtensionFromRegistry(
     // The registry road's behaviour is unchanged: an untrusted registry install
     // is refused exactly as it always was.
     untrustedInstallPolicy: "refuse",
-  });
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -428,7 +429,7 @@ export async function installExtensionFromSuppliedSnapshot(
     );
   }
 
-  return runInstallPipelineCore(input, deps, {
+  return releaseRuntimeInstalledClaimsOnFailure(input.packageName, runInstallPipelineCore(input, deps, {
     resolvedVersion: input.version,
     // A supplied package has no registry, and the marker says so rather than
     // inventing a URL. What answers the classifier's ORIGIN factor is the road
@@ -468,7 +469,7 @@ export async function installExtensionFromSuppliedSnapshot(
         digest: write.digest ?? null,
         ...(write.storeRoot ? { storeRoot: write.storeRoot } : {}),
       }),
-  });
+  }));
 }
 
 /**
@@ -712,7 +713,7 @@ async function runInstallPipelineCore(
     wholeTree: operatorSuppliedOrigin === true,
   });
   // ONE CLAIMANT (cinatra#5459): a role or stream slug another claimant holds is refused, as the generator refuses a build.
-  await (await import("@/lib/runtime-installed-declarations")).enforceRuntimeInstalledClaimsInertly(deps, { storeDir: mat.storeDir, packageName: input.packageName, isLiveDigest: materializedDirIsLive });
+  await enforceRuntimeInstalledClaimsInertly(deps, { storeDir: mat.storeDir, packageName: input.packageName, isLiveDigest: materializedDirIsLive });
 
   // Classify the in-process import trust tier (vendor-agnostic). The host
   // allowlist + bootstrap lever come from the trust-config seam (publicRegistryUrl

@@ -20,6 +20,7 @@ import {
   enforceRuntimeInstalledClaimsInertly,
   RuntimeInstalledClaimError,
   clearRuntimeInstalledDeclarationsForPackage,
+  releaseRuntimeInstalledClaimsOnFailure,
 } from "@/lib/runtime-installed-declarations";
 import { resolveExtensionRole } from "@/lib/extension-roles";
 import { resolveWebhook, buildWebhookHandler } from "@/lib/webhook-registry.server";
@@ -70,7 +71,7 @@ describe("a connector installed at run time: its webhook and stream reach their 
       streams: { streams: [{ streamSlug: "tessik-feed", label: "Tessik feed", handler: "./streams/feed.mjs", factory: "createFeed" }] },
     }), { "hooks/ping.mjs": HOOK_MODULE, "streams/feed.mjs": STREAM_MODULE });
 
-    const recorded = await recordRuntimeInstalledDeclarations({ packageName: CONNECTOR, kind: "connector", storeDir: dir });
+    const recorded = await recordRuntimeInstalledDeclarations({ packageName: CONNECTOR, kind: "connector", storeDir: dir, source: "loader" });
     expect(recorded).toEqual({ roles: [], webhooks: ["ornavel/tessik-connector/ping"], streams: ["tessik-feed"], refused: [] });
 
     const hook = resolveWebhook("ornavel", "tessik-connector", "ping");
@@ -99,7 +100,7 @@ describe("a connector installed at run time: its webhook and stream reach their 
         ],
       },
     }), { "hooks/ping.mjs": HOOK_MODULE, "src/ping.ts": HOOK_MODULE });
-    const recorded = await recordRuntimeInstalledDeclarations({ packageName: CONNECTOR, kind: "connector", storeDir: dir });
+    const recorded = await recordRuntimeInstalledDeclarations({ packageName: CONNECTOR, kind: "connector", storeDir: dir, source: "loader" });
     expect(recorded.webhooks).toEqual(["ornavel/tessik-connector/ok"]);
     expect(recorded.refused).toHaveLength(2);
     expect(resolveWebhook("ornavel", "tessik-connector", "escape")).toBeNull();
@@ -115,7 +116,7 @@ describe("a connector installed at run time: its webhook and stream reach their 
         webhooks: { hooks: [{ id: "ping", handler: "./hooks/ping.mjs", factory: "createPing" }] },
       },
     }, { "hooks/ping.mjs": HOOK_MODULE });
-    const recorded = await recordRuntimeInstalledDeclarations({ packageName: ARTIFACT, kind: "artifact", storeDir: dir });
+    const recorded = await recordRuntimeInstalledDeclarations({ packageName: ARTIFACT, kind: "artifact", storeDir: dir, source: "loader" });
     expect(recorded.webhooks).toEqual([]);
     expect(resolveWebhook("ornavel", "tessik-artifact", "ping")).toBeNull();
   });
@@ -124,8 +125,8 @@ describe("a connector installed at run time: its webhook and stream reach their 
     const decl = { streams: [{ streamSlug: "shared-feed", label: "Feed", handler: "./streams/feed.mjs", factory: "createFeed" }] };
     const first = await storeDir("first-stream", connectorManifest(CONNECTOR, { streams: decl }), { "streams/feed.mjs": STREAM_MODULE });
     const second = await storeDir("second-stream", connectorManifest(OTHER, { streams: decl }), { "streams/feed.mjs": STREAM_MODULE });
-    await recordRuntimeInstalledDeclarations({ packageName: CONNECTOR, kind: "connector", storeDir: first });
-    const recorded = await recordRuntimeInstalledDeclarations({ packageName: OTHER, kind: "connector", storeDir: second });
+    await recordRuntimeInstalledDeclarations({ packageName: CONNECTOR, kind: "connector", storeDir: first, source: "loader" });
+    const recorded = await recordRuntimeInstalledDeclarations({ packageName: OTHER, kind: "connector", storeDir: second, source: "loader" });
     expect(recorded.refused).toEqual([`duplicate stream slug "shared-feed" (${CONNECTOR} and ${OTHER})`]);
     expect(resolveStream("shared-feed")?.packageName).toBe(CONNECTOR);
   });
@@ -137,10 +138,10 @@ describe("a role claimed by a run-time install: one claimant", () => {
     const first = await storeDir("role-first", { name: ARTIFACT, version: "1.0.0", cinatra: { kind: "artifact", roles: ["tessik-keeper"] } });
     const second = await storeDir("role-second", connectorManifest(OTHER, { roles: ["tessik-keeper", buildRole, "brumel-own"] }));
 
-    expect((await recordRuntimeInstalledDeclarations({ packageName: ARTIFACT, kind: "artifact", storeDir: first })).roles).toEqual(["tessik-keeper"]);
+    expect((await recordRuntimeInstalledDeclarations({ packageName: ARTIFACT, kind: "artifact", storeDir: first, source: "loader" })).roles).toEqual(["tessik-keeper"]);
     expect(resolveExtensionRole(role("tessik-keeper"))).toBe(ARTIFACT);
 
-    const recorded = await recordRuntimeInstalledDeclarations({ packageName: OTHER, kind: "connector", storeDir: second });
+    const recorded = await recordRuntimeInstalledDeclarations({ packageName: OTHER, kind: "connector", storeDir: second, source: "loader" });
     expect(recorded.roles, "the claim no one else holds is taken").toEqual(["brumel-own"]);
     expect(recorded.refused).toEqual([
       `role "tessik-keeper" claimed by BOTH ${ARTIFACT} and ${OTHER} (roles must have exactly one claimant)`,
@@ -153,7 +154,7 @@ describe("a role claimed by a run-time install: one claimant", () => {
 
   it("the install road refuses a package whose role is held, and removes its materialized dir", async () => {
     const first = await storeDir("gate-first", { name: ARTIFACT, version: "1.0.0", cinatra: { kind: "artifact", roles: ["gate-keeper"] } });
-    await recordRuntimeInstalledDeclarations({ packageName: ARTIFACT, kind: "artifact", storeDir: first });
+    await recordRuntimeInstalledDeclarations({ packageName: ARTIFACT, kind: "artifact", storeDir: first, source: "loader" });
     const second = await storeDir("gate-second", connectorManifest(OTHER, { roles: ["gate-keeper"] }));
     const gcStoreDir = vi.fn(async (dir: string) => rm(dir, { recursive: true, force: true }));
     const refused = enforceRuntimeInstalledClaimsInertly({ gcStoreDir }, { storeDir: second, packageName: OTHER, isLiveDigest: () => false });
@@ -168,6 +169,50 @@ describe("a role claimed by a run-time install: one claimant", () => {
   });
 });
 
+describe("two installs in flight that claim the same role or stream slug", () => {
+  const THIRD = `${SCOPE}/cindral-connector`;
+  afterEach(() => clearRuntimeInstalledDeclarationsForPackage(THIRD));
+
+  it("exactly one passes the check; the other is refused while the first is in flight or finalized", async () => {
+    const claims = { roles: ["race-keeper"], streams: { streams: [{ streamSlug: "race-feed", label: "Race", handler: "./streams/feed.mjs", factory: "createFeed" }] } };
+    const a = await storeDir("race-a", connectorManifest(CONNECTOR, claims), { "streams/feed.mjs": STREAM_MODULE });
+    const b = await storeDir("race-b", connectorManifest(OTHER, claims), { "streams/feed.mjs": STREAM_MODULE });
+    const results = await Promise.allSettled([
+      enforceRuntimeInstalledClaimsInertly({}, { storeDir: a, packageName: CONNECTOR, isLiveDigest: () => true }),
+      enforceRuntimeInstalledClaimsInertly({}, { storeDir: b, packageName: OTHER, isLiveDigest: () => true }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const refusal = String((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason);
+    expect(refusal).toContain(`role "race-keeper" claimed by BOTH`);
+    expect(refusal).toContain(`duplicate stream slug "race-feed"`);
+  });
+
+  it("an install that does not finalize gives its reservation back; one that finalizes keeps it", async () => {
+    const claims = { roles: ["relay-keeper"] };
+    const a = await storeDir("relay-a", connectorManifest(CONNECTOR, claims));
+    const b = await storeDir("relay-b", connectorManifest(OTHER, claims));
+    const c = await storeDir("relay-c", connectorManifest(THIRD, claims));
+    // A passes the check, then its install fails before it finalizes.
+    await expect(
+      releaseRuntimeInstalledClaimsOnFailure(
+        CONNECTOR,
+        enforceRuntimeInstalledClaimsInertly({}, { storeDir: a, packageName: CONNECTOR, isLiveDigest: () => true }).then(() => {
+          throw new Error("a later gate refused it");
+        }),
+      ),
+    ).rejects.toThrow("a later gate refused it");
+    // B may claim the role now, and finalizes.
+    await releaseRuntimeInstalledClaimsOnFailure(
+      OTHER,
+      enforceRuntimeInstalledClaimsInertly({}, { storeDir: b, packageName: OTHER, isLiveDigest: () => true }).then(() => ({ installed: true })),
+    );
+    // C is refused: B's finalized install keeps the claim.
+    await expect(
+      enforceRuntimeInstalledClaimsInertly({}, { storeDir: c, packageName: THIRD, isLiveDigest: () => true }),
+    ).rejects.toThrow(`role "relay-keeper" claimed by BOTH ${OTHER} and ${THIRD}`);
+  });
+});
+
 describe("the teardown removes what a run-time install declared", () => {
   it("clears its roles, webhooks and streams and nothing of another package", async () => {
     const dir = await storeDir("teardown", connectorManifest(CONNECTOR, {
@@ -176,8 +221,8 @@ describe("the teardown removes what a run-time install declared", () => {
       streams: { streams: [{ streamSlug: "tessik-down", label: "Down", handler: "./streams/feed.mjs", factory: "createFeed" }] },
     }), { "hooks/ping.mjs": HOOK_MODULE, "streams/feed.mjs": STREAM_MODULE });
     const other = await storeDir("teardown-other", { name: ARTIFACT, version: "1.0.0", cinatra: { kind: "artifact", roles: ["tessik-stays"] } });
-    await recordRuntimeInstalledDeclarations({ packageName: CONNECTOR, kind: "connector", storeDir: dir });
-    await recordRuntimeInstalledDeclarations({ packageName: ARTIFACT, kind: "artifact", storeDir: other });
+    await recordRuntimeInstalledDeclarations({ packageName: CONNECTOR, kind: "connector", storeDir: dir, source: "loader" });
+    await recordRuntimeInstalledDeclarations({ packageName: ARTIFACT, kind: "artifact", storeDir: other, source: "loader" });
 
     expect(clearRuntimeInstalledDeclarationsForPackage(CONNECTOR)).toEqual({
       roles: ["tessik-teardown"],

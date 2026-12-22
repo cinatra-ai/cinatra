@@ -39,6 +39,11 @@ vi.mock("@/lib/extension-install-anchor", () => ({
 
 import { artifactPackSurfaceRegistry, objectTypeRegistry } from "@cinatra-ai/objects";
 import { rescanArtifactBridgeFromStore } from "@/lib/extension-artifact-bridge-rescan";
+import { resolveExtensionRole } from "@/lib/extension-roles";
+import {
+  clearRuntimeInstalledDeclarationsForPackage,
+  recordRuntimeInstalledDeclarations,
+} from "@/lib/runtime-installed-declarations";
 
 function writeStorePackage(
   storeRoot: string,
@@ -436,5 +441,71 @@ describe("rescanArtifactBridgeFromStore — cinatra#3319 store surfaces of the p
     hasLiveRowMock.mockResolvedValue(true);
     expect((await rescanArtifactBridgeFromStore({ storeRoot })).registered).toEqual([]);
     expect(artifactPackSurfaceRegistry.get(PKG, "store")).toBeNull();
+  });
+});
+
+// cinatra#5459: a role an artifact's manifest claims reaches the role lookup only
+// from a GOVERNED install that passes the loader's own trust gate against its
+// anchor. The ungoverned no-row allowance still registers the object type, but
+// such a dir claims nothing; neither does a governed dir whose bytes do not
+// verify against the anchor. (The trusted case is proven end to end by
+// made-up-extension-border-proof.test.ts, artifact.role.)
+describe("rescanArtifactBridgeFromStore — cinatra#5459 role claims only from a trusted install", () => {
+  let storeRoot: string;
+  const PKG = "@cinatra-ai/claiming-artifact";
+  const ROLE = "claiming-keeper";
+  const DIG = "7a".padEnd(64, "0");
+  const role = ROLE as Parameters<typeof resolveExtensionRole>[0];
+
+  beforeEach(() => {
+    storeRoot = mkdtempSync(path.join(tmpdir(), "artifact-store-5459-"));
+    objectTypeRegistry._clearForTests();
+    clearRuntimeInstalledDeclarationsForPackage(PKG);
+    writeAllowedMock.mockReset().mockResolvedValue(true);
+    anchorMock.mockReset().mockResolvedValue(null);
+    hasLiveRowMock.mockReset().mockResolvedValue(false);
+    const pkg = artifactPkg(PKG);
+    (pkg.cinatra as Record<string, unknown>).roles = [ROLE];
+    writeStorePackage(storeRoot, "c", DIG, pkg);
+  });
+  afterEach(() => {
+    rmSync(storeRoot, { recursive: true, force: true });
+    objectTypeRegistry._clearForTests();
+    clearRuntimeInstalledDeclarationsForPackage(PKG);
+  });
+
+  it("a dir with no install row registers its type but claims no role", async () => {
+    const res = await rescanArtifactBridgeFromStore({ storeRoot });
+    expect(res.registered).toEqual([PKG]);
+    expect(resolveExtensionRole(role)).toBeUndefined();
+  });
+
+  it("a package this road recorded before and a later pass rejects (two digests, no anchor) resolves nothing", async () => {
+    // As a trusted earlier pass left it: the bridge recorded the package's role.
+    const first = path.join(storeRoot, "artifact", ...PKG.split("/"), DIG);
+    await recordRuntimeInstalledDeclarations({ packageName: PKG, kind: "artifact", storeDir: first, source: "artifact-bridge" });
+    expect(resolveExtensionRole(role)).toBe(PKG);
+    // A second digest appears and no anchor binds either: the pass rejects the package.
+    const pkg = artifactPkg(PKG);
+    (pkg.cinatra as Record<string, unknown>).roles = [ROLE];
+    writeStorePackage(storeRoot, "c", "7b", pkg);
+    const res = await rescanArtifactBridgeFromStore({ storeRoot });
+    expect(res.registered).toEqual([]);
+    expect(resolveExtensionRole(role)).toBeUndefined();
+  });
+
+  it("a governed dir whose bytes do not verify against its anchor claims no role", async () => {
+    anchorMock.mockResolvedValue({
+      digest: DIG,
+      kind: "artifact",
+      version: "0.1.0",
+      integrity: `sha512-${"A".repeat(86)}==`,
+      contentHash: "0".repeat(64),
+      registryUrl: "https://registry.invalid/",
+      trustDecision: true,
+    } as never);
+    const res = await rescanArtifactBridgeFromStore({ storeRoot });
+    expect(res.registered).toEqual([PKG]);
+    expect(resolveExtensionRole(role)).toBeUndefined();
   });
 });

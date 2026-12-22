@@ -39,6 +39,7 @@ import {
   registerArtifactExtensionDir,
   startArtifactPackStoreSurfacePass,
 } from "@cinatra-ai/objects/register-artifact-extensions";
+import type { InstallTrustAnchor } from "@/lib/extension-package-store";
 import {
   hasLiveInstallRow,
   isArtifactExtensionWriteAllowed,
@@ -180,6 +181,12 @@ export async function rescanArtifactBridgeFromStore(
   // ones — the single-digest kind binding needs it. A resolver that is
   // unavailable (no DB at boot) degrades to the pre-#792 posture: multi-digest
   // packages fail closed (skipped below), single-digest packages proceed unbound.
+  // The full trusted anchor per package, for the declarations below (cinatra#5459).
+  const trustedAnchorByName = new Map<string, InstallTrustAnchor>();
+  // The packages whose declarations this pass recorded (cinatra#5459): at the end
+  // of the pass, what this road recorded earlier for any other package in scope is
+  // withdrawn, so the registry follows the verified set of this pass exactly.
+  const declaredThisPass = new Set<string>();
   let boundAnchorFor:
     | ((packageName: string) => Promise<{ digest: string | null; kind: string | null } | null>)
     | null = null;
@@ -192,6 +199,7 @@ export async function rescanArtifactBridgeFromStore(
       const anchor = await resolveAnchor(packageName);
       const bound = anchor ? { digest: anchor.digest ?? null, kind: anchor.kind ?? null } : null;
       memo.set(packageName, bound);
+      if (anchor) trustedAnchorByName.set(packageName, anchor);
       return bound;
     };
   } catch (err) {
@@ -284,14 +292,32 @@ export async function rescanArtifactBridgeFromStore(
         registered.push(rec.packageName);
         registeredRecords.push({ packageName: rec.packageName, storeDir: rec.storeDir });
         // cinatra#5459: the roles the registered artifact's own manifest claims
-        // reach the role lookup, read from this vetted store dir (the generated
-        // map answers the same for a package present at build).
-        const { recordRuntimeInstalledDeclarations } = await import("@/lib/runtime-installed-declarations");
-        await recordRuntimeInstalledDeclarations({
-          packageName: rec.packageName,
-          kind: rec.kind,
-          storeDir: rec.storeDir,
-        });
+        // reach the role lookup — but only from a GOVERNED install that passes the
+        // loader's own trust gate against its trusted anchor (integrity, signature,
+        // classifier). A dir with no install row (the ungoverned allowance above)
+        // or one that fails the gate registers its type as before and claims nothing.
+        const anchor = trustedAnchorByName.get(rec.packageName) ?? null;
+        if (anchor) {
+          const { classifyStoreRecordTrust } = await import("@/lib/runtime-package-loader");
+          const verdict = await classifyStoreRecordTrust(rec, anchor).catch((err: unknown) => ({
+            trusted: false as const,
+            reason: `trust check failed: ${err instanceof Error ? err.message : String(err)}`,
+          }));
+          if (verdict.trusted) {
+            const { recordRuntimeInstalledDeclarations } = await import("@/lib/runtime-installed-declarations");
+            await recordRuntimeInstalledDeclarations({
+              packageName: rec.packageName,
+              kind: rec.kind,
+              storeDir: rec.storeDir,
+              source: "artifact-bridge",
+            });
+            declaredThisPass.add(rec.packageName);
+          } else {
+            console.warn(
+              `[artifact-bridge-rescan] ${rec.packageName}: its declarations are not read — ${verdict.reason}`,
+            );
+          }
+        }
       }
     } catch (err) {
       console.warn(
@@ -302,6 +328,10 @@ export async function rescanArtifactBridgeFromStore(
   }
 
   endSurfacePass();
+  {
+    const { withdrawRuntimeInstalledDeclarationsNotIn } = await import("@/lib/runtime-installed-declarations");
+    withdrawRuntimeInstalledDeclarationsNotIn("artifact-bridge", declaredThisPass, opts.onlyPackage);
+  }
 
   if (registered.length || skippedNotActive.length) {
     console.info(

@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // `@cinatra-ai/extensions` is a light stub that CAPTURES the hook the wiring
 // installs.
 
+vi.mock("server-only", () => ({}));
 vi.mock("@/lib/objects/artifact-claim-lifecycle", () => ({
   retireArtifactExtensionClaims: vi.fn(() => ({
     operationId: "comp-op",
@@ -90,6 +91,8 @@ import {
 import { rescanArtifactBridgeFromStore } from "@/lib/extension-artifact-bridge-rescan";
 import { objectTypeRegistry } from "@cinatra-ai/objects";
 import { readInstalledExtensionsByPackageName } from "@cinatra-ai/extensions/canonical-store";
+import { runtimeInstalledDeclarations } from "@/lib/runtime-installed-declarations";
+import { resolveExtensionRole } from "@/lib/extension-roles";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -166,6 +169,21 @@ describe("extension-artifact-claim-reactivation-wiring", () => {
     );
     // No live sibling (the only row is the archived one) ⇒ de-register the surface.
     expect(objectTypeRegistry.removeByPackage).toHaveBeenCalledWith("@v/pkg-artifact");
+  });
+
+  it("cinatra#5459: a failed reactivation withdraws the roles the restore's rescan read (no live sibling)", async () => {
+    // The restore's rescan read the archived package's role claim.
+    runtimeInstalledDeclarations().roles.set("pkg-keeper", "@v/pkg-artifact");
+    vi.mocked(runInstallAnchorClaimActivation).mockReturnValue({
+      outcome: "failed",
+      conflict: false,
+      reason: "gate blocked",
+    } as never);
+    await expect(
+      (async () =>
+        holder.hook!({ packageName: "@v/pkg-artifact", organizationId: "org-9", extensionVersion: "2.0.0" }))(),
+    ).rejects.toThrow(/reactivation failed/i);
+    expect(resolveExtensionRole("pkg-keeper" as Parameters<typeof resolveExtensionRole>[0])).toBeUndefined();
   });
 
   it("does NOT de-register on abort when a LIVE SIBLING relies on the surface (R2-4)", async () => {

@@ -17,7 +17,11 @@ import "server-only";
 //     whose server entry it activated: the DEFAULT record that is serving;
 //   - the artifact bridge rescan (extension-artifact-bridge-rescan.ts), for a
 //     metadata-only artifact package it registered.
-// Both have already passed the anchor, integrity, signature and kind checks; no
+// Both call it only for a GOVERNED record that passed the loader's trust gate
+// against its trusted anchor (kind and digest binding, integrity re-verify,
+// signature, classifier: `classifyStoreRecordTrust`, runtime-package-loader.ts).
+// The rescan's allowance for an artifact dir with no install row registers its
+// object type only; such a dir, or one that fails the gate, claims nothing. No
 // other road writes here. The capability teardown removes a package's entries.
 //
 // THE RULES (the generator's, from the same modules):
@@ -78,6 +82,16 @@ export type RuntimeInstalledDeclarations = {
   readonly webhooks: Map<string, GeneratedWebhookHandlerEntry>;
   /** stream slug -> the stream entry. */
   readonly streams: Map<string, GeneratedStreamEntry>;
+  /** The road that recorded a package ("loader" | "artifact-bridge"), so that road can
+   *  withdraw what it no longer verifies (`withdrawRuntimeInstalledDeclarationsNotIn`). */
+  readonly sources: Map<string, string>;
+  /** CLAIM RESERVATIONS: "role:<role>" / "stream:<slug>" -> the package whose install
+   *  passed the one-claimant check. Taken by the install road's check in the same tick
+   *  as the check itself, so two installs in flight cannot both pass with one claim;
+   *  given back when that install does not finalize (`releaseRuntimeInstalledClaimsOnFailure`)
+   *  and by the teardown. A finalized install keeps its reservation: it is that
+   *  install's claim even for a kind whose declarations nothing activates. */
+  readonly reserved: Map<string, string>;
 };
 const HOLDER_KEY = Symbol.for("@cinatra-ai/host:runtime-installed-declarations/v1");
 const TEARDOWN_KEY = Symbol.for("@cinatra-ai/host:runtime-installed-declarations-teardown/v1");
@@ -90,16 +104,19 @@ export function runtimeInstalledDeclarations(): RuntimeInstalledDeclarations {
     roles: new Map(),
     webhooks: new Map(),
     streams: new Map(),
+    sources: new Map(),
+    reserved: new Map(),
   }) as RuntimeInstalledDeclarations;
 }
 
-/** Remove everything a package declared; returns the roles, hook scopes and stream slugs removed. */
-export function clearRuntimeInstalledDeclarationsForPackage(packageName: string): {
+/** Remove what a package declared (not its claim reservations). */
+function clearRecordedDeclarations(packageName: string): {
   roles: string[];
   webhooks: string[];
   streams: string[];
 } {
   const d = runtimeInstalledDeclarations();
+  d.sources.delete(packageName);
   const removed = { roles: [] as string[], webhooks: [] as string[], streams: [] as string[] };
   for (const [role, claimant] of d.roles) {
     if (claimant === packageName) {
@@ -121,7 +138,44 @@ export function clearRuntimeInstalledDeclarationsForPackage(packageName: string)
   }
   return removed;
 }
+
+/** Remove everything a package declared and reserved (the teardown of every retire
+ *  path); returns the roles, hook scopes and stream slugs removed. */
+export function clearRuntimeInstalledDeclarationsForPackage(packageName: string): {
+  roles: string[];
+  webhooks: string[];
+  streams: string[];
+} {
+  const d = runtimeInstalledDeclarations();
+  for (const [key, holder] of d.reserved) if (holder === packageName) d.reserved.delete(key);
+  pendingReservations.delete(packageName);
+  return clearRecordedDeclarations(packageName);
+}
 (globalThis as unknown as GlobalSlots)[TEARDOWN_KEY] = clearRuntimeInstalledDeclarationsForPackage;
+
+/**
+ * Withdraw what `source` recorded for every package (or `onlyPackage`) that is
+ * not in `keep`: the road's pass no longer verifies it, so it no longer resolves.
+ * The registry follows the verified set of that road exactly.
+ */
+export function withdrawRuntimeInstalledDeclarationsNotIn(
+  source: string,
+  keep: ReadonlySet<string>,
+  onlyPackage?: string,
+): string[] {
+  const d = runtimeInstalledDeclarations();
+  const withdrawn: string[] = [];
+  for (const [packageName, recordedBy] of [...d.sources]) {
+    if (recordedBy !== source || keep.has(packageName)) continue;
+    if (onlyPackage !== undefined && packageName !== onlyPackage) continue;
+    clearRecordedDeclarations(packageName);
+    withdrawn.push(packageName);
+  }
+  return withdrawn;
+}
+
+/** The reservations an install in flight took, per package, until it settles. */
+const pendingReservations = new Map<string, string[]>();
 
 const TAG = "[runtime-installed-declarations]";
 
@@ -146,8 +200,14 @@ export function runtimeRoleClaimProblems(packageName: string, roles: unknown): s
   for (const [role, claimant] of Object.entries(GENERATED_AGENT_ROLE_BINDINGS)) {
     inForce.push({ packageName: claimant, roles: [role] });
   }
-  for (const [role, claimant] of runtimeInstalledDeclarations().roles) {
+  const d = runtimeInstalledDeclarations();
+  for (const [role, claimant] of d.roles) {
     if (claimant !== packageName) inForce.push({ packageName: claimant, roles: [role] });
+  }
+  for (const [key, claimant] of d.reserved) {
+    if (key.startsWith("role:") && claimant !== packageName && d.roles.get(key.slice(5)) !== claimant) {
+      inForce.push({ packageName: claimant, roles: [key.slice(5)] });
+    }
   }
   const { errors } = mergeRoleDeclarations([...inForce, { packageName, roles }]) as { errors: string[] };
   return errors;
@@ -155,8 +215,11 @@ export function runtimeRoleClaimProblems(packageName: string, roles: unknown): s
 
 /** The owner of a stream slug other than `packageName` among the run-time installs. */
 function otherStreamOwner(slug: string, packageName: string): string | null {
-  const runtime = runtimeInstalledDeclarations().streams.get(slug);
-  return runtime && runtime.packageName !== packageName ? runtime.packageName : null;
+  const d = runtimeInstalledDeclarations();
+  const runtime = d.streams.get(slug);
+  if (runtime && runtime.packageName !== packageName) return runtime.packageName;
+  const reserved = d.reserved.get(`stream:${slug}`);
+  return reserved !== undefined && reserved !== packageName ? reserved : null;
 }
 
 /**
@@ -203,11 +266,15 @@ export async function recordRuntimeInstalledDeclarations(input: {
   packageName: string;
   kind: string | null;
   storeDir: string;
+  /** The road recording it: "loader" or "artifact-bridge". */
+  source: string;
 }): Promise<RecordedRuntimeDeclarations> {
   const { packageName, kind, storeDir } = input;
-  clearRuntimeInstalledDeclarationsForPackage(packageName);
   const out: RecordedRuntimeDeclarations = { roles: [], webhooks: [], streams: [], refused: [] };
+  // Read first, then replace in one tick: no lookup gap while the file is read.
   const manifest = await readManifest(storeDir);
+  clearRecordedDeclarations(packageName);
+  runtimeInstalledDeclarations().sources.set(packageName, input.source);
   if (manifest.name !== packageName) {
     out.refused.push(`${packageName}: the package.json at the install names ${JSON.stringify(manifest.name)}`);
     console.warn(`${TAG} ${out.refused[0]}; nothing of it is read`);
@@ -321,27 +388,73 @@ export async function recordRuntimeInstalledDeclarations(input: {
  * refuses a package with any (see `enforceRuntimeInstalledClaimsInertly`).
  */
 export async function runtimeInstalledClaimProblems(storeDir: string, packageName: string): Promise<string[]> {
+  return claimCheckOf(await readClaims(storeDir), packageName).problems;
+}
+
+type DeclaredClaims = { roles: unknown; streamSlugs: string[] };
+
+async function readClaims(storeDir: string): Promise<DeclaredClaims | null> {
   let manifest: Manifest;
   try {
     manifest = await readManifest(storeDir);
   } catch {
     // No readable manifest claims nothing; the install road's earlier gates
     // refuse such a package with their own reason.
-    return [];
+    return null;
   }
   const cin = cinatraOf(manifest);
-  const problems: string[] = [];
-  if (cin.roles !== undefined) problems.push(...runtimeRoleClaimProblems(packageName, cin.roles));
+  const streamSlugs: string[] = [];
   if (cin.kind === "connector" && cin.streams !== undefined) {
     const streams = (cin.streams as { streams?: unknown }).streams;
     for (const s of Array.isArray(streams) ? streams : []) {
       const slug = (s as { streamSlug?: unknown } | null)?.streamSlug;
-      if (typeof slug !== "string") continue;
-      const owner = otherStreamOwner(slug, packageName);
-      if (owner) problems.push(`duplicate stream slug "${slug}" (${owner} and ${packageName})`);
+      if (typeof slug === "string") streamSlugs.push(slug);
     }
   }
-  return problems;
+  return { roles: cin.roles, streamSlugs };
+}
+
+/** SYNCHRONOUS: the problems of `claims` against every claim in force, and the reservation keys. */
+function claimCheckOf(claims: DeclaredClaims | null, packageName: string): { problems: string[]; keys: string[] } {
+  if (!claims) return { problems: [], keys: [] };
+  const problems: string[] = [];
+  const keys: string[] = [];
+  if (claims.roles !== undefined) {
+    problems.push(...runtimeRoleClaimProblems(packageName, claims.roles));
+    if (Array.isArray(claims.roles)) {
+      for (const r of claims.roles as unknown[]) if (typeof r === "string") keys.push(`role:${r}`);
+    }
+  }
+  for (const slug of claims.streamSlugs) {
+    const owner = otherStreamOwner(slug, packageName);
+    if (owner) problems.push(`duplicate stream slug "${slug}" (${owner} and ${packageName})`);
+    keys.push(`stream:${slug}`);
+  }
+  return { problems, keys };
+}
+
+/**
+ * Give back the reservations an install took when it does not finalize (a throw,
+ * or a result that is not installed); keep them when it finalizes. Wraps the
+ * install road's entry points.
+ */
+export async function releaseRuntimeInstalledClaimsOnFailure<T extends { installed?: boolean }>(
+  packageName: string,
+  install: Promise<T>,
+): Promise<T> {
+  let finalized = false;
+  try {
+    const result = await install;
+    finalized = result?.installed === true;
+    return result;
+  } finally {
+    const taken = pendingReservations.get(packageName) ?? [];
+    pendingReservations.delete(packageName);
+    if (!finalized) {
+      const d = runtimeInstalledDeclarations();
+      for (const key of taken) if (d.reserved.get(key) === packageName) d.reserved.delete(key);
+    }
+  }
 }
 
 /** Refusal raised when an installed package claims what another claimant holds. */
@@ -363,8 +476,17 @@ export async function enforceRuntimeInstalledClaimsInertly(
   deps: { gcStoreDir?: (storeDir: string) => Promise<void> },
   input: { storeDir: string; packageName: string; isLiveDigest: () => boolean },
 ): Promise<void> {
-  const problems = await runtimeInstalledClaimProblems(input.storeDir, input.packageName);
-  if (problems.length === 0) return;
+  const claims = await readClaims(input.storeDir);
+  // Check and reserve in ONE synchronous step, so two installs in flight that
+  // claim the same role or stream slug cannot both pass.
+  const { problems, keys } = claimCheckOf(claims, input.packageName);
+  if (problems.length === 0) {
+    const d = runtimeInstalledDeclarations();
+    const taken = keys.filter((k) => !d.reserved.has(k));
+    for (const k of taken) d.reserved.set(k, input.packageName);
+    pendingReservations.set(input.packageName, [...(pendingReservations.get(input.packageName) ?? []), ...taken]);
+    return;
+  }
   if (deps.gcStoreDir && !input.isLiveDigest()) {
     try {
       await deps.gcStoreDir(input.storeDir);

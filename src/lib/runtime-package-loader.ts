@@ -73,6 +73,55 @@ export type InstallAnchorResolver = (packageName: string) => Promise<InstallTrus
 
 const denyAllResolver: InstallAnchorResolver = async () => null;
 
+/**
+ * The trust verdict of one materialized store record against its TRUSTED anchor:
+ * integrity re-verified against the anchor (never the in-store sidecar), the
+ * signature factor, and the vendor-agnostic classifier. The loader's own gate,
+ * shared so another road that reads an install (the artifact bridge rescan,
+ * cinatra#5459) reaches the same verdict about the same record.
+ */
+export async function classifyStoreRecordTrust(
+  rec: PackageStoreRecord,
+  anchor: InstallTrustAnchor,
+  opts: {
+    activationHosts?: ReturnType<typeof trustedActivationHosts>;
+    bootstrapTrust?: boolean;
+  } = {},
+): Promise<ReturnType<typeof classifyExtensionTrust>> {
+  const integrityOk = await verifyMaterializedPackageIntegrity(rec, {
+    trustedIntegrity: anchor.integrity,
+    trustedContentHash: anchor.contentHash,
+  });
+  // The additive signature factor. resolveSignatureVerdict returns
+  // true (verified against a trusted key), false (present-but-invalid, OR
+  // required-but-missing → REFUSE), or undefined (no signing configured →
+  // no-op, today's behavior). The signed payload binds packageName+version+
+  // the recorded tarball integrity.
+  const signatureVerified = resolveSignatureVerdict({
+    packageName: rec.packageName,
+    version: anchor.version ?? "",
+    integrity: anchor.integrity,
+    signature: anchor.signature,
+    // cinatra#181: a closure package (recorded closureHash) re-verifies ONLY
+    // against a v2 signature binding that hash — never a v1/absent one.
+    closureHash: anchor.closureHash ?? null,
+  });
+  return classifyExtensionTrust({
+    packageName: rec.packageName,
+    registryUrl: anchor.registryUrl,
+    integrityVerified: integrityOk,
+    persistedTrustDecision: anchor.trustDecision,
+    signatureVerified,
+    // The ORIGIN factor for a package the operator supplied: the anchor
+    // carries the road's own activation standing, exactly as the install
+    // pipeline passes it at install time, so boot and install cannot reach
+    // two different verdicts about the same row.
+    ...(anchor.operatorSuppliedOrigin ? { operatorSuppliedOrigin: true } : {}),
+    trustedActivationHosts: opts.activationHosts ?? trustedActivationHosts(),
+    allowMarketplaceBootstrapTrust: opts.bootstrapTrust ?? allowMarketplaceBootstrapTrust(),
+  });
+}
+
 export type RuntimeLoaderHostDeps = {
   /** the installer flow injects the DB-backed resolver; default denies all (fail closed). */
   resolveInstallAnchor?: InstallAnchorResolver;
@@ -333,38 +382,7 @@ export async function loadRuntimePackageExtensions(
         rec = kindBound[0];
       }
       narrowed.push(rec);
-      const integrityOk = await verifyMaterializedPackageIntegrity(rec, {
-        trustedIntegrity: anchor.integrity,
-        trustedContentHash: anchor.contentHash,
-      });
-      // The additive signature factor. resolveSignatureVerdict returns
-      // true (verified against a trusted key), false (present-but-invalid, OR
-      // required-but-missing → REFUSE), or undefined (no signing configured →
-      // no-op, today's behavior). The signed payload binds packageName+version+
-      // the recorded tarball integrity.
-      const signatureVerified = resolveSignatureVerdict({
-        packageName: rec.packageName,
-        version: anchor.version ?? "",
-        integrity: anchor.integrity,
-        signature: anchor.signature,
-        // cinatra#181: a closure package (recorded closureHash) re-verifies ONLY
-        // against a v2 signature binding that hash — never a v1/absent one.
-        closureHash: anchor.closureHash ?? null,
-      });
-      const verdict = classifyExtensionTrust({
-        packageName: rec.packageName,
-        registryUrl: anchor.registryUrl,
-        integrityVerified: integrityOk,
-        persistedTrustDecision: anchor.trustDecision,
-        signatureVerified,
-        // The ORIGIN factor for a package the operator supplied: the anchor
-        // carries the road's own activation standing, exactly as the install
-        // pipeline passes it at install time, so boot and install cannot reach
-        // two different verdicts about the same row.
-        ...(anchor.operatorSuppliedOrigin ? { operatorSuppliedOrigin: true } : {}),
-        trustedActivationHosts: activationHosts,
-        allowMarketplaceBootstrapTrust: bootstrapTrust,
-      });
+      const verdict = await classifyStoreRecordTrust(rec, anchor, { activationHosts, bootstrapTrust });
       if (verdict.trusted) {
         // Grant ONLY the admin-approved port subset — NOT the raw manifest's
         // requestedHostPorts. cinatra#1040 S4: the host-port grant is per
@@ -920,6 +938,7 @@ export async function loadRuntimePackageExtensions(
           packageName,
           kind: typeof record.kind === "string" ? record.kind : null,
           storeDir: record.storeDir,
+          source: "loader",
         });
       } catch (err) {
         console.warn(
