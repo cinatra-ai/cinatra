@@ -40,10 +40,11 @@
 //
 // THE CORNER CLAUSE, AND WHY IT IS NOT THE SHARED `xl` STEP. The card cuts its
 // corner on `rounded-xl`, which is `calc(var(--radius) + 4px)`. `--radius` is
-// declared three times in this product: 0.625rem on the bare `:root`, 0.5rem on
-// the light palette the app boots in (`.cinatra`), and 0.625rem again on
-// `.dark`. The `xl` step therefore resolves to 12px in the light palette — the
-// top of the band, conforming — and to 14px in the dark palette, OUTSIDE it.
+// declared three times in this product: 0.625rem on the bare `:root`, and
+// 0.5rem on the light palette (`.cinatra`) and on `.dark`. When this leg was
+// graded, `.dark` declared 0.625rem. The `xl` step then resolved to 12px in
+// the light palette (the top of the band, conforming) and to 14px in the dark
+// palette, OUTSIDE it.
 // The first grading of this row measured the bare defaults and called the light
 // value a departure; the correction re-measured under the app's own palette and
 // restored the corner. Both readings were taken in ONE palette, and the dark one
@@ -51,8 +52,8 @@
 //
 // WHERE THE REPAIR IS SPELLED, AND WHY THERE. The recipe is
 // `calc(var(--radius) + 2px)` — two steps above the radius base, which lands
-// inside the band under all three declarations (12px, 10px, 12px) — and it is
-// declared as a scope on the card's DOM seam at the end of src/app/globals.css,
+// inside the band under every declaration (12px on `:root`, 10px in both
+// palettes). It is declared as a scope on the card's DOM seam at the end of src/app/globals.css,
 // not as a class on `card.tsx`.
 //
 // `card.tsx` is a design-registry primitive vendored verbatim, modulo import
@@ -265,13 +266,15 @@ describe('clause: "10–12px radius"', () => {
     }
   });
 
-  it("shows the shared xl step is what left the band, so the fix is not cosmetic", () => {
-    // The reading that made this leg necessary, stated as arithmetic: the same
-    // utility the primitive spells resolves to 14px in the dark palette. Kept
-    // as a test rather than as prose so that a later change to the dark
-    // palette's base is not mistaken for this clause being repaired.
-    expect(radiusPxOf(".dark") + 4).toBeGreaterThan(BAND.max);
+  it("holds one radius base in both retro palettes, and the recipe still holds the bare defaults", () => {
+    // The reading that made this leg necessary: the dark palette declared
+    // 0.625rem, so the shared xl step read 14px there, outside the band. The
+    // design system's retro pack states one base, 0.5rem, in both modes, and
+    // the two palettes now take it. The bare `:root` base is still 0.625rem,
+    // where the xl step leaves the band, so the recipe is not cosmetic.
+    expect(radiusPxOf(".dark")).toBe(radiusPxOf(".cinatra"));
     expect(radiusPxOf(".cinatra") + 4).toBeLessThanOrEqual(BAND.max);
+    expect(radiusPxOf(":root") + 4).toBeGreaterThan(BAND.max);
   });
 });
 

@@ -18,7 +18,12 @@
  * with their reasons.
  */
 
-export const WORDMARK_COLOR = "#9c7434" as const;
+/**
+ * The wordmark colour: the default pack's light `--foreground`, from
+ * `:root[data-theme="neutral"]:not([data-mode="dark"])` in tokens.css.
+ * The logo is ink only.
+ */
+export const WORDMARK_COLOR = "oklch(0.145 0 0)" as const;
 
 export const CINATRA_THEME = {
   background: "#f1f1ed",
@@ -39,7 +44,7 @@ export const CINATRA_THEME = {
   line: "#15213a14",
   lineStrong: "#15213a",
   sidebar: "#eceeea",
-  /** Mustard wordmark color for sidebar header + embed bundles. */
+  /** Ink wordmark color for embed bundles: the default pack's light foreground. */
   wordmarkColor: WORDMARK_COLOR,
   /** Burgundy logo color — exclusive to `.cinatra` themed mode. */
   logoColor: "#7a2e3a",

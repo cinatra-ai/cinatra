@@ -14,6 +14,9 @@
 //      The gate finds that block by the pack scope the application sets
 //      (`:root[data-theme="retro"]:not([data-mode="dark"])`), not by the
 //      legacy `.cinatra` class (cinatra#4728).
+//      The dark blocks hold one ground for the three levels
+//      (`--surface-muted`, as the design system's retro pack states it) and
+//      are not value-pinned here.
 //
 //   1b. PACK READINGS: the gate reads the three tokens in each pack (retro,
 //      neutral) and each mode (light, dark), in the block that the pack scopes

@@ -22,12 +22,12 @@
           "resolved": "oklch(0.279 0.041 260.031)"
         },
         "--toolbar-l2": {
-          "declared": "color-mix(in oklab, var(--toolbar) 72%, var(--background))",
-          "resolved": "color-mix(in oklab, var(--toolbar) 72%, var(--background))"
+          "declared": "var(--surface-muted)",
+          "resolved": "oklch(0.279 0.041 260.031)"
         },
         "--toolbar-l3": {
-          "declared": "color-mix(in oklab, var(--toolbar) 45%, var(--background))",
-          "resolved": "color-mix(in oklab, var(--toolbar) 45%, var(--background))"
+          "declared": "var(--surface-muted)",
+          "resolved": "oklch(0.279 0.041 260.031)"
         }
       }
     },

@@ -121,20 +121,66 @@ const STAGED = {
     manifestSha256: "25ae9112d640de1b3a083e7cf81789e6c334d330643c33529775a9d1eb55add1",
     contentHash: "sha256:c4366e50ec362c3fef1984ed87c43b068900378eb2a635a454dc247a2cd88850",
   },
-  // The neutral drawing of the application (specs/neutral/app.html), the first
-  // manifest graded in a pack other than retro (design#277, cinatra#4728): schema
-  // 1.1.0 with `pack: "neutral"`, two surfaces (status-pills, button-variants) and
-  // no field, action or state. Staged, not pinned: the design owners keep the
-  // drawing and its manifest unpublished (design CONVENTIONS.md, 2026-12-04), and
-  // a pin follows publication (the ratified order of the conformance lifecycle);
-  // design-pin-drift would be red on main for a pin it cannot fetch. The bytes are
-  // the verbatim copy of design main at design@6e260b2f (design#281). It joins the
-  // pin gate when the manifest publishes beside the drawing.
-  "neutral/app.json": {
-    spec: "specs/neutral/app.html",
-    pack: "neutral",
-    manifestSha256: "b94563b6903df2a9d2be3c8d5f3df8933ef70d193b966ce2c765d6e424756d3b",
-    contentHash: "sha256:941c918282c69690e12508eddbb90f4a9ec98dae47a300f165003fdc41c2ccb7",
+  // The drawings of the default pack (cinatra#4728, cinatra#5614). The design
+  // system draws the default theme as the pack `shadcn-neutral`, the theme the
+  // application ships as `neutral` (scripts/design/pack-map.json): each drawing has
+  // the same surfaces, fields, actions and states as its retro drawing, and only the
+  // spec path, the pack and the content hash differ (the lifecycle-cards drawing
+  // also draws the confirmation card of a held action). Schema 1.1.0 with
+  // `pack: "shadcn-neutral"`. The copies are verbatim from the design system's main
+  // branch on 2026-12-21, one for each retro drawing committed here, so the
+  // functional-acceptance suite grades the same drawings in the default pack.
+  // Staged, not pinned: the design system has not published these manifests, and
+  // design-pin-drift fetches the published copy of every pin. They join the pin
+  // gate when they publish. They replace the copy of the design system's older
+  // pack `neutral` (manifests/neutral/app.json), which is not the default theme.
+  "shadcn-neutral/app.json": {
+    spec: "specs/shadcn-neutral/app.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "ef64047002a618ca4b03386064ef590f218c255196f1f04169b35f9d5d8951d2",
+    contentHash: "sha256:b75b0040852c25242b61cfda75f2c531723da719c229d45d2a6f8748f5307ce4",
+  },
+  "shadcn-neutral/app-components.json": {
+    spec: "specs/shadcn-neutral/app-components.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "b542f077b03ce1a60b3f4178a66d072d25108115aeae9ef13002f4f9e095035a",
+    contentHash: "sha256:684b53119e11f0c10d51596ccb3459a5d28021a84ace3ba1c7856e433fd54dd1",
+  },
+  "shadcn-neutral/app-extensions.json": {
+    spec: "specs/shadcn-neutral/app-extensions.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "c59f5f3ee17ad7fc15205eb1940608202e4e9528061f5458a2b8ab5983665ae5",
+    contentHash: "sha256:abd32f8f8d65c205d6ad0d4f6409e5fbc7eaaaa59464788e00d4c6f95142e2e5",
+  },
+  "shadcn-neutral/app-connectors.json": {
+    spec: "specs/shadcn-neutral/app-connectors.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "5e8f0f077c486b11b7bedf00cac90f81170631a14a5a300822403d18a77e36e8",
+    contentHash: "sha256:7e5a175722d007faf24639d725da62500911ef2da607e3bf99eb3a90c3adaf63",
+  },
+  "shadcn-neutral/app-notifications.json": {
+    spec: "specs/shadcn-neutral/app-notifications.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "71cd1ba76639129367dc4abb0fa6171ff58ffda698549d6ae536760a1794e95d",
+    contentHash: "sha256:8c9fbde922d50cfcd7ea6a50f8b65055d87076a1068b213b1bec0c0ca2429ef5",
+  },
+  "shadcn-neutral/app-artifacts.json": {
+    spec: "specs/shadcn-neutral/app-artifacts.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "7b806ac32ad0becb2b09546ae9232e4d6ee2de190467437626ac501d0abb0abb",
+    contentHash: "sha256:c76fb2608eee9a3361bc85cef500866c713f43391f085c7414c35e7d16cc873c",
+  },
+  "shadcn-neutral/app-lifecycle-cards.json": {
+    spec: "specs/shadcn-neutral/app-lifecycle-cards.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "48b48b94c1c35bbcf3db284cfe3d46d0c42421680f8f76f0dd5590638c105b53",
+    contentHash: "sha256:a36c4fffa13d1da7ef413c4a58e8f16771e9e7aff27649d10477aafa2f5d3e3a",
+  },
+  "shadcn-neutral/app-artifact-review.json": {
+    spec: "specs/shadcn-neutral/app-artifact-review.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "160c7e341c0e457143e4457d64daca892f10810645116b75ea656b47c0f10424",
+    contentHash: "sha256:c8e0e14d643c297bb8875971aa13fc608471b662c9aff57978762fcfef94bc99",
   },
 };
 
@@ -289,11 +335,18 @@ describe("the lifecycle-cards drawing carries the continued readings inside the 
 describe("the shrink-only allowlist absorbs no staged surface", () => {
   it("names no surface of a staged manifest", () => {
     const allowlist = readJson(path.join(CONF_DIR, "allowlist.json")).allow;
+    // A pack twin of a pinned drawing (cinatra#5614) declares the surfaces of that
+    // pin. An allowlist entry for such a surface belongs to the pin, which owned it
+    // before the twin was staged, so it absorbs nothing of the staged drawing.
+    const pinnedSurfaces = new Set();
+    for (const pin of pins.manifests) {
+      for (const s of readJson(path.join(MANIFEST_DIR, pin.file)).surfaces) pinnedSurfaces.add(s.id);
+    }
     const stagedSurfaces = new Set();
     for (const file of Object.keys(STAGED)) {
       const abs = path.join(MANIFEST_DIR, file);
       if (!existsSync(abs)) continue;
-      for (const s of readJson(abs).surfaces) stagedSurfaces.add(s.id);
+      for (const s of readJson(abs).surfaces) if (!pinnedSurfaces.has(s.id)) stagedSurfaces.add(s.id);
     }
     const absorbed = allowlist.map((e) => e.surface).filter((s) => stagedSurfaces.has(s));
     expect(
