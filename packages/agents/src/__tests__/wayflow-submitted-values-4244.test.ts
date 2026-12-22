@@ -73,7 +73,7 @@ describe("approveReviewTaskInternal uses the reader (cinatra#4244)", () => {
   it("reads the submitted values through readWayflowSubmittedValues", () => {
     const src = readFileSync(join(__dirname, "..", "review-task-actions.ts"), "utf8");
     expect(src).toMatch(/submittedValues\s*=\s*readWayflowSubmittedValues\(\s*values\s*\)/);
-    expect(src).toMatch(/import \{ readWayflowSubmittedValues \} from "\.\/hitl-gate-submit";/);
+    expect(src).toMatch(/import \{ readWayflowSubmittedValues, requireGivenAnswer \} from "\.\/hitl-gate-submit";/);
   });
 
   it("adds no module of its own for the reader or the gate's hold context", () => {

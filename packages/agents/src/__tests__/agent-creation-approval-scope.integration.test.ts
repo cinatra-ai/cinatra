@@ -81,18 +81,47 @@ const proposedNameBySlug = new Map<string, string>();
 const road = vi.hoisted(() => ({
   handlers: null as Record<string, unknown> | null,
   sources: "",
+  /** cinatra#6317: `<name>@<version>` whose activation fails, or null. */
+  failActivationOf: null as string | null,
 }));
 vi.mock("../agent-runtime-mount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agent-runtime-mount")>()),
   resolveDevExtensionSourceRoot: () => road.sources,
 }));
-// The reviewer's browser session: the real publish reads the organization from it.
-vi.mock("@/lib/auth-session", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/auth-session")>()),
-  getAuthSession: async () => ({
+// cinatra#6317: the agent's activation in the install pipeline fails for the
+// named version (a new version that does not activate); every other call is the real one.
+vi.mock("../install-from-package", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../install-from-package")>();
+  return {
+    ...actual,
+    installAgentFromPackage: async (...args: Parameters<typeof actual.installAgentFromPackage>) => {
+      if (road.failActivationOf === `${args[0].packageName}@${args[0].packageVersion}`) {
+        throw new Error(`the agent ${road.failActivationOf} did not activate`);
+      }
+      return actual.installAgentFromPackage(...args);
+    },
+  };
+});
+// The reviewer's browser session: the real publish reads the organization from
+// it, and the Extensions screen's actions require it (cinatra#6317).
+vi.mock("@/lib/auth-session", async (importOriginal) => {
+  const session = {
     user: { id: ADMIN_ID, role: "admin" },
     session: { activeOrganizationId: ORG_ID },
-  }),
+  };
+  return {
+    ...(await importOriginal<typeof import("@/lib/auth-session")>()),
+    getAuthSession: async () => session,
+    requireAdminSession: async () => session,
+  };
+});
+// The Extensions screen's actions end in a redirect on success (cinatra#6317).
+const redirects = vi.hoisted(() => [] as string[]);
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  redirect: (to: string) => {
+    redirects.push(to);
+  },
 }));
 // The package's alias puts a stub without an identity here; take the real one.
 vi.mock("@/lib/verdaccio-config", () => vi.importActual("../../../../src/lib/verdaccio-config"));
@@ -736,4 +765,212 @@ describe.skipIf(!hasDb)("cinatra#6316 — an approved agent survives a new data 
     expect(await readInstanceLocalPublishIntegrity(packageName, "0.2.0")).toBe(served);
     expect(await readInstanceLocalPublishIntegrity(packageName, "0.1.0")).toMatch(/^sha512-/);
   }, 120_000);
+});
+
+// cinatra#6317 — an agent made in the chat takes a new version from the chat,
+// keeps its installed version when that update fails, and is archived and
+// removed through the same actions as every installed agent (the Extensions
+// screen's archive and uninstall). The proposals are filed as the store row the
+// chat proposal writes (its permission rule is in
+// agent-creation-update-6317.test.ts); the approval, the publish, the install
+// pipeline, the archive and the removal are the real ones.
+describe.skipIf(!hasDb)("cinatra#6317 — a chat-created agent is updated, archived and removed on the shared roads", () => {
+  beforeAll(async () => {
+    const real = await vi.importActual<typeof import("../mcp/handlers")>("../mcp/handlers");
+    road.handlers = real.createAgentBuilderPrimitiveHandlers() as Record<string, unknown>;
+  });
+  afterEach(() => {
+    road.failActivationOf = null;
+  });
+  afterAll(async () => {
+    road.handlers = null;
+    const skillStore = path.join(process.cwd(), "data", "skill-store", "workspace", "~agents");
+    await rm(path.join(skillStore, INSTANCE_VENDOR), { recursive: true, force: true });
+  });
+
+  const ADMIN = { actorType: "human", source: "ui", userId: ADMIN_ID, organizationId: ORG_ID, platformRole: "platform_admin" };
+  // An administrator of the organization (agent.update), not a platform administrator.
+  const EDITOR_ID = `editor-6317-${randomUUID().slice(0, 8)}`;
+  beforeAll(async () => {
+    await pg(
+      `INSERT INTO public."user" (id,name,email,"emailVerified","createdAt","updatedAt",role)
+       VALUES ($1,$1,$2,true,now(),now(),'user') ON CONFLICT (id) DO NOTHING`,
+      [EDITOR_ID, `${EDITOR_ID}@local.test`],
+    );
+    await pg(
+      `INSERT INTO public."member" (id,"userId","organizationId",role,"createdAt")
+       VALUES ($1,$2,$3,'admin',now()) ON CONFLICT (id) DO NOTHING`,
+      [`mem-${EDITOR_ID}`, EDITOR_ID, ORG_ID],
+    );
+  });
+
+  type Filed = { slug: string; version: string; description: string; author?: string; updateOf?: Record<string, string> };
+
+  /** File one version of the agent as the chat proposal does: the store row,
+   *  with the installed agent it is a new version of when it is one. */
+  async function file(input: Filed) {
+    const { slug, version, description } = input;
+    const packageName = `@${INSTANCE_VENDOR}/${slug}`;
+    const { createAgentCreationRequest } = await import("@/lib/agent-creation-requests-store");
+    return createAgentCreationRequest({
+      orgId: ORG_ID,
+      authorId: input.author ?? AUTHOR_ID,
+      packageSlug: slug,
+      packageName,
+      packageVersion: version,
+      proposalSnapshot: {
+        packageSlug: slug,
+        packageName,
+        packageVersion: version,
+        oas: { ...smallestAgent(slug), description },
+        packageJson: { name: packageName, version, license: "MIT", description },
+        skillMd: null,
+        ...(input.updateOf ? { updateOf: input.updateOf } : {}),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any,
+      reviewReport: CLEAN_REVIEW_REPORT,
+    });
+  }
+
+  async function approve(row: { id: string; snapshotHash: string }) {
+    const { handleAgentCreationRequestDecide } = await import("../mcp/agent-creation-request-handlers");
+    const out = (await handleAgentCreationRequestDecide({
+      primitiveName: "agent_creation_request_decide",
+      input: { id: row.id, decision: "approve", expectedSnapshotHash: row.snapshotHash, accessTarget: { level: "team", id: TEAM_ID } },
+      actor: ADMIN,
+      mode: "deterministic",
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any)) as {
+      error?: string;
+      request?: { status?: string };
+      structuredContent?: { agentTemplateId?: string | null; request?: { status?: string } };
+    };
+    return out;
+  }
+
+  async function fileAndApprove(input: Filed) {
+    const row = await file(input);
+    return { packageName: `@${INSTANCE_VENDOR}/${input.slug}`, out: await approve(row), requestId: row.id };
+  }
+
+  /** The access scope the approval applies in the app layer (decision-helpers):
+   *  the whole organization. */
+  async function applyApprovalAccess(templateId: string | null | undefined) {
+    const { setExtensionInstallAccess } = await import("@cinatra-ai/extensions/install-access-contract");
+    const { agentApprovalAccessPolicy } = await import("../auth-policy-types");
+    await setExtensionInstallAccess({
+      kind: "agent_template",
+      resourceId: String(templateId),
+      policy: agentApprovalAccessPolicy({ level: "organization", id: ORG_ID }),
+      installedByUserId: ADMIN_ID,
+    });
+  }
+
+  /** The new version an editor files for the installed first version. */
+  const newVersionOf = (slug: string, templateId: string | null | undefined, description = "second version"): Filed => ({
+    slug,
+    version: "0.2.0",
+    description,
+    author: EDITOR_ID,
+    updateOf: { packageName: `@${INSTANCE_VENDOR}/${slug}`, templateId: String(templateId), installedVersion: "0.1.0" },
+  });
+
+  /** What every process runs: the install record, the template row, the runtime mount. */
+  async function installedState(packageName: string, slug: string) {
+    const { listInstalledExtensions } = await import("@cinatra-ai/extensions/canonical-store");
+    const rows = (await listInstalledExtensions({})).filter((r) => r.packageName === packageName);
+    const { readAgentTemplateByPackageName } = await import("../store");
+    const template = await readAgentTemplateByPackageName(packageName);
+    const { resolveAgentRuntimeMountDir } = await import("../agent-runtime-mount");
+    const dir = path.join(resolveAgentRuntimeMountDir(), INSTANCE_VENDOR, slug);
+    const mounted = existsSync(dir)
+      ? {
+          version: (JSON.parse(await readFile(path.join(dir, "package.json"), "utf8")) as { version?: string }).version,
+          description: (JSON.parse(await readFile(path.join(dir, "cinatra", "oas.json"), "utf8")) as { description?: string }).description,
+        }
+      : null;
+    return {
+      rows: rows.map((r) => ({ status: r.status, version: (r.source as { version?: string }).version })),
+      template: template ? { id: template.id, version: template.packageVersion } : null,
+      mounted,
+    };
+  }
+
+  it("a new version proposed for an installed chat-created agent is approved and runs as that version", async () => {
+    const slug = `uat6317-${randomUUID().slice(0, 8)}`;
+    const first = await fileAndApprove({ slug, version: "0.1.0", description: "first version" });
+    expect(first.out.error).toBeUndefined();
+    const templateId = first.out.structuredContent?.agentTemplateId;
+    expect(templateId).toBeTruthy();
+    await applyApprovalAccess(templateId);
+
+    const second = await fileAndApprove(newVersionOf(slug, templateId));
+    expect(second.out.error).toBeUndefined();
+    expect(second.out.structuredContent?.request?.status).toBe("published");
+    // The same agent, updated: one live install at 0.2.0, the same template at
+    // 0.2.0, and the runtime mount holds the new flow.
+    expect(second.out.structuredContent?.agentTemplateId).toBe(templateId);
+    expect(await installedState(first.packageName, slug)).toEqual({
+      rows: [{ status: "active", version: "0.2.0" }],
+      template: { id: templateId, version: "0.2.0" },
+      mounted: { version: "0.2.0", description: "second version" },
+    });
+    expect(registry.packages.get(first.packageName)?.["dist-tags"].latest).toBe("0.2.0");
+  }, 180_000);
+
+  it("a failing update leaves the installed version running", async () => {
+    const slug = `uat6317-${randomUUID().slice(0, 8)}`;
+    const first = await fileAndApprove({ slug, version: "0.1.0", description: "first version" });
+    expect(first.out.error).toBeUndefined();
+    await applyApprovalAccess(first.out.structuredContent?.agentTemplateId);
+    const before = await installedState(first.packageName, slug);
+    expect(before.rows).toEqual([{ status: "active", version: "0.1.0" }]);
+
+    road.failActivationOf = `${first.packageName}@0.2.0`;
+    const second = await fileAndApprove(newVersionOf(slug, first.out.structuredContent?.agentTemplateId));
+    expect(second.out.error?.startsWith(`${first.packageName}@0.2.0 could not be installed: `)).toBe(true);
+    expect(second.out.request?.status).toBe("approved");
+    // The installed version is the one that runs: install record, template and runtime mount.
+    expect(await installedState(first.packageName, slug)).toEqual(before);
+    expect(before.mounted).toEqual({ version: "0.1.0", description: "first version" });
+    expect(registry.packages.get(first.packageName)?.["dist-tags"].latest).toBe("0.1.0");
+  }, 180_000);
+
+  it("an admin archives and removes a chat-created agent with the actions every installed agent uses", async () => {
+    const slug = `uat6317-${randomUUID().slice(0, 8)}`;
+    const first = await fileAndApprove({ slug, version: "0.1.0", description: "first version" });
+    expect(first.out.error).toBeUndefined();
+    // The Extensions settings screen's Archive, then Delete on the archived extension.
+    const { archiveExtensionPackageFormAction, forceDeleteExtensionPackageFormAction } = await import(
+      "@cinatra-ai/extensions/actions"
+    );
+    redirects.length = 0;
+    expect(await archiveExtensionPackageFormAction({ packageName: first.packageName, packageVersion: "0.1.0" })).toBeUndefined();
+    expect(redirects).toEqual(["/configuration/extensions"]);
+    expect((await installedState(first.packageName, slug)).rows).toEqual([{ status: "archived", version: "0.1.0" }]);
+
+    await forceDeleteExtensionPackageFormAction({
+      packageName: first.packageName,
+      packageVersion: "0.1.0",
+      reason: "made-up agent removed by the test",
+      confirmDestructive: true,
+    });
+    expect(redirects).toEqual(["/configuration/extensions", "/configuration/extensions?tab=archived"]);
+    // Nothing of it is left to run: no install record, no template row, nothing on the runtime mount.
+    expect(await installedState(first.packageName, slug)).toEqual({ rows: [], template: null, mounted: null });
+  }, 180_000);
+
+  it("a proposal filed while the name was free is not installed over the agent another person installed since", async () => {
+    const slug = `uat6317-${randomUUID().slice(0, 8)}`;
+    // B files a higher version while the name is free; then A's agent is installed under it.
+    const later = await file({ slug, version: "0.2.0", description: "filed while free" });
+    const first = await fileAndApprove({ slug, version: "0.1.0", description: "first version" });
+    expect(first.out.error).toBeUndefined();
+    const before = await installedState(first.packageName, slug);
+
+    const out = await approve(later);
+    expect(out.error).toMatch(/package-name collision/i);
+    expect(out.request).toBeUndefined();
+    expect(await installedState(first.packageName, slug)).toEqual(before);
+  }, 180_000);
 });

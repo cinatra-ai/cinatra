@@ -445,8 +445,10 @@ export const PAUSE_SEND_LEASE_SECONDS = 86_700;
 export const WAITING_CONVERSATION_MAX_AGE_DAYS = 30;
 
 /** `pending_approval → running` under a live `claimed` lease of this token at
- *  this generation (seam rule 3). */
-export type PauseFence = { readonly token: string; readonly generation: number };
+ *  this generation (seam rule 3). `keepsSenderAlive`: the sender keeps its alive time
+ *  (run-pause-claim.ts keepSenderAlive), so the fence starts that time at its own clock
+ *  (cinatra#5983); without it the fence clears the time and no sweep reads the send. */
+export type PauseFence = { readonly token: string; readonly generation: number; readonly keepsSenderAlive?: true };
 /** `→ stopped` only while the pause carries the change-request end mark at this
  *  generation (seam rule 5). */
 export type PauseEndMark = { readonly generation: number };
@@ -1763,3 +1765,13 @@ function rewriteStandingWaitClause(
     match.replace(RUN_START_SCHEDULE_WAIT_CLAUSE, sentence),
   );
 }
+
+// ---------------------------------------------------------------------------
+// THE ONE GRAMMAR of the optional start key of `agent_run` (cinatra#6285 step 4;
+// the start-key rules live in ./run-start-creation-preflight). The tool schema
+// (./mcp/schemas) and the handler both read it from here, a leaf that imports
+// nothing, so the handler does not load the schema module, and tests that mock
+// ./wayflow-url need to know nothing about the key.
+// ---------------------------------------------------------------------------
+export const AGENT_RUN_START_KEY_RE = /^[A-Za-z0-9._:/-]{1,200}$/;
+export const AGENT_RUN_START_KEY_GRAMMAR = "1 to 200 characters: letters, digits and . _ : / -";
