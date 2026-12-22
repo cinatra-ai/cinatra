@@ -1,6 +1,6 @@
 /**
  * WHAT A PERSON SETS ON AN AGENT LIFECYCLE SCREEN TAKES EFFECT, WHATEVER THE
- * AGENT DECLARES (cinatra#6457, stages 1 and 2).
+ * AGENT DECLARES (cinatra#6457, stages 1 to 3).
  *
  * THE RULE. A setting a person makes on core's lifecycle screens reaches the
  * agent's runs for every agent; a declaration of the agent's own that cancels
@@ -143,6 +143,38 @@
  *     pass of the step (the resume with the waiver's approval marker, and the
  *     fences for a stopped or restarted run) is driven in
  *     src/lib/__tests__/declared-review-waiver-passes-the-step.test.ts, not here.
+ *
+ * STAGE 3 adds, in the same form, over every pinned agent:
+ *   (f) The CONTEXT bound to a slot (assigned for a scope, (b), or chosen for a
+ *       run, (d)) reaches every MODEL STEP that consumes the slot, whatever the
+ *       step's tool list. A step consumes a slot when it declares the input the
+ *       loader wires the slot's answer into (`contextSlotBindings`, or
+ *       `<slotId>ContextSlotBindings`: `_consumer_edges_for_slot`,
+ *       docker/wayflow/context_subflow_injection.py). That answer carries refs
+ *       only (`contextSlotBindings: [{ slotId, refs }]`, the finalize route), and
+ *       no part of the model bridge reads them into the call; the step reads the
+ *       content through core's MCP tool `artifact_representation_get`
+ *       (src/lib/artifacts/mcp.ts). So the context reaches the step when the
+ *       provider call is offered the run's MCP server with that tool, after the
+ *       step's tool policy (`readTrustedStepToolDeclaration`) is applied by the
+ *       real model orchestration (`runSkillAwareDeterministicLlmTask`, its last
+ *       offer filter `restrictStepToolOffers`), on each provider way.
+ *
+ * STAGE 3 LIMITS.
+ *   - Only model steps are read; a consumer that is not a model step (a
+ *     sub-agent handing the answer down) is not read here.
+ *   - A model step whose executed source the bridge cannot verify is offered no
+ *     tool at all (src/app/api/llm-bridge/route.ts, `{ kind: "declared", tools:
+ *     [] }`); that road is not read here.
+ *   - The run's MCP server is the double of (a): it serves every name the step
+ *     lists that the run serves, the read tool when the run serves it, and one
+ *     action the list does not name.
+ *   - KNOWN CANCELLATION: a pinned step that declares a list without the read
+ *     tool (today the blog image generator's `generate`, an empty list) cancels
+ *     the context a person assigns or chooses for its slot. It is listed in
+ *     KNOWN_CONTEXT_CANCELLATIONS: the fleet case expects exactly that list, so
+ *     a new cancellation fails, and the fix of this one fails until the entry is
+ *     removed.
  *
  * NEXT STAGES (not read here): the schedule a person sets, the confirmation
  * card's consent ("do not ask me again"), the optional step, triggers,
@@ -857,6 +889,87 @@ function declaredReviewFindings(name: string, pkg: unknown, flow: unknown): { fi
   return { findings, steps: steps.length, decisions };
 }
 
+// --- (f) the bound context reaches the model step that consumes it -----------
+/** Core's MCP tool through which a model step reads the content of a bound context ref. */
+const CONTEXT_READ_TOOL = "artifact_representation_get";
+/** The slot whose answer an input carries, by the loader's consumer rule: the bare name or `<slotId>ContextSlotBindings`. */
+function consumedSlotOf(title: unknown): string | null {
+  if (title === "contextSlotBindings") return "(the one slot)";
+  return typeof title === "string" && title.endsWith("ContextSlotBindings") && title.length > "ContextSlotBindings".length
+    ? title.slice(0, -"ContextSlotBindings".length)
+    : null;
+}
+/** The model steps of a flow that consume a slot's answer, with the slots each consumes, as the run reads the steps. */
+function contextConsumerSteps(flow: unknown): Array<{ id: string; slots: string[] }> {
+  const steps = new Map<string, Set<string>>();
+  forEachRunStep(flow, ({ node, id }) => {
+    if (id === null || !isModelBridgeApiNode(node)) return;
+    const inputs = (node as { inputs?: unknown }).inputs;
+    for (const input of Array.isArray(inputs) ? inputs : []) {
+      const slot = consumedSlotOf((input as { title?: unknown } | null)?.title);
+      if (slot !== null) steps.set(id, (steps.get(id) ?? new Set()).add(slot));
+    }
+  });
+  return [...steps].map(([id, slots]) => ({ id, slots: [...slots].sort() })).sort((a, b) => a.id.localeCompare(b.id));
+}
+/** Whether a recorded provider call is offered the run's MCP server with the context read tool. */
+const contextReadOffered = (call: GenerateInput): boolean =>
+  ((call.tools ?? []) as LlmTool[]).some(
+    (t) => t.type === "mcp" && Array.isArray((t as { allowedTools?: unknown }).allowedTools) && (t as { allowedTools: string[] }).allowedTools.includes(CONTEXT_READ_TOOL),
+  );
+
+/** Findings of (f) for one agent: each consuming model step and provider way on which the bound context cannot be read. */
+async function contextStepFindings(name: string, flow: unknown, served: Served): Promise<{ findings: string[]; steps: number }> {
+  const findings: string[] = [];
+  const steps = contextConsumerSteps(flow);
+  const source = JSON.stringify(flow);
+  for (const { id: stepId, slots } of steps) {
+    const what = `the context bound to ${slots.join(", ")}`;
+    if (!served(CONTEXT_READ_TOOL)) {
+      findings.push(`${name}: ${FLOW_REL} ${stepId}: the run's server does not serve ${CONTEXT_READ_TOOL}, so ${what} does not reach the step`);
+      continue;
+    }
+    let policy: ReturnType<typeof readTrustedStepToolDeclaration>;
+    try {
+      policy = readTrustedStepToolDeclaration(source, stepId);
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      findings.push(`${name}: ${FLOW_REL} ${stepId}: the run refuses the step's tool list (${reason}), so ${what} does not reach it`);
+      continue;
+    }
+    const listed = policy.kind === "declared" ? policy.tools.filter(served) : [];
+    for (const { provider, way } of WAYS) {
+      captured = undefined;
+      const injectedSkills = await injectedSetPromise();
+      await withActorContext(actor, () =>
+        runSkillAwareDeterministicLlmTask({
+          provider,
+          system: "BASE",
+          user: "u",
+          injectedSkills,
+          extraTools: [mcpServer([...new Set([...listed, CONTEXT_READ_TOOL, UNLISTED_ACTION])])],
+          stepToolPolicy: policy as never,
+        } as never),
+      );
+      const call = captured as GenerateInput | undefined;
+      if (!call || !contextReadOffered(call)) {
+        findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way the step's tool list leaves out ${CONTEXT_READ_TOOL}, so ${what} does not reach the step`);
+      }
+    }
+  }
+  return { findings, steps: steps.length };
+}
+
+/**
+ * KNOWN CANCELLATION (a defect, not a passing state): the pinned blog image generator's `generate` step declares
+ * an empty tool list and consumes the slot `imagePromptContext`, so the context a person assigns or chooses for that
+ * slot reaches the step as refs it cannot read. The fleet case (f) expects exactly these findings.
+ */
+const KNOWN_CONTEXT_CANCELLATIONS = WAYS.map(
+  ({ way }) =>
+    `@cinatra-ai/blog-image-generator-agent: ${FLOW_REL} generate: on the ${way} way the step's tool list leaves out ${CONTEXT_READ_TOOL}, so the context bound to imagePromptContext does not reach the step`,
+);
+
 // --- made-up agents ---------------------------------------------------------
 const MODEL_BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 const modelStep = (id: string, tools?: unknown) => ({
@@ -1161,6 +1274,59 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       `${MADE_UP}: ${FLOW_REL} review-notes: a @example/made-up-notes-artifact:note the step names (notes) stops for a review the person waived (core default fires review)`,
     );
   });
+
+  /** A model step that consumes the slot `notes` and declares the given tool list (none when undefined). */
+  const consumerStep = (id: string, tools?: unknown) => ({
+    ...modelStep(id, tools),
+    inputs: [{ title: "notesContextSlotBindings", type: "string" }],
+  });
+  /** What the run serves the made-up agent: core's read tool, a data tool and a publishing tool of a declared connector. */
+  const CONTEXT_SERVED = new Set([CONTEXT_READ_TOOL, "made_up_records_list", "made_up_post_publish"]);
+
+  // red-first-pin: (f) the bound context reaches a consuming step with no list and one whose list names the read tool
+  it("(f) the bound context reaches a consuming step with no list and one whose list names the read tool", async () => {
+    const flow = flowOf(
+      [modelStep("not-a-consumer", []), consumerStep("no-list"), consumerStep("lists-the-read-tool", [CONTEXT_READ_TOOL, "made_up_records_list"])],
+      [{ ...slotOf("notes", "@example/made-up-notes-artifact", "accumulate", 3), selectionMode: "interactive" }],
+    );
+    expect(contextConsumerSteps(flow)).toEqual([
+      { id: "lists-the-read-tool", slots: ["notes"] },
+      { id: "no-list", slots: ["notes"] },
+    ]);
+    const r = await contextStepFindings(MADE_UP, flow, (t) => CONTEXT_SERVED.has(t));
+    expect(r.steps).toBe(2);
+    expect(r.findings).toEqual([]);
+  }, 60_000);
+
+  // red-first-pin: (f) an empty list, a list of data tools and a publishing step cancel the bound context and are findings
+  it("(f) an empty list, a list of data tools and a publishing step cancel the bound context and are findings", async () => {
+    const flow = flowOf(
+      [consumerStep("empty-list", []), consumerStep("data-tools", ["made_up_records_list"]), consumerStep("publishing", ["made_up_post_publish"])],
+      [{ ...slotOf("notes", "@example/made-up-notes-artifact", "accumulate", 3), selectionMode: "interactive" }],
+    );
+    const r = await contextStepFindings(MADE_UP, flow, (t) => CONTEXT_SERVED.has(t));
+    expect(r.steps).toBe(3);
+    expect(r.findings).toEqual(
+      ["data-tools", "empty-list", "publishing"].flatMap((step) =>
+        WAYS.map(
+          ({ way }) =>
+            `${MADE_UP}: ${FLOW_REL} ${step}: on the ${way} way the step's tool list leaves out ${CONTEXT_READ_TOOL}, so the context bound to notes does not reach the step`,
+        ),
+      ),
+    );
+  }, 60_000);
+
+  // red-first-pin: (f) a refused tool list, or a run that does not serve the read tool, cancels the bound context
+  it("(f) a refused tool list, or a run that does not serve the read tool, cancels the bound context", async () => {
+    const refused = await contextStepFindings(MADE_UP, flowOf([consumerStep("refused-list", ["Made Up Tool"])]), (t) => CONTEXT_SERVED.has(t));
+    expect(refused.findings).toEqual([
+      `${MADE_UP}: ${FLOW_REL} refused-list: the run refuses the step's tool list (step_tool_declaration_invalid), so the context bound to notes does not reach it`,
+    ]);
+    const unserved = await contextStepFindings(MADE_UP, flowOf([consumerStep("no-list")]), () => false);
+    expect(unserved.findings).toEqual([
+      `${MADE_UP}: ${FLOW_REL} no-list: the run's server does not serve ${CONTEXT_READ_TOOL}, so the context bound to notes does not reach the step`,
+    ]);
+  }, 60_000);
 });
 
 // --- the pinned fleet -------------------------------------------------------
@@ -1358,4 +1524,20 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     }
     expect(findings).toEqual([]);
   });
+
+  // red-first-pin: (f) the context bound to a slot reaches every model step of every pinned agent that consumes it
+  it("(f) the context bound to a slot reaches every model step of every pinned agent that consumes it", async () => {
+    const findings: string[] = [];
+    let steps = 0;
+    for (const { name, flow, served } of fleet.agents) {
+      const r = await contextStepFindings(name, flow, served);
+      findings.push(...r.findings);
+      steps += r.steps;
+    }
+    console.info(`[lifecycle-settings] (f) ${steps} model steps that consume a slot, ${WAYS.length} provider ways each`);
+    if (fleet.notRead.length === 0) expect(steps).toBeGreaterThan(0);
+    // Exactly the known cancellation of each agent read (a defect): a new one fails, and the fix fails until its entry is removed.
+    const read = new Set(fleet.agents.map((a) => a.name));
+    expect(findings).toEqual(KNOWN_CONTEXT_CANCELLATIONS.filter((f) => read.has(f.slice(0, f.indexOf(": ")))));
+  }, 600_000);
 });
