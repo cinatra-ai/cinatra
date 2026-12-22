@@ -76,6 +76,9 @@ export async function recordOptionalStepFailure(input: {
       kind: input.kind,
       errorCode: input.code.slice(0, OPTIONAL_STEP_FAILURE_CODE_MAX),
       sentence: input.sentence.slice(0, OPTIONAL_STEP_FAILURE_SENTENCE_MAX),
+    }).onConflictDoNothing({
+      // A replay of the same signed record inside its lifetime is answered as recorded and adds no row.
+      target: [agentRunOptionalStepFailures.runId, agentRunOptionalStepFailures.executionAttemptId, agentRunOptionalStepFailures.nodeId],
     });
   });
   return { step: found.step };

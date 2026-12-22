@@ -1330,6 +1330,9 @@ export const agentRunOptionalStepFailures = cinatraSchema.table("agent_run_optio
   createdAt:          timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   runIdx: index("agent_run_optional_step_failures_run_idx").on(t.runId),
+  orgIdx: index("agent_run_optional_step_failures_org_idx").on(t.orgId),
+  // One row per run, attempt and failing call: a replay of the same signed record adds none.
+  onceIdx: uniqueIndex("agent_run_optional_step_failures_once_idx").on(t.runId, t.executionAttemptId, t.nodeId),
 }));
 
 /** ROUTED ADDITION — the AC-6 rejected-recommendation efficacy row (S3 computed it

@@ -188,5 +188,8 @@ export function agentRunOptionalStepFailureSchemaQueries(schemaName: string): { 
   created_at            timestamptz NOT NULL DEFAULT now()
 )` },
     { text: `CREATE INDEX IF NOT EXISTS agent_run_optional_step_failures_run_idx ON "${s}"."agent_run_optional_step_failures" (run_id)` },
+    { text: `CREATE INDEX IF NOT EXISTS agent_run_optional_step_failures_org_idx ON "${s}"."agent_run_optional_step_failures" (org_id)` },
+    // One row per run, attempt and failing call: a replay of the same signed record adds none.
+    { text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_optional_step_failures_once_idx ON "${s}"."agent_run_optional_step_failures" (run_id, execution_attempt_id, node_id)` },
   ];
 }

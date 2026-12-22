@@ -1586,6 +1586,17 @@ def _patch_api_call_step_bridge_token() -> None:
     else:
         _original = _current
 
+    def _optional_scopes_of_step(step: Any) -> Optional[bool]:
+        """cinatra#6415: None when `step` is inside no wrapped optional step of the
+        executing declaration source; else whether a wrapper around it also
+        tolerates a reported failure."""
+        loaded = _WAYFLOW_EXECUTED_SOURCE.get()
+        source = loaded.get("declarationSource") if loaded is not None else None
+        step_id = getattr(step, "id", "") or ""
+        if not isinstance(source, str) or not isinstance(step_id, str) or not step_id:
+            return None
+        return _optional_scopes_in(source).get(step_id)
+
     async def _optional_failed(step: Any, kind: str, code: str, sentence: str) -> None:
         """cinatra#6415: a call of `step` failed with a failure of `kind`.
 
@@ -1597,12 +1608,9 @@ def _patch_api_call_step_bridge_token() -> None:
         cannot be recorded raises a plain RuntimeError, which no catch node
         names, so the run stops. Any other step returns at once, unchanged."""
         loaded = _WAYFLOW_EXECUTED_SOURCE.get()
-        source = loaded.get("declarationSource") if loaded is not None else None
-        step_id = getattr(step, "id", "") or ""
-        if not isinstance(source, str) or not isinstance(step_id, str) or not step_id:
-            return
-        scopes = _optional_scopes_in(source)
-        if step_id not in scopes or (kind == "reported_failure" and not scopes[step_id]):
+        scopes = _optional_scopes_of_step(step)
+        step_id = getattr(step, "id", "")
+        if scopes is None or (kind == "reported_failure" and not scopes):
             return
         ctx_id = _WAYFLOW_CONTEXT_ID.get()
         proof = _step_proof(attest_key, ctx_id, step_id, _WAYFLOW_EXECUTION_ATTEMPT.get(), loaded)
@@ -1827,12 +1835,20 @@ def _patch_api_call_step_bridge_token() -> None:
         finally:
             _WAYFLOW_BRIDGE_TOKEN_WITHHELD.reset(_withheld_mark)
         if _declared_failure is not None:
-            await _optional_failed(
-                self,
-                "reported_failure",
-                _declared_failure.step_error_code or "step_failed",
-                _declared_failure.sentence,
-            )
+            if _route == "llm-bridge":
+                await _optional_failed(
+                    self,
+                    "reported_failure",
+                    _declared_failure.step_error_code or "step_failed",
+                    _declared_failure.sentence,
+                )
+            elif _optional_scopes_of_step(self) is not None:
+                # cinatra#6415: only the bridge route in its exact form (the
+                # flow's written url, `_step_host_route`) reports a step's
+                # failure. Another call inside an optional step whose url merely
+                # ends with the bridge path is never tolerated as one: it stops
+                # with an error no catch node names.
+                raise RuntimeError(str(_declared_failure)) from None
             raise _declared_failure from None
         if _not_run is not None:
             await _optional_failed(self, "could_not_run", *_not_run[1])
@@ -1869,6 +1885,14 @@ def _patch_api_call_step_bridge_token() -> None:
                 isinstance(_body, dict)
                 and _body.get("code") == "CAPABILITY_UNSATISFIABLE"
             ):
+                # cinatra#6415: no model service can do the step; inside a step
+                # declared optional that is a call that could not run.
+                await _optional_failed(
+                    self,
+                    "could_not_run",
+                    "capability_unsatisfiable",
+                    "The step could not run: no connected model service can do it.",
+                )
                 _msg = _body.get("message")
                 raise RuntimeError(
                     _msg

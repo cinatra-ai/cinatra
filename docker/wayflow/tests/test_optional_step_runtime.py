@@ -230,6 +230,21 @@ def test_an_error_answer_is_recorded_and_the_run_goes_on_with_the_default(host: 
     assert headers["X-Cinatra-Step-Attestation"].startswith("s2:")
 
 
+def test_no_model_service_that_can_do_the_step_is_recorded_and_tolerated(host: _Host) -> None:
+    """The bridge's 503 CAPABILITY_UNSATISFIABLE (no compatible provider) is a call that could not run."""
+    host.step = lambda r: httpx.Response(503, json={"code": "CAPABILITY_UNSATISFIABLE", "message": "Install a connector."})
+    finished = _run(_one_step_flow(_declared("could_not_run")))
+    assert finished.output_values["cues"] == "no cues"
+    assert _record_of(host)["body"]["code"] == "capability_unsatisfiable"
+
+
+def test_without_a_declaration_no_model_service_still_stops_with_its_sentence(host: _Host) -> None:
+    host.step = lambda r: httpx.Response(503, json={"code": "CAPABILITY_UNSATISFIABLE", "message": "Install a connector."})
+    with pytest.raises(RuntimeError, match="Install a connector."):
+        _run(_one_step_flow(None))
+    assert host.records() == []
+
+
 def test_a_network_that_is_down_is_recorded_and_tolerated(host: _Host) -> None:
     def down(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused", request=request)
@@ -262,6 +277,19 @@ def test_an_undeclared_reported_failure_stops_the_run_and_records_nothing(host: 
     host.step = lambda r: httpx.Response(422, json=DECLARED_FAILURE)
     with pytest.raises(agent_loader.StepDeclaredFailureError):
         _run(_one_step_flow(_declared("could_not_run")))
+    assert host.records() == []
+
+
+def test_a_lookalike_of_the_bridge_route_is_never_tolerated_as_a_reported_failure(host: _Host) -> None:
+    """A read whose url merely ends with the bridge path is no model step: its 422 STEP_DECLARED_FAILURE
+    answer stops the run, unrecorded, even when the step declares reported_failure."""
+    doc = _one_step_flow(_declared("could_not_run", "reported_failure"))
+    step = doc["$referenced_components"]["read_site"]
+    step.update(url="https://example.test/pages/api/llm-bridge", http_method="GET")
+    host.step = lambda r: httpx.Response(422, json=DECLARED_FAILURE)
+    with pytest.raises(RuntimeError) as stopped:
+        _run(doc)
+    assert type(stopped.value) is RuntimeError
     assert host.records() == []
 
 

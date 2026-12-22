@@ -11,7 +11,8 @@
 // step's next step: the run, its organization and execution attempt, the step
 // as its agent's flow names it, the failing call's node, the kind of failure, a
 // short code and one plain sentence. A row goes with its run (ON DELETE
-// CASCADE).
+// CASCADE). One row per run, attempt and failing call: a replay of the same
+// signed record inside its lifetime adds none (agent_run_optional_step_failures_once_idx).
 //
 // OLDER CODE ON THIS DATABASE. Adding a table only: older code neither reads
 // nor writes it, and an older flow runtime refuses to load a flow that
@@ -48,6 +49,8 @@ export const optionalStepFailuresDdlSql = [
   created_at            timestamptz NOT NULL DEFAULT now()
 )`,
   `CREATE INDEX IF NOT EXISTS agent_run_optional_step_failures_run_idx ON agent_run_optional_step_failures (run_id)`,
+  `CREATE INDEX IF NOT EXISTS agent_run_optional_step_failures_org_idx ON agent_run_optional_step_failures (org_id)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_optional_step_failures_once_idx ON agent_run_optional_step_failures (run_id, execution_attempt_id, node_id)`,
 ];
 
 /** The statement of `down`: it removes only what `up` added. */

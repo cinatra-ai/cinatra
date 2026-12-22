@@ -43,6 +43,16 @@ describe("agent_run_optional_step_failures — DDL parity (core__0147)", () => {
     expect(record(mod.down)).toEqual(["DROP TABLE IF EXISTS agent_run_optional_step_failures"]);
   });
 
+  it("a run, attempt and failing call have one row, and the rows are found by run and by organization", async () => {
+    const ddl = (await load()).optionalStepFailuresDdlSql;
+    expect(ddl).toContain(
+      "CREATE UNIQUE INDEX IF NOT EXISTS agent_run_optional_step_failures_once_idx ON agent_run_optional_step_failures (run_id, execution_attempt_id, node_id)",
+    );
+    expect(ddl).toContain("CREATE INDEX IF NOT EXISTS agent_run_optional_step_failures_org_idx ON agent_run_optional_step_failures (org_id)");
+    const store = readFileSync(path.join(process.cwd(), "packages/agents/src/optional-step-failure-store.ts"), "utf8");
+    expect(store).toMatch(/onConflictDoNothing\(\{[\s\S]*?runId, agentRunOptionalStepFailures\.executionAttemptId, agentRunOptionalStepFailures\.nodeId\]/);
+  });
+
   it("the Drizzle table and the manifest name what the migration makes", async () => {
     const [table] = (await load()).optionalStepFailuresDdlSql;
     const declared = [...table!.matchAll(/^ {2}(\w+) /gm)].map((m) => m[1]);
