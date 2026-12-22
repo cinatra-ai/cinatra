@@ -14,7 +14,7 @@
 //  - everywhere else there is no surface, numbers among them.
 // Made-up schemas only.
 //
-// red-first-expect: the form of a gate as catalogue fields is read
+// red-first-expect: expected 'held' to deeply equal
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
@@ -251,7 +251,7 @@ async function surfaceAnswer(form: Translator.FormStep, model: A2UiSurfaceModel,
     const i = form.fields.findIndex((f) => f.name === name);
     return { path: `/values/${i}`, value: edit === "toggle" ? !form.fields[i]!.seed : edit };
   });
-  const action = resolveA2UiAction(model, "submit-btn", [], typed);
+  const action = resolveA2UiAction(model, "submit_btn", [], typed);
   if (!action.ok) return "held";
   const answer = t.readFormStepAnswer(form, action);
   return answer.ok ? answer.answer : "held";

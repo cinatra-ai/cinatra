@@ -134,7 +134,7 @@ import {
 // are not synced. No-ops when the pin is inactive.
 import { preflightAgentCreation, type AgentCreationPreflightResult } from "../preflight-agent-creation";
 import { refuseIfCreationPreflightFails } from "../run-start-creation-preflight";
-import { roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
+import { resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
 // packageName alias resolver for agent_run.
 import { aliasPackageNameToCanonicalScope } from "../package-name-alias";
@@ -241,7 +241,7 @@ import {
   cleanupForAgent,
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
-import { approveReviewTaskInternal, resumeToolDecisionRefusal } from "../review-task-actions";
+import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
 import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
 import { describeStartedRun } from "../run-status";
@@ -755,6 +755,35 @@ async function handleAgentBuilderSave(
 // agent_run
 // ---------------------------------------------------------------------------
 
+/**
+ * The agent's own trusted parties for the start check: the user owner of a
+ * user-level agent, its creator, its installer and its co-owners. Mirrors the
+ * owner / installer / co-owner parties of the agent's published access. A
+ * failed read of the install records admits nobody extra (fail closed): those
+ * callers still pass when the agent's execute policy admits them.
+ */
+async function readAgentTemplateTrustedUserIds(
+  template: Pick<AgentTemplateRecord, "id" | "ownerLevel" | "ownerId" | "creatorId">,
+): Promise<string[]> {
+  const ids = new Set<string>();
+  if (template.ownerLevel === "user" && template.ownerId) ids.add(template.ownerId);
+  if (template.creatorId) ids.add(template.creatorId);
+  try {
+    const { readExtensionInstalledBy, readExtensionCoOwners } = await import(
+      "@cinatra-ai/extensions/permissions-store"
+    );
+    const [installedBy, coOwners] = await Promise.all([
+      readExtensionInstalledBy("agent_template", template.id),
+      readExtensionCoOwners("agent_template", template.id),
+    ]);
+    if (installedBy) ids.add(installedBy);
+    for (const row of coOwners) if (row.userId) ids.add(row.userId);
+  } catch {
+    // Fail closed: no extra trusted parties.
+  }
+  return [...ids];
+}
+
 async function handleAgentBuilderRun(
   request: PrimitiveRequest<{
     templateId?: string;
@@ -869,7 +898,12 @@ async function handleAgentBuilderRun(
   // cinatra#2935 (lifecycle-b W5d): the agent-creation preflight used to run ONLY on the removed chat sentence-matcher; it now guards EVERY start, and the role hints are the FRAME's own standing when it has one (never a cookie that may belong to somebody else).
   const creationRefusal = await refuseIfCreationPreflightFails(template.packageName, identifierForError);
   if (creationRefusal) return creationRefusal;
-  const roles = await resolveRoleHintsFromSession(actor);
+  // The standing of the actor's OWN user, read from the store (never a cookie).
+  const roles = await resolveStartProbeRoleHints(actor, organizationId);
+  // The probe stands for a run that does not exist yet, so the caller is not
+  // its owner for this check: `templateExecuteProbe` makes enforceRunAccess
+  // apply the agent's own execute policy and admit directly only the agent's
+  // trusted parties (owner, installer, creator, co-owners).
   const probeRun = {
     id: "probe",
     runBy: actor.userId ?? null,
@@ -877,6 +911,7 @@ async function handleAgentBuilderRun(
     authPolicy: template.agentAuthPolicy ?? null,
     effectivePolicy: template.agentAuthPolicy ?? null,
     coOwnerUserIds: [] as string[],
+    templateExecuteProbe: { trustedUserIds: await readAgentTemplateTrustedUserIds(template) },
   };
   try {
     await enforceRunAccess(probeRun, actor, "execute", roles);
@@ -2123,7 +2158,10 @@ async function handleAgentBuilderRunResume(
         fetchImpl: createWayflowFetch(),
       });
       // The resume message and its submitted values (precedence: ./resume-message, as the UI approve).
-      const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(userResponse, approvalNote);
+      // cinatra#5649: a question that has fields is not resumed without its answer.
+      let answer: { userResponse?: unknown; approvalNote?: unknown };
+      try { answer = await requireAnswerToPausedGate(run.id, `wayflow-${run.a2aTaskId}`, { userResponse, approvalNote }); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+      const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(answer.userResponse, answer.approvalNote);
 
       // cinatra#6390: a declared decision is checked first, before the claim.
       // cinatra#4245: claim, token and message, fence, prompt, send, answer, settle.
@@ -5323,6 +5361,44 @@ async function publishDeclarativePackage(
         published: false,
         alreadyPublished: true,
       };
+    }
+    // cinatra#6400 — an administrator's publish to the instance's own
+    // registry is recorded, as agent_source_publish records its own: the
+    // listing then shows that version and the installers take its bytes. The
+    // record is written once per name and version, so a record of other bytes
+    // (a version deleted and published again, a replaced registry) stays and
+    // is reported; it is never replaced silently.
+    if (destination === "private" && result.integrity) {
+      const what = `${result.packageName}@${result.packageVersion}`;
+      const failed = (code: string, error: string) => ({
+        error,
+        code,
+        packageName: result.packageName,
+        packageVersion: result.packageVersion,
+        published: true,
+      });
+      let stored: string | null;
+      try {
+        const { recordInstanceLocalPublish, readInstanceLocalPublishIntegrity } = await import("@/lib/extension-trust-config");
+        await recordInstanceLocalPublish({ packageName: result.packageName, version: result.packageVersion, integrity: result.integrity });
+        stored = await readInstanceLocalPublishIntegrity(result.packageName, result.packageVersion);
+      } catch (recordErr) {
+        return failed(
+          "publish_record_failed",
+          `${what} was published, but its publish record could not be written ` +
+            `(${recordErr instanceof Error ? recordErr.message : String(recordErr)}). ` +
+            "Fix the cause, then publish the package again under a new version.",
+        );
+      }
+      const { sha512SriMatchesRecord } = await import("@cinatra-ai/registries");
+      if (!sha512SriMatchesRecord(stored, result.integrity)) {
+        return failed(
+          "publish_record_conflict",
+          `${what} was published, but this instance already recorded other bytes for that name and version ` +
+            "(the version was published before, then deleted or replaced). The record is kept, so this instance " +
+            "does not take the new bytes as its own publish. Publish the package again under a new version.",
+        );
+      }
     }
     return {
       packageName: result.packageName,

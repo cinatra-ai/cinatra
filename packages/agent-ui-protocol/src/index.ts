@@ -55,7 +55,7 @@ export {
 } from "./events";
 
 // ---------------------------------------------------------------------------
-// A2UI v0.9 — type exports (tier-neutral, safe on client)
+// A2UI (the spec version of a2ui-messages.ts) — type exports (tier-neutral, safe on client)
 // ---------------------------------------------------------------------------
 
 export type {
@@ -66,7 +66,10 @@ export type {
   UpdateComponentsMessage,
   UpdateDataModelMessage,
   DeleteSurfaceMessage,
+  CallRendererFunctionMessage,
+  AgentFunctionResponseMessage,
   ComponentDefinition,
+  A2UiDataBinding,
   A2UiDynamicString,
   ChoicePickerOption,
   ChoicePickerComponent,
@@ -80,6 +83,9 @@ export type {
 } from "./a2ui-messages";
 
 export {
+  A2UI_SPEC_VERSION,
+  A2UI_ENVELOPE_VERSION,
+  A2UI_BASIC_CATALOG_ID,
   A2UI_MESSAGE_TYPES,
   A2UI_FRAME_MAX_BYTES,
   a2uiGateSurfaceId,
