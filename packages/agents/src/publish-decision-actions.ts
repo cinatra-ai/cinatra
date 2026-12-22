@@ -774,7 +774,8 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
   // cinatra#4245: everything that can fail before the send comes before the fence and gives the claim back; past the
   // fence every failure counts as possibly sent, so the send's lease is settled and nothing is given back.
   let stage: "before-fence" | "fence-lost" | "fenced" = "before-fence";
-  const settle = () => settlePauseSend({ runId: run.id, orgId: run.orgId, token: claim.token }, authority).then(() => undefined, (err: unknown) => {
+  // cinatra#5983: after a send that threw, the settle hands the run to the dead-sender sweep (sendFailed).
+  const settle = (sendFailed = false) => settlePauseSend({ runId: run.id, orgId: run.orgId, token: claim.token }, authority, { sendFailed }).then(() => undefined, (err: unknown) => {
     // The lease frees itself when it ends.
     console.warn(`[publish-decision] the claim of a sent publish could not be settled: ${nameOf(err)}`);
   });
@@ -785,15 +786,16 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     let leg: number | undefined; // cinatra#6074: the leg the fence starts
     try {
       await transitionRunStatus(run.id, "pending_approval", "running",
-        { pauseFence: { token: claim.token, generation: claim.generation }, onLegStarted: (n) => { leg = n; } }, authority);
+        { pauseFence: { token: claim.token, generation: claim.generation, keepsSenderAlive: true }, onLegStarted: (n) => { leg = n; } }, authority);
     } catch (err) {
       // A stop or another claimer since the claim: the lease is no longer this Publish's, and nothing is sent.
       if (isStale(err)) stage = "fence-lost";
       throw err;
     }
     stage = "fenced";
-    // cinatra#5983: while this sender lives, the run records that it is alive (keepSenderAlive); the keeper is
-    // stopped before the settle, on every road past the fence. The fence's send lease is unchanged.
+    // cinatra#5983: while this sender lives, the run records that it is alive (keepSenderAlive; the fence started the
+    // time); the keeper is stopped before the settle, on every road past the fence. The fence's send lease is unchanged.
+    // A sender that dies leaves the time to go stale, and the dead-sender sweep ends the run (run-dead-sender-sweep.ts).
     // cinatra#6074: the send also records the end of the leg the fence started, once the answer is handled; a send
     // that throws records none, so the run's repair stays open.
     const keeper = keepSenderAlive({ runId: run.id, orgId: run.orgId, token: claim.token }, authority);
@@ -806,7 +808,7 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
   } catch (err) {
     console.warn(`[publish-decision] a released publish could not resume its run: ${nameOf(err)}`);
     if (stage === "before-fence") await giveBack().catch((fault: unknown) => { throw opaque(fault); });
-    else if (stage === "fenced") await settle();
+    else if (stage === "fenced") await settle(true);
     throw Object.assign(new Error("The publish is approved, but the run could not go on."), { code: PUBLISH_RESUME_FAILED });
   }
   await settle();

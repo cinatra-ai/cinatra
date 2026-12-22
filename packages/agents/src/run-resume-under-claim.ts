@@ -206,14 +206,16 @@ export async function failPreSendStep(
 }
 
 /** Settle a send's lease; the text that names a failure, or null. Call right
- * after the fence for `fencedAt`: the row's expiry is the database clock's. */
+ * after the fence for `fencedAt`: the row's expiry is the database clock's.
+ * `sendFailed` after a send that threw (cinatra#5983, settlePauseSend). */
 export async function settleSendOrDescribe(
   ref: ClaimRef,
   authority: OrgWriteAuthority | undefined,
   fencedAt: number,
+  opts?: { readonly sendFailed?: boolean },
 ): Promise<string | null> {
   try {
-    await settlePauseSend(ref, authority);
+    await settlePauseSend(ref, authority, opts?.sendFailed ? { sendFailed: true } : undefined);
     return null;
   } catch (err) {
     const until = new Date(fencedAt + PAUSE_SEND_LEASE_SECONDS * 1000).toISOString();
