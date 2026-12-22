@@ -377,6 +377,10 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
       // `sessionAuthorityFromResolvedRole(run.orgId, role)`, as review-task-actions does) and on the
       // expiry (the resume-delivery loop's system dispatch authority, handed in). It mints no system authority.
       "packages/agents/src/publish-decision-actions.ts",
+      // cinatra#5983 — the dead-sender sweep: running -> failed for a dead send whose run names no task (every other
+      // end goes through the ordinary handler in execution.ts), under the sweep's own send fence and the resume-delivery
+      // loop's system dispatch authority, handed in. It mints no authority.
+      "packages/agents/src/run-dead-sender-sweep.ts",
       "src/lib/host-content-editor-dispatch.ts",
       // opaque store.ts / agents-barrel accessors (also on updateAgentRunStatus):
       "src/app/plugins-registry.tsx",
@@ -514,13 +518,14 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     allowedImporters: [
       "packages/agents/src/run-resume-under-claim.ts",
       "packages/agents/src/publish-decision-actions.ts",
+      "packages/agents/src/run-dead-sender-sweep.ts",
     ],
   },
   {
     // cinatra#5983: the keeper of a send's alive time. Each write is ONE
     // guarded UPDATE of pause_send_alive_at on ONE run row (run.execute,
     // org-scoped), only while the caller's token is still in phase
-    // `sending`. Only the publish card's Allow starts it, so only it imports this.
+    // `sending`. The publish card's Allow and the ordinary approve start it.
     module: "packages/agents/src/run-pause-claim.ts",
     exportName: "keepSenderAlive",
     capability: "run.execute",
@@ -528,7 +533,25 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     storageReferences: ["agent_runs"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: ["packages/agents/src/publish-decision-actions.ts"],
+    allowedImporters: [
+      "packages/agents/src/publish-decision-actions.ts",
+      "packages/agents/src/review-task-actions.ts",
+    ],
+  },
+  {
+    // cinatra#5983: the dead-sender sweep takes over ONE dead send: ONE
+    // guarded UPDATE of the claim columns and pause_send_alive_at of ONE run
+    // row (run.execute, org-scoped), only while the run is `running`, still
+    // holds what the sweep read and its alive time is old. Only the sweep
+    // imports it.
+    module: "packages/agents/src/run-pause-claim.ts",
+    exportName: "takeOverDeadSend",
+    capability: "run.execute",
+    orgIdExtractor: "agent_runs.org_id (authority.orgId; the UPDATE is org-scoped, NOT NULL)",
+    storageReferences: ["agent_runs"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["packages/agents/src/run-dead-sender-sweep.ts"],
   },
   {
     // The change request's end mark: it writes the claim columns (and heals
