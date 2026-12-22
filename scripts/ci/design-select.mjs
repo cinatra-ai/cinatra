@@ -34,6 +34,11 @@
 // The scripts the comparison job itself runs (to build, seed and boot what it
 // compares) and every module they import run every family as well.
 //
+// The suite's own Playwright configuration and the global setup files it
+// names run before every family in that one job: a file reached from them and
+// by no family runs every family; a file a family reaches keeps its
+// attribution (`setupRoots`).
+//
 // A script the app starts by path rather than imports (a child process the
 // drawn app spawns) is an edge of the walk too, in the two written forms
 // `scriptPaths` reads. That edge only ever ADDS: the selection is the union of
@@ -740,6 +745,25 @@ const sourceFilesBelow = (dir, io) => {
   return files;
 };
 
+// THE SUITE'S OWN SETUP (cinatra#6443). Before any family runs, Playwright
+// loads the suite's configuration (DESIGN_CONFIG) and the global setup files
+// it names by path (`repoPath("tests/e2e/design/seed-setup.ts")`), in the one
+// job that compares every family. Read from the configuration with the
+// comments out: every string literal whose whole text is a repository path
+// under src/, tests/, scripts/ or packages/ with a code extension, naming a
+// file that exists. Stated limit: a setup path built in another form (from a
+// variable, or by suitePath with segments) is not read; the test on THIS
+// repository's configuration names the setup files it must find.
+const SETUP_PATH_LITERAL = /["'`]((?:src|tests|scripts|packages)\/[^"'`\s$]+\.(?:[cm]?[jt]s|[jt]sx))["'`]/g;
+
+/** The roots of the setup reach: the suite's configuration and the setup files it names by a path literal. */
+export function setupRoots(io = defaultIo) {
+  const source = io.read(DESIGN_CONFIG);
+  if (source == null) return [];
+  const named = [...stripComments(source).matchAll(SETUP_PATH_LITERAL)].map((match) => match[1]);
+  return [DESIGN_CONFIG, ...new Set(named.filter((path) => path !== DESIGN_CONFIG && io.exists(path)))];
+}
+
 /** The roots of the sample reach: every file under the sample routes, the layouts above them, the app-wide entries. */
 export function sampleRoots(io = defaultIo) {
   const entries = APP_WIDE_ENTRIES.flatMap((base) =>
@@ -868,14 +892,24 @@ export function buildFamilies({ specFiles, io = defaultIo }) {
   // by name for every page are walked too; a changed file reached only from
   // these runs every family, because it cannot be attributed to one.
   const samples = walk(sampleRoots(io), new Set(), new Set());
+  // The suite's configuration and global setups, run before every family: by
+  // import and by the route literals they call, like a sample page.
+  const setup = walk(setupRoots(io), new Set(), new Set());
   return {
     families,
     routes: familyRoutes,
     unresolved,
     tooling: tooling.all,
     samples: samples.all,
+    setup: setup.all,
     // The same reach without the script edge (the selection's other half).
-    base: { families: baseFamilies, routes: baseRoutes, tooling: tooling.base, samples: samples.base },
+    base: {
+      families: baseFamilies,
+      routes: baseRoutes,
+      tooling: tooling.base,
+      samples: samples.base,
+      setup: setup.base,
+    },
   };
 }
 
@@ -1229,6 +1263,7 @@ function selectOnce({
   lockReading = null,
   tooling = new Set(),
   samples = new Set(),
+  setup = new Set(),
 }) {
   // An unresolved in-repo import means the walk does not know where that edge
   // went — so it cannot know that ANY changed file is outside the graph, not
@@ -1244,8 +1279,9 @@ function selectOnce({
   }
 
   const inAnyFamily = (path) => [...families.values()].some((files) => files.has(path));
-  // Reached by a family, or only from a sample page or an app-wide entry.
-  const reachedAny = (path) => inAnyFamily(path) || samples.has(path);
+  // Reached by a family, or only from a sample page, an app-wide entry or the
+  // suite's own setup.
+  const reachedAny = (path) => inAnyFamily(path) || samples.has(path) || setup.has(path);
   // The lock evidence is read once per lock; a reading that throws is a doubt.
   const lockAnswers = new Map();
   const readLock = (lock) => {
@@ -1286,6 +1322,18 @@ function selectOnce({
         families,
         `design suite: running ALL families — ${runByComparison}: a module the comparison job runs ` +
           "to build, seed or boot what it compares",
+      ),
+    );
+  }
+  // The suite's configuration or a global setup runs this file before every
+  // family, and no family reaches it, so it cannot be attributed to one.
+  const runBySetup = judged.find((path) => setup.has(path) && !inAnyFamily(path));
+  if (runBySetup !== undefined) {
+    return withNote(
+      allResult(
+        families,
+        `design suite: running ALL families — ${runBySetup}: the suite's configuration or a global setup ` +
+          "runs it before every family, and no family reaches it",
       ),
     );
   }
@@ -1789,7 +1837,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
       : null;
 
   const specFiles = discoverSpecFiles();
-  const { families, routes, unresolved, tooling, samples, base } = buildFamilies({ specFiles });
+  const { families, routes, unresolved, tooling, samples, setup, base } = buildFamilies({ specFiles });
   const diff = hypothetical
     ? { mode: "diff", files: hypothetical, reason: `--changed ${hypothetical.join(" ")}` }
     : resolveChangedFiles({ env });
@@ -1800,7 +1848,17 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   const result =
     diff.mode === "all"
       ? allResult(families, `design suite: running ALL families — ${diff.reason}`)
-      : selectFamilies({ changedFiles: diff.files, families, routes, unresolved, lockReading, tooling, samples, base });
+      : selectFamilies({
+          changedFiles: diff.files,
+          families,
+          routes,
+          unresolved,
+          lockReading,
+          tooling,
+          samples,
+          setup,
+          base,
+        });
 
   printPlan(result, diff, env);
 

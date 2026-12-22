@@ -578,3 +578,78 @@ describe("cinatra#6443: THIS repo's sample pages", () => {
     }
   });
 });
+
+// The suite's own setup: Playwright loads the configuration and the global
+// setup files it names by path before every family, in the one job that
+// compares them all. What they import runs for every family.
+const SETUP = {
+  ...REPO,
+  "tests/e2e/config/design.config.ts": `
+    import { defineConfig } from "@playwright/test";
+    import { part } from "../../../src/lib/test-support/part";
+    import { repoPath } from "./base";
+    // A path named only in a comment is no root: repoPath("tests/e2e/design/old-setup.ts")
+    export default defineConfig({
+      globalSetup: [
+        ...(part ? [repoPath("tests/e2e/design/partition-setup.ts")] : []),
+        repoPath('tests/e2e/design/seed-setup.ts'),
+        repoPath("tests/e2e/design/missing-setup.ts"),
+      ],
+    });
+  `,
+  "tests/e2e/config/base.ts": "export const repoPath = (p) => p;",
+  "tests/e2e/design/partition-setup.ts": 'import { preflight } from "../../../scripts/ci/setup-preflight.mjs";\nexport default preflight;',
+  "tests/e2e/design/seed-setup.ts": `
+    import { Widget } from "@/lib/widget";
+    export default async function seed() { const { seed } = await import("@/lib/seed-client"); await seed(Widget); }
+  `,
+  "tests/e2e/design/old-setup.ts": 'import { old } from "../../../scripts/ci/old-setup.mjs";\nexport default old;',
+  "src/lib/test-support/part.ts": "export const part = null;",
+  "src/lib/seed-client.ts": "export const seed = async () => {};",
+  "scripts/ci/setup-preflight.mjs": "export const preflight = () => {};",
+  "scripts/ci/old-setup.mjs": "export const old = () => {};",
+};
+const selectSetup = (changedFiles) =>
+  selectFamilies({ changedFiles, ...buildFamilies({ specFiles: SPECS, io: makeIo(SETUP) }) });
+
+describe("cinatra#6443: what the suite's configuration and global setups run selects every family", () => {
+  it("selects every family for a module only the configuration or a global setup imports", () => {
+    for (const file of ["src/lib/test-support/part.ts", "scripts/ci/setup-preflight.mjs", "src/lib/seed-client.ts"]) {
+      const result = selectSetup([file]);
+      expect(result.mode, file).toBe("all");
+      expect(result.summary, file).toContain(`${file}: the suite's configuration or a global setup runs it`);
+    }
+  });
+
+  it("keeps the attribution of a module a family reaches too", () => {
+    const result = selectSetup(["src/lib/widget.tsx"]);
+    expect(result.mode).toBe("subset");
+    expect(result.specs).toEqual(["tests/e2e/design/alpha.spec.ts"]);
+  });
+
+  it("does not root a path named only in a comment, nor one naming no file", () => {
+    expect(selectSetup(["scripts/ci/old-setup.mjs"]).mode).toBe("none");
+    expect(buildFamilies({ specFiles: SPECS, io: makeIo(SETUP) }).unresolved).toEqual([]);
+  });
+
+  it("selects nothing more without a configuration, and a script-only change still selects nothing", () => {
+    expect(select(["src/lib/test-support/part.ts"]).mode).toBe("none");
+    expect(selectSetup(["scripts/audit/some-gate.mjs"]).mode).toBe("none");
+  });
+
+  it("roots THIS repo's configuration and both of its global setups", async () => {
+    const { setupRoots } = await import("../design-select.mjs");
+    expect(setupRoots?.()).toEqual(
+      expect.arrayContaining([
+        "tests/e2e/config/design.config.ts",
+        "tests/e2e/design/partition-setup.ts",
+        "tests/e2e/design/seed-setup.ts",
+      ]),
+    );
+    const result = selectFamilies({
+      changedFiles: ["scripts/ci/design-partition-preflight.mjs"],
+      ...buildFamilies({ specFiles: discoverSpecFiles() }),
+    });
+    expect(result.mode).toBe("all");
+  });
+});
