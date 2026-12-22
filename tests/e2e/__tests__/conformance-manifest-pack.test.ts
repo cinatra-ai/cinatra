@@ -4,9 +4,10 @@
  *   pnpm exec vitest run tests/e2e/__tests__/conformance-manifest-pack.test.ts
  *
  * A 1.0.x manifest predates packs and reads as retro. A later schema names its
- * pack. A surface id is unique within one pack.
+ * pack: the design source's `shadcn-neutral` is the application's default pack
+ * `neutral` (cinatra#5614). A surface id is unique within one pack.
  */
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -33,32 +34,42 @@ describe("manifestPack", () => {
 
   it("takes the pack a later manifest names, and refuses a later manifest without one", async () => {
     const { manifestPack } = await loader();
-    expect(manifestPack(manifest("specs/neutral/app.html", "1.1.0", [], "neutral"))).toBe("neutral");
+    expect(manifestPack(manifest("specs/shadcn-neutral/app.html", "1.1.0", [], "shadcn-neutral"))).toBe("neutral");
     expect(manifestPack(manifest("specs/app.html", "1.1.0", [], "retro"))).toBe("retro");
     expect(() => manifestPack(manifest("specs/app.html", "1.1.0", []))).toThrow(/names no pack/);
   });
 
-  it("refuses a pack the application does not ship", async () => {
+  it("refuses a pack the application does not ship, and the design source's older pack neutral", async () => {
     const { manifestPack, MANIFEST_PACKS } = await loader();
     expect([...MANIFEST_PACKS]).toEqual(["neutral", "retro"]);
     expect(() => manifestPack(manifest("specs/app.html", "1.1.0", [], "sepia"))).toThrow(/unknown pack "sepia"/);
+    expect(() => manifestPack(manifest("specs/neutral/app.html", "1.1.0", [], "neutral"))).toThrow(/unknown pack "neutral"/);
   });
 
-  it("every committed manifest reads as retro, except the neutral drawing of the application", async () => {
+  it("maps the default theme the way the pack map names it", async () => {
+    const { MANIFEST_PACK_IDS } = await loader();
+    const packMap = JSON.parse(readFileSync(path.resolve(__dirname, "../../../scripts/design/pack-map.json"), "utf8"));
+    expect(MANIFEST_PACK_IDS[packMap.contract.pack]).toBe("neutral");
+    expect(Object.values(MANIFEST_PACK_IDS).sort()).toEqual(["neutral", "retro"]);
+  });
+
+  it("every committed manifest is graded in retro or, from its pack folder, in the default pack", async () => {
     const { loadSpecPins, loadPinnedManifests, loadUnpinnedManifests, manifestPack } = await loader();
     const pins = loadSpecPins();
     const all = [...loadPinnedManifests(pins).map((pm) => pm.manifest), ...loadUnpinnedManifests(pins)];
     expect(all.length).toBeGreaterThan(0);
     const neutral = all.filter((m) => manifestPack(m) === "neutral").map((m) => m.spec);
-    expect(neutral, "the neutral manifests committed today (design#277)").toEqual(["specs/neutral/app.html"]);
+    expect(neutral.length, "the default pack grades at least the drawing of the application").toBeGreaterThan(0);
+    for (const spec of neutral) expect(spec).toMatch(/^specs\/shadcn-neutral\//);
     for (const m of all) if (!neutral.includes(m.spec)) expect(manifestPack(m), m.spec).toBe("retro");
   });
 
-  it("lists a manifest in a pack folder the way a pin would name it", async () => {
+  it("stages a default-pack twin for every retro drawing committed here", async () => {
     const { listCommittedManifestFiles } = await loader();
     const files = listCommittedManifestFiles();
-    expect(files).toContain("app.json");
-    expect(files).toContain("neutral/app.json");
+    const retro = files.filter((file) => !file.includes("/"));
+    expect(retro).toContain("app.json");
+    expect(files.filter((file) => file.startsWith("shadcn-neutral/"))).toEqual(retro.map((file) => `shadcn-neutral/${file}`));
     expect(files).toEqual([...files].sort());
   });
 });
@@ -69,7 +80,7 @@ describe("refuseDuplicatePackSurfaces", () => {
     expect(() =>
       refuseDuplicatePackSurfaces([
         manifest("specs/app.html", "1.0.0", ["status-pills"]),
-        manifest("specs/neutral/app.html", "1.1.0", ["status-pills"], "neutral"),
+        manifest("specs/shadcn-neutral/app.html", "1.1.0", ["status-pills"], "shadcn-neutral"),
       ]),
     ).not.toThrow();
   });
