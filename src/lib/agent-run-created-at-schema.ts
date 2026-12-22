@@ -164,3 +164,29 @@ export function agentRunWaitingConversationSchemaQueries(schemaName: string): { 
     { text: `CREATE INDEX IF NOT EXISTS agent_run_waiting_conversations_created_idx ON "${s}"."agent_run_waiting_conversations" (created_at)` },
   ];
 }
+
+// `agent_run_optional_step_failures` (cinatra#6415). Operator-upgrade twin: migrations/core/core__0147.
+//
+// WHAT ONE ROW IS. One tolerated failure of a step its agent declared optional (`metadata.cinatra.optional`), written
+// by the flow runtime (src/app/api/agents/optional-step-failure) before the run goes on with the step's next step. A
+// failure that cannot be written stops the run, so a run that went on past a failed optional step has its row.
+//
+// HOW LONG IT LIVES. As long as its run (ON DELETE CASCADE).
+export function agentRunOptionalStepFailureSchemaQueries(schemaName: string): { text: string }[] {
+  const s = schemaName.replaceAll('"', '""');
+  return [
+    { text: `CREATE TABLE IF NOT EXISTS "${s}"."agent_run_optional_step_failures" (
+  id                    text PRIMARY KEY,
+  run_id                text NOT NULL REFERENCES "${s}"."agent_runs"(id) ON DELETE CASCADE,
+  org_id                text NOT NULL,
+  execution_attempt_id  text NOT NULL,
+  step_id               text NOT NULL,
+  node_id               text NOT NULL,
+  kind                  text NOT NULL,
+  error_code            text NOT NULL,
+  sentence              text NOT NULL,
+  created_at            timestamptz NOT NULL DEFAULT now()
+)` },
+    { text: `CREATE INDEX IF NOT EXISTS agent_run_optional_step_failures_run_idx ON "${s}"."agent_run_optional_step_failures" (run_id)` },
+  ];
+}

@@ -1,13 +1,13 @@
 /**
- * cinatra#6415 stage 1 — the optional-step declaration in the compiler and the
- * rule check.
+ * cinatra#6415 — the optional-step declaration in the compiler and the rule
+ * check.
  *
  * An agent declares on a step of its own flow `metadata.cinatra.optional`:
  * `{ tolerates, defaults, reason? }`. The compile reads it and refuses every
  * misuse (each with its own code, naming node ids only); a valid declaration on
- * a step of the root flow is carried on the compiled step. Nothing about how a
- * run executes changes in this stage: the loader refuses to mount such a flow
- * (docker/wayflow/tests/test_optional_step_refusal.py).
+ * a step of the root flow is carried on the compiled step. The loader wraps such
+ * a step at mount (docker/wayflow/tests/test_optional_step_refusal.py); stage 2's
+ * own reading is in optional-step-stage2-6415.test.ts.
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/optional-step-declaration-6415.test.ts
  */
