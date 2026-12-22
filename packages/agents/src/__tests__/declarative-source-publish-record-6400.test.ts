@@ -1,8 +1,9 @@
 /**
  * cinatra#6400 — an artifact or skill package an administrator publishes with
- * the source tools (`artifact_source_publish`, `skill_source_publish`) to the
- * instance's own registry gets its publish record, as `agent_source_publish`
- * records its own. Without the record the listing rule of cinatra#6332 hides
+ * the source tools (`artifact_source_publish`, `skill_source_publish`), and an
+ * agent version an administrator publishes from a saved template
+ * (`agent_registry_publish`), to the instance's own registry gets its publish
+ * record, as `agent_source_publish` records its own. Without the record the listing rule of cinatra#6332 hides
  * the version (it is of the instance's own scope) and the installers refuse it.
  *
  * Real here: the source tools (write, then publish), the record writer and the
@@ -12,6 +13,10 @@
  * and the instance identity (a made-up namespace).
  *
  *   pnpm exec vitest run packages/agents/src/__tests__/declarative-source-publish-record-6400.test.ts
+ *
+ * Tests that hold before and after the change for agent_registry_publish:
+ * red-first-pin: agent_registry_publish: a member's call publishes nothing and records nothing
+ * red-first-pin: agent_registry_publish: a version the registry already held is not recorded
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
@@ -24,6 +29,7 @@ const INTEGRITY = `sha512-${"Q".repeat(86)}==`;
 const state = vi.hoisted(() => ({
   metadata: new Map<string, unknown>(),
   publish: { alreadyPublished: false },
+  templates: new Map<string, Record<string, unknown>>(),
   marketplaceUrl: "https://marketplace.lantern.test",
   recordWriteFails: false,
 }));
@@ -76,16 +82,33 @@ const publisher = vi.hoisted(() => ({
       : { packageName: pkg.name, packageVersion: pkg.version, registryUrl: REGISTRY, published: true, alreadyPublished: false, integrity: INTEGRITY };
   }),
 }));
+const agentPublisher = vi.hoisted(() => ({
+  // The publisher of a saved template: it answers the integrity of the tarball it sent.
+  publishAgentPackage: vi.fn(async (input: { semver: string; template: { packageName: string } }) =>
+    state.publish.alreadyPublished
+      ? { packageName: input.template.packageName, packageVersion: input.semver, registryUrl: REGISTRY, published: false, alreadyPublished: true }
+      : {
+          packageName: input.template.packageName,
+          packageVersion: input.semver,
+          registryUrl: REGISTRY,
+          published: true,
+          alreadyPublished: false,
+          integrity: INTEGRITY,
+        },
+  ),
+}));
 vi.mock("../verdaccio/client", () => ({
   deleteAgentPackageVersion: vi.fn(),
   deprecateAgentPackageVersion: vi.fn(),
-  publishAgentPackage: vi.fn(),
+  publishAgentPackage: agentPublisher.publishAgentPackage,
   publishAgentPackageFromGitDir: vi.fn(),
   publishExtensionPackageFromDir: publisher.publishExtensionPackageFromDir,
 }));
 vi.mock("../compiler", () => ({ compileWorkflow: vi.fn() }));
 vi.mock("../wayflow-url", () => ({ resolveWayflowUrl: vi.fn(), WAYFLOW_UNDICI_TIMEOUT_MS: 60_000 }));
-vi.mock("../verdaccio/publish-metadata", () => ({ derivePublishMetadataFromSnapshot: vi.fn() }));
+vi.mock("../verdaccio/publish-metadata", () => ({
+  derivePublishMetadataFromSnapshot: vi.fn(() => ({ riskLevel: "low", toolAccess: [], hasApprovalGates: false })),
+}));
 vi.mock("../install-from-package", () => ({ installAgentFromPackage: vi.fn() }));
 vi.mock("../review-task-actions", () => ({ approveReviewTaskInternal: vi.fn() }));
 vi.mock("../trigger-service", () => ({
@@ -127,7 +150,14 @@ vi.mock("@/lib/authz", () => ({
   },
 }));
 vi.mock("../auth-policy", () => ({ enforceRunAccess: vi.fn(async () => undefined) }));
-vi.mock("../store", () => ({ resolveDefaultOrgId: vi.fn(async () => "org-1") }));
+vi.mock("../store", () => ({
+  resolveDefaultOrgId: vi.fn(async () => "org-1"),
+  readAgentTemplateById: vi.fn(async (id: string) => state.templates.get(id) ?? null),
+  readAgentVersionsByTemplate: vi.fn(async (id: string) =>
+    state.templates.has(id) ? [{ id: `${id}-v1`, templateId: id, versionNumber: 1, snapshot: {} }] : [],
+  ),
+  updateAgentTemplateOrigin: vi.fn(async () => undefined),
+}));
 vi.mock("@cinatra-ai/mcp-client", () => ({
   invokePrimitive: vi.fn(),
   createInProcessPrimitiveTransport: vi.fn(),
@@ -149,6 +179,16 @@ let originalCwd: string;
 beforeEach(async () => {
   state.metadata.clear();
   state.publish.alreadyPublished = false;
+  state.templates.clear();
+  state.templates.set("tpl-lantern-courier", {
+    id: "tpl-lantern-courier",
+    name: "Lantern courier",
+    description: "Carries lantern notes.",
+    packageName: "@lantern-ns/lantern-courier-agent",
+    agentDependencies: null,
+    orgId: "org-1",
+  });
+  agentPublisher.publishAgentPackage.mockClear();
   state.marketplaceUrl = "https://marketplace.lantern.test";
   state.recordWriteFails = false;
   publisher.publishExtensionPackageFromDir.mockClear();
@@ -161,11 +201,11 @@ afterEach(async () => {
   await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
 });
 
-function req(primitiveName: string, input: Record<string, unknown>) {
+function req(primitiveName: string, input: Record<string, unknown>, admin = true) {
   return {
     primitiveName,
     input,
-    actor: { actorType: "user", source: "ui", userId: "u-warden", platformRole: "platform_admin" },
+    actor: { actorType: "user", source: "ui", userId: "u-warden", ...(admin ? { platformRole: "platform_admin" } : {}) },
     mode: "deterministic",
   };
 }
@@ -263,6 +303,69 @@ describe("cinatra#6400: a package published by the source tools to the own regis
     expect(out.error).toMatch(/record could not be written/);
     expect(out.error).not.toMatch(/not listed|unlisted|not installable|uninstallable|or installable/);
     expect(await judge("@lantern-ns/lantern-shared-artifact")).toBe("unfiltered");
+  });
+});
+
+describe("cinatra#6400: an agent version agent_registry_publish sends to the own registry is recorded", () => {
+  const COURIER = "@lantern-ns/lantern-courier-agent";
+  const publish = async (admin = true) =>
+    (await (createAgentBuilderPrimitiveHandlers() as unknown as Handlers).agent_registry_publish(
+      req("agent_registry_publish", { templateId: "tpl-lantern-courier", semver: "1.2.0" }, admin),
+    )) as { published?: boolean; packageName?: string; templateId?: string; error?: string; code?: string };
+
+  it("agent_registry_publish: an administrator's publish records the bytes it sent: the version is listed, other bytes stay hidden", async () => {
+    expect(await judge(COURIER)).toBe("hidden");
+
+    const out = await publish();
+
+    expect(out.error).toBeUndefined();
+    expect(out.published).toBe(true);
+    expect(out.packageName).toBe(COURIER);
+    expect(state.metadata.get(`instance_local_publish:${COURIER}@1.2.0`)).toMatchObject({ integrity: INTEGRITY });
+    expect(await judge(COURIER)).toBe("listed");
+    expect(await judge(COURIER, "1.2.0", `sha512-${"R".repeat(86)}==`)).toBe("hidden");
+  });
+
+  it("agent_registry_publish: a member's call publishes nothing and records nothing", async () => {
+    const out = await publish(false);
+
+    expect(out.error).toMatch(/admin/);
+    expect(agentPublisher.publishAgentPackage).not.toHaveBeenCalled();
+    expect(state.metadata.size).toBe(0);
+  });
+
+  it("agent_registry_publish: a version the registry already held is not recorded", async () => {
+    state.publish.alreadyPublished = true;
+
+    const out = await publish();
+
+    expect(out.published).toBe(false);
+    expect(state.metadata.size).toBe(0);
+    expect(await judge(COURIER)).toBe("hidden");
+  });
+
+  it("agent_registry_publish: a record of other bytes is kept and reported, never a silent success", async () => {
+    const OTHER = `sha512-${"R".repeat(86)}==`;
+    state.metadata.set(`instance_local_publish:${COURIER}@1.2.0`, { integrity: OTHER, recordedAt: "earlier" });
+
+    const out = await publish();
+
+    expect(out.code).toBe("publish_record_conflict");
+    expect(out.published).toBe(true);
+    expect(out.templateId).toBe("tpl-lantern-courier");
+    expect(out.error).toMatch(/other bytes/);
+    expect(state.metadata.get(`instance_local_publish:${COURIER}@1.2.0`)).toMatchObject({ integrity: OTHER });
+    expect(await judge(COURIER)).toBe("hidden");
+  });
+
+  it("agent_registry_publish: a record that cannot be written is reported as a failure", async () => {
+    state.recordWriteFails = true;
+
+    const out = await publish();
+
+    expect(out.code).toBe("publish_record_failed");
+    expect(out.published).toBe(true);
+    expect(out.error).toMatch(/record could not be written/);
   });
 });
 

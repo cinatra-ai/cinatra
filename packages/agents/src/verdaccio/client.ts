@@ -525,6 +525,8 @@ export async function publishAgentPackage(
       registryUrl: resolvedConfig.registryUrl,
       published: true,
       alreadyPublished: false,
+      // cinatra#6400 — the sha512 of the exact tarball sent, for the publish record.
+      integrity: tarballIntegrity,
     };
   } catch (error) {
     const message = error instanceof Error ? redactToken(error.message, resolvedConfig.token) : "Verdaccio publish failed.";

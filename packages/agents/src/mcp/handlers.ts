@@ -5327,43 +5327,16 @@ async function publishDeclarativePackage(
         alreadyPublished: true,
       };
     }
-    // cinatra#6400 — an administrator's publish to the instance's own
-    // registry is recorded, as agent_source_publish records its own: the
-    // listing then shows that version and the installers take its bytes. The
-    // record is written once per name and version, so a record of other bytes
-    // (a version deleted and published again, a replaced registry) stays and
-    // is reported; it is never replaced silently.
+    // cinatra#6400 — an administrator's publish to the private destination is
+    // recorded (with a read-back), as agent_source_publish records its own.
     if (destination === "private" && result.integrity) {
-      const what = `${result.packageName}@${result.packageVersion}`;
-      const failed = (code: string, error: string) => ({
-        error,
-        code,
+      const { recordOwnRegistryPublish } = await import("./own-registry-publish-record");
+      const recordFailure = await recordOwnRegistryPublish({
         packageName: result.packageName,
         packageVersion: result.packageVersion,
-        published: true,
+        integrity: result.integrity,
       });
-      let stored: string | null;
-      try {
-        const { recordInstanceLocalPublish, readInstanceLocalPublishIntegrity } = await import("@/lib/extension-trust-config");
-        await recordInstanceLocalPublish({ packageName: result.packageName, version: result.packageVersion, integrity: result.integrity });
-        stored = await readInstanceLocalPublishIntegrity(result.packageName, result.packageVersion);
-      } catch (recordErr) {
-        return failed(
-          "publish_record_failed",
-          `${what} was published, but its publish record could not be written ` +
-            `(${recordErr instanceof Error ? recordErr.message : String(recordErr)}). ` +
-            "Fix the cause, then publish the package again under a new version.",
-        );
-      }
-      const { sha512SriMatchesRecord } = await import("@cinatra-ai/registries");
-      if (!sha512SriMatchesRecord(stored, result.integrity)) {
-        return failed(
-          "publish_record_conflict",
-          `${what} was published, but this instance already recorded other bytes for that name and version ` +
-            "(the version was published before, then deleted or replaced). The record is kept, so this instance " +
-            "does not take the new bytes as its own publish. Publish the package again under a new version.",
-        );
-      }
+      if (recordFailure) return recordFailure;
     }
     return {
       packageName: result.packageName,
@@ -6016,6 +5989,20 @@ async function handleAgentBuilderRegistryPublish(
   // `PublishAgentPackageResult.packageName`
   // is a required field; `publishAgentPackage` either throws or returns it.
   const detailPath = buildAgentWorkspacePath(result.packageName);
+
+  // cinatra#6400 — a new version this administrator's publish sent to the
+  // private destination is recorded with the integrity of the bytes sent (with
+  // a read-back), as agent_source_publish records its own. A version the
+  // registry already held is not recorded: its bytes may be someone else's.
+  if (result.published && result.integrity) {
+    const { recordOwnRegistryPublish } = await import("./own-registry-publish-record");
+    const recordFailure = await recordOwnRegistryPublish({
+      packageName: result.packageName,
+      packageVersion: result.packageVersion,
+      integrity: result.integrity,
+    });
+    if (recordFailure) return { templateId, ...recordFailure, registryUrl: result.registryUrl, detailPath };
+  }
 
   return {
     templateId,
