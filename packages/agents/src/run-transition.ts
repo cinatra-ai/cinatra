@@ -418,14 +418,15 @@ export async function recordExecutionLegEnded(
 // own row (core__0126; the claim writers are ./run-pause-claim). The rules sit in
 // the ONE status compare-and-set, so no status writer that goes through it can
 // skip them:
-//   1. every status change clears the claim (token, phase, expiry), except the
-//      fence (rule 3);
+//   1. every status change clears the claim (token, phase, expiry) and the
+//      sender's alive time (cinatra#5983), except the fence (rule 3);
 //   2. every entry into `pending_approval` raises `pause_generation` by 1, and
 //      writes `a2a_task_id` when the caller names the pause's task;
 //   3. the fence: `pending_approval → running` requires `pauseFence` and lands
 //      only under the live `claimed` lease of that token at that generation; it
 //      sets the phase `sending`, raises the generation by 1, keeps the token
-//      and sets the send lease;
+//      and sets the send lease; it starts the sender's alive time when the
+//      sender keeps it (`keepsSenderAlive`) and clears it otherwise (cinatra#5983);
 //   4. no `→ stopped` edge lands while a live `sending` lease holds the row
 //      (transitionRunStatus then throws `pause_resume_in_flight`), except the
 //      stop of the sender that owns the lease: its `sendFence` names the token
@@ -509,12 +510,16 @@ function pauseClaimSet(
       pauseClaimPhase: "sending",
       pauseGeneration: sql`${agentRuns.pauseGeneration} + 1`,
       pauseClaimExpiresAt: sql`now() + make_interval(secs => ${sql.raw(String(PAUSE_SEND_LEASE_SECONDS))})`,
+      // cinatra#5983: the alive time belongs to THIS token's send: started here for a sender that keeps it, else
+      // cleared, so an earlier send's time never stands for this one.
+      pauseSendAliveAt: pause.pauseFence.keepsSenderAlive === true ? sql`clock_timestamp()` : null,
     };
   }
   return {
     pauseClaimToken: null,
     pauseClaimPhase: null,
     pauseClaimExpiresAt: null,
+    pauseSendAliveAt: null,
     ...(nextStatus === "pending_approval"
       ? {
           pauseGeneration: sql`${agentRuns.pauseGeneration} + 1`,
