@@ -69,6 +69,24 @@ import {
   invalidateMatcherManifestForPackage,
 } from "@/lib/extension-object-types-teardown";
 import { invalidateArtifactRenderersForPackage } from "@/lib/extension-artifact-renderers-teardown";
+// What a run-time install declared for core (cinatra#5459): its role claims,
+// webhooks and streams. Cleared through the function
+// src/lib/runtime-installed-declarations.ts publishes on this key when it loads
+// (the pattern of the version-keyed serving teardown above): before it loads,
+// nothing was recorded, so this is a safe no-op.
+const RUNTIME_INSTALLED_DECLARATIONS_TEARDOWN_KEY = Symbol.for(
+  "@cinatra-ai/host:runtime-installed-declarations-teardown/v1",
+);
+function clearRuntimeInstalledDeclarationsForPackage(packageName: string): {
+  roles: string[];
+  webhooks: string[];
+  streams: string[];
+} {
+  const fn = (globalThis as unknown as {
+    [k: symbol]: ((packageName: string) => { roles: string[]; webhooks: string[]; streams: string[] }) | undefined;
+  })[RUNTIME_INSTALLED_DECLARATIONS_TEARDOWN_KEY];
+  return typeof fn === "function" ? fn(packageName) : { roles: [], webhooks: [], streams: [] };
+}
 // Runtime dashboard-cube + portlet-kind registries (cinatra#660). These are pure
 // in-memory maps; unregistering is cheap and importing them does NOT build the
 // pg-backed cube platform (that stays lazy). Clearing the platform + MCP bridge
@@ -107,6 +125,7 @@ export function teardownExtensionCapabilities(packageName: string): {
   removedVersionKeyedServing: string[];
   removedMatcherManifest: boolean;
   removedJobWorkers: string[];
+  removedDeclarations: { roles: string[]; webhooks: string[]; streams: string[] };
 } {
   // Capture the void-delete kinds' presence BEFORE invalidating (those
   // `invalidate*` calls return no count of their own, so probe up front).
@@ -169,6 +188,9 @@ export function teardownExtensionCapabilities(packageName: string): {
   // control-plane global register-channel kinds in the generation-keyed snapshot
   // (same rationale as the signed-activated marker clear above).
   const removedVersionKeyedServing = clearVersionKeyedServingForPackage(packageName);
+  // The roles, webhooks and streams the package's install declared (cinatra#5459):
+  // a torn-down package no longer claims a role nor answers a hook or a stream.
+  const removedDeclarations = clearRuntimeInstalledDeclarationsForPackage(packageName);
 
   // GUARDED bump: only when this teardown actually removed a live registration of
   // ANY kind (covers a provider-only or cube-only package too).
@@ -183,7 +205,10 @@ export function teardownExtensionCapabilities(packageName: string): {
     removedCubes.length > 0 ||
     removedPortletKinds.length > 0 ||
     removedMatcherManifest ||
-    removedJobWorkers.length > 0
+    removedJobWorkers.length > 0 ||
+    removedDeclarations.roles.length > 0 ||
+    removedDeclarations.webhooks.length > 0 ||
+    removedDeclarations.streams.length > 0
   ) {
     bumpActivationGeneration("teardown", packageName);
   }
@@ -255,5 +280,6 @@ export function teardownExtensionCapabilities(packageName: string): {
     removedVersionKeyedServing,
     removedMatcherManifest,
     removedJobWorkers,
+    removedDeclarations,
   };
 }

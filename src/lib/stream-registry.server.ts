@@ -10,9 +10,10 @@ import "server-only";
 // any stream-bearing extension WITHOUT importing a connector package or
 // branching on slug.
 //
-// STAGED + INERT (cinatra#344): no extension declares cinatra.streams yet, so the
-// generated map is {} and `resolveStream` is a clean miss for everything (the
-// route 404s). The empty-registry path is first-class and crash-free. The real
+// A connector installed at RUN TIME (cinatra#5459) is not in the generated map:
+// its streams are read from the install (src/lib/runtime-installed-declarations.ts)
+// and resolve beside the map; their loader imports the installed handler module.
+// An undeclared slug is a clean miss (the route 404s). The real
 // relay / run-stream migration onto @cinatra-ai/streams is the STAGED follow-on,
 // NOT this issue.
 //
@@ -29,6 +30,17 @@ import {
   ExtensionModuleAbsentError,
   isDegradedExtensionLoad,
 } from "@/lib/extension-load-guard";
+
+// What packages installed at RUN TIME declare (cinatra#5459), kept by
+// src/lib/runtime-installed-declarations.ts under this key. Read here by the key,
+// not by importing that module, so this module's graph does not grow by it.
+const RUNTIME_INSTALLED_DECLARATIONS_KEY = Symbol.for("@cinatra-ai/host:runtime-installed-declarations/v1");
+function runtimeInstalledStream(slug: string): GeneratedStreamEntry | undefined {
+  const held = (globalThis as unknown as {
+    [k: symbol]: { streams?: Map<string, GeneratedStreamEntry> } | undefined;
+  })[RUNTIME_INSTALLED_DECLARATIONS_KEY];
+  return held?.streams?.get(slug);
+}
 
 export type RegisteredStreamEntry = GeneratedStreamEntry;
 
@@ -57,9 +69,11 @@ export function resolveStream(streamSlug: string): RegisteredStreamEntry | null 
   // resolve a truthy prototype value and crash `buildStreamHandler` (a 500
   // instead of the documented clean 404). `Object.hasOwn` keeps the empty /
   // undeclared path a first-class 404 for EVERY request.
-  return Object.hasOwn(GENERATED_STREAM_DECLARATIONS, streamSlug)
-    ? GENERATED_STREAM_DECLARATIONS[streamSlug]
-    : null;
+  // A run-time install's streams are a Map, so a prototype name misses there too.
+  if (Object.hasOwn(GENERATED_STREAM_DECLARATIONS, streamSlug)) {
+    return GENERATED_STREAM_DECLARATIONS[streamSlug];
+  }
+  return runtimeInstalledStream(streamSlug) ?? null;
 }
 
 /**

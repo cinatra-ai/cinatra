@@ -83,7 +83,6 @@ function emitDurableRestoreFailure(
   } catch {
     /* sink must never mask the original error */
   }
-  // eslint-disable-next-line no-console
   console.error(
     `[extension-install-pipeline] durable restore FAILED (${event.scope}/${event.step}) for ` +
       `${event.packageName} (org ${event.orgId ?? "(global)"}) — the previous install may be only ` +
@@ -712,6 +711,8 @@ async function runInstallPipelineCore(
     // cinatra#5421: a supplied package (a repository, an uploaded archive) is placed whole.
     wholeTree: operatorSuppliedOrigin === true,
   });
+  // ONE CLAIMANT (cinatra#5459): a role or stream slug another claimant holds is refused, as the generator refuses a build.
+  await (await import("@/lib/runtime-installed-declarations")).enforceRuntimeInstalledClaimsInertly(deps, { storeDir: mat.storeDir, packageName: input.packageName, isLiveDigest: materializedDirIsLive });
 
   // Classify the in-process import trust tier (vendor-agnostic). The host
   // allowlist + bootstrap lever come from the trust-config seam (publicRegistryUrl
@@ -1176,7 +1177,6 @@ async function runInstallPipelineCore(
       await deps.advanceInstallOpPhase?.({ installOpId, phase: "failed" });
       await deps.advanceInstallOpPhase?.({ installOpId, phase: "rolled_back" });
     } catch (terminalizeErr) {
-      // eslint-disable-next-line no-console
       console.error(
         `[extension-install-pipeline] failed to terminalize the aborted install-op ` +
           `${installOpId} for ${input.packageName} (boot sweep will compensate it): ` +

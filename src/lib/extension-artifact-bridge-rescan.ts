@@ -283,6 +283,15 @@ export async function rescanArtifactBridgeFromStore(
       if (registerArtifactExtensionDir(rec.storeDir, record)) {
         registered.push(rec.packageName);
         registeredRecords.push({ packageName: rec.packageName, storeDir: rec.storeDir });
+        // cinatra#5459: the roles the registered artifact's own manifest claims
+        // reach the role lookup, read from this vetted store dir (the generated
+        // map answers the same for a package present at build).
+        const { recordRuntimeInstalledDeclarations } = await import("@/lib/runtime-installed-declarations");
+        await recordRuntimeInstalledDeclarations({
+          packageName: rec.packageName,
+          kind: rec.kind,
+          storeDir: rec.storeDir,
+        });
       }
     } catch (err) {
       console.warn(

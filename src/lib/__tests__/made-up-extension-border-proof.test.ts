@@ -141,22 +141,25 @@
 //   verifier is pinned in src/lib/__tests__/agent-run-mcp-actor-token.test.ts; the transport's tests use stand-in
 //   actors, e.g. packages/mcp-server/src/__tests__/meta-claims-cannot-override-authz.test.ts)
 //   THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057: each is read into a generated map by
-//   scripts/extensions/generate-extension-manifest.mjs, and its consumer reads only that map).
-//   Expected failures, all five until cinatra#5459 (the fields reach core for a package installed at run time):
+//   scripts/extensions/generate-extension-manifest.mjs). For a package installed at run time the
+//   consumer reads them from the install beside that map (cinatra#5459, src/lib/runtime-installed-declarations.ts):
 //   connector.webhook               the connector's `cinatra.webhooks` hook: the webhook route's lookup
 //                                   (`resolveWebhook`, src/lib/webhook-registry.server.ts) resolves it
 //                                   and `buildWebhookHandler` builds the made-up handler
 //   connector.stream                the connector's `cinatra.streams` stream: the stream route's lookup
 //                                   (`resolveStream`, src/lib/stream-registry.server.ts) resolves it
 //                                   and `buildStreamHandler` builds the made-up handler
+//   artifact.role                   the artifact's `cinatra.roles` claim: the role lookup
+//                                   (`resolveExtensionRole`, src/lib/extension-roles.ts) names the package;
+//                                   a second package's claim of it, and a claim of a role a package present
+//                                   at build holds, are refused at install; uninstall removes all three
+//   Expected failures, both until cinatra#5459 (client components: they need the signed client bundle):
 //   artifact.chat-view              the artifact's `cinatra.views` entry: the chat page's view catalog
 //                                   (`resolveChatViewCatalog`, src/lib/chat-views-catalog.server.ts)
 //                                   holds the made-up component under its view type
 //   agent.field-renderer-component  the agent's `cinatra.fieldRenderers[].component`: the field
 //                                   renderer loader (`loadFieldRendererComponent`,
 //                                   packages/agents/src/field-renderer-components.ts) loads it
-//   artifact.role                   the artifact's `cinatra.roles` claim: the role lookup
-//                                   (`resolveExtensionRole`, src/lib/extension-roles.ts) names the package
 //
 // NEXT STAGE (left out of this stage; each is proven by the tests of its own fix):
 //   - connector.ui-action THROUGH the action route: the route's authorization
@@ -410,11 +413,8 @@ const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
   "llm-provider.offered": "cinatra#5115",
   "llm-provider.default-choice": "cinatra#5115",
   "llm-provider.serves-call": "cinatra#5116",
-  "connector.webhook": "cinatra#5459",
-  "connector.stream": "cinatra#5459",
   "artifact.chat-view": "cinatra#5459",
   "agent.field-renderer-component": "cinatra#5459",
-  "artifact.role": "cinatra#5459",
 };
 // END EXPECTED-FAILURES
 
@@ -436,14 +436,11 @@ const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // The adapter registration was refused (see family.llm-provider-adapter), so
   // the runtime's mint point returns null for the made-up id.
   "llm-provider.serves-call": /^the runtime's adapter for "vellith-provider": none \(wanted: /,
-  // The five lookups below read only their generated build map
+  // The two lookups below read only their generated build map
   // (src/lib/generated/*), which a package installed at run time never enters;
   // each answers its own "nothing" for the made-up package.
-  "connector.webhook": /^the webhook route's entry for "quorvane\/vellith-connector\/vellith-ping": none \(wanted: /,
-  "connector.stream": /^the stream route's entry for "vellith-feed": none \(wanted: /,
   "artifact.chat-view": /^the chat view catalog's component for "vellith_note": none \(wanted: /,
   "agent.field-renderer-component": /^the field renderer component of "@quorvane\/vellith-agent:vellith-pick": not-in-map \(wanted: /,
-  "artifact.role": /^the role "vellith-note-keeper" resolves to: none \(wanted: /,
 };
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -1283,6 +1280,8 @@ import { resolveStream, buildStreamHandler } from "@/lib/stream-registry.server"
 import { resolveChatViewCatalog } from "@/lib/chat-views-catalog.server";
 import { loadFieldRendererComponent } from "../../../packages/agents/src/field-renderer-components";
 import { resolveExtensionRole } from "@/lib/extension-roles";
+import { GENERATED_AGENT_ROLE_BINDINGS } from "@/lib/generated/agent-bindings";
+import { teardownExtensionCapabilities } from "@/lib/extension-capability-teardown";
 import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -3369,7 +3368,8 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect(await resolveDeclaredSkillEdgeForExtensionDir(`unknown-${agentDir}`)).toBeNull();
   },
 
-  // ---- THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057) ----
+  // ---- THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057), read from the install
+  // for a package installed at run time (cinatra#5459) ----
 
   // The connector's inbound webhook. The webhook route
   // (src/app/webhook/[vendor]/[slug]/[hook]/[bindingId]/route.ts) resolves a
@@ -3377,7 +3377,6 @@ const POINTS: Record<string, () => Promise<void>> = {
   // package scope and name, as the generator derives them) and builds its
   // handler (`buildWebhookHandler`). The made-up hook must resolve, and the
   // handler built must be the made-up module's.
-  // red-first-pin: connector.webhook — fails as listed
   "connector.webhook": async () => {
     const [vendor, slug] = CONNECTOR.slice(1).split("/") as [string, string];
     const entry = resolveWebhook(vendor, slug, WEBHOOK_HOOK);
@@ -3396,7 +3395,6 @@ const POINTS: Record<string, () => Promise<void>> = {
   // resolves a stream by its slug (`resolveStream`) and builds its handler
   // (`buildStreamHandler`). The made-up stream must resolve, and its first
   // frame must be the made-up module's.
-  // red-first-pin: connector.stream — fails as listed
   "connector.stream": async () => {
     const entry = resolveStream(STREAM_SLUG);
     expectObserved(
@@ -3446,7 +3444,6 @@ const POINTS: Record<string, () => Promise<void>> = {
   // The role the made-up artifact claims must resolve to it. (The function's
   // type names the roles host code asks for today; the lookup itself takes any
   // name.)
-  // red-first-pin: artifact.role — fails as listed
   "artifact.role": async () => {
     const claimant = resolveExtensionRole(ROLE as Parameters<typeof resolveExtensionRole>[0]);
     expectObserved(`the role "${ROLE}" resolves to: ${claimant ?? "none"}`, `the role "${ROLE}" resolves to: ${ARTIFACT}`);
@@ -4044,4 +4041,65 @@ describe("the expected-failure list only shrinks against the base branch", () =>
       result.status === "unreadable" && result.lines.some((l: string) => l.includes(`${THIS_FILE_REL} is not on the base`));
     expect(result.ok || introduced, result.lines.join("\n")).toBe(true);
   }, 90_000);
+});
+
+// ---------------------------------------------------------------------------
+// ONE CLAIMANT PER ROLE, AND UNINSTALL, FOR WHAT A RUN-TIME INSTALL DECLARES
+// (cinatra#5459). A second made-up artifact that claims the made-up role, and
+// one that claims a role a package present at build holds, go down the same
+// install road and are refused with the generator's own sentence. Then the
+// teardown every retire path runs (archive, uninstall, purge) takes the made-up
+// role, webhook and stream away. Runs last: it tears the made-up packages down.
+// ---------------------------------------------------------------------------
+const RIVAL_ARTIFACT = `${SCOPE}/${SLUG}-rival-artifact`;
+const USURPER_ARTIFACT = `${SCOPE}/${SLUG}-usurper-artifact`;
+
+describe("what a run-time install declares: one claimant per role, and uninstall removes it", () => {
+  it("a second package's claim of the made-up role is refused at install; the role keeps its claimant", async () => {
+    await packNamed("rival-artifact", renamed("artifact", RIVAL_ARTIFACT));
+    await install(RIVAL_ARTIFACT, "artifact");
+    const result = installResults.get(RIVAL_ARTIFACT)!;
+    expect(result.finalized, "the rival install is refused").toBe(false);
+    expect(String(result.reason)).toContain(
+      `role "${ROLE}" claimed by BOTH ${ARTIFACT} and ${RIVAL_ARTIFACT} (roles must have exactly one claimant)`,
+    );
+    expect(resolveExtensionRole(ROLE as Parameters<typeof resolveExtensionRole>[0])).toBe(ARTIFACT);
+  }, 60_000);
+
+  it("a claim of a role a package present at build holds is refused at install", async () => {
+    // A role an artifact package present at build claims (read from the generated map; none is named here).
+    const [buildRole, buildClaimant] = Object.entries(GENERATED_AGENT_ROLE_BINDINGS).find(([, pkg]) =>
+      pkg.endsWith("-artifact"),
+    )!;
+    const files = renamed("artifact", USURPER_ARTIFACT);
+    (files.manifest.cinatra as { roles: string[] }).roles = [buildRole];
+    await packNamed("usurper-artifact", files);
+    await install(USURPER_ARTIFACT, "artifact");
+    const result = installResults.get(USURPER_ARTIFACT)!;
+    expect(result.finalized, "the usurper install is refused").toBe(false);
+    expect(String(result.reason)).toContain(
+      `role "${buildRole}" claimed by BOTH ${buildClaimant} and ${USURPER_ARTIFACT} (roles must have exactly one claimant)`,
+    );
+    expect(resolveExtensionRole(buildRole as Parameters<typeof resolveExtensionRole>[0])).toBe(buildClaimant);
+  }, 60_000);
+
+  it("the teardown of uninstall removes the made-up role, webhook and stream", () => {
+    const [vendor, slug] = CONNECTOR.slice(1).split("/") as [string, string];
+    const role = ROLE as Parameters<typeof resolveExtensionRole>[0];
+    expect(resolveWebhook(vendor, slug, WEBHOOK_HOOK)?.packageName, "installed: the hook resolves").toBe(CONNECTOR);
+    expect(resolveStream(STREAM_SLUG)?.packageName, "installed: the stream resolves").toBe(CONNECTOR);
+    expect(resolveExtensionRole(role), "installed: the role resolves").toBe(ARTIFACT);
+
+    const connector = teardownExtensionCapabilities(CONNECTOR);
+    const artifact = teardownExtensionCapabilities(ARTIFACT);
+    expect(connector.removedDeclarations).toEqual({
+      roles: [],
+      webhooks: [`${vendor}/${slug}/${WEBHOOK_HOOK}`],
+      streams: [STREAM_SLUG],
+    });
+    expect(artifact.removedDeclarations).toEqual({ roles: [ROLE], webhooks: [], streams: [] });
+    expect(resolveWebhook(vendor, slug, WEBHOOK_HOOK)).toBeNull();
+    expect(resolveStream(STREAM_SLUG)).toBeNull();
+    expect(resolveExtensionRole(role)).toBeUndefined();
+  });
 });

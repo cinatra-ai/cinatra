@@ -60,6 +60,16 @@ import {
 import { validateArtifactObjectTypeClaims } from "./artifact-objecttypes-claims.mjs";
 import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "./lib/conformance-rules.mjs";
 import { connectorConnectionDeclarationOf, connectorConnectionProblems } from "./lib/connector-connection-fields.mjs";
+import {
+  validateWebhooksDeclaration,
+  validateStreamsDeclaration,
+  deriveWebhookLabel,
+  webhookSegmentsOfPackageName,
+} from "./lib/connector-route-declarations.mjs";
+
+// The two validators moved to the shared module (cinatra#5459); kept exported here
+// for the callers that import them from the generator.
+export { validateWebhooksDeclaration, validateStreamsDeclaration };
 
 // The setup form validator lives in the shared rules (cinatra#3828), so an
 // extension's own repository meets the same verdict as this generator.
@@ -750,53 +760,8 @@ export function validateWidgetStreamDeclaration(pkgName, ws) {
 // error — a silently dropped hook would 404 a live webhook, and an over-emitted
 // one would dispatch to a non-existent handler.
 // ---------------------------------------------------------------------------
-const WEBHOOK_HOOK_ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-const WEBHOOK_FACTORY_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-const WEBHOOK_HANDLER_SUBPATH_RE = /^\.\/[A-Za-z0-9._/-]+$/;
-
-export function validateWebhooksDeclaration(pkgName, w) {
-  const errors = [];
-  const at = `${pkgName} cinatra.webhooks`;
-  if (!isObj(w)) return [`${at}: must be an object`];
-  if (!Array.isArray(w.hooks) || w.hooks.length === 0) {
-    return [`${at}.hooks: must be a non-empty array`];
-  }
-  const seen = new Set();
-  w.hooks.forEach((h, i) => {
-    const hat = `${at}.hooks[${i}]`;
-    if (!isObj(h)) {
-      errors.push(`${hat}: must be an object`);
-      return;
-    }
-    if (typeof h.id !== "string" || !WEBHOOK_HOOK_ID_RE.test(h.id)) {
-      errors.push(`${hat}.id: must be a kebab-case hook id`);
-    } else if (seen.has(h.id)) {
-      errors.push(`${hat}.id: duplicate hook id "${h.id}" within ${pkgName}`);
-    } else {
-      seen.add(h.id);
-    }
-    if (typeof h.handler !== "string" || !WEBHOOK_HANDLER_SUBPATH_RE.test(h.handler)) {
-      errors.push(`${hat}.handler: must be a package-relative subpath (e.g. "./src/webhooks/post")`);
-    }
-    if (typeof h.factory !== "string" || !WEBHOOK_FACTORY_RE.test(h.factory)) {
-      errors.push(`${hat}.factory: must be a non-empty identifier`);
-    }
-    if (h.label !== undefined && (typeof h.label !== "string" || !h.label.trim())) {
-      errors.push(`${hat}.label: must be a non-empty string when present`);
-    }
-    if (h.rejectStatus !== undefined) {
-      if (!Number.isInteger(h.rejectStatus) || h.rejectStatus < 400 || h.rejectStatus > 499) {
-        errors.push(`${hat}.rejectStatus: must be an integer 400-499 when present`);
-      }
-    }
-    if (h.schemaVersion !== undefined) {
-      if (!Number.isInteger(h.schemaVersion) || h.schemaVersion < 1) {
-        errors.push(`${hat}.schemaVersion: must be a positive integer when present`);
-      }
-    }
-  });
-  return errors;
-}
+// The validator lives in scripts/extensions/lib/connector-route-declarations.mjs
+// (cinatra#5459): the install road reads a run-time install's hooks with it too.
 
 // Source-level assertion that a webhook handler module exports the named
 // `factory` as a CALLABLE function. The generator never transpiles/imports the
@@ -826,46 +791,8 @@ export function validateWebhooksDeclaration(pkgName, w) {
 // migration is NOT declared here yet — no extension declares cinatra.streams on
 // day one, so the generated map is `{}` and the route is INERT (every request
 // 404s), exactly like cinatra.webhooks was at #340.
-const STREAM_SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-const STREAM_HANDLER_SUBPATH_RE = /^\.\/[A-Za-z0-9._/-]+$/;
-const STREAM_FACTORY_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-
-export function validateStreamsDeclaration(pkgName, decl) {
-  const errors = [];
-  const at = `${pkgName} cinatra.streams`;
-  if (!isObj(decl)) return [`${at}: must be an object`];
-  if (!Array.isArray(decl.streams) || decl.streams.length === 0) {
-    return [`${at}.streams: must be a non-empty array`];
-  }
-  const seen = new Set();
-  decl.streams.forEach((s, i) => {
-    const sat = `${at}.streams[${i}]`;
-    if (!isObj(s)) {
-      errors.push(`${sat}: must be an object`);
-      return;
-    }
-    if (typeof s.streamSlug !== "string" || !STREAM_SLUG_RE.test(s.streamSlug)) {
-      errors.push(`${sat}.streamSlug: must be a kebab-case slug`);
-    } else if (seen.has(s.streamSlug)) {
-      errors.push(`${sat}.streamSlug: duplicate slug "${s.streamSlug}" within ${pkgName}`);
-    } else {
-      seen.add(s.streamSlug);
-    }
-    if (typeof s.label !== "string" || !s.label.trim()) {
-      errors.push(`${sat}.label: must be a non-empty string`);
-    }
-    if (typeof s.handler !== "string" || !STREAM_HANDLER_SUBPATH_RE.test(s.handler)) {
-      errors.push(`${sat}.handler: must be a package-relative subpath (e.g. "./src/streams/run")`);
-    }
-    if (typeof s.factory !== "string" || !STREAM_FACTORY_RE.test(s.factory)) {
-      errors.push(`${sat}.factory: must be a non-empty identifier`);
-    }
-    if (s.resume !== undefined && typeof s.resume !== "boolean") {
-      errors.push(`${sat}.resume: must be a boolean when present`);
-    }
-  });
-  return errors;
-}
+// The validator lives in scripts/extensions/lib/connector-route-declarations.mjs
+// (cinatra#5459), beside the webhook one.
 
 // cinatra.views declaration (cinatra#1626, epic #1620 S9/M4): the top-level
 // chat renderable-view provider field. Structural .mjs restatement of the
@@ -1193,13 +1120,6 @@ function stripCommentsAndStrings(source) {
   return out;
 }
 
-// Derive a default human label from a kebab-case hook id (title-case words).
-function deriveWebhookLabel(id) {
-  return id
-    .split("-")
-    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : w))
-    .join(" ");
-}
 
 // schema-config vs bundled-react classification. The classifier
 // PREFERS a manifest-declared `cinatra.uiSurface`:
@@ -1778,7 +1698,6 @@ export async function buildManifest() {
   // npm package name, both required to be kebab/alnum; the handler subpath must
   // resolve to a real file exporting the named factory. A duplicate
   // (vendor,slug,hook) across packages is a generation error.
-  const WEBHOOK_SEGMENT_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
   const webhookHooks = records
     .filter((r) => r.kind === "connector")
     .flatMap((r) => {
@@ -1791,15 +1710,14 @@ export async function buildManifest() {
         );
       }
       // FAIL-CLOSED segment derivation from the npm package name.
-      const m = /^@([^/]+)\/([^/]+)$/.exec(r.packageName);
-      if (!m || !WEBHOOK_SEGMENT_RE.test(m[1]) || !WEBHOOK_SEGMENT_RE.test(m[2])) {
+      const segments = webhookSegmentsOfPackageName(r.packageName);
+      if (!segments) {
         throw new Error(
           `[extension-manifest] ${r.packageName} declares cinatra.webhooks but its package name does not ` +
             `derive a kebab-case @<vendor>/<slug> pair (no silent remap)`,
         );
       }
-      const vendor = m[1];
-      const slug = m[2];
+      const { vendor, slug } = segments;
       const pkgJson = JSON.parse(readFileSync(join(REPO_ROOT, r.sourceDir, "package.json"), "utf8"));
       return decl.hooks.map((h) => {
         // The handler subpath must resolve to a real file AND be importable
