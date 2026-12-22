@@ -161,3 +161,74 @@ describe("cinatra#6415 — the reader of an optional step on a step's path", () 
     expect(findOptionalDeclarationOnPath(doc, "send")).toEqual({ kind: "none" });
   });
 });
+
+describe("cinatra#6415 — the reader follows the references as the compile and the loader follow them", () => {
+  it("a subflow and a nodes list written as bare ids are followed", () => {
+    const build = (optional: boolean) => flowOf("root", ["start", "top", "end"], {
+      start: startNode(),
+      end: endNode(),
+      top: { ...flowNode("top", "mid_flow", { publishes: true }), subflow: "mid_flow" },
+      mid_flow: { ...flowOf("mid_flow", ["mid"], {
+        mid: { ...flowNode("mid", "inner_flow", optional ? { optional: DECL } : undefined), subflow: "inner_flow" },
+        inner_flow: { ...flowOf("inner_flow", ["send"], { send: step("send") }), nodes: ["send"], start_node: "send" },
+      }), nodes: ["mid"], start_node: "mid" },
+    });
+    expect(findOptionalDeclarationOnPath(build(true), "send")).toEqual({ kind: "declared", nodeId: "mid", own: false });
+    expect(findOptionalDeclarationOnPath(build(false), "send")).toEqual({ kind: "none" });
+  });
+
+  it("a flow of an outer registry resolves its own references in the scopes of the node that runs it", () => {
+    // `shared_flow` sits in the root registry and lists `send`, which only the registry of the flow that holds the
+    // optional node has: the loader reads the shared flow in those scopes, and so does the compile.
+    const doc = flowOf("root", ["start", "top", "end"], {
+      start: startNode(),
+      end: endNode(),
+      top: flowNode("top", "mid_flow", { publishes: true }),
+      shared_flow: flowOf("shared_flow", ["send"], {}),
+      mid_flow: flowOf("mid_flow", ["mid"], {
+        mid: flowNode("mid", "shared_flow", { optional: DECL }),
+        send: step("send"),
+      }),
+    });
+    expect(findOptionalDeclarationOnPath(doc, "send")).toEqual({ kind: "declared", nodeId: "mid", own: false });
+    // The same flow, with nothing optional above the step, reads none.
+    ((doc.$referenced_components as Record<string, Node>).mid_flow!.$referenced_components as Record<string, Node>).mid = flowNode("mid", "shared_flow");
+    expect(findOptionalDeclarationOnPath(doc, "send")).toEqual({ kind: "none" });
+  });
+
+  it("a registry entry that refers to itself, or two that refer to each other, end the walk", () => {
+    // Each reference object counts its reads: a walk that follows the cycle without end throws after many reads.
+    let reads = 0;
+    const reference = (to: string): Node => {
+      const entry: Node = {};
+      Object.defineProperty(entry, "$component_ref", {
+        enumerable: true,
+        get: () => {
+          if (++reads > 10_000) throw new Error("the walk does not end on a reference cycle");
+          return to;
+        },
+      });
+      return entry;
+    };
+    const doc = flowOf("root", ["start", "top", "end"], {
+      start: startNode(),
+      end: endNode(),
+      top: flowNode("top", "mid_flow", { publishes: true }),
+      mid_flow: flowOf("mid_flow", ["loop_a", "self", "send"], {
+        loop_a: reference("loop_b"),
+        loop_b: reference("loop_a"),
+        self: reference("self"),
+        send: step("send"),
+      }),
+    });
+    // Nothing is optional here, so the walk has to read every reference before it can answer none.
+    let reading: unknown = "the walk did not end";
+    try {
+      reading = findOptionalDeclarationOnPath(doc, "send");
+    } catch {
+      // the reading stays as it was
+    }
+    expect(reading).toEqual({ kind: "none" });
+    expect(reads).toBeLessThan(1000);
+  });
+});

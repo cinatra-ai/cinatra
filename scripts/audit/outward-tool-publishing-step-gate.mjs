@@ -46,8 +46,11 @@
  *     run's traversal `forEachRunStep`). `publishes: false` or the risk class
  *     `read_only` on it is a finding, also under a publishing ancestor.
  *   - THE OPTIONAL DECLARATION: whether the step's own node, or any node that
- *     holds it on its way down from the top-level node (through the same links
- *     as the publishing ancestor), carries the key `metadata.cinatra.optional`,
+ *     holds it on its way down from the flow root (through the links the compile
+ *     reads when it judges a declared step, which the loader reads too: a
+ *     reference written as an object or as a bare id, the references' registries,
+ *     subflow, subflows, nodes, start_node and a catch node's flow), carries the
+ *     key `metadata.cinatra.optional`,
  *     by the run's own reader `findOptionalDeclarationOnPath`
  *     (packages/agents/src/validate-oas-runtime-invariants.ts, which the
  *     decision consumption calls too). Only the key is read, whatever its value:

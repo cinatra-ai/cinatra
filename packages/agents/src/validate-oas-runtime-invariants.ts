@@ -927,62 +927,34 @@ export type OptionalDeclarationReading =
 
 /**
  * cinatra#6415 (the publish road's own refusal of an optional step that acts outward): whether the ApiNode step with
- * the given id declares `metadata.cinatra.optional`, or sits inside a node that does, anywhere under a top-level node
- * of the flow document. Only the key is read, whatever its value (the compile judges the declaration itself,
- * checkOptionalSteps): the publish road refuses an outward step on the word "optional" alone, so a malformed
- * declaration cannot take the step off it. The walk is the one of `findPublishingAncestor` (the top-level nodes, then
- * `$referenced_components`, `subflow`, `subflows`, `nodes`, `start_node` and a catch node's `flow`; a
- * `$component_ref` resolves to the innermost enclosing `$referenced_components` that holds its key), with the path
- * kept: a node reached on more than one path is read once for each answer, so a step that two nodes hold is declared
- * when either path is. `nodeId` is the id of the outermost declaring node on the path that was read first; `own` is
- * true when that node is the step itself. A step the walk does not reach reads as `none`.
+ * the given id declares `metadata.cinatra.optional`, or sits inside a node that does, anywhere the flow document
+ * reaches. Only the key is read, whatever its value (the compile judges the declaration itself, checkOptionalSteps):
+ * the publish road refuses an outward step on the word "optional" alone, so a malformed declaration cannot take the
+ * step off it.
+ *
+ * The walk is the compile's own (`subtreeOf`, the reader `checkOptionalSteps` judges a declared step with), so the
+ * compile, the loader and this reader agree on what a declared node holds: a reference written as
+ * `{ "$component_ref": id }` or as a bare id resolves in the first scope that holds it, innermost registry first,
+ * and the component it names is read in the scopes of the node that holds the reference (the loader's reading). A
+ * component that two paths reach is read once, as the compile reads it. A reference object is read once too, so a
+ * registry entry that refers to itself, or two that refer to each other, end the walk.
+ *
+ * `nodeId` is the id of the outermost declaring node that holds the step (the first one the walk reaches); `own` is
+ * true when that node is the step itself. A step the walk does not reach reads as `none`. The flow root is no node:
+ * a declaration on it is the compile's refusal (OPTIONAL_MISPLACED).
  */
 export function findOptionalDeclarationOnPath(document: unknown, stepId: string): OptionalDeclarationReading {
-  if (!isPlainObject(document) || typeof stepId !== "string" || stepId === "") return { kind: "none" };
-  const rootRefs = isPlainObject(document.$referenced_components) ? document.$referenced_components : {};
-  const declares = (node: Record<string, unknown>): boolean => {
-    const metadata = isPlainObject(node.metadata) ? node.metadata : null;
-    const cinatra = metadata && isPlainObject(metadata.cinatra) ? metadata.cinatra : null;
-    return cinatra !== null && Object.prototype.hasOwnProperty.call(cinatra, "optional");
-  };
-  type Above = { node: Record<string, unknown>; id: string | null } | null;
-  const stack: Array<[unknown, Array<Record<string, unknown>>, Above]> = [];
-  for (const entry of Array.isArray(document.nodes) ? document.nodes : []) {
-    const ref = resolveComponentRef(entry);
-    if (ref !== null && Object.prototype.hasOwnProperty.call(rootRefs, ref)) stack.push([rootRefs[ref], [rootRefs], null]);
-  }
-  // A node is read once without and once with a declaring node above it: the answer differs, the children are the same.
-  const seen = new Map<unknown, Set<boolean>>();
-  while (stack.length > 0) {
-    const [value, scopes, above] = stack.pop()!;
-    if (!isPlainObject(value)) continue;
-    const ref = resolveComponentRef(value);
-    if (ref !== null) {
-      for (let i = scopes.length - 1; i >= 0; i--) {
-        if (Object.prototype.hasOwnProperty.call(scopes[i], ref)) {
-          stack.push([scopes[i]![ref], scopes.slice(0, i + 1), above]);
-          break;
-        }
+  if (!isObj(document) || typeof stepId !== "string" || stepId === "") return { kind: "none" };
+  for (const { comp, scopes } of subtreeOf(document, [])) {
+    if (comp === document) continue;
+    const cinatra = cinatraOf(comp);
+    if (cinatra === null || !hasOwnKey(cinatra, "optional")) continue;
+    // `scopes` starts with the component's own registry; subtreeOf takes the scopes outside it and adds it again.
+    const outside = isObj(comp.$referenced_components) ? scopes.slice(1) : scopes;
+    for (const held of subtreeOf(comp, outside)) {
+      if (held.comp.component_type === "ApiNode" && held.comp.id === stepId) {
+        return { kind: "declared", nodeId: typeof comp.id === "string" ? comp.id : null, own: held.comp === comp };
       }
-      continue;
-    }
-    const flag = above !== null;
-    const read = seen.get(value) ?? new Set<boolean>();
-    if (read.has(flag)) continue;
-    read.add(flag);
-    seen.set(value, read);
-    const here: Above = above ?? (declares(value) ? { node: value, id: typeof value.id === "string" ? value.id : null } : null);
-    if (value.component_type === "ApiNode" && value.id === stepId && here !== null) {
-      return { kind: "declared", nodeId: here.id, own: here.node === value };
-    }
-    const refs = value.$referenced_components;
-    const inner = isPlainObject(refs) ? [...scopes, refs] : scopes;
-    if (isPlainObject(refs)) for (const child of Object.values(refs)) stack.push([child, inner, here]);
-    for (const key of ["subflow", "start_node"]) stack.push([value[key], inner, here]);
-    if (value.component_type === "PluginCatchExceptionNode") stack.push([value.flow, inner, here]);
-    for (const key of ["subflows", "nodes"]) {
-      const list = value[key];
-      if (Array.isArray(list)) for (const child of list) stack.push([child, inner, here]);
     }
   }
   return { kind: "none" };
@@ -2951,6 +2923,12 @@ function subtreeOf(node: Obj, scopes: readonly Obj[], unresolved?: { found: bool
   const visit = (value: unknown, inScopes: readonly Obj[]): void => {
     if (Array.isArray(value)) return value.forEach((v) => visit(v, inScopes));
     if (typeof value === "string" || (isObj(value) && typeof value.$component_ref === "string")) {
+      // A reference object is read once: a registry entry that refers to itself, or two that refer to each other,
+      // end here (cinatra#6415 stage 4: the decision consumption reads a bound graph through this walk).
+      if (isObj(value)) {
+        if (seen.has(value)) return;
+        seen.add(value);
+      }
       const target = resolveHeldComponent(value, inScopes);
       if (target) visit(target, inScopes);
       else if (unresolved) unresolved.found = true;

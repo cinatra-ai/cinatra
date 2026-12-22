@@ -1867,10 +1867,12 @@ was empty when the check landed.
   holds the step must declare `publishes: true` on a node of an action kind),
   and `metadata.cinatra.publishes` and `metadata.cinatra.riskClass` of the
   step's own ApiNodes. A step that names such a tool also fails when its own
-  node, or a node that holds it on the way down from the top-level node,
-  carries the key `metadata.cinatra.optional` (the run's own reader
-  `findOptionalDeclarationOnPath`; only the key is read, whatever its value,
-  because the compile judges the declaration itself): an agent may declare a
+  node, or a node that holds it on the way down from the flow root, carries
+  the key `metadata.cinatra.optional` (the run's own reader
+  `findOptionalDeclarationOnPath`, which walks as the compile and the loader
+  do: a reference as an object or as a bare id, in the scopes of the node that
+  holds it; only the key is read, whatever its value, because the compile
+  judges the declaration itself): an agent may declare a
   step optional only when it only reads, so a step that acts outward is never
   optional (cinatra#6415). The decision consumption refuses the same step at
   its call (`action_decision_node_not_publishing`). No word list and no

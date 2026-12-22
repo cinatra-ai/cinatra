@@ -713,6 +713,15 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
       ["the publishing node itself", (doc) => {
         doc.$referenced_components[OUTREACH_NODE]!.metadata = { cinatra: { publishes: true, optional } };
       }],
+      // The compile and the loader read a subflow and a nodes entry written as a bare id.
+      ["a nested node that runs the step's flow by a bare id", (doc) => {
+        const delivery = doc.$referenced_components["email-delivery-subflow"]!;
+        const refs = delivery.$referenced_components as Record<string, Record<string, unknown>>;
+        refs["send-flow"] = { component_type: "Flow", id: "send-flow", name: "send-flow", nodes: [{ $component_ref: OUTREACH_STEP }] };
+        refs["optional-send"] = { component_type: "FlowNode", id: "optional-send", name: "optional-send", subflow: "send-flow",
+          metadata: { cinatra: { optional } } };
+        delivery.nodes = [{ $component_ref: "sender-start" }, "optional-send"];
+      }],
     ];
     for (const [where, declare] of cases) {
       const doc = outreachGraph();

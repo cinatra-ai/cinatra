@@ -229,6 +229,12 @@ describe("a step declared optional cannot name an outward tool (cinatra#6415): t
     expect(nested.ok).toBe(false);
     expect([...nested.found.keys()]).toEqual([`@example-org/post-agent: cinatra/oas.json inner_send ${OUTWARD}`]);
     expect(text(nested)).toContain('its node "child" declares metadata.cinatra.optional');
+    // The compile and the loader read a subflow written as a bare id.
+    middle.$referenced_components.child.subflow = "inner_flow";
+    const bare = await check(makeRoot({ packs: { "post-agent": agent(outer) } }));
+    expect(bare.ok).toBe(false);
+    expect([...bare.found.keys()]).toEqual([`@example-org/post-agent: cinatra/oas.json inner_send ${OUTWARD}`]);
+    expect(text(bare)).toContain('its node "child" declares metadata.cinatra.optional');
   }, 120_000);
 
   it("only the key is read: a declaration of any value is a finding", async () => {
