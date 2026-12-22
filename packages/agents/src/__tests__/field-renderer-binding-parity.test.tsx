@@ -539,7 +539,6 @@ describe("registerFieldRendererBindings (runtime path)", () => {
     [LINKEDIN_DRAFT_REVIEW_ID, "linkedin-draft-review", "./src/renderers/draft-review.tsx"],
     ["@cinatra-ai/blog-wordpress-publish-agent:draft-confirm", "wordpress-draft-confirm", "./src/renderers/draft-confirm.tsx"],
   ])("an older pack's %s binding of a removed kind is refused at generation and drawn by the plain form at runtime", (id, kind, entry) => {
-    // red-first-expect: expected '' to contain 'unknown kind
     const pkg = id.split(":")[0]!;
     const declaration = { id, kind, priority: 90, midRunHitl: true, component: { entry, propsApiVersion: 1 } };
     // The generator's call: two arguments, an unknown kind is an error.
