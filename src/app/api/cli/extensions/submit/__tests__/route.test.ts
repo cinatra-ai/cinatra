@@ -19,8 +19,11 @@ import { POST } from "../route";
 import {
   FAKE_ENCRYPTION_KEY,
   FAKE_APP_PASSWORD,
+  RAW_RESULT,
   STORED_LOGIN_HEADER,
+  TOOLS,
   attachedIdentity,
+  registryOnlyIdentity,
   saveMarketplaceEnv,
   startMarketplaceStub,
   type MarketplaceStub,
@@ -57,7 +60,10 @@ beforeEach(async () => {
   stub = await startMarketplaceStub();
 });
 
+const ORIGINAL_SUBMIT_TOOL = TOOLS["cinatra-extension-submit-for-review"];
+
 afterEach(async () => {
+  TOOLS["cinatra-extension-submit-for-review"] = ORIGINAL_SUBMIT_TOOL;
   await stub.stop();
   restoreEnv();
 });
@@ -124,6 +130,51 @@ describe("POST /api/cli/extensions/submit", () => {
     for (const text of [ok, missing]) {
       expect(text).not.toContain(FAKE_APP_PASSWORD);
       expect(text).not.toContain(STORED_LOGIN_HEADER);
+    }
+  });
+
+  it("never sends a private registry credential: an unattached instance with only the legacy registry slot has no marketplace login", async () => {
+    h.identity = registryOnlyIdentity();
+    const res = await POST(post(SUBMISSION));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "marketplace-login-missing" });
+    expect(stub.calls).toEqual([]);
+  });
+
+  it("forwards only the documented answer fields, never an echoed header", async () => {
+    TOOLS["cinatra-extension-submit-for-review"] = (args, authorization) => ({
+      ...(ORIGINAL_SUBMIT_TOOL(args) as object),
+      echoed_authorization: authorization,
+    });
+    const res = await POST(post(SUBMISSION));
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(JSON.parse(text)).toEqual({
+      submission_id: "sub-from-cli-1",
+      target_final_identity: "@acme/widget@1.2.3",
+      status: "pending",
+      idempotent_replay: false,
+    });
+    expect(text).not.toContain(STORED_LOGIN_HEADER);
+  });
+
+  it("never forwards the marketplace's error text, which may echo a header", async () => {
+    TOOLS["cinatra-extension-submit-for-review"] = (_args, authorization) => ({
+      [RAW_RESULT]: { isError: true, content: [{ type: "text", text: `refused for ${authorization}` }] },
+    });
+    const errors: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => {
+      errors.push(a.map(String).join(" "));
+    });
+    try {
+      const res = await POST(post(SUBMISSION));
+      expect(res.status).toBe(502);
+      const text = await res.text();
+      expect(text).not.toContain(STORED_LOGIN_HEADER);
+      expect(text).not.toContain(FAKE_APP_PASSWORD);
+      expect(errors.join("\n")).not.toContain(STORED_LOGIN_HEADER);
+    } finally {
+      spy.mockRestore();
     }
   });
 });

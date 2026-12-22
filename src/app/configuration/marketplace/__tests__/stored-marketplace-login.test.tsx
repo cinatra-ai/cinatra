@@ -43,6 +43,7 @@ import {
   PENDING_SUBMISSION,
   STORED_LOGIN_HEADER,
   attachedIdentity,
+  registryOnlyIdentity,
   saveMarketplaceEnv,
   startMarketplaceStub,
   type MarketplaceStub,
@@ -114,6 +115,15 @@ describe("approvals inbox, the instance's own submissions", () => {
   it("the instance token resolves to the stored login when no env token is set", () => {
     expect(hasInstanceToken()).toBe(true);
     expect(resolveInstanceToken()).toBe(STORED_LOGIN_HEADER);
+  });
+
+  it("never resolves the private registry credential of an unattached instance", async () => {
+    h.identity = registryOnlyIdentity();
+    expect(resolveInstanceToken()).toBeUndefined();
+    expect(hasInstanceToken()).toBe(false);
+    const { container } = render(await VendorSubmissionsPage());
+    expect(container.textContent).toContain("Marketplace instance token is not configured.");
+    expect(stub.calls).toEqual([]);
   });
 
   // red-first-pin: an env token still takes precedence

@@ -36,6 +36,7 @@ import {
   FAKE_ENCRYPTION_KEY,
   STORED_LOGIN_HEADER,
   attachedIdentity,
+  registryOnlyIdentity,
   saveMarketplaceEnv,
   startMarketplaceStub,
   type MarketplaceStub,
@@ -88,6 +89,23 @@ describe("vendor status (readMarketplaceVendorStatus)", () => {
     h.identity = null;
     expect(await readMarketplaceVendorStatus()).toBeNull();
     expect(stub.calls).toEqual([]);
+  });
+});
+
+describe("an unattached instance with only a private registry credential", () => {
+  it("never sends that credential to the marketplace (status, visibility, rotation)", async () => {
+    h.identity = registryOnlyIdentity();
+    expect(await readMarketplaceVendorStatus()).toBeNull();
+    const form = new FormData();
+    form.set("visibility", "private");
+    await expect(setMarketplaceProfileVisibilityAction(form)).rejects.toThrow(
+      "REDIRECT:/configuration/environment?tab=registries&visibility_error=set_failed",
+    );
+    await expect(rotateMarketplaceRegistryTokenAction()).rejects.toThrow(
+      "REDIRECT:/configuration/environment?tab=registries&rotate_error=marketplace_unavailable",
+    );
+    expect(stub.calls).toEqual([]);
+    expect(h.writes).toEqual([]);
   });
 });
 

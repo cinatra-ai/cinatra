@@ -8,6 +8,7 @@ import {
   resolveMarketplaceAdminToken,
   hasConsumerOrVendorMarketplaceToken,
   resolveConsumerOrVendorMarketplaceToken,
+  resolveConsumerOrVendorMarketplaceTokenOrUndefined,
 } from "@/lib/marketplace-credentials";
 
 import type {
@@ -72,8 +73,8 @@ export const REMOTE_COUNT_CAP = 9;
 
 /** Instance token — the consumer/self bearer used by the my-submissions (self)
  *  surface and withdraw. `MARKETPLACE_INSTANCE_TOKEN` when set, else the stored
- *  marketplace login of an attached instance through {@link resolveVendorToken}
- *  (cinatra#6600), so it never throws. The extension-submission
+ *  marketplace login of an attached instance (cinatra#6600) — never the legacy
+ *  registry slot that {@link resolveVendorToken} still accepts. Never throws. The extension-submission
  *  MODERATION queue moved to the ADMIN token in #1224, so this is no longer the
  *  moderation credential. */
 export function resolveInstanceToken(): string | undefined {
@@ -81,7 +82,11 @@ export function resolveInstanceToken(): string | undefined {
   // too, so the order is the resolver's own.
   const envToken = process.env.MARKETPLACE_INSTANCE_TOKEN?.trim();
   if (envToken) return envToken;
-  return resolveVendorToken();
+  try {
+    return resolveConsumerOrVendorMarketplaceTokenOrUndefined(readInstanceIdentity());
+  } catch {
+    return undefined;
+  }
 }
 
 export function hasInstanceToken(): boolean {

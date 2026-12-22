@@ -42,7 +42,10 @@ const VENDOR_RECORD = {
   registry_url: "https://registry.example.test",
 };
 
-export const TOOLS: Record<string, (args: Record<string, unknown>) => unknown> = {
+/** A tool answers its output, or `{ [RAW_RESULT]: <MCP result> }` to send a whole result (e.g. an error). */
+export const RAW_RESULT = "__rawResult";
+
+export const TOOLS: Record<string, (args: Record<string, unknown>, authorization?: string) => unknown> = {
   "cinatra-extension-submission-list-self": () => ({ submissions: [PENDING_SUBMISSION] }),
   "cinatra-extension-submission-withdraw": (args) => ({ submission_id: args.submission_id, status: "withdrawn" }),
   "cinatra-vendor-get-self": () => VENDOR_RECORD,
@@ -99,7 +102,11 @@ export async function startMarketplaceStub(): Promise<MarketplaceStub> {
       if (message.method === "tools/call" && Object.hasOwn(TOOLS, name)) {
         const args = message.params.arguments ?? {};
         calls.push({ tool: name, authorization: req.headers.authorization, args });
-        const output = TOOLS[name](args);
+        const output = TOOLS[name](args, req.headers.authorization) as Record<string, unknown>;
+        if (output && typeof output === "object" && RAW_RESULT in output) {
+          reply({ result: output[RAW_RESULT] as object });
+          return;
+        }
         reply({ result: { content: [{ type: "text", text: JSON.stringify(output) }], structuredContent: output } });
         return;
       }
@@ -143,6 +150,19 @@ export function attachedIdentity(): Record<string, unknown> {
       verdaccioReadTokenAlgo: "aes-256-gcm",
     },
   };
+}
+
+export const FAKE_REGISTRY_TOKEN = "fake-private-registry-token";
+
+/**
+ * An instance that was never attached to the marketplace, whose setup stored a
+ * private REGISTRY credential in the legacy top-level slot. That credential
+ * must never be sent to the marketplace.
+ */
+export function registryOnlyIdentity(): Record<string, unknown> {
+  const enc = encryptSecret(FAKE_REGISTRY_TOKEN, "vendor.token");
+  const { consumerAttachment: _dropped, ...rest } = attachedIdentity();
+  return { ...rest, vendorState: undefined, vendorScope: undefined, tokenCiphertext: enc.ciphertext, tokenIv: enc.iv };
 }
 
 const SAVED_KEYS = ["MARKETPLACE_BASE_URL", "MARKETPLACE_INSTANCE_TOKEN", "CINATRA_ENCRYPTION_KEY"] as const;

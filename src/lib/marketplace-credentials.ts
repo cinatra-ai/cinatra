@@ -177,20 +177,32 @@ export function hasConsumerOrVendorMarketplaceToken(identity: InstanceIdentity |
 }
 
 /**
- * {@link resolveConsumerOrVendorMarketplaceToken}, but `undefined` instead of
- * {@link VendorCredentialsMissingError} when no bearer is available (and when
- * the attachment is corrupted). Crypto and other unexpected errors still
+ * The instance's OWN marketplace login, or `undefined` when it has none
+ * (cinatra#6600): `MARKETPLACE_INSTANCE_TOKEN` when set (it still wins), else
+ * the stored marketplace login of an attached instance (the consumer
+ * attachment, through {@link resolveConsumerOrVendorMarketplaceToken}).
+ *
+ * It NEVER falls through to the legacy top-level `tokenCiphertext` slot: setup
+ * stores a private REGISTRY credential there in every provisioning mode, so
+ * that slot carries no proof that it is a marketplace credential, and these
+ * steps must never send a registry credential to the marketplace. A corrupted
+ * attachment reads as no login; crypto and other unexpected errors still
  * propagate.
  *
- * This is the reader for the instance's OWN vendor and submission steps: the
+ * This is the reader for the instance's own vendor and submission steps: the
  * My extension submissions page, withdraw, vendor register / status / profile
- * visibility / registry-token rotation, and the CLI submit route (cinatra#6600).
- * An attached instance therefore uses its stored marketplace login when
- * `MARKETPLACE_INSTANCE_TOKEN` is not set; an env token still wins.
+ * visibility / registry-token rotation, the approvals inbox's own submissions,
+ * and the CLI submit route.
  */
 export function resolveConsumerOrVendorMarketplaceTokenOrUndefined(
   identity: InstanceIdentity | null,
 ): string | undefined {
+  const envToken = process.env.MARKETPLACE_INSTANCE_TOKEN?.trim();
+  if (!envToken && identity?.consumerAttachment === undefined) {
+    // No env token and no marketplace attachment: no marketplace login. The
+    // legacy registry slot is deliberately not consulted.
+    return undefined;
+  }
   try {
     return resolveConsumerOrVendorMarketplaceToken(identity);
   } catch (err) {
