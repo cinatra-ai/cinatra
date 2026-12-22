@@ -9,7 +9,7 @@
 //      component (allowlist mechanism, comment-stripped scan, tests skipped);
 //   3. ground-hex leaks — spec hexes hardcoded outside the token files.
 
-import { afterAll, describe, it, expect } from "vitest";
+import { afterAll, beforeEach, describe, it, expect } from "vitest";
 import { execSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -313,7 +313,14 @@ describe("readPackReadings", () => {
 });
 
 describe("compareReadings and checkRetroLightReading", () => {
-  const { readings } = readPackReadings(packCss(), "f.css");
+  // Read before each test, never while the file is collected: on a tree
+  // without the pack scopes the missing export is an assertion failure of
+  // these tests, not a load error of the whole file.
+  let readings;
+  beforeEach(() => {
+    expect(toolbarGate.PACK_SCOPES, "PACK_SCOPES is exported").toBeTypeOf("object");
+    ({ readings } = readPackReadings(packCss(), "f.css"));
+  });
 
   it("passes readings that equal the record", () => {
     expect(compareReadings(readings, recordDocument(readings))).toEqual([]);

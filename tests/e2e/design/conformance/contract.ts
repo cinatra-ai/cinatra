@@ -4608,13 +4608,18 @@ const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
         node.style[property] = value; document.body.append(node);
         const result = getComputedStyle(node)[property]; node.remove(); return result;
       };
+      // The faces belong to the pack the page opens in (packages/design/src/fonts.css):
+      // the default pack draws Geist for headings and text, the retro pack draws
+      // Archivo headings over Inter text. The expectation names the face of the
+      // page's own pack, so the default pack never expects a retro face.
+      const retro = document.documentElement.dataset.theme === "retro";
       const sections = [...body.querySelectorAll('[data-testid="help-section"]')].map((section) => {
         const heading = section.querySelector("h3")!;
         const paragraph = section.querySelector("p")!;
         const h = getComputedStyle(heading), p = getComputedStyle(paragraph);
         return { heading: { size: h.fontSize, line: h.lineHeight, weight: h.fontWeight, family: h.fontFamily.split(",")[0], color: h.color }, paragraph: { size: p.fontSize, line: p.lineHeight, family: p.fontFamily.split(",")[0], color: p.color, margin: p.margin }, gap: paragraph.getBoundingClientRect().top - heading.getBoundingClientRect().bottom };
       });
-      return { maxWidth: css.maxWidth, gap: css.rowGap, display: css.display, direction: css.flexDirection, background: css.backgroundColor, shadow: css.boxShadow, border: [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth, css.borderLeftWidth], padding: css.padding, leftDelta: rect.left - rowRect.left, belowTabs: rect.top - rowRect.bottom, width: rect.width, rowWidth: rowRect.width, sections, ink: resolve("color", "var(--ink)"), muted: resolve("color", "var(--muted-foreground)"), headingFamily: resolve("fontFamily", "var(--font-archivo)").split(",")[0], bodyFamily: resolve("fontFamily", "var(--font-inter)").split(",")[0] };
+      return { maxWidth: css.maxWidth, gap: css.rowGap, display: css.display, direction: css.flexDirection, background: css.backgroundColor, shadow: css.boxShadow, border: [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth, css.borderLeftWidth], padding: css.padding, leftDelta: rect.left - rowRect.left, belowTabs: rect.top - rowRect.bottom, width: rect.width, rowWidth: rowRect.width, sections, ink: resolve("color", "var(--ink)"), muted: resolve("color", "var(--muted-foreground)"), headingFamily: resolve("fontFamily", retro ? "var(--font-archivo)" : "var(--font-geist)").split(",")[0], bodyFamily: resolve("fontFamily", retro ? "var(--font-inter)" : "var(--font-geist)").split(",")[0] };
     });
     expect(readings.maxWidth).toBe("576px");
     expect(readings.width).toBeCloseTo(Math.min(576, readings.rowWidth), 0);
