@@ -1314,6 +1314,29 @@ export const agentRunWaitingConversations = cinatraSchema.table("agent_run_waiti
   createdIdx: index("agent_run_waiting_conversations_created_idx").on(t.createdAt),
 }));
 
+/** cinatra#6415 (core__0149): the tolerated failures of the steps a run's agents declared optional
+ * (`metadata.cinatra.optional`). One row per tolerated failure, written by the flow runtime through
+ * src/app/api/agents/optional-step-failure before the run goes on with the step's next step: the step
+ * as its agent's flow names it, the failing call's own node, the kind, a short code and one plain
+ * sentence. Removed with the run (ON DELETE CASCADE). */
+export const agentRunOptionalStepFailures = cinatraSchema.table("agent_run_optional_step_failures", {
+  id:                 text("id").primaryKey(),
+  runId:              text("run_id").notNull().references(() => agentRuns.id, { onDelete: "cascade" }),
+  orgId:              text("org_id").notNull(),
+  executionAttemptId: text("execution_attempt_id").notNull(),
+  stepId:             text("step_id").notNull(),
+  nodeId:             text("node_id").notNull(),
+  kind:               text("kind").notNull(),
+  errorCode:          text("error_code").notNull(),
+  sentence:           text("sentence").notNull(),
+  createdAt:          timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  runIdx: index("agent_run_optional_step_failures_run_idx").on(t.runId),
+  orgIdx: index("agent_run_optional_step_failures_org_idx").on(t.orgId),
+  // One row per run, attempt and failing call: a replay of the same signed record adds none.
+  onceIdx: uniqueIndex("agent_run_optional_step_failures_once_idx").on(t.runId, t.executionAttemptId, t.nodeId),
+}));
+
 /** ROUTED ADDITION — the AC-6 rejected-recommendation efficacy row (S3 computed it
  * transiently in summarizeRecommendationEfficacy and DROPPED it). Mirrors
  * run_selected_skill_revisions (the ACCEPTED half). */
