@@ -10,8 +10,9 @@
  *   - every finding grouped by severity (blockers, warnings, suggestions),
  *     each with its lane (the fixed rule check, or the review agent of a
  *     declared reviewer lane) and its message;
- *   - a review that did not run, a blocker that refuses the approval, and a
- *     taken package name, each as a sentence the administrator can act on.
+ *   - a review that did not run and a blocker that refuses the approval, each
+ *     as a sentence the administrator can act on, and a package name the
+ *     proposal found taken, as what the review found.
  *
  * The stored report is data, so it is read defensively: a finding that claims
  * a blocker from a review agent is read as a warning (as the merge does; a
@@ -119,8 +120,11 @@ export function groupReviewFindings(report: unknown): ReviewSeverityGroup[] {
 }
 
 function checkedByOf(report: Record<string, unknown>): string {
+  // The report stores each lane by its host-stamped source, `agent-<lane>`.
   const agents = Array.isArray(report.ranAdvisoryAgents)
-    ? report.ranAdvisoryAgents.filter((a): a is string => typeof a === "string" && a !== "")
+    ? report.ranAdvisoryAgents
+        .filter((a): a is string => typeof a === "string" && a !== "")
+        .map((a) => (a.startsWith("agent-") && a.length > "agent-".length ? a.slice("agent-".length) : a))
     : [];
   if (agents.length === 0) return "Checked by the fixed rule check; no review agent ran.";
   const named = agents.length === 1 ? `the review agent ${agents[0]}` : `the review agents ${agents.join(", ")}`;
@@ -145,12 +149,16 @@ export function readReviewReportView(report: unknown, opts: { packageName: strin
   }
   const r = isRecord(report) ? report : null;
   if (r && typeof r.collisionWarning === "string" && r.collisionWarning.trim() !== "") {
+    // The proposal checked the package name it was filed with; the approval
+    // publishes under this instance's own scope and checks that name again
+    // then. So this states what the review found, not that the publish fails.
     notices.push({
       kind: "name-collision",
-      title: "The package name is already in use",
+      title: "An agent with this package name exists",
       text:
-        `Another agent already uses the package name ${opts.packageName}, so publishing this proposal ` +
-        "would be refused. Reject it with a reason; the author can then choose another package name and resubmit it.",
+        `When the proposal was filed, an agent named ${opts.packageName} already existed on this instance. ` +
+        "Approving publishes the agent under this instance's scope and checks that name again; " +
+        "the approval is refused then if the name is taken.",
     });
   }
   return {

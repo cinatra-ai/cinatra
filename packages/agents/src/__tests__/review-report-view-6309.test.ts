@@ -18,7 +18,8 @@ const report = (findings: unknown[], extra: Record<string, unknown> = {}) => ({
   warnings: findings.filter((f) => (f as { severity?: string }).severity === "warning"),
   suggestions: findings.filter((f) => (f as { severity?: string }).severity === "suggestion"),
   findings,
-  ranAdvisoryAgents: ["code-reviewer"],
+  // As the review stores them: each lane by its source, `agent-<lane>`.
+  ranAdvisoryAgents: ["agent-code-reviewer"],
   ranPolicyAgent: "@cinatra-ai/lint-policy-agent",
   ...extra,
 });
@@ -131,18 +132,28 @@ describe("readReviewReportView", () => {
     expect(view.notices[0].text).toMatch(/found 1 blocker, listed below/);
   });
 
-  it("says that the package name is taken, naming it, instead of the author-facing warning", () => {
+  it("names the review agents without the stored source prefix", () => {
+    const view = readReviewReportView(
+      report([], { ranAdvisoryAgents: ["agent-code-reviewer", "agent-security-reviewer"] }),
+      opts,
+    );
+    expect(view.checkedBy).toBe(
+      "Checked by the fixed rule check and the review agents code-reviewer, security-reviewer.",
+    );
+  });
+
+  it("states the taken package name the review found and what the publish checks, without telling the administrator to reject", () => {
     const view = readReviewReportView(
       report([], { collisionWarning: "An agent_template with packageName 'x' already exists." }),
       opts,
     );
-    expect(view.notices).toEqual([
-      {
-        kind: "name-collision",
-        title: "The package name is already in use",
-        text: expect.stringContaining("already uses the package name @acme/revenue-analyst"),
-      },
-    ]);
+    expect(view.notices).toHaveLength(1);
+    const notice = view.notices[0];
+    expect(notice.kind).toBe("name-collision");
+    expect(notice.title).toBe("An agent with this package name exists");
+    expect(notice.text).toContain("an agent named @acme/revenue-analyst already existed on this instance");
+    expect(notice.text).toContain("checks that name again");
+    expect(notice.text).not.toMatch(/reject/i);
     expect(JSON.stringify(view)).not.toContain("agent_template");
   });
 });

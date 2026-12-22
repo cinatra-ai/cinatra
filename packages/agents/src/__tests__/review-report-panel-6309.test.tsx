@@ -21,7 +21,7 @@ const storedReport = {
     { code: "W1", severity: "warning", message: "The system prompt is long.", source: "agent-lint-policy" },
     { code: "S1", severity: "suggestion", message: "Name the second step.", source: "agent-code-reviewer" },
   ],
-  ranAdvisoryAgents: ["code-reviewer"],
+  ranAdvisoryAgents: ["agent-code-reviewer"],
   ranPolicyAgent: "@cinatra-ai/lint-policy-agent",
 };
 
