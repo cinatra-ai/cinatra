@@ -31,6 +31,7 @@ import {
   type A2UiJsonValue,
   type A2UiSurfaceModel,
   type A2UiSurfaceNode,
+  type A2UiTextVariant,
 } from "@cinatra-ai/agent-ui-protocol/surface-reader";
 import { ArrowRight, CircleAlert } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -174,17 +175,12 @@ function fieldsOf(node: A2UiSurfaceNode): A2UiFieldNode[] {
   return node.component === "Column" ? node.children.flatMap(fieldsOf) : [];
 }
 
+// The spec's Text has two variants and no heading.
 const TEXT_CLASS = {
-  h1: "text-xl font-semibold",
-  h2: "text-lg font-semibold",
-  h3: "text-base font-semibold",
-  h4: "text-sm font-semibold",
-  h5: "text-sm font-semibold",
   caption: "text-xs text-muted-foreground",
   // A body text keeps the line breaks it carries (a read-only fact of several lines).
   body: "text-sm whitespace-pre-line",
-} as const;
-const HEADING_LEVEL = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, caption: null, body: null } as const;
+} as const satisfies Record<A2UiTextVariant, string>;
 const BUTTON_VARIANT = { primary: "default", default: "outline", borderless: "ghost" } as const;
 
 function Unavailable() {
@@ -308,10 +304,9 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
     );
   },
   Text: (node, { elementId, inline }) => {
-    const level = HEADING_LEVEL[node.variant];
     const Tag = inline ? "span" : "p";
     return (
-      <Tag key={node.id} id={elementId} className={TEXT_CLASS[node.variant]} {...(level === null ? {} : { role: "heading", "aria-level": level })}>
+      <Tag key={node.id} id={elementId} className={TEXT_CLASS[node.variant]}>
         {node.text}
       </Tag>
     );

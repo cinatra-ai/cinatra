@@ -700,10 +700,9 @@ export async function projectObjectToGraphiti(input: {
     return { episodeUuid: null, skipped: true };
   }
 
-  // Adapter routing. Adapter-owned types (CRM account/contact under
-  // the Twenty migration) route here to TwentyToGraphitiAdapter.export(),
-  // which hydrates the full record from Twenty via the crm_* facade before
-  // composing the episode. Filter to targetSystem === "graphiti" so a
+  // Adapter routing. A type that a registered sync adapter owns routes here
+  // to that adapter's export(), which composes the episode itself.
+  // Filter to targetSystem === "graphiti" so a
   // future non-Graphiti sync adapter on the same type cannot be invoked by
   // this Graphiti-specific projection path. The adapter calls addEpisode
   // itself + returns a deterministic externalId (the episode UUID) which we
@@ -728,8 +727,8 @@ export async function projectObjectToGraphiti(input: {
       exportedTo: {},
       deletedAt: null,
     };
-    // Adapters are configless built-ins for now (the Twenty→Graphiti
-    // adapter ships without a config row). Pass an empty config; future per-row
+    // Adapters are configless for now (no adapter ships a config row).
+    // Pass an empty config; future per-row
     // configs can plug in via `readActiveObjectSyncAdapterConfigs` here.
     const result = await adapter.export(storedObject, {} as never);
     if (!result.ok) {
@@ -747,10 +746,10 @@ export async function projectObjectToGraphiti(input: {
       objectId: row.id,
       episodeUuid: adapterEpisodeUuid,
       projectedVersion: input.objectVersion,
-      // Adapter-owned types (CRM pointer rows) are never memory-scoped and
+      // Adapter-owned types are never memory-scoped and
       // project to the ambient org lane.
       projectedGroupId: deriveProjectionGroupId(input.orgId ?? row.org_id),
-      // Adapter-owned rows (CRM pointer rows) are projected by the adapter's own
+      // Adapter-owned rows are projected by the adapter's own
       // episode, not by the body this file builds, so there is no anchor to seed
       // here. `laneChanged: false` keeps COALESCE, so any prior anchor stays.
       anchorNodeUuid: null,
@@ -761,7 +760,7 @@ export async function projectObjectToGraphiti(input: {
   }
 
   // Claimed typed rows leave the raw path (#1427 AC-3). Resolved AFTER
-  // adapter routing on purpose: adapter-owned types (CRM pointer rows) are
+  // adapter routing on purpose: adapter-owned types are
   // never claimed in this epic (#1424 guardrail) and keep adapter ownership
   // regardless. Generic artifact rows are never claimed either — they keep
   // the projectArtifactSafe path below.
@@ -787,7 +786,7 @@ export async function projectObjectToGraphiti(input: {
   // lane via their server-derived scope: memory concepts (#1379 AC1) UNION
   // generic artifact rows UNION claimed rows whose winning disposition is
   // artifact-safe / faceted (#1436 AC1). A claimed 'raw' explicit opt-in,
-  // adapter-owned CRM rows (routed to the adapter above and never reaching
+  // adapter-owned rows (routed to the adapter above and never reaching
   // here), and every other typed row keep the SINGLE ambient org lane (epic
   // #1424 guardrail — deriveProjectionGroupId stays single-lane-per-org for
   // those). All lane-eligible classes reuse the SAME hardened scope->lane

@@ -57,6 +57,9 @@ export type ArtifactReviewGateSeam = {
     /** cinatra#4762 — the reset generation of the attempt raising the gate, as the run record the executor read for
      *  the attempt names it. Required, so every raise names its attempt; null stamps -1, which never counts. */
     runGeneration: number | null;
+    /** cinatra#5983: the gate was reached in a sender's reply: it is written only while the run still holds that
+     *  sender's token, else nothing is written and the emit throws (SendFenceLostError). */
+    sendFence?: import("./run-status").SendFence;
   }): Promise<
     | { ok: true }
     | { ok: false; code: "invalid-targets" | "pin-conflict"; message: string }

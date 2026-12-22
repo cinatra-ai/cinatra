@@ -4,8 +4,16 @@
 import React from "react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  translateChoiceStepToA2Ui,
+  type ChoiceStepDeclaration,
+} from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import { a2uiGateSurfaceId, readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
 
 import { ensureDefaultFieldRenderersRegistered, registerFieldRendererBindings } from "../register-default-renderers";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import {
   FIELD_RENDERER_PROPS_API_VERSION,
   __resetFieldRendererComponentMapForTests,
@@ -72,38 +80,6 @@ function ideaStream(reviewTaskId = IDEA_GATE.reviewTaskId) {
   return { status: "pending_approval", error: null, presentationHint: null, isLive: true, interruptContext: { ...IDEA_GATE, reviewTaskId }, streamedText: "" };
 }
 
-function continueButtons(): HTMLButtonElement[] {
-  return Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter((b) =>
-    /^continu/i.test((b.textContent ?? "").trim()),
-  );
-}
-
-function checkedRadios(): Element[] {
-  return Array.from(document.querySelectorAll('[role="radio"][aria-checked="true"]'));
-}
-
-async function mountPanel() {
-  const { AgenticRunPanel } = await import("../agentic-run-panel");
-  const panel = () => (
-    <AgenticRunPanel runId="run-3035" initialStatus="pending_approval" initialError={null} initialMessages={[]} agUiEnabled={true} />
-  );
-  const { rerender } = render(panel());
-  return () => rerender(panel());
-}
-
-/** C1 on the way: the idea gate opens with zero checked radios and its one Continue disabled; then one row is pressed. */
-async function mountAndPickTheFirstRow() {
-  stream.current = ideaStream();
-  const rerender = await mountPanel();
-  await waitFor(() => expect(document.querySelectorAll('[role="radio"]').length).toBe(2));
-  expect(checkedRadios()).toHaveLength(0);
-  expect(continueButtons()).toHaveLength(1);
-  expect(continueButtons()[0]!.disabled).toBe(true);
-  fireEvent.click(document.querySelectorAll<HTMLElement>('[role="radio"]')[0]!);
-  await waitFor(() => expect(checkedRadios()).toHaveLength(1));
-  return rerender;
-}
-
 beforeEach(() => {
   ensureDefaultFieldRenderersRegistered();
   stream.current = null;
@@ -118,30 +94,6 @@ afterEach(() => {
 afterAll(() => {
   vi.restoreAllMocks();
   vi.resetModules();
-});
-
-describe("the conversation card's idea step opens with nothing picked and its Continue unavailable", () => {
-  it("C1, C2: the gate opens with nothing picked and its Continue disabled; one press on a row checks it, makes the Continue available, and sends that row's reference", async () => {
-    await mountAndPickTheFirstRow();
-    const continues = continueButtons();
-    expect(continues).toHaveLength(1);
-    await waitFor(() => expect(continues[0]!.disabled).toBe(false));
-
-    fireEvent.click(continues[0]!);
-    await waitFor(() => expect(gateSend.approveReviewTask).toHaveBeenCalledTimes(1));
-    const payload = gateSend.approveReviewTask.mock.calls[0]![1] as Record<string, unknown>;
-    expect(payload.userResponse).toBe(JSON.stringify({ artifactId: "idea-a", representationRevisionId: "rev-a" }));
-  });
-
-  it("C3: a later idea gate (another review task, the same renderer) does not inherit the earlier gate's pick", async () => {
-    const rerender = await mountAndPickTheFirstRow();
-    await waitFor(() => expect(continueButtons()[0]!.disabled).toBe(false));
-
-    stream.current = ideaStream("gate-idea-3035-next");
-    rerender();
-    await waitFor(() => expect(continueButtons()[0]!.disabled).toBe(true));
-    expect(checkedRadios()).toHaveLength(0);
-  });
 });
 
 /*
@@ -223,5 +175,54 @@ describe("the conversation card's floor report belongs to the gate whose rendere
     // Held in every committed frame of gate B, the first one included.
     expect(heldInFrame).not.toContain(false);
     expect(panelContinue()!.disabled).toBe(true);
+  });
+});
+
+/*
+ * THE PINNED PIPELINE'S IDEA STEP IS A ONE-PICK CHOICE THAT CINATRA DRAWS (cinatra#3035,
+ * cinatra-ai/blog-pipeline-agent#97). The declaration is read from the pinned flow, so a flow
+ * that stopped asking for one pick fails here. The conversation card draws the surface the
+ * run published for the paused step, with core's one Continue: unavailable with zero picks,
+ * available after one.
+ */
+describe("the conversation card's idea step, as the pinned pipeline declares it", () => {
+  const PACK = join(__dirname, "..", "..", "..", "..", "extensions", "cinatra-ai", "blog-pipeline-agent");
+  const oas = JSON.parse(readFileSync(join(PACK, "cinatra", "oas.json"), "utf8")) as {
+    $referenced_components?: Record<string, { metadata?: { cinatra?: { choice?: ChoiceStepDeclaration } } }>;
+  };
+  const declaration = oas.$referenced_components?.idea_selection_gate?.metadata?.cinatra?.choice as ChoiceStepDeclaration;
+  const RUN = "run-idea-3035";
+  const TASK = "wayflow-task-idea-3035";
+  const SURFACE_ID = a2uiGateSurfaceId(RUN, TASK);
+  const ROWS = [
+    { id: "idea-0", title: IDEAS[0]!.title, detail: "What a run should keep." },
+    { id: "idea-1", title: IDEAS[1]!.title, detail: "One page per gate." },
+  ];
+
+  it("the pinned flow declares one pick, at least one", () => {
+    expect(declaration).toMatchObject({ rowsFrom: "ideas", selection: "one", minSelected: 1 });
+  });
+
+  it("zero picks: the one Continue is disabled; one press on a row makes it available", async () => {
+    const frames = translateChoiceStepToA2Ui(SURFACE_ID, { declaration, rows: ROWS }).map((m) => readA2UiFrame(m, RUN));
+    stream.current = {
+      status: "pending_approval", error: null, presentationHint: null, isLive: true, streamedText: "", dataPartFrames: [],
+      interruptContext: { reviewTaskId: TASK, xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID, schema: { type: "object" }, values: { stepNumber: 1 } },
+      a2uiSurfaces: { [SURFACE_ID]: frames },
+    };
+    const { AgenticRunPanel } = await import("../agentic-run-panel");
+    render(<AgenticRunPanel runId={RUN} initialStatus="pending_approval" initialError={null} initialMessages={[]} agUiEnabled={true} />);
+    const region = () => document.querySelector<HTMLElement>("[data-a2ui-gate-surface]");
+    await waitFor(() => expect(region()?.querySelectorAll('[role="radio"]').length ?? 0).toBe(2));
+    const continues = () => Array.from(region()!.querySelectorAll<HTMLButtonElement>('[data-action="submit-hitl-screen"]'));
+    expect(region()!.querySelectorAll('[role="radio"][aria-checked="true"]')).toHaveLength(0);
+    expect(continues()).toHaveLength(1);
+    expect(continues()[0]!.disabled).toBe(true);
+
+    const label = Array.from(region()!.querySelectorAll("label")).find((l) => l.textContent?.includes(IDEAS[1]!.title))!;
+    expect(label).toBeDefined();
+    fireEvent.click(document.getElementById(label.htmlFor) ?? label.querySelector("[role='radio']")!);
+    await waitFor(() => expect(continues()[0]!.disabled).toBe(false));
+    expect(region()!.querySelectorAll('[role="radio"][aria-checked="true"]')).toHaveLength(1);
   });
 });

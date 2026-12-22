@@ -39,7 +39,7 @@ import {
   type RunProducedOutput,
 } from "./run-status";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
-import { stepFiresRendererGate } from "./orchestrator-gate-predicate";
+import { isChoiceRetryRecord, stepFiresRendererGate } from "./orchestrator-gate-predicate";
 import {
   setRunTriggerForActor,
   deleteRunTriggerForActor,
@@ -760,7 +760,9 @@ export async function buildSubmissionMapByStepIndex(
           typeof (ref as Record<string, unknown>)[key] === "string"
           && ((ref as Record<string, unknown>)[key] as string).trim().length > 0));
   };
-  const prompts = allPrompts.filter((p) => !isContextSubmission(p.submittedValues));
+  // cinatra#6050: a Try again answers no step (the same step is asked again), so
+  // its record takes no place in the walk either.
+  const prompts = allPrompts.filter((p) => !isContextSubmission(p.submittedValues) && !isChoiceRetryRecord(p.submittedValues));
 
   // Align this filter with the canonical hitlSteps predicate in
   // instance-screens.tsx via the shared stepFiresRendererGate helper. Write

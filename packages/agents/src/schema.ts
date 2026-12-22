@@ -574,10 +574,12 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   pauseClaimToken: text("pause_claim_token"),
   pauseClaimPhase: text("pause_claim_phase"),
   pauseClaimExpiresAt: timestamp("pause_claim_expires_at", { withTimezone: true }),
-  // cinatra#5983: when the sender of a Publish send last showed that it is alive. Written only by the keeper of that
-  // send (run-pause-claim.ts keepSenderAlive), and only while the sender's token is in phase `sending`; it means
-  // something only together with that phase. Nothing reads it yet. NULL: no such send has written it. Additive
-  // nullable column: the bootstrap leaf agentRunPauseSendAliveSchemaQueries.
+  // cinatra#5983: when the sender of a send that keeps its alive time (the publish card's Allow, the ordinary approve)
+  // last showed that it is alive. Started by the fence of that send (run-transition.ts, rule 3), renewed by its keeper
+  // (run-pause-claim.ts keepSenderAlive) only while the sender's token is in phase `sending`, cleared by every status
+  // change and by the fence of a road that keeps none; set to the epoch by the settle after a failed send. Read by the
+  // dead-sender sweep (run-dead-sender-sweep.ts). NULL: no such send. Additive nullable column: the bootstrap leaf
+  // agentRunPauseSendAliveSchemaQueries.
   pauseSendAliveAt: timestamp("pause_send_alive_at", { withTimezone: true }),
 }, (t) => ({
   templateIdIdx:    index("agent_runs_template_id_idx").on(t.templateId),
@@ -1310,6 +1312,29 @@ export const agentRunWaitingConversations = cinatraSchema.table("agent_run_waiti
   createdAt:  timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   createdIdx: index("agent_run_waiting_conversations_created_idx").on(t.createdAt),
+}));
+
+/** cinatra#6415 (core__0149): the tolerated failures of the steps a run's agents declared optional
+ * (`metadata.cinatra.optional`). One row per tolerated failure, written by the flow runtime through
+ * src/app/api/agents/optional-step-failure before the run goes on with the step's next step: the step
+ * as its agent's flow names it, the failing call's own node, the kind, a short code and one plain
+ * sentence. Removed with the run (ON DELETE CASCADE). */
+export const agentRunOptionalStepFailures = cinatraSchema.table("agent_run_optional_step_failures", {
+  id:                 text("id").primaryKey(),
+  runId:              text("run_id").notNull().references(() => agentRuns.id, { onDelete: "cascade" }),
+  orgId:              text("org_id").notNull(),
+  executionAttemptId: text("execution_attempt_id").notNull(),
+  stepId:             text("step_id").notNull(),
+  nodeId:             text("node_id").notNull(),
+  kind:               text("kind").notNull(),
+  errorCode:          text("error_code").notNull(),
+  sentence:           text("sentence").notNull(),
+  createdAt:          timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  runIdx: index("agent_run_optional_step_failures_run_idx").on(t.runId),
+  orgIdx: index("agent_run_optional_step_failures_org_idx").on(t.orgId),
+  // One row per run, attempt and failing call: a replay of the same signed record adds none.
+  onceIdx: uniqueIndex("agent_run_optional_step_failures_once_idx").on(t.runId, t.executionAttemptId, t.nodeId),
 }));
 
 /** ROUTED ADDITION — the AC-6 rejected-recommendation efficacy row (S3 computed it

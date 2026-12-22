@@ -149,7 +149,8 @@ vi.mock("../store", () => storeReadMock);
 // install pipeline; its entry and the trust check's publish record stand in.
 const pipelineMock = vi.hoisted(() => ({ installExtensionWithDependencies: vi.fn(async () => ({})) }));
 vi.mock("@/lib/extension-install-batch", () => pipelineMock);
-const trustMock = vi.hoisted(() => ({ recordInstanceLocalPublish: vi.fn(async () => undefined) }));
+// cinatra#6400: the build asks whether the registry is on the marketplace host; here it is not.
+const trustMock = vi.hoisted(() => ({ recordInstanceLocalPublish: vi.fn(async () => undefined), isMarketplaceRegistryHost: vi.fn(() => false) }));
 vi.mock("@/lib/extension-trust-config", () => trustMock);
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ readInstalledExtensionsByPackageName: vi.fn(async () => []) }));
 vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
@@ -191,6 +192,15 @@ const identityMock = vi.hoisted(() => ({
   markFirstPublishedIfCurrentScope: vi.fn(),
 }));
 vi.mock("@/lib/instance-identity-store", () => identityMock);
+
+// cinatra#6315 — the access check and write an administrator's proposal
+// outside the chat shares with the approval decision.
+vi.mock("../install-target-authz", () => ({
+  assertTargetBelongsToActiveOrg: vi.fn(async () => ({})),
+  assertCanInstallAtTarget: vi.fn(async () => undefined),
+}));
+const accessMock = vi.hoisted(() => ({ setExtensionInstallAccess: vi.fn(async () => undefined) }));
+vi.mock("@cinatra-ai/extensions/install-access-contract", () => accessMock);
 
 import {
   handleAgentCreationRequestPropose,
@@ -239,6 +249,10 @@ const DELEGATED_CHAT_ADMIN = {
 // cinatra#6302 — a review report with no blocker, so an approval may proceed.
 // Every approvable fixture carries one; the review gate tests below vary it.
 const CLEAN_REPORT = { ok: true, blockers: [], warnings: [], suggestions: [], findings: [], ranAdvisoryAgents: [] };
+
+// cinatra#6315 — an administrator's proposal outside the chat publishes at once
+// only with a stated access.
+const ORG_ACCESS = { level: "organization", id: "org-1" } as const;
 
 const SAMPLE_INPUT = {
   packageSlug: "test-agent",
@@ -341,7 +355,7 @@ describe("agent_creation_request handlers", () => {
         packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.markAgentCreationRequestPublished.mockReturnValue({ id: "req-1", status: "published" });
-      await handleAgentCreationRequestPropose(req("agent_creation_request_propose", SAMPLE_INPUT, ADMIN));
+      await handleAgentCreationRequestPropose(req("agent_creation_request_propose", { ...SAMPLE_INPUT, accessTarget: ORG_ACCESS }, ADMIN));
       // Non-delegated admin authoring still publishes directly (the #382 design).
       expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalled();
       expect(publisherMock.publishAgentPackageFromGitDir).toHaveBeenCalled();
@@ -1095,8 +1109,10 @@ describe("agent_creation_request handlers", () => {
         ...PROPOSED_ADMIN_ROW, status: "approved",
         notificationState: { decision: "approved", claimedAt: "2026-06-10T12:00:01.000Z" },
       });
-      storeMock.markAgentCreationRequestPublished.mockReturnValue({
-        ...PROPOSED_ADMIN_ROW, status: "published",
+      storeMock.markAgentCreationRequestPublished.mockImplementation(() => {
+        // The install writes the agent's template row under its published name.
+        storeReadMock.templateRowsByPackageName.set(`${INSTANCE_NS}/test-agent`, { id: "tmpl-1", orgId: "org-1" });
+        return { ...PROPOSED_ADMIN_ROW, status: "published" };
       });
       const handlerMap = {
         agent_source_write: vi.fn(async () => ({ written: true })),
@@ -1105,7 +1121,7 @@ describe("agent_creation_request handlers", () => {
       innerHandlersMock.createAgentBuilderPrimitiveHandlers.mockReturnValue(handlerMap);
 
       const out = (await handleAgentCreationRequestPropose(
-        req("agent_creation_request_propose", SAMPLE_INPUT, ADMIN),
+        req("agent_creation_request_propose", { ...SAMPLE_INPUT, accessTarget: ORG_ACCESS }, ADMIN),
       )) as { error?: string; structuredContent?: { request?: { status?: string } } };
 
       // No error; the proposal was approved (CAS) and published end-to-end.
@@ -1142,7 +1158,7 @@ describe("agent_creation_request handlers", () => {
       } as any);
 
       await handleAgentCreationRequestPropose(
-        req("agent_creation_request_propose", SAMPLE_INPUT, ADMIN),
+        req("agent_creation_request_propose", { ...SAMPLE_INPUT, accessTarget: ORG_ACCESS }, ADMIN),
       );
       expect(auditMock.logAuditEventStrict).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1185,7 +1201,7 @@ describe("agent_creation_request handlers", () => {
       );
 
       const out = (await handleAgentCreationRequestPropose(
-        req("agent_creation_request_propose", SAMPLE_INPUT, ADMIN),
+        req("agent_creation_request_propose", { ...SAMPLE_INPUT, accessTarget: ORG_ACCESS }, ADMIN),
       )) as { error?: string; instantGrant?: boolean };
       expect(out.error).toMatch(/compile/i);
       expect(out.instantGrant).toBe(true);
@@ -1321,7 +1337,7 @@ describe("agent_creation_request handlers", () => {
       storeMock.createAgentCreationRequest.mockReturnValue(ROW);
       destinationMock.resolvePublishDestination.mockResolvedValueOnce({ token: null });
       const out = (await handleAgentCreationRequestPropose(
-        req("agent_creation_request_propose", SAMPLE_INPUT, ADMIN),
+        req("agent_creation_request_propose", { ...SAMPLE_INPUT, accessTarget: ORG_ACCESS }, ADMIN),
       )) as { error?: string; code?: string; request?: unknown; requestId?: string };
       expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
       expect(out).toMatchObject({ code: "publish_credential_missing", requestId: "req-1", instantGrant: true });
@@ -1451,7 +1467,7 @@ describe("agent_creation_request handlers", () => {
         ...rowWith({ ...CLEAN_REPORT, ok: false, blockers: [lintBlocker] }), authorId: "user-admin",
       });
       const out = (await handleAgentCreationRequestPropose(
-        req("agent_creation_request_propose", SAMPLE_INPUT, ADMIN),
+        req("agent_creation_request_propose", { ...SAMPLE_INPUT, accessTarget: ORG_ACCESS }, ADMIN),
       )) as { error?: string; code?: string; requestId?: string; instantGrant?: boolean };
       expect(out).toMatchObject({ code: "review_blocked", requestId: "req-1", instantGrant: true });
       expect(out.error).toMatch(/OAS-LITERAL-SECRET.*saved as request 'req-1' and is not approved/);
