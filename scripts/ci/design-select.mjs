@@ -748,20 +748,147 @@ const sourceFilesBelow = (dir, io) => {
 // THE SUITE'S OWN SETUP (cinatra#6443). Before any family runs, Playwright
 // loads the suite's configuration (DESIGN_CONFIG) and the global setup files
 // it names by path (`repoPath("tests/e2e/design/seed-setup.ts")`), in the one
-// job that compares every family. Read from the configuration with the
-// comments out: every string literal whose whole text is a repository path
+// job that compares every family. The configuration is read by a character
+// scan (`stringLiterals`) that knows strings, template strings with their
+// placeholders, line and block comments and regular expression literals, so a
+// glob such as "**/*.spec.ts" is never read as a comment and a comment is
+// never read as code. A root is a WHOLE string literal (a quoted string, or a
+// template string without a placeholder) whose text is a repository path
 // under src/, tests/, scripts/ or packages/ with a code extension, naming a
-// file that exists. Stated limit: a setup path built in another form (from a
-// variable, or by suitePath with segments) is not read; the test on THIS
-// repository's configuration names the setup files it must find.
-const SETUP_PATH_LITERAL = /["'`]((?:src|tests|scripts|packages)\/[^"'`\s$]+\.(?:[cm]?[jt]s|[jt]sx))["'`]/g;
+// file that exists. A configuration the scan cannot read to its end (an
+// unclosed string, comment, template or regular expression) selects every
+// family. Stated limits: a setup path built in another form (from a variable,
+// or by suitePath with segments) and a path spelled with an escape sequence
+// are not read; the test on THIS repository's configuration names the setup
+// files it must find.
+const SETUP_PATH = /^(?:src|tests|scripts|packages)\/[^\s"'`$\\]+\.(?:[cm]?[jt]s|[jt]sx)$/;
+// The characters after which a "/" starts a regular expression, not a division.
+const REGEX_AFTER = new Set([..."(,=:[!&|?{};+-*%<>~^"]);
+const REGEX_AFTER_WORD = /(?:^|[^\w$])(?:return|typeof|case|in|of|void|delete|throw|new|else|do|yield|await)$/;
+
+/**
+ * The whole string literals of a source file: {literals, complete}. `complete`
+ * is false when the scan ends inside a string, a comment, a template string or
+ * a regular expression literal. A literal keeps its text as written (escape
+ * sequences not decoded).
+ */
+export function stringLiterals(source) {
+  const literals = [];
+  const incomplete = () => ({ literals, complete: false });
+  // One entry per open template placeholder: the depth of "{" in its code.
+  const placeholders = [];
+  const length = source.length;
+  // The rest of a template string from `start`: its text, and whether it ends
+  // with "`" (closed) or with "${" (a placeholder opens). Null if unclosed.
+  const templateFrom = (start) => {
+    let text = "";
+    for (let at = start; at < length; at += 1) {
+      const char = source[at];
+      if (char === "\\") {
+        text += source.slice(at, at + 2);
+        at += 1;
+      } else if (char === "`") return { end: at + 1, text, closed: true };
+      else if (char === "$" && source[at + 1] === "{") return { end: at + 2, text, closed: false };
+      else text += char;
+    }
+    return null;
+  };
+  let previous = "";
+  let index = 0;
+  while (index < length) {
+    const char = source[index];
+    if (/\s/.test(char)) {
+      index += 1;
+      continue;
+    }
+    if (char === "/" && source[index + 1] === "/") {
+      const end = source.indexOf("\n", index);
+      index = end === -1 ? length : end;
+      continue;
+    }
+    if (char === "/" && source[index + 1] === "*") {
+      const end = source.indexOf("*/", index + 2);
+      if (end === -1) return incomplete();
+      index = end + 2;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      let text = "";
+      let at = index + 1;
+      while (at < length && source[at] !== char) {
+        if (source[at] === "\n") return incomplete();
+        if (source[at] === "\\") {
+          text += source.slice(at, at + 2);
+          at += 2;
+        } else {
+          text += source[at];
+          at += 1;
+        }
+      }
+      if (at >= length) return incomplete();
+      literals.push(text);
+      index = at + 1;
+      previous = char;
+      continue;
+    }
+    const closesPlaceholder = char === "}" && placeholders.length > 0 && placeholders.at(-1) === 0;
+    if (char === "`" || closesPlaceholder) {
+      if (closesPlaceholder) placeholders.pop();
+      const template = templateFrom(index + 1);
+      if (template === null) return incomplete();
+      // Only a template with no placeholder at all is a whole literal.
+      if (template.closed && char === "`") literals.push(template.text);
+      if (!template.closed) placeholders.push(0);
+      index = template.end;
+      previous = "`";
+      continue;
+    }
+    if (char === "/" && (previous === "" || REGEX_AFTER.has(previous) || REGEX_AFTER_WORD.test(source.slice(0, index).trimEnd()))) {
+      let at = index + 1;
+      let inClass = false;
+      while (at < length) {
+        const inner = source[at];
+        if (inner === "\n") return incomplete();
+        if (inner === "\\") at += 2;
+        else {
+          if (inner === "[") inClass = true;
+          else if (inner === "]") inClass = false;
+          else if (inner === "/" && !inClass) break;
+          at += 1;
+        }
+      }
+      if (at >= length) return incomplete();
+      index = at + 1;
+      while (index < length && /[a-z]/i.test(source[index])) index += 1;
+      previous = ")";
+      continue;
+    }
+    if (placeholders.length > 0 && char === "{") placeholders[placeholders.length - 1] += 1;
+    if (placeholders.length > 0 && char === "}") placeholders[placeholders.length - 1] -= 1;
+    previous = char;
+    index += 1;
+  }
+  return { literals, complete: placeholders.length === 0 };
+}
+
+/**
+ * The setup reach's roots, {roots, unreadable}: the suite's configuration and
+ * the setup files it names by a whole path literal; `unreadable` is a reason
+ * when the configuration cannot be read to its end (the selection then runs
+ * every family).
+ */
+export function setupReading(io = defaultIo) {
+  const source = io.read(DESIGN_CONFIG);
+  if (source == null) return { roots: [], unreadable: null };
+  const { literals, complete } = stringLiterals(source);
+  if (!complete) return { roots: [DESIGN_CONFIG], unreadable: "the suite configuration could not be read to its end" };
+  const named = literals.filter((text) => SETUP_PATH.test(text) && text !== DESIGN_CONFIG && io.exists(text));
+  return { roots: [DESIGN_CONFIG, ...new Set(named)], unreadable: null };
+}
 
 /** The roots of the setup reach: the suite's configuration and the setup files it names by a path literal. */
 export function setupRoots(io = defaultIo) {
-  const source = io.read(DESIGN_CONFIG);
-  if (source == null) return [];
-  const named = [...stripComments(source).matchAll(SETUP_PATH_LITERAL)].map((match) => match[1]);
-  return [DESIGN_CONFIG, ...new Set(named.filter((path) => path !== DESIGN_CONFIG && io.exists(path)))];
+  return setupReading(io).roots;
 }
 
 /** The roots of the sample reach: every file under the sample routes, the layouts above them, the app-wide entries. */
@@ -894,7 +1021,9 @@ export function buildFamilies({ specFiles, io = defaultIo }) {
   const samples = walk(sampleRoots(io), new Set(), new Set());
   // The suite's configuration and global setups, run before every family: by
   // import and by the route literals they call, like a sample page.
-  const setup = walk(setupRoots(io), new Set(), new Set());
+  const setupRead = setupReading(io);
+  if (setupRead.unreadable) unresolved.push({ from: DESIGN_CONFIG, specifier: setupRead.unreadable });
+  const setup = walk(setupRead.roots, new Set(), new Set());
   return {
     families,
     routes: familyRoutes,

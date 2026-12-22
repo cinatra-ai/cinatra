@@ -653,3 +653,50 @@ describe("cinatra#6443: what the suite's configuration and global setups run sel
     expect(result.mode).toBe("all");
   });
 });
+
+// The configuration is read by a character scan: only WHOLE string literals
+// count, comments are never code and a glob is never a comment.
+const withConfig = (config) => ({ ...SETUP, "tests/e2e/config/design.config.ts": config });
+const selectWith = (config, changedFiles) =>
+  selectFamilies({ changedFiles, ...buildFamilies({ specFiles: SPECS, io: makeIo(withConfig(config)) }) });
+
+describe("cinatra#6443: the configuration's setup paths are whole string literals outside comments", () => {
+  it("does not root a path in a comment after code on the same line", () => {
+    const config = 'export default { globalSetup: [], // repoPath("tests/e2e/design/old-setup.ts")\n};';
+    expect(selectWith(config, ["scripts/ci/old-setup.mjs"]).mode).toBe("none");
+  });
+
+  it("reads a setup between two globs that hold the characters of a block comment", () => {
+    const config = `export default {
+      testMatch: "**/*.spec.ts",
+      globalSetup: [repoPath("tests/e2e/design/partition-setup.ts")],
+      testIgnore: "**/conformance/**",
+    };`;
+    const result = selectWith(config, ["scripts/ci/setup-preflight.mjs"]);
+    expect(result.mode).toBe("all");
+    expect(result.summary).toContain("scripts/ci/setup-preflight.mjs");
+  });
+
+  it("does not root a path quoted inside a longer string", () => {
+    const config = `export default { metadata: { note: 'Former setup "tests/e2e/design/old-setup.ts"' } };`;
+    expect(selectWith(config, ["scripts/ci/old-setup.mjs"]).mode).toBe("none");
+  });
+
+  it("reads past a regular expression literal and a template placeholder", () => {
+    const config = `const ignore = /\\/x\\/"'\`/;
+      const url = \`http://localhost:\${port + "/x"}\`;
+      export default { globalSetup: [\`tests/e2e/design/partition-setup.ts\`] };`;
+    expect(selectWith(config, ["scripts/ci/setup-preflight.mjs"]).mode).toBe("all");
+  });
+
+  it("selects every family when the configuration cannot be read to its end", () => {
+    const result = selectWith('export default { /* an unclosed comment\n globalSetup: [] };', ["scripts/audit/some-gate.mjs"]);
+    expect(result.mode).toBe("all");
+    expect(result.summary).toContain("tests/e2e/config/design.config.ts");
+  });
+
+  it("does not read a path with an escape sequence or a template placeholder (stated limit)", () => {
+    const config = `export default { globalSetup: ["tests\\/e2e/design/old-setup.ts", \`tests/e2e/design/\${"old-setup"}.ts\`] };`;
+    expect(selectWith(config, ["scripts/ci/old-setup.mjs"]).mode).toBe("none");
+  });
+});
