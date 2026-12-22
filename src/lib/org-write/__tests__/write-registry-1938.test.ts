@@ -206,7 +206,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
 
   it("cinatra#4245: an importer allowlisted for a pause claim writer really imports it", () => {
     // The same ratchet for the seven writers of run-pause-claim.ts (cinatra#5983 adds
-    // the keeper of a send's alive time, imported by Publish and the ordinary approve,
+    // the keeper of a send's alive time, imported by Publish, the ordinary approve and the resume tool,
     // and the dead-sender sweep's take-over, imported by the sweep alone): the release and
     // the settle moved into run-resume-under-claim.ts, so a road that no longer
     // imports one of them must not stay allowed to (a direct import there would
@@ -218,6 +218,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     expect(rows.find((r) => r.exportName === "keepSenderAlive")?.allowedImporters).toEqual([
       "packages/agents/src/publish-decision-actions.ts",
       "packages/agents/src/review-task-actions.ts",
+      "packages/agents/src/run-resume-under-claim.ts",
     ]);
     expect(rows.find((r) => r.exportName === "takeOverDeadSend")?.allowedImporters).toEqual(["packages/agents/src/run-dead-sender-sweep.ts"]);
     for (const r of rows) {
@@ -348,7 +349,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       "markPauseChangesRequestedInTx",
       // the first leg's end record (cinatra#5961), banned to its one caller, the worker's first dispatch
       "recordExecutionLegEnded",
-      // the keeper of a send's alive time (cinatra#5983), banned to the publish card's Allow and the ordinary approve
+      // the keeper of a send's alive time (cinatra#5983), banned to the publish card's Allow, the ordinary approve and the resume tool
       "keepSenderAlive",
       // the dead-sender sweep's take-over of a dead send (cinatra#5983), banned to the sweep
       "takeOverDeadSend",
