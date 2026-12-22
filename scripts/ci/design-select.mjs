@@ -34,6 +34,10 @@
 // The scripts the comparison job itself runs (to build, seed and boot what it
 // compares) and every module they import run every family as well.
 //
+// A script the app starts by path rather than imports (a child process the
+// drawn app spawns) is an edge of the walk too, in the two written forms
+// `scriptPaths` reads.
+//
 // Every design sample page is a root of the reach, named by a family's route
 // literal or not, and so are the entries Next loads by name for every page
 // (proxy, middleware, instrumentation, the app's not-found, error and loading
@@ -517,6 +521,40 @@ export function importSpecifiers(source) {
   }));
 }
 
+// SCRIPTS STARTED BY PATH (cinatra#6443). The app can run a repository script
+// as a child process instead of importing it: `spawn(process.execPath,
+// ["scripts/seed.mjs"])`, `path.join(process.cwd(), "scripts",
+// "preview-capture", "isolated-render.mjs")`. A script run that way runs
+// inside what the comparison draws, so it is an edge of the walk like an
+// import. Read from the code with the comments out, in two forms:
+//
+//   * a string literal whose whole text is a path under `scripts/` with a
+//     script extension, led by nothing, by "./" or by one template
+//     placeholder and a slash: "scripts/seed.mjs", "./scripts/x.mjs",
+//     `${root}/scripts/x.mjs`;
+//   * a run of string literals separated by commas whose first one is
+//     "scripts" and whose last one ends in a script extension: the segments of
+//     a path.join or path.resolve call.
+//
+// The path is read from the repository root (the app runs from it). A path
+// that names no file is no edge: nothing at that path can run. A path built
+// at run time from a variable is outside these two forms.
+const SCRIPT_FILE = /^scripts\/(?:[A-Za-z0-9_@-][A-Za-z0-9_.@-]*\/)*[A-Za-z0-9_@-][A-Za-z0-9_.@-]*\.(?:mjs|cjs|js|ts|sh)$/;
+const SCRIPT_LITERAL = /["'`](?:\.\/|\$\{[^}\n]*\}\/)?(scripts\/[^"'`\s]+)["'`]/g;
+const SCRIPT_SEGMENTS = /["']scripts["']((?:\s*,\s*["'][^"'\s]+["'])+)/g;
+
+/** The repository scripts a source file starts by path, in the two forms above. */
+export function scriptPaths(source) {
+  const code = stripComments(source);
+  const found = new Set();
+  for (const match of code.matchAll(SCRIPT_LITERAL)) found.add(match[1]);
+  for (const match of code.matchAll(SCRIPT_SEGMENTS)) {
+    const segments = [...match[1].matchAll(/["']([^"']+)["']/g)].map((segment) => segment[1]);
+    found.add(["scripts", ...segments].join("/"));
+  }
+  return [...found].filter((path) => SCRIPT_FILE.test(path));
+}
+
 /**
  * Route literals a family drives by URL rather than by import: the fixture
  * routes themselves and the API routes those pages and drivers call (the
@@ -713,6 +751,9 @@ export function buildFamilies({ specFiles, io = defaultIo }) {
         else if (resolved.kind === "unresolved" && inCode && !isPlaceholder(specifier)) {
           unresolved.push({ from: file, specifier });
         }
+      }
+      for (const script of scriptPaths(source)) {
+        if (io.exists(script)) queue.push(script);
       }
       if (!routes) continue;
       for (const route of routeLiterals(source)) {
@@ -1390,8 +1431,10 @@ export function resolveChangedFiles({
     if (mergeBase === "") {
       return { mode: "all", files: [], reason: `no merge base with ${base}` };
     }
+    // Both names of a renamed file: the old path is a change too (a family
+    // that drew it no longer can), and the default diff lists only the new one.
     const files = new Set(
-      git(["diff", "--name-only", mergeBase, head])
+      git(["diff", "--name-only", "--no-renames", mergeBase, head])
         .split("\n")
         .map((line) => line.trim())
         .filter(Boolean),
@@ -1401,7 +1444,7 @@ export function resolveChangedFiles({
       // has, not only what is committed.
       for (const line of git(["status", "--porcelain"]).split("\n")) {
         const path = line.slice(3).trim();
-        if (path) files.add(path.includes(" -> ") ? path.split(" -> ")[1] : path);
+        for (const name of path.split(" -> ")) if (name) files.add(name);
       }
     }
     const reason =

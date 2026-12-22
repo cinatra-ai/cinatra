@@ -36,6 +36,7 @@ import {
   REPO_ROOT,
   buildFamilies,
   discoverSpecFiles,
+  scriptPaths,
   selectFamilies,
   wideningRuleFor,
 } from "../design-select.mjs";
@@ -272,6 +273,101 @@ describe("cinatra#6443: a conditional export is followed to every file it can lo
       }),
     };
     expect(select(["docs/a.md"], mixed).mode).toBe("all");
+  });
+});
+
+// A script the drawn app starts by path instead of importing it (the next
+// stage after #6445's walk): the two written forms the walk reads.
+const BY_PATH = {
+  ...REPO,
+  "src/app/design-fixtures/alpha/page.tsx": `
+    import { runSeed } from "@/lib/seed-runner";
+    import { renderIsolated } from "@/lib/isolated";
+    import { renderBuilt } from "@/lib/built";
+    export default function Page() { return null; }
+  `,
+  "src/lib/seed-runner.ts": `
+    import { spawn } from "node:child_process";
+    // A comment that names scripts/audit/some-gate.mjs is no edge.
+    /* Nor is "scripts/audit/other-gate.mjs" in a block comment. */
+    export const runSeed = () => spawn(process.execPath, ["scripts/seed.mjs"]);
+  `,
+  "src/lib/isolated.ts": `
+    import path from "node:path";
+    export const renderIsolated = () => path.join(process.cwd(), "scripts", "preview-capture", "isolated-render.mjs");
+  `,
+  "src/lib/built.ts": "export const renderBuilt = (root) => `${root}/scripts/render/built.mjs`;",
+  "src/lib/not-drawn.ts": 'export const run = () => "./scripts/audit/third-gate.mjs";',
+  "scripts/seed.mjs": 'import { rows } from "./lib/seed-rows.mjs";\nrows();',
+  "scripts/lib/seed-rows.mjs": "export const rows = () => [];",
+  "scripts/preview-capture/isolated-render.mjs": "export {};",
+  "scripts/render/built.mjs": "export {};",
+  "scripts/audit/other-gate.mjs": "export {};",
+  "scripts/audit/third-gate.mjs": "export {};",
+};
+
+describe("cinatra#6443: a script the drawn app starts by path is reached like an import", () => {
+  it("selects the families that start it, for a string literal and for the modules it imports", () => {
+    for (const file of ["scripts/seed.mjs", "scripts/lib/seed-rows.mjs"]) {
+      const result = select([file], BY_PATH);
+      expect(result.mode, file).toBe("subset");
+      expect(result.specs, file).toEqual(["tests/e2e/design/alpha.spec.ts"]);
+    }
+  });
+
+  it("reads the segments of a path.join call and a path led by a template placeholder", () => {
+    for (const file of ["scripts/preview-capture/isolated-render.mjs", "scripts/render/built.mjs"]) {
+      expect(select([file], BY_PATH).specs, file).toEqual(["tests/e2e/design/alpha.spec.ts"]);
+    }
+  });
+
+  it("selects nothing for a script named only in a comment or only by a module no family reaches", () => {
+    for (const file of ["scripts/audit/some-gate.mjs", "scripts/audit/other-gate.mjs", "scripts/audit/third-gate.mjs"]) {
+      expect(select([file], BY_PATH).mode, file).toBe("none");
+    }
+  });
+
+  it("names the path forms it reads, from the repository root, and only existing script files", () => {
+    expect(
+      scriptPaths(`
+        spawn(process.execPath, ["scripts/a.mjs"]);
+        run('./scripts/b/c.sh');
+        join(root, "scripts", "d", "e.ts");
+        const f = \`\${root}/scripts/f.cjs\`;
+        const g = "packages/x/scripts/g.mjs";
+        const h = "scripts/../src/h.ts";
+        const i = "scripts/notes.md";
+      `).sort(),
+    ).toEqual(["scripts/a.mjs", "scripts/b/c.sh", "scripts/d/e.ts", "scripts/f.cjs"]);
+  });
+});
+
+// Export forms the real repository covered alone before (the review of #6445).
+describe("cinatra#6443: the other export forms of a workspace package", () => {
+  const withPackage = (manifest, files, importer) => ({
+    ...REPO,
+    "src/app/design-fixtures/beta/page.tsx": `import { X } from "${importer}";\nexport default X;`,
+    "packages/forms/package.json": JSON.stringify({ name: "@cinatra-ai/forms", ...manifest }),
+    ...files,
+  });
+
+  it("follows a top-level string export and a top-level array of fallbacks", () => {
+    const one = withPackage({ exports: "./src/main.ts" }, { "packages/forms/src/main.ts": "export const X = 1;" }, "@cinatra-ai/forms");
+    expect(select(["packages/forms/src/main.ts"], one).mode).toBe("all");
+    const two = withPackage(
+      { exports: ["./src/a.ts", "./src/b.ts"] },
+      { "packages/forms/src/a.ts": "export const X = 1;", "packages/forms/src/b.ts": "export const X = 1;" },
+      "@cinatra-ai/forms",
+    );
+    for (const file of ["packages/forms/src/a.ts", "packages/forms/src/b.ts"]) expect(select([file], two).mode, file).toBe("all");
+  });
+
+  it("follows main when a package has no exports, and a deep import into it", () => {
+    const files = { "packages/forms/src/entry.ts": "export const X = 1;", "packages/forms/src/deep/field.ts": "export const X = 1;" };
+    expect(select(["packages/forms/src/entry.ts"], withPackage({ main: "./src/entry.ts" }, files, "@cinatra-ai/forms")).mode).toBe("all");
+    const deep = withPackage({ main: "./src/entry.ts" }, files, "@cinatra-ai/forms/src/deep/field");
+    expect(select(["packages/forms/src/deep/field.ts"], deep).mode).toBe("all");
+    expect(select(["packages/forms/src/entry.ts"], deep).mode).toBe("none");
   });
 });
 
