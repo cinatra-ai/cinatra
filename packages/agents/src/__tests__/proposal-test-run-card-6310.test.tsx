@@ -7,7 +7,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 // start of that install; without a test install an alert says so. Composed of
 // specified components only (card, badge, button, alert).
 
-import { ProposalTestRunPanel, proposalTestRunView } from "../proposal-test-run-card";
+// The module is imported inside each test, so before the fix the test fails
+// with its load error.
+// red-first-expect: Cannot find module
+const card = () => import("../proposal-test-run-card");
 
 const REQUEST = { id: "req-1", orgId: "org-lantern" };
 const RECORD = {
@@ -18,7 +21,8 @@ const RECORD = {
 };
 
 describe("the test run card on the approval screen (cinatra#6310)", () => {
-  it("opens the ordinary run start of the test install", () => {
+  it("opens the ordinary run start of the test install", async () => {
+    const { ProposalTestRunPanel, proposalTestRunView } = await card();
     const view = proposalTestRunView(REQUEST, RECORD);
     expect(view).toEqual({
       kind: "installed",
@@ -35,7 +39,8 @@ describe("the test run card on the approval screen (cinatra#6310)", () => {
     expect(html).toMatch(/<a[^>]*href="\/agents\/fixture-ns\/lantern-notes-agent\/new"[^>]*>Start a test run<\/a>/);
   });
 
-  it("says that there is no test install when none is in place for this request", () => {
+  it("says that there is no test install when none is in place for this request", async () => {
+    const { ProposalTestRunPanel, proposalTestRunView } = await card();
     for (const record of [null, { ...RECORD, requestId: "req-other" }, { ...RECORD, orgId: "org-other" }]) {
       const view = proposalTestRunView(REQUEST, record);
       expect(view).toEqual({ kind: "none" });

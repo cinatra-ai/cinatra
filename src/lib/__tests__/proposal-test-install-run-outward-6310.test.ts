@@ -13,6 +13,7 @@
  * The real `enforceMcpBoundary` and the real inventory; the audit writer, the
  * extension-registry readers and the run reading are test doubles.
  */
+// red-first-expect: The property "runIsProposalTestInstall" is not defined on the object.
 import "server-only";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 

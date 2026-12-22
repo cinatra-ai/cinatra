@@ -1,3 +1,4 @@
+// red-first-expect: proposalTestInstallAdmits is not a function
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // cinatra#6310 — the private test install of an agent proposal (maintainer

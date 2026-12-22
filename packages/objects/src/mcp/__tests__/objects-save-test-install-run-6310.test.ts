@@ -289,7 +289,7 @@ async function captureThrow(fn: () => Promise<unknown>): Promise<Error> {
   } catch (err) {
     return err as Error;
   }
-  throw new Error("expected the save to be refused, but it resolved");
+  return expect.fail("expected the save to be refused, but it resolved");
 }
 
 beforeEach(() => {

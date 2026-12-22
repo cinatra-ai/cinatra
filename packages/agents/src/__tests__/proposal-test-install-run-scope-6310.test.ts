@@ -12,6 +12,7 @@
  * record of the test install is read from a faked metadata table through the
  * real `@/lib/proposal-test-install-admission`.
  */
+// red-first-expect: writeProposalTestInstall is not a function
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { ActorContext } from "@/lib/authz/actor-context";
 
