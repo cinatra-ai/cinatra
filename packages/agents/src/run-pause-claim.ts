@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { OrgWriteAuthority, OrgWriteDb, OrgWriteTx } from "@cinatra-ai/org-write-kernel";
 import { db } from "./db";
 import { agentRuns } from "./schema";
@@ -41,9 +41,15 @@ import { PAUSE_CLAIM_LEASE_SECONDS, PAUSE_SEND_LEASE_SECONDS } from "./run-statu
 // Recovery of a dead claimer is lazy: an expired `claimed` or `sending` lease
 // is free to the next claimer, which takes it over in the same single UPDATE
 // that claims it. Two takers race on the row lock, and the loser's WHERE is
-// re-checked on the new row version (READ COMMITTED), so exactly one wins. No
-// sweeper is needed. The change request's end mark (`changes_requested`) never
-// expires: only a status change clears it.
+// re-checked on the new row version (READ COMMITTED), so exactly one wins. The
+// change request's end mark (`changes_requested`) never expires: only a status
+// change clears it.
+//
+// A dead SENDER is the exception (cinatra#5983): its run is `running`, which no
+// claimer takes. A sender that keeps its alive time (keepSenderAlive) is ended
+// by the dead-sender sweep (run-dead-sender-sweep.ts) once that time is older
+// than SENDER_ALIVE_STALE_SECONDS; the sweep takes the send over first
+// (takeOverDeadSend), so every fenced write of the old sender fails after it.
 //
 // A database error is never an answer: every function here throws it.
 
@@ -216,6 +222,8 @@ export async function fencePauseInPlace(
           pauseClaimPhase: "sending",
           pauseGeneration: sql`${agentRuns.pauseGeneration} + 1`,
           pauseClaimExpiresAt: leaseFromNow(PAUSE_SEND_LEASE_SECONDS),
+          // cinatra#5983: this road keeps no alive time; an earlier send's time never stands for this one.
+          pauseSendAliveAt: null,
         })
         .where(
           and(
@@ -235,12 +243,16 @@ export async function fencePauseInPlace(
 }
 
 /** Clear this token's lease in one phase. No status edge, so no wait notice is
- *  re-sent and no produced-review park is touched. */
+ *  re-sent and no produced-review park is touched. The sender's alive time is
+ *  cleared too, except after a failed send of a sender that keeps it
+ *  (`sendFailed`): then it is set to the epoch, so the dead-sender sweep reads the
+ *  send as ended with nobody handling its reply and ends the run at its next pass
+ *  (cinatra#5983). A road that keeps no alive time (NULL) stays out of the sweep. */
 async function clearOwnLease(
   ref: { readonly runId: string; readonly orgId: string; readonly token: string },
   phase: "claimed" | "sending",
   authority: OrgWriteAuthority | undefined,
-  opts: Pick<PauseClaimWriteOptions, "db"> | undefined,
+  opts: (Pick<PauseClaimWriteOptions, "db"> & { readonly sendFailed?: boolean }) | undefined,
 ): Promise<boolean> {
   assertToken(ref.runId, ref.token);
   return guardedRunWrite(
@@ -250,7 +262,15 @@ async function clearOwnLease(
       const dtx = tx as unknown as typeof db;
       const rows = await dtx
         .update(agentRuns)
-        .set({ pauseClaimToken: null, pauseClaimPhase: null, pauseClaimExpiresAt: null })
+        .set({
+          pauseClaimToken: null,
+          pauseClaimPhase: null,
+          pauseClaimExpiresAt: null,
+          pauseSendAliveAt:
+            opts?.sendFailed === true
+              ? sql`CASE WHEN ${agentRuns.pauseSendAliveAt} IS NULL THEN NULL ELSE 'epoch'::timestamptz END`
+              : null,
+        })
         .where(
           and(
             eq(agentRuns.id, ref.runId),
@@ -282,11 +302,14 @@ export async function releasePauseClaim(
  * End a `sending` lease after the blocking send returned or threw.
  * `already-cleared` is the normal answer when the send's own handling already
  * moved the status (a status change clears the claim). A database error throws.
+ * cinatra#5983: `sendFailed` after a send (or its handling) that threw: the run
+ * may still be `running` with nobody to handle a reply, so a sender that kept its
+ * alive time hands the run to the dead-sender sweep (see clearOwnLease).
  */
 export async function settlePauseSend(
   ref: { readonly runId: string; readonly orgId: string; readonly token: string },
   authority: OrgWriteAuthority | undefined,
-  opts?: Pick<PauseClaimWriteOptions, "db">,
+  opts?: Pick<PauseClaimWriteOptions, "db"> & { readonly sendFailed?: boolean },
 ): Promise<"settled" | "already-cleared"> {
   return (await clearOwnLease(ref, "sending", authority, opts)) ? "settled" : "already-cleared";
 }
@@ -329,6 +352,81 @@ async function writeSenderAlive(
   );
 }
 
+/**
+ * cinatra#5983: an alive time older than this says the sender is dead: six writes of the keeper missed. A sender that
+ * is only slow (a suspended process, a held row lock) and is taken for dead loses its send: the sweep takes the send
+ * over (takeOverDeadSend), so every write of its late reply is refused by the send fence (run-send-fence.ts).
+ */
+export const SENDER_ALIVE_STALE_SECONDS = 600;
+
+/**
+ * cinatra#5983 — the row of a dead send, read in ONE place for the sweep's list and its take-over:
+ *   - no token and the alive time at the epoch: the sender settled after its send threw (settlePauseSend
+ *     `sendFailed`), and nobody handles a reply;
+ *   - phase `sending`, an alive time older than SENDER_ALIVE_STALE_SECONDS, and not older than the fence of THIS send
+ *     (the send lease's end minus its length): the time was written for the token that holds the send, by its fence or
+ *     its keeper, never left over from an earlier send of the run (a row written before the fence cleared the time).
+ * The status is checked by the caller.
+ */
+export function deadSendPredicate(): SQL {
+  return sql`((${agentRuns.pauseClaimToken} IS NULL AND ${agentRuns.pauseSendAliveAt} = 'epoch'::timestamptz)
+    OR (${agentRuns.pauseClaimPhase} = 'sending'
+      AND ${agentRuns.pauseSendAliveAt} <= now() - make_interval(secs => ${sql.raw(String(SENDER_ALIVE_STALE_SECONDS))})
+      AND ${agentRuns.pauseSendAliveAt} >= ${agentRuns.pauseClaimExpiresAt} - make_interval(secs => ${sql.raw(String(PAUSE_SEND_LEASE_SECONDS))})))`;
+}
+
+/** A send the dead-sender sweep took over: its own token, in phase `sending`. */
+export type DeadSendTakeOver = { readonly kind: "taken"; readonly token: string } | { readonly kind: "alive" };
+
+/**
+ * cinatra#5983 — the dead-sender sweep takes over ONE send whose sender is dead: ONE guarded UPDATE that lands only
+ * while the run is `running`, still holds the token the sweep read (`token`; null: the sender settled after its send
+ * failed) and is still a dead send (deadSendPredicate, by the database clock). It writes the sweep's own token in
+ * phase `sending`, starts the alive time at the statement clock and gives the send lease SENDER_ALIVE_STALE_SECONDS,
+ * so a sweep that dies in turn leaves the run to a later pass and a stop lands once that lease ends. The status is not
+ * touched.
+ *
+ * A fenced write of the old sender holds the row FOR SHARE while it checks the token, so this UPDATE waits for it and
+ * then reads the row again (READ COMMITTED): a write of the keeper that landed in between makes the time fresh and the
+ * take-over does not land (`alive`). Once it lands, every later fenced write of the old sender, its keeper's next write
+ * and its settle find another token and write nothing. A database error throws.
+ */
+export async function takeOverDeadSend(
+  ref: { readonly runId: string; readonly orgId: string; readonly token: string | null },
+  authority: OrgWriteAuthority | undefined,
+  opts?: PauseClaimWriteOptions,
+): Promise<DeadSendTakeOver> {
+  if (ref.token !== null) assertToken(ref.runId, ref.token);
+  const token = opts?.token ?? randomUUID();
+  assertToken(ref.runId, token);
+  return guardedRunWrite(
+    authority,
+    { orgId: ref.orgId, runId: ref.runId, capability: "run.execute", db: opts?.db },
+    async (tx) => {
+      const dtx = tx as unknown as typeof db;
+      const rows = await dtx
+        .update(agentRuns)
+        .set({
+          pauseClaimToken: token,
+          pauseClaimPhase: "sending",
+          pauseClaimExpiresAt: leaseFromNow(SENDER_ALIVE_STALE_SECONDS),
+          pauseSendAliveAt: sql`clock_timestamp()`,
+        })
+        .where(
+          and(
+            eq(agentRuns.id, ref.runId),
+            eq(agentRuns.orgId, ref.orgId),
+            eq(agentRuns.status, "running"),
+            ref.token === null ? sql`${agentRuns.pauseClaimToken} IS NULL` : eq(agentRuns.pauseClaimToken, ref.token),
+            deadSendPredicate(),
+          ),
+        )
+        .returning({ id: agentRuns.id });
+      return rows.length === 1 ? { kind: "taken", token } : { kind: "alive" };
+    },
+  );
+}
+
 /** A running keeper of a send's alive time. `stop` ends it; a write already in flight finishes on its own. */
 export type SenderAliveKeeper = { stop(): void };
 
@@ -340,10 +438,9 @@ export type SenderAliveKeeper = { stop(): void };
  * time limit of its own. The sender starts it right after its fence won and stops it before it settles; a sender that
  * dies takes its timer with it, so the time stops moving.
  *
- * The time means something only together with phase `sending` of the same row; nothing reads it yet. The send lease
- * that refuses a stop is unchanged (the day-long one of the fence): a stop that landed while the reply is still being
- * handled would let that handling write durable output to a stopped run, so the lease must stay as it is until every
- * durable write of the reply handling is fenced.
+ * The fence of the send starts the time (`keepsSenderAlive`, seam rule 3), so it always belongs to the token that
+ * holds the send; every status change clears it. The dead-sender sweep reads it (run-dead-sender-sweep.ts). The send
+ * lease that refuses a stop is unchanged (the day-long one of the fence).
  */
 export function keepSenderAlive(
   ref: { readonly runId: string; readonly orgId: string; readonly token: string },

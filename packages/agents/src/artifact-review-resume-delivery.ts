@@ -1391,3 +1391,15 @@ export async function sweepPublishDecisionsOnce(): Promise<void> {
     );
   }
 }
+
+/** cinatra#5983: one pass of the dead-sender sweep on this unfenced ~30-second loop, under the loop's system dispatch
+ *  authority: a run whose sender of a person's answer died leaves `running` (run-dead-sender-sweep.ts). */
+export async function sweepDeadSendersOnce(): Promise<void> {
+  const { sweepDeadSenders } = await import("./run-dead-sender-sweep");
+  const s = await sweepDeadSenders({ authorityFor: mintAgentRunExecutionAuthority });
+  if (s.swept > 0) {
+    console.log(
+      `[dead-sender-sweep] swept=${s.swept} failed=${s.failed} handed_final=${s.handedFinal} alive=${s.alive} gone=${s.gone} errors=${s.errors}`,
+    );
+  }
+}
