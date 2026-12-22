@@ -41,6 +41,14 @@ describe("export", () => {
     expect(file.branding).toEqual({ name: "Nordlicht Workspace", markUrl: "https://cdn.example.com/mark.svg" });
   });
 
+  it("carries the favicon and the dark logos, and drops the ones that are empty", () => {
+    const set: OperatorThemeSet = {
+      ...emptyOperatorTheme("retro"),
+      branding: { faviconUrl: "/favicon.svg", darkMarkUrl: "https://cdn.example.com/mark-dark.svg", darkWordmarkUrl: "" },
+    };
+    expect(themeFileOf(set).branding).toEqual({ faviconUrl: "/favicon.svg", darkMarkUrl: "https://cdn.example.com/mark-dark.svg" });
+  });
+
   it("sorts the tokens of each scope and drops empty branding fields, so two exports of one set are equal", () => {
     const set: OperatorThemeSet = {
       ...emptyOperatorTheme("retro"),

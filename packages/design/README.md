@@ -97,7 +97,7 @@ The design source keeps the applied interface tokens in `tokens/ui.json`; its na
 | `chrome.toolbar-3` | `--toolbar-l3` | same | |
 | `accent.logo` | `--brand-mustard` | same | The wordmark mustard. `--warning` carries the same value for status. |
 | `accent.mustard-ink` | `--mustard-ink` | same | |
-| `accent.burgundy` | `--logo-color` | same | Declared in `.cinatra` only. Also `--chart-4`. |
+| `accent.burgundy` | `--logo-color` | same | Declared in `.cinatra` and `.dark`, the same value. Also `--chart-4`. |
 | `accent.red` | `--cinatra-red` | same | |
 | `accent.green` | `--success` | same | Also `--chart-2`. |
 | `accent.rust` | `--extension-accent-rust` | same | An extension accent. Each of the seven accents has three tokens in each pack: the ground (this name), `-foreground` and `-mark`. The retro pack holds the value of the design source; the default pack holds the grey set (cinatra#5613). |

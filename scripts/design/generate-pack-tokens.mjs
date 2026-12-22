@@ -62,16 +62,11 @@ export const GENERATED_PACK = "shadcn-neutral";
 
 /**
  * Retro values that differ from the design system today and that an open
- * change closes (the retro dark toolbar levels and the retro dark radius).
- * Keyed by the first selector of the block, then by token name.
+ * change closes. Keyed by the first selector of the block, then by token
+ * name. Empty: the retro dark toolbar levels and the retro dark radius now
+ * follow the pack (cinatra#6575).
  */
-export const RETRO_PENDING = Object.freeze({
-  ".dark": Object.freeze({
-    "--toolbar-l2": "the application mixes the toolbar into the page; the pack holds the muted ground",
-    "--toolbar-l3": "the application mixes the toolbar into the page; the pack holds the muted ground",
-    "--radius": "the dark block re-declares 0.625rem; the pack holds 0.5rem in both modes",
-  }),
-});
+export const RETRO_PENDING = Object.freeze({});
 
 export const beginMarker = (pack, mode) =>
   `/* BEGIN GENERATED (${pack}, ${mode}) by scripts/design/generate-pack-tokens.mjs: do not edit by hand. */`;

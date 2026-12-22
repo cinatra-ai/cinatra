@@ -5,7 +5,7 @@
     "version": "0.3.0",
     "input": "scripts/design/design-tokens/shadcn-neutral.json",
     "notInTheApplication": {
-      "accent-text, destructive-soft, destructive-text, divider-style, faint, font-heading, font-mono, font-text, highlight, hover, kicker-display, logo-mark, success-soft, table-band, tint-agent-bg, tint-agent-fg, tint-artifact-bg, tint-artifact-fg, tint-connector-bg, tint-connector-fg, tint-skill-bg, tint-skill-fg, warning-soft": "keys of the pack that the application does not declare as tokens today. The contrast floors leave out the pairs that name them (cinatra#5874)."
+      "divider-style, font-heading, font-mono, font-text, highlight, hover, kicker-display, logo-mark, table-band, tint-agent-bg, tint-agent-fg, tint-artifact-bg, tint-artifact-fg, tint-connector-bg, tint-connector-fg, tint-skill-bg, tint-skill-fg": "keys of the pack that the application does not declare as tokens today. No pair of the contrast floors names one of them (cinatra#5874)."
     }
   },
   "tokens": {
@@ -99,6 +99,32 @@
     "--mustard-ink": {
       "kind": "mapped",
       "from": "mustard-ink"
+    },
+    "--faint": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the faint ink; the pack aliases it to the muted ink (shadcn has one secondary ink)"
+    },
+    "--accent-text": {
+      "kind": "derived",
+      "value": "var(--primary)",
+      "rule": "the link ink; the pack aliases it to the action colour"
+    },
+    "--destructive-text": {
+      "kind": "mapped",
+      "from": "destructive-text"
+    },
+    "--destructive-soft": {
+      "kind": "mapped",
+      "from": "destructive-soft"
+    },
+    "--success-soft": {
+      "kind": "mapped",
+      "from": "success-soft"
+    },
+    "--warning-soft": {
+      "kind": "mapped",
+      "from": "warning-soft"
     },
     "--sidebar": {
       "kind": "mapped",
