@@ -510,6 +510,20 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
   const editedVersion = newSnapshot.packageJson.version;
   const editVersionRefusal = proposalVersionRefusal(newSnapshot.packageJson, typeof editedVersion === "string" ? editedVersion : "");
   if (editVersionRefusal) return editVersionRefusal;
+  // cinatra#6310 — a test install the rejection could not remove is removed
+  // now, completing that rejection (as the administrator who decided it), so
+  // the new version is not refused for its own old test install's name.
+  if (testInstallNameOf(cur)) {
+    const removal = cur.decidedBy
+      ? await removeTestCopyOf(cur, cur.decidedBy)
+      : { error: "The test install of the rejected proposal could not be removed: the rejection names no administrator." };
+    if (removal.error) {
+      return {
+        error: `${removal.error} The proposal was not edited; try again, or ask an administrator.`,
+        code: "proposal_test_install_not_removed",
+      };
+    }
+  }
   const allowed = checkAgentCreationLimits({ orgId, authorId: userId });
   if ("code" in allowed) return allowed;
   // Rerun review on the edited snapshot (review-report generation also applies to edit).
@@ -1960,12 +1974,30 @@ async function installTestCopyOf(row: AgentCreationRequestRow, pkg: ProposalPack
   }
   // A test install that is in place is recorded on the row, so the decision removes it.
   if (result.ok || result.recorded) {
-    recordAgentCreationRequestProposalPackage({
+    const kept = recordAgentCreationRequestProposalPackage({
       id: row.id,
       orgId: row.orgId,
       snapshotHash: pkg.snapshotHash,
       proposalPackage: { ...pkg, testInstall: { packageVersion: pkg.packageVersion } },
     });
+    if (!kept) {
+      // The proposal was decided (or changed) while it was installed: the
+      // decision found no test install, so the one just made is removed again,
+      // by its creator, whose personal install it is.
+      let error = "The proposal was decided while its test install was made, so the test install was removed again.";
+      try {
+        const { removeProposalTestCopy } = await import("@/lib/extension-install-batch");
+        const undone = await removeProposalTestCopy({
+          requestId: row.id, packageName: pkg.packageName, orgId: row.orgId, adminUserId: row.authorId,
+          reason: "the proposal was decided while it was installed",
+        });
+        if (!undone.ok) error = `The proposal was decided while its test install was made, and it could not be removed: ${undone.error}`;
+      } catch (err) {
+        error = `The proposal was decided while its test install was made, and it could not be removed: ${err instanceof Error ? err.message : String(err)}`;
+      }
+      console.warn(`[agent_creation_request] request '${row.id}':`, error);
+      return { installed: false, error };
+    }
   }
   if (!result.ok) {
     console.warn(`[agent_creation_request] test install of request '${row.id}' failed:`, result.error);

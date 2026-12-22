@@ -324,6 +324,20 @@ describe("agent proposals: the private test install (cinatra#6310)", () => {
     );
   });
 
+  it("a test install made while the proposal was decided is removed again by its creator (the row's recording lost)", async () => {
+    storeMock.createAgentCreationRequest.mockReturnValue({ ...PROPOSED_ROW });
+    // The build's own recording wins; the test install's recording finds the row decided.
+    storeMock.recordAgentCreationRequestProposalPackage.mockImplementation(((input: { proposalPackage: { testInstall?: unknown } | null }) =>
+      !input.proposalPackage?.testInstall) as never);
+    const out = (await handleAgentCreationRequestPropose(
+      req("agent_creation_request_propose", SAMPLE_INPUT, NON_ADMIN),
+    )) as { structuredContent: { testInstall?: { installed: boolean; error?: string } } };
+    expect(testInstallMock.removeProposalTestCopy).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: "req-1", packageName: "@instance-ns/test-agent", orgId: "org-1", adminUserId: "user-author" }),
+    );
+    expect(out.structuredContent.testInstall).toMatchObject({ installed: false, error: expect.stringMatching(/decided while/) });
+  });
+
   it("a proposal that could not be built is not installed for a test", async () => {
     storeMock.createAgentCreationRequest.mockReturnValue({ ...PROPOSED_ROW });
     publisherMock.publishAgentPackageFromGitDir.mockRejectedValueOnce(new Error("publishAgentPackageFromGitDir: compile failed"));
@@ -347,6 +361,50 @@ describe("agent proposals: the private test install (cinatra#6310)", () => {
       expect.objectContaining({ requestId: "req-1", creatorId: "user-author", packageName: "@instance-ns/test-agent", packageVersion: "0.2.0" }),
     );
     expect(out.structuredContent.testInstall).toEqual({ installed: true, packageName: "@instance-ns/test-agent", packageVersion: "0.2.0" });
+  });
+
+  it("an edit after a failed removal first removes the old test install, as the administrator who rejected it", async () => {
+    storeMock.readAgentCreationRequestById.mockReturnValue({
+      ...PROPOSED_ROW, status: "rejected", decidedBy: "user-admin", publishResult: TESTED_PACKAGE,
+    });
+    // The old test install is still in place: its template holds the published name,
+    // so building the new version would be refused as a name collision.
+    storeReadMock.templateRowsByPackageName.set("@instance-ns/test-agent", { id: "tmpl-test", orgId: "org-1" });
+    const order: string[] = [];
+    testInstallMock.removeProposalTestCopy.mockImplementation(async () => {
+      order.push("remove-old-test-install");
+      storeReadMock.templateRowsByPackageName.delete("@instance-ns/test-agent");
+      return { ok: true, removed: true };
+    });
+    storeMock.editRejectedRequest.mockImplementation(() => {
+      order.push("edit");
+      return { ...PROPOSED_ROW, packageVersion: "0.2.0", proposalSnapshot: { ...SAMPLE_INPUT, packageJson: { name: "@test/test-agent", version: "0.2.0" } } };
+    });
+    testInstallMock.installProposalTestCopy.mockResolvedValue({ ok: true, templateId: "tmpl-test", packageVersion: "0.2.0" });
+    const out = (await handleAgentCreationRequestEdit(
+      req("agent_creation_request_edit", { id: "req-1", packageVersion: "0.2.0" }, NON_ADMIN),
+    )) as { error?: string; code?: string };
+    expect(out.error).toBeUndefined();
+    expect(testInstallMock.removeProposalTestCopy).toHaveBeenCalledWith({
+      requestId: "req-1", packageName: "@instance-ns/test-agent", orgId: "org-1", adminUserId: "user-admin",
+    });
+    expect(order).toEqual(["remove-old-test-install", "edit"]);
+    expect((out as { structuredContent?: { buildError?: unknown } }).structuredContent?.buildError).toBeUndefined();
+    expect(publisherMock.publishAgentPackageFromGitDir).toHaveBeenCalled();
+  });
+
+  it("an edit whose old test install still cannot be removed is refused plainly, not as a name collision", async () => {
+    storeMock.readAgentCreationRequestById.mockReturnValue({
+      ...PROPOSED_ROW, status: "rejected", decidedBy: "user-admin", publishResult: TESTED_PACKAGE,
+    });
+    testInstallMock.removeProposalTestCopy.mockResolvedValue({ ok: false, error: "the removal failed" });
+    const out = (await handleAgentCreationRequestEdit(
+      req("agent_creation_request_edit", { id: "req-1", packageVersion: "0.2.0" }, NON_ADMIN),
+    )) as { error?: string; code?: string };
+    expect(out.code).toBe("proposal_test_install_not_removed");
+    expect(out.error).toMatch(/the removal failed/);
+    expect(storeMock.editRejectedRequest).not.toHaveBeenCalled();
+    expect(publisherMock.publishAgentPackageFromGitDir).not.toHaveBeenCalled();
   });
 
   it("a rejection removes the test install, as the rejecting administrator", async () => {

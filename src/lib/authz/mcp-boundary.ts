@@ -424,6 +424,18 @@ function admittedToDelegatedChat(req: McpBoundaryRequest, packageName: string): 
   return evaluateDelegatedChatAdmission(planned, snapshot).allowed;
 }
 
+/**
+ * cinatra#6310: whether a call may write to an outside system, read from the
+ * existing markings: an extension's tool (or a declared passthrough step) and a
+ * connector-instance tool may, unless its class is `read` or `list` (an
+ * extension tool gets `read` only when it is marked read-only). Core's own
+ * tools act inside the instance; its outward ones are the outward-effect set.
+ */
+export function mayWriteOutside(classification: PrimitiveClassification, extensionTool: boolean): boolean {
+  if (classification.action === "read" || classification.action === "list") return false;
+  return extensionTool || classification.resourceType === "connector_instance";
+}
+
 async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boolean): Promise<McpBoundaryDecision> {
   let classification = lookupPrimitiveClassification(req.primitiveName);
 
@@ -501,6 +513,36 @@ async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boole
       reason: RECORDED_DECISION_REQUIRED_REASON,
     });
     return { allowed: false, reason: RECORDED_DECISION_REQUIRED_REASON, shouldBlock: true };
+  }
+
+  // cinatra#6310: a run of the private test install of an agent proposal writes
+  // nothing outside without a person's release. A call that may write to an
+  // outside system (an extension's tool or a connector-instance tool that is not
+  // marked read-only) is refused unless it is the guarded outward run action a
+  // person released on the publish card. Fail-closed: an unreadable run refuses.
+  if (!outwardAdmitted && req.ctx?.runId && mayWriteOutside(classification, extensionClassificationPackage !== undefined || req.declaredPassthroughStep === true)) {
+    let testRun = true;
+    try {
+      const { runIsProposalTestInstall } = await import("@/lib/extension-trust-config");
+      testRun = await runIsProposalTestInstall(req.ctx.runId);
+    } catch {
+      testRun = true;
+    }
+    if (testRun) {
+      const { PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED, PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED_SENTENCE } = await import(
+        "@/lib/extension-trust-config"
+      );
+      await audit(req, classification.resourceType, "denied", {
+        mode: "enforced",
+        boundary: req.delegatedRestricted ? "delegated_chat_token" : "mcp_handler_dispatch",
+        reason: PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED,
+      });
+      return {
+        allowed: false,
+        reason: `${PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED}: ${PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED_SENTENCE}`,
+        shouldBlock: true,
+      };
+    }
   }
 
   // ── W4 (#1053): cannot-express surfaces under agent-run OBO ───────────────

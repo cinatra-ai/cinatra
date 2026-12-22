@@ -57,6 +57,7 @@ import * as augmentModule from "../inventory-augment";
 import * as carveOutModule from "../carve-out";
 import * as extensionRegistryModule from "@/lib/extension-mcp-registry";
 import * as boundary from "../mcp-boundary";
+import * as trustConfig from "@/lib/extension-trust-config";
 import inventory from "@/lib/authz/__generated__/inventory.json";
 
 // The boot loader's two lifecycle reads answer "every bundled record is live",
@@ -225,6 +226,8 @@ describe("outward-effect tools on an agent run's frame", () => {
     classificationOverride = undefined;
     const realLookup = augmentModule.lookupPrimitiveClassification;
     auditSpy = vi.spyOn(auditModule, "logAuditEvent").mockResolvedValue(undefined);
+    // cinatra#6310: these runs are not the private test install of a proposal.
+    vi.spyOn(trustConfig, "runIsProposalTestInstall").mockResolvedValue(false);
     classificationSpy = vi
       .spyOn(augmentModule, "lookupPrimitiveClassification")
       .mockImplementation((name: string) => {

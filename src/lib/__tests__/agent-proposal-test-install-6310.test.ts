@@ -39,12 +39,23 @@ vi.mock("@/lib/verdaccio-config", () => ({
 vi.mock("@/lib/instance-identity-store", () => ({
   readInstanceIdentity: () => ({ instanceNamespace: "fixture-ns" }),
 }));
+// The run and template reads `runIsProposalTestInstall` makes.
+const runs = vi.hoisted(() => ({
+  templateOfRun: new Map<string, string>(),
+  templates: new Map<string, { id: string; packageName: string | null }>(),
+}));
+vi.mock("@cinatra-ai/agents/store", () => ({
+  readRunScopeRef: async (runId: string) =>
+    runs.templateOfRun.has(runId) ? { id: runId, templateId: runs.templateOfRun.get(runId), orgId: "org-lantern", runBy: "user-admin" } : null,
+  readAgentTemplateById: async (id: string) => runs.templates.get(id) ?? null,
+}));
 
 import {
   instanceLocalRegistryWithProposalTest,
   proposalTestInstallAdmits,
   proposalTestInstallAdmitsAdministrators,
   readProposalTestInstall,
+  runIsProposalTestInstall,
   withProposalTestInstallAdmission,
   withProposalTestInstallTrust,
   withProposalTestInstallVersion,
@@ -63,14 +74,15 @@ const INPUT = {
   integrity: SRI,
 };
 
-type Row = { status: string; ownerLevel?: string | null; ownerId?: string | null };
+type Row = { status: string; ownerLevel?: string | null; ownerId?: string | null; organizationId?: string | null; version?: string };
 
 function fakeRoad() {
   const rows: Row[] = [];
   const templates = new Map<string, { id: string; orgId: string | null }>();
-  const seen: { admittedDuringInstall: boolean[]; installs: Array<Record<string, unknown>> } = {
+  const seen: { admittedDuringInstall: boolean[]; installs: Array<Record<string, unknown>>; locked: number } = {
     admittedDuringInstall: [],
     installs: [],
+    locked: 0,
   };
   const deps = {
     install: vi.fn(async (input: Record<string, unknown>) => {
@@ -79,18 +91,29 @@ function fakeRoad() {
       seen.admittedDuringInstall.push(
         await proposalTestInstallAdmits({ packageName: PKG, version: String(input.version), integrity: SRI }),
       );
-      const own = input.rowOwnership as { ownerLevel: string; ownerId: string };
-      rows.splice(0, rows.length, { status: "active", ownerLevel: own.ownerLevel, ownerId: own.ownerId });
+      const own = input.rowOwnership as { ownerLevel: string; ownerId: string; organizationId: string };
+      rows.splice(0, rows.length, {
+        status: "active", ownerLevel: own.ownerLevel, ownerId: own.ownerId, organizationId: own.organizationId,
+        version: String(input.version),
+      });
       templates.set(PKG, { id: "tmpl-test", orgId: "org-lantern" });
     }),
     liveRows: vi.fn(async () => rows),
     readTemplate: vi.fn(async (name: string) => templates.get(name) ?? null),
     markDraft: vi.fn(async () => undefined),
     setOwnerAccess: vi.fn(async () => undefined),
-    forceDelete: vi.fn(async () => {
+    forceDelete: vi.fn(async (_name: string, _version: string, _actor: Record<string, unknown>, _reason?: string) => {
       rows.splice(0, rows.length);
       templates.delete(PKG);
     }),
+    lock: async <T,>(_name: string, fn: () => Promise<T>): Promise<T> => {
+      seen.locked += 1;
+      try {
+        return await fn();
+      } finally {
+        seen.locked -= 1;
+      }
+    },
   };
   return { deps, rows, templates, seen };
 }
@@ -226,10 +249,82 @@ describe("the private test install (cinatra#6310)", () => {
     expect(removed).toEqual({ ok: true, removed: true });
     expect(road.deps.forceDelete).toHaveBeenCalledWith(PKG, "0.1.0", {
       actorType: "human", source: "ui", userId: "user-admin", orgId: "org-lantern", platformRole: "platform_admin",
-    });
+    }, undefined);
     expect(road.rows).toEqual([]);
     expect(road.templates.has(PKG)).toBe(false);
     expect(await readProposalTestInstall(PKG)).toBeNull();
+  });
+
+  it("removes nothing when the package is installed otherwise than as this test install, under the package lock, and says why", async () => {
+    for (const other of [
+      { status: "active", ownerLevel: "organization", ownerId: "org-lantern", organizationId: "org-lantern", version: "0.1.0" },
+      { status: "active", ownerLevel: "user", ownerId: "user-quill", organizationId: "org-lantern", version: "0.9.0" },
+      { status: "active", ownerLevel: "user", ownerId: "user-other", organizationId: "org-lantern", version: "0.1.0" },
+    ]) {
+      metadata.clear();
+      const road = fakeRoad();
+      await installProposalTestCopy(INPUT, road.deps);
+      road.rows.push(other);
+      let lockedDuringCheck = 0;
+      road.deps.liveRows.mockImplementation(async () => {
+        lockedDuringCheck = road.seen.locked;
+        return road.rows;
+      });
+      const result = await removeProposalTestCopy(
+        { requestId: "req-1", packageName: PKG, orgId: "org-lantern", adminUserId: "user-admin" },
+        road.deps,
+      );
+      expect(result).toMatchObject({ ok: true, removed: false, reason: expect.stringMatching(/nothing was removed/) });
+      expect(lockedDuringCheck).toBe(1);
+      expect(road.deps.forceDelete).not.toHaveBeenCalled();
+      expect(road.rows).toHaveLength(2);
+      expect(await readProposalTestInstall(PKG)).toBeNull();
+    }
+  });
+
+  it("removes nothing when another agent template holds the name", async () => {
+    const road = fakeRoad();
+    await installProposalTestCopy(INPUT, road.deps);
+    road.templates.set(PKG, { id: "tmpl-other", orgId: "org-lantern" });
+    const result = await removeProposalTestCopy(
+      { requestId: "req-1", packageName: PKG, orgId: "org-lantern", adminUserId: "user-admin" },
+      road.deps,
+    );
+    expect(result).toMatchObject({ ok: true, removed: false });
+    expect(road.deps.forceDelete).not.toHaveBeenCalled();
+  });
+
+  it("an install whose agent cannot be read afterwards is removed again by its creator, and leaves no record", async () => {
+    const road = fakeRoad();
+    road.deps.readTemplate.mockRejectedValueOnce(new Error("the template read failed"));
+    const result = await installProposalTestCopy(INPUT, road.deps);
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/could not be read/) });
+    expect(road.deps.forceDelete).toHaveBeenCalledWith(
+      PKG, "0.1.0", expect.objectContaining({ userId: "user-quill" }), expect.stringMatching(/could not be read/),
+    );
+    expect(road.rows).toEqual([]);
+    expect(await readProposalTestInstall(PKG)).toBeNull();
+  });
+
+  it("an install whose final record cannot be written stays described by the record written before it", async () => {
+    const road = fakeRoad();
+    const { writeMetadataValueToDatabase } = await import("@/lib/database");
+    let writes = 0;
+    vi.mocked(writeMetadataValueToDatabase).mockImplementation((k: string, v: unknown) => {
+      writes += 1;
+      if (writes === 2) throw new Error("the metadata write failed");
+      metadata.set(k, v);
+    });
+    const result = await installProposalTestCopy(INPUT, road.deps);
+    vi.mocked(writeMetadataValueToDatabase).mockImplementation((k: string, v: unknown) => {
+      metadata.set(k, v);
+    });
+    expect(result).toMatchObject({ ok: false, recorded: true });
+    expect(await readProposalTestInstall(PKG)).toMatchObject({ requestId: "req-1", packageVersion: "0.1.0", templateId: "" });
+    // The decision still finds and removes exactly this install.
+    expect(await removeProposalTestCopy({ requestId: "req-1", packageName: PKG, orgId: "org-lantern", adminUserId: "user-admin" }, road.deps))
+      .toEqual({ ok: true, removed: true });
+    expect(road.rows).toEqual([]);
   });
 
   it("removes nothing for another request, another organization, or no test install", async () => {
@@ -254,13 +349,29 @@ describe("the approval and the name its test install holds (cinatra#6310)", () =
     expect(await proposalTestCopyHoldsName({ requestId: "req-1", packageName: PKG, orgId: "org-lantern" }, road.deps)).toBe(true);
     expect(await proposalTestCopyHoldsName({ requestId: "req-other", packageName: PKG, orgId: "org-lantern" }, road.deps)).toBe(false);
     // A row of the package that is not personal to the creator: the name is taken otherwise.
-    road.rows.push({ status: "active", ownerLevel: "organization", ownerId: "org-lantern" });
+    road.rows.push({ status: "active", ownerLevel: "organization", ownerId: "org-lantern", organizationId: "org-lantern", version: "0.1.0" });
     expect(await proposalTestCopyHoldsName({ requestId: "req-1", packageName: PKG, orgId: "org-lantern" }, road.deps)).toBe(false);
   });
 
   it("no test install, no holding", async () => {
     const road = fakeRoad();
     expect(await proposalTestCopyHoldsName({ requestId: "req-1", packageName: PKG, orgId: "org-lantern" }, road.deps)).toBe(false);
+  });
+});
+
+describe("which run is a run of a test install (cinatra#6310)", () => {
+  it("is a run whose template the record of a test install names, and no other", async () => {
+    const road = fakeRoad();
+    await installProposalTestCopy(INPUT, road.deps);
+    runs.templates.set("tmpl-test", { id: "tmpl-test", packageName: PKG });
+    runs.templates.set("tmpl-approved", { id: "tmpl-approved", packageName: "@fixture-ns/other-agent" });
+    runs.templateOfRun.set("run-test", "tmpl-test");
+    runs.templateOfRun.set("run-other", "tmpl-approved");
+    expect(await runIsProposalTestInstall("run-test")).toBe(true);
+    expect(await runIsProposalTestInstall("run-other")).toBe(false);
+    expect(await runIsProposalTestInstall("run-missing")).toBe(false);
+    await removeProposalTestCopy({ requestId: "req-1", packageName: PKG, orgId: "org-lantern", adminUserId: "user-admin" }, road.deps);
+    expect(await runIsProposalTestInstall("run-test")).toBe(false);
   });
 });
 

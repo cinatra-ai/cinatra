@@ -430,8 +430,11 @@ function recordKey(packageName: string): string {
 function isRecord(value: unknown): value is ProposalTestInstallRecord {
   if (!value || typeof value !== "object") return false;
   const v = value as Record<string, unknown>;
-  return ["requestId", "orgId", "creatorId", "packageName", "packageVersion", "templateId", "installedAt"].every(
-    (k) => typeof v[k] === "string" && (v[k] as string).length > 0,
+  // `templateId` is "" while the install runs (the record is written before it).
+  return (
+    ["requestId", "orgId", "creatorId", "packageName", "packageVersion", "installedAt"].every(
+      (k) => typeof v[k] === "string" && (v[k] as string).length > 0,
+    ) && typeof v.templateId === "string"
   );
 }
 
@@ -478,4 +481,40 @@ export async function proposalTestInstallAdmitsAdministrators(template: {
   } catch {
     return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#6310 — a run of a private test install writes nothing outside
+// without a person's release (maintainer decision of 2026-12-18): a test on
+// real data sends or publishes nothing without a click. The only outward road
+// such a run keeps is a declared publishing step behind the publish card (the
+// guarded outward run action, which consumes the person's recorded release).
+// Every other call that may write to an outside system is refused, and a
+// standing "do not confirm" or "do not ask me again" consent never applies to
+// such a run: whoever reads such a consent asks `runIsProposalTestInstall`
+// first and refuses instead. When a confirmation card for calls outside a
+// publishing step exists, it may hold such a call for a person instead of
+// refusing it; the consent rule stays.
+// ---------------------------------------------------------------------------
+
+/** The code and the plain sentence a refused outward call of a test-install run is answered with. */
+export const PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED = "proposal_test_install_outward_refused";
+export const PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED_SENTENCE =
+  "This agent is a proposal installed only for a test, so it may not write to an outside system here; " +
+  "only a publishing step that a person releases on the publish card may write outside.";
+
+/**
+ * Whether the run runs the private test install of a proposal (its template is
+ * the one the record of a test install names). Throws when the run or its
+ * template cannot be read: the callers refuse then (fail-closed).
+ */
+export async function runIsProposalTestInstall(runId: string): Promise<boolean> {
+  const { readRunScopeRef, readAgentTemplateById } = await import("@cinatra-ai/agents/store");
+  const ref = await readRunScopeRef(runId);
+  if (!ref) return false;
+  const template = await readAgentTemplateById(ref.templateId);
+  if (!template?.packageName) return false;
+  const record = await readProposalTestInstall(template.packageName);
+  // A record still without its template (the install is in flight) counts too (fail-closed).
+  return !!record && (record.templateId === template.id || record.templateId === "");
 }
