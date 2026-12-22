@@ -134,7 +134,7 @@ import {
 // are not synced. No-ops when the pin is inactive.
 import { preflightAgentCreation, type AgentCreationPreflightResult } from "../preflight-agent-creation";
 import { refuseIfCreationPreflightFails } from "../run-start-creation-preflight";
-import { roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
+import { resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
 // packageName alias resolver for agent_run.
 import { aliasPackageNameToCanonicalScope } from "../package-name-alias";
@@ -263,7 +263,7 @@ import { assertProjectReadAccess } from "@/lib/sealed-room";
 // `agent_run_move_with_outputs` cascade.
 import { assertProjectWritable } from "@/lib/project-writable";
 import { runResourceProjectMove, runAgentRunMoveWithOutputs } from "@/lib/resource-project-move";
-import { getAuthSession, isPlatformAdmin, resolveActorGrantsForUserInOrg, resolveOrgRoleForUser } from "@/lib/auth-session";
+import { getAuthSession, isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
 // cinatra#1939 wave 2: run_stop threads the FORWARDED FRAME authority (§2e —
 // chat/session SESSION auth, or agent_run OBO RUN auth self-bound to its own
 // run); resume grounds on the RESUMING PRINCIPAL (§2d D-OBO-RESUME), minting a
@@ -782,38 +782,6 @@ async function readAgentTemplateTrustedUserIds(
     // Fail closed: no extra trusted parties.
   }
   return [...ids];
-}
-
-/**
- * The caller's standing for the start check, read from the store for the
- * ACTOR'S OWN user id in the run's organization. Never the cookie session: on a
- * same-origin frame that may belong to another signed-in person, and a model
- * envelope carries no memberships. An actor without a user id, or a failed
- * read, has no team or project memberships (fail closed).
- */
-async function resolveStartProbeRoleHints(
-  actor: PrimitiveActorContext,
-  organizationId: string,
-): Promise<ActorRoleHints> {
-  const standing: ActorRoleHints = {
-    platformRole: actor.platformRole === "platform_admin" ? "platform_admin" : "member",
-    actorOrganizationId: organizationId,
-    teamIds: [],
-    projectGrants: [],
-  };
-  if (!actor.userId) return standing;
-  try {
-    const grants = await resolveActorGrantsForUserInOrg(actor.userId, organizationId);
-    return {
-      ...standing,
-      teamIds: grants.teamIds,
-      projectGrants: grants.projectGrants,
-      ...(grants.teamRoles ? { teamRoles: grants.teamRoles } : {}),
-      ...(grants.orgRole ? { orgRole: grants.orgRole } : {}),
-    };
-  } catch {
-    return standing;
-  }
 }
 
 async function handleAgentBuilderRun(
