@@ -123,8 +123,8 @@ test("findLeaks does NOT flag a `export *` from a NON host-bus module", () => {
   assert.deepEqual(leaks, []);
 });
 
-test("HOST_BUS_CONTRACT_MODULES enumerates the 8 modules that define fenced constants", () => {
-  assert.equal(HOST_BUS_CONTRACT_MODULES.length, 8);
+test("HOST_BUS_CONTRACT_MODULES enumerates the 6 modules that define fenced constants", () => {
+  assert.equal(HOST_BUS_CONTRACT_MODULES.length, 6);
 });
 
 // ---------------------------------------------------------------------------

@@ -84,8 +84,6 @@ export const HOST_BUS_CONTRACT_MODULES = Object.freeze([
   "email-sender-identities-contract",
   "appointment-schedules-contract",
   "nango-system-contract",
-  "connection-service-setup-contract",
-  "sign-in-client-contract",
 ]);
 
 // Extract the set of identifiers exported as VALUES from `source`:

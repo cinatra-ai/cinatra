@@ -44,6 +44,8 @@ export {
   LLM_PROVIDER_SURFACE_CAPABILITY,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
+  CONNECTION_SERVICE_SETUP_CAPABILITY,
+  SIGN_IN_CLIENT_CAPABILITY,
 } from "./host-connector-services-contract";
 
 export { CHAT_USER_CONTEXT_CAPABILITY_ID } from "./chat-user-context-contract";
@@ -51,5 +53,3 @@ export { CRM_LIST_READER_CAPABILITY_ID } from "./crm-list-reader-contract";
 export { EMAIL_SENDER_IDENTITIES_CAPABILITY_ID } from "./email-sender-identities-contract";
 export { APPOINTMENT_SCHEDULES_CAPABILITY_ID } from "./appointment-schedules-contract";
 export { NANGO_SYSTEM_CAPABILITY } from "./nango-system-contract";
-export { CONNECTION_SERVICE_SETUP_CAPABILITY } from "./connection-service-setup-contract";
-export { SIGN_IN_CLIENT_CAPABILITY } from "./sign-in-client-contract";
