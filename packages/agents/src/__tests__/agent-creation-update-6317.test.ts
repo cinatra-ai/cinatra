@@ -31,13 +31,22 @@ vi.mock("@/lib/authz/audit", () => ({ logAuditEventStrict: vi.fn(async () => ({ 
 vi.mock("@/lib/database", () => ({
   readConnectorConfigFromDatabase: vi.fn(() => ({ allowSelfApproval: false })),
   writeConnectorConfigToDatabase: vi.fn(),
-  readMetadataValueFromDatabase: vi.fn((_k: string, d: unknown) => d),
+  // A retry of an approved request applies the access its approval recorded (cinatra#6315): this file
+  // tests other refusals of the retry, so every request has an approved access scope on record.
+  readMetadataValueFromDatabase: vi.fn((k: string, d: unknown) =>
+    k.startsWith("agent_creation_approved_access:") ? { level: "organization", id: "org-1" } : d),
   writeMetadataValueToDatabase: vi.fn(),
   getPostgresConnectionString: vi.fn(() => "postgres://test"),
   ensurePostgresSchema: vi.fn(),
   postgresSchema: "cinatra_test",
   isAgentCreationPinActive: vi.fn(() => false),
   runPostgresQueriesSync: vi.fn(() => [{ rows: [] }]),
+}));
+// The recorded access is checked and written by the real module in its own test; here both steps pass.
+vi.mock("../agent-approval-access", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agent-approval-access")>()),
+  agentApprovalAccessTargetRefusal: vi.fn(async () => null),
+  applyAgentApprovalAccess: vi.fn(async () => null),
 }));
 vi.mock("@/lib/better-auth-db", () => ({
   countOtherPlatformAdmins: vi.fn(async () => 1),
