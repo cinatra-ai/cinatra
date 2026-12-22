@@ -1,4 +1,4 @@
-// red-first-expect: agent.json not found
+// red-first-expect: instead of rejecting
 import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
 /**
  * cinatra#2044 GAP 2, hop 2 of 2 — `importAgentTemplateCore` must compile the
@@ -307,22 +307,21 @@ describe("cinatra#2044 GAP 2 — importAgentTemplateCore compiles cinatra.lifecy
     // compile reads its package identity only from a readable sibling manifest
     // (the honest compile mock above), so such an archive has no name, never
     // resolves an existing row and so can never wipe a real declaration off it.
-    // The fresh create it takes carries the declaration as `undefined` (no
-    // manifest read), never as the explicit `null` of a "declares no block".
+    // cinatra#6311: an archive with no package name is refused; no row is written.
     readTemplate.mockResolvedValue({ id: "tpl-existing" });
     const files = [
       { name: "cinatra/oas.json", content: OAS },
       { name: "manifest.json", content: JSON.stringify({ version: 1 }) },
       { name: "package.json", content: "{ not json" },
     ];
-    await importAgentTemplateCore(createZipBuffer(files).toString("base64"), undefined, {
-      redirect: false,
-      status: "published",
-    });
+    await expect(
+      importAgentTemplateCore(createZipBuffer(files).toString("base64"), undefined, {
+        redirect: false,
+        status: "published",
+      }),
+    ).rejects.toThrow(/declares no package name/);
     expect(updateTemplate).not.toHaveBeenCalled();
-    expect(createTemplate).toHaveBeenCalledTimes(1);
-    expect(Object.prototype.hasOwnProperty.call(createInput(), "lifecycleConfig")).toBe(true);
-    expect(createInput().lifecycleConfig).toBeUndefined();
+    expect(createTemplate).not.toHaveBeenCalled();
   });
 });
 
@@ -405,13 +404,14 @@ describe("cinatra#4264 A1b — the import revalidates a retained regenerate list
     lifecycleConfig: JSON.stringify({ repairCapable: true, regenerate }),
   });
 
-  it("manifest-less ZIP: no package identity, so the stored row is never matched or written (a fresh row)", async () => {
+  it("manifest-less ZIP: no package identity, so the stored row is never matched or written (refused)", async () => {
     // Review 2 note: the archive carries no name and the compile reads none,
     // so no existing row is kept; the stored list cannot outlive anything.
+    // cinatra#6311: such an archive is refused; no row is written.
     readTemplate.mockResolvedValue(row(STALE) as never);
-    await importZip({ pkg: false, oas: GEMINI });
+    await expect(importZip({ pkg: false, oas: GEMINI })).rejects.toThrow(/declares no package name/);
     expect(updateTemplate).not.toHaveBeenCalled();
-    expect(createTemplate).toHaveBeenCalledTimes(1);
+    expect(createTemplate).not.toHaveBeenCalled();
   });
 
   it("none (non-authoritative synthesis, the ensure/version-bump road): the same stale list REFUSES", async () => {
@@ -433,12 +433,14 @@ describe("cinatra#4264 A1b — the import revalidates a retained regenerate list
       { name: "manifest.json", content: JSON.stringify({ version: 1 }) },
       { name: "package.json", content: "{ not json" },
     ];
-    await importAgentTemplateCore(createZipBuffer(files).toString("base64"), undefined, {
-      redirect: false,
-      status: "published",
-    });
+    await expect(
+      importAgentTemplateCore(createZipBuffer(files).toString("base64"), undefined, {
+        redirect: false,
+        status: "published",
+      }),
+    ).rejects.toThrow(/declares no package name/);
     expect(updateTemplate).not.toHaveBeenCalled();
-    expect(createTemplate).toHaveBeenCalledTimes(1);
+    expect(createTemplate).not.toHaveBeenCalled();
   });
 
   it("none: a stored list the new flow still honours is KEPT (the column is left unchanged)", async () => {

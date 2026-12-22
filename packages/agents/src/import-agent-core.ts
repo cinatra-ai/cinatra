@@ -481,13 +481,17 @@ export async function importAgentTemplateCore(
     // down still calls the resolver and still degrades to a warning — that is
     // best-effort package-coordinate METADATA, and nothing about the install
     // reads through it.
-    if (requireRuntimeMount && !effectivePackageName) {
-      // Inert refusal: nothing has been written yet, and a package with no
-      // `@vendor/slug` name has no mount path the runtime could ever read.
+    if (!effectivePackageName) {
+      // Inert refusal: nothing has been written yet. cinatra#6311 — no agent
+      // row is written without a package, on every caller: an archive with no
+      // `@vendor/slug` name has no package identity, no mount path the runtime
+      // could ever read, and no export (`agent_export` refuses a template
+      // without a package). Every product caller names one: the boot loaders
+      // synthesize or require it; only a supplied archive can lack it.
       throw new Error(
-        "[importAgentTemplateCore] this archive declares no package name, so it could not be " +
-          "materialized under the agent runtime mount and the runtime could never mount it. Add a " +
-          "`package.json` carrying a scoped `@vendor/slug` name to the archive and upload it again.",
+        "[importAgentTemplateCore] this archive declares no package name, so no agent is " +
+          "written: an agent is always a package. Add a `package.json` carrying a scoped " +
+          "`@vendor/slug` name to the archive and upload it again.",
       );
     }
 
@@ -671,7 +675,7 @@ export async function importAgentTemplateCore(
       outputSchema: (compiled.outputSchema ?? undefined) as CreateAgentTemplateInput["outputSchema"] | undefined,
       approvalPolicy: compiled.approvalPolicy as CreateAgentTemplateInput["approvalPolicy"],
       taskSpec: effectivePrompt ?? undefined,
-      packageName: effectivePackageName ?? undefined,
+      packageName: effectivePackageName,
       packageVersion: effectivePackageVersion ?? undefined,
       hitlScreens: compiled.hitlScreens,
       // Thread the import actor's userId so the new
