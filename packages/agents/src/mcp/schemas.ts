@@ -6,7 +6,9 @@ import { z } from "zod";
 import { RUN_START_REPLY_RULE } from "../run-status";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "../wayflow-url";
 
-export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny };
+// `outward`: the tool states that it does not act outward (cinatra#6423); copied
+// into its registration as it stands.
+export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: "none" };
 
 export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_compile": {
