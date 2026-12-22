@@ -166,6 +166,16 @@
      that tint's own value text would not clear the contrast floor. Consumed as
      `text-mustard-ink` through the @theme inline binding in theme.css. */
   --mustard-ink: #7a5a1f;
+  /* The pack's status text and soft grounds (cinatra#5874): the faint ink,
+     the link ink, the red text and the three soft status grounds. No
+     component reads them yet; the contrast floors measure their pairs. The
+     retro pack writes the soft grounds as its sunk ground. */
+  --faint: #5a6477;
+  --accent-text: #364e81;
+  --destructive-text: var(--cinatra-red);
+  --destructive-soft: var(--surface-muted);
+  --success-soft: var(--surface-muted);
+  --warning-soft: var(--surface-muted);
   --border: rgba(21, 33, 58, 0.14);
   /* Control chrome (cinatra#3107) — a control BOUNDARY is its own line token,
      held at or above the 3:1 non-text contrast floor against the grounds a
@@ -369,6 +379,16 @@
      family as the dark `--warning` above, held above it so a glyph reads
      against the tint the glyph sits on. */
   --mustard-ink: oklch(0.84 0.11 78);
+  /* The pack's status text and soft grounds (cinatra#5874): the faint ink,
+     the link ink, the red text and the three soft status grounds. No
+     component reads them yet; the contrast floors measure their pairs. The
+     retro pack writes the soft grounds as its sunk ground. */
+  --faint: oklch(0.704 0.04 256.788);
+  --accent-text: oklch(0.929 0.013 255.508);
+  --destructive-text: var(--cinatra-red);
+  --destructive-soft: var(--surface-muted);
+  --success-soft: var(--surface-muted);
+  --warning-soft: var(--surface-muted);
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
@@ -462,6 +482,15 @@
   --warning: oklch(0.666 0.179 58.318);
   --warning-foreground: oklch(1 0 0);
   --mustard-ink: oklch(0.555 0.163 48.998);
+  /* The pack's status text and soft grounds (cinatra#5874). The faint ink
+     reads the muted ink and the link ink reads the action colour, as the
+     pack aliases them; the soft grounds are the Tailwind 50 and 950 stops. */
+  --faint: var(--muted-foreground);
+  --accent-text: var(--primary);
+  --destructive-text: oklch(0.577 0.245 27.325);
+  --destructive-soft: oklch(0.971 0.013 17.38);
+  --success-soft: oklch(0.982 0.018 155.826);
+  --warning-soft: oklch(0.987 0.022 95.277);
   --sidebar: oklch(0.985 0 0);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: oklch(0.985 0 0);
@@ -581,6 +610,15 @@
   --warning: oklch(0.666 0.179 58.318);
   --warning-foreground: oklch(1 0 0);
   --mustard-ink: oklch(0.879 0.169 91.605);
+  /* The pack's status text and soft grounds (cinatra#5874). The faint ink
+     reads the muted ink and the link ink reads the action colour, as the
+     pack aliases them; the soft grounds are the Tailwind 50 and 950 stops. */
+  --faint: var(--muted-foreground);
+  --accent-text: var(--primary);
+  --destructive-text: oklch(0.704 0.191 22.216);
+  --destructive-soft: oklch(0.258 0.092 26.042);
+  --success-soft: oklch(0.266 0.065 152.934);
+  --warning-soft: oklch(0.279 0.077 45.635);
   --sidebar: oklch(0.205 0 0);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: #0b1620;
