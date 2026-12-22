@@ -156,11 +156,13 @@ describe("specs/app-components.html#Skeleton: the default bars have 4px corners"
     expect(renderSkeleton().className).toContain("rounded-2xl");
     expect(retroRemap("skeleton", "rounded-2xl")).toBe("border-radius: 4px;");
   });
-  it("distinguishes the old palette-dependent medium radius", () => {
+  it("reads the medium step from the one radius base of both retro palettes", () => {
+    // The dark palette declared 0.625rem once, so this step read 8px there.
+    // The retro pack states one base, 0.5rem, in both modes (cinatra#5874).
     const probe = document.createElement("div");
     probe.className = "rounded-md";
     expect(radiusPx(probe, "cinatra")).toBe(6);
-    expect(radiusPx(probe, "dark")).toBe(8);
+    expect(radiusPx(probe, "dark")).toBe(6);
   });
   it("forwards ordinary div properties and handlers", () => {
     const onClick = vi.fn();

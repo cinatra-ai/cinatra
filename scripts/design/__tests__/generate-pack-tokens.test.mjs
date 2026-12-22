@@ -79,6 +79,8 @@ describe("the check fails when tokens.css drifts from the input", () => {
     next["shadcn-neutral"].dark.info = "#9abcde";
     next["shadcn-neutral"].dark["sidebar-primary"] = "#9abcde";
     next["shadcn-neutral"].dark["indigo-ink"] = "#9abcde";
+    // `--accent-text` is `var(--primary)` in the dark region, so it moves too.
+    next["shadcn-neutral"].dark["accent-text"] = "#9abcde";
     const result = run({ css, map, inputs: next });
     expect(result.stale).toBe(true);
     expect(result.findings).toEqual([]);
