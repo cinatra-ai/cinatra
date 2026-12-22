@@ -217,7 +217,21 @@ const SENSITIVE_HEADER_NAMES = new Set([
 ]);
 
 /**
- * Replace every auth-bearing header value with a placeholder, at any depth.
+ * Names of tool inputs whose value is the caller's own and stays out of a log,
+ * written without separators: `idempotencyKey`, `idempotency_key` and
+ * `Idempotency-Key` are one name. A tool that stores only a digest of its key
+ * must not have the key itself in a file here.
+ */
+const PRIVATE_INPUT_NAMES = new Set(["idempotencykey"]);
+
+function isRedactedName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return SENSITIVE_HEADER_NAMES.has(lower) || PRIVATE_INPUT_NAMES.has(lower.replace(/[-_]/g, ""));
+}
+
+/**
+ * Replace every auth-bearing header value, and every private tool input, with a
+ * placeholder, at any depth.
  * Exported so the redaction set is pinned by a test rather than by reading:
  * a credential added to the product and forgotten here is a secret written to
  * a log file in plain text.
@@ -228,7 +242,7 @@ export function redactMcpLogValue(value: unknown): unknown {
   return Object.fromEntries(
     Object.entries(value).map(([key, entry]) => [
       key,
-      SENSITIVE_HEADER_NAMES.has(key.toLowerCase())
+      isRedactedName(key)
         ? "[REDACTED]"
         : redactMcpLogValue(entry),
     ]),

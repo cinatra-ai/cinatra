@@ -29,19 +29,13 @@ const COMMITTED = join(REPO_ROOT, "src/lib/generated/field-renderer-components.t
 // The migrated S8/M3 claimant entries (cinatra#1625) — list-curator-agent (the
 // retiring auditor claimant left this set with the cinatra#1796 teardown;
 // blog-wordpress-publish-agent left it with cinatra#3650 and
-// blog-linkedin-publish-agent with cinatra#4150, and their pinned packs declare
-// no field renderer at all) —
+// blog-linkedin-publish-agent with cinatra#4150, and the blog pipeline with its
+// idea step as a declared choice; their pinned packs declare no field renderer at
+// all) —
 // in the generator's bindingId-sorted order. This mirrors what
 // generate-extension-manifest derives from the extensions'
 // cinatra.fieldRenderers[].component declarations. Append the next claimant here.
 const MIGRATED_ENTRIES = [
-  {
-    bindingId: "@cinatra-ai/blog-pipeline-agent:idea-selection",
-    packageName: "@cinatra-ai/blog-pipeline-agent",
-    specifier: "@cinatra-ai/blog-pipeline-agent/src/renderers/idea-selection",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
   {
     bindingId: "@cinatra-ai/email-delivery-agent:output",
     packageName: "@cinatra-ai/email-artifacts",

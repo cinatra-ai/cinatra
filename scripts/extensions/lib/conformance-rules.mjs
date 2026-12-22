@@ -184,6 +184,13 @@ export function loadLiveRules(sdkRepoRoot) {
     artifactContractSrc,
     "ARTIFACT_CREATING_ROADS",
   );
+  // The host ports whose calls write artifact content (cinatra#4529): DERIVED
+  // from the SDK's declaration (artifact-contract.ts ARTIFACT_WRITING_HOST_PORTS),
+  // never typed here. A connector whose manifest requests one is refused.
+  const artifactWritingHostPorts = extractStringArrayConst(
+    artifactContractSrc,
+    "ARTIFACT_WRITING_HOST_PORTS",
+  );
   // The host-served design-primitives module (cinatra#3867): the ONE
   // first-party module besides the two SDK packages an extension may import
   // (the build-time road of host-shared-primitives-contract.md). DERIVED from
@@ -262,6 +269,13 @@ export function loadLiveRules(sdkRepoRoot) {
   if (!artifactCreatingRoads || artifactCreatingRoads.length === 0) {
     return { ok: false, missing: [], derivationFailed: "ARTIFACT_CREATING_ROADS" };
   }
+  if (
+    !artifactWritingHostPorts ||
+    artifactWritingHostPorts.length === 0 ||
+    !artifactWritingHostPorts.every((p) => hostPortNames?.includes(p))
+  ) {
+    return { ok: false, missing: [], derivationFailed: "ARTIFACT_WRITING_HOST_PORTS" };
+  }
   if (!hostDesignPrimitivesModule || !hostDesignPrimitivesModule.startsWith("@cinatra-ai/")) {
     return { ok: false, missing: [], derivationFailed: "HOST_DESIGN_PRIMITIVES_MODULE" };
   }
@@ -314,6 +328,7 @@ export function loadLiveRules(sdkRepoRoot) {
     // check of `cinatra.artifact.ui.sdkAbiRange` (cinatra#5131).
     sdkAbiVersion,
     artifactCreatingRoads,
+    artifactWritingHostPorts,
     hostDesignPrimitivesModule,
     hostDashboardCompositionModule,
     chatViewsAbiVersion,
@@ -690,6 +705,9 @@ export const RULE_DAYS = Object.freeze({
     "manifest.connector-connection-fields",
     "manifest.llm-provider-skill-delivery-transport",
     "readme.section-contract",
+  ],
+  "2026-12-21": [
+    "border.connector-requests-artifact-writing-port",
   ],
 });
 
@@ -3366,7 +3384,7 @@ export function checkManifest(pkgDir, pkg, rules, options = {}) {
     }
     // cinatra#3821 class 4: a connector declares no produced type, claims no
     // artifact type and registers no artifact display.
-    findings.push(...checkConnectorManifestBorder(pkgDir, pkg));
+    findings.push(...checkConnectorManifestBorder(pkgDir, pkg, rules));
     if (!("sdkAbiRange" in cinatra)) {
       findings.push({
         rule: "manifest.connector-sdk-abi-range-advisory",
@@ -4723,8 +4741,12 @@ function checkAgentConfig(pkgDir, pkg, published) {
   return { assistant: true, findings };
 }
 
-/** Class 4 — the connector's manifest. Returns findings (empty for any other kind). */
-export function checkConnectorManifestBorder(pkgDir, pkg) {
+/**
+ * Class 4 — the connector's manifest. Returns findings (empty for any other kind).
+ * `rules` (from loadLiveRules) carries the SDK's ARTIFACT_WRITING_HOST_PORTS; a
+ * caller without it gets the other class 4 findings only.
+ */
+export function checkConnectorManifestBorder(pkgDir, pkg, rules) {
   const findings = [];
   const cinatra = pkg?.cinatra;
   if (!cinatra || typeof cinatra !== "object" || cinatra.kind !== "connector") return findings;
@@ -4763,6 +4785,19 @@ export function checkConnectorManifestBorder(pkgDir, pkg) {
       rule: "border.connector-claims-artifact",
       file: "package.json",
       detail: `a connector carries a cinatra.artifact block${named.length ? ` (${named.join(", ")})` : ""} — artifact types and their display belong to an artifact extension, never a connector.`,
+    });
+  }
+  // cinatra#4529: a connector requests no host port whose calls write artifact
+  // content (the SDK's ARTIFACT_WRITING_HOST_PORTS). The host grants a port only
+  // when requestedHostPorts names it, so the request is the road to the call.
+  const writingPorts = rules?.artifactWritingHostPorts ?? [];
+  const requested = Array.isArray(cinatra.requestedHostPorts) ? cinatra.requestedHostPorts : [];
+  for (const port of writingPorts) {
+    if (!requested.includes(port)) continue;
+    findings.push({
+      rule: "border.connector-requests-artifact-writing-port",
+      file: "package.json",
+      detail: `a connector requests the host port "${port}" in cinatra.requestedHostPorts, whose calls write artifact content — a connector gives an agent its connection and its tools; the agent files the content.`,
     });
   }
   return findings;

@@ -69,6 +69,7 @@ import { readRepair, submitRepairResponse } from "./lifecycle-repair-store";
 import {
   escalateRegenerateRepairOfUndeclaredRun,
   escalateRepairOfEndedRun,
+  escalateRepairOfRemovedRequester,
   repairRunId,
   readDeliveredRepairRequest,
 } from "./lifecycle-repair-dispatch-store";
@@ -223,7 +224,7 @@ export interface ProducerRepairCompletionSummary {
   pending: number;
   /**
    * A terminal run with no claimable production, a delivered request that can no
-   * longer be read, a live re-authorization that no longer verifies, or a
+   * longer be read or names no human, or a
    * `submitRepairResponse` rejection (stale base, lineage mismatch, a successor
    * pin already occupied). The repair stays OPEN rather than finalizing wrong.
    */
@@ -232,7 +233,8 @@ export interface ProducerRepairCompletionSummary {
    * A Regenerate repair whose finished run's inputs are not the declared-input
    * form (cinatra#4264): escalated, its run's work never applied. And a repair
    * whose run's execution is over with nothing claimable (cinatra#5961):
-   * escalated, the requested change not made, a notice owed.
+   * escalated, the requested change not made, a notice owed. And a repair whose
+   * requester lost access (cinatra#6007): ended, no notice owed.
    */
   escalated: number;
   failed: number;
@@ -341,7 +343,8 @@ export interface RepairEndedNoticePass {
  * process that stops before it runs leaves the notice owed, and the next pass
  * tries again; a notice is never written twice (the fence). A reviewed run that
  * names no initiator (or no longer exists) has no one to tell: its notice is
- * discharged as 'none'.
+ * discharged as 'none', and so is one whose initiator is no longer a member of the
+ * organization (cinatra#6007).
  */
 export async function sendOwedRepairEndedNotices(opts?: { limit?: number }): Promise<RepairEndedNoticePass> {
   const limit = Math.max(1, Math.min(opts?.limit ?? 50, 200));
@@ -362,7 +365,9 @@ export async function sendOwedRepairEndedNotices(opts?: { limit?: number }): Pro
       const [reviewed] = gate
         ? await db.select({ runBy: agentRuns.runBy }).from(agentRuns).where(eq(agentRuns.id, gate.runId)).limit(1)
         : [];
-      if (!gate || !reviewed?.runBy) {
+      // cinatra#6007: a person who is no longer a member of the organization is
+      // never told; the notice is discharged as 'none'.
+      if (!gate || !reviewed?.runBy || !(await resolveOrgRoleForUser(repair.orgId, reviewed.runBy))) {
         await db
           .update(lifecycleRepair)
           .set({ endedNotice: REPAIR_ENDED_NOTICE_NONE, updatedAt: sql`now()` })
@@ -605,6 +610,15 @@ export async function completeDispatchedProducerRepairs(opts?: {
         continue;
       }
       if (!production) {
+        // cinatra#6007: a requester who lost access ends the repair first, so a
+        // run that ended with nothing never carries a decision for a removed
+        // person (`escalateRepairOfEndedRun` would).
+        const requester = (await readDeliveredRepairRequest(runId))?.originatingRunBy ?? null;
+        if (requester && !(await resolveOrgRoleForUser(repair.orgId, requester))) {
+          if (await escalateRepairOfRemovedRequester(repair, "dispatched", requester)) summary.escalated += 1;
+          else summary.unresolved += 1;
+          continue;
+        }
         // cinatra#5961 — NOTHING TO CLAIM. When the repair run's execution is
         // over (`runExecutionIsOver`: its latest leg recorded its own end and no
         // leg followed, or it never began, and no later leg is expected), its
@@ -643,11 +657,22 @@ export async function completeDispatchedProducerRepairs(opts?: {
       // LIVE re-verification (the cinatra#2286 S10 PR2 principal rule, kept): the
       // SAME originating human the dispatch verified, re-checked NOW rather than
       // trusted from the delivered request. A membership revoked between dispatch
-      // and completion refuses the finalize and the repair stays open.
+      // and completion refuses the finalize. cinatra#6007 (maintainer decision of
+      // 2026-12-15): nobody takes the repair over, so it ends, with no notice to
+      // the removed person and no decision carried on their behalf, and the
+      // reviewed run that person started ends with it rather than staying parked
+      // (`escalateRepairOfRemovedRequester`). A request that names no human stays open.
       const reauthorized = delivered.originatingRunBy
         ? Boolean(await resolveOrgRoleForUser(repair.orgId, delivered.originatingRunBy))
         : false;
       if (!reauthorized) {
+        if (
+          delivered.originatingRunBy &&
+          (await escalateRepairOfRemovedRequester(repair, "dispatched", delivered.originatingRunBy))
+        ) {
+          summary.escalated += 1;
+          continue;
+        }
         summary.unresolved += 1;
         continue;
       }

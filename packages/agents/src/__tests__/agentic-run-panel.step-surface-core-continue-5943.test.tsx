@@ -13,7 +13,7 @@
 // failed read with a retry and the second send are made-up frames. Each
 // expected answer is written out here.
 //
-// The red-first claim of #5943 read "to have a length of 1 but got +0".
+// red-first-expect: expected +0 to be 3
 import React from "react";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -259,7 +259,7 @@ describe("core's Continue below a step surface (cinatra#5943)", () => {
     root.children.push("other-send");
     update.updateComponents.components.push(
       { id: "other-send-label", component: "Text", text: "Another send" },
-      { id: "other-send", component: "Button", child: "other-send-label", variant: "primary", action: { event: { name: "another", context: { selected: { path: "/selected" }, rows: { path: "/rows" } } } } },
+      { id: "other-send", component: "Button", child: "other-send-label", variant: "primary", action: { event: { name: "another", context: { selected: { "@path": "/selected" }, rows: { "@path": "/rows" } } } } },
     );
     await mountPanel((messages as unknown as A2UiMessage[]).map((m) => readA2UiFrame(m, RUN)));
     await waitFor(() => expect(region()?.querySelectorAll('[role="radio"]').length ?? 0).toBe(3));
@@ -378,7 +378,7 @@ describe("core's Continue below a step surface (cinatra#5943)", () => {
     (update.updateComponents.components.find((c) => c.id === "root") as { children: string[] }).children.push("other-send");
     update.updateComponents.components.push(
       { id: "other-send-label", component: "Text", text: "Another send" },
-      { id: "other-send", component: "Button", child: "other-send-label", variant: "primary", action: { event: { name: "another", context: { selected: { path: "/selected" } } } } },
+      { id: "other-send", component: "Button", child: "other-send-label", variant: "primary", action: { event: { name: "another", context: { selected: { "@path": "/selected" } } } } },
     );
     await mountPanel((messages as unknown as A2UiMessage[]).map((m) => readA2UiFrame(m, RUN)));
     await waitFor(() => expect(region()?.querySelectorAll('[role="radio"]').length ?? 0).toBe(3));

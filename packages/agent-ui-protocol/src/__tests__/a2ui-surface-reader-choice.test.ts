@@ -95,7 +95,7 @@ describe("the choice translator's own output is accepted in each state", () => {
   it("failed read with a retry: the error text and a retry button with an empty context", async () => {
     const model = await readOk({ ...base, read: "failed" });
     const kids = model.root.component === "Column" ? model.root.children : [];
-    expect(kids.map((k) => k.id)).toEqual(["question", "error", "retry-btn"]);
+    expect(kids.map((k) => k.id)).toEqual(["question", "error", "retry_btn"]);
     expect(kids[2]).toMatchObject({ component: "Button", variant: "default", action: { name: "evt-retry", context: [] } });
   });
 
@@ -132,7 +132,7 @@ describe("the action reports its name and its context with each binding resolved
     expect(typeof resolveA2UiAction).toBe("function");
     const model = await readOk(base);
     // red-first-expect: the action also answers the surface's inputs
-    expect(resolveA2UiAction!(model, "submit-btn", [{ path: "/selected", selected: ["q-1", "q-3"] }]), "the action also answers the surface's inputs").toEqual({
+    expect(resolveA2UiAction!(model, "submit_btn", [{ path: "/selected", selected: ["q-1", "q-3"] }]), "the action also answers the surface's inputs").toEqual({
       ok: true,
       name: "evt-go",
       context: [
@@ -147,19 +147,19 @@ describe("the action reports its name and its context with each binding resolved
     const { resolveA2UiAction } = await load();
     expect(typeof resolveA2UiAction).toBe("function");
     const model = await readOk({ ...base, selection: "one", minSelected: 1 });
-    expect(resolveA2UiAction!(model, "submit-btn", [{ path: "/selected", selected: ["q-2"] }])).toMatchObject({
+    expect(resolveA2UiAction!(model, "submit_btn", [{ path: "/selected", selected: ["q-2"] }])).toMatchObject({
       ok: true,
       context: [{ key: "selected", value: ["q-2"] }, { key: "rows" }],
     });
-    expect(resolveA2UiAction!(model, "submit-btn", [{ path: "/selected", selected: [] }])).toMatchObject({ ok: false });
-    expect(resolveA2UiAction!(model, "submit-btn", [{ path: "/selected", selected: ["q-1", "q-2"] }])).toMatchObject({ ok: false });
+    expect(resolveA2UiAction!(model, "submit_btn", [{ path: "/selected", selected: [] }])).toMatchObject({ ok: false });
+    expect(resolveA2UiAction!(model, "submit_btn", [{ path: "/selected", selected: ["q-1", "q-2"] }])).toMatchObject({ ok: false });
   });
 
   it("the retry action has an empty context", async () => {
     const { resolveA2UiAction } = await load();
     expect(typeof resolveA2UiAction).toBe("function");
     const model = await readOk({ ...base, read: "failed" });
-    expect(resolveA2UiAction!(model, "retry-btn", []), "the action also answers the surface's inputs").toEqual({ ok: true, name: "evt-retry", context: [], fields: [] });
+    expect(resolveA2UiAction!(model, "retry_btn", []), "the action also answers the surface's inputs").toEqual({ ok: true, name: "evt-retry", context: [], fields: [] });
   });
 });
 
