@@ -7,7 +7,13 @@ import { RUN_START_REPLY_RULE } from "../run-status";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "../wayflow-url";
 import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE } from "../run-status";
 
-export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny };
+export type ToolMeta = {
+  description: string;
+  inputSchema: z.ZodTypeAny;
+  /** What the registration states about acting outward (cinatra#6423): `"none"`
+   *  when the tool does not send, publish or write into an outside system. */
+  outward?: "none";
+};
 
 export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_compile": {
@@ -861,7 +867,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     inputSchema: z
       .object({
         status: z
-          .enum(["draft", "proposed", "approved", "rejected", "published", "all"])
+          .enum(["draft", "proposed", "approved", "rejected", "published", "withdrawn", "all"])
           .optional(),
         authorId: z.string().optional().describe("Admin-only filter."),
       })
@@ -870,6 +876,17 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_creation_request_get": {
     description: "Read one agent creation request by id (author or admin).",
     inputSchema: z.object({ id: z.string() }).strict(),
+  },
+  "agent_creation_request_withdraw": {
+    description:
+      "The author withdraws their own agent proposal while it waits for a decision (status 'proposed'). " +
+      "The request moves to 'withdrawn' (final): it no longer counts against the open-proposal limits, it " +
+      "cannot be approved or edited, and its published proposed version is no longer offered by the listing " +
+      "or any install road. Only the author can withdraw; an administrator decides on an open proposal " +
+      "instead. Review runs it already used stay counted.",
+    inputSchema: z.object({ id: z.string().describe("agent_creation_request id.") }).strict(),
+    // It writes only this instance's own request row and its own registry tag.
+    outward: "none",
   },
   "agent_creation_request_decide": {
     description:

@@ -5883,6 +5883,8 @@ export function createAgentBuilderPrimitiveHandlers(): Record<
     agent_creation_request_decide: (req) =>
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (handleAgentCreationRequestDecide as any)(req),
+    agent_creation_request_withdraw: (req) =>
+      import("./agent-creation-withdraw").then((m) => m.handleAgentCreationRequestWithdraw(req as never)),
     agent_creation_request_retry_publish: (req) =>
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (handleAgentCreationRequestRetryPublish as any)(req),

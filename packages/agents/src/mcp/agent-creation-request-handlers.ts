@@ -174,7 +174,7 @@ const EditInput = z.object({
 });
 
 const ListInput = z.object({
-  status: z.enum(["draft", "proposed", "approved", "rejected", "published", "all"]).optional(),
+  status: z.enum(["draft", "proposed", "approved", "rejected", "published", "withdrawn", "all"]).optional(),
   authorId: z.string().min(1).optional(),
 });
 
@@ -681,14 +681,14 @@ function readAllowSelfApproval(): boolean {
 const AGENT_CREATION_LIMIT_REACHED = "agent_creation_limit_reached" as const;
 const PROPOSAL_TEXT_INVALID = "proposal_text_invalid" as const;
 
-type AgentCreationLimits = {
+export type AgentCreationLimits = {
   maxOpenProposalsPerAuthor: number;
   maxOpenProposalsPerOrganization: number;
   maxReviewsPerAuthorPerWindow: number;
   reviewWindowMinutes: number;
 };
 
-const DEFAULT_AGENT_CREATION_LIMITS: AgentCreationLimits = {
+export const DEFAULT_AGENT_CREATION_LIMITS: AgentCreationLimits = {
   maxOpenProposalsPerAuthor: 5,
   maxOpenProposalsPerOrganization: 25,
   maxReviewsPerAuthorPerWindow: 10,
@@ -696,20 +696,20 @@ const DEFAULT_AGENT_CREATION_LIMITS: AgentCreationLimits = {
 };
 
 /** The highest value each setting takes; a larger stored value is clamped. */
-const AGENT_CREATION_LIMIT_CEILINGS: AgentCreationLimits = {
+export const AGENT_CREATION_LIMIT_CEILINGS: AgentCreationLimits = {
   maxOpenProposalsPerAuthor: 1_000,
   maxOpenProposalsPerOrganization: 10_000,
   maxReviewsPerAuthorPerWindow: 10_000,
   reviewWindowMinutes: 366 * 24 * 60,
 };
 
-const LIMITS_CONFIG_KEY = SELF_APPROVAL_CONFIG_KEY;
+export const LIMITS_CONFIG_KEY = SELF_APPROVAL_CONFIG_KEY;
 /** Runs kept on a row: enough for any window the setting can name. */
 const MAX_KEPT_RUNS = 50;
 /** A hold whose call never ended (the process stalled) stops counting after this. */
 const IN_FLIGHT_TTL_MS = 15 * 60_000;
 
-function readAgentCreationLimits(): AgentCreationLimits {
+export function readAgentCreationLimits(): AgentCreationLimits {
   let cfg: Partial<Record<keyof AgentCreationLimits, unknown>> = {};
   try {
     cfg = readConnectorConfigFromDatabase<typeof cfg>(LIMITS_CONFIG_KEY, {}) ?? {};
@@ -787,7 +787,7 @@ function inFlight(now: number): InFlight[] {
   return [...map.values()];
 }
 
-function reviewRunsOf(row: AgentCreationRequestRow): string[] {
+export function reviewRunsOf(row: AgentCreationRequestRow): string[] {
   const runs = (row.reviewReport as { reviewRuns?: unknown } | null)?.reviewRuns;
   return Array.isArray(runs) ? runs.filter((r): r is string => typeof r === "string") : [row.createdAt];
 }
@@ -867,12 +867,8 @@ function checkAgentCreationLimits(input: {
 
   const windowMs = limits.reviewWindowMinutes * 60_000;
   const since = now.getTime() - windowMs;
-  const runs = listAgentCreationRequests({ orgId: input.orgId, authorId: input.authorId, status: "all" })
-    .flatMap(reviewRunsOf)
-    .concat(blockedReviewRunsOf(input.orgId, input.authorId))
-    .map((r) => Date.parse(r))
-    .concat(ownHeld.map((p) => p.at))
-    .filter((t) => Number.isFinite(t) && t > since);
+  const runs = reviewRunsInWindow({ orgId: input.orgId, authorId: input.authorId, since })
+    .concat(ownHeld.map((p) => p.at).filter((t) => Number.isFinite(t) && t > since));
   if (runs.length >= limits.maxReviewsPerAuthorPerWindow) {
     const oldest = Math.min(...runs);
     const retryAfter = new Date(oldest + windowMs).toISOString();
@@ -939,7 +935,23 @@ function blockedReviewRunsKey(orgId: string, authorId: string): string {
   return `agent_creation_blocked_review_runs:${JSON.stringify([orgId, authorId])}`;
 }
 
-function blockedReviewRunsOf(orgId: string, authorId: string): string[] {
+/** cinatra#6427 — the start every refused-runs key of the organization shares. */
+export function blockedReviewRunsKeyPrefix(orgId: string): string {
+  return `agent_creation_blocked_review_runs:${JSON.stringify([orgId]).slice(0, -1)},`;
+}
+
+/** The author's review runs after `since` (ms) that the rows and the refused
+ *  runs record: the count the limit check uses, and the administrator's screen
+ *  shows (cinatra#6427). This process's holds are added by the check only. */
+export function reviewRunsInWindow(input: { orgId: string; authorId: string; since: number }): number[] {
+  return listAgentCreationRequests({ orgId: input.orgId, authorId: input.authorId, status: "all" })
+    .flatMap(reviewRunsOf)
+    .concat(blockedReviewRunsOf(input.orgId, input.authorId))
+    .map((r) => Date.parse(r))
+    .filter((t) => Number.isFinite(t) && t > input.since);
+}
+
+export function blockedReviewRunsOf(orgId: string, authorId: string): string[] {
   const runs = readMetadataValueFromDatabase<unknown>(blockedReviewRunsKey(orgId, authorId), []);
   return Array.isArray(runs) ? runs.filter((r): r is string => typeof r === "string") : [];
 }
@@ -1685,6 +1697,15 @@ const PROPOSAL_DIST_TAG = "proposed";
 
 let proposalBuildQueue: Promise<unknown> = Promise.resolve();
 
+/** cinatra#6427 — run a registry change of a proposal's version (a withdrawal's
+ *  tag removal) in the proposal build queue, so no build of this process writes
+ *  the registry between its read and its write. */
+export function withProposalBuildQueue<T>(run: () => Promise<T>): Promise<T> {
+  const next = proposalBuildQueue.then(run);
+  proposalBuildQueue = next.catch(() => undefined);
+  return next;
+}
+
 /** Build and publish (only) the row's snapshot, one build at a time in this
  *  process; the record lands on the row before the registry write. */
 function publishProposalPackage(input: {
@@ -1878,6 +1899,14 @@ async function buildProposalPackage(input: {
         : { error: "The registry did not take the package.", code: "proposal_publish_failed", adminDetail: message };
     }
     const proposalPackage = recorded as ProposalPackage;
+    // cinatra#6427 — the author may have withdrawn the proposal between the
+    // record and the registry write (from any process): the version this build
+    // just tagged is then taken back here, so it is not offered.
+    if (readAgentCreationRequestById(request.id, orgId)?.status === "withdrawn") {
+      const { untagProposalVersion } = await import("./agent-creation-withdraw");
+      await untagProposalVersion(proposalPackage);
+      return { error: "The proposal was withdrawn while it was built; its version is not offered.", code: "proposal_withdrawn" };
+    }
     await logAuditEventStrict({
       organizationId: orgId,
       actorPrincipalId: input.actor.userId,

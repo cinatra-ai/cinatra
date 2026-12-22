@@ -1,0 +1,26 @@
+"use server";
+
+// cinatra#6427 — the administrator sets the limits on agent proposals.
+
+import { revalidatePath } from "next/cache";
+
+import { requireAdminSession } from "@/lib/auth-session";
+import {
+  AGENT_CREATION_LIMIT_KEYS,
+  writeAgentCreationLimits,
+} from "@cinatra-ai/agents/agent-creation-limits";
+
+export type SaveAgentProposalLimitsResult = { ok: true } | { ok: false; error: string };
+
+export async function saveAgentProposalLimitsAction(formData: FormData): Promise<SaveAgentProposalLimitsResult> {
+  const session = await requireAdminSession();
+  const values = Object.fromEntries(AGENT_CREATION_LIMIT_KEYS.map((key) => [key, formData.get(key)]));
+  const result = await writeAgentCreationLimits({
+    orgId: session.session?.activeOrganizationId ?? null,
+    actorUserId: session.user.id,
+    values,
+  });
+  if (!result.ok) return { ok: false, error: result.error };
+  revalidatePath("/configuration/agents/proposals");
+  return { ok: true };
+}
