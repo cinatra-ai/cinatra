@@ -5365,7 +5365,7 @@ async function publishDeclarativePackage(
     // cinatra#6400 — an administrator's publish to the private destination is
     // recorded (with a read-back), as agent_source_publish records its own.
     if (destination === "private" && result.integrity) {
-      const { recordOwnRegistryPublish } = await import("./own-registry-publish-record");
+      const { recordOwnRegistryPublish } = await import("./agent-source-review-checks");
       const recordFailure = await recordOwnRegistryPublish({
         packageName: result.packageName,
         packageVersion: result.packageVersion,
@@ -5983,7 +5983,7 @@ async function handleAgentBuilderRegistryPublish(
     },
     registryPublishConfig,
     // cinatra#6400 — the checks a version must pass before it is recorded.
-    { checkPackageDir: (await import("./own-registry-publish-record")).ownRegistryRecordRefusal },
+    { checkPackageDir: (await import("./agent-source-review-checks")).ownRegistryRecordRefusal },
 );
 
   // persist origin coordinates after successful publish.
@@ -6040,7 +6040,7 @@ async function handleAgentBuilderRegistryPublish(
       }
     : null;
   if (result.published && result.integrity && !notRecorded) {
-    const { recordOwnRegistryPublish } = await import("./own-registry-publish-record");
+    const { recordOwnRegistryPublish } = await import("./agent-source-review-checks");
     const recordFailure = await recordOwnRegistryPublish({
       packageName: result.packageName,
       packageVersion: result.packageVersion,

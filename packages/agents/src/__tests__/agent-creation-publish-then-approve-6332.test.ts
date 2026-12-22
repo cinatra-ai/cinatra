@@ -919,7 +919,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
         hasApprovalGates: false,
       },
       registryConfig() as never,
-      { checkPackageDir: (await import("../mcp/own-registry-publish-record")).ownRegistryRecordRefusal },
+      { checkPackageDir: (await import("../mcp/agent-source-review-checks")).ownRegistryRecordRefusal },
     );
 
     expect(result.published).toBe(true);
