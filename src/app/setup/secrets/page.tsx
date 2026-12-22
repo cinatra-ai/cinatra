@@ -44,13 +44,20 @@ const HELP_CLASS = "text-xs font-normal text-muted-foreground";
 
 // One field as the provider describes it. A `secret` field is always blank: a
 // saved secret is never sent back (the contract never sets its `value`, and the
-// page does not draw one even if it did), and a blank save keeps it.
+// page does not draw one even if it did), and a blank save keeps it. Its
+// placeholder, a hint and no value, is drawn like any other field's.
 function SetupField({ field }: { field: ConnectionServiceSetupField }) {
   return (
     <Field>
       <FieldLabel>{field.label}</FieldLabel>
       {field.kind === "secret" ? (
-        <Input name={field.name} type="password" defaultValue="" required={field.required} />
+        <Input
+          name={field.name}
+          type="password"
+          defaultValue=""
+          placeholder={field.placeholder}
+          required={field.required}
+        />
       ) : field.kind === "url" ? (
         <InputGroup>
           <InputGroupAddon>

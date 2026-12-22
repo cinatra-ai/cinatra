@@ -108,6 +108,14 @@ describe("SetupSecretsPage draws the provider's step (cinatra#5500)", () => {
     expect(html).not.toContain("value-on-file");
   });
 
+  it("draws a secret field's placeholder, and still no value", async () => {
+    const html = await renderWith([{ ...SECRET, placeholder: "Paste the secret key", value: "value-on-file" }]);
+    const input = inputOf(html, "secretKey");
+    expect(input).toMatch(/placeholder="Paste the secret key"/);
+    expect(input.match(/\svalue="([^"]*)"/)?.[1] ?? "").toBe("");
+    expect(html).not.toContain("value-on-file");
+  });
+
   it("follows the provider on whether a field is required", async () => {
     expect(inputOf(await renderWith([SECRET]), "secretKey")).toMatch(/required/);
     expect(inputOf(await renderWith([{ ...SECRET, required: false }]), "secretKey")).not.toMatch(/required/);
