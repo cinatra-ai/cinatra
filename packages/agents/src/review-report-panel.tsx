@@ -19,17 +19,24 @@ import type { ReviewReportNotice, ReviewReportView } from "./review-report-view"
 /**
  * An alert's status, as the design's Alert section draws it: the title stays
  * ink and the description stays muted, so the body reads as ordinary text; the
- * status shows in the icon, drawn in the status colour, and in the border. The
- * stock alert in its default variant draws that anatomy; only the icon's
- * colour and the border's colour are set here (the alert colours its icons
- * with the text colour, so the icon's colour is set as important).
+ * ground is tinted from the status colour, the border is the status colour at a
+ * higher alpha, and the icon is drawn in the status colour. The stock alert in
+ * its default variant draws the ink title and the muted description; the
+ * ground, the border and the icon's colour are set here (the alert colours its
+ * icons with the text colour, so the icon's colour is set as important).
+ *
+ * The tint is as strong as the muted description allows: on the tinted ground
+ * of the light neutral pack the description keeps at least 4.5:1 and the icon
+ * at least 3:1 (warning /3: description 4.58:1, icon 3.09:1; info /3: 4.54:1,
+ * 5.91:1; destructive /2: 4.57:1, 4.60:1). A stronger tint takes the muted
+ * description below 4.5:1.
  */
 type Tone = "destructive" | "warning" | "info";
 
 const TONE_CLASSES: Record<Tone, { alert: string; icon: string }> = {
-  destructive: { alert: "border-destructive/30", icon: "text-destructive!" },
-  warning: { alert: "border-warning/30", icon: "text-warning!" },
-  info: { alert: "border-info/30", icon: "text-info!" },
+  destructive: { alert: "bg-destructive/2 border-destructive/30", icon: "text-destructive!" },
+  warning: { alert: "bg-warning/3 border-warning/30", icon: "text-warning!" },
+  info: { alert: "bg-info/3 border-info/30", icon: "text-info!" },
 };
 
 const SEVERITY_TONE: Record<ReviewFindingSeverity, Tone> = {

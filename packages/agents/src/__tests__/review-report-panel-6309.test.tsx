@@ -41,13 +41,13 @@ describe("ReviewReportPanel", () => {
     expect(container.querySelector("pre")).toBeNull();
   });
 
-  it("keeps the title ink and the description muted, and shows the status in the icon and the border only", () => {
+  it("keeps the title ink and the description muted, and shows the status in the tinted ground, the border and the icon", () => {
     const { container } = render(
       <ReviewReportPanel view={readReviewReportView(storedReport, { packageName: "@acme/x" })} />,
     );
-    for (const [name, status] of [
-      ["Warnings", "warning"],
-      ["Suggestions", "info"],
+    for (const [name, status, tint] of [
+      ["Warnings", "warning", "3"],
+      ["Suggestions", "info", "3"],
     ] as const) {
       const alert = screen.getByRole("group", { name });
       // The alert's own text colour is the card's ink, never the status colour.
@@ -55,6 +55,10 @@ describe("ReviewReportPanel", () => {
       expect(alert.className).not.toMatch(/data-\[slot=alert-description\]:text-/);
       expect(alert.className).toContain("text-card-foreground");
       expect(alert.className).toContain(`border-${status}/30`);
+      // The ground is tinted from the status colour, no stronger than the
+      // muted description's 4.5:1 allows, and not the plain card.
+      expect(alert.className).toMatch(new RegExp(`(^|\\s)bg-${status}/${tint}(\\s|$)`));
+      expect(alert.className).not.toMatch(/(^|\s)bg-card(\s|$)/);
       const title = alert.querySelector('[data-slot="alert-title"]')!;
       const description = alert.querySelector('[data-slot="alert-description"]')!;
       expect(title.className).not.toMatch(/text-(warning|info|destructive)/);
@@ -66,8 +70,13 @@ describe("ReviewReportPanel", () => {
   });
 
   it("shows a review error as a sentence and no empty-report line", () => {
-    render(<ReviewReportPanel view={readReviewReportView({ reviewError: "boom" }, { packageName: "@acme/x" })} />);
+    const { container } = render(
+      <ReviewReportPanel view={readReviewReportView({ reviewError: "boom" }, { packageName: "@acme/x" })} />,
+    );
     expect(screen.getByText("The review did not run")).toBeTruthy();
+    const notice = container.querySelector('[data-review-notice="review-error"]')!;
+    expect(notice.className).toMatch(/(^|\s)bg-destructive\/2(\s|$)/);
+    expect(notice.className).toContain("border-destructive/30");
     expect(screen.queryByText("The review found nothing to report.")).toBeNull();
   });
 });
