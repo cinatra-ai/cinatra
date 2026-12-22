@@ -158,6 +158,25 @@ export function isContextSelectorInterruptPayload(parsed: Record<string, unknown
 // template of a surfacing gate renders every falsy value of that input (an
 // empty list, null, false, 0, "" and {}) as null (docker/wayflow/agent_loader.py
 // _reconcile_input_message_gates); the host reads null as no rows.
+//
+// cinatra#6050: the optional `retryValue` is the answer that asks for the list
+// again. A failed read then offers Try again, which answers the pause with
+// exactly this text, and the flow's own branching step sends it back to the step
+// that reads the list (the compiler refuses a value no branch routes so). The
+// text cannot be mistaken for another answer: a pick is the text of a JSON
+// object, so a value that reads as one is refused, and a row whose id is the
+// value is still a pick; a blank text and the approval marker are what an
+// approval without an answer sends.
+const APPROVAL_MARKER = "[Approved by operator]";
+const CHOICE_RETRY_VALUE_MAX = 200;
+const readsAsJsonObject = (text: string): boolean => {
+  try {
+    const read: unknown = JSON.parse(text);
+    return read !== null && typeof read === "object";
+  } catch {
+    return false;
+  }
+};
 export const choiceDeclarationSchema = z
   .object({
     rowsFrom: z.string().min(1),
@@ -167,6 +186,13 @@ export const choiceDeclarationSchema = z
     submitLabel: z.string().min(1),
     emptyText: z.string().min(1),
     errorText: z.string().min(1),
+    retryValue: z
+      .string()
+      .max(CHOICE_RETRY_VALUE_MAX)
+      .refine((v) => v !== "" && v === v.trim(), { message: "is blank or starts or ends with a space" })
+      .refine((v) => v !== APPROVAL_MARKER, { message: "is the text an approval without an answer sends" })
+      .refine((v) => !readsAsJsonObject(v), { message: "reads as a JSON object or list, the form of a pick" })
+      .optional(),
   })
   .strict()
   .refine((c) => c.selection !== "one" || c.minSelected <= 1, {
@@ -220,6 +246,40 @@ export function readPausedStepChoice(
  * text of a JSON object, so it cannot be mistaken for one.
  */
 export const CHOICE_RETRY_ANSWER_KEY = "choiceRetry";
+
+/**
+ * The key a Try again is recorded under, and no answer of any form is: a record
+ * of this key alone is a Try again. The key is reserved (`hitl-gate-submit.ts`
+ * names it among the approval's own keys), so the generic form never draws a
+ * field of this name and never records an answer under it. The retry's own key
+ * (`CHOICE_RETRY_ANSWER_KEY`) is no mark: a form may name a field so, and records
+ * its one text answer in exactly that shape.
+ */
+export const CHOICE_RETRY_RECORD_KEY = "choiceRetryRecord";
+
+/**
+ * cinatra#6050: what Try again sends for the paused step: the declared value as
+ * the text the run resumes with, word for word. The server's check of a choice
+ * answer reads it under `CHOICE_RETRY_ANSWER_KEY`; the answer is recorded under
+ * `CHOICE_RETRY_RECORD_KEY` alone (`readWayflowSubmittedValues` takes the one
+ * key `userResponseFieldName` names).
+ */
+export function choiceRetryPayload(retryValue: string): Record<string, unknown> {
+  return {
+    approved: true,
+    approvedAt: new Date().toISOString(),
+    userResponse: retryValue,
+    userResponseFieldName: CHOICE_RETRY_RECORD_KEY,
+    [CHOICE_RETRY_RECORD_KEY]: retryValue,
+    [CHOICE_RETRY_ANSWER_KEY]: retryValue,
+  };
+}
+
+/** Whether a recorded answer is a Try again: the step was asked again after it and is answered by a later record. */
+export function isChoiceRetryRecord(submittedValues: Record<string, unknown> | null): boolean {
+  const keys = Object.keys(submittedValues ?? {});
+  return keys.length === 1 && keys[0] === CHOICE_RETRY_RECORD_KEY && typeof submittedValues?.[CHOICE_RETRY_RECORD_KEY] === "string";
+}
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);

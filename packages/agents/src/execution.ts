@@ -617,8 +617,11 @@ import {
   encodeScheduleRunRef,
 } from "@/lib/lifecycle/lifecycle-card-ref";
 import { buildWayflowInitialMessagePayload } from "./wayflow-dispatch-payload";
+import { isSendFenceLost, sendFenceTx2Guard, writeFencedContextId, writeFencedHitlGateArtifact } from "./run-send-fence";
+import type { SendFence } from "./run-status";
 import {
   persistStepSnapshots,
+  writeStepSnapshotRow,
   scrubWayflowHistoryCredentials,
   snapshotNodesMetadata,
   stripStepSnapshotClaims,
@@ -705,6 +708,8 @@ export type DefaultRoadPickupRunner = {
     createdBy: string | null;
     endNodeOutputs: Record<string, unknown>;
     boundOutputIds: string[];
+    /** cinatra#5983: the guard of every artifact write and of the pickup receipt (sendFenceTx2Guard). */
+    writeGuard?: { text: string; values: unknown[] };
   }) => Promise<ReadonlyArray<Record<string, unknown>>>;
 };
 
@@ -1115,6 +1120,8 @@ async function producedReviewHoldsRun(args: {
   where: string;
   /** cinatra#3745: the claimed resume leg the park belongs to (its CAS carries it). */
   resumeLeg?: ResumeGateIdentity;
+  /** cinatra#5983: the park handles a sender's reply; its CAS carries the sender's token. */
+  sendFence?: SendFence;
   /** How many recovery deliveries this run's withheld write has already taken.
    *  Only a recovery leg carries one; a first raise leaves it at zero. */
   holdPark?: number;
@@ -1134,6 +1141,7 @@ async function producedReviewHoldsRun(args: {
         stepResults: args.stepResults,
         withheld: args.withheld,
         ...(args.resumeLeg ? { resumeLeg: args.resumeLeg } : {}),
+        ...(args.sendFence ? { sendFence: args.sendFence } : {}),
       },
       args.authority,
     );
@@ -1845,6 +1853,7 @@ async function resolveWayflowXRenderer(
   runId: string,
   taskId: string,
   approvalPolicySteps: Array<{ stepNumber?: number; requiresApproval?: boolean; hitlOwnedBy?: string; xRenderer?: string; gateCount?: number; schema?: Record<string, unknown>; inputMessageSchema?: Record<string, unknown>; skipLlm?: boolean; firesRendererGate?: boolean; artifactReviewTargetsInput?: string; surfaceGateInputKeys?: unknown }>,
+  gateNode: string | null,
 ): Promise<{ xRenderer: string; stepNumber: number | null; schema: Record<string, unknown> | null; artifactReviewTargetsInput: string | null; surfaceGateInputKeys: string[] | null }> {
   const fallback = SCHEMA_FIELD_FALLBACK_RENDERER_ID;
   // cinatra#4457 — a gate the walk below cannot pin to one step withholds every
@@ -1905,9 +1914,8 @@ async function resolveWayflowXRenderer(
   //     is not consulted at all;
   //   • a Redis fault: the reverse-map write below is best-effort, so the sole
   //     renderer resolves even when Redis is unavailable (never `fallback`).
-  // Soundness for MULTI-gate flows is preserved by the compile-time reachability
-  // invariant (validate-oas-runtime-invariants.ts): a re-entrant gate MUST be the
-  // sole renderer gate, so every re-entrant gate that reaches runtime lands here.
+  // In a MULTI-gate flow a repeat visit keeps its place through the node the
+  // runtime signed for the pause (`gateNode`, cinatra#6050).
   if (childSteps.length === 1) {
     const step = childSteps[0]!;
     // Keep the task→run reverse-map current so the resume lookup still resolves
@@ -1933,7 +1941,7 @@ async function resolveWayflowXRenderer(
   // #824: index into the RENDERER-gate sequence (excludes context-selection
   // gates, which are resolved by payload shape and never consume a policy slot),
   // so this stays aligned with `childSteps` even when context gates interleave.
-  const idx = await getOrAddWayflowRendererGateIndex(runId, taskId);
+  const idx = await getOrAddWayflowRendererGateIndex(runId, taskId, gateNode ?? undefined);
 
   // gateCount tells the resolver how many orchestrator-level input-required events
   // a single approval step spans.
@@ -2363,12 +2371,21 @@ export type ResumedLeg = { leg: number | undefined; previousLegEnded: boolean };
 export async function handleResumedLegTaskState(args: HandleWayflowTaskStateArgs & { resumed: ResumedLeg }): Promise<void> {
   const { resumed, ...handlerArgs } = args;
   let notApplied = false;
-  await handleFirstDispatchTaskState({
-    ...handlerArgs,
-    onAnswerNotApplied: () => { notApplied = true; },
-    leg: resumed.previousLegEnded ? resumed.leg : undefined,
-    mayRecordEnd: () => !notApplied,
-  });
+  try {
+    await handleFirstDispatchTaskState({
+      ...handlerArgs,
+      // cinatra#5983: the caller learns it too (the resume tool answers with the run's real outcome).
+      onAnswerNotApplied: () => { notApplied = true; args.onAnswerNotApplied?.(); },
+      leg: resumed.previousLegEnded ? resumed.leg : undefined,
+      mayRecordEnd: () => !notApplied,
+    });
+  } catch (err) {
+    // cinatra#5983: a fenced write of this answer found the run no longer holding this sender's token (it logged what
+    // it skipped). Every later write of the answer would be refused the same way, so the answer is not applied and the
+    // handling ends here, as when the token check of the resync fails; no end of the leg is recorded.
+    if (!isSendFenceLost(err)) throw err;
+    args.onAnswerNotApplied?.();
+  }
 }
 
 export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): Promise<void> {
@@ -2382,7 +2399,17 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   // gate's id, where a stale claim of that gate would win: the caller's catch
   // decides what the run becomes. From `pending_approval` the write stays best
   // effort; see the unclaimed resync below.
-  let legFence: { resumeLeg: ResumeGateIdentity } | undefined;
+  // cinatra#5983: the answer to a sender that holds a pause claim (the publish card's Allow, the ordinary approve, the
+  // resume tool, the resume delivery) is handled only while the run still holds that sender's token in phase
+  // `sending`: every durable write below carries the token (run-send-fence.ts), in its own statement or under the run
+  // row's lock in its own transaction. A run that was stopped, ended, taken over by the dead-sender sweep or fenced
+  // again by a newer claim in the meantime gets nothing from this answer. A claimed resume leg (claimedGate) is bound
+  // by its leg as well, and its binding requires the token too.
+  // A skipped write marks the answer as not applied (onLost), so no end of the leg is recorded for it.
+  const sendFence: SendFence | undefined =
+    pauseClaimToken !== undefined ? { token: pauseClaimToken, onLost: () => args.onAnswerNotApplied?.() } : undefined;
+  const sendFenceArg = sendFence ? { sendFence } : {};
+  let legFence: { resumeLeg?: ResumeGateIdentity; sendFence?: SendFence } | undefined = sendFence ? { sendFence } : undefined;
   if (claimedGate) {
     // A claimed resume leg: the answer is applied only while the run is still
     // `running` at the claimed gate in the claimed attempt. An answer that comes
@@ -2394,6 +2421,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       claimed: claimedGate,
       taskId: task.id,
       contextId: task.contextId ?? null,
+      ...sendFenceArg,
     });
     if (!bound) {
       console.warn(
@@ -2403,7 +2431,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       args.onAnswerNotApplied?.();
       return;
     }
-    legFence = { resumeLeg: { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId } };
+    legFence = { resumeLeg: { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId }, ...sendFenceArg };
   }
 
   // The handler's failure path (the `failed` branch below, and a pause that cannot be
@@ -2421,6 +2449,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         withheld: { status: "failed", error },
         authority,
         resumeLeg: legFence?.resumeLeg,
+        ...sendFenceArg,
         where,
       })
     ) {
@@ -2456,6 +2485,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     runId,
     orgId: run.orgId,
     history: (task as { history?: ReadonlyArray<{ role?: unknown; metadata?: unknown }> }).history,
+    ...(sendFence ? { write: (row) => writeStepSnapshotRow(row, { sendFence }) } : {}),
   });
   // cinatra#4264 B1b — a Regenerate segment's signed receipt, verified against
   // the same runId and stored before the resync; the completer refiles the
@@ -2464,6 +2494,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     runId,
     orgId: run.orgId,
     history: (task as { history?: ReadonlyArray<{ role?: unknown; metadata?: unknown }> }).history,
+    ...(sendFence ? { write: (row) => writeStepSnapshotRow(row, { sendFence }) } : {}),
   });
   if (receipt === "not-stored") args.onSegmentReceiptNotStored?.();
 
@@ -2488,7 +2519,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       return;
     }
     if (!claimedGate && task.contextId && task.contextId !== run.a2aContextId) {
-      await updateAgentRunA2AContextId(runId, task.contextId).catch(() => undefined);
+      await (sendFence ? writeFencedContextId(runId, task.contextId, sendFence) : updateAgentRunA2AContextId(runId, task.contextId))
+        .catch(() => undefined);
     }
   } else if (!claimedGate) {
     // Without a claim, updateAgentRunA2ATaskId is an unconditional overwrite and
@@ -2556,7 +2588,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // cinatra#4150: a publish gate is classified first. It parks on its decision record
     // only: no renderer, no generic review task. A missing or unverified claim on a
     // publishing template ends the run failed.
-    if (await holdRunAtPublishGate({ run, fromStatus, task, claim: gateNodeClaim, authority })) return;
+    if (await holdRunAtPublishGate({ run, fromStatus, task, claim: gateNodeClaim, authority, ...sendFenceArg })) return;
     // cinatra#3089: ONE read of the steps for this pause (readPausePolicyTemplate:
     // those bound from the source that runs), used for every decision below (the
     // renderer's too). A step that names its gate's node is the step of a pause
@@ -2708,6 +2740,12 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // the renderer resolved. The predicate is the same shape test the renderer
     // branch already runs, asked once and kept.
     const gateAsksForContext = isContextSelectorInterruptPayload(spreadFromOutput);
+    const signedPauseNode = verifyGateNodeClaim({
+      key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
+      contextId: task.contextId ?? run.a2aContextId,
+      taskId: task.id,
+      claim: gateNodeClaim,
+    });
     try {
       if (gateAsksForContext) {
         // cinatra#4457 — a context ask names no step, and a flagged gate can
@@ -2746,7 +2784,10 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             surfaceGateInputKeys: readStoredKeyList(s.surfaceGateInputKeys),
           };
         }
-        const resolved = await resolveWayflowXRenderer(runId, task.id, policySteps);
+        // cinatra#6050: a pause signed with the node of one step is that step's
+        // gate, so a repeat visit (Try again) keeps its place in the count.
+        const isStampedGate = placePauseByNode({ steps: policySteps, verifiedNode: signedPauseNode, positionalStepNumber: null }).kind === "matched";
+        const resolved = await resolveWayflowXRenderer(runId, task.id, policySteps, isStampedGate ? signedPauseNode : null);
         ({ xRenderer: wayflowXRenderer, stepNumber: wayflowStepNumber, schema: wayflowSchema, artifactReviewTargetsInput: wayflowArtifactReviewTargetsInput } =
           resolved);
         // An absent template has no compiled step to say which keys are the
@@ -2789,12 +2830,6 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       wayflowArtifactReviewTargetsInput = null;
       wayflowSurfaceGateInputKeys = templateGateKeys;
     }
-    const signedPauseNode = verifyGateNodeClaim({
-      key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
-      contextId: task.contextId ?? run.a2aContextId,
-      taskId: task.id,
-      claim: gateNodeClaim,
-    });
     // cinatra#5291: a step stamped with the node that paused is this pause's
     // step, whatever its position (a branch may have skipped an earlier gate).
     // A pause or a snapshot without a stamp keeps the position's pick.
@@ -3039,14 +3074,14 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           // pending/resolved gate and its decision/outbox untouched. Never mint
           // scalar legs or replace the caller's set with the stored set to make
           // a mismatched request pass. The route describes the actual old gate.
-          emitResult = await gateSeam.emit({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration });
+          emitResult = await gateSeam.emit({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, ...sendFenceArg });
           pinnedTargets = originalPins.targets;
         } else if (legs.length > 1) {
           // Freeze the whole original pause through the existing store transaction.
           // A later refusal leaves no newly-visible actionable partial family.
           // Older bundles without this binding fail before any singleton mint.
           if (!gateSeam.emitFamily) throw new TypeError("declared review atomic family seam unavailable");
-          emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration });
+          emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, ...sendFenceArg });
           if (!emitResult.ok) {
             // An old combined review may commit after the preflight. The atomic
             // attempt inserted nothing; only the same complete original pins
@@ -3056,7 +3091,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             if (!racedPins?.ok || racedPins.targets.length < 2) {
               throw new Error(`Declared review family could not be pinned: ${emitResult.message}`);
             }
-            emitResult = await gateSeam.emit({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration });
+            emitResult = await gateSeam.emit({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, ...sendFenceArg });
             if (!emitResult.ok) throw new Error(`Declared review family could not be pinned: ${emitResult.message}`);
             pinnedTargets = racedPins.targets;
           } else {
@@ -3068,7 +3103,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           if (legs.length === 1) pinnedTargets = legs[0].targets;
           if (legs.length === 1 && !original) {
             if (!gateSeam.emitFamily) throw new TypeError("declared review atomic family seam unavailable");
-            emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration });
+            emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, ...sendFenceArg });
           } else emitResult = coreDecision.review
             ? await gateSeam.emit({
                 runId,
@@ -3076,6 +3111,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
                 reviewTaskId,
                 targets: pinnedTargets,
                 runGeneration,
+                ...sendFenceArg,
               })
             : ({
                 ok: false as const,
@@ -3475,15 +3511,18 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       // The durable fallback for this gate (cinatra#2748). The seam calls it only
       // after the read-back verified the frame, so the row mirrors a gate a human
       // really was shown. The event log expires; this row does not.
-      persistArtifact: (artifact) =>
-        writeDurableHitlGateArtifact({
+      persistArtifact: (artifact) => {
+        const row = {
           runId,
           reviewTaskId: artifact.reviewTaskId,
           xRenderer: artifact.xRenderer,
           inputSchema: artifact.schema,
           values: artifact.values,
           ...(artifact.fieldName ? { fieldName: artifact.fieldName } : {}),
-        }),
+        };
+        // cinatra#5983: the row of a sender's reply lands only while the run still holds that sender's token.
+        return sendFence ? writeFencedHitlGateArtifact(row, sendFence) : writeDurableHitlGateArtifact(row);
+      },
       parkRun: async () => {
         try {
           await transitionRunStatus(runId, fromStatus, "pending_approval", { pauseTaskId: task.id, ...legFence }, authority);
@@ -3531,6 +3570,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             withheld: { status: "failed", error },
             authority,
             resumeLeg: legFence?.resumeLeg,
+            ...sendFenceArg,
             where: "human gate",
           })
         ) {
@@ -3678,6 +3718,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         packageVersion: run.packageVersion,
         createdBy: run.runBy,
         endNodeOutputs,
+        ...(sendFence ? { writeGuard: sendFenceTx2Guard(runId, sendFence) } : {}),
       })) as unknown as Array<Record<string, unknown>>;
       for (const outcome of artifactMaterializations) {
         if (outcome.ok !== true) {
@@ -3791,6 +3832,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         boundOutputIds: artifactMaterializations
           .map((outcome) => outcome.outputId)
           .filter((id): id is string => typeof id === "string"),
+        ...(sendFence ? { writeGuard: sendFenceTx2Guard(runId, sendFence) } : {}),
       })) as unknown as Array<Record<string, unknown>>;
       for (const outcome of defaultRoadPickups) {
         if (outcome.ok !== true && typeof outcome.error === "string") {
@@ -3871,6 +3913,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           : { status: "completed" },
       authority,
       resumeLeg: legFence?.resumeLeg,
+      ...sendFenceArg,
       where: "wayflow completed",
     })
   ) {
@@ -3976,7 +4019,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       : declaredOutputsResponseText(endNodeOutputs) || lastAgentResponseText(history);
   if (finalResponseText.length > 0) {
     try {
-      await recordRunFinalResponseMessage({ runId, text: finalResponseText });
+      await recordRunFinalResponseMessage({ runId, text: finalResponseText, ...sendFenceArg });
     } catch (err) {
       console.warn(
         `[run-final-response-receipt] run=${runId} could not persist the run's final response as a transcript message:`,

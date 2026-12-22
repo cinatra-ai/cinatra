@@ -384,7 +384,6 @@ export { RollbackButton } from "./rollback-button";
 // `configuration/marketplace/[scope]/[name]/page.tsx`); none of the five had a
 // consumer left importing it from the bare specifier, so the re-export was
 // pure graph weight with nothing depending on it.
-export { PublishModal } from "./publish-modal";
 export {
   ASSISTANT_A2A_PUBLICATION_ERROR,
   assertNotAssistantPublication,

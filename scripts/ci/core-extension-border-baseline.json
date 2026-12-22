@@ -165,11 +165,6 @@
       "reason": "A standing core page that imports a module core names after one vendor: a core component named after one vendor connector. cinatra#4519 removes it."
     },
     {
-      "rule": "core-page-imports-vendor-named-module",
-      "key": "src/app/setup/secrets/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core page that imports a module core names after one vendor: the gateway of one vendor in core on the setup secrets page. cinatra#5500 removes it."
-    },
-    {
       "rule": "core-page-imports-vendor-named-package-export",
       "key": "src/app/configuration/skills/page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)",
       "reason": "A standing core page that imports, through a workspace package's exports map, a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
@@ -3864,18 +3859,8 @@
     },
     {
       "rule": "pack-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::linkedin-draft-review (@cinatra-ai/linkedin-connector, @cinatra-ai/linkedin-oauth-connector)",
-      "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#3470 removes it: the agent declares its screen with a generic kind and the key leaves the table."
-    },
-    {
-      "rule": "pack-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::test-delivery-input (@cinatra-ai/email-test-delivery-agent)",
       "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table."
-    },
-    {
-      "rule": "pack-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::wordpress-draft-confirm (@cinatra-ai/wordpress-agent, @cinatra-ai/wordpress-assistant-connector, @cinatra-ai/wordpress-mcp-connector)",
-      "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#3470 removes it: the agent declares its screen with a generic kind and the key leaves the table."
     },
     {
       "rule": "pack-type-id-in-core",

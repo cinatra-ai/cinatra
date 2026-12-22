@@ -1,0 +1,4 @@
+{
+  "note": "cinatra#6424: each input step of a pinned agent's flow that stands in front of an outward step in place of core's publish card, as `<package>: cinatra/oas.json <input step> before <outward step>`, with the issue that removes it. The list may only shrink: a new item fails, a gone item is removed here, and on a pull request the list is compared with the base's copy. It was empty at the pins when the check landed. See scripts/audit/input-step-before-outward-step-gate.mjs.",
+  "findings": []
+}
