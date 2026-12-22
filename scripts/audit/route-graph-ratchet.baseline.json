@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1346,
-    "/chat": 1455,
+    "/chat": 1456,
     "/api/a2a": 1354,
     "/api/llm-bridge": 1364
   },
@@ -27,10 +27,10 @@
       "pr": 5921
     },
     "/chat": {
-      "from": 1448,
-      "to": 1455,
-      "reason": "Issue 5902 (the component files of the host and of the SDK UI are the stock shadcn files). A stock file holds one component, and a composition of the application leaves the stock file, so component modules that this route reached before now import files of their own: packages/sdk-ui/src/ui/input-group.tsx with textarea.tsx (from the stock command) and switch.tsx (from the prompt field); src/components/bounded-overlays.tsx with ui/dropdown-menu.tsx and ui/popover.tsx (from the field renderers of packages/agents and the client manager of packages/mcp-server); src/components/tabs-list-row.tsx (from the agent instance navigation); src/components/ui/spinner.tsx (from the review gate states); src/components/ui/date-picker.tsx (from the surface renderer of packages/agents), while src/lib/extension-accent.ts left the route. The importers were on this route before this change and no module of behaviour is new; no import form keeps a component file off the route while its importer stays on it. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 2e0f102b: +7 over the main ceiling of 1448 (eight modules join the route and one leaves it). At that commit main reaches its ceiling exactly on this route.",
-      "pr": 5921
+      "from": 1455,
+      "to": 1456,
+      "reason": "Issue 6315 (an administrator proposal outside the chat publishes only with a stated access). The access check and the access write that the approval decision made in src/lib/approvals/decision-helpers.ts now sit in one module that the decision and the proposal handlers of the agents tool server share: packages/agents/src/agent-approval-access.ts. The handlers load it on call, so the chat route, which reaches the agents tool server, reaches it too. It is the one new core module on that route: the install gate modules it loads on call (install-target-authz and the install access contract) were on the route before. It cannot be folded into an existing module without a second implementation or without moving the two functions into modules that many tests replace whole. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on this change over origin/main at d5b16d180: 1456 against the main ceiling of 1455 (+1).",
+      "pr": 6603
     },
     "/sign-in": {
       "from": 165,
