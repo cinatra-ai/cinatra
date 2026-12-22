@@ -35,8 +35,8 @@ const candidate = (overrides: Partial<Record<"shared" | "light" | "dark", Record
 const rulesOf = (refusals: Refusal[]) => refusals.map((r) => r.rule);
 
 describe("the pinned names", () => {
-  it("reads the 235 pinned names and knows every raw token's kind", () => {
-    expect(PINNED_TOKEN_NAMES.size).toBe(235);
+  it("reads the 241 pinned names and knows every raw token's kind", () => {
+    expect(PINNED_TOKEN_NAMES.size).toBe(241);
     for (const name of RAW_TOKEN_NAMES) {
       expect(["colour", "radius", "shadow", "type"]).toContain(tokenKind(name));
     }
@@ -58,7 +58,7 @@ describe("the pinned names", () => {
     expect(result.refusals).toEqual([
       expect.objectContaining({ rule: "unknown-token", token: "--brand-gold", scope: "shared" }),
     ]);
-    expect(result.refusals[0].message).toContain("235 pinned token names");
+    expect(result.refusals[0].message).toContain("241 pinned token names");
   });
 
   it("refuses a Tailwind binding name and points at the raw token", () => {
@@ -136,16 +136,17 @@ describe("the floors file", () => {
     }
   });
 
-  it("measures every pair of every role whose two keys the application declares", () => {
+  it("measures every pair of every role: the application declares every key the file names", () => {
     const counts = Object.fromEntries(Object.keys(FLOOR_ROLES).map((role) => [role, rolePairs(role).length]));
     // The faint ink, `accent-text`, `destructive-text` and the soft grounds are
-    // not tokens of the application today, so those pairs are left out by name.
+    // tokens of the application since cinatra#5874, so their pairs are measured.
+    expect(counts).toEqual(Object.fromEntries(Object.entries(FLOOR_ROLES).map(([role, { pairs }]) => [role, pairs.length])));
     expect(counts).toEqual({
       text: 12,
       "muted-text": 4,
-      "faint-text": 0,
+      "faint-text": 2,
       "status-ink": 7,
-      "status-text": 0,
+      "status-text": 6,
       "control-boundary": 3,
       "focus-ring": 3,
       mark: 3,
@@ -299,11 +300,11 @@ describe("the contrast floors", () => {
 
 // THE PAIRS EACH SHIPPED PACK HAS UNDER A FLOOR. The design source measures
 // every pack on the same pairs and prints these lists ("Where each pack
-// sits"); the list here is the same one, less the pairs with a key the
-// application does not declare. The readings agree to two decimals. The
+// sits"); the list here is the same one, pair for pair, since the application
+// declares every key the file names. The readings agree to two decimals. The
 // default pack is the reference pack of the file and has no pair under a floor.
 describe("the retro pack against the floors", () => {
-  it("is under no error floor, and under a warning floor on three pairs in dark", () => {
+  it("is under no error floor, and under a warning floor on five pairs in dark", () => {
     const { measurements, refusals, warnings } = measureOperatorTheme(emptyOperatorTheme("retro"));
     expect(refusals).toEqual([]);
     expect(warnings).toEqual([]);
@@ -312,6 +313,8 @@ describe("the retro pack against the floors", () => {
       "dark hairline --line on --background 1.23",
       "dark mark --destructive on --background 3.17",
       "dark muted-text --muted-foreground on --surface-strong 6.75",
+      "dark status-text --destructive-text on --background 3.17",
+      "dark status-text --destructive-text on --destructive-soft 2.30",
     ]);
     // The three dark status inks stay over 4.5:1 (cinatra#5190).
     for (const token of ["--success-foreground", "--warning-foreground", "--info-foreground"]) {
@@ -320,7 +323,7 @@ describe("the retro pack against the floors", () => {
       expect(m!.measured, `dark ${token} on ${m!.against}`).toBeGreaterThanOrEqual(4.5);
     }
     expect(measurements.every((m) => !m.affected)).toBe(true);
-    expect(measurements.length).toBe(94);
+    expect(measurements.length).toBe(110);
   });
 
   it("gives an operator who writes a pair the pack has under a warning floor that warning, and stores the value", () => {
@@ -339,7 +342,7 @@ describe("the default pack against the floors (cinatra#5902)", () => {
     expect(refusals).toEqual([]);
     expect(warnings).toEqual([]);
     expect(measurements.filter((m) => m.level !== "pass").map(line)).toEqual([]);
-    expect(measurements.length).toBe(94);
+    expect(measurements.length).toBe(110);
   });
 
   it("the light muted ink meets its error floor on every ground; the control boundary is at the shadcn value", () => {
@@ -366,18 +369,18 @@ describe("the default pack against the floors (cinatra#5902)", () => {
   });
 });
 
-// THE PAIRS LEFT OUT BY NAME (cinatra#5874, item 2). The floors file lists
-// pairs with keys of the pack that the application does not declare as tokens
-// today: the faint ink, the status text keys and the soft grounds. The pack
-// map names those keys (`contract.notInTheApplication`). The validator leaves
-// out exactly the pairs that name one of them, and measures a pair the day the
-// token source declares its keys.
+// THE PAIRS LEFT OUT BY NAME (cinatra#5874, item 2). The validator leaves out
+// a pair that names a key the application does not declare as a token. The
+// pack map lists those keys (`contract.notInTheApplication`). Since the token
+// source declares the faint ink, the status text keys and the soft grounds, no
+// pair of the floors file is left out; a key the file adds later that the
+// application does not declare must be on that list.
 const NOT_IN_THE_APPLICATION = new Set(
   Object.keys(packMap.contract.notInTheApplication).flatMap((list) => list.split(",").map((key) => key.trim())),
 );
 
 describe("the pairs the validator leaves out", () => {
-  it("leaves out only the pairs that name a key the application does not declare", () => {
+  it("leaves out no pair: only a pair that names a key the application does not declare could be left out", () => {
     const leftOut: string[] = [];
     for (const [name, role] of Object.entries(FLOOR_ROLES)) {
       const measured = new Set(rolePairs(name).map(([ink, ground]) => `${ink.slice(2)} ${ground.slice(2)}`));
@@ -390,16 +393,7 @@ describe("the pairs the validator leaves out", () => {
         ).toBe(true);
       }
     }
-    expect(leftOut.sort()).toEqual([
-      "faint-text faint on background",
-      "faint-text faint on surface",
-      "status-text accent-text on background",
-      "status-text destructive-text on background",
-      "status-text destructive-text on destructive-soft",
-      "status-text mustard-ink on warning-soft",
-      "status-text success on success-soft",
-      "status-text warning on warning-soft",
-    ]);
+    expect(leftOut).toEqual([]);
   });
 
   it("no key that the pack map lists as not declared is a token of the application", () => {
@@ -504,6 +498,52 @@ describe("the branding slot", () => {
   it("refuses a name with angle brackets or over 80 characters", () => {
     expect(validateOperatorTheme(candidate({}, { name: "<b>x</b>" })).ok).toBe(false);
     expect(validateOperatorTheme(candidate({}, { name: "x".repeat(81) })).ok).toBe(false);
+  });
+
+  it("accepts a favicon, a dark mark and a dark wordmark under the URL rules of the mark", () => {
+    const result = validateOperatorTheme(
+      candidate(
+        {},
+        {
+          faviconUrl: "/branding/favicon.svg",
+          darkMarkUrl: "https://cdn.example.test/mark-dark.svg",
+          darkWordmarkUrl: " https://cdn.example.test/wordmark-dark.svg ",
+        },
+      ),
+    );
+    expect(result.ok).toBe(true);
+    expect(result.value?.branding).toEqual({
+      faviconUrl: "/branding/favicon.svg",
+      darkMarkUrl: "https://cdn.example.test/mark-dark.svg",
+      darkWordmarkUrl: "https://cdn.example.test/wordmark-dark.svg",
+    });
+  });
+
+  it("drops an empty favicon or dark logo instead of storing it", () => {
+    const result = validateOperatorTheme(candidate({}, { faviconUrl: "", darkMarkUrl: "  ", darkWordmarkUrl: null }));
+    expect(result.ok).toBe(true);
+    expect(result.value?.branding).toEqual({});
+  });
+
+  it("refuses a favicon or a dark logo the slot cannot load safely, with the field in the message", () => {
+    const bad = ["javascript:alert(1)", "http://insecure.example.test/x.png", "data:image/png;base64,AAAA", "//cdn.example.test/x.svg", "x.ico", `https://a.test/${"x".repeat(2048)}`];
+    for (const field of ["faviconUrl", "darkMarkUrl", "darkWordmarkUrl"]) {
+      for (const value of bad) {
+        const result = validateOperatorTheme(candidate({}, { [field]: value }));
+        expect(result.ok, `${field}: ${value}`).toBe(false);
+        expect(result.refusals[0], `${field}: ${value}`).toEqual(
+          expect.objectContaining({ rule: "branding", token: field, message: expect.stringContaining(`branding.${field}`) }),
+        );
+      }
+    }
+  });
+
+  it("returns a refusal for each bad branding URL, not only the first", () => {
+    const result = validateOperatorTheme(candidate({}, { faviconUrl: "http://a.test/f.ico", darkMarkUrl: 3 }));
+    expect(result.ok).toBe(false);
+    expect(result.refusals.map((r) => r.token).sort()).toEqual(["darkMarkUrl", "faviconUrl"]);
+    expect(result.refusals.find((r) => r.token === "darkMarkUrl")?.message).toBe("branding.darkMarkUrl must be a string");
+    expect(result.refusals.find((r) => r.token === "faviconUrl")?.message).toBe("branding.faviconUrl must be https or a path on this instance");
   });
 });
 

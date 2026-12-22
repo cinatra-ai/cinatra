@@ -16,6 +16,7 @@
 
 import type { PreviewResponse } from "./builder-view-model";
 import {
+  BRANDING_URL_FIELDS,
   OVERRIDE_SCOPES,
   TOKEN_NAMES_VERSION,
   withCurrentTokenNames,
@@ -49,8 +50,10 @@ export function themeFileOf(set: OperatorThemeSet): ThemeFile {
   }
   const branding: OperatorThemeSet["branding"] = {};
   if (set.branding.name) branding.name = set.branding.name;
-  if (set.branding.markUrl) branding.markUrl = set.branding.markUrl;
-  if (set.branding.wordmarkUrl) branding.wordmarkUrl = set.branding.wordmarkUrl;
+  for (const field of BRANDING_URL_FIELDS) {
+    const url = set.branding[field];
+    if (url) branding[field] = url;
+  }
   return { pack: set.pack, overrides, branding, tokenNames: TOKEN_NAMES_VERSION };
 }
 

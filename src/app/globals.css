@@ -28,6 +28,15 @@
    (src/app/lifecycle/review-island/island-color-scheme.ts). */
 @custom-variant dark (&:is(.dark *, [data-mode="dark"] *));
 
+/* The branding slot (cinatra#4730): an operator logo for each mode. Where the
+   operator sets a dark logo, src/components/branding-slot.tsx renders both
+   logos with `data-branding-mode`, and these rules show the logo of the mode.
+   Both rules use the selector of the `dark:` variant above. */
+[data-branding-mode="light"]:is(.dark *, [data-mode="dark"] *),
+[data-branding-mode="dark"]:not(:is(.dark *, [data-mode="dark"] *)) {
+  display: none;
+}
+
 /* =====================================================================
    THE LIGHT-MODE RULES (cinatra#4728): structural rules that draw the
    application with the tokens in light mode. They applied under the legacy

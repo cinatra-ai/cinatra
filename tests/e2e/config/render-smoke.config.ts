@@ -12,6 +12,10 @@
  * Connection status card (cinatra#3214), on a connector that declares no
  * status-probe and on one that declares its own.
  *
+ * `appearance-round-trip.spec.ts` rides the same admin session for the theme
+ * builder round trip (cinatra#4731): a refused override disables Save, the
+ * fixed value saves, and the next request renders it.
+ *
  * `CINATRA_E2E_SETUP_BYPASS=true` clears the setup-wizard gate but does NOT
  * authenticate — so the suite runs under the admin session minted by
  * `auth.setup.ts` (saved to .auth/admin-state.json) so that admin-gated routes
@@ -84,7 +88,7 @@ export default defineConfig({
         ...desktopChrome,
         storageState: suitePath("render-smoke", ".auth/admin-state.json"),
       },
-      testMatch: /(all-routes|connector-setup-shape)\.spec\.ts/,
+      testMatch: /(all-routes|connector-setup-shape|appearance-round-trip)\.spec\.ts/,
       dependencies: ["setup"],
     },
   ],

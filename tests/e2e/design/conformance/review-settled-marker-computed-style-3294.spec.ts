@@ -5,6 +5,11 @@
  * Browser execution and the production review-surface proof are separate.
  */
 import { expect, test, type Page } from "@playwright/test";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const PALETTES = [
   { name: "light", theme: "cinatra" },
