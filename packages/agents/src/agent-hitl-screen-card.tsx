@@ -136,10 +136,12 @@ import {
 } from "./agent-hitl-screen";
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
 import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
+import { choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { hasMidRunHitlBinding } from "./orchestrator-mid-run-hitl";
-import { RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
+import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGateBox, RendererFloorReportContext, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
 import { approveReviewTask } from "./hitl-actions";
+import { toast } from "@/lib/cinatra-toast";
 import { getFieldRendererContextForAgentBuilderAction } from "./server-actions";
 import {
   A2UI_SURFACE_UNAVAILABLE_TEXT,
@@ -152,12 +154,18 @@ import { ReviewGateBlocked } from "./review-gate-states";
 import {
   applyAttachmentEnvelopeUserResponseOnly,
   buildChatGateSubmitPayload,
+  carryGateAnswer,
+  GATE_ANSWER_MISSING_TEXT,
+  withGateBoxAnswer,
+  GateAnswerMissingError,
+  readApproveOutcome,
   choiceGateAnswerFromAction,
   gateAwaitsRendererValue,
   hitlGateIdentityKey,
   hitlRendererFieldName,
   isAlreadyResolvedError,
   isGroupedSetupRenderer,
+  fallbackGateFieldsSchema,
   isSetupGateTaskId,
   midRunBooleanFieldHidesSubmit,
   readSchemaFieldGateForm,
@@ -804,6 +812,15 @@ export function AgentHitlScreenFields({
   const { "x-renderer": _xr, ...renderSchema } = fieldSchema;
   void _xr;
   const Renderer = entry?.renderer ?? null;
+  // cinatra#6168 - a paused gate whose declared fields the fallback draws is
+  // drawn as the stepper draws it (`fallbackGateFieldsSchema`): from its
+  // reading's schema, inside the hold, so one frame holds the declared fields
+  // and the Continue waits until every declared value is written (design V.1).
+  const fallbackFieldsSchema = fallbackGateFieldsSchema({
+    xRenderer: gate.xRenderer,
+    reviewTaskId: gate.reviewTaskId,
+    schema: gate.inputSchema,
+  });
 
   const presentation = hitlFieldPresentationFor(host);
   const flushKey = gateKey ?? hitlGateKey(gate);
@@ -854,12 +871,13 @@ export function AgentHitlScreenFields({
           Waiting for input — no renderer configured for this step.
         </p>
       ) : (
+        <GateContinueHoldContext.Provider value={fallbackFieldsSchema !== null}>
         <Renderer
           // The full gate identity (review task, renderer, field), as the buffer
           // is keyed (cinatra#3380, cinatra#3035): a later gate remounts with no pick.
           key={hitlGateKey(gate)}
           fieldName={hitlRendererFieldName(gate.fieldName ?? undefined)}
-          schema={renderSchema}
+          schema={fallbackFieldsSchema ?? renderSchema}
           value={
             hideRendererSubmit === true &&
             setupDraft !== null &&
@@ -917,6 +935,7 @@ export function AgentHitlScreenFields({
           }
           registerFlush={registerRendererFlush}
         />
+        </GateContinueHoldContext.Provider>
       )}
     </div>
   );
@@ -1235,6 +1254,11 @@ export function AgentHitlScreenCard({
   // cinatra#3035: the mounted renderer reports here when it settles on the floor,
   // for this gate only: a later gate reads its own hold from its first frame.
   const [rendererFloored, setRendererFloored] = useGateRendererFloor(gateKey);
+  // cinatra#6168: the form drawn for the gate answers the mid-run Continue here.
+  const [gateBoxRef, putGateBox] = useGateBoxSlot();
+  // cinatra#6168: where the card draws a gate's Continue, the gate's own form
+  // reports its hold here (`GateHeldReportContext`), for this gate only.
+  const [fieldsHeld, reportFieldsHeld] = useGateRendererFloor(gateKey);
   // THE GATE ON SCREEN, AS OF THE LAST COMMIT (cinatra#3380). A write or a press
   // made for one gate can arrive after the next gate has been committed: a
   // flush that took its time, or a replaced renderer that still calls its
@@ -1299,13 +1323,21 @@ export function AgentHitlScreenCard({
   const asking = hostSuppliesScreen || gate !== null;
 
   const submit = useCallback(
-    async (payload: unknown, payloadFieldName: string | undefined) => {
+    async (handedOver: unknown, payloadFieldName: string | undefined) => {
       if (!gate) return;
       // NO IDENTITY, NO REQUEST. A host that declares neither a cookie session
       // nor a credential has nothing to answer with, and firing either door
       // from it would be asking the server to guess who is calling. This is the
       // same silence the Continue's `blocked` state draws.
       if (!auth && !cookieSession) return;
+      // The person's answer is put into the text the run resumes with
+      // (cinatra#5649), for every road into this submit and on both doors.
+      const payload = carryGateAnswer({
+        reviewTaskId: gate.reviewTaskId,
+        xRenderer: gate.xRenderer,
+        schema: gate.inputSchema,
+        payload: handedOver,
+      });
       setSubmitting(true);
       // THE RUN PANEL BESIDE THIS CARD IS TOLD AT THE PRESS (cinatra#4375,
       // cinatra#4011). Inside a conversation this card owns the question
@@ -1346,10 +1378,8 @@ export function AgentHitlScreenCard({
         // THE COOKIE DOOR, unchanged.
         landed = true;
         try {
-          const outcome = await approveReviewTask(
-            gate.reviewTaskId,
-            payload,
-            payloadFieldName,
+          const outcome = readApproveOutcome(
+            await approveReviewTask(gate.reviewTaskId, payload, payloadFieldName),
           );
           // cinatra#3219 — a gate that is no longer pending arrives as a typed
           // outcome now, not a throw. It settles the same way "already
@@ -1359,6 +1389,7 @@ export function AgentHitlScreenCard({
           landed = outcome.ok || outcome.blocked === "no-longer-pending";
           accepted = outcome.ok === true;
         } catch (error) {
+          if (error instanceof GateAnswerMissingError) toast.error(error.message);
           // "already resolved" is the expected race (a double press, the same
           // gate answered on another surface). Every other failure leaves the
           // screen exactly as it was, with the answer still in hand.
@@ -1395,9 +1426,15 @@ export function AgentHitlScreenCard({
 
   const onContinue = useCallback(
     async (payload: Record<string, unknown>) => {
-      await submit(payload, undefined);
+      // What stands in the drawn form goes with this press (cinatra#6168).
+      const box = await readGateBox(gateBoxRef);
+      if (box.kind === "unsendable") {
+        toast.error(GATE_ANSWER_MISSING_TEXT);
+        return;
+      }
+      await submit(withGateBoxAnswer(payload, box), undefined);
     },
-    [submit],
+    [submit, gateBoxRef],
   );
 
   // WHERE THE CARD OWNS THE SEND, the setup field's own change STAGES instead of
@@ -1514,6 +1551,8 @@ export function AgentHitlScreenCard({
       gateMountsAnAnsweringRenderer(runId, gate);
     return (
       <>
+        <GateBoxContext.Provider value={isSetupGateTaskId(gate.reviewTaskId) ? null : putGateBox}>
+        <GateHeldReportContext.Provider value={cardOwnsSetupSend ? reportFieldsHeld : null}>
         <RendererFloorReportContext.Provider value={setRendererFloored}>
         <AgentHitlScreenFields
           runId={runId}
@@ -1530,6 +1569,8 @@ export function AgentHitlScreenCard({
           gateKey={gateKey ?? ""}
         />
         </RendererFloorReportContext.Provider>
+        </GateHeldReportContext.Provider>
+        </GateBoxContext.Provider>
         {isMidRun && !isGroupedSetup ? (
           <AgentHitlScreenContinue
             gate={gate}
@@ -1543,6 +1584,7 @@ export function AgentHitlScreenCard({
           <AgentHitlScreenSetupContinue
             submitting={submitting}
             blocked={!cookieSession && auth === null}
+            held={fieldsHeld}
             onContinue={onContinueSetup}
           />
         ) : null}
@@ -1569,6 +1611,9 @@ export function AgentHitlScreenCard({
     stageSetupAnswer,
     rendererFloored,
     setRendererFloored,
+    putGateBox,
+    fieldsHeld,
+    reportFieldsHeld,
   ]);
 
   // Nothing before an authorized read, and NO DOM AT ALL for `none` — the
@@ -1678,13 +1723,15 @@ export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmen
 /**
  * The answer of a pressed action on the step's surface. A choice answers with
  * the picked row ids and their titles, read from the pressed action alone
- * (`choiceGateAnswerFromAction`), as a step approval. A form answers with its
- * asked fields and its decision's one answer, read with the step's form
- * (`readFormStepAnswer`, with the form the surface carries, `form`); its facts
- * are never sent. Null: the action carries
- * no selection, or is not the form's submit, and nothing is sent. "refused":
- * the answer cannot be read; nothing is sent and the line for a view that
- * cannot be drawn takes the surface's place.
+ * (`choiceGateAnswerFromAction`), as a step approval. A failed read's Try again
+ * answers with exactly the value the step declares for it (cinatra#6050); it
+ * carries no pending attachment, which stays for the answer. A form answers
+ * with its asked fields and its decision's one answer, read with the step's
+ * form (`readFormStepAnswer`, with the form the surface carries, `form`); its
+ * facts are never sent. Null: the action carries no selection and no retry, or
+ * is not the form's submit, and nothing is sent. "refused": the answer cannot
+ * be read; nothing is sent and the line for a view that cannot be drawn takes
+ * the surface's place.
  */
 export function gateSurfaceAnswer(args: {
   surface: GateSurface["kind"];
@@ -1707,7 +1754,10 @@ export function gateSurfaceAnswer(args: {
     if (!read.ok) return "refused";
     answer = read.answer;
   } else {
-    if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) return null;
+    if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) {
+      const retry = Object.prototype.hasOwnProperty.call(action.context, "retry") ? action.context.retry : undefined;
+      return typeof retry === "string" ? { payload: choiceRetryPayload(retry), clearAttachmentsOnSuccess: false } : null;
+    }
     answer = choiceGateAnswerFromAction(action);
     if (answer === null) return "refused";
   }
