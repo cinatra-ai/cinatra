@@ -22,10 +22,6 @@
       "issue": "cinatra#6431"
     },
     {
-      "item": "@cinatra-ai/blog-linkedin-publish-agent: cinatra/oas.json publish",
-      "issue": "cinatra#6431"
-    },
-    {
       "item": "@cinatra-ai/blog-linkedin-writer-agent: cinatra/oas.json write",
       "issue": "cinatra#6431"
     },

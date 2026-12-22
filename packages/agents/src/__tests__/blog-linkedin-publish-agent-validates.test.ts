@@ -6,10 +6,13 @@
  * At this pin the flow is the ARTIFACT-REFERENCE road: it is handed one pinned
  * artifact revision (linkedinArtifactId + linkedinRepresentationRevisionId),
  * the steps around it read and write the artifact through the host's own
- * primitives, and it reaches no blog record at all. The blog-record road's
- * facts (a generation poll, the post.linkedinDrafts[] extraction, the
- * update-then-publish pair) are therefore negative-asserted rather than
- * required — they are what this pin removed.
+ * primitives. The publishing step itself reaches no blog record. The
+ * blog-record road's facts (a generation poll, the post.linkedinDrafts[]
+ * extraction, the update-then-publish pair) are therefore negative-asserted
+ * rather than required — they are what this pin removed. Since cinatra#6392 the
+ * steps in front of the review also have the person pick the blog post, refuse
+ * a post that is not on WordPress or already has a LinkedIn post, and write the
+ * LinkedIn address back onto the blog post after the post.
  *
  * The pack ships NO screen of its own (cinatra#4150): the run parks on the
  * host's review of the pinned revision (gather_review_target ->
@@ -151,7 +154,36 @@ describe("blog-linkedin-publish-agent — 7 structural pins", () => {
         `${e.from_node.$component_ref}${e.from_branch ? `[${e.from_branch}]` : ""}->${e.to_node.$component_ref}`,
     );
     expect(control).toEqual([
-      "start->gather_review_target",
+      // cinatra#6392: first the person picks the blog post this LinkedIn post
+      // announces, then the picked post is read and checked, before the review.
+      "start->list_blog_posts",
+      "list_blog_posts->blog_posts_wrap",
+      "blog_posts_wrap->blog_posts_rows",
+      "blog_posts_rows->blog_posts_read_branch",
+      "blog_posts_read_branch[ok]->blog_post_choice",
+      "blog_posts_read_branch[default]->refuse_blog_posts_unreadable",
+      "refuse_blog_posts_unreadable->blog_posts_unreadable",
+      "blog_posts_unreadable->end",
+      "blog_post_choice->blog_pick_wrap",
+      "blog_pick_wrap->blog_pick_check",
+      "blog_pick_check->blog_pick_branch",
+      "blog_pick_branch[picked]->read_blog_post",
+      "blog_pick_branch[default]->refuse_blog_post_not_picked",
+      "refuse_blog_post_not_picked->blog_post_not_picked",
+      "blog_post_not_picked->end",
+      "read_blog_post->blog_address_wrap",
+      "blog_address_wrap->blog_address_check",
+      "blog_address_check->blog_address_branch",
+      "blog_address_branch[has-address]->gather_review_target",
+      "blog_address_branch[default]->refuse_blog_post_not_published",
+      "refuse_blog_post_not_published->blog_post_not_published",
+      "blog_post_not_published->end",
+      "blog_address_branch[has-linkedin-post]->refuse_blog_post_already_on_linkedin",
+      "refuse_blog_post_already_on_linkedin->blog_post_already_on_linkedin",
+      "blog_post_already_on_linkedin->end",
+      "blog_address_branch[repair]->read_marker_revision",
+      "read_marker_revision->repair_linkedin_address",
+      "repair_linkedin_address->refuse_blog_post_already_on_linkedin",
       "gather_review_target->post_review_gate",
       "post_review_gate->read_post_record",
       "read_post_record->review_answer_wrap",
@@ -171,7 +203,8 @@ describe("blog-linkedin-publish-agent — 7 structural pins", () => {
       "post_under_review_missing->end",
       "review_names_no_revision->end",
       "read_post_text->publish",
-      "publish->write_address",
+      "publish->write_blog_post_address",
+      "write_blog_post_address->write_address",
       "write_address->end",
     ]);
   });
@@ -214,7 +247,12 @@ describe("blog-linkedin-publish-agent — 7 structural pins", () => {
       "read_post_text.representationRevisionId->publish.linkedinRepresentationRevisionId",
     );
     expect(edges).toContain("read_post_text.artifactId->write_address.linkedinArtifactId");
-    expect(edges.filter((e) => e.startsWith("start.linkedinRepresentationRevisionId->"))).toEqual([
+    // The start revision feeds the review and, since #6392, the check that tells
+    // a run repairing its own post from a blog post that has another one.
+    expect(
+      edges.filter((e) => e.startsWith("start.linkedinRepresentationRevisionId->")).sort(),
+    ).toEqual([
+      "start.linkedinRepresentationRevisionId->blog_address_wrap.linkedinRepresentationRevisionId",
       "start.linkedinRepresentationRevisionId->gather_review_target.linkedinRepresentationRevisionId",
     ]);
   });
@@ -291,7 +329,8 @@ describe("blog-linkedin-publish-agent — 7 structural pins", () => {
       "destinationId",
       "destinationName",
     ]);
-    expect(meta.hidden).toEqual(["linkedinAccountName", "blogPostUrl", "cinatra_run_id"]);
+    // The blog post is not a start input: the run asks the person to pick it.
+    expect(meta.hidden).toEqual(["linkedinAccountName", "cinatra_run_id"]);
   });
 
   it("Pin 7: EndNode outputs", () => {
@@ -338,7 +377,7 @@ describe("blog-linkedin-publish-agent — inline instruction contract", () => {
   it("names the destination cover it is given, with no draft-status filter", () => {
     expect(skill).toContain("linkedinAccountId");
     expect(skill).toContain("destinationId");
-    expect(skill).toContain("blogPostUrl");
+    expect(skill).toContain("linkedinPostExternalId");
     // Nothing is filtered by a draft entry's status any more: the flow is handed
     // ONE pinned artifact revision, never a list of draft rows.
     expect(skill).not.toMatch(/status === "draft"/);
@@ -451,7 +490,8 @@ describe("blog-linkedin-publish-agent — the published address reaches the arti
     const control = (
       oas.control_flow_connections as Array<{ from_node: Ref; to_node: Ref }>
     ).map((e) => `${e.from_node.$component_ref}->${e.to_node.$component_ref}`);
-    expect(control).toContain("publish->write_address");
+    expect(control).toContain("publish->write_blog_post_address");
+    expect(control).toContain("write_blog_post_address->write_address");
     expect(control).toContain("write_address->end");
     const flows = oas.data_flow_connections as Array<{
       source_node: Ref;
@@ -467,5 +507,103 @@ describe("blog-linkedin-publish-agent — the published address reaches the arti
         e.destination_input === "addressPatch",
     );
     expect(patchEdge, "the publish step's addressPatch feeds the write-back").toBeTruthy();
+  });
+});
+
+// cinatra#6392 — a rule core's own code enforced (a LinkedIn post only after the
+// blog post is on WordPress, and one LinkedIn post per blog post) is preserved
+// as the agent's own steps. Pinned here so the pin cannot move to a revision of
+// the agent that quietly lost either refusal or the record that carries the
+// second one.
+describe("blog-linkedin-publish-agent — one LinkedIn post per blog post, after WordPress (#6392)", () => {
+  type Ref = { $component_ref: string };
+  const components = () => oas.$referenced_components as Record<string, Record<string, unknown>>;
+  const control = () =>
+    oas.control_flow_connections as Array<{ from_node: Ref; to_node: Ref; from_branch?: string }>;
+  const next = (from: string, branch?: string) =>
+    control()
+      .filter((e) => e.from_node.$component_ref === from && (e.from_branch ?? undefined) === branch)
+      .map((e) => e.to_node.$component_ref);
+
+  it("the blog post is picked and read before the review, the publish card or any LinkedIn call", () => {
+    const listData = components().list_blog_posts.data as { tool?: string };
+    expect(listData.tool).toBe("artifacts_list");
+    const readData = components().read_blog_post.data as { tool?: string };
+    expect(readData.tool).toBe("artifacts_get");
+    expect(components().blog_post_choice.component_type).toBe("InputMessageNode");
+    expect(next("start")).toEqual(["list_blog_posts"]);
+    // The only road from the blog post's check to the review is the has-address branch.
+    expect(
+      control()
+        .filter((e) => e.to_node.$component_ref === "gather_review_target")
+        .map((e) => `${e.from_node.$component_ref}[${e.from_branch ?? ""}]`),
+    ).toEqual(["blog_address_branch[has-address]"]);
+  });
+
+  it("no published address: the run is refused with the reason, before the review", () => {
+    expect(next("blog_address_branch", "default")).toEqual(["refuse_blog_post_not_published"]);
+    const refuse = components().refuse_blog_post_not_published;
+    const data = refuse.data as { tool?: string; input?: { sentence?: string } };
+    expect(data.tool).toBe("run_refuse");
+    expect(data.input?.sentence).toContain("Publish the blog post on WordPress before publishing on LinkedIn");
+    expect(next("refuse_blog_post_not_published")).toEqual(["blog_post_not_published"]);
+    expect(next("blog_post_not_published")).toEqual(["end"]);
+  });
+
+  it("a blog post that already has a LinkedIn post: the run is refused with the reason, nothing is posted", () => {
+    expect(next("blog_address_branch", "has-linkedin-post")).toEqual([
+      "refuse_blog_post_already_on_linkedin",
+    ]);
+    const refuse = components().refuse_blog_post_already_on_linkedin;
+    const data = refuse.data as { tool?: string; input?: { sentence?: string } };
+    expect(data.tool).toBe("run_refuse");
+    expect(data.input?.sentence).toContain("A LinkedIn post has already been published for this blog post");
+    expect(next("refuse_blog_post_already_on_linkedin")).toEqual(["blog_post_already_on_linkedin"]);
+    expect(next("blog_post_already_on_linkedin")).toEqual(["end"]);
+  });
+
+  it("a partial earlier run is repaired and refused, never posted again", () => {
+    expect(next("blog_address_branch", "repair")).toEqual(["read_marker_revision"]);
+    expect(next("read_marker_revision")).toEqual(["repair_linkedin_address"]);
+    // The repair ends on the same refusal as a blog post that has a LinkedIn post.
+    expect(next("repair_linkedin_address")).toEqual(["refuse_blog_post_already_on_linkedin"]);
+  });
+
+  it("after the post, the address is written onto the PICKED blog post, then onto the LinkedIn artifact", () => {
+    const write = components().write_blog_post_address;
+    expect(write.component_type).toBe("ApiNode");
+    const data = write.data as { tool?: string; input?: Record<string, unknown> };
+    expect(data.tool).toBe("objects_update");
+    expect(data.input?.objectId).toBe("{{ blogPostArtifactId }}");
+    const leaf = String(data.input?.data ?? "");
+    for (const key of ["linkedinPublishedUrl", "linkedinPublishedExternalId", "linkedinPublishedRevisionId"]) {
+      expect(leaf).toContain(`'${key}'`);
+    }
+    const flows = oas.data_flow_connections as Array<{
+      source_node: Ref;
+      source_output: string;
+      destination_node: Ref;
+      destination_input: string;
+    }>;
+    const edge = flows.find(
+      (e) =>
+        e.source_node.$component_ref === "blog_pick_check" &&
+        e.source_output === "artifactId" &&
+        e.destination_node.$component_ref === "write_blog_post_address" &&
+        e.destination_input === "blogPostArtifactId",
+    );
+    expect(edge, "the picked blog post's id feeds the write onto the blog post").toBeTruthy();
+  });
+
+  it("the blog post type declares the three LinkedIn members the write onto the blog post carries", () => {
+    // An object level whose members are not declared is written closed and
+    // empty, so the second-post refusal would never see the address.
+    const blogPostPackage = fs.readFileSync(
+      path.resolve(agentDir, "../blog-post-artifact/package.json"),
+      "utf8",
+    );
+    for (const key of ["linkedinPublishedUrl", "linkedinPublishedExternalId", "linkedinPublishedRevisionId"]) {
+      expect(blogPostPackage, key).toContain(`"${key}"`);
+    }
   });
 });
