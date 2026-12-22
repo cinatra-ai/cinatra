@@ -425,7 +425,7 @@ export type CreateAgentRunInput = {
   // When a dispatcher spawns a child run it passes a run-scoped idempotencyKey.
   // A retried at-least-once dispatch with the same key resolves to the SAME
   // child run via the partial-unique index rather than spawning a duplicate.
-  // Omitted by every top-level caller → behavior unchanged.
+  // agent_run passes a caller's start key bound by ./run-start-creation-preflight; omitted → unchanged.
   idempotencyKey?: string;
   // delegated execution-actor snapshot.
   // JSON-serializable identity captured at instantiate. The run-worker
@@ -1732,6 +1732,13 @@ export async function clearAgentRunFailureMetadata(id: string): Promise<void> {
     .update(agentRuns)
     .set({ error: null, startedAt: null, completedAt: null })
     .where(eq(agentRuns.id, id));
+}
+
+/** The run a start key already created in this org, or null (see ./run-start-creation-preflight). */
+export async function readAgentRunByIdempotencyKey(idempotencyKey: string, orgId: string): Promise<AgentRunRecord | null> {
+  const [row] = await db.select().from(agentRuns)
+    .where(and(eq(agentRuns.idempotencyKey, idempotencyKey), eq(agentRuns.orgId, orgId))).limit(1);
+  return row ? deserializeRun(row) : null;
 }
 
 /**
