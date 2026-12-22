@@ -22,6 +22,7 @@ const STALE_UNDECLARED = "@example-org-stale/foo-agent";
 const GENERATOR = "scripts/extensions/generate-extension-manifest.mjs";
 // Copied when the generator imports it; a missing file is then an error of the copy, never skipped.
 const CONNECTION_FIELDS = "scripts/extensions/lib/connector-connection-fields.mjs";
+const WEBHOOK_DECLARATIONS = "scripts/extensions/lib/connector-webhook-declarations.mjs";
 const generatorSource = readFileSync(path.join(REPO_ROOT, GENERATOR), "utf8");
 const COPIED = [
   "scripts/ci/assert-generated-maps-omit.mjs",
@@ -32,6 +33,7 @@ const COPIED = [
   "scripts/extensions/artifact-objecttypes-claims.mjs",
   "scripts/extensions/lib/conformance-rules.mjs",
   ...(generatorSource.includes(path.basename(CONNECTION_FIELDS)) ? [CONNECTION_FIELDS] : []),
+  ...(generatorSource.includes(path.basename(WEBHOOK_DECLARATIONS)) ? [WEBHOOK_DECLARATIONS] : []),
   "scripts/extensions/build-client-renderer-bundle.mjs",
   "scripts/audit/connector-access-config-gate.mjs",
   "packages/connectors-catalog/src/descriptors.mjs",
