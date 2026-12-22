@@ -20,7 +20,12 @@ import * as auditModule from "../authz/audit";
 import * as augmentModule from "../authz/inventory-augment";
 import * as extensionRegistryModule from "@/lib/extension-mcp-registry";
 import * as trustConfig from "@/lib/extension-trust-config";
-import { enforceMcpBoundary, readOnlyInInventory } from "../authz/mcp-boundary";
+import {
+  TEST_INSTALL_RUN_OWN_WRITES,
+  allowedInTestInstallRun,
+  enforceMcpBoundary,
+  readOnlyInInventory,
+} from "../authz/mcp-boundary";
 
 const REFUSED = `proposal_test_install_refused: ${trustConfig.PROPOSAL_TEST_INSTALL_REFUSED_SENTENCE}`;
 const runCtx = () => ({ orgId: "org-1", userId: "user-1", runId: "run-test" });
@@ -55,6 +60,9 @@ describe("the allow-list of a run of a private test install (cinatra#6310)", () 
     "assistant_send",
     "campaign_test_send_plan",
     "wordpress_site_tool_write",
+    // Writes to objects that are not the run's own.
+    "objects_update",
+    "objects_classify",
   ];
 
   it.each(hostTools)("refuses the host tool %s, which is not read-only in the inventory", async (tool) => {
@@ -77,6 +85,24 @@ describe("the allow-list of a run of a private test install (cinatra#6310)", () 
     const d = await enforceMcpBoundary({ primitiveName: tool, ctx: adminRunCtx(), delegatedRestricted: false });
     expect(d.reason ?? "").not.toMatch(/proposal_test_install/);
     expect(testRun).not.toHaveBeenCalled();
+  });
+
+  it.each(["objects_save", "agent_run_hitl_prompts_exclude"])(
+    "serves %s, one of the run's own writes, so the run's steps and result can be seen",
+    async (tool) => {
+      const d = await enforceMcpBoundary({ primitiveName: tool, ctx: adminRunCtx(), delegatedRestricted: false });
+      expect(d.reason ?? "").not.toMatch(/proposal_test_install/);
+      expect(testRun).not.toHaveBeenCalled();
+    },
+  );
+
+  it("names exactly the run's own writes", () => {
+    expect([...TEST_INSTALL_RUN_OWN_WRITES].sort()).toEqual(
+      ["agent_run_hitl_prompts_exclude", "artifact_materialize", "objects_save", "objects_save_many"],
+    );
+    expect(allowedInTestInstallRun("objects_update", augmentModule.lookupPrimitiveClassification("objects_update"))).toBe(false);
+    expect(allowedInTestInstallRun("artifact_image_generate", undefined)).toBe(false);
+    expect(allowedInTestInstallRun("artifact_page_capture", undefined)).toBe(false);
   });
 
   it("keeps the same calls in a run that is not a test install", async () => {

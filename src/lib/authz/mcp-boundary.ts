@@ -436,6 +436,41 @@ export function readOnlyInInventory(classification: PrimitiveClassification): bo
   return classification.action === "read" || classification.action === "list";
 }
 
+/**
+ * cinatra#6310: the writes a run of a private test install keeps, so its steps
+ * and its result can be seen: each one touches only the run's own records and
+ * objects, inside the instance. None of them starts a run, reaches another
+ * member's data or leaves the instance:
+ *   - `objects_save` (inventory: object/create) and `objects_save_many` (the
+ *     passthrough form of the same save): the saved object is stamped with the
+ *     run (`cinatraAgentRunId`, the `run_id` column); a save that would resolve
+ *     onto an existing object of another run is refused in such a run (the
+ *     objects handler), so it only creates or rewrites the run's own objects.
+ *     Its projection goes to the instance's own knowledge graph only.
+ *   - `artifact_materialize` (inventory: artifact/create, passthrough road):
+ *     files the run's own output as an artifact of this run under the run's own
+ *     authority and idempotency ledger; an outward use of an artifact stays
+ *     behind its own review and the publish card.
+ *   - `agent_run_hitl_prompts_exclude` (inventory: agent_run/update): marks
+ *     captured prompts of the run's own gates; the run comes from the verified
+ *     frame, never from the call's input.
+ * Not here: picture generation and page capture (they call an outside provider
+ * or site), object updates and classification (any object), triggers, project
+ * tools, sends, run starters and every outward tool.
+ */
+export const TEST_INSTALL_RUN_OWN_WRITES: ReadonlySet<string> = new Set([
+  "objects_save",
+  "objects_save_many",
+  "artifact_materialize",
+  "agent_run_hitl_prompts_exclude",
+]);
+
+/** cinatra#6310: whether a run of a private test install may call this tool without a release. */
+export function allowedInTestInstallRun(primitiveName: string, classification: PrimitiveClassification | undefined): boolean {
+  if (TEST_INSTALL_RUN_OWN_WRITES.has(primitiveName)) return true;
+  return classification !== undefined && readOnlyInInventory(classification);
+}
+
 async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boolean): Promise<McpBoundaryDecision> {
   let classification = lookupPrimitiveClassification(req.primitiveName);
 
@@ -517,11 +552,12 @@ async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boole
 
   // cinatra#6310: a run of the private test install of an agent proposal may
   // only read: on its frame a tool that is not read-only in the inventory
-  // (`readOnlyInInventory`) is refused, whatever it does, unless it is the
+  // (`readOnlyInInventory`), beside the run's own writes
+  // (`TEST_INSTALL_RUN_OWN_WRITES`), is refused, whatever it does, unless it is the
   // guarded outward run action a person released on the publish card. So it
   // writes nothing, starts or drives no other run, trigger, project or chat,
   // without a click. Fail-closed: an unreadable run refuses.
-  if (!outwardAdmitted && req.ctx?.runId && !readOnlyInInventory(classification)) {
+  if (!outwardAdmitted && req.ctx?.runId && !allowedInTestInstallRun(req.primitiveName, classification)) {
     let testRun = true;
     try {
       const { runIsProposalTestInstall } = await import("@/lib/extension-trust-config");

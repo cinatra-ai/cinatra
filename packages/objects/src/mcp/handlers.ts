@@ -2467,6 +2467,29 @@ export function createObjectsPrimitiveHandlers() {
           "object.update",
         );
       }
+      // cinatra#6310: a run of the private test install of a proposal may save
+      // only its own objects: a save that resolves onto an existing object of
+      // another run (or of none) is refused there. Fail-closed: a run that cannot
+      // be read refuses such a save.
+      if (existingRow && actorExt.runId && existingRow.runId !== actorExt.runId) {
+        let testRun = true;
+        try {
+          const { runIsProposalTestInstall } = await import("@/lib/extension-trust-config");
+          testRun = await runIsProposalTestInstall(actorExt.runId);
+        } catch {
+          testRun = true;
+        }
+        if (testRun) {
+          throw new PrimitiveInvocationError({
+            code: "proposal_test_install_object_not_its_own",
+            message:
+              "This agent is a proposal installed only for a test, so it may save only objects of its own run; " +
+              "this save would change an existing object.",
+            retryable: false,
+            details: { objectId },
+          });
+        }
+      }
       if (existingRow) {
         // A tombstoned row is refused outright. This writer's `ON CONFLICT` arm
         // would rewrite its data, bump its version and emit the outbox + change

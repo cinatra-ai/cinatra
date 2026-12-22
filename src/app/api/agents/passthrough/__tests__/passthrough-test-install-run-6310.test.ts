@@ -2,8 +2,9 @@
  * cinatra#6310 — the passthrough road of a run of a private test install
  * (maintainer decision of 2026-12-18): such a run may only read. A call that
  * a person did not release on the publish card is served only for a tool
- * marked read-only in the inventory; every other tool (a trigger, a send plan,
- * an object write) is refused with a plain sentence before it runs. The same
+ * marked read-only in the inventory, or one of the run's own writes (saving
+ * its objects, materializing its artifacts); every other tool (a trigger, a send
+ * plan, a write to another object) is refused with a plain sentence before it runs. The same
  * calls on any other run are served as before. A run that cannot be read
  * refuses.
  *
@@ -19,6 +20,7 @@ const h = vi.hoisted(() => ({
   publishCallAllowed: vi.fn(async () => true),
   resolveLatestWayflowGateTaskId: vi.fn(async () => "task-gate-1" as string | null),
   runIsProposalTestInstall: vi.fn(async (_runId: string) => true),
+  materializeToolArtifact: vi.fn(async () => ({ ok: true, artifactId: "art-1", representationRevisionId: "rep-1", deduped: false })),
   observed: [] as string[],
 }));
 
@@ -54,6 +56,7 @@ vi.mock("@/lib/primitive-handlers", () => {
       campaign_test_send_plan: handler("campaign_test_send_plan"),
       trigger_config_set: handler("trigger_config_set"),
       objects_save: handler("objects_save"),
+      objects_update: handler("objects_update"),
     }),
   };
 });
@@ -62,6 +65,10 @@ vi.mock("@/lib/extension-host-context", () => ({
   OutwardActionRefusal: class OutwardActionRefusal extends Error {
     constructor(readonly code: string) { super(code); this.name = "OutwardActionRefusal"; }
   },
+}));
+vi.mock("@/lib/artifacts/run-artifact-materializer", () => ({
+  materializeToolArtifact: h.materializeToolArtifact,
+  authorizeToolMaterializeWrite: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock("@/lib/extension-trust-config", () => ({
   runIsProposalTestInstall: h.runIsProposalTestInstall,
@@ -88,7 +95,7 @@ function req(body: Record<string, unknown>): Request {
 const CALLS: Array<[string, Record<string, unknown>]> = [
   ["trigger_config_set", { runId: "run-other", userResponse: JSON.stringify({ triggerType: "immediate", timezone: "UTC" }) }],
   ["campaign_test_send_plan", { envelopeJson: ENVELOPE }],
-  ["objects_save", { type: "note", data: { title: "x" } }],
+  ["objects_update", { objectId: "obj-1", patch: { title: "y" } }],
 ];
 
 beforeEach(() => {
@@ -111,6 +118,23 @@ describe("the passthrough road of a run of a private test install (cinatra#6310)
     });
     expect(h.observed).toEqual([]);
     expect(h.runIsProposalTestInstall).toHaveBeenCalledWith("run-1");
+  });
+
+  it("a made-up test run saves an object and materializes an artifact, and shows its result; a trigger and a send stay refused", async () => {
+    const saved = await POST(req({ tool: "objects_save", input: { typeHint: "note", rawData: { title: "x" } } }));
+    expect(saved.status).toBe(200);
+    const materialized = await POST(req({
+      tool: "artifact_materialize",
+      input: { extension: "@cinatra-ai/blog-post-artifact", content: "# Result", declaredMime: "text/markdown", title: "Result", node_id: "persist_draft" },
+    }));
+    expect(materialized.status).toBe(200);
+    expect(await materialized.json()).toEqual({ artifactId: "art-1", representationRevisionId: "rep-1", deduped: false });
+    expect(h.materializeToolArtifact).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1", content: "# Result" }));
+    const trigger = await POST(req({ tool: "trigger_config_set", input: CALLS[0]![1] }));
+    expect(trigger.status).toBe(403);
+    const send = await POST(req({ tool: "campaign_test_send_plan", input: { envelopeJson: ENVELOPE } }));
+    expect(send.status).toBe(403);
+    expect(h.observed).toEqual(["objects_save"]);
   });
 
   it("refuses when the run cannot be read", async () => {
