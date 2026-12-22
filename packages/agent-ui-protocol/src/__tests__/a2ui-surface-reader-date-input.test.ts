@@ -4,7 +4,7 @@
 // input as the checkbox and the text field are: the same value binding, the
 // same count of data model writes to its path. Made-up surfaces only.
 //
-// red-first-expect: is a component this stage does not read
+// red-first-expect: has a property this stage does not read
 import { describe, expect, it } from "vitest";
 import { A2UI_ENVELOPE_VERSION } from "../a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "../a2ui-translator";
@@ -25,14 +25,14 @@ const frame = (kind: string, body: Any): Any => ({
   message: { version: A2UI_ENVELOPE_VERSION, [kind]: { surfaceId: SID, ...body } },
 });
 
-const req = (path: string, message = "Pick a day.") => ({ condition: { call: "required", args: { value: { path } } }, message });
+const req = (path: string, message = "Pick a day.") => ({ condition: { "@call": "required", args: { value: { "@path": path } } }, message });
 
 const baseComponents = (): Any[] => [
   { id: "root", component: "Column", children: ["day", "by", "name", "go"] },
-  { id: "day", component: "DateTimeInput", label: "Zorbel day", enableDate: true, enableTime: false, min: "2026-01-01", max: { path: "/last" }, value: { path: "/form/day" }, checks: [req("/form/day")] },
-  { id: "by", component: "DateTimeInput", label: { path: "/byLabel" }, enableDate: true, value: { path: "/form/by" } },
-  { id: "name", component: "TextField", label: "Zorbel name", value: { path: "/form/name" } },
-  { id: "go", component: "Button", child: "go-label", variant: "primary", action: { event: { name: "send", context: { day: { path: "/form/day" } } } } },
+  { id: "day", component: "DateTimeInput", label: "Zorbel day", enableDate: true, enableTime: false, min: "2026-01-01", max: { "@path": "/last" }, value: { "@path": "/form/day" }, "@checks": [req("/form/day")] },
+  { id: "by", component: "DateTimeInput", label: { "@path": "/byLabel" }, enableDate: true, value: { "@path": "/form/by" } },
+  { id: "name", component: "TextField", label: "Zorbel name", value: { "@path": "/form/name" } },
+  { id: "go", component: "Button", child: "go-label", variant: "primary", action: { event: { name: "send", context: { day: { "@path": "/form/day" } } } } },
   { id: "go-label", component: "Text", text: "Send" },
 ];
 const baseData = (): Any => ({ form: { day: "", by: "", name: "" }, last: "2026-12-31", byLabel: "Plinth day", other: "x" });
@@ -85,7 +85,7 @@ describe("a well-formed surface of date inputs", () => {
 
   it("counts the writes to its path as every input does: a rebinding and back counts none, a write while elsewhere counts", async () => {
     const [create, comps, data] = surface();
-    const rebind = (path: string) => frame("updateComponents", { components: baseComponents().map((x) => (x.id === "by" ? { ...x, value: { path } } : x)) });
+    const rebind = (path: string) => frame("updateComponents", { components: baseComponents().map((x) => (x.id === "by" ? { ...x, value: { "@path": path } } : x)) });
     const writesOf = async (frames: unknown[]) => {
       const out = await read(frames);
       if (!out.ok) expect.fail(out.reason);
@@ -106,7 +106,7 @@ const NOT_BOUND = "the value of component day is not a binding to the data model
 const NOT_DAY = "the value of component day is not a date written as YYYY-MM-DD";
 const EMPTY_RANGE = "the range of component day is empty";
 const ONLY_REQUIRED = "check 0 of component day is not read on a date input, which carries the required check only";
-const textCheck = (call: string, args: Any = {}) => [{ condition: { call, args: { value: { path: "/form/day" }, ...args } }, message: "x" }];
+const textCheck = (call: string, args: Any = {}) => [{ condition: { "@call": call, args: { value: { "@path": "/form/day" }, ...args } }, message: "x" }];
 const malformed: [string, (c: Any[], d: Any) => void, string][] = [
   ["a date input with a property it does not have", (c) => (byId(c, "day").placeholder = "x"), PROPERTY],
   ["a date input with a weight (not read in this stage)", (c) => (byId(c, "day").weight = 1), PROPERTY],
@@ -132,12 +132,12 @@ const malformed: [string, (c: Any[], d: Any) => void, string][] = [
   ["a bound maximum that does not resolve", (_c, d) => delete d.last, "the maximum of component day is not a string of at most 2000 characters"],
   ["an empty range of literal days", (c) => ((byId(c, "day").min = "2027-01-01"), (byId(c, "day").max = "2026-12-31")), EMPTY_RANGE],
   ["an empty range from a bound maximum", (_c, d) => (d.last = "2025-12-31"), EMPTY_RANGE],
-  ["a length check", (c) => (byId(c, "day").checks = textCheck("length", { min: 1 })), ONLY_REQUIRED],
-  ["a numeric check", (c) => (byId(c, "day").checks = textCheck("numeric", { min: 1 })), ONLY_REQUIRED],
-  ["an email check", (c) => (byId(c, "day").checks = textCheck("email")), ONLY_REQUIRED],
-  ["a regex check", (c) => (byId(c, "day").checks = textCheck("regex", { pattern: "^2" })), "check 0 of component day is a check this stage does not read"],
-  ["a check that does not read its input's value", (c) => (byId(c, "day").checks = [req("/form/by")]), "check 0 of component day does not read the value of its input"],
-  ["a date input and a text field on one value", (c) => (byId(c, "name").value = { path: "/form/day" }), "two inputs share the value of component name"],
+  ["a length check", (c) => (byId(c, "day")["@checks"] = textCheck("length", { min: 1 })), ONLY_REQUIRED],
+  ["a numeric check", (c) => (byId(c, "day")["@checks"] = textCheck("numeric", { min: 1 })), ONLY_REQUIRED],
+  ["an email check", (c) => (byId(c, "day")["@checks"] = textCheck("email")), ONLY_REQUIRED],
+  ["a regex check", (c) => (byId(c, "day")["@checks"] = textCheck("regex", { pattern: "^2" })), "check 0 of component day is a check this stage does not read"],
+  ["a check that does not read its input's value", (c) => (byId(c, "day")["@checks"] = [req("/form/by")]), "check 0 of component day does not read the value of its input"],
+  ["a date input and a text field on one value", (c) => (byId(c, "name").value = { "@path": "/form/day" }), "two inputs share the value of component name"],
 ];
 
 describe("each malformed date input yields cannot be shown, with the reason that names its fault, and no exception", () => {
@@ -158,7 +158,7 @@ describe("every date input the reader accepts can be answered", () => {
   });
 
   it("an optional date with an empty range is refused as well: no day could ever be given", async () => {
-    expect(await read(surface((c, d) => ((byId(c, "day").checks = []), (d.last = "2025-12-31"))))).toEqual({ ok: false, reason: EMPTY_RANGE });
+    expect(await read(surface((c, d) => ((byId(c, "day")["@checks"] = []), (d.last = "2025-12-31"))))).toEqual({ ok: false, reason: EMPTY_RANGE });
   });
 
   it("a bound range is decided on each read, from the data model the frames hold then", async () => {

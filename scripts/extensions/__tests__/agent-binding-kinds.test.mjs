@@ -102,6 +102,43 @@ describe("validateFieldRendererDeclarations", () => {
     expect(errors.join("\n")).toMatch(message);
   });
 
+  it("keeps an installed package's entry of an unknown kind only when asked, with a warning (cinatra#5849)", () => {
+    // red-first-expect: expected [] to have a length of 1 but got +0
+    const entry = { ...VALID, kind: "made-up-kind" };
+    const kept = validateFieldRendererDeclarations(PKG, [entry], { keepUnknownKind: true });
+    expect(kept.entries).toHaveLength(1);
+    expect(kept.entries[0]).toMatchObject({ id: VALID.id, kind: "made-up-kind" });
+    expect(kept.errors).toEqual([]);
+    expect(kept.warnings.join("\n")).toMatch(/unknown kind "made-up-kind"/);
+    // The generator's call passes no option: the same entry is still refused.
+    const refused = validateFieldRendererDeclarations(PKG, [entry]);
+    expect(refused.entries).toEqual([]);
+    expect(refused.errors.join("\n")).toMatch(/unknown kind/);
+    // A missing or empty kind is refused either way.
+    for (const kind of [undefined, ""]) {
+      const r = validateFieldRendererDeclarations(PKG, [{ ...VALID, kind }], { keepUnknownKind: true });
+      expect(r.entries).toEqual([]);
+    }
+  });
+
+  it.each(["constructor", "__proto__", "toString", "hasOwnProperty"])(
+    "keeps a kind named like an inherited property (%s) as an unknown kind, unchanged",
+    (kind) => {
+      const r = validateFieldRendererDeclarations(PKG, [{ ...VALID, kind }], { keepUnknownKind: true });
+      expect(r.errors).toEqual([]);
+      expect(r.entries.map((e) => e.kind)).toEqual([kind]);
+      expect(r.warnings).toHaveLength(1);
+    },
+  );
+
+  it("an unknown kind refused by a later check is only refused, never also kept (cinatra#5849)", () => {
+    // red-first-expect: to match /priority must be an integer/
+    const r = validateFieldRendererDeclarations(PKG, [{ ...VALID, kind: "made-up-kind", priority: 0 }], { keepUnknownKind: true });
+    expect(r.entries).toEqual([]);
+    expect(r.errors.join("\n")).toMatch(/priority must be an integer/);
+    expect(r.warnings).toEqual([]);
+  });
+
   it("validates entries independently (one bad entry does not drop the good one)", () => {
     const { entries, errors } = validateFieldRendererDeclarations(PKG, [
       VALID,

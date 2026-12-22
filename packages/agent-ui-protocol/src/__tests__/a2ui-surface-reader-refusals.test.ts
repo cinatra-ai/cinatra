@@ -29,12 +29,12 @@ const baseComponents = (): Any[] => [
     component: "ChoicePicker",
     variant: "multipleSelection",
     options: [
-      { label: { path: "/rows/0/title" }, value: "a" },
-      { label: { path: "/rows/1/title" }, value: "b" },
+      { label: { "@path": "/rows/0/title" }, value: "a" },
+      { label: { "@path": "/rows/1/title" }, value: "b" },
     ],
-    value: { path: "/selected" },
+    value: { "@path": "/selected" },
   },
-  { id: "submit", component: "Button", child: "submit-label", variant: "primary", action: { event: { name: "go", context: { selected: { path: "/selected" }, rows: { path: "/rows" } } } } },
+  { id: "submit", component: "Button", child: "submit-label", variant: "primary", action: { event: { name: "go", context: { selected: { "@path": "/selected" }, rows: { "@path": "/rows" } } } } },
   { id: "submit-label", component: "Text", text: "Go" },
 ];
 const baseData = (): Any => ({ selected: [], minSelected: 1, rows: [{ id: "a", title: "A" }, { id: "b", title: "B", detail: "Bd" }] });
@@ -102,18 +102,18 @@ const malformed: [string, () => unknown][] = [
   ["a children list of ids that are no strings", () => surface((c) => (byId(c, "root").children = [1]))],
   ["a data update of a part of the model", () => [...surface(), frame("updateDataModel", { path: "/rows", value: [] })]],
   ["a data model that is no object", () => [...surface(), data([1])]],
-  ["a data model without a value", () => [...surface(), frame("updateDataModel", { path: "/" })]],
+  ["a data model without a value", () => [...surface(), frame("updateDataModel", { "@path": "/" })]],
   ["a data value that is not JSON", () => surface((_c, d) => (d.when = new Date(0)))],
   ["a number that is not finite", () => surface((_c, d) => (d.n = Infinity))],
   ["a prototype key in the data", () => surface((_c, d) => (d.inner = JSON.parse('{"__proto__": {"x": 1}}')))],
-  ["a binding with a ~ not followed by 0 or 1", () => surface((c) => (byId(c, "q").text = { path: "/a~2b" }))],
-  ["a binding of the whole model", () => surface((c) => (byId(c, "q").text = { path: "/" }))],
-  ["a binding that is no pointer", () => surface((c) => (byId(c, "q").text = { path: "rows" }))],
-  ["a binding through a prototype key", () => surface((c) => (byId(c, "q").text = { path: "/rows/constructor" }))],
-  ["a binding with an empty segment", () => surface((c) => (byId(c, "q").text = { path: "/rows//title" }))],
-  ["a binding with a property of its own", () => surface((c) => (byId(c, "q").text = { path: "/rows/0/title", x: 1 }))],
-  ["a text bound to a value that is no string", () => surface((c) => (byId(c, "q").text = { path: "/minSelected" }))],
-  ["a text bound to no value", () => surface((c) => (byId(c, "q").text = { path: "/nothing" }))],
+  ["a binding with a ~ not followed by 0 or 1", () => surface((c) => (byId(c, "q").text = { "@path": "/a~2b" }))],
+  ["a binding of the whole model", () => surface((c) => (byId(c, "q").text = { "@path": "/" }))],
+  ["a binding that is no pointer", () => surface((c) => (byId(c, "q").text = { "@path": "rows" }))],
+  ["a binding through a prototype key", () => surface((c) => (byId(c, "q").text = { "@path": "/rows/constructor" }))],
+  ["a binding with an empty segment", () => surface((c) => (byId(c, "q").text = { "@path": "/rows//title" }))],
+  ["a binding with a property of its own", () => surface((c) => (byId(c, "q").text = { "@path": "/rows/0/title", x: 1 }))],
+  ["a text bound to a value that is no string", () => surface((c) => (byId(c, "q").text = { "@path": "/minSelected" }))],
+  ["a text bound to no value", () => surface((c) => (byId(c, "q").text = { "@path": "/nothing" }))],
   ["an option value twice", () => surface((c) => (byId(c, "choice").options[1].value = "a"))],
   ["an option that is no object", () => surface((c) => byId(c, "choice").options.push("c"))],
   ["a detail that is no string", () => surface((_c, d) => (d.rows[1].detail = 5))],
@@ -125,7 +125,7 @@ const malformed: [string, () => unknown][] = [
   ["an action without an event", () => surface((c) => (byId(c, "submit").action = { functionCall: {} }))],
   ["an action context value that is a literal", () => surface((c) => (byId(c, "submit").action.event.context.extra = "lit"))],
   ["an action context with a prototype key", () => surface((c) => (byId(c, "submit").action.event.context = JSON.parse('{"__proto__": {"path": "/rows"}}')))],
-  ["an action that binds a part of a selection", () => surface((c) => (byId(c, "submit").action.event.context.first = { path: "/selected/0" }))],
+  ["an action that binds a part of a selection", () => surface((c) => (byId(c, "submit").action.event.context.first = { "@path": "/selected/0" }))],
   ["two pickers on one selection", () => surface((c) => (byId(c, "root").children.push("choice2"), c.push({ ...byId(c, "choice"), id: "choice2" })))],
   ["a frame whose reading throws", () => [create(), Object.defineProperty({ kind: "updateComponents", surfaceId: SID }, "message", { enumerable: true, get: () => { throw new Error("boom"); } })]],
 ];
@@ -146,7 +146,7 @@ describe("text that looks like markup", () => {
   });
 
   it("a pointer escape is decoded per RFC 6901", async () => {
-    const read = await expectRead(surface((c, d) => ((byId(c, "q").text = { path: "/a~1b~0c" }), (d["a/b~c"] = "slash"))), true);
+    const read = await expectRead(surface((c, d) => ((byId(c, "q").text = { "@path": "/a~1b~0c" }), (d["a/b~c"] = "slash"))), true);
     expect(read.ok && read.model.root.component === "Column" && read.model.root.children[0]).toMatchObject({ text: "slash" });
   });
 });
@@ -167,7 +167,7 @@ const picker = (options: number, picks = 0): Any => ({
   value: Array.from({ length: picks }, (_, i) => `v${i}`),
 });
 const button = (keys: number): Any[] => [
-  { id: "root", component: "Button", child: "l", action: { event: { name: "go", context: Object.fromEntries(Array.from({ length: keys }, (_, i) => [`k${i}`, { path: "/x" }])) } } },
+  { id: "root", component: "Button", child: "l", action: { event: { name: "go", context: Object.fromEntries(Array.from({ length: keys }, (_, i) => [`k${i}`, { "@path": "/x" }])) } } },
   { id: "l", component: "Text", text: "Go" },
 ];
 
@@ -175,8 +175,8 @@ const checked = (n: number): Any => ({
   id: "root",
   component: "TextField",
   label: "Zorbel",
-  value: { path: "/f" },
-  checks: Array.from({ length: n }, () => ({ condition: { call: "length", args: { value: { path: "/f" }, max: 9 } }, message: "Nine at most." })),
+  value: { "@path": "/f" },
+  "@checks": Array.from({ length: n }, () => ({ condition: { "@call": "length", args: { value: { "@path": "/f" }, max: 9 } }, message: "Nine at most." })),
 });
 
 const bounds: [string, (n: number) => unknown, number][] = [
@@ -190,18 +190,18 @@ const bounds: [string, (n: number) => unknown, number][] = [
   ["keys of an action context", (n) => only(button(n)), B.items],
   ["depth of the component tree", (n) => only(chain(n)), B.depth],
   ["depth of the data model", (n) => only([{ id: "root", component: "Text", text: "x" }], nest(n) as Any), B.depth],
-  ["segments of a binding path", (n) => only([{ id: "root", component: "Text", text: { path: "/a".repeat(n) } }], nest(Math.min(n, B.depth)) as Any), B.depth],
+  ["segments of a binding path", (n) => only([{ id: "root", component: "Text", text: { "@path": "/a".repeat(n) } }], nest(Math.min(n, B.depth)) as Any), B.depth],
   ["values of the data model", (n) => only([{ id: "root", component: "Text", text: "x" }], { list: Array(n - 2).fill(0) }), B.dataValues],
   ["characters of a drawn text", (n) => only([{ id: "root", component: "Text", text: "x".repeat(n) }]), B.textLength],
   ["characters of a data string", (n) => only([{ id: "root", component: "Text", text: "x" }], { s: "x".repeat(n) }), B.textLength],
   ["characters of an id", (n) => only([{ id: "root", component: "Column", children: ["i".repeat(n)] }, { id: "i".repeat(n), component: "Text", text: "x" }]), B.idLength],
-  ["characters of a binding path", (n) => only([{ id: "root", component: "Text", text: { path: `/${"p".repeat(n - 1)}` } }], { ["p".repeat(n - 1)]: "t" }), B.pathLength],
+  ["characters of a binding path", (n) => only([{ id: "root", component: "Text", text: { "@path": `/${"p".repeat(n - 1)}` } }], { ["p".repeat(n - 1)]: "t" }), B.pathLength],
 ];
 
 describe("each size bound accepts its limit and refuses one past it", () => {
   it("the bounds are the stated ones", async () => {
     const { A2UI_SURFACE_BOUNDS } = await load();
-    // red-first-expect: the bounds include one on the checks of an input
+    // red-first-expect: the label of option 0 of component choice is not a string
     expect(A2UI_SURFACE_BOUNDS, "the bounds include one on the checks of an input").toEqual(B);
   });
   for (const [name, make, limit] of bounds) {
@@ -215,7 +215,7 @@ describe("each size bound accepts its limit and refuses one past it", () => {
 describe("an action that cannot be resolved is refused, never thrown", () => {
   const cases: [string, (c: Any[], d: Any) => void, string, { path: string; selected: string[] }[]][] = [
     ["an unknown button", () => {}, "ghost", [{ path: "/selected", selected: ["a"] }]],
-    ["a binding that names no value", (c) => (byId(c, "submit").action.event.context.gone = { path: "/nothing" }), "submit", [{ path: "/selected", selected: ["a"] }]],
+    ["a binding that names no value", (c) => (byId(c, "submit").action.event.context.gone = { "@path": "/nothing" }), "submit", [{ path: "/selected", selected: ["a"] }]],
     ["a selection the action does not read", () => {}, "submit", [{ path: "/selected", selected: ["a"] }, { path: "/rows", selected: [] }]],
     ["a selection given twice", () => {}, "submit", [{ path: "/selected", selected: ["a"] }, { path: "/selected", selected: ["a"] }]],
     ["a pick that is no option", () => {}, "submit", [{ path: "/selected", selected: ["zz"] }]],

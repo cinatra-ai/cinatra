@@ -143,6 +143,15 @@ export async function POST(req: Request): Promise<Response> {
     }
     const message = err instanceof Error ? err.message : "Internal server error";
 
+    // cinatra#5649: the gate asks a question and the request carried no answer.
+    // Nothing was sent and the question stays open.
+    if (err instanceof Error && err.name === "GateAnswerMissingError") {
+      return new Response(JSON.stringify({ error: message }), {
+        status: 422,
+        headers: { "Content-Type": "application/json", ...cors },
+      });
+    }
+
     if (
       message === "Review task not found or already resolved" ||
       message === "Planned action not found"

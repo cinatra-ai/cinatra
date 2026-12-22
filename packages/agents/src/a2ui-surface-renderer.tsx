@@ -31,6 +31,7 @@ import {
   type A2UiJsonValue,
   type A2UiSurfaceModel,
   type A2UiSurfaceNode,
+  type A2UiTextVariant,
 } from "@cinatra-ai/agent-ui-protocol/surface-reader";
 import { ArrowRight, CircleAlert } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -40,7 +41,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { StatusPill } from "@/components/ui/status-pill";
 import { Textarea } from "@/components/ui/textarea";
 
 /** The product's line for a view that cannot be drawn (src/app/artifacts/[id]/error.tsx). */
@@ -53,15 +53,6 @@ export const A2UI_SURFACE_UNAVAILABLE_TEXT = "This view could not be rendered";
  * drawn unavailable, in the host's own word for it.
  */
 export const A2UI_FAILED_READ_CONTINUE_TEXT = "Continue";
-
-/**
- * The waiting pill a choice surface draws beside its question (artifact review
- * spec, section I: run-list-step-multi-pick and run-list-step-error draw
- * "Awaiting your picks", the one-pick step "Awaiting your pick"). The wording
- * follows the step's selection, which the surface's data model states.
- */
-export const A2UI_CHOICE_WAITING_ONE_TEXT = "Awaiting your pick";
-export const A2UI_CHOICE_WAITING_SEVERAL_TEXT = "Awaiting your picks";
 
 export type A2UiSurfaceAction = {
   name: string;
@@ -184,17 +175,12 @@ function fieldsOf(node: A2UiSurfaceNode): A2UiFieldNode[] {
   return node.component === "Column" ? node.children.flatMap(fieldsOf) : [];
 }
 
+// The spec's Text has two variants and no heading.
 const TEXT_CLASS = {
-  h1: "text-xl font-semibold",
-  h2: "text-lg font-semibold",
-  h3: "text-base font-semibold",
-  h4: "text-sm font-semibold",
-  h5: "text-sm font-semibold",
   caption: "text-xs text-muted-foreground",
   // A body text keeps the line breaks it carries (a read-only fact of several lines).
   body: "text-sm whitespace-pre-line",
-} as const;
-const HEADING_LEVEL = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, caption: null, body: null } as const;
+} as const satisfies Record<A2UiTextVariant, string>;
 const BUTTON_VARIANT = { primary: "default", default: "outline", borderless: "ghost" } as const;
 
 function Unavailable() {
@@ -318,10 +304,9 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
     );
   },
   Text: (node, { elementId, inline }) => {
-    const level = HEADING_LEVEL[node.variant];
     const Tag = inline ? "span" : "p";
     return (
-      <Tag key={node.id} id={elementId} className={TEXT_CLASS[node.variant]} {...(level === null ? {} : { role: "heading", "aria-level": level })}>
+      <Tag key={node.id} id={elementId} className={TEXT_CLASS[node.variant]}>
         {node.text}
       </Tag>
     );
@@ -369,7 +354,7 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
             <span id={titleId(i)}>{o.label}</span>
           </Label>
           {o.detail === null ? null : (
-            <span id={detailId(i)} className="font-mono text-fact-line text-muted-foreground">
+            <span id={detailId(i)} className={TEXT_CLASS.caption}>
               {o.detail}
             </span>
           )}
@@ -532,7 +517,6 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId,
   // The reading of a choice surface (the translator's `read` "ok" or "failed"):
   // only its question row, detail lines and Continue take the list step's drawing.
   const choiceSurface = fields.length === 0 && (model.data.read === "ok" || failedRead);
-  const severalPicks = model.data.selection === "several" || pickers.some((p) => p.multiple);
 
   // A button's send, judged once for its drawing and for the host's floor: held
   // while a picker it reads is below its minimum or an input holds a value it
@@ -561,16 +545,13 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId,
   const sends = failedRead ? [] : buttonsOf(model.root);
   const floorState = sends.length === 1 ? sendOf(sends[0]!) : { held: true, press: () => {} };
 
-  // The list step's question row: the declared question in bold 14px with the
-  // waiting pill beside it (spec: the `rundetail` header of run-list-step-*).
+  // The list step's question row: the declared question in bold 14px. The card
+  // adds no chip or other marker of its own for the unavailable Continue.
   const questionRow = (question: Extract<A2UiSurfaceNode, { component: "Text" }>): ReactNode => (
     <div key={`${question.id}-row`} className="flex flex-wrap items-center gap-2.5" data-a2ui-question-row="">
       <span id={`${domId}/${encodeURIComponent(question.id)}`} className="font-sans text-sm font-bold text-foreground">
         {question.text}
       </span>
-      <StatusPill status="hold" glyph="dot" className="font-sans">
-        {severalPicks ? A2UI_CHOICE_WAITING_SEVERAL_TEXT : A2UI_CHOICE_WAITING_ONE_TEXT}
-      </StatusPill>
     </div>
   );
 
