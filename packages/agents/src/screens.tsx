@@ -241,6 +241,15 @@ export async function AgentApprovalDetailScreen({
   const { ApprovalDecisionForm } = await import(
     "@/app/configuration/agents/approvals/[id]/decision-form"
   );
+  // cinatra#6309 — the review report drawn readably (findings by severity and
+  // lane; a review error, a refusing blocker and a taken package name as
+  // sentences), and the approve refused here for the same reasons the server
+  // refuses it (reviewApprovalRefusal, cinatra#6302).
+  const { readReviewReportView } = await import("./review-report-view");
+  const { reviewApprovalRefusal } = await import("./review-merge");
+  const { ReviewReportPanel, ProposalFilesPanel } = await import("./review-report-panel");
+  const reviewView = readReviewReportView(req.reviewReport, { packageName: req.packageName });
+  const approveRefusal = reviewApprovalRefusal(req.reviewReport);
 
   return (
     <Main className="min-h-screen">
@@ -262,29 +271,19 @@ export async function AgentApprovalDetailScreen({
           ) : null}
         </div>
 
-        <div className="soft-panel rounded-card px-6 py-4">
-          <h3 className="text-sm font-semibold mb-2">Review report</h3>
-          <pre className="text-xs overflow-auto whitespace-pre-wrap break-words text-muted-foreground">
-            {JSON.stringify(req.reviewReport, null, 2)}
-          </pre>
-        </div>
+        <ReviewReportPanel view={reviewView} />
 
-        <div className="soft-panel rounded-card px-6 py-4">
-          <h3 className="text-sm font-semibold mb-2">Proposal snapshot (oas.json)</h3>
-          <pre className="text-xs overflow-auto whitespace-pre-wrap break-words text-muted-foreground max-h-96">
-            {JSON.stringify(req.proposalSnapshot.oas, null, 2)}
-          </pre>
-        </div>
-
-        <div className="soft-panel rounded-card px-6 py-4">
-          <h3 className="text-sm font-semibold mb-2">Proposal snapshot (package.json)</h3>
-          <pre className="text-xs overflow-auto whitespace-pre-wrap break-words text-muted-foreground max-h-64">
-            {JSON.stringify(req.proposalSnapshot.packageJson, null, 2)}
-          </pre>
-        </div>
+        <ProposalFilesPanel
+          oas={req.proposalSnapshot.oas}
+          packageJson={req.proposalSnapshot.packageJson}
+        />
 
         {isAdmin && isPending ? (
-          <ApprovalDecisionForm requestId={req.id} snapshotHash={req.snapshotHash} />
+          <ApprovalDecisionForm
+            requestId={req.id}
+            snapshotHash={req.snapshotHash}
+            approveRefusal={approveRefusal?.error}
+          />
         ) : isAdmin && req.status === "approved" ? (
           // Stuck-approved state: CAS to approved succeeded but materialize+
           // publish errored. Admin can retry without re-deciding.
