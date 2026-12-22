@@ -166,7 +166,7 @@ const EditInput = z.object({
 });
 
 const ListInput = z.object({
-  status: z.enum(["draft", "proposed", "approved", "rejected", "published", "all"]).optional(),
+  status: z.enum(["draft", "proposed", "approved", "rejected", "published", "withdrawn", "all"]).optional(),
   authorId: z.string().min(1).optional(),
 });
 
@@ -649,14 +649,14 @@ function readAllowSelfApproval(): boolean {
 const AGENT_CREATION_LIMIT_REACHED = "agent_creation_limit_reached" as const;
 const PROPOSAL_TEXT_INVALID = "proposal_text_invalid" as const;
 
-type AgentCreationLimits = {
+export type AgentCreationLimits = {
   maxOpenProposalsPerAuthor: number;
   maxOpenProposalsPerOrganization: number;
   maxReviewsPerAuthorPerWindow: number;
   reviewWindowMinutes: number;
 };
 
-const DEFAULT_AGENT_CREATION_LIMITS: AgentCreationLimits = {
+export const DEFAULT_AGENT_CREATION_LIMITS: AgentCreationLimits = {
   maxOpenProposalsPerAuthor: 5,
   maxOpenProposalsPerOrganization: 25,
   maxReviewsPerAuthorPerWindow: 10,
@@ -664,20 +664,20 @@ const DEFAULT_AGENT_CREATION_LIMITS: AgentCreationLimits = {
 };
 
 /** The highest value each setting takes; a larger stored value is clamped. */
-const AGENT_CREATION_LIMIT_CEILINGS: AgentCreationLimits = {
+export const AGENT_CREATION_LIMIT_CEILINGS: AgentCreationLimits = {
   maxOpenProposalsPerAuthor: 1_000,
   maxOpenProposalsPerOrganization: 10_000,
   maxReviewsPerAuthorPerWindow: 10_000,
   reviewWindowMinutes: 366 * 24 * 60,
 };
 
-const LIMITS_CONFIG_KEY = SELF_APPROVAL_CONFIG_KEY;
+export const LIMITS_CONFIG_KEY = SELF_APPROVAL_CONFIG_KEY;
 /** Runs kept on a row: enough for any window the setting can name. */
 const MAX_KEPT_RUNS = 50;
 /** A hold whose call never ended (the process stalled) stops counting after this. */
 const IN_FLIGHT_TTL_MS = 15 * 60_000;
 
-function readAgentCreationLimits(): AgentCreationLimits {
+export function readAgentCreationLimits(): AgentCreationLimits {
   let cfg: Partial<Record<keyof AgentCreationLimits, unknown>> = {};
   try {
     cfg = readConnectorConfigFromDatabase<typeof cfg>(LIMITS_CONFIG_KEY, {}) ?? {};
@@ -755,7 +755,7 @@ function inFlight(now: number): InFlight[] {
   return [...map.values()];
 }
 
-function reviewRunsOf(row: AgentCreationRequestRow): string[] {
+export function reviewRunsOf(row: AgentCreationRequestRow): string[] {
   const runs = (row.reviewReport as { reviewRuns?: unknown } | null)?.reviewRuns;
   return Array.isArray(runs) ? runs.filter((r): r is string => typeof r === "string") : [row.createdAt];
 }
@@ -902,7 +902,7 @@ function blockedReviewRunsKey(orgId: string, authorId: string): string {
   return `agent_creation_blocked_review_runs:${JSON.stringify([orgId, authorId])}`;
 }
 
-function blockedReviewRunsOf(orgId: string, authorId: string): string[] {
+export function blockedReviewRunsOf(orgId: string, authorId: string): string[] {
   const runs = readMetadataValueFromDatabase<unknown>(blockedReviewRunsKey(orgId, authorId), []);
   return Array.isArray(runs) ? runs.filter((r): r is string => typeof r === "string") : [];
 }

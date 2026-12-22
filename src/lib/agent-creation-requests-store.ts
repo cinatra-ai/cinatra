@@ -14,7 +14,8 @@ import {
 // Pending creation proposals for the non-admin authoring path. Pending state
 // lives ONLY here; agent_templates is created/updated only when admin approval
 // dispatches the existing gated publish. CAS via snapshot_hash; state machine
-// draft → proposed → approved → published + reopenable rejected → proposed.
+// draft → proposed → approved → published + reopenable rejected → proposed,
+// and proposed → withdrawn by its author (final; cinatra#6427).
 //
 // `proposal_snapshot` shape (single SKILL.md to
 // match the existing agent_source_write_files handler signature):
@@ -32,7 +33,9 @@ export type AgentCreationRequestStatus =
   | "proposed"
   | "approved"
   | "rejected"
-  | "published";
+  | "published"
+  // cinatra#6427 — the author took the open proposal back (final).
+  | "withdrawn";
 
 export type AgentCreationRequestSnapshot = {
   oas: Record<string, unknown>;
@@ -500,4 +503,56 @@ export function countPendingAgentCreationRequests(orgId: string): number {
   });
   const rows = (res?.rows ?? []) as { count: number }[];
   return rows[0]?.count ?? 0;
+}
+
+/** cinatra#6427 — the author withdraws their own OPEN proposal: proposed →
+ *  withdrawn, in one UPDATE guarded by the author, the organization and the
+ *  status, so a decision or an edit that lands first wins and this one does not
+ *  land. A withdrawn row is final: it holds no slot of the open-proposal limits
+ *  (they count `proposed`), the decide CAS refuses it (it needs `proposed`), an
+ *  edit refuses it (it needs `rejected`), and its proposal package record can
+ *  no longer be written (`recordAgentCreationRequestProposalPackage` needs
+ *  `proposed` or `approved`). `decided_at` is the time of the withdrawal; no
+ *  administrator decided, so `decided_by` stays empty. Returns the row, or null
+ *  when the UPDATE did not land. */
+export function withdrawAgentCreationRequestCas(input: {
+  id: string;
+  orgId: string;
+  authorId: string;
+}): AgentCreationRequestRow | null {
+  ensurePostgresSchema();
+  const schema = q();
+  const [res] = runPostgresQueriesSync({
+    connectionString: conn(),
+    queries: [
+      {
+        text: `UPDATE "${schema}"."agent_creation_request"
+SET status = 'withdrawn', decided_by = NULL, decided_at = now(), updated_at = now()
+WHERE id = $1 AND org_id = $2 AND author_id = $3 AND status = 'proposed'`,
+        values: [input.id, input.orgId, input.authorId],
+      },
+    ],
+  });
+  if ((res?.rowCount ?? 0) !== 1) return null;
+  return readAgentCreationRequestById(input.id, input.orgId);
+}
+
+/** cinatra#6427 — the open proposals of an organization, counted per author:
+ *  the current use of the open-proposal limits, for the administrator's screen. */
+export function countOpenAgentCreationRequestsByAuthor(orgId: string): Array<{ authorId: string; open: number }> {
+  ensurePostgresSchema();
+  const schema = q();
+  const [res] = runPostgresQueriesSync({
+    connectionString: conn(),
+    queries: [
+      {
+        text: `SELECT author_id, COUNT(*)::int AS open FROM "${schema}"."agent_creation_request"
+WHERE org_id = $1 AND status = 'proposed'
+GROUP BY author_id
+ORDER BY open DESC, author_id`,
+        values: [orgId],
+      },
+    ],
+  });
+  return ((res?.rows ?? []) as { author_id: string; open: number }[]).map((r) => ({ authorId: r.author_id, open: r.open }));
 }

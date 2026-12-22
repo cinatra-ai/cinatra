@@ -198,6 +198,7 @@ const administrationSections: AdministrationSection[] = [
     icon: domainIcons.agents,
     links: [
       { label: "Approvals", href: "/notifications" },
+      { label: "Proposal limits", href: "/configuration/agents/proposals" },
       { label: "A2A servers", href: "/connectors/a2a-server" },
     ],
   },

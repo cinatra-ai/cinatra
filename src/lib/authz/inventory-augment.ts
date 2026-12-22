@@ -67,6 +67,7 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   agent_creation_request_edit:          { resourceType: "agent", action: "update",  status: "enforced" },
   agent_creation_request_list:          { resourceType: "agent", action: "list",    status: "enforced" },
   agent_creation_request_get:           { resourceType: "agent", action: "read",    status: "enforced" },
+  agent_creation_request_withdraw:      { resourceType: "agent", action: "update",  status: "enforced" },
   agent_creation_request_decide:        { resourceType: "agent", action: "share",   status: "enforced" },
   agent_creation_request_retry_publish: { resourceType: "agent", action: "share",   status: "enforced" },
 

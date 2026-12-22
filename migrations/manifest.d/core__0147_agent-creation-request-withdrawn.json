@@ -1,0 +1,9 @@
+{
+  "seq": "0147",
+  "file": "core/core__0147_agent-creation-request-withdrawn.mjs",
+  "summary": "An agent proposal can be withdrawn by its author (cinatra#6427). The status check acr_status_chk of agent_creation_request is dropped and added again with the new final status 'withdrawn' among its values. Marked destructive because it replaces a constraint over existing rows; it only widens it: every row the old check admitted is admitted, no row is rewritten and nothing is deleted. Idempotent (runs only while the check does not name 'withdrawn'). down() adds the old five-status check again NOT VALID, so withdrawn rows are kept. SEQ 0147: 0146 is the highest sequence on main (2026-12-22).",
+  "destructive": true,
+  "tables": [
+    "agent_creation_request"
+  ]
+}
