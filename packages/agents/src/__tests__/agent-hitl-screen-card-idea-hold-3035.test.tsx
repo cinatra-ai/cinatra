@@ -16,6 +16,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { Profiler } from "react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import type { LifecycleCardHost } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
@@ -59,10 +61,6 @@ const IDEA_RENDERER_ID = "@cinatra-ai/blog-pipeline-agent:idea-selection";
 const IDEAS_A = [
   { artifactId: "idea-a1", representationRevisionId: "rev-idea-a1", title: "First gate idea one", summary: "A1", text: "First gate idea one\nA1" },
   { artifactId: "idea-a2", representationRevisionId: "rev-idea-a2", title: "First gate idea two", summary: "A2", text: "First gate idea two\nA2" },
-];
-const IDEAS_B = [
-  { artifactId: "idea-b1", representationRevisionId: "rev-idea-b1", title: "Second gate idea one", summary: "B1", text: "Second gate idea one\nB1" },
-  { artifactId: "idea-b2", representationRevisionId: "rev-idea-b2", title: "Second gate idea two", summary: "B2", text: "Second gate idea two\nB2" },
 ];
 
 /** A mid-run idea gate with no field name, for one review task. */
@@ -125,52 +123,9 @@ function card(host: LifecycleCardHost, wireRef: string) {
   );
 }
 
-function radios(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>('[role="radio"]'));
-}
-
-function checkedRadios(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>('[role="radio"][aria-checked="true"]'));
-}
-
 function cardContinue(container: HTMLElement): HTMLButtonElement | null {
   return container.querySelector<HTMLButtonElement>('[data-action="submit-hitl-screen"]');
 }
-
-describe("AgentHitlScreenCard - the idea step holds its Continue until a pick (cinatra#3035)", () => {
-  it("chat_thread: the gate opens with nothing picked and its Continue disabled; one press on a row makes it available", async () => {
-    const mounted = render(card("chat_thread", "task-3035-a"));
-    await settle();
-    await waitFor(() => expect(radios(mounted.container)).toHaveLength(2));
-    expect(checkedRadios(mounted.container)).toHaveLength(0);
-    await waitFor(() => expect(cardContinue(mounted.container)).not.toBeNull());
-    expect(cardContinue(mounted.container)!.disabled).toBe(true);
-
-    fireEvent.click(radios(mounted.container)[0]!);
-    await waitFor(() => expect(checkedRadios(mounted.container)).toHaveLength(1));
-    await waitFor(() => expect(cardContinue(mounted.container)!.disabled).toBe(false));
-  });
-
-  it("chat_thread: a later idea gate (another review task, the same renderer, no field name) shows no row checked from the earlier gate and holds its Continue", async () => {
-    const mounted = render(card("chat_thread", "task-3035-a"));
-    await settle();
-    await waitFor(() => expect(radios(mounted.container)).toHaveLength(2));
-    fireEvent.click(radios(mounted.container)[0]!);
-    await waitFor(() => expect(checkedRadios(mounted.container)).toHaveLength(1));
-    await waitFor(() => expect(cardContinue(mounted.container)!.disabled).toBe(false));
-
-    // The run moves on: the next read brings task B with the same renderer.
-    asking = ideaAsking("task-3035-b", IDEAS_B);
-    mounted.rerender(card("chat_thread", "task-3035-b"));
-    await settle();
-    await waitFor(() => expect(mounted.container.textContent).toContain("Second gate idea one"));
-    await waitFor(() => expect(cardContinue(mounted.container)!.disabled).toBe(true));
-    // The chooser on screen is task B's, freshly mounted: nothing is checked.
-    expect(radios(mounted.container)).toHaveLength(2);
-    expect(checkedRadios(mounted.container)).toHaveLength(0);
-    expect(approveMock).not.toHaveBeenCalled();
-  });
-});
 
 /*
  * THE HOLD IS THE MOUNTED RENDERER'S (cinatra#3035, review 2 of #4429). A binding of
@@ -379,5 +334,24 @@ describe("AgentHitlScreenCard - the idea step's hold follows the renderer instan
     // Held in every committed frame of gate B, the first one included.
     expect(heldInFrame).not.toContain(false);
     expect(cardContinue(mounted.container)!.disabled).toBe(true);
+  });
+});
+
+/*
+ * THE HOLD OF THE PINNED PIPELINE'S IDEA STEP IS CORE'S (cinatra#3035,
+ * cinatra-ai/blog-pipeline-agent#97). The pipeline no longer ships a chooser that holds
+ * its own Continue: its flow declares the idea step as a choice that Cinatra draws, with
+ * one pick at least. The declaration is read from the pinned flow, so a flow that stopped
+ * asking for one pick fails here.
+ */
+describe("the pinned pipeline's idea step is held by its choice declaration (cinatra#3035)", () => {
+  it("the pinned flow declares one pick, at least one, for core's one Continue to hold", () => {
+    const pack = join(__dirname, "..", "..", "..", "..", "extensions", "cinatra-ai", "blog-pipeline-agent");
+    const oas = JSON.parse(readFileSync(join(pack, "cinatra", "oas.json"), "utf8")) as {
+      $referenced_components?: Record<string, { metadata?: { cinatra?: { choice?: { selection?: string; minSelected?: number } } } }>;
+    };
+    const declaration = oas.$referenced_components?.idea_selection_gate?.metadata?.cinatra?.choice;
+    expect(declaration?.selection).toBe("one");
+    expect(declaration?.minSelected).toBe(1);
   });
 });

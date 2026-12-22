@@ -231,7 +231,6 @@ describe("resolution parity with the retired hand map", () => {
   // id. No pinned pack declares its kind, so core no longer keeps it
   // (cinatra#5849; an older pack at runtime: the runtime-path case below).
   it("the WordPress draft-confirm id has no bundled binding at this pin, and its kind is gone", () => {
-    // red-first-expect: expected true to be false
     const id = "@cinatra-ai/blog-wordpress-publish-agent:draft-confirm";
     expect(KNOWN_FIELD_RENDERER_KINDS.includes("wordpress-draft-confirm")).toBe(false);
     expect(knownFieldRendererKinds()).not.toContain("wordpress-draft-confirm");
@@ -413,13 +412,12 @@ describe("resolution parity with the retired hand map", () => {
   });
 });
 
-describe("the idea step's binding holds its Continue until a pick", () => {
+describe("the idea step's former binding is retired", () => {
   const IDEA_BINDING_ID = "@cinatra-ai/blog-pipeline-agent:idea-selection";
 
-  it("the extension's renderer keeps the step's Continue held until a pick (cinatra#3035)", () => {
-    const entry = resolveWith(IDEA_BINDING_ID);
-    expect(entry).toBeTruthy();
-    expect(entry!.holdsContinueUntilPicked).toBe(true);
+  it("the pinned pipeline draws its idea pick as a declared choice, so its former binding id resolves to nothing", () => {
+    // red-first-expect: expected { …(7) } to be null
+    expect(resolveWith(IDEA_BINDING_ID)).toBeNull();
   });
 });
 
@@ -518,7 +516,6 @@ describe("registerFieldRendererBindings (runtime path)", () => {
     [LINKEDIN_DRAFT_REVIEW_ID, "linkedin-draft-review", "./src/renderers/draft-review.tsx"],
     ["@cinatra-ai/blog-wordpress-publish-agent:draft-confirm", "wordpress-draft-confirm", "./src/renderers/draft-confirm.tsx"],
   ])("an older pack's %s binding of a removed kind is refused at generation and drawn by the plain form at runtime", (id, kind, entry) => {
-    // red-first-expect: expected '' to contain 'unknown kind
     const pkg = id.split(":")[0]!;
     const declaration = { id, kind, priority: 90, midRunHitl: true, component: { entry, propsApiVersion: 1 } };
     // The generator's call: two arguments, an unknown kind is an error.
