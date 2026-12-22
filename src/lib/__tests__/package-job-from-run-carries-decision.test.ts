@@ -243,4 +243,28 @@ describe("a package job queued from an agent run carries the run and the person'
     expect(String(outcome)).toMatch(/record of the agent run it was queued from is not readable/);
     expect(decisions).toEqual([]);
   });
+
+  it("a record of the person's organisation whose run or decision id the run store cannot read is refused before the worker runs", async () => {
+    registerOutwardWorker();
+    const bad = [
+      { runId: "   ", orgId: "org-person", publishDecisionId: "decision-1" },
+      { runId: "run-1", orgId: "org-person", publishDecisionId: " \t " },
+      { runId: "run-1", orgId: "org-person", publishDecisionId: "d".repeat(257) },
+      { runId: "r".repeat(257), orgId: "org-person", publishDecisionId: null },
+    ];
+    for (const agentRun of bad) {
+      const outcome = await dispatch({
+        name: `${PKG}/${LOCAL}`,
+        id: "job-1",
+        data: { __actorContext: person, __agentRun: agentRun },
+      } as unknown as Job).then(
+        () => "ran",
+        (err: unknown) => err,
+      );
+      expect(outcome).toBeInstanceOf(UnrecoverableError);
+      expect(String(outcome)).toMatch(/record of the agent run it was queued from is not readable/);
+    }
+    expect(decisions).toEqual([]);
+    expect(readDecisionMock).not.toHaveBeenCalled();
+  });
 });

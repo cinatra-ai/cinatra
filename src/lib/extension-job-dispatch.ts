@@ -70,6 +70,13 @@ function packageJobWorkerFrame(): AsyncLocalStorage<PackageJobWorkerStore> {
   return (holder[PACKAGE_JOB_WORKER_FRAME_KEY] ??= new AsyncLocalStorage<PackageJobWorkerStore>());
 }
 
+// The run store's reading of an id (`publish-decision-store.ts` requireText): a
+// string with a non-blank character, at most 256 characters long.
+const RECORDED_ID_MAX_LENGTH = 256;
+function isRecordedId(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= RECORDED_ID_MAX_LENGTH;
+}
+
 /** The job's recorded agent run, or undefined when it was not queued from a run;
  * refuses a record that is present but not well formed, or not of the person's
  * organisation (fail closed: never read as "not from a run"). */
@@ -77,9 +84,9 @@ function readJobAgentRun(name: string, value: unknown, actor: ActorContext): Pac
   if (value === undefined) return undefined;
   const v = value as Record<string, unknown> | null;
   const ok = v !== null && typeof v === "object" && !Array.isArray(v) &&
-    typeof v.runId === "string" && v.runId.length > 0 &&
+    isRecordedId(v.runId) &&
     typeof v.orgId === "string" && v.orgId.length > 0 && v.orgId === actor.organizationId &&
-    (v.publishDecisionId === null || (typeof v.publishDecisionId === "string" && v.publishDecisionId.length > 0));
+    (v.publishDecisionId === null || isRecordedId(v.publishDecisionId));
   if (!ok) refusePackageJob(name, "its record of the agent run it was queued from is not readable.");
   return Object.freeze({ runId: v.runId as string, orgId: v.orgId as string,
     publishDecisionId: v.publishDecisionId as string | null });
