@@ -25,6 +25,7 @@
  * publish node is the declared publishing step (publishes: true + publishRows),
  * so the host's publish card is the one stop in front of the outward call.
  */
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -525,6 +526,92 @@ describe("blog-linkedin-publish-agent — one LinkedIn post per blog post, after
       .filter((e) => e.from_node.$component_ref === from && (e.from_branch ?? undefined) === branch)
       .map((e) => e.to_node.$component_ref);
 
+  // The blog post's check is run as the runtime runs it: the template step
+  // renders its text from the blog post record and the run's revision, the
+  // extract step runs one jq program per output on that text (the jq command
+  // line tool, as the agent's own tests do), and the branch step follows the
+  // mapping it declares. What a case reads is where the run goes next, and the
+  // values the repair step is given.
+  const RUN_REVISION = "rev-run";
+  const WP_URL = "https://blog.example.com/post/";
+  const LI_URL = "https://www.linkedin.example/feed/update/1/";
+  const LI_ID = "urn:li:share:1";
+  const SLOT = /\{\{\s*([A-Za-z_]\w*)\s*\|\s*tojson\s*\|\s*replace\('`',\s*'\\\\u0060'\)\s*\}\}/g;
+  const decide = (artifact: Record<string, unknown>, revision = RUN_REVISION) => {
+    const wrap = components().blog_address_wrap as { template: string };
+    const inputs: Record<string, unknown> = { artifact, linkedinRepresentationRevisionId: revision };
+    const template = wrap.template.replace(/\{#[\s\S]*?#\}/g, "");
+    expect(template.replace(SLOT, ""), "the template has only the slot form").not.toMatch(/\{\{|\{%/);
+    const text = template.replace(SLOT, (_m, name: string) => {
+      expect(Object.hasOwn(inputs, name), `the slot ${name} has an input`).toBe(true);
+      return JSON.stringify(inputs[name] ?? null).replace(/`/g, "\\u0060");
+    });
+    const check = components().blog_address_check as {
+      outputs: Array<{ title: string; default: string }>;
+      output_values: Record<string, string>;
+    };
+    const out: Record<string, string> = {};
+    for (const o of check.outputs) {
+      const answer = JSON.parse(
+        execFileSync("jq", ["-c", check.output_values[o.title]], { input: text, encoding: "utf8" }),
+      ) as string | null;
+      out[o.title] = answer === null ? o.default : answer;
+    }
+    const mapping = (components().blog_address_branch as { mapping: Record<string, string> }).mapping;
+    const branch = mapping[out.verdict] ?? "default";
+    return {
+      verdict: out.verdict,
+      markerUrl: out.markerUrl,
+      markerId: out.markerId,
+      markerRevision: out.markerRevision,
+      branch,
+      goesTo: next("blog_address_branch", branch),
+    };
+  };
+  /** The patch a step's `{% if a and b %}{{ {'k': v} | tojson }}{% else %}{}{% endif %}` leaf renders. */
+  const patchOf = (leaf: string, vars: Record<string, string>) => {
+    const m = /^\{#[\s\S]*?#\}\{% if ([^%]+) %\}\{\{ \{([^}]*)\} \| tojson \}\}\{% else %\}\{\}\{% endif %\}$/.exec(leaf);
+    expect(m, "the leaf has the form this test renders").toBeTruthy();
+    const pairs = [...m![2].matchAll(/'(\w+)': (\w+)/g)].map((x) => [x[1], x[2]] as const);
+    // The condition is only variable names, `and`, `or` and brackets.
+    const tokens = m![1].match(/\(|\)|\w+/g) ?? [];
+    expect(tokens.join(" ").length, "the condition is read whole").toBeGreaterThan(0);
+    let at = 0;
+    const orExpr = (): boolean => {
+      let value = andExpr();
+      while (tokens[at] === "or") {
+        at += 1;
+        const right = andExpr();
+        value = value || right;
+      }
+      return value;
+    };
+    const andExpr = (): boolean => {
+      let value = atom();
+      while (tokens[at] === "and") {
+        at += 1;
+        const right = atom();
+        value = value && right;
+      }
+      return value;
+    };
+    const atom = (): boolean => {
+      const token = tokens[at];
+      at += 1;
+      if (token === "(") {
+        const inner = orExpr();
+        expect(tokens[at], "a closing bracket").toBe(")");
+        at += 1;
+        return inner;
+      }
+      expect(token, "a variable name").toMatch(/^[A-Za-z_]\w*$/);
+      return Boolean(vars[token]);
+    };
+    const holds = orExpr();
+    expect(at, "the whole condition is read").toBe(tokens.length);
+    return holds ? Object.fromEntries(pairs.map(([key, name]) => [key, vars[name]])) : {};
+  };
+
   it("the blog post is picked and read before the review, the publish card or any LinkedIn call", () => {
     const listData = components().list_blog_posts.data as { tool?: string };
     expect(listData.tool).toBe("artifacts_list");
@@ -540,8 +627,33 @@ describe("blog-linkedin-publish-agent — one LinkedIn post per blog post, after
     ).toEqual(["blog_address_branch[has-address]"]);
   });
 
-  it("no published address: the run is refused with the reason, before the review", () => {
-    expect(next("blog_address_branch", "default")).toEqual(["refuse_blog_post_not_published"]);
+  it("no published WordPress address: the check sends the run to the refusal, which says why, before the review", () => {
+    // Each of these blog posts has no usable WordPress address, a LinkedIn
+    // address or id beside it changes nothing (WordPress first).
+    const linkedin = {
+      linkedinPublishedUrl: LI_URL,
+      linkedinPublishedExternalId: LI_ID,
+      linkedinPublishedRevisionId: RUN_REVISION,
+    };
+    for (const artifact of [
+      { artifactId: "blog-1" },
+      { artifactId: "blog-1", wordpressPublishedUrl: "" },
+      { artifactId: "blog-1", wordpressPublishedUrl: "  \u00a0\t " },
+      { artifactId: "blog-1", wordpressPublishedUrl: 7 },
+      { artifactId: "blog-1", ...linkedin },
+    ]) {
+      const decision = decide(artifact);
+      expect(decision.verdict, JSON.stringify(artifact)).toBe("no-address");
+      expect(decision.goesTo, JSON.stringify(artifact)).toEqual(["refuse_blog_post_not_published"]);
+    }
+    // And a post with an address, and no LinkedIn post, is let through to the review.
+    const open = decide({ artifactId: "blog-1", wordpressPublishedUrl: WP_URL });
+    expect(open.verdict).toBe("has-address");
+    expect(open.goesTo).toEqual(["gather_review_target"]);
+    expect(
+      decide({ artifactId: "blog-1", wordpressPublishedUrl: WP_URL, linkedinPublishedUrl: " ", linkedinPublishedExternalId: "" })
+        .goesTo,
+    ).toEqual(["gather_review_target"]);
     const refuse = components().refuse_blog_post_not_published;
     const data = refuse.data as { tool?: string; input?: { sentence?: string } };
     expect(data.tool).toBe("run_refuse");
@@ -550,10 +662,21 @@ describe("blog-linkedin-publish-agent — one LinkedIn post per blog post, after
     expect(next("blog_post_not_published")).toEqual(["end"]);
   });
 
-  it("a blog post that already has a LinkedIn post: the run is refused with the reason, nothing is posted", () => {
-    expect(next("blog_address_branch", "has-linkedin-post")).toEqual([
-      "refuse_blog_post_already_on_linkedin",
-    ]);
+  it("a blog post that already has a LinkedIn post: the check sends the run to the refusal, which says why, nothing is posted", () => {
+    const base = { artifactId: "blog-1", wordpressPublishedUrl: WP_URL };
+    for (const artifact of [
+      { ...base, linkedinPublishedUrl: LI_URL },
+      { ...base, linkedinPublishedExternalId: LI_ID },
+      { ...base, linkedinPublishedUrl: LI_URL, linkedinPublishedExternalId: LI_ID },
+      // The post went out from another LinkedIn post revision: no repair, a refusal.
+      { ...base, linkedinPublishedUrl: LI_URL, linkedinPublishedExternalId: LI_ID, linkedinPublishedRevisionId: "rev-other" },
+      // A partial marker (no revision) is also a post that exists.
+      { ...base, linkedinPublishedUrl: LI_URL, linkedinPublishedExternalId: LI_ID, linkedinPublishedRevisionId: " " },
+    ]) {
+      const decision = decide(artifact);
+      expect(decision.verdict, JSON.stringify(artifact)).toBe("has-linkedin-post");
+      expect(decision.goesTo, JSON.stringify(artifact)).toEqual(["refuse_blog_post_already_on_linkedin"]);
+    }
     const refuse = components().refuse_blog_post_already_on_linkedin;
     const data = refuse.data as { tool?: string; input?: { sentence?: string } };
     expect(data.tool).toBe("run_refuse");
@@ -562,9 +685,63 @@ describe("blog-linkedin-publish-agent — one LinkedIn post per blog post, after
     expect(next("blog_post_already_on_linkedin")).toEqual(["end"]);
   });
 
-  it("a partial earlier run is repaired and refused, never posted again", () => {
-    expect(next("blog_address_branch", "repair")).toEqual(["read_marker_revision"]);
+  it("a partial earlier run is repaired from the blog post's values and refused, never posted again", () => {
+    const marked = {
+      artifactId: "blog-1",
+      wordpressPublishedUrl: WP_URL,
+      linkedinPublishedUrl: LI_URL,
+      linkedinPublishedExternalId: LI_ID,
+      linkedinPublishedRevisionId: RUN_REVISION,
+    };
+    // Only a blog post marked with THIS run's revision reaches the repair.
+    const decision = decide(marked);
+    expect(decision.verdict).toBe("repair");
+    expect(decision.goesTo).toEqual(["read_marker_revision"]);
+    expect(decision).toMatchObject({ markerUrl: LI_URL, markerId: LI_ID, markerRevision: RUN_REVISION });
+    expect(decide(marked, "rev-other").goesTo).toEqual(["refuse_blog_post_already_on_linkedin"]);
+
+    // The marker revision is proven to belong to THIS run's LinkedIn post artifact.
+    const proof = components().read_marker_revision.data as { tool?: string; input?: Record<string, unknown> };
+    expect(proof.tool).toBe("artifact_content_read");
+    expect(proof.input?.artifactId).toBe("{{ linkedinArtifactId }}");
+    expect(proof.input?.representationRevisionId).toBe("{{ markerRevision }}");
     expect(next("read_marker_revision")).toEqual(["repair_linkedin_address"]);
+
+    // The repair writes the blog post's three values onto that artifact.
+    const repair = components().repair_linkedin_address.data as { tool?: string; input?: { objectId?: string; data?: string } };
+    expect(repair.tool).toBe("objects_update");
+    expect(repair.input?.objectId).toBe("{{ linkedinArtifactId }}");
+    const edges = (
+      oas.data_flow_connections as Array<{
+        source_node: Ref;
+        source_output: string;
+        destination_node: Ref;
+        destination_input: string;
+      }>
+    ).map(
+      (e) =>
+        `${e.source_node.$component_ref}.${e.source_output}->${e.destination_node.$component_ref}.${e.destination_input}`,
+    );
+    for (const edge of [
+      "start.linkedinArtifactId->read_marker_revision.linkedinArtifactId",
+      "blog_address_check.markerRevision->read_marker_revision.markerRevision",
+      "read_marker_revision.artifactId->repair_linkedin_address.linkedinArtifactId",
+      "read_marker_revision.representationRevisionId->repair_linkedin_address.markerRevision",
+      "blog_address_check.markerUrl->repair_linkedin_address.markerUrl",
+      "blog_address_check.markerId->repair_linkedin_address.markerId",
+    ]) {
+      expect(edges, edge).toContain(edge);
+    }
+    const leaf = String(repair.input?.data ?? "");
+    expect(
+      patchOf(leaf, { markerUrl: decision.markerUrl, markerId: decision.markerId, markerRevision: RUN_REVISION }),
+    ).toEqual({
+      linkedinPublishedUrl: LI_URL,
+      linkedinPublishedExternalId: LI_ID,
+      linkedinPublishedRevisionId: RUN_REVISION,
+    });
+    // A value that is missing writes nothing: the empty patch.
+    expect(patchOf(leaf, { markerUrl: LI_URL, markerId: "", markerRevision: RUN_REVISION })).toEqual({});
     // The repair ends on the same refusal as a blog post that has a LinkedIn post.
     expect(next("repair_linkedin_address")).toEqual(["refuse_blog_post_already_on_linkedin"]);
   });
@@ -576,9 +753,24 @@ describe("blog-linkedin-publish-agent — one LinkedIn post per blog post, after
     expect(data.tool).toBe("objects_update");
     expect(data.input?.objectId).toBe("{{ blogPostArtifactId }}");
     const leaf = String(data.input?.data ?? "");
-    for (const key of ["linkedinPublishedUrl", "linkedinPublishedExternalId", "linkedinPublishedRevisionId"]) {
-      expect(leaf).toContain(`'${key}'`);
-    }
+    // The values written are what LinkedIn returned and the revision posted.
+    const done = {
+      linkedinPostUrl: LI_URL,
+      linkedinPostExternalId: LI_ID,
+      linkedinRepresentationRevisionId: RUN_REVISION,
+    };
+    expect(patchOf(leaf, done)).toEqual({
+      linkedinPublishedUrl: LI_URL,
+      linkedinPublishedExternalId: LI_ID,
+      linkedinPublishedRevisionId: RUN_REVISION,
+    });
+    expect(patchOf(leaf, { ...done, linkedinPostExternalId: "" })).toEqual({
+      linkedinPublishedUrl: LI_URL,
+      linkedinPublishedExternalId: "",
+      linkedinPublishedRevisionId: RUN_REVISION,
+    });
+    // A run that posted nothing writes nothing onto the blog post.
+    expect(patchOf(leaf, { ...done, linkedinPostUrl: "", linkedinPostExternalId: "" })).toEqual({});
     const flows = oas.data_flow_connections as Array<{
       source_node: Ref;
       source_output: string;
@@ -595,15 +787,36 @@ describe("blog-linkedin-publish-agent — one LinkedIn post per blog post, after
     expect(edge, "the picked blog post's id feeds the write onto the blog post").toBeTruthy();
   });
 
-  it("the blog post type declares the three LinkedIn members the write onto the blog post carries", () => {
+  it("the blog post type's data schema declares the members the write onto the blog post carries", () => {
     // An object level whose members are not declared is written closed and
     // empty, so the second-post refusal would never see the address.
-    const blogPostPackage = fs.readFileSync(
-      path.resolve(agentDir, "../blog-post-artifact/package.json"),
-      "utf8",
-    );
-    for (const key of ["linkedinPublishedUrl", "linkedinPublishedExternalId", "linkedinPublishedRevisionId"]) {
-      expect(blogPostPackage, key).toContain(`"${key}"`);
+    const blogPostPackage = JSON.parse(
+      fs.readFileSync(path.resolve(agentDir, "../blog-post-artifact/package.json"), "utf8"),
+    ) as {
+      cinatra: {
+        artifact: {
+          objectTypes: Array<{
+            type: string;
+            schema: { properties: Record<string, { type?: string }>; "x-cinatra-published"?: Record<string, string> };
+          }>;
+        };
+      };
+    };
+    // The type the run lists and reads is the one the schema must declare.
+    const listed = (components().list_blog_posts.data as { input?: { types?: string[] } }).input?.types;
+    expect(listed, "the run lists exactly one blog post type").toHaveLength(1);
+    const post = blogPostPackage.cinatra.artifact.objectTypes.find((t) => t.type === listed![0]);
+    expect(post, "the blog post object type").toBeTruthy();
+    const write = components().write_blog_post_address.data as { input?: { data?: string } };
+    const written = [...String(write.input?.data ?? "").matchAll(/'(linkedinPublished\w+)':/g)].map((m) => m[1]);
+    expect([...written].sort()).toEqual([
+      "linkedinPublishedExternalId",
+      "linkedinPublishedRevisionId",
+      "linkedinPublishedUrl",
+    ]);
+    for (const key of written) {
+      expect(post!.schema.properties[key]?.type, `${key} is a declared string member`).toBe("string");
+      expect(post!.schema["x-cinatra-published"]?.[key], `${key} is a declared published field`).toBeTruthy();
     }
   });
 });
