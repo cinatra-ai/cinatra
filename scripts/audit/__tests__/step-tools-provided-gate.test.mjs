@@ -390,13 +390,18 @@ describe("an embedded copy that the embedded copy check proves equal to its sour
   }
 
   /** The packs: the source agent, and the pipeline agent whose flow runs the copy as a subflow, plus `ownSteps`. */
-  function packs({ embeddedDifferences, change, ownSteps = [] } = {}) {
+  function packs({ embeddedDifferences, change, ownSteps = [], copyInPayload = false, sourceDeps = [] } = {}) {
     const source = flow(sourceSteps());
-    const outer = flow([{ component_type: "FlowNode", id: "scrape", name: "scrape", subflow: { $component_ref: "scrape-agent-subflow" } }, ...ownSteps]);
-    outer.$referenced_components["scrape-agent-subflow"] = prefixedCopy(source, embeddedDifferences, change);
+    const copy = prefixedCopy(source, embeddedDifferences, change);
+    // `copyInPayload`: the copy stands in a passthrough step's `data` (a payload the run does not read steps from),
+    // not as a runnable subflow.
+    const outer = copyInPayload
+      ? flow([passStep("save", "example_pass_write", { tool: "example_pass_write", input: { flow: copy } }), ...ownSteps])
+      : flow([{ component_type: "FlowNode", id: "scrape", name: "scrape", subflow: { $component_ref: "scrape-agent-subflow" } }, ...ownSteps]);
+    if (!copyInPayload) outer.$referenced_components["scrape-agent-subflow"] = copy;
     const agentDep = { packageName: "@example-org/scrape-agent", edgeType: "runtime", versionConstraint: { kind: "semver-range", range: "^1.0.0" }, requirement: "required", kind: "agent" };
     return {
-      "scrape-agent": { cinatra: { kind: "agent", dependencies: [] }, oas: source },
+      "scrape-agent": { cinatra: { kind: "agent", dependencies: sourceDeps.map(dep) }, oas: source },
       "pipeline-agent": { cinatra: { kind: "agent", dependencies: [agentDep] }, oas: outer },
     };
   }
@@ -444,6 +449,36 @@ describe("an embedded copy that the embedded copy check proves equal to its sour
     expect(r.ok).toBe(false);
     expect(text(r)).toContain("+ @example-org/pipeline-agent: cinatra/oas.json own_plan — ");
     expect(text(r)).not.toContain(`+ ${COPY_NO_LIST}`);
+  }, 120_000);
+
+  it("a copy inside a step's payload is not a runnable copy: a runnable step with the copy step's id is judged on its own", async () => {
+    const r = await check(makeRoot({
+      packs: packs({ copyInPayload: true, ownSteps: [noListStep("scrape-agent__extract")] }),
+      list: [{ item: SRC_FOUND, issue: "cinatra#1" }],
+      noListed: [entry(SRC_NO_LIST)],
+    }));
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`+ ${COPY_NO_LIST} — `);
+  }, 120_000);
+
+  it("a proven copy is covered by its source's item only: its own recorded item does not cover it", async () => {
+    const r = await check(makeRoot({ packs: packs(), list: [{ item: SRC_FOUND, issue: "cinatra#1" }], noListed: [entry(COPY_NO_LIST)] }));
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`+ ${COPY_NO_LIST} — `);
+    expect(text(r)).toContain(`+ ${SRC_NO_LIST} — `);
+  }, 120_000);
+
+  it("a copy whose source agent is not judged (it declares a pack that is not checked out) is judged on its own", async () => {
+    const all = (noListed) => {
+      const p = { ...packs({ sourceDeps: ["mail-connector"] }), "mail-connector": connector(["examplemail_"]) };
+      return makeRoot({ packs: p, absent: ["mail-connector"], list: [{ item: COPY_FOUND, issue: "cinatra#1" }, { item: SRC_FOUND, issue: "cinatra#1" }], noListed });
+    };
+    const bySource = await check(all([entry(SRC_NO_LIST)]));
+    expect(bySource.ok).toBe(false);
+    expect(text(bySource)).toContain(`+ ${COPY_NO_LIST} — `);
+    const own = await check(all([entry(COPY_NO_LIST), entry(SRC_NO_LIST)]));
+    expect(own.ok, text(own)).toBe(true);
+    expect(text(own)).not.toContain("(a proven copy of");
   }, 120_000);
 });
 

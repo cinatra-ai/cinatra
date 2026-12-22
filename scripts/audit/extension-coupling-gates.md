@@ -1817,12 +1817,17 @@ list of their own.
     no undeclared difference in it, no declared difference of that step lies at,
     above or below a place this check reads (`component_type`, `id`, `name`,
     `url`, `data`, `metadata.cinatra.tools`; a whole-step difference `""`
-    included), both steps carry a string id, and no other step of the flow
-    carries the copy step's id.
+    included), both steps carry a string id, and the copy step is the one node
+    the run reads as a step with that id (a copy inside a payload, such as a
+    step's `data`, is not a runnable copy and exempts nothing). Only the
+    source step's item covers a proven copy's item; a recorded item of the copy
+    itself does not.
   - *Stated limits.* Any other step, a copy step that is not proven included
     (a copy without a record, of another version, with an undeclared
     difference in that step, or a declared difference on what this check
-    reads), is judged on its own. Whether a tool of a proven copy's step is
+    reads, or a copy whose source agent the check does not judge because it
+    declares a pack that is not checked out), is judged on its own. Whether a
+    tool of a proven copy's step is
     provided is judged with the embedding agent's own dependencies. A step
     nested inside a copy's step (a subflow or a wrapped step of it) is judged
     on its own.

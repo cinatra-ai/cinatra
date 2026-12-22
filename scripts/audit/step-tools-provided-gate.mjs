@@ -126,7 +126,13 @@
  *     below a place this check reads (`TOOL_READING_PATHS`: `component_type`,
  *     `id`, `name`, `url`, `data`, `metadata.cinatra.tools`; the whole step ""
  *     included), both steps carry a string id, and no other step of the flow
- *     the run reads carries the copy step's id.
+ *     the run reads carries the copy step's id: the copy step must BE the node
+ *     the run reads as that step (a copy inside a payload, such as a step's
+ *     `data`, is not a runnable copy and exempts nothing).
+ *   - Only the source step's item covers a proven copy's item; a recorded item
+ *     of the copy itself does not. A copy whose source agent this check does
+ *     not judge (it declares a pack that is not checked out) is judged on its
+ *     own.
  * Every other step, a copy step that is not proven included, is judged on its
  * own as before. Stated limits: whether a tool of a proven copy's step is
  * provided is judged with the embedding agent's own dependencies (the item is
@@ -394,16 +400,21 @@ export const touchesToolReading = (path) => path === "" || TOOL_READING_PATHS.so
  * string id, and no other step of the agent's flow that the run reads carries the copy step's id. Anything else
  * (a copy without a record, a record problem, another version, a source not checked out) is no proven copy.
  */
-export function provenCopySteps(product, flow, ctx) {
+export function provenCopySteps(product, flow, ctx, judgedSources = null) {
   const { readCopy, nestedFlows, isPrefixedCopy } = product.copies;
-  const idCount = new Map();
-  product.forEachRunStep(flow, ({ id }) => {
-    if (id !== null) idCount.set(id, (idCount.get(id) ?? 0) + 1);
+  // Every node the run reads as a step, by id: a copy step counts only when it IS the one step of its id that the
+  // run reads (the same node), so a copy inside a payload (which the run does not read) exempts nothing.
+  const runNodes = new Map();
+  product.forEachRunStep(flow, ({ node, id }) => {
+    if (id === null) return;
+    if (!runNodes.has(id)) runNodes.set(id, []);
+    runNodes.get(id).push(node);
   });
   const out = new Map();
   for (const copy of nestedFlows(flow)) {
     const reading = readCopy(copy, ctx);
     if (reading.kind !== "compared") continue;
+    if (judgedSources && !judgedSources.has(reading.source)) continue;
     const copySteps = isPlainObject(copy.$referenced_components) ? copy.$referenced_components : {};
     const sourceSteps = isPlainObject(reading.sourceFlow?.$referenced_components) ? reading.sourceFlow.$referenced_components : {};
     const prefixed = isPrefixedCopy(copySteps, reading.prefix);
@@ -415,7 +426,8 @@ export function provenCopySteps(product, flow, ctx) {
       if (reading.result.found.some((d) => d.step === step)) continue;
       if (reading.declarations.some((d) => d.step === step && touchesToolReading(d.path))) continue;
       if (typeof copyNode.id !== "string" || copyNode.id === "" || typeof sourceNode.id !== "string" || sourceNode.id === "") continue;
-      if (idCount.get(copyNode.id) !== 1) continue;
+      const nodes = runNodes.get(copyNode.id) ?? [];
+      if (nodes.length !== 1 || nodes[0] !== copyNode) continue;
       out.set(copyNode.id, { source: reading.source, sourceStepId: sourceNode.id });
     }
   }
@@ -491,6 +503,11 @@ export function scan(root, product) {
   });
   // Each item of a proven copy's step: the same item of its source step (`<source>: cinatra/oas.json <source step>`).
   const copySource = new Map();
+  // The source agents this check judges (an agent with its flow that declares no pack that is not checked out): a
+  // copy of any other source is judged on its own, as the source's items are not read.
+  const judgedSources = new Set(
+    [...packs].filter(([n, p]) => p.pkg?.cinatra?.kind === "agent" && p.entries.has(FLOW_REL) && !declaredDependencies(n, p.pkg).some((d) => pinnedNames.has(d) && !packs.has(d))).map(([n]) => n),
+  );
 
   const found = new Map();
   const noList = new Map();
@@ -516,7 +533,7 @@ export function scan(root, product) {
     counts.modelStepsWithoutList += modelStepsWithoutList;
     counts.otherApiSteps += otherApiSteps;
     counts.toolsNamed += tools.length;
-    const copies = provenCopySteps(product, flow, copyContext(name, p.pkg));
+    const copies = provenCopySteps(product, flow, copyContext(name, p.pkg), judgedSources);
     const sourceItem = (stepId) => {
       const c = copies.get(stepId);
       return c ? `${c.source}: ${FLOW_REL} ${c.sourceStepId}` : null;
@@ -614,8 +631,9 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
 
   const skip = new Set([...notRead, ...notJudged.map((n) => n.slice(0, n.indexOf(" ")))]);
   // A proven copy's step is its source's step: covered exactly when the source's same item is recorded.
-  const coveredBy = (set) => (i) => set.has(i) || (copySource.has(i) && set.has(copySource.get(i)));
-  const copyNote = (i, set) => (!set.has(i) && copySource.has(i) ? ` (a proven copy of ${copySource.get(i)})` : "");
+  // Only the source's item covers it; a recorded item of the copy itself does not.
+  const coveredBy = (set) => (i) => (copySource.has(i) ? set.has(copySource.get(i)) : set.has(i));
+  const copyNote = (i) => (copySource.has(i) ? ` (a proven copy of ${copySource.get(i)})` : "");
   const listed = new Set(list.items);
   const isListed = coveredBy(listed);
   const fresh = [...found.keys()].sort().filter((i) => !isListed(i));
@@ -626,7 +644,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   if (stale.length) lines.push(`${TAG} FAIL — recorded items that are gone (remove them from ${LIST_REL}):`, ...stale.map((i) => `  - ${i}`));
   ok &&= fresh.length + stale.length === 0;
   const recorded = [...found.keys()].sort().filter(isListed);
-  if (recorded.length) lines.push(`${TAG} recorded (each with its issue in ${LIST_REL}):`, ...recorded.map((i) => `  = ${i} — ${found.get(i)}${copyNote(i, listed)}`));
+  if (recorded.length) lines.push(`${TAG} recorded (each with its issue in ${LIST_REL}):`, ...recorded.map((i) => `  = ${i} — ${found.get(i)}${copyNote(i)}`));
 
   const noListedSet = new Set(noListed.items);
   const isNoListed = coveredBy(noListedSet);
@@ -640,7 +658,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   }
   ok &&= freshNoList.length + staleNoList.length === 0;
   const recordedNoList = [...noList.keys()].sort().filter(isNoListed);
-  if (recordedNoList.length) lines.push(`${TAG} recorded model steps without a tool list (each with its issue in ${NO_LIST_REL}):`, ...recordedNoList.map((i) => `  = ${i}${copyNote(i, noListedSet)}`));
+  if (recordedNoList.length) lines.push(`${TAG} recorded model steps without a tool list (each with its issue in ${NO_LIST_REL}):`, ...recordedNoList.map((i) => `  = ${i}${copyNote(i)}`));
 
   if (notRead.length) lines.push(`${TAG} not read (not checked out, pinned only for development): ${notRead.join(", ")}; their recorded items are not judged.`);
   if (notJudged.length) lines.push(`${TAG} not judged (an agent that declares a pack that is not checked out): ${notJudged.join("; ")}.`);
