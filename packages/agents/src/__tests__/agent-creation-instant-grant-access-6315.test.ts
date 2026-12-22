@@ -143,7 +143,7 @@ vi.mock("../store", () => storeReadMock);
 // install pipeline; its entry and the trust check's publish record stand in.
 const pipelineMock = vi.hoisted(() => ({ installExtensionWithDependencies: vi.fn(async () => ({})) }));
 vi.mock("@/lib/extension-install-batch", () => pipelineMock);
-const trustMock = vi.hoisted(() => ({ recordInstanceLocalPublish: vi.fn(async () => undefined) }));
+const trustMock = vi.hoisted(() => ({ recordInstanceLocalPublish: vi.fn(async () => undefined), isMarketplaceRegistryHost: vi.fn(() => false) }));
 vi.mock("@/lib/extension-trust-config", () => trustMock);
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ readInstalledExtensionsByPackageName: vi.fn(async () => []) }));
 vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
