@@ -24,6 +24,8 @@ const INTEGRITY = `sha512-${"Q".repeat(86)}==`;
 const state = vi.hoisted(() => ({
   metadata: new Map<string, unknown>(),
   publish: { alreadyPublished: false },
+  marketplaceUrl: "https://marketplace.lantern.test",
+  recordWriteFails: false,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -36,11 +38,12 @@ vi.mock("@/lib/database", async (importOriginal) => ({
   isAgentCreationPinActive: () => false,
   readMetadataValueFromDatabase: (key: string, fallback: unknown) => (state.metadata.has(key) ? state.metadata.get(key) : fallback),
   writeMetadataValueIfAbsentToDatabase: (key: string, value: unknown) => {
+    if (state.recordWriteFails) throw new Error("the metadata table cannot be written");
     if (!state.metadata.has(key)) state.metadata.set(key, value);
   },
 }));
 vi.mock("@/lib/deployment-registry-config", () => ({
-  loadDeploymentRegistryConfig: () => ({ publicRegistryUrl: "https://marketplace.lantern.test", privateDestinationConfigured: false }),
+  loadDeploymentRegistryConfig: () => ({ publicRegistryUrl: state.marketplaceUrl, privateDestinationConfigured: false }),
 }));
 const registryConfig = () => ({ registryUrl: REGISTRY, uiUrl: REGISTRY, token: "fixture-token", packageScope: "@lantern-ns" });
 vi.mock("@/lib/verdaccio-config", () => ({
@@ -132,7 +135,7 @@ vi.mock("@cinatra-ai/mcp-client", () => ({
 }));
 
 import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
-import { localRegistryVersionAdmission } from "@/lib/extension-trust-config";
+import { isMarketplaceRegistryHost, localRegistryVersionAdmission } from "@/lib/extension-trust-config";
 
 const ARTIFACT_MANIFEST = {
   accepts: { file: { mimeTypes: ["text/markdown", "text/plain"] } },
@@ -146,6 +149,8 @@ let originalCwd: string;
 beforeEach(async () => {
   state.metadata.clear();
   state.publish.alreadyPublished = false;
+  state.marketplaceUrl = "https://marketplace.lantern.test";
+  state.recordWriteFails = false;
   publisher.publishExtensionPackageFromDir.mockClear();
   tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lantern-declarative-publish-"));
   originalCwd = process.cwd();
@@ -181,7 +186,7 @@ async function writeAndPublish(kind: "artifact" | "skill", slug: string, destina
   expect(written.error).toBeUndefined();
   return (await handlers[`${kind}_source_publish`](
     req(`${kind}_source_publish`, { packageSlug: slug, ...(destination ? { destination } : {}) }),
-  )) as { published?: boolean; packageName?: string; packageVersion?: string; error?: string };
+  )) as { published?: boolean; packageName?: string; packageVersion?: string; error?: string; code?: string };
 }
 
 async function judge(packageName: string, version = "1.2.0", integrity: string | null = INTEGRITY) {
@@ -220,5 +225,60 @@ describe("cinatra#6400: a package published by the source tools to the own regis
 
     expect(out.published).toBe(true);
     expect(state.metadata.size).toBe(0);
+  });
+
+  it("a record of other bytes for the same name and version is kept and reported, never a silent success", async () => {
+    // A version deleted and published again with other bytes, or a replacement registry with the database kept.
+    const OTHER = `sha512-${"R".repeat(86)}==`;
+    state.metadata.set("instance_local_publish:@lantern-ns/lantern-again-artifact@1.2.0", { integrity: OTHER, recordedAt: "earlier" });
+
+    const out = await writeAndPublish("artifact", "lantern-again-artifact");
+
+    expect(out.code).toBe("publish_record_conflict");
+    expect(out.published).toBe(true);
+    expect(out.error).toMatch(/other bytes/);
+    expect(out.error).toMatch(/new version/);
+    expect(state.metadata.get("instance_local_publish:@lantern-ns/lantern-again-artifact@1.2.0")).toMatchObject({ integrity: OTHER });
+    expect(await judge("@lantern-ns/lantern-again-artifact")).toBe("hidden");
+  });
+
+  it("a record that cannot be written is reported as a failure", async () => {
+    state.recordWriteFails = true;
+
+    const out = await writeAndPublish("skill", "lantern-unrecorded-skill");
+
+    expect(out.code).toBe("publish_record_failed");
+    expect(out.published).toBe(true);
+    expect(out.error).toMatch(/record could not be written/);
+  });
+
+  it("a record that cannot be written on the marketplace's host promises no containment", async () => {
+    // There the listing does not filter and the direct installer takes no record.
+    state.marketplaceUrl = REGISTRY;
+    state.recordWriteFails = true;
+
+    const out = await writeAndPublish("artifact", "lantern-shared-artifact");
+
+    expect(out.code).toBe("publish_record_failed");
+    expect(out.error).toMatch(/record could not be written/);
+    expect(out.error).not.toMatch(/not listed|unlisted|not installable|uninstallable|or installable/);
+    expect(await judge("@lantern-ns/lantern-shared-artifact")).toBe("unfiltered");
+  });
+});
+
+describe("cinatra#6400: which registry is on the marketplace's host", () => {
+  it("the host decides, with its port; the scheme, the case and the path do not", () => {
+    state.marketplaceUrl = "https://marketplace.lantern.test";
+    expect(isMarketplaceRegistryHost("https://marketplace.lantern.test")).toBe(true);
+    expect(isMarketplaceRegistryHost("http://marketplace.lantern.test")).toBe(true);
+    expect(isMarketplaceRegistryHost("https://MARKETPLACE.lantern.test/npm/")).toBe(true);
+    expect(isMarketplaceRegistryHost("https://marketplace.lantern.test:4873")).toBe(false);
+    expect(isMarketplaceRegistryHost("http://marketplace.lantern.test:4873")).toBe(false);
+    expect(isMarketplaceRegistryHost(REGISTRY)).toBe(false);
+    expect(isMarketplaceRegistryHost("not a url")).toBe(false);
+    expect(isMarketplaceRegistryHost(null)).toBe(false);
+    state.marketplaceUrl = "http://registry.lantern.test:4873";
+    expect(isMarketplaceRegistryHost(REGISTRY)).toBe(true);
+    expect(isMarketplaceRegistryHost("https://registry.lantern.test")).toBe(false);
   });
 });
