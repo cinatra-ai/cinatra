@@ -147,10 +147,14 @@
  * STAGE 3 adds, in the same form, over every pinned agent:
  *   (f) The CONTEXT bound to a slot (assigned for a scope, (b), or chosen for a
  *       run, (d)) reaches every MODEL STEP that consumes the slot, whatever the
- *       step's tool list. A step consumes a slot when it declares the input the
- *       loader wires the slot's answer into (`contextSlotBindings`, or
- *       `<slotId>ContextSlotBindings`: `_consumer_edges_for_slot`,
- *       docker/wayflow/context_subflow_injection.py). That answer carries refs
+ *       step's tool list. A step consumes a slot as the loader wires it
+ *       (docker/wayflow/context_subflow_injection.py, `_find_declaration_carriers`,
+ *       `_consumer_edges_for_slot`): the step is a node of a Flow definition that
+ *       declares the slot and declares the input `<slotId>ContextSlotBindings`,
+ *       or the bare `contextSlotBindings` when that definition declares one slot.
+ *       An input of that form that the definition's own data edge feeds (the
+ *       author's wiring, which the loader leaves alone) is read too; one with
+ *       neither behind it is fed by nothing and is not read. That answer carries refs
  *       only (`contextSlotBindings: [{ slotId, refs }]`, the finalize route), and
  *       no part of the model bridge reads them into the call; the step reads the
  *       content through core's MCP tool `artifact_representation_get`
@@ -892,24 +896,66 @@ function declaredReviewFindings(name: string, pkg: unknown, flow: unknown): { fi
 // --- (f) the bound context reaches the model step that consumes it -----------
 /** Core's MCP tool through which a model step reads the content of a bound context ref. */
 const CONTEXT_READ_TOOL = "artifact_representation_get";
-/** The slot whose answer an input carries, by the loader's consumer rule: the bare name or `<slotId>ContextSlotBindings`. */
-function consumedSlotOf(title: unknown): string | null {
-  if (title === "contextSlotBindings") return "(the one slot)";
-  return typeof title === "string" && title.endsWith("ContextSlotBindings") && title.length > "ContextSlotBindings".length
-    ? title.slice(0, -"ContextSlotBindings".length)
-    : null;
+type Json = Record<string, unknown>;
+const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+/** The loader's `_is_flow_definition`: an id, and a component map, a start node or a node list. */
+const isFlowDefinition = (n: Json): boolean =>
+  typeof n.id === "string" && (isObject(n.$referenced_components) || typeof n.start_node === "string" || isObject(n.start_node) || Array.isArray(n.nodes));
+const componentRef = (v: unknown): string | null =>
+  isObject(v) ? (typeof v.$component_ref === "string" ? v.$component_ref : null) : typeof v === "string" ? v : null;
+/** The slot ids a definition declares in its OWN `metadata.cinatra.contextSlots` (the loader's carriers). */
+function declaredSlotIds(definition: Json): string[] {
+  const cin = isObject(definition.metadata) && isObject(definition.metadata.cinatra) ? definition.metadata.cinatra : null;
+  const raw = cin?.contextSlots;
+  return Array.isArray(raw) ? raw.map((s) => (isObject(s) ? s.slotId : undefined)).filter((id): id is string => typeof id === "string" && id !== "") : [];
 }
-/** The model steps of a flow that consume a slot's answer, with the slots each consumes, as the run reads the steps. */
+/**
+ * The model steps of a flow that consume a slot's answer, with the slots each consumes, by the loader's rule
+ * (docker/wayflow/context_subflow_injection.py: `_find_declaration_carriers`, `_consumer_edges_for_slot`): for
+ * each Flow definition that declares slots, the executable components its `nodes` list references (never a
+ * nested Flow definition) that declare the input `<slotId>ContextSlotBindings`, or the bare
+ * `contextSlotBindings` when the definition declares exactly one slot. An input of that form that the
+ * definition's own data edge feeds is the author's wiring (an embedded agent fed by its parent, a hand-copied
+ * subflow) and is read too; the loader leaves it alone. An input of that form with neither behind it is fed by
+ * nothing and is not read.
+ */
 function contextConsumerSteps(flow: unknown): Array<{ id: string; slots: string[] }> {
   const steps = new Map<string, Set<string>>();
-  forEachRunStep(flow, ({ node, id }) => {
-    if (id === null || !isModelBridgeApiNode(node)) return;
-    const inputs = (node as { inputs?: unknown }).inputs;
-    for (const input of Array.isArray(inputs) ? inputs : []) {
-      const slot = consumedSlotOf((input as { title?: unknown } | null)?.title);
-      if (slot !== null) steps.set(id, (steps.get(id) ?? new Set()).add(slot));
+  const visit = (definition: Json) => {
+    const slots = declaredSlotIds(definition);
+    const refs = definition.$referenced_components;
+    const nodes = definition.nodes;
+    if (!isObject(refs) || !Array.isArray(nodes)) return;
+    const nodeIds = new Set(nodes.map(componentRef).filter((r): r is string => r !== null));
+    // The inputs the definition's own data edges feed: the loader leaves these to the author (it refuses to double-wire).
+    const authored = new Set<string>();
+    for (const e of Array.isArray(definition.data_flow_connections) ? definition.data_flow_connections : []) {
+      const dst = isObject(e) ? componentRef(e.destination_node) : null;
+      if (dst !== null && typeof (e as Json).destination_input === "string") authored.add(`${dst}\u0000${(e as Json).destination_input as string}`);
     }
-  });
+    for (const [compId, comp] of Object.entries(refs)) {
+      if (!nodeIds.has(compId) || !isObject(comp) || (isFlowDefinition(comp) && comp.component_type === "Flow")) continue;
+      if (typeof comp.id !== "string" || !isModelBridgeApiNode(comp as never)) continue;
+      const add = (slot: string) => steps.set(comp.id as string, (steps.get(comp.id as string) ?? new Set()).add(slot));
+      for (const input of Array.isArray(comp.inputs) ? comp.inputs : []) {
+        const title = isObject(input) ? input.title : undefined;
+        if (typeof title !== "string") continue;
+        const qualified = title.endsWith("ContextSlotBindings") && title.length > "ContextSlotBindings".length ? title.slice(0, -"ContextSlotBindings".length) : null;
+        // The loader's wiring: a slot this definition declares.
+        if (qualified !== null && slots.includes(qualified)) add(qualified);
+        else if (title === "contextSlotBindings" && slots.length === 1) add(slots[0]!);
+        // The author's wiring: an answer the definition's own edge feeds into the input.
+        else if ((qualified !== null || title === "contextSlotBindings") && authored.has(`${compId}\u0000${title}`)) add(qualified ?? title);
+      }
+    }
+  };
+  const walk = (n: unknown, root: boolean) => {
+    if (Array.isArray(n)) return n.forEach((v) => walk(v, false));
+    if (!isObject(n)) return;
+    if (root || isFlowDefinition(n)) visit(n);
+    for (const v of Object.values(n)) walk(v, false);
+  };
+  walk(flow, true);
   return [...steps].map(([id, slots]) => ({ id, slots: [...slots].sort() })).sort((a, b) => a.id.localeCompare(b.id));
 }
 /** Whether a recorded provider call is offered the run's MCP server with the context read tool. */
@@ -1282,12 +1328,38 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
   });
   /** What the run serves the made-up agent: core's read tool, a data tool and a publishing tool of a declared connector. */
   const CONTEXT_SERVED = new Set([CONTEXT_READ_TOOL, "made_up_records_list", "made_up_post_publish"]);
+  /** The slot `notes` the made-up agent declares, asked of a person. */
+  const NOTES_SLOT = { ...slotOf("notes", "@example/made-up-notes-artifact", "accumulate", 3), selectionMode: "interactive" };
+
+  // red-first-pin: (f) an input named like a slot's answer is read only where the definition declares that slot
+  it("(f) an input named like a slot's answer is read only where the definition declares that slot", async () => {
+    // No slot declared: the loader feeds nothing into the input, so an empty list cancels nothing.
+    const noSlot = await contextStepFindings(MADE_UP, flowOf([consumerStep("empty-list", [])]), (t) => CONTEXT_SERVED.has(t));
+    expect(noSlot).toEqual({ findings: [], steps: 0 });
+    // Another slot declared: the input names a slot the definition does not declare, so it is not a consumer.
+    const otherSlot = flowOf([consumerStep("empty-list", [])], [{ ...NOTES_SLOT, slotId: "voice" }]);
+    expect(contextConsumerSteps(otherSlot)).toEqual([]);
+    // The bare input is a consumer when the definition declares exactly one slot, and not when it declares two.
+    const bare = (id: string, tools?: unknown) => ({ ...modelStep(id, tools), inputs: [{ title: "contextSlotBindings", type: "string" }] });
+    expect(contextConsumerSteps(flowOf([bare("bare", [])], [NOTES_SLOT]))).toEqual([{ id: "bare", slots: ["notes"] }]);
+    expect(contextConsumerSteps(flowOf([bare("bare", [])], [NOTES_SLOT, { ...NOTES_SLOT, slotId: "voice" }]))).toEqual([]);
+    // No slot declared, but the definition's own edge feeds the input (an embedded agent its parent feeds): a consumer.
+    const fed = flowOf([consumerStep("fed", [])]);
+    fed.data_flow_connections = [
+      { component_type: "DataFlowEdge", name: "d0", source_node: { $component_ref: "start" }, source_output: "notesContextSlotBindings", destination_node: { $component_ref: "fed" }, destination_input: "notesContextSlotBindings" },
+    ] as never;
+    expect(contextConsumerSteps(fed)).toEqual([{ id: "fed", slots: ["notes"] }]);
+    // A component the definition's node list does not reference is not a consumer.
+    const unreferenced = flowOf([], [NOTES_SLOT]);
+    (unreferenced.$referenced_components as Record<string, unknown>)["loose"] = consumerStep("loose", []);
+    expect(contextConsumerSteps(unreferenced)).toEqual([]);
+  });
 
   // red-first-pin: (f) the bound context reaches a consuming step with no list and one whose list names the read tool
   it("(f) the bound context reaches a consuming step with no list and one whose list names the read tool", async () => {
     const flow = flowOf(
       [modelStep("not-a-consumer", []), consumerStep("no-list"), consumerStep("lists-the-read-tool", [CONTEXT_READ_TOOL, "made_up_records_list"])],
-      [{ ...slotOf("notes", "@example/made-up-notes-artifact", "accumulate", 3), selectionMode: "interactive" }],
+      [NOTES_SLOT],
     );
     expect(contextConsumerSteps(flow)).toEqual([
       { id: "lists-the-read-tool", slots: ["notes"] },
@@ -1302,7 +1374,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
   it("(f) an empty list, a list of data tools and a publishing step cancel the bound context and are findings", async () => {
     const flow = flowOf(
       [consumerStep("empty-list", []), consumerStep("data-tools", ["made_up_records_list"]), consumerStep("publishing", ["made_up_post_publish"])],
-      [{ ...slotOf("notes", "@example/made-up-notes-artifact", "accumulate", 3), selectionMode: "interactive" }],
+      [NOTES_SLOT],
     );
     const r = await contextStepFindings(MADE_UP, flow, (t) => CONTEXT_SERVED.has(t));
     expect(r.steps).toBe(3);
@@ -1318,11 +1390,11 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
 
   // red-first-pin: (f) a refused tool list, or a run that does not serve the read tool, cancels the bound context
   it("(f) a refused tool list, or a run that does not serve the read tool, cancels the bound context", async () => {
-    const refused = await contextStepFindings(MADE_UP, flowOf([consumerStep("refused-list", ["Made Up Tool"])]), (t) => CONTEXT_SERVED.has(t));
+    const refused = await contextStepFindings(MADE_UP, flowOf([consumerStep("refused-list", ["Made Up Tool"])], [NOTES_SLOT]), (t) => CONTEXT_SERVED.has(t));
     expect(refused.findings).toEqual([
       `${MADE_UP}: ${FLOW_REL} refused-list: the run refuses the step's tool list (step_tool_declaration_invalid), so the context bound to notes does not reach it`,
     ]);
-    const unserved = await contextStepFindings(MADE_UP, flowOf([consumerStep("no-list")]), () => false);
+    const unserved = await contextStepFindings(MADE_UP, flowOf([consumerStep("no-list")], [NOTES_SLOT]), () => false);
     expect(unserved.findings).toEqual([
       `${MADE_UP}: ${FLOW_REL} no-list: the run's server does not serve ${CONTEXT_READ_TOOL}, so the context bound to notes does not reach the step`,
     ]);
