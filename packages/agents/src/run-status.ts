@@ -1765,3 +1765,13 @@ function rewriteStandingWaitClause(
     match.replace(RUN_START_SCHEDULE_WAIT_CLAUSE, sentence),
   );
 }
+
+// ---------------------------------------------------------------------------
+// THE ONE GRAMMAR of the optional start key of `agent_run` (cinatra#6285 step 4;
+// the start-key rules live in ./run-start-creation-preflight). The tool schema
+// (./mcp/schemas) and the handler both read it from here, a leaf that imports
+// nothing, so the handler does not load the schema module, and tests that mock
+// ./wayflow-url need to know nothing about the key.
+// ---------------------------------------------------------------------------
+export const AGENT_RUN_START_KEY_RE = /^[A-Za-z0-9._:/-]{1,200}$/;
+export const AGENT_RUN_START_KEY_GRAMMAR = "1 to 200 characters: letters, digits and . _ : / -";
