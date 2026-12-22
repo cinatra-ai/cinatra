@@ -15,7 +15,7 @@
     {
       "packageName": "@cinatra-ai/apollo-connector",
       "repo": "cinatra-ai/apollo-connector",
-      "resolvedSha": "783005ee5e2cfb629b3bcccacc6755f7d81f7836"
+      "resolvedSha": "9ecee398f8babf66d252d7fe83273fe05d37d25f"
     },
     {
       "packageName": "@cinatra-ai/apollo-prospecting-agent",
@@ -25,7 +25,7 @@
     {
       "packageName": "@cinatra-ai/blog-connector",
       "repo": "cinatra-ai/blog-connector",
-      "resolvedSha": "d4098fd32632f3c7f8f4aeab08d64ed17f949134"
+      "resolvedSha": "b5a57e7418eadd71ee32ce32bb4380fc2d577cd1"
     },
     {
       "packageName": "@cinatra-ai/blog-draft-writer-agent",
@@ -70,7 +70,7 @@
     {
       "packageName": "@cinatra-ai/blog-image-prompt-agent",
       "repo": "cinatra-ai/blog-image-prompt-agent",
-      "resolvedSha": "82be4ba7f2c7d56f9c1529b13c7d7705f56f0e8d"
+      "resolvedSha": "8d5a104b15758b327aee7ee2fb5b2e130e5218ef"
     },
     {
       "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
@@ -85,7 +85,7 @@
     {
       "packageName": "@cinatra-ai/blog-pipeline-agent",
       "repo": "cinatra-ai/blog-pipeline-agent",
-      "resolvedSha": "851b9ed887aa61fd79ce38a70a25aab81fcf6a93"
+      "resolvedSha": "3ac9961046b1a8fa166921b25a6a386c5f02bc44"
     },
     {
       "packageName": "@cinatra-ai/blog-post-artifact",
@@ -165,7 +165,7 @@
     {
       "packageName": "@cinatra-ai/crm-connector",
       "repo": "cinatra-ai/crm-connector",
-      "resolvedSha": "ef8dbf0f6873162cd9de260c0a238b00479a10b7"
+      "resolvedSha": "3b03fb4b68182ff6a43e1dff7d39649a27a52d12"
     },
     {
       "packageName": "@cinatra-ai/drupal-agent",
@@ -205,7 +205,7 @@
     {
       "packageName": "@cinatra-ai/email-delivery-agent",
       "repo": "cinatra-ai/email-delivery-agent",
-      "resolvedSha": "6081a6f25a206060fc03948157a921f879dd21c7"
+      "resolvedSha": "852bcc7213d630f93a2e2ab4c3d30b3edf354b79"
     },
     {
       "packageName": "@cinatra-ai/email-drafting-agent",
@@ -220,7 +220,7 @@
     {
       "packageName": "@cinatra-ai/email-outreach-agent",
       "repo": "cinatra-ai/email-outreach-agent",
-      "resolvedSha": "0b7e56b1badd18ac3199c77891ca830be04afc89"
+      "resolvedSha": "dbabccb253cef1228d1c341bfbfebb0606aeef61"
     },
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
@@ -230,12 +230,12 @@
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",
       "repo": "cinatra-ai/email-test-delivery-agent",
-      "resolvedSha": "6109a5215ef664052d3356aede62f5c076477c24"
+      "resolvedSha": "0675511a15013c7ee59412be1ae01e45751fec30"
     },
     {
       "packageName": "@cinatra-ai/gemini-connector",
       "repo": "cinatra-ai/gemini-connector",
-      "resolvedSha": "fc7698a6487735261b1fd72b26aba31163a8a54d"
+      "resolvedSha": "914a3275fac17b6582a55d4fd69f34266028c8b5"
     },
     {
       "packageName": "@cinatra-ai/github-connector",

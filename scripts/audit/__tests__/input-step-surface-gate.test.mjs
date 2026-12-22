@@ -3,7 +3,7 @@
 // compiler and reads the product's own A2UI adapter and surface reader; one test
 // runs the check over the real pinned tree (the test of record: this file runs
 // in the root suite, so the recorded list is held there).
-// red-first-expect: to deeply equal []
+// red-first-expect: @example-org/bound-agent: cinatra/oas.json child/ask
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -144,9 +144,9 @@ describe("what is an item", () => {
     // Two made-up translator kinds, registered for this test only, so that it does not depend on what core ships:
     // one whose surface holds catalogue components only, one whose surface holds a component outside the catalogue.
     const surfaceOf = (component) => (surfaceId) => [
-      { version: "v0.9", createSurface: { surfaceId, catalogId: A2UI_DEFAULT_CATALOG_ID, sendDataModel: true } },
-      { version: "v0.9", updateComponents: { surfaceId, components: [{ id: "root", component: "Column", children: ["t"] }, { id: "t", ...component }] } },
-      { version: "v0.9", updateDataModel: { surfaceId, path: "/", value: {} } },
+      { version: "1.0", createSurface: { surfaceId, catalogId: A2UI_DEFAULT_CATALOG_ID, sendDataModel: true } },
+      { version: "1.0", updateComponents: { surfaceId, components: [{ id: "root", component: "Column", children: ["t"] }, { id: "t", ...component }] } },
+      { version: "1.0", updateDataModel: { surfaceId, path: "/", value: {} } },
     ];
     const withKind = {
       ...product,
@@ -322,6 +322,8 @@ describe("a plain root step is read through the run's form reader (cinatra#5291)
       [{ note: { type: "string", format: "multiline" }, extra: { type: "string" } }, {}],
       // A text field named output: the run gives it a text or no value, and the form takes both.
       [{ output: { type: "string" } }, {}],
+      // A field named like a sender is a text field like any other: the run adds no options to it (cinatra#6461).
+      [{ senderEmail: { type: "string" } }, {}],
     ];
     for (const [properties, schema] of forms) {
       expect(await stepsFor(properties, { schema }), JSON.stringify(properties)).toEqual([]);
@@ -337,9 +339,6 @@ describe("a plain root step is read through the run's form reader (cinatra#5291)
       { answer: { type: "string", default: "x" } },
       { answer: { type: "string", format: "email" } },
       { answer: { type: "string", "x-renderer": "@example-org/ask-agent:screen" } },
-      // The run adds the person's sender addresses to such a field (enrichSchemaWithResolvedData), and the form reader refuses it.
-      { senderEmail: { type: "string" } },
-      { from: { type: "string", "x-data-source": "@cinatra-ai/email:send-as-aliases" } },
       {},
     ];
     for (const properties of items) {

@@ -33,6 +33,11 @@
       "road": "mcp"
     },
     {
+      "primitiveName": "agent_creation_request_propose",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
+    },
+    {
       "primitiveName": "agent_creation_request_retry_publish",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp"
@@ -543,9 +548,9 @@
       "road": "register_ctx"
     },
     {
-      "primitiveName": "email_sender_identities_list",
-      "file": "src/lib/connector-inventory-mcp.ts",
-      "road": "mcp"
+      "primitiveName": "email_sender_addresses_list",
+      "file": "extensions/cinatra-ai/email-connector/src/register.ts",
+      "road": "register_ctx"
     },
     {
       "primitiveName": "email_test_delivery_parse_action",

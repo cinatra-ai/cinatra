@@ -1581,12 +1581,10 @@ start input name>`).
   drawn by the schema-field fallback renderer whose generic form asks only
   fields the catalogue draws (text, long text; yes/no only with a given value)
   is published as a form of catalogue fields. The check builds the adapter for
-  a step of a flow the same way, after the run's schema enrichment
-  (`enrichSchemaWithResolvedData`, for a run owner with a sender address), so a
-  plain root step of text fields is no item; a number, a list of values, a
-  default, an email format, a field the enrichment turns into sender
-  addresses, a renderer of its own and a step that declares no schema still
-  count. A start input is read without the form reader, as setup's adapters
+  a step of a flow the same way, with the schema the flow declares (the run
+  adds no options of its own since cinatra#6461), so a plain root step of text
+  fields is no item; a number, a list of values, a default, an email format, a
+  renderer of its own and a step that declares no schema still count. A start input is read without the form reader, as setup's adapters
   are built, so a required start input still counts. Stated limit: the check
   gives no run values; a value under a field's own name that is not a text, or
   a text that puts the form's frame above the 1 MiB A2UI frame bound, makes the
@@ -1802,6 +1800,37 @@ list of their own.
   - *Next stage.* The run offers a step exactly its declared tools and the
     fallback to the whole toolbox is removed once the recorded model steps are
     gone (cinatra#6431); the two publishing steps without a list declare theirs.
+- **An embedded copy is judged as its source's step (cinatra#6391).** A step
+  of a copy that the embedded copy check (below) proves equal to its source is
+  the source's step: for both rules its item is covered exactly when the source
+  step's same item (`<source>: cinatra/oas.json <source step id>`, plus the
+  tool for the first rule) is recorded, and is a new finding otherwise. No copy
+  item is added to either list.
+  - *What it reads.* The copies through the embedded copy check's own reading
+    (`readCopy` of `scripts/audit/embedded-copy-gate.mjs`): a nested Flow of
+    the agent's `cinatra/oas.json` with a source record, whose source is a
+    declared agent dependency that core pins at the recorded version, compared
+    with the source by the shared rule; and its declared differences
+    (`metadata.cinatra.embeddedDifferences`). A copy step is an entry of the
+    copy's `$referenced_components` under the source step's key (read back from
+    the prefix `<source name>__`). It is a proven copy when the comparison finds
+    no undeclared difference in it, no declared difference of that step lies at,
+    above or below a place this check reads (`component_type`, `id`, `name`,
+    `url`, `data`, `metadata.cinatra.tools`; a whole-step difference `""`
+    included), both steps carry a string id, and the copy step is the one node
+    the run reads as a step with that id (a copy inside a payload, such as a
+    step's `data`, is not a runnable copy and exempts nothing). Only the
+    source step's item covers a proven copy's item; a recorded item of the copy
+    itself does not.
+  - *Stated limits.* Any other step, a copy step that is not proven included
+    (a copy without a record, of another version, with an undeclared
+    difference in that step, or a declared difference on what this check
+    reads, or a copy whose source agent the check does not judge because it
+    declares a pack that is not checked out), is judged on its own. Whether a
+    tool of a proven copy's step is
+    provided is judged with the embedding agent's own dependencies. A step
+    nested inside a copy's step (a subflow or a wrapped step of it) is judged
+    on its own.
 - **An absent pack.** A pack pinned only for development that is not checked
   out is named and its recorded items are not judged; an agent that declares
   such a pack is named and not judged; a pack of the required lock that is
@@ -1951,6 +1980,80 @@ landed.
   `OUTWARD_TOOL_PUBLISHING_STEP_CONNECTORS_BASE` names another base). Alone:
   `pnpm exec vitest run --config vitest.config.ts scripts/audit/__tests__/outward-tool-publishing-step-connectors-gate.test.mjs src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts`.
 
+## An embedded copy of another agent's steps equals its source (cinatra#6403)
+
+An agent may carry in its own flow a copy of another agent's flow (the blog
+pipeline runs the draft writer's steps from its own file). An agent's
+instruction text is product behaviour, so the copy must not drift from its
+source: each step of the copy equals the source agent's step at the version the
+copy records, except for the differences the copy declares, each with its
+reason. The check `scripts/audit/embedded-copy-gate.mjs` reads every pinned
+agent on every change. Findings at the pins when it landed are recorded in
+`scripts/audit/embedded-copy-gate.recorded.json` (`findings`, each
+`{ item, issue, followUp }`, item `<package>: cinatra/oas.json <copy id> <what>`;
+the item of a difference ends with its content, `(content sha256:<12 hex>)`, the
+digest of both sides' values at that place, so a change beneath a recorded
+difference is a new item); the list may only shrink.
+
+- **The declaration, in the embedding agent's own flow.** A copy is a Flow
+  object nested in the agent's flow whose `metadata.cinatra` carries the source
+  record: `packageName` (the source agent) and `packageVersion` (the version the
+  copy was taken from). Its `metadata.cinatra.embeddedDifferences` lists the
+  declared differences, each `{ step, path, reason }`: `step` the source step's
+  id, `path` a JSON Pointer by RFC 6901 inside that step (the only escapes
+  are `~0` and `~1`; `""` is the whole step, a step
+  left out of the copy or added to it; a path covers its subtree), `reason` a
+  text that is not empty. The copy may name its steps `<source name>__<step>`
+  (the source package's name without its scope).
+- **What it reads (first stage).** Both extension locks and
+  `cinatra.devExtensions`, each pack at its pinned commit (git objects only);
+  the `cinatra/oas.json` of each pack whose pinned `package.json` says
+  `cinatra.kind` "agent"; in it, every nested Flow with a source record. The
+  source must be an agent dependency the embedding agent declares
+  (`cinatra.dependencies`, `kind` "agent") and a pack core pins. The recorded
+  version is resolved the way core's locks pair a version with a commit: the
+  source's pinned commit, whose `package.json` carries the version. The copy's
+  steps (its `$referenced_components`) are compared as JSON with the source
+  flow's root `$referenced_components`. When every step key of the copy
+  carries the prefix, a key or a text value that is exactly the prefix plus a
+  step id is read as that id (the positions the embedding renames: step keys,
+  ids, names and references); any other text, a prompt that starts with the
+  prefix included, stays as it is, and a copy without the prefix is compared
+  as it stands. A difference is named by the JSON Pointer of its first place
+  on each branch and bound to its content. No word list and no
+  per-extension data in core besides the recorded list.
+- **What fails.** A difference no declaration covers; a recorded version that
+  is not the version core pins (the checkouts hold the pinned commit only, so
+  it cannot be read: fail closed, the copy is not compared); a source record
+  without a version, with a declaration that cannot be read (no step, no
+  reason, or a path that is no RFC 6901 pointer), or naming a
+  package that is not a declared agent dependency, not pinned, or not an agent
+  with a flow. A declaration that covers no difference is named on the run and
+  does not fail.
+- **Its reading is shared.** The step tools check (above) reads the copies with
+  this check's own reading (`readCopy`), so a step this check proves equal to
+  its source is judged there as the source's step.
+- **Stated limits.** A nested flow without a source record is not read; it is
+  named on the run, and the list holds the email outreach agent's three copies
+  of other agents that carry no record yet. Deliberate evasion is outside the
+  rule: a copy whose record is removed, or whose step ids are changed so that
+  they no longer match the source's, is not compared step by step (a step on
+  one side only is still a difference); a prefixed copy whose step holds both
+  a key `<source name>__<id>` and the key `<id>` reads the two as one key, and
+  one of them is not seen.
+- **Next stage.** The copy's own `inputs`, `outputs`, `start_node`, `nodes`,
+  edges and `metadata`; flow files other than `cinatra/oas.json`; a recorded
+  tag or commit (only the version is read, against core's pin).
+- **An absent pack.** A pack pinned only for development that is not checked
+  out is named and its recorded items, and those of copies whose source it is,
+  are not judged; a pack of the required lock that is missing is a scanner
+  error.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its
+  test of record `scripts/audit/__tests__/embedded-copy-gate.test.mjs`. On a
+  pull request's run the list is compared with the base through the floor base
+  guard (`GITHUB_BASE_REF`; `EMBEDDED_COPY_BASE` names another base). Alone:
+  `pnpm exec vitest run scripts/audit/__tests__/embedded-copy-gate.test.mjs`.
+
 ## No agent declaration switches the confirmation of a write off (cinatra#6475)
 
 Core holds an agent run's write to an outside system, and a person confirms it
@@ -2029,6 +2132,257 @@ agents' declarations of a key that the hold reads. It keeps no word list.
   base guard (`GITHUB_BASE_REF`; `AGENT_CONFIRMATION_SWITCH_BASE` names another
   base). Alone: `node scripts/audit/agent-confirmation-switch-gate.mjs`
   (`--census` prints what it finds as list entries).
+
+## No second implementation of the publish decision (cinatra#6424)
+
+Publishing and sending on a person's behalf go through core's one publish
+card. The person's answer on the card is the recorded decision; core records it
+in one table, uses it up once in another, and the MCP boundary's
+recorded-decision road is the one place an outward tool call takes it. Two
+checks hold that for core: one reads the calls that reach an outward tool, the
+other the writers of the two tables. Neither keeps a word list or reads a
+component's name.
+
+- **What "reaches an outward tool" means.** Read from how the product calls a
+  tool in process: (1) the in-process transport of `@cinatra-ai/mcp-client`
+  (`invokePrimitive(transport, { primitiveName })`, `.invoke(...)` on a value
+  that holds `createInProcessPrimitiveTransport(...)`); (2) a member of a tool
+  handler map, called (`map[name](...)`, `map.name(...)`,
+  `map.get(name).handler(...)`, a same-file variable or destructuring of such
+  a member). The maps are `collectAllPrimitiveHandlers()` (the in-process
+  registry), `buildHostSelfPrimitiveHandlers()` (the host capture of the MCP
+  server's tools), every handler factory the registry composes (read from the
+  registry's body, also when its result is held in a same-file variable
+  before the spread), every factory handed to the in-process transport
+  anywhere in core (also through a same-file variable that holds its result),
+  and a same-file function that returns one of them; (3)
+  `dispatchAuthorizedExtensionPrimitive(...)`, which runs an extension's tool.
+  The name is the string the call gives (a literal, a same-file constant, a
+  `?:` of literals, a loop over literals, or the literal arguments of every
+  same-file call of a non-exported helper; a helper in a local export list,
+  `export { call }`, or `export default call` is exported). A name in
+  `OUTWARD_EFFECT_TOOL_NAMES` (read from `src/lib/authz/mcp-boundary.ts`) is
+  outward; a name the check cannot fix, and road (3), can reach any tool and
+  are read as outward.
+- **The call check.** `scripts/audit/outward-call-decision-road-gate.mjs`
+  reads the tracked `.ts` and `.tsx` files under `src/` and `packages/`
+  (tests, fixtures and `.d.ts` not), parsed with the TypeScript parser. A call
+  that reaches an outward tool passes when the outermost function around it
+  also calls `enforceMcpBoundary` or `consumePassthroughOutwardCall` (the
+  boundary's recorded-decision road and the passthrough road's use of the same
+  consumption). The host's own roads (`callHostPrimitive`,
+  `callDeclaredStepPrimitive`) and the passthrough route pass by that rule.
+  The anchors fail closed: both decision functions must be declared where the
+  check reads them and call `consumeOutwardRunAction`, the outward set must be
+  a `new Set` of string literals, and the registry, the host capture, the
+  transport and the extension dispatch must be declared in their files.
+- **The writer guard.** `scripts/audit/publish-decision-writer-gate.mjs`:
+  `agent_run_publish_decisions` has one writer,
+  `packages/agents/src/publish-decision-store.ts`, and
+  `artifact_review_action_consumptions` (the used decisions) has one writer,
+  `packages/agents/src/run-action-decision-consumption.ts`. A write is read by
+  the review decision writer guard's shared matcher (Drizzle builder DML, also
+  through an import rename or a same-file alias, and raw SQL DML: `INSERT
+  INTO`, `UPDATE`, `DELETE FROM`, `TRUNCATE`, `MERGE INTO`, `COPY ... FROM`,
+  in any letter case), in the same files, with the same exempt roots, and with
+  the call check's rule for tests and fixtures (`__tests__/`, `tests/`,
+  `__fixtures__/`, `fixtures/`, `e2e/`, `*.test.*`, `*.spec.*`). Raw SQL counts
+  where it is SQL: its verb starts a statement in a string or template literal
+  (at the literal's start, or after `;`, `(` or an interpolation's `}`). A verb
+  in a prose message, behind `EXPLAIN`, or outside a literal is no write. Each
+  table's symbol is anchored in `packages/agents/src/schema.ts`.
+- **The lists.** `scripts/audit/outward-call-decision-road-gate.recorded.json`
+  (`{ file, unit, road, tool, issue }`, with `count` when the function holds
+  more than one such call site; each call site counts, so a further unguarded
+  call in a listed function fails) and
+  `scripts/audit/publish-decision-writer-gate.recorded.json`
+  (`{ file, table, issue }`). On main when the checks landed: two server
+  actions of the agent creation approval page call a tool of the agent
+  builder's handler map by name outside the boundary
+  (`agent_creation_request_retry_publish`, `agent_creation_request_decide`),
+  and `packages/agents/src/run-transition.ts` closes a run's parked decisions
+  as `run_ended` when an attempt ends. Each list only shrinks: an item not on
+  it fails, a listed item that is gone fails until its entry is removed, and
+  against the base a new entry (or a higher count) fails.
+- **Stated limits.** A map or a handler carried into another module (an
+  exported wrapper, an argument, a field of an object passed on) is not
+  followed there; nor is a table object passed through a generic helper, an
+  alias minted in another module, or SQL assembled from fragments in separate
+  variables. These need a deliberate step around the checks. A direct import
+  and call of a tool's handler function outside the MCP server's boundary is
+  the handler call rule's matter, and so are the lower extension dispatch
+  functions under road (3). The call check proves the road, not what the
+  boundary decides on it: off a run's frame the boundary asks for no recorded
+  decision, which is the boundary's own rule. The call check reads a tool's
+  name from the `primitiveName` the request object writes; an object spread
+  in the same literal that writes it again (`{ primitiveName: "x",
+  ...request }`) is not followed. The writer guard counts a message string
+  that itself starts with a write statement on the table (it errs toward a
+  finding). An outward effect that is no tool call is the outside-system
+  checks' matter.
+- **Next stage.** Take the step-screen kinds named after a pack's confirm step
+  out of core's step-screen table. The rule for the extensions' flows is the
+  section below.
+- **Where they run.** In the root vitest suite (`pnpm test:root`) through
+  their tests of record `scripts/audit/__tests__/outward-call-decision-road-gate.test.mjs`
+  and `scripts/audit/__tests__/publish-decision-writer-gate.test.mjs`. On a
+  pull request's run each list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `OUTWARD_CALL_DECISION_ROAD_BASE` and
+  `PUBLISH_DECISION_WRITER_BASE` name another base). Alone: `node
+  scripts/audit/outward-call-decision-road-gate.mjs` (`--census` prints what it
+  finds as list entries) and `node scripts/audit/publish-decision-writer-gate.mjs`.
+
+## A pinned agent's own input step does not stand in place of the publish card (cinatra#6424)
+
+A person decides to publish or send on core's one publish card. An input step of
+a flow's own whose answer decides whether the next outward step runs is a second
+implementation of that decision, also when the outward step declares
+`metadata.cinatra.publishes: true` and the card follows (the person is then
+asked twice). The check
+`scripts/audit/input-step-before-outward-step-gate.mjs` reads every pinned agent
+on every change. Findings at the pins are recorded in
+`scripts/audit/input-step-before-outward-step-gate.recorded.json` (`findings`,
+each `{ item, issue }`, item
+`<package>: cinatra/oas.json <input step> before <outward step>`); the list may
+only shrink. It was empty when the check landed.
+
+- **What it reads.** Both extension locks and `cinatra.devExtensions`, each pack
+  at its pinned commit; the `cinatra/oas.json` of each pack whose pinned
+  `package.json` says `cinatra.kind` "agent"; in it, the root flow and each flow
+  its listed nodes embed, each on its own nodes, control edges and data edges.
+  An outward step is a listed node of an action kind that declares
+  `publishes: true`, an ApiNode that names a tool of core's outward set, or a
+  node that embeds a flow holding one of these. An input step is a listed
+  InputMessageNode; one that declares a readable artifact review is core's
+  review card and is not judged. The input step is in front of the outward step
+  when a control path leads from it to that step past no other outward step.
+  The answer is followed along the data edges, through the nodes that only
+  reshape a value (template, extract, regular expression).
+- **What is a finding.** (1) The answer feeds a branch on the way, one way of
+  which leads to the outward step and another does not, and neither the outward
+  step nor a working step on the way takes the answer. (2) The same, and the
+  branch is keyed by the options the input step declares (an `enum` of a
+  property of its form), one of which leads to the outward step and another does
+  not; also when the form asks for a value beside them. The form is read in the
+  two places the compiler reads it, in its order: the step's
+  `metadata.cinatra.inputMessageSchema`, else `inputs[0].schema`. The first
+  wins whenever it is present, also when it is empty. The test compiles each
+  form with the compiler and holds the two readings to the same answer. (3) No working step and
+  no branch takes the answer, so the step only holds the run. An input step that
+  asks for a value the work takes passes, also when a bad value ends the run
+  before the card.
+- **Stated limits.** Not judged: an input step inside an embedded flow against
+  an outward step of the flow around it. An answer that a model or tool step
+  reads on the way counts as that step's input, also when the step only
+  interprets a yes or a no. A reshaping node is read as a whole, so a yes or no
+  field on a form that also asks for a value the outward step takes is not seen,
+  unless rule (2) reads its options. A step's wording and the rows of a declared
+  choice are never read. A step that declares no `publishes: true` and names no
+  tool of core's outward set is not known as outward here (a tool a connector
+  states as outward must be on a publishing step already, cinatra#6422). Flow
+  files other than `cinatra/oas.json` are not read; a child agent's flow is
+  judged in its own pack. An answer wired into a step that does not use it is
+  deliberate disguise.
+- **An absent pack.** A pack pinned only for development that is not checked out
+  is named and its recorded items are not judged; a pack of the required lock
+  that is missing is a scanner error. So is a flow with an input step and an
+  outward step that writes no data edges.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its test
+  of record `scripts/audit/__tests__/input-step-before-outward-step-gate.test.mjs`.
+  On a pull request's run the list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `INPUT_STEP_BEFORE_OUTWARD_STEP_BASE` names
+  another base).
+
+## Every tool call during a run passes core's MCP server boundary (cinatra#6474)
+
+Core's MCP server stops every write of an agent run to an outside system, and
+a person confirms it on one confirmation card. That stop exists only in the MCP
+server: core registers each tool's handler on the server
+(`server.registerTool(name, config, handler)`), and the server runs every
+registered handler behind its boundary (`enforceMcpBoundary` of
+`src/lib/authz/mcp-boundary.ts`, called from
+`packages/mcp-server/src/runtime-server.ts`). Code that imports a tool handler
+and calls it skips that boundary. The check
+`scripts/audit/tool-handler-boundary-gate.mjs` fails when a source file that
+runs an agent's tool calls does so. It keeps no list of tool names or handler
+names.
+
+- **What a tool handler is.** The check takes the handlers from where core
+  registers them. A registration file is a code file under `src/` or
+  `packages/<dir>/src/` (no tests) that calls `<server>.registerTool(...)`, also
+  in the typed form `<server>.registerTool<Input>(...)`; its third argument is the tool's handler. A handler map factory is a function
+  that a registration file imports and calls to get the map whose members it
+  registers (the handler argument calls a same-file variable that holds
+  `M[name]`, `M.name`, or the value of `for ... of Object.entries(M)` /
+  `Object.values(M)`, and `M` is, through same-file variables, `as`, `await`,
+  `?:` and object spreads, the call of an imported function). An imported
+  variable in that place is a handler map; an imported function passed by its
+  name as the handler argument is a handler function. Derived to a fixed
+  point: a function whose returned value is a handler map is a handler map
+  factory (`collectAllPrimitiveHandlers()` of `src/lib/primitive-handlers.ts`),
+  and a top-level variable whose value is a handler map is a handler map
+  (`export const handlers = create...Handlers()`). Imports are followed through
+  relative paths, `@/`, the export map of each `packages/<dir>/package.json`
+  and `export { } from` / `export * from`. On main the check finds 26
+  registration files and 18 handlers (15 factories that registrations import,
+  one derived factory and two derived maps).
+- **What it reads (first stage).** The code files under `packages/agents/src/`,
+  `packages/mcp-server/src/` and `src/lib/authz/`, without declaration files and
+  test-only files, by the rule of the other border checks
+  (`core-outside-system-gate.mjs`, `application-border-gate.mjs`): `*.test.*` and
+  `*.spec.*` files, and files under a `__tests__`, `__fixtures__`, `__mocks__`,
+  `__stubs__`, `test(s)`, `mock(s)` or `fixture(s)` folder. A registration file is the boundary itself
+  and is not read. In the other files: the names bound by a static
+  `import { a as b }` or `import * as ns` of a handler, a handler map or a
+  factory, and same-file variables and functions derived from them: a
+  same-file alias of a factory (`const make = create...Handlers; make()`) and a
+  name destructured from a map (`const { some_tool } = create...Handlers()`,
+  `const { ...rest } = M`) included. An item is
+  a call that calls a tool handler (`M[name](...)`, `M.name(...)`, a variable
+  that holds such a member, the value of a loop over `Object.entries(M)` or
+  `Object.values(M)`, an imported handler function), or that hands a handler
+  map or a handler to other code as an argument of a call or `new` (as
+  `createInProcessPrimitiveTransport(create...Handlers())` does).
+  `Object.keys`, `Object.entries` and `Object.values` only list or walk the
+  map, and reading the tool names of a map is no item.
+- **The list.** `scripts/audit/tool-handler-boundary-gate.recorded.json`,
+  `calls` (`{ file, line, handler, use }`). On main when the check landed: two
+  files hand a handler map to an in-process transport,
+  `packages/agents/src/mcp/client/deterministic-client.ts` (line 20, the agents
+  handlers) and `packages/agents/src/skill-actions.ts` (line 39, the skills
+  handlers). An item matches an entry by file, handler and use; the line is
+  where the call stood when it was recorded (`--census` prints the current
+  lines), so a moved line is no failure. The list only shrinks: an item not on
+  it fails, a listed item that is gone fails until its entry is removed, and
+  against the base a new entry fails.
+- **Stated limits.** A handler reached through a function parameter, a class
+  field, a callback of `Object.entries(M).forEach(...)`, a computed import, or
+  an alias made in another module than by an export, is not followed; shadowing
+  of a name is not modelled. A handler called as a constructor
+  (`new handler(input)`) is not read as a call: a tool handler is a function,
+  not a constructor. These need a deliberate step around the check. A
+  handler written in place at its registration is the registration's own code;
+  the functions it calls are core's services, not handlers. Core naming an
+  extension's handler module is held by the coupling gates (property 1 above).
+- **Next stage.** A dynamic `await import(...)` of a handler module in the
+  folders read (`packages/agents/src/mcp/agent-creation-request-handlers.ts`
+  calls the agent builder handlers that way). The calls outside the three
+  folders: `src/app/api/agents/passthrough/route.ts`,
+  `src/lib/extension-objects-port.ts`, `src/lib/approvals/decision-helpers.ts`,
+  `src/app/configuration/agents/approvals/[id]/actions.ts`,
+  `src/app/configuration/skills/actions.ts`,
+  `src/app/api/auditor/run-skills/route.ts`, and the deterministic clients of
+  the objects, skills and blog handlers. Connector handlers that core loads
+  from the generated extension manifest (`loadConnectorPrimitiveHandlers` of
+  `src/lib/connector-mcp-registration.server.ts`) when they are called without
+  `collectAllPrimitiveHandlers()`.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its
+  test of record `scripts/audit/__tests__/tool-handler-boundary-gate.test.mjs`.
+  On a pull request's run the list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `TOOL_HANDLER_BOUNDARY_BASE` names another
+  base). Alone: `node scripts/audit/tool-handler-boundary-gate.mjs`
+  (`--census` prints what it finds as list entries; `--handlers` prints the
+  handlers it takes from the registrations).
 
 ## Floors compared with the base branch (cinatra#3832)
 

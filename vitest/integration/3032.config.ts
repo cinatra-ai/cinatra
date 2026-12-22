@@ -55,6 +55,8 @@ export default defineConfig({
       "src/lib/artifacts/__tests__/page-capture-tool-4223.integration.test.ts",
       // cinatra#4223: a filed page capture read back through the artifact page and the review target.
       "src/lib/artifacts/__tests__/page-capture-display-4223.integration.test.ts",
+      // cinatra#4529: a blog run files its image and its LinkedIn draft the same way before and after the connectors lost their writers.
+      "src/lib/artifacts/__tests__/connector-content-writers-moved-4529.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

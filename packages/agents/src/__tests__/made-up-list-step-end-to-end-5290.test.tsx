@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// red-first-expect: a selection path is not a string of at most 256 characters
 /**
  * cinatra#5290: A MADE-UP AGENT WITH A MADE-UP LIST STEP, DRAWN AND ANSWERED END
  * TO END.
@@ -290,11 +291,20 @@ function serveFlow(doc: typeof FLOW) {
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 50)); });
 const region = () => document.querySelector<HTMLElement>("[data-a2ui-gate-surface]");
 const boxes = (role: "checkbox" | "radio") => Array.from(region()?.querySelectorAll<HTMLElement>(`[role="${role}"]`) ?? []);
-const labels = () => Array.from(region()?.querySelectorAll("label") ?? []);
+// The rows' titles: per control, the element its aria-labelledby names, else the label for it.
+const labels = () =>
+  Array.from(region()?.querySelectorAll<HTMLElement>('[role="checkbox"], [role="radio"]') ?? []).flatMap((c) => {
+    const title = document.getElementById(c.getAttribute("aria-labelledby") ?? "") ?? document.querySelector<HTMLElement>(`label[for="${c.id}"]`);
+    return title ? [title] : [];
+  });
 const button = (text: string) =>
   Array.from(region()?.querySelectorAll<HTMLButtonElement>("button:not([role])") ?? []).find((b) => b.textContent === text);
 const pick = (title: string) =>
-  fireEvent.click(document.getElementById(labels().find((l) => l.textContent === title)!.htmlFor)!);
+  fireEvent.click(
+    Array.from(region()?.querySelectorAll<HTMLElement>('[role="checkbox"], [role="radio"]') ?? []).find(
+      (c) => (document.getElementById(c.getAttribute("aria-labelledby") ?? "") ?? document.querySelector(`label[for="${c.id}"]`))?.textContent === title,
+    )!,
+  );
 
 /** Compile the flow, run it to its first pause and draw the run's panel. */
 async function startRun() {
@@ -328,9 +338,9 @@ function publishedSurface() {
   const read = readA2UiSurface(frames);
   if (!read.ok) throw new Error(read.reason);
   const components = world.stream.filter((e) => e.name === "a2ui").map((e) => JSON.parse(e.data)).find((m) => "updateComponents" in m)
-    .updateComponents.components as Array<{ id: string; component: string; value?: { path: string } }>;
+    .updateComponents.components as Array<{ id: string; component: string; value?: { "@path": string } }>;
   const submit = components.find((c) => c.component === "Button")!.id;
-  const selection = components.find((c) => c.component === "ChoicePicker")!.value!.path;
+  const selection = components.find((c) => c.component === "ChoicePicker")!.value!["@path"];
   return { press: (selected: string[]) => resolveA2UiAction(read.model, submit, [{ path: selection, selected }]) };
 }
 

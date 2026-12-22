@@ -384,7 +384,6 @@ export { RollbackButton } from "./rollback-button";
 // `configuration/marketplace/[scope]/[name]/page.tsx`); none of the five had a
 // consumer left importing it from the bare specifier, so the re-export was
 // pure graph weight with nothing depending on it.
-export { PublishModal } from "./publish-modal";
 export {
   ASSISTANT_A2A_PUBLICATION_ERROR,
   assertNotAssistantPublication,
@@ -583,14 +582,11 @@ export {
   resumeStoppedOrchestratorAction,
 } from "./orchestrator-actions";
 
-// ---------------------------------------------------------------------------
-// OrchestratorStepperPanel (state-driven Run tab UX)
-// ---------------------------------------------------------------------------
-export { OrchestratorStepperPanel } from "./orchestrator-stepper-panel";
-export type {
-  StepperStep,
-  OrchestratorStepperPanelProps,
-} from "./orchestrator-stepper-panel";
+// `OrchestratorStepperPanel` is NOT re-exported here (cinatra#6267, route-graph
+// ratchet), for the reason the five screens above are not: no consumer imports
+// it from this bare barrel (the run page reaches it through
+// `./instance-screens`), and the re-export put the stepper, and the step
+// surface mount it draws, on every route that imports anything from here.
 
 // ---------------------------------------------------------------------------
 // AgentAuthPolicy framework.
@@ -781,18 +777,17 @@ export type {
   AgentCreationDispatchAbortCode,
 } from "./resolve-agent-creation-dispatch";
 
-// STRICT catalog resolver shared by `preflightAgentCreation` and
-// `runAuthorAgent`. Unlike `loadReviewerPrompt`'s tolerant fallback, this
-// RETHROWS catalog errors.
+// STRICT catalog resolver used by `preflightAgentCreation`. Unlike
+// `loadReviewerPrompt`'s tolerant fallback, this RETHROWS catalog errors.
 export { resolveRequiredCreationSkillIds } from "./resolve-required-creation-skill-ids";
 export type { ResolvedLaneSkillSet } from "./resolve-required-creation-skill-ids";
 
-// `runAuthorAgent` dispatch helper. Wraps the @cinatra-ai/author-agent LLM
-// dispatch and strict AuthorDraft extractor typed-artifact gate. The assistant
-// NEVER reinterprets prose into authoring actions; callers receive a typed
-// AuthorDraft or a sentinel error.
-export { runAuthorAgent } from "./run-author-agent";
-export type { RunAuthorAgentInput } from "./run-author-agent";
+// The author agent's draft, filed as a proposal (cinatra#6322). The chat starts
+// the agent holding the `agent-author` role as a run; the run's last flow step
+// posts its draft through the passthrough, which hands it here. Only a run of
+// that role's package files, through the strict AuthorDraft gate.
+export { checkAuthorRunProposal, fileAuthorRunProposal } from "./author-run-proposal";
+export type { AuthorRunProposalCheck, AuthorRunProposalOutcome } from "./author-run-proposal";
 
 // The agent-creation-flow package set, derived from the creation skill-lane
 // definitions (reviewer lanes + author lane) — consumed by the chat

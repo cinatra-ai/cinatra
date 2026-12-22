@@ -122,8 +122,12 @@ async function mountPanel() {
 /** Picks the row titled `title` on the drawn surface, presses its Continue, and returns what the panel sent. */
 async function pickAndContinue(title: string) {
   await waitFor(() => expect(surfaceRegion()?.querySelectorAll('[role="radio"]').length).toBe(ROWS.length));
-  const label = Array.from(surfaceRegion()!.querySelectorAll("label")).find((l) => l.textContent === title)!;
-  fireEvent.click(document.getElementById(label.htmlFor)!);
+  // The row's control, by the title element that names it (the row is the label that wraps it).
+  const control = Array.from(surfaceRegion()!.querySelectorAll<HTMLElement>('[role="radio"]')).find(
+    (c) => document.getElementById(c.getAttribute("aria-labelledby") ?? "")?.textContent === title,
+  );
+  expect(control, `a control named ${title}`).toBeDefined();
+  fireEvent.click(control!);
   const button = surfaceRegion()!.querySelector<HTMLButtonElement>("button:not([role])")!;
   expect(button.textContent).toBe("Continue");
   await waitFor(() => expect(button.disabled).toBe(false));

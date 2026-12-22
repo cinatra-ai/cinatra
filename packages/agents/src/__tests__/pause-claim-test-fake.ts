@@ -8,4 +8,6 @@ export const pauseClaimFake = {
   fencePauseInPlace: vi.fn(async () => "fenced"),
   releasePauseClaim: vi.fn(async () => "released"),
   settlePauseSend: vi.fn(async () => "settled"),
+  // cinatra#5983: the keeper of a sender's alive time (the publish card's Allow, the ordinary approve).
+  keepSenderAlive: vi.fn(() => ({ stop: () => undefined })),
 };

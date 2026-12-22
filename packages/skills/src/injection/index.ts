@@ -357,17 +357,32 @@ export type RankAndCapResult = {
  * Dedupe by skill id, keeping the FIRST occurrence. Runs across the whole
  * candidate list (delta first, then dependencies, then recommendations) so a
  * skill that is both a declared dependency and a recommendation occupies ONE
- * slot at its stronger rank rather than two.
+ * slot at its stronger rank rather than two. A dependency ref carries no
+ * revision, so when the same catalog skill is also a chosen recommendation the
+ * retained member takes that recommendation's pinned revision (cinatra#6534).
  */
 function dedupeByFirstSeen(
   candidates: readonly InjectedSkillMember[],
 ): InjectedSkillMember[] {
-  const seen = new Set<string>();
+  const at = new Map<string, number>();
   const out: InjectedSkillMember[] = [];
   for (const member of candidates) {
-    if (seen.has(member.skillId)) continue;
-    seen.add(member.skillId);
-    out.push(member);
+    const index = at.get(member.skillId);
+    if (index === undefined) {
+      at.set(member.skillId, out.length);
+      out.push(member);
+      continue;
+    }
+    const retained = out[index];
+    if (
+      member.rank === "recommendation" &&
+      member.deliveryMode === "catalog" &&
+      retained.deliveryMode === "catalog" &&
+      typeof member.revisionId === "string" &&
+      member.revisionId !== ""
+    ) {
+      out[index] = { ...retained, revisionId: member.revisionId };
+    }
   }
   return out;
 }
@@ -854,6 +869,23 @@ export function injectedCatalogSkillIds(
   return set.members
     .filter((m) => m.deliveryMode === "catalog")
     .map((m) => m.skillId);
+}
+
+/**
+ * The pinned revision of each CATALOG member that carries one, by skill id: the
+ * revision a delivery way must deliver instead of the skill's current one
+ * (cinatra#6534). A member without a pinned revision is absent.
+ */
+export function injectedCatalogSkillRevisions(
+  set: ResolvedInjectedSkillSet,
+): ReadonlyMap<string, string> {
+  const pins = new Map<string, string>();
+  for (const m of set.members) {
+    if (m.deliveryMode === "catalog" && typeof m.revisionId === "string" && m.revisionId !== "") {
+      pins.set(m.skillId, m.revisionId);
+    }
+  }
+  return pins;
 }
 
 /** The personal delta member, when one survived the cap. */

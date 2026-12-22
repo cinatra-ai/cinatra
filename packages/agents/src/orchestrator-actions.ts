@@ -317,16 +317,21 @@ export async function resumeStoppedOrchestratorAction(
   // asked again from here: no edge leads back to `pending_approval` but through
   // the pause handler, and the step's surface left with the stopped run's
   // stream. A check that cannot be made refuses the same way.
+  // cinatra#6455: a step that declares a decision is checked the same way, by
+  // the one decision check every other road calls, on the same fixed text,
+  // which answers no decision: a step that still waits for its decision, or
+  // whose decision cannot be read, is refused with its reason.
   let choiceRefusal: string | null;
   try {
-    choiceRefusal = claimedRun.a2aTaskId
-      ? await (await import("./run-resume-under-claim")).choiceAnswerRefusalForPause({
-          run: claimedRun,
-          taskId: claimedRun.a2aTaskId,
-          resumeText: STOP_RESUME_TEXT,
-          afterStop: true,
-        })
+    const checks = await import("./run-resume-under-claim");
+    const paused = claimedRun.a2aTaskId
+      ? { run: claimedRun, taskId: claimedRun.a2aTaskId, resumeText: STOP_RESUME_TEXT, afterStop: true }
       : null;
+    choiceRefusal = paused ? await checks.choiceAnswerRefusalForPause(paused) : null;
+    if (choiceRefusal === null && paused) {
+      const decisionRefused = await checks.decisionAnswerRefusalForPause(paused);
+      if (decisionRefused !== null) choiceRefusal = checks.decisionRefusalMessage(decisionRefused);
+    }
   } catch (err) {
     console.error("[resumeStoppedOrchestratorAction] the paused step's choice could not be checked for run", runId, err);
     choiceRefusal = "The step this run was stopped at could not be checked, so nothing was resumed. Try the resume again.";

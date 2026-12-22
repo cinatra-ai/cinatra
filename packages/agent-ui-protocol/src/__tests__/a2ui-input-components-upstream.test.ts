@@ -1,17 +1,17 @@
 // The hand-written CheckBox, TextField and DateTimeInput types (a2ui-messages.ts)
-// against the installed spec 0.9 basic catalog (cinatra#5649), as the
+// against the installed basic catalog of the spec the copy states (cinatra#5649), as the
 // ChoicePicker type is compared in a2ui-choice-translator.test.ts: each type's own key list is the
-// schema's (less `accessibility`, left out on purpose), its required keys are
+// schema's with the envelope's `id` (less the envelope's `@catalogId`, `@accessibility` and
+// `@metadata`, left out on purpose), its required keys are
 // not optional, and its variant list is the schema's. The bounds of the length
 // and numeric checks are the schema's `anyOf`: a `min` or a `max` is required.
 //
 // red-first-expect: the type mirrors the installed schema
-// red-first-expect: the package entry exports the input types
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { installedUpstreamFolder } from "./upstream-spec-support";
+import { installedUpstreamFolder, specSchemaDir } from "./upstream-spec-support";
 // Through the package entry (its `main`), not the private source: the typecheck
 // fails here when one of these names is not exported from it.
 import type { A2UiCheckBounds, A2UiCheckCall, A2UiCheckRule, A2UiDynamicBoolean, CheckBoxComponent, DateTimeInputComponent, TextFieldComponent } from "../index";
@@ -19,13 +19,14 @@ import type { A2UiCheckBounds, A2UiCheckCall, A2UiCheckRule, A2UiDynamicBoolean,
 type SchemaPart = { $ref?: string; properties?: Record<string, { enum?: string[] }>; required?: string[] };
 
 function componentSchema(folder: string, name: string) {
-  const dir = path.join(folder, "src", "v0_9", "schemas");
+  const dir = specSchemaDir(folder);
   const read = (f: string) => JSON.parse(readFileSync(path.join(dir, f), "utf8"));
   const catalog = read("catalogs/basic/catalog.json");
   const common = read("common_types.json").$defs;
   const props: Record<string, { enum?: string[] }> = {};
   const required: string[] = [];
-  for (const part of catalog.components[name].allOf as SchemaPart[]) {
+  // The envelope every component carries (ComponentCommon), then the catalog's own parts.
+  for (const part of [{ $ref: "common_types.json#/$defs/ComponentCommon" }, ...(catalog.components[name].allOf as SchemaPart[])]) {
     const def: SchemaPart = part.$ref ? (part.$ref.startsWith("#/$defs/") ? catalog.$defs[part.$ref.slice(8)] : common[part.$ref.split("#/$defs/")[1]!]) : part;
     Object.assign(props, def.properties ?? {});
     required.push(...(def.required ?? []));
@@ -42,9 +43,9 @@ function typeBody(typeName: string): string | null {
   return block.slice(block.indexOf("{") + 1, block.indexOf("\n};"));
 }
 
-const NOT_MODELLED = ["accessibility"];
+const NOT_MODELLED = ["@catalogId", "@accessibility", "@metadata"];
 
-describe("the input types against the installed spec 0.9 schema", () => {
+describe("the input types against the installed schema of the spec the copy states", () => {
   const folder = installedUpstreamFolder(import.meta.url);
   const need = (ctx: { skip: (note: string) => void }) => {
     if (!folder) {
@@ -64,7 +65,7 @@ describe("the input types against the installed spec 0.9 schema", () => {
       const body = typeBody(typeName);
       expect(body, "the type mirrors the installed schema").not.toBeNull();
       expect(body!).not.toMatch(/\[\s*\w+\s*:\s*string\s*\]/);
-      const keys = [...body!.matchAll(/^ {2}(\w+)(\??):/gm)].map((m) => ({ key: m[1]!, optional: m[2] === "?" }));
+      const keys = [...body!.matchAll(/^ {2}(\w+|"@\w+")(\??):/gm)].map((m) => ({ key: m[1]!.replace(/"/g, ""), optional: m[2] === "?" }));
       expect(keys.map((k) => k.key).sort(), "the type mirrors the installed schema").toEqual(Object.keys(props).filter((k) => !NOT_MODELLED.includes(k)).sort());
       for (const k of NOT_MODELLED) expect(Object.keys(props)).toContain(k);
       for (const k of keys) expect(k.optional, `${typeName}.${k.key}`).toBe(!required.includes(k.key));
@@ -74,7 +75,7 @@ describe("the input types against the installed spec 0.9 schema", () => {
   }
 
   it("the bounds of the length and numeric checks are the schema's anyOf: a min or a max is required", (ctx) => {
-    const dir = path.join(need(ctx), "src", "v0_9", "schemas");
+    const dir = specSchemaDir(need(ctx));
     const functions = JSON.parse(readFileSync(path.join(dir, "catalogs/basic/catalog.json"), "utf8")).functions as Record<
       string,
       { properties: { args: { properties: Record<string, unknown>; required: string[]; anyOf?: { required: string[] }[] } } }
@@ -89,13 +90,13 @@ describe("the input types against the installed spec 0.9 schema", () => {
       const union = (args.anyOf ?? []).map((alt) => `{ ${bounds.map((b) => `${b}${alt.required.includes(b) ? "" : "?"}: number`).join("; ")} }`).join(" | ");
       expect(union, call).toBe("{ min: number; max?: number } | { min?: number; max: number }");
       expect(source, "the bounds type states the schema's anyOf").toContain(`export type A2UiCheckBounds = ${union};`);
-      expect(source, "the bounds type states the schema's anyOf").toContain(`call: "${call}"; args: { value: `);
-      expect(source.split("\n").find((l) => l.includes(`call: "${call}"`)), "the bounds type states the schema's anyOf").toContain("} & A2UiCheckBounds;");
+      expect(source, "the bounds type states the schema's anyOf").toContain(`"@call": "${call}"; args: { value: `);
+      expect(source.split("\n").find((l) => l.includes(`"@call": "${call}"`)), "the bounds type states the schema's anyOf").toContain("} & A2UiCheckBounds }");
     }
   });
 
   it("the bounds type's doc comment states each bound's schema type and minimum, which TypeScript cannot", (ctx) => {
-    const dir = path.join(need(ctx), "src", "v0_9", "schemas");
+    const dir = specSchemaDir(need(ctx));
     const functions = JSON.parse(readFileSync(path.join(dir, "catalogs/basic/catalog.json"), "utf8")).functions as Record<
       string,
       { properties: { args: { properties: Record<string, { type?: string; minimum?: number }> } } }
@@ -124,21 +125,21 @@ describe("the input types through the package entry", () => {
     }
     // The typecheck holds the bounds rule: one bound or both type-check, neither does not.
     const bounded: A2UiCheckCall[] = [
-      { call: "numeric", args: { value: { path: "/n" }, min: 1 } },
-      { call: "numeric", args: { value: { path: "/n" }, max: 9 } },
-      { call: "length", args: { value: { path: "/s" }, min: 1, max: 9 } },
+      { "@call": "numeric", args: { value: { "@path": "/n" }, min: 1 } },
+      { "@call": "numeric", args: { value: { "@path": "/n" }, max: 9 } },
+      { "@call": "length", args: { value: { "@path": "/s" }, min: 1, max: 9 } },
     ];
     // @ts-expect-error a numeric check needs a min or a max
-    const unbounded: A2UiCheckCall = { call: "numeric", args: { value: { path: "/n" } } };
+    const unbounded: A2UiCheckCall = { "@call": "numeric", args: { value: { "@path": "/n" } } };
     // @ts-expect-error a length check needs a min or a max
     const noLength: A2UiCheckBounds = {};
-    expect([bounded.length, unbounded.call, Object.keys(noLength).length]).toEqual([3, "numeric", 0]);
-    const check: A2UiCheckCall = { call: "required", args: { value: { path: "/b" } } };
+    expect([bounded.length, unbounded["@call"], Object.keys(noLength).length]).toEqual([3, "numeric", 0]);
+    const check: A2UiCheckCall = { "@call": "required", args: { value: { "@path": "/b" } } };
     const rule: A2UiCheckRule = { condition: check, message: "Tick this." };
-    const agree: A2UiDynamicBoolean = { path: "/b" };
-    const box: CheckBoxComponent = { id: "b", component: "CheckBox", label: "B", value: agree, checks: [rule] };
-    const field: TextFieldComponent = { id: "a", component: "TextField", label: "A", value: { path: "/a" }, variant: "number" };
-    const day: DateTimeInputComponent = { id: "d", component: "DateTimeInput", label: "D", value: { path: "/d" }, enableDate: true, min: "2026-01-01" };
+    const agree: A2UiDynamicBoolean = { "@path": "/b" };
+    const box: CheckBoxComponent = { id: "b", component: "CheckBox", label: "B", value: agree, "@checks": [rule] };
+    const field: TextFieldComponent = { id: "a", component: "TextField", label: "A", value: { "@path": "/a" }, variant: "number" };
+    const day: DateTimeInputComponent = { id: "d", component: "DateTimeInput", label: "D", value: { "@path": "/d" }, enableDate: true, min: "2026-01-01" };
     expect([box.component, field.component, day.component]).toEqual(["CheckBox", "TextField", "DateTimeInput"]);
   });
 });
