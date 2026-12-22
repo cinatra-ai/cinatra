@@ -5264,7 +5264,8 @@ _OPTIONAL_STEP_KINDS = frozenset({"ApiNode", "FlowNode"})
 _INPUT_MESSAGE_KINDS = frozenset({"InputMessageNode", "PluginInputMessageNode"})
 _UNREADABLE_KINDS = frozenset({"AgentNode", "ToolNode", "ManagerWorkers", "Swarm"})
 #: The component kinds an optional step may hold (cinatra#6415 S3): anything
-#: else is refused, never judged by a deny list. The compiler's
+#: else is refused, never judged by a deny list. A template node only renders
+#: text from its inputs and writes nothing. The compiler's
 #: OPTIONAL_STEP_INNER_KINDS holds the same set.
 _OPTIONAL_INNER_KINDS = frozenset(
     {
@@ -5279,6 +5280,7 @@ _OPTIONAL_INNER_KINDS = frozenset(
         "ControlFlowEdge",
         "DataFlowEdge",
         "PluginCatchExceptionNode",
+        "PluginTemplateNode",
     }
 )
 #: The written url of a model step (the compiler's exact bridge route, S1).
