@@ -136,6 +136,7 @@ import {
 } from "./agent-hitl-screen";
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
 import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
+import { choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { hasMidRunHitlBinding } from "./orchestrator-mid-run-hitl";
 import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGateBox, RendererFloorReportContext, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
@@ -1722,13 +1723,15 @@ export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmen
 /**
  * The answer of a pressed action on the step's surface. A choice answers with
  * the picked row ids and their titles, read from the pressed action alone
- * (`choiceGateAnswerFromAction`), as a step approval. A form answers with its
- * asked fields and its decision's one answer, read with the step's form
- * (`readFormStepAnswer`, with the form the surface carries, `form`); its facts
- * are never sent. Null: the action carries
- * no selection, or is not the form's submit, and nothing is sent. "refused":
- * the answer cannot be read; nothing is sent and the line for a view that
- * cannot be drawn takes the surface's place.
+ * (`choiceGateAnswerFromAction`), as a step approval. A failed read's Try again
+ * answers with exactly the value the step declares for it (cinatra#6050); it
+ * carries no pending attachment, which stays for the answer. A form answers
+ * with its asked fields and its decision's one answer, read with the step's
+ * form (`readFormStepAnswer`, with the form the surface carries, `form`); its
+ * facts are never sent. Null: the action carries no selection and no retry, or
+ * is not the form's submit, and nothing is sent. "refused": the answer cannot
+ * be read; nothing is sent and the line for a view that cannot be drawn takes
+ * the surface's place.
  */
 export function gateSurfaceAnswer(args: {
   surface: GateSurface["kind"];
@@ -1751,7 +1754,10 @@ export function gateSurfaceAnswer(args: {
     if (!read.ok) return "refused";
     answer = read.answer;
   } else {
-    if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) return null;
+    if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) {
+      const retry = Object.prototype.hasOwnProperty.call(action.context, "retry") ? action.context.retry : undefined;
+      return typeof retry === "string" ? { payload: choiceRetryPayload(retry), clearAttachmentsOnSuccess: false } : null;
+    }
     answer = choiceGateAnswerFromAction(action);
     if (answer === null) return "refused";
   }
