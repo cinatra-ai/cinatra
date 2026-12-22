@@ -10,12 +10,21 @@
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/agent-source-review-parity.test.ts
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as ValidateAgentJson from "../validate-agent-json";
+import { readOptionalStepToolReadingsFor } from "../validate-oas-runtime-invariants";
 import { expectMessagesMatchAllowlist } from "./__fixtures__/known-broken-agents";
 const { validateOasAgentJson } = ValidateAgentJson;
+
+// cinatra#6415: three pinned agents read the sending addresses in an optional step. The compile
+// accepts that around a connector's tool only when the host sees the connector register the
+// tool as a read step, and this process registers no connector: the host's reader is answered
+// for that one tool, as the connector's registration does.
+vi.mock("@/lib/extension-self-mcp", () => ({
+  readDeclaredStepOf: async (tool: string) => (tool === "email_sender_addresses_list" ? "read" : null),
+}));
 
 // Read these scan functions off the module namespace so the test file stays
 // type-clean while still exercising the real exported scanners at runtime.
@@ -136,14 +145,14 @@ describe("agent_source_review — deterministic parity across reference agents",
       expect(findings, JSON.stringify(findings, null, 2)).toEqual([]);
     });
 
-    it(`${agent.slug} passes validateOasAgentJson structural validation`, () => {
+    it(`${agent.slug} passes validateOasAgentJson structural validation`, async () => {
       if (STRUCTURAL_VALIDATION_SKIPLIST.has(agent.slug)) {
         // Known structural issues — see skip-list comment at top of file.
         return;
       }
       const raw = fs.readFileSync(agent.oasPath, "utf-8");
       const parsed = JSON.parse(raw) as Record<string, unknown>;
-      const errors = validateOasAgentJson(parsed);
+      const errors = validateOasAgentJson(parsed, { toolReadings: await readOptionalStepToolReadingsFor(parsed) });
       // Honors the documented runtime-backed-agent allowlist
       // (KNOWN_BROKEN_AGENTS): the context-selection-agent OAS and its
       // byte-faithful inlines inherently trip one OAS-RUNTIME-005 by design.
