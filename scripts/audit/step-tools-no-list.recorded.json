@@ -74,10 +74,6 @@
       "issue": "cinatra#6431"
     },
     {
-      "item": "@cinatra-ai/email-recipient-selection-agent: cinatra/oas.json generate",
-      "issue": "cinatra#6431"
-    },
-    {
       "item": "@cinatra-ai/list-curator-agent: cinatra/oas.json collect",
       "issue": "cinatra#6431"
     },
