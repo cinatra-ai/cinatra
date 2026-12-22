@@ -4,7 +4,7 @@
  * the style Rhea. They draw the default theme. This file draws the retro
  * shapes on the same components, and only where the retro pack is set.
  *
- * Four kinds of rules:
+ * Five kinds of rules:
  *
  * The PACK rule sets values on the retro root and draws nothing. It holds
  * custom properties that the theme reads: the radius scale of the retro pack
@@ -38,6 +38,16 @@
  * after the utilities and wins against a plain class of the call site, as the
  * old variant class did, and a variant class of the call site (`dark:bg-muted`)
  * wins against it.
+ *
+ * A HOST rule came from the host stylesheet, where it named the retro pack
+ * (cinatra#5875). It sits outside every layer, at the end of this file, as it
+ * did there: it wins against each utility, also a utility that a call site
+ * sets. It names the retro pack first, then the element: a slot, an element
+ * of the page (a heading, a field) or a class of the host (the sidebar
+ * brand). The legacy class `.cinatra` (the light frame of the review island)
+ * keeps its place in the light-mode list. No other stylesheet of the
+ * application names a pack in a selector, except the token blocks
+ * (`scan-theme-names` holds that).
  *
  * `scripts/design/__tests__/retro-stylesheet.test.mjs` holds the form of the
  * rules; the pictures of `/design-fixtures` hold the result.
@@ -2325,4 +2335,160 @@
   :where([data-theme="retro"]) [data-slot="input-group"]:where([data-slot="toolbar-search"] *):where(:is(.dark *, [data-mode="dark"] *)) {
     background-color: var(--surface-strong);
   }
+}
+
+/* =====================================================================
+   HOST rules (cinatra#5875). They came from the host stylesheet
+   (`src/app/globals.css`), where they named the retro pack. They sit outside
+   every layer, as they did there: such a rule wins against each utility,
+   whatever its specificity. The host loads this file before its own rules,
+   and no rule of the host matches the same element and property at the same
+   specificity, so the cascade gives the same result as before.
+   ===================================================================== */
+
+/* Heading face, light mode. h1 is not in the list: the h1 class of the page
+   header holds the page title type (Archivo italic 800 28px), and this rule
+   would win against it. h2 and h3 take Archivo from this rule. */
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h2,
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h3 {
+  font-family: var(--font-archivo), var(--font-geist), ui-sans-serif, sans-serif;
+}
+
+/* Outline button (a button or an asChild link), light mode: a white ground
+   in place of the page ground (cinatra#5927). */
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"],
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background {
+  background: var(--surface-strong);
+}
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"]:hover,
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background:hover {
+  background: var(--surface-muted);
+}
+
+/* Controls, light mode: the white surface, no inner highlight. An input or a
+   textarea in an input group is not in the list: the group draws one surface
+   across the addon and the field. The host gives the same ground to the
+   select in each pack. */
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([data-slot="input-group-control"]),
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) textarea:not([data-slot="input-group-control"]),
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="input-group"],
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="select-trigger"] {
+  background: var(--surface-strong);
+  box-shadow: none;
+}
+
+/* Sidebar header, light mode: the mark and the wordmark in the logo ink. */
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
+  color: var(--logo-color);
+}
+
+/* Sidebar brand wordmark, light mode. */
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .sidebar-brand {
+  font-family: var(--font-archivo), sans-serif;
+  font-weight: 600;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+}
+
+/* The top highlight of a control. The input group draws it, so the addon and
+   the field read as one cell, and the field in the group does not draw it on
+   the border of the group. Dark mode drops it through the token
+   (`--control-highlight: none`). The host gives it to the select in each
+   pack. */
+:where([data-theme="retro"]) input:not([data-slot="input-group-control"]),
+:where([data-theme="retro"]) textarea:not([data-slot="input-group-control"]) {
+  box-shadow: var(--control-highlight);
+}
+:where([data-theme="retro"]) [data-slot="input-group"] {
+  box-shadow: var(--control-highlight);
+}
+
+/* Sidebar rail: the rail collapses and expands on a click and does not drag,
+   so the retro pack shows the pointer cursor. The stock file shows resize
+   cursors, and its classes win against each rule in a layer. */
+[data-theme="retro"] [data-slot="sidebar-rail"] {
+  cursor: pointer;
+}
+
+/* Card corner: two steps above the radius base, inside the band of 10px to
+   12px of the drawing in each palette (12px, 10px and 12px under the three
+   `--radius` declarations). The stock step `xl` gives 14px in dark mode. The
+   card clips its children, so the header, the footer and an edge image take
+   the same corner. A call site that sets its own corner class does not win
+   against this rule. card-drawing-conformance.test.tsx holds the recipe. */
+[data-theme="retro"] [data-slot="card"] {
+  border-radius: calc(var(--radius) + 2px);
+}
+
+[data-theme="retro"] [data-slot="card"] [data-slot="card-header"],
+[data-theme="retro"] [data-slot="card"] > img:first-child {
+  border-top-left-radius: calc(var(--radius) + 2px);
+  border-top-right-radius: calc(var(--radius) + 2px);
+}
+
+[data-theme="retro"] [data-slot="card"] [data-slot="card-footer"],
+[data-theme="retro"] [data-slot="card"] > img:last-child {
+  border-bottom-left-radius: calc(var(--radius) + 2px);
+  border-bottom-right-radius: calc(var(--radius) + 2px);
+}
+
+/* Table cell padding: 10px, the floor of the band of 10px to 14px of the
+   drawing. The stock cell pads 8px (`p-2`), the stock head 8px on the sides
+   (`px-2`). The rule matches only a cell that still holds the stock padding
+   class and no directional padding class of its own (each arm at a token
+   boundary, so the stock `[&:has([role=checkbox])]:pr-0` is not read as one).
+   A call site that pads its own cells keeps its padding. The head takes the
+   same arms as the body, so a head and the body cell under it share one
+   column edge; it names no `px-` arm, because the stock head holds `px-2`.
+   A padding class behind a variant (`md:px-6`) is not seen: no call site
+   uses one. table-drawing-conformance.test.tsx holds the recipe. */
+[data-theme="retro"] [data-slot="table-cell"][class~="p-2"]:not(
+    [class^="px-"], [class*=" px-"],
+    [class^="py-"], [class*=" py-"],
+    [class^="pt-"], [class*=" pt-"],
+    [class^="pr-"], [class*=" pr-"],
+    [class^="pb-"], [class*=" pb-"],
+    [class^="pl-"], [class*=" pl-"],
+    [class^="ps-"], [class*=" ps-"],
+    [class^="pe-"], [class*=" pe-"]
+  ) {
+  padding: 10px;
+}
+
+/* The checkbox column keeps the stock exception: a cell that holds a
+   checkbox has no trailing padding. This rule wins against the utility that
+   states it, so it states it again. */
+[data-theme="retro"] [data-slot="table-cell"][class~="p-2"]:has([role="checkbox"]) {
+  padding-right: 0;
+}
+
+[data-theme="retro"] [data-slot="table-head"][class~="px-2"]:not(
+    [class^="p-"], [class*=" p-"],
+    [class^="py-"], [class*=" py-"],
+    [class^="pt-"], [class*=" pt-"],
+    [class^="pr-"], [class*=" pr-"],
+    [class^="pb-"], [class*=" pb-"],
+    [class^="pl-"], [class*=" pl-"],
+    [class^="ps-"], [class*=" ps-"],
+    [class^="pe-"], [class*=" pe-"]
+  ) {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
+/* The checkbox column of the head keeps the stock exception too, so the head
+   and the body cell under it share one edge. */
+[data-theme="retro"] [data-slot="table-head"][class~="px-2"]:has([role="checkbox"]) {
+  padding-right: 0;
+}
+
+/* Badge line border: the neutral chip (`secondary`, on the surface-muted
+   ground) gets the hairline of the drawing. The stock badge holds the 1px
+   border box on each variant (`border border-transparent`), so this is a
+   colour and not a reflow. The rule matches only a chip that still holds
+   `border-transparent`: a call site that sets its own border colour removes
+   that class (tailwind-merge), and keeps its colour.
+   badge-drawing-conformance.test.tsx holds the recipe. */
+[data-theme="retro"] [data-slot="badge"][data-variant="secondary"][class~="border-transparent"] {
+  border-color: var(--line);
 }
