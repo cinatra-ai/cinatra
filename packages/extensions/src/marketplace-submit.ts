@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 
 import type { MarketplaceMcpClient } from "@cinatra-ai/marketplace-mcp-client";
 import { createHttpMarketplaceMcpClient } from "@cinatra-ai/marketplace-mcp-client/http-client";
+import { isExactVersion } from "@cinatra-ai/registries/src/version-compare";
 
 /**
  * Sends one version of an extension of this instance to the marketplace for
@@ -10,6 +11,9 @@ import { createHttpMarketplaceMcpClient } from "@cinatra-ai/marketplace-mcp-clie
  * reviewer approves or rejects it there, and only an approval makes the
  * version public. This module never changes the local visibility of the
  * extension and never publishes to the public registry.
+ *
+ * Only a package under this instance's own publish scope is sent: the scope
+ * is checked before any tarball is read or any byte leaves the instance.
  *
  * The steps follow `cinatra extensions submit` (the CLI): the package name
  * `@<namespace>/<extension>` gives the namespace and the extension name, and
@@ -31,6 +35,7 @@ export type MarketplaceSubmitInput = {
 export type MarketplaceSubmitErrorCode =
   | "invalid-package-name"
   | "invalid-version"
+  | "not-own-package"
   | "identity-not-configured"
   | "credentials-missing"
   | "registry-not-configured"
@@ -51,21 +56,28 @@ export type MarketplaceSubmitTokenResult =
   | { ok: true; token: string }
   | { ok: false; code: "identity-not-configured" | "credentials-missing" };
 
-export type MarketplaceSubmitTarballResult =
-  | { ok: true; bytes: Buffer }
-  | { ok: false; code: "registry-not-configured" | "tarball-unavailable" };
+export type MarketplaceSubmitRegistry =
+  | {
+      ok: true;
+      /** The instance's own publish scope, e.g. "@acme". */
+      ownScope: string;
+      /** The exact tarball bytes of one version in the private registry. */
+      fetchTarball: (input: { packageName: string; packageVersion: string }) => Promise<Buffer>;
+    }
+  | { ok: false; code: "registry-not-configured" };
 
 export type MarketplaceSubmitDeps = {
   resolveToken: () => Promise<MarketplaceSubmitTokenResult>;
-  fetchTarball: (input: {
-    packageName: string;
-    packageVersion: string;
-  }) => Promise<MarketplaceSubmitTarballResult>;
+  resolveRegistry: () => Promise<MarketplaceSubmitRegistry>;
   createClient: (token: string) => Pick<MarketplaceMcpClient, "extensionSubmitForReview">;
 };
 
 const SCOPED_PACKAGE_NAME = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
-const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/** A concrete, strict semver version written without a prefix (no "v", no "="). */
+function isPlainExactVersion(version: string): boolean {
+  return /^[0-9]/.test(version) && isExactVersion(version);
+}
 
 /** `@acme/foo` -> `["@acme", "foo"]`; null when the name is not scoped. */
 export function splitScopedPackageName(packageName: string): [string, string] | null {
@@ -90,30 +102,36 @@ export const marketplaceSubmitDefaultDeps: MarketplaceSubmitDeps = {
       throw err;
     }
   },
-  async fetchTarball(input) {
+  async resolveRegistry() {
     const { resolvePublishDestination, PublishDestinationNotConfiguredError } = await import(
       "./destination-resolver"
     );
-    const { fetchExtensionTarballBytes } = await import("@cinatra-ai/registries");
+    const { DeploymentRegistryConfigNotConfiguredError } = await import(
+      "@/lib/deployment-registry-config"
+    );
     let config: Awaited<ReturnType<typeof resolvePublishDestination>>;
     try {
       config = await resolvePublishDestination("private");
     } catch (err) {
-      if (err instanceof PublishDestinationNotConfiguredError) {
+      // A production instance without a deployment registry config throws
+      // before any visibility branch (the resolver rethrows the loader error).
+      if (
+        err instanceof PublishDestinationNotConfiguredError ||
+        err instanceof DeploymentRegistryConfigNotConfiguredError
+      ) {
         return { ok: false, code: "registry-not-configured" };
       }
       throw err;
     }
-    try {
-      const { bytes } = await fetchExtensionTarballBytes(input, config);
-      return { ok: true, bytes };
-    } catch (err) {
-      console.error(
-        "[marketplace-submit] tarball fetch failed:",
-        err instanceof Error ? err.message : String(err),
-      );
-      return { ok: false, code: "tarball-unavailable" };
-    }
+    return {
+      ok: true,
+      ownScope: config.packageScope,
+      async fetchTarball(input) {
+        const { fetchExtensionTarballBytes } = await import("@cinatra-ai/registries");
+        const { bytes } = await fetchExtensionTarballBytes(input, config);
+        return bytes;
+      },
+    };
   },
   createClient(token) {
     return createHttpMarketplaceMcpClient({ token });
@@ -128,16 +146,27 @@ export async function submitExtensionForMarketplaceReview(
   const packageVersion = input.packageVersion.trim();
   const parts = splitScopedPackageName(packageName);
   if (!parts) return { ok: false, code: "invalid-package-name" };
-  if (!SEMVER.test(packageVersion)) return { ok: false, code: "invalid-version" };
+  if (!isPlainExactVersion(packageVersion)) return { ok: false, code: "invalid-version" };
   const [namespace, extensionName] = parts;
+
+  // Ownership before anything is read or sent: only this instance's own scope.
+  const registry = await deps.resolveRegistry();
+  if (!registry.ok) return registry;
+  if (namespace !== registry.ownScope) return { ok: false, code: "not-own-package" };
 
   const token = await deps.resolveToken();
   if (!token.ok) return token;
 
-  const tarball = await deps.fetchTarball({ packageName, packageVersion });
-  if (!tarball.ok) return tarball;
-
-  const bytes = tarball.bytes;
+  let bytes: Buffer;
+  try {
+    bytes = await registry.fetchTarball({ packageName, packageVersion });
+  } catch (err) {
+    console.error(
+      "[marketplace-submit] tarball fetch failed:",
+      err instanceof Error ? err.message : String(err),
+    );
+    return { ok: false, code: "tarball-unavailable" };
+  }
   const description = input.description?.trim();
   const client = deps.createClient(token.token);
   try {

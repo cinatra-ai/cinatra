@@ -47,16 +47,24 @@ function pendingOutput(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function makeDeps(overrides: Record<string, unknown> = {}) {
-  const extensionSubmitForReview = vi.fn(async () => pendingOutput());
+function makeDeps(
+  overrides: Record<string, unknown> = {},
+  fetchTarball: (input: { packageName: string; packageVersion: string }) => Promise<Buffer> = async () => TARBALL,
+) {
+  const extensionSubmitForReview = vi.fn(async (_input: Record<string, unknown>) => pendingOutput());
   const createClient = vi.fn(() => ({ extensionSubmitForReview }));
+  const fetchTarballMock = vi.fn(fetchTarball);
   const deps = {
     resolveToken: vi.fn(async () => ({ ok: true as const, token: "fake-token" })),
-    fetchTarball: vi.fn(async () => ({ ok: true as const, bytes: TARBALL })),
+    resolveRegistry: vi.fn(async () => ({
+      ok: true as const,
+      ownScope: "@acme",
+      fetchTarball: fetchTarballMock,
+    })),
     createClient,
     ...overrides,
   };
-  return { deps, extensionSubmitForReview, createClient };
+  return { deps, extensionSubmitForReview, createClient, fetchTarball: fetchTarballMock };
 }
 
 describe("submitExtensionForMarketplaceReview", () => {
@@ -66,7 +74,7 @@ describe("submitExtensionForMarketplaceReview", () => {
 
   it("creates a pending submission with the namespace, name, version and the exact tarball bytes", async () => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
-    const { deps, extensionSubmitForReview, createClient } = makeDeps();
+    const { deps, extensionSubmitForReview, createClient, fetchTarball } = makeDeps();
 
     const result = await submitExtensionForMarketplaceReview(
       { packageName: "@acme/foo", packageVersion: "1.2.3", description: " A foo " },
@@ -81,7 +89,7 @@ describe("submitExtensionForMarketplaceReview", () => {
       idempotentReplay: false,
     });
     expect(createClient).toHaveBeenCalledWith("fake-token");
-    expect(deps.fetchTarball).toHaveBeenCalledWith({ packageName: "@acme/foo", packageVersion: "1.2.3" });
+    expect(fetchTarball).toHaveBeenCalledWith({ packageName: "@acme/foo", packageVersion: "1.2.3" });
     expect(extensionSubmitForReview).toHaveBeenCalledWith({
       namespace: "@acme",
       extension_name: "foo",
@@ -95,7 +103,9 @@ describe("submitExtensionForMarketplaceReview", () => {
 
   it("reports the same pending submission on an idempotent replay", async () => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
-    const extensionSubmitForReview = vi.fn(async (_input: Record<string, unknown>) => pendingOutput({ idempotent_replay: true }));
+    const extensionSubmitForReview = vi.fn(async (_input: Record<string, unknown>) =>
+      pendingOutput({ submission_id: "sub-earlier", idempotent_replay: true }),
+    );
     const { deps } = makeDeps({ createClient: vi.fn(() => ({ extensionSubmitForReview })) });
 
     const result = await submitExtensionForMarketplaceReview(
@@ -103,7 +113,12 @@ describe("submitExtensionForMarketplaceReview", () => {
       deps as never,
     );
 
-    expect(result).toMatchObject({ ok: true, status: "pending", idempotentReplay: true });
+    expect(result).toMatchObject({
+      ok: true,
+      submissionId: "sub-earlier",
+      status: "pending",
+      idempotentReplay: true,
+    });
     expect(extensionSubmitForReview.mock.calls[0][0]).not.toHaveProperty("description");
   });
 
@@ -121,22 +136,58 @@ describe("submitExtensionForMarketplaceReview", () => {
     expect(createClient).not.toHaveBeenCalled();
   });
 
-  it("refuses a version that is not semver", async () => {
+  it.each(["latest", "01.2.3", "1.2.3-01", "1.2.3-alpha..1", "=1.2.3"])(
+    "refuses the version %s, which is not a strict semver version, before any registry read",
+    async (version) => {
+      const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
+      const { deps, createClient, fetchTarball } = makeDeps();
+
+      const result = await submitExtensionForMarketplaceReview(
+        { packageName: "@acme/foo", packageVersion: version },
+        deps as never,
+      );
+
+      expect(result).toEqual({ ok: false, code: "invalid-version" });
+      expect(deps.resolveToken).not.toHaveBeenCalled();
+      expect(fetchTarball).not.toHaveBeenCalled();
+      expect(createClient).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a package outside the instance's own scope before anything is read or sent", async () => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
-    const { deps, createClient } = makeDeps();
+    const { deps, createClient, fetchTarball } = makeDeps();
 
     const result = await submitExtensionForMarketplaceReview(
-      { packageName: "@acme/foo", packageVersion: "latest" },
+      { packageName: "@other/foo", packageVersion: "1.2.3" },
       deps as never,
     );
 
-    expect(result).toEqual({ ok: false, code: "invalid-version" });
+    expect(result).toEqual({ ok: false, code: "not-own-package" });
+    expect(deps.resolveToken).not.toHaveBeenCalled();
+    expect(fetchTarball).not.toHaveBeenCalled();
+    expect(createClient).not.toHaveBeenCalled();
+  });
+
+  it("stops when no private registry is configured", async () => {
+    const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
+    const { deps, createClient } = makeDeps({
+      resolveRegistry: vi.fn(async () => ({ ok: false as const, code: "registry-not-configured" as const })),
+    });
+
+    const result = await submitExtensionForMarketplaceReview(
+      { packageName: "@acme/foo", packageVersion: "1.2.3" },
+      deps as never,
+    );
+
+    expect(result).toEqual({ ok: false, code: "registry-not-configured" });
+    expect(deps.resolveToken).not.toHaveBeenCalled();
     expect(createClient).not.toHaveBeenCalled();
   });
 
   it("stops when no marketplace login is available", async () => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
-    const { deps, createClient } = makeDeps({
+    const { deps, createClient, fetchTarball } = makeDeps({
       resolveToken: vi.fn(async () => ({ ok: false as const, code: "credentials-missing" as const })),
     });
 
@@ -146,15 +197,16 @@ describe("submitExtensionForMarketplaceReview", () => {
     );
 
     expect(result).toEqual({ ok: false, code: "credentials-missing" });
-    expect(deps.fetchTarball).not.toHaveBeenCalled();
+    expect(fetchTarball).not.toHaveBeenCalled();
     expect(createClient).not.toHaveBeenCalled();
   });
 
   it("stops when the tarball cannot be read from the private registry", async () => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
-    const { deps, createClient } = makeDeps({
-      fetchTarball: vi.fn(async () => ({ ok: false as const, code: "tarball-unavailable" as const })),
+    const { deps, createClient } = makeDeps({}, async () => {
+      throw new Error("404 not found");
     });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const result = await submitExtensionForMarketplaceReview(
       { packageName: "@acme/foo", packageVersion: "1.2.3" },
@@ -163,6 +215,7 @@ describe("submitExtensionForMarketplaceReview", () => {
 
     expect(result).toEqual({ ok: false, code: "tarball-unavailable" });
     expect(createClient).not.toHaveBeenCalled();
+    errSpy.mockRestore();
   });
 
   it("returns submit-failed when the marketplace refuses the submission", async () => {
@@ -220,6 +273,52 @@ describe("the default marketplace login of the submit road", () => {
   });
 });
 
+describe("the default private registry of the submit road", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.resetModules();
+  });
+
+  it("answers registry-not-configured when a production instance has no deployment registry config", async () => {
+    class DeploymentRegistryConfigNotConfiguredError extends Error {}
+    class PublishDestinationNotConfiguredError extends Error {}
+    vi.doMock("@/lib/deployment-registry-config", () => ({ DeploymentRegistryConfigNotConfiguredError }));
+    vi.doMock("../destination-resolver", () => ({
+      PublishDestinationNotConfiguredError,
+      resolvePublishDestination: vi.fn(async () => {
+        throw new DeploymentRegistryConfigNotConfiguredError("not configured");
+      }),
+    }));
+    const { marketplaceSubmitDefaultDeps } = await import("../marketplace-submit");
+
+    await expect(marketplaceSubmitDefaultDeps.resolveRegistry()).resolves.toEqual({
+      ok: false,
+      code: "registry-not-configured",
+    });
+  });
+
+  it("names the instance's own publish scope from the private destination", async () => {
+    class DeploymentRegistryConfigNotConfiguredError extends Error {}
+    class PublishDestinationNotConfiguredError extends Error {}
+    vi.doMock("@/lib/deployment-registry-config", () => ({ DeploymentRegistryConfigNotConfiguredError }));
+    vi.doMock("../destination-resolver", () => ({
+      PublishDestinationNotConfiguredError,
+      resolvePublishDestination: vi.fn(async () => ({
+        registryUrl: "https://registry.example.test",
+        packageScope: "@acme",
+        token: "fake-registry-token",
+        uiUrl: "https://registry.example.test",
+      })),
+    }));
+    const { marketplaceSubmitDefaultDeps } = await import("../marketplace-submit");
+
+    await expect(marketplaceSubmitDefaultDeps.resolveRegistry()).resolves.toMatchObject({
+      ok: true,
+      ownScope: "@acme",
+    });
+  });
+});
+
 describe("submitExtensionForReviewAction", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -252,7 +351,7 @@ describe("submitExtensionForReviewAction", () => {
     }));
     const { submitExtensionForReviewAction } = await import("../marketplace-submit-action");
 
-    const result = await submitExtensionForReviewAction({ packageName: "@acme/foo", packageVersion: "1.2.3" });
+    const result = await submitExtensionForReviewAction({ packageName: " @acme/foo ", packageVersion: "1.2.3 " });
 
     expect(result).toEqual(pending);
     expect(revalidatePath).toHaveBeenCalledWith("/configuration/marketplace/submissions");
@@ -260,7 +359,12 @@ describe("submitExtensionForReviewAction", () => {
       expect.objectContaining({
         resourceId: "@acme/foo",
         operation: "submit_for_review",
-        metadata: expect.objectContaining({ submission_id: "sub-1", status: "pending" }),
+        metadata: expect.objectContaining({
+          package_name: "@acme/foo",
+          package_version: "1.2.3",
+          submission_id: "sub-1",
+          status: "pending",
+        }),
       }),
     );
   });
