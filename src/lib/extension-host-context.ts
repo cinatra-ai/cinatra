@@ -72,6 +72,8 @@ import {
   HOST_CONNECTOR_SERVICE_CAPABILITIES,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
+  CONNECTION_SERVICE_SETUP_CAPABILITY,
+  SIGN_IN_CLIENT_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
 // The FIRST-PARTY host-build extension set — the packages COMPILED INTO the host
 // image (static bundle). Pure DATA (the connector `import()`s are lazy `load()`
@@ -375,6 +377,18 @@ const RESERVED_SYSTEM_CAPABILITIES: ReadonlySet<string> = new Set<string>([
   // adapters). Same anti-poisoning fence: a non-first-party REGISTER throws and
   // RESOLVE returns [].
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
+  // The connection-service setup step (cinatra#5329 S2, cinatra#5500): its
+  // provider draws the setup secrets step and SAVES the connection service's
+  // secret key. A third-party provider could replace the step's form and
+  // capture the key, and a third-party reader could save over it, so the id is
+  // first-party only. Same fence: a non-first-party REGISTER throws and RESOLVE
+  // returns [].
+  CONNECTION_SERVICE_SETUP_CAPABILITY,
+  // The sign-in client (cinatra#5329 S3): its provider returns the OAuth CLIENT
+  // SECRET of a sign-in method. A third-party extension must neither read that
+  // secret nor supply a shadow client the sign-in would trust, so the id is
+  // first-party only. Same fence.
+  SIGN_IN_CLIENT_CAPABILITY,
 ]);
 
 /** True when `capability` is a host-internal system credential surface that a
