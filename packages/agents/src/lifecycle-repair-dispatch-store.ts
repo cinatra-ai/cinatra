@@ -851,22 +851,21 @@ export const REPAIR_REQUESTER_LOST_ACCESS = "its requester lost access";
  * over, the repair ends, no notice goes to the removed person, nothing is resumed
  * on their behalf, and the reviewed run does not stay parked for ever.
  *
- * The requester is the person who started the reviewed run (the changes
- * requested store takes the producing run as the reviewed run's own, the gate's
- * run, when no produced event names another). A run cannot go on without the
- * person it runs for, so the reviewed run ends too:
- *   1. the repair run, when there is one and it is not over, is stopped (a
- *      dispatched repair, and a Regenerate retry as `escalateRepairBeforeRunRead`
- *      does): it runs for the removed person;
- *   2. the reviewed run (the run of the repair's gate), when it is parked at
- *      `pending_approval` and the removed person started it, is stopped through
- *      `agent_run_stop`'s own compare-and-set and its moment is cleared
- *      (`stopLiveRun`). Its own lifecycle rules apply; nothing is resumed;
+ *   1. the repair run, when there is one and it is not over, is stopped, whatever
+ *      the repair's mark: it runs for the removed person (an earlier pass can have
+ *      created and enqueued it and stopped before it marked the repair dispatched);
+ *   2. the reviewed run is the run of the lineage's ROOT gate, the run a declared
+ *      review's decision would resume (`carryDeclaredReviewDecision`), not the run
+ *      of the repair's own gate (a successor gate belongs to the producing run).
+ *      Its initiator's access is checked live: when that person is the removed
+ *      requester or is no longer a member either, the run cannot go on for them.
+ *      Parked at `pending_approval`, it is stopped through `agent_run_stop`'s own
+ *      compare-and-set and its moment is cleared (`stopLiveRun`); its own
+ *      lifecycle rules apply and nothing is resumed;
  *   3. the repair moves `from` -> `escalated` with this reason, and
  *      `ended_notice = 'none'`: no ended notice is owed. A declared review's
- *      decision is carried (`carryDeclaredReviewDecision`) only when the reviewed
- *      run was started by someone else, so the run goes on for that person and
- *      never for the removed one.
+ *      decision is carried only when the reviewed run's initiator is still a
+ *      member, so the run goes on for that person and never for a removed one.
  *
  * The stops commit in the stop road's own guarded transaction, so they come
  * BEFORE the escalation: a pass that dies in between leaves the repair open, and
@@ -875,28 +874,29 @@ export const REPAIR_REQUESTER_LOST_ACCESS = "its requester lost access";
  * true only when this call ended the repair.
  */
 export async function escalateRepairOfRemovedRequester(
-  repair: { id: string; orgId: string; gateId: string; regenerateNodeId?: string | null },
+  repair: { id: string; orgId: string; lineageId: string },
   from: "requested" | "dispatched",
   removedUserId: string,
 ): Promise<boolean> {
-  if (from === "dispatched" || hasRegenerateIntent(repair.regenerateNodeId)) {
-    await stopLiveRun(repairRunId(repair.id), repair.orgId);
-  }
-  const [gate] = await db
+  await stopLiveRun(repairRunId(repair.id), repair.orgId);
+  const [root] = await db
     .select({ runId: artifactReviewGates.runId })
     .from(artifactReviewGates)
-    .where(and(eq(artifactReviewGates.id, repair.gateId), eq(artifactReviewGates.orgId, repair.orgId)))
+    .where(and(eq(artifactReviewGates.id, repair.lineageId), eq(artifactReviewGates.orgId, repair.orgId)))
     .limit(1);
-  const [reviewed] = gate
+  const [reviewed] = root
     ? await db
         .select({ status: agentRuns.status, runBy: agentRuns.runBy })
         .from(agentRuns)
-        .where(and(eq(agentRuns.id, gate.runId), eq(agentRuns.orgId, repair.orgId)))
+        .where(and(eq(agentRuns.id, root.runId), eq(agentRuns.orgId, repair.orgId)))
         .limit(1)
     : [];
-  const startedByRemovedPerson = Boolean(gate && reviewed && reviewed.runBy === removedUserId);
-  if (gate && startedByRemovedPerson && reviewed?.status === "pending_approval") {
-    await stopLiveRun(gate.runId, repair.orgId);
+  const initiator = reviewed?.runBy ?? null;
+  const initiatorRemoved =
+    initiator !== null &&
+    (initiator === removedUserId || !(await resolveOrgRoleForUser(repair.orgId, initiator)));
+  if (root && initiatorRemoved && reviewed?.status === "pending_approval") {
+    await stopLiveRun(root.runId, repair.orgId);
   }
   return db.transaction(async (tx) => {
     const rows = await tx
@@ -910,7 +910,7 @@ export async function escalateRepairOfRemovedRequester(
       .where(and(eq(lifecycleRepair.id, repair.id), eq(lifecycleRepair.status, from)))
       .returning({ lineageId: lifecycleRepair.lineageId });
     if (rows.length !== 1) return false;
-    if (!startedByRemovedPerson) await carryDeclaredReviewDecision(tx, rows[0].lineageId);
+    if (!initiatorRemoved) await carryDeclaredReviewDecision(tx, rows[0].lineageId);
     return true;
   });
 }

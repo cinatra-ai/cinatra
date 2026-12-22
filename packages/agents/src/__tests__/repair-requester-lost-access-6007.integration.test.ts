@@ -202,6 +202,45 @@ async function laterPasses() {
   await completion.sendOwedRepairEndedNotices();
 }
 
+/** The repair's run, made for `requester`, finished; `produced` adds a write it answered with. */
+async function finishedRepairRun(args: {
+  repairId: string; templateId: string; picture: { artifactId: string; representationRevisionId: string };
+  requester: string; produced: boolean;
+}) {
+  const repairRunId = dispatchStore.repairRunId(args.repairId);
+  const request = {
+    kind: "lifecycle_repair_request", repairId: args.repairId, gateId: "unused", lineageId: args.repairId, attempt: 1,
+    baseTarget: args.picture, expectedBaseRevisionId: args.picture.representationRevisionId, findings: [],
+    continuationMode: "async_effects_gated", continuationAddress: null, originatingRunBy: args.requester,
+  };
+  await pool(
+    `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status, execution_attempt_id, execution_leg,
+       execution_leg_ended_at)
+     VALUES ($1,$2,$3,$4,$5,'completed','att-1',1,now())`,
+    [repairRunId, args.templateId, ORG, args.requester, JSON.stringify({ lifecycleRepairRequest: request })],
+  );
+  if (args.produced) {
+    await pool(
+      `INSERT INTO ${T("artifact_produced_outbox")}
+         (event_id, org_id, artifact_id, representation_revision_id, emitter, producer_run_id, origin_kind, destination_class,
+          continuation_mode, status)
+       VALUES ($1,$2,$3,$4,'createSemanticArtifact',$5,'agent_produced','none','async_effects_gated','processed')`,
+      [`ev-${randomUUID()}`, ORG, `art-${randomUUID()}`, `rev-${randomUUID()}`, repairRunId],
+    );
+  }
+}
+
+/** The parked run is stopped, no decision was carried, no notice written, and the repair ended for lost access. */
+async function expectEnded(parkedRunId: string, repairId: string, intentsBefore: unknown, people: string[]) {
+  expect(await resumeIntents(parkedRunId), "a decision was carried for a removed person").toEqual(intentsBefore);
+  expect(await statusOf(parkedRunId)).toBe("stopped");
+  for (const person of people) expect(await noticesFor(person)).toBe(0);
+  expect(await repairRow(repairId)).toMatchObject({ status: "escalated", ended_notice: "none" });
+  expect(dispatchStore.dispatchEscalationReason({
+    status: "escalated", changeSummary: (await repairRow(repairId)).change_summary,
+  })).toBe("its requester lost access");
+}
+
 describe.skipIf(!HAS_DB)("cinatra#6007 — a repair whose requester lost access ends, and so does the run parked behind it", () => {
   it("completion: the repair run produced work and its requester lost access; the repair ends, the parked run is stopped, no notice, no resume", async () => {
     const repairStore = await import("../lifecycle-repair-store");
@@ -264,5 +303,94 @@ describe.skipIf(!HAS_DB)("cinatra#6007 — a repair whose requester lost access 
     expect(dispatchStore.dispatchEscalationReason({
       status: "escalated", changeSummary: (await repairRow(repairId)).change_summary,
     })).toBe("its requester lost access");
+  }, 60_000);
+
+  it("dispatch retried after a crash before the dispatch mark: the repair run already made for the removed person is stopped", async () => {
+    const user = `user-${randomUUID()}`;
+    const { parkedRunId, templateId, repairId } = await parkRunBehindRepair(user);
+    const repairRunId = dispatchStore.repairRunId(repairId);
+    // An earlier pass created and enqueued the run, then stopped before it marked the repair dispatched.
+    await pool(
+      `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status) VALUES ($1,$2,$3,$4,'{}','queued')`,
+      [repairRunId, templateId, ORG, user],
+    );
+    const intentsBefore = await resumeIntents(parkedRunId);
+
+    membership.removed.add(user);
+    expect(await dispatchStore.dispatchPendingProducerRepairs()).toMatchObject({ escalated: 1, dispatched: 0, failed: 0 });
+    await laterPasses();
+
+    expect(await statusOf(repairRunId)).toBe("stopped");
+    await expectEnded(parkedRunId, repairId, intentsBefore, [user]);
+  }, 60_000);
+
+  it("completion with nothing produced: a requester who lost access ends the repair before the ended-run escalation could carry a decision", async () => {
+    const repairStore = await import("../lifecycle-repair-store");
+    const user = `user-${randomUUID()}`;
+    const { parkedRunId, templateId, repairId, picture } = await parkRunBehindRepair(user);
+    expect(await repairStore.markRepairDispatched(repairId)).toBe(true);
+    await finishedRepairRun({ repairId, templateId, picture, requester: user, produced: false });
+    const intentsBefore = await resumeIntents(parkedRunId);
+
+    membership.removed.add(user);
+    expect(await completion.completeDispatchedProducerRepairs()).toMatchObject({ escalated: 1, failed: 0 });
+    await laterPasses();
+
+    await expectEnded(parkedRunId, repairId, intentsBefore, [user]);
+  }, 60_000);
+
+  it("completion: the requester and the reviewed run's initiator are two people and both lost access; the run is stopped and nothing is carried", async () => {
+    const repairStore = await import("../lifecycle-repair-store");
+    const initiator = `user-${randomUUID()}`;
+    const requester = `user-${randomUUID()}`;
+    const { parkedRunId, templateId, repairId, picture } = await parkRunBehindRepair(initiator);
+    expect(await repairStore.markRepairDispatched(repairId)).toBe(true);
+    await finishedRepairRun({ repairId, templateId, picture, requester, produced: true });
+    const intentsBefore = await resumeIntents(parkedRunId);
+
+    membership.removed.add(initiator);
+    membership.removed.add(requester);
+    expect(await completion.completeDispatchedProducerRepairs()).toMatchObject({ escalated: 1, failed: 0 });
+    await laterPasses();
+
+    await expectEnded(parkedRunId, repairId, intentsBefore, [initiator, requester]);
+  }, 60_000);
+
+  it("completion of a later attempt whose gate is a successor gate of another run: the run of the lineage root is the one stopped", async () => {
+    const user = `user-${randomUUID()}`;
+    const { parkedRunId, templateId, repairId: firstId, picture } = await parkRunBehindRepair(user);
+    const { rows: [first] } = await pool(`SELECT lineage_id FROM ${T("lifecycle_repair")} WHERE id=$1`, [firstId]);
+    const lineageId = (first as { lineage_id: string }).lineage_id;
+
+    // Attempt 1 was answered on a successor gate of the producing run; a change was asked again there (attempt 2).
+    const producerRunId = `run-${randomUUID()}`;
+    const successorGateId = `gate-${randomUUID()}`;
+    await pool(
+      `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status) VALUES ($1,$2,$3,$4,'{}','completed')`,
+      [producerRunId, templateId, ORG, user],
+    );
+    await pool(
+      `INSERT INTO ${T("artifact_review_gates")} (id, run_id, org_id, review_task_id, status, pinned_targets, disposition, fingerprint,
+         resolved_at)
+       VALUES ($1,$2,$3,$4,'resolved','[]'::jsonb,'changes_requested',$5,now())`,
+      [successorGateId, producerRunId, ORG, `lifecycle-review:${randomUUID()}`, `fp-${randomUUID()}`],
+    );
+    await pool(`UPDATE ${T("lifecycle_repair")} SET status='repaired', successor_gate_id=$2 WHERE id=$1`, [firstId, successorGateId]);
+    const repairId = randomUUID();
+    await pool(
+      `INSERT INTO ${T("lifecycle_repair")} (id, lineage_id, gate_id, org_id, producer_run_id, base_artifact_id,
+         base_representation_revision_id, expected_base_revision_id, findings, continuation_mode, attempt, route, status,
+         idempotency_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$7,'[]'::jsonb,'async_effects_gated',2,'producer_repair','dispatched',$8)`,
+      [repairId, lineageId, successorGateId, ORG, producerRunId, picture.artifactId, picture.representationRevisionId, `pw:${randomUUID()}`],
+    );
+    await finishedRepairRun({ repairId, templateId, picture, requester: user, produced: true });
+    const intentsBefore = await resumeIntents(parkedRunId);
+
+    membership.removed.add(user);
+    expect(await completion.completeDispatchedProducerRepairs()).toMatchObject({ escalated: 1, failed: 0 });
+    await laterPasses();
+
+    await expectEnded(parkedRunId, repairId, intentsBefore, [user]);
   }, 60_000);
 });

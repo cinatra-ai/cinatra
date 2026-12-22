@@ -42,6 +42,8 @@ const ports = vi.hoisted(() => ({
   gate: null as { runId: string } | null,
   reviewed: null as { status: string; runBy: string | null } | null,
   carried: [] as string[],
+  // People who are still members whatever `role` says (the requester's answer).
+  members: new Set<string>(),
 }));
 vi.mock("server-only", () => ({}));
 // cinatra#4312 — an escalation CASes the repair and, in ONE transaction, carries a
@@ -164,7 +166,7 @@ vi.mock("../store", () => ({
   RunTransitionError: class extends Error {},
 }));
 vi.mock("@/lib/auth-session", () => ({
-  resolveOrgRoleForUser: vi.fn(async () => ports.role),
+  resolveOrgRoleForUser: vi.fn(async (_orgId: string, userId: string) => (ports.members.has(userId) ? "member" : ports.role)),
 }));
 vi.mock("@/lib/better-auth-db", () => ({
   readOrgsWithTeamsForUser: async () => [{ id: "repair-org", teams: [] }],
@@ -245,7 +247,7 @@ beforeEach(() => {
   ports.role = "member"; ports.createFailure = null;
   ports.run = null; ports.transitions = []; ports.transitionFailure = null; ports.raceTo = null; ports.clears = []; ports.events = [];
   ports.claims = new Set(); ports.claimEvents = []; ports.clientsReleased = 0; ports.selected = []; ports.repairNow = new Map();
-  ports.gate = null; ports.reviewed = null; ports.carried = [];
+  ports.gate = null; ports.reviewed = null; ports.carried = []; ports.members = new Set();
   stepRoad.dispatches = true; segmentPlan.calls = []; segmentPlan.answer = null;
   segmentPorts.provenance = null; segmentPorts.oasPath = null;
   vi.clearAllMocks();
@@ -346,12 +348,50 @@ describe("input data cannot become repair authorization", () => {
     arrangeProducer({ custom: "retained" }); ports.role = undefined;
     ports.gate = { runId: "run-reviewed" };
     ports.reviewed = { status: "pending_approval", runBy: "another-member" };
+    ports.members.add("another-member");
     ports.updateResults = [[{ lineageId: "lineage-current" }]];
     const result = await dispatchPendingProducerRepairs();
     expect(result).toMatchObject({ escalated: 1, dispatched: 0, failed: 0 });
     expect(ports.transitions).toHaveLength(0);
     expect(ports.writes.at(-1)!.values.endedNotice).toEqual("none");
     expect(ports.carried).toEqual(["lineage-current"]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it("cinatra#6007: the reviewed run is found through the lineage root, not the repair's own gate", async () => {
+    arrangeProducer({ custom: "retained" }); ports.role = undefined;
+    ports.gate = { runId: "run-reviewed" };
+    ports.reviewed = { status: "pending_approval", runBy: "human-origin" };
+    ports.run = { status: "pending_approval" };
+    await dispatchPendingProducerRepairs();
+    const gateReads = ports.readConditions
+      .map((c) => new PgDialect().sqlToQuery(c as Parameters<PgDialect["sqlToQuery"]>[0]))
+      .filter((query) => query.sql.includes('"artifact_review_gates"') && !query.sql.includes("EXISTS"));
+    expect(gateReads.map((query) => query.params)).toEqual([["lineage-current", "repair-org"]]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it("cinatra#6007: an ordinary repair retried after a crash before its dispatch mark: its live run is stopped before the repair ends", async () => {
+    arrangeProducer({ custom: "retained" }); ports.role = undefined;
+    ports.reads[3] = [{ status: "queued" }];
+    ports.run = { status: "queued" };
+    const result = await dispatchPendingProducerRepairs();
+    expect(result).toMatchObject({ escalated: 1, dispatched: 0, failed: 0 });
+    expect(ports.transitions.map((t) => [t.runId, t.from, t.to])).toEqual([[repairRunId("repair-current"), "queued", "stopped"]]);
+    expect(ports.events).toEqual(["transition queued->stopped", "write escalated"]);
+    expect(ports.queued).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it("cinatra#6007: the requester and the reviewed run's other initiator both lost access: that run is stopped and no decision is carried", async () => {
+    arrangeProducer({ custom: "retained" }); ports.role = undefined;
+    ports.gate = { runId: "run-reviewed" };
+    ports.reviewed = { status: "pending_approval", runBy: "another-removed" };
+    ports.run = { status: "pending_approval" };
+    const result = await dispatchPendingProducerRepairs();
+    expect(result).toMatchObject({ escalated: 1, failed: 0 });
+    expect(ports.transitions.map((t) => [t.runId, t.from, t.to])).toEqual([["run-reviewed", "pending_approval", "stopped"]]);
+    expect(ports.carried).toEqual([]);
   });
 
   it("refuses missing originating human even if inherited input data names one", async () => {

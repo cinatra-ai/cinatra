@@ -610,6 +610,15 @@ export async function completeDispatchedProducerRepairs(opts?: {
         continue;
       }
       if (!production) {
+        // cinatra#6007: a requester who lost access ends the repair first, so a
+        // run that ended with nothing never carries a decision for a removed
+        // person (`escalateRepairOfEndedRun` would).
+        const requester = (await readDeliveredRepairRequest(runId))?.originatingRunBy ?? null;
+        if (requester && !(await resolveOrgRoleForUser(repair.orgId, requester))) {
+          if (await escalateRepairOfRemovedRequester(repair, "dispatched", requester)) summary.escalated += 1;
+          else summary.unresolved += 1;
+          continue;
+        }
         // cinatra#5961 — NOTHING TO CLAIM. When the repair run's execution is
         // over (`runExecutionIsOver`: its latest leg recorded its own end and no
         // leg followed, or it never began, and no later leg is expected), its
