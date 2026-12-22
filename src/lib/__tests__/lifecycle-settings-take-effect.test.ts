@@ -176,9 +176,9 @@
  *   - KNOWN CANCELLATION: a pinned step that declares a list without the read
  *     tool (today the blog image generator's `generate`, an empty list) cancels
  *     the context a person assigns or chooses for its slot. It is listed in
- *     KNOWN_CONTEXT_CANCELLATIONS: the fleet case expects exactly that list, so
- *     a new cancellation fails, and the fix of this one fails until the entry is
- *     removed.
+ *     KNOWN_CONTEXT_CANCELLATIONS by step and slot (a core test names no pinned
+ *     pack): the fleet case expects exactly those, so a new cancellation fails,
+ *     and the fix of this one fails until the entry is removed.
  *
  * NEXT STAGES (not read here): the schedule a person sets, the confirmation
  * card's consent ("do not ask me again"), the optional step, triggers,
@@ -1009,12 +1009,16 @@ async function contextStepFindings(name: string, flow: unknown, served: Served):
 /**
  * KNOWN CANCELLATION (a defect, not a passing state): the pinned blog image generator's `generate` step declares
  * an empty tool list and consumes the slot `imagePromptContext`, so the context a person assigns or chooses for that
- * slot reaches the step as refs it cannot read. The fleet case (f) expects exactly these findings.
+ * slot reaches the step as refs it cannot read (filed in that agent's own repository as issue 23). An entry names the
+ * step and the slot, never the pack: a core test names no pinned pack (scripts/audit/core-pack-pin-gate.mjs). With
+ * every pinned pack read, the fleet case (f) expects exactly these findings, on every way.
  */
-const KNOWN_CONTEXT_CANCELLATIONS = WAYS.map(
-  ({ way }) =>
-    `@cinatra-ai/blog-image-generator-agent: ${FLOW_REL} generate: on the ${way} way the step's tool list leaves out ${CONTEXT_READ_TOOL}, so the context bound to imagePromptContext does not reach the step`,
-);
+const KNOWN_CONTEXT_CANCELLATIONS: ReadonlyArray<{ step: string; slot: string }> = [{ step: "generate", slot: "imagePromptContext" }];
+/** Whether a finding of (f) is the known cancellation `entry` on the given way, of whichever agent. */
+const isKnownCancellation = (finding: string, entry: { step: string; slot: string }, way: string): boolean =>
+  finding.endsWith(
+    `: ${FLOW_REL} ${entry.step}: on the ${way} way the step's tool list leaves out ${CONTEXT_READ_TOOL}, so the context bound to ${entry.slot} does not reach the step`,
+  );
 
 // --- made-up agents ---------------------------------------------------------
 const MODEL_BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
@@ -1608,8 +1612,14 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     }
     console.info(`[lifecycle-settings] (f) ${steps} model steps that consume a slot, ${WAYS.length} provider ways each`);
     if (fleet.notRead.length === 0) expect(steps).toBeGreaterThan(0);
-    // Exactly the known cancellation of each agent read (a defect): a new one fails, and the fix fails until its entry is removed.
-    const read = new Set(fleet.agents.map((a) => a.name));
-    expect(findings).toEqual(KNOWN_CONTEXT_CANCELLATIONS.filter((f) => read.has(f.slice(0, f.indexOf(": ")))));
+    // Only the known cancellations (a defect): a new one fails.
+    expect(findings.filter((f) => !KNOWN_CONTEXT_CANCELLATIONS.some((e) => WAYS.some(({ way }) => isKnownCancellation(f, e, way))))).toEqual([]);
+    // Each known one is found on every way, once, when every pinned pack is read (and on none or all when its pack
+    // is absent): its fix fails until its entry is removed.
+    for (const entry of KNOWN_CONTEXT_CANCELLATIONS) {
+      const counts = WAYS.map(({ way }) => findings.filter((f) => isKnownCancellation(f, entry, way)).length);
+      if (fleet.notRead.length === 0) expect(counts, `${entry.step} / ${entry.slot}`).toEqual(WAYS.map(() => 1));
+      else expect([WAYS.map(() => 0), WAYS.map(() => 1)], `${entry.step} / ${entry.slot}`).toContainEqual(counts);
+    }
   }, 600_000);
 });
