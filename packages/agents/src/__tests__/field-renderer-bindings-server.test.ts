@@ -69,7 +69,6 @@ describe("collectInstalledFieldRendererBindings", () => {
   });
 
   it("SKIP-WARNs invalid runtime declarations and keeps an unknown kind with a warning (hostile data cannot break the host)", () => {
-    // red-first-expect: expected [ '@s/bad-agent:fine' ] to deeply equal [ '@s/bad-agent:fine', …(1) ]
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     writePkg("s", "bad-agent", {
       name: "@s/bad-agent",
@@ -170,6 +169,7 @@ describe("resolveRendererIdForKind", () => {
   });
 
   it("a kind whose only pack binding was retired resolves to nothing (the idea step is a declared choice)", () => {
+    // red-first-expect: expected '@cinatra-ai/blog-pipeline-agent:idea-…' to be undefined
     expect(resolveRendererIdForKind("blog-idea-selection")).toBeUndefined();
   });
 
