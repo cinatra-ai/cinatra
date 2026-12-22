@@ -382,6 +382,7 @@ export async function resumeWayflowUnderPauseClaim(args: {
   });
   let finalState: string | undefined;
   let failure: { error: unknown } | null = null;
+  let notApplied = false;
   try {
     const task = (await client.sendTask({
       message: resumeMessage,
@@ -392,6 +393,7 @@ export async function resumeWayflowUnderPauseClaim(args: {
     await handleResumedLegTaskState({
       runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: claim.token, claimedGate: gate,
       resumed: { leg, previousLegEnded: claim.previousLegEnded },
+      onAnswerNotApplied: () => { notApplied = true; },
     });
     finalState = task.status?.state;
   } catch (error) {
@@ -403,6 +405,16 @@ export async function resumeWayflowUnderPauseClaim(args: {
   if (failure) {
     if (settleFailure === null) throw failure.error;
     throw new Error(`${message(failure.error)}; ${settleFailure}`, { cause: failure.error });
+  }
+  if (notApplied) {
+    // cinatra#5983: the run left this resume's claim before its reply was handled (a stop, or the dead-sender sweep
+    // took the send over and ended the run): the reply changed nothing, so the answer is the run's own status.
+    const live = await readRun();
+    return {
+      runId: run.id,
+      status: live?.status ?? "unknown",
+      error: "The answer was sent, but the run had moved on before its reply came back, so the reply was not applied.",
+    };
   }
   return {
     runId: run.id,

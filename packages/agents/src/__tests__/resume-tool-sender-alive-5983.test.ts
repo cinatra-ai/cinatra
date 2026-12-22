@@ -32,7 +32,7 @@ vi.mock("../agent-run-hitl-prompts", () => ({
 vi.mock("../wayflow-run-token-carrier", () => ({
   mintResumeRunTokenMetadata: vi.fn(async () => ({ token: "t" })),
 }));
-const handleResumedLegTaskState = vi.hoisted(() => vi.fn(async () => undefined));
+const handleResumedLegTaskState = vi.hoisted(() => vi.fn<(args: { onAnswerNotApplied?: () => void }) => Promise<undefined>>(async () => undefined));
 vi.mock("../execution", () => ({ handleResumedLegTaskState, handleWayflowTaskState: handleResumedLegTaskState }));
 
 import { resumeWayflowUnderPauseClaim } from "../run-resume-under-claim";
@@ -116,6 +116,21 @@ describe("cinatra#5983 the resume tool keeps its sender's alive time", () => {
     expect((pauseClaimFake.settlePauseSend.mock.calls[0] as unknown[])[2]).toEqual({ sendFailed: true });
     const seen = order(pauseClaimFake.keepSenderAlive, handleResumedLegTaskState, keeperStop, pauseClaimFake.settlePauseSend);
     expect([...seen].sort((a, b) => a - b)).toEqual(seen);
+  });
+
+  it("a reply the handler did not apply (the run moved on) answers with the run's real status, not the reply's", async () => {
+    // The dead-sender sweep took the send over and ended the run before the reply came back: the handler applies
+    // nothing and says so. The reply would read as a pause at the next gate.
+    handleResumedLegTaskState.mockImplementationOnce(async (args) => {
+      row.status = "failed";
+      args.onAnswerNotApplied?.();
+    });
+    const answer = await resume();
+    expect(answer).toMatchObject({ runId: RUN.id, status: "failed" });
+    expect(answer.error).toBe("The answer was sent, but the run had moved on before its reply came back, so the reply was not applied.");
+    expect(answer.message).toBeUndefined();
+    // The send itself returned: the settle is an ordinary one.
+    expect((pauseClaimFake.settlePauseSend.mock.calls[0] as unknown[])[2]).toBeUndefined();
   });
 
   it("a fence lost to a stop starts no keeper and sends nothing", async () => {

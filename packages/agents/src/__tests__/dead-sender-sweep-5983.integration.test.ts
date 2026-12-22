@@ -110,6 +110,11 @@ async function runRow(id: string) {
   return rows[0] as { status: string; error: string | null; token: string | null; phase: string | null; alive: Date | null; context: string | null };
 }
 
+async function taskRow(id: string): Promise<string | null> {
+  const { rows } = await pool(`SELECT a2a_task_id AS task FROM ${T("agent_runs")} WHERE id = $1`, [id]);
+  return (rows[0] as { task: string | null }).task;
+}
+
 const asked = vi.fn();
 function answering(answer: import("../run-dead-sender-sweep").RuntimeAnswer) {
   return async (run: { id: string; a2aTaskId?: string | null }) => {
@@ -445,13 +450,49 @@ describe.skipIf(!HAS_DB)("cinatra#5983 the resume tool's sender is swept too (it
       expect(await pass({ kind: "not-final" }, [id])).toEqual(["failed"]);
       expect(await runRow(id)).toMatchObject({ status: "failed", error: sweep.DEAD_SEND_REASON.notFinal, token: null });
 
-      // The sender was only slow after all: its reply arrives, and nothing of it lands on the ended run.
+      // The sender was only slow after all: its reply arrives, and nothing of it lands on the ended run. The resume
+      // tool answers with the run's real status, never with the reply's pause.
       held.reply(nextGate(id));
-      await resuming.catch(() => undefined);
+      const answer = await resuming;
+      expect(answer).toMatchObject({ runId: id, status: "failed" });
+      expect(answer.error).toMatch(/the reply was not applied/);
     } finally {
       warn.mockRestore();
     }
     expect(await runRow(id)).toMatchObject({ status: "failed", error: sweep.DEAD_SEND_REASON.notFinal, token: null, alive: null });
+    expect(await taskRow(id)).toEqual(taskOf(id));
+  });
+
+  it("a reply of a dead-taken resume that lands WHILE the sweep asks the runtime writes nothing; the sweep ends the run", async () => {
+    const id = await seedWaitingRun();
+    const held = heldReply();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const { sendTask, resuming } = await resumeThroughTheTool(id, held.send);
+      await vi.waitFor(() => expect(sendTask).toHaveBeenCalledTimes(1));
+      await new Promise((r) => setTimeout(r, 300)); // the keeper's first write lands
+      await ageAliveTime(id);
+      const [candidate] = (await sweep.listDeadSends(500)).filter((c) => c.runId === id);
+      let answer: Record<string, unknown> | undefined;
+      const outcome = await sweep.endDeadSend(candidate!, SESSION, {
+        askRuntime: async () => {
+          // The sweep holds the send now and asks the runtime; the old sender's reply arrives in between.
+          held.reply(nextGate(id));
+          answer = await resuming;
+          // Nothing of the reply landed: the run still waits for the sweep, at its own task and context.
+          expect(await runRow(id)).toMatchObject({ status: "running", phase: "sending", context: "ctx-5983" });
+          expect(await taskRow(id)).toEqual(taskOf(id));
+          return { kind: "not-final" };
+        },
+      });
+      expect(outcome).toBe("failed");
+      expect(answer).toMatchObject({ runId: id, status: "running" });
+      expect(answer!.error).toMatch(/the reply was not applied/);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await runRow(id)).toMatchObject({ status: "failed", error: sweep.DEAD_SEND_REASON.notFinal, token: null, alive: null });
+    expect(await taskRow(id)).toEqual(taskOf(id));
   });
 
   it("a live resume sender is never ended, and its reply is handled as before", async () => {
