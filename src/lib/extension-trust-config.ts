@@ -162,7 +162,8 @@ export async function readInstanceLocalPublishIntegrity(packageName: string, ver
  * the way they compare it (`sha512SriMatchesRecord`, cinatra#6400). An agent
  * proposal that is not approved, or was rejected, has no record, so it is not
  * listed, not swept to a catalog and not picked by a range. Any other registry,
- * and any other scope, is not filtered here. Fail-closed: a failure to read the
+ * any other scope, and an own registry on the marketplace's host (cinatra#6400:
+ * the installers take no record there either) are not filtered here. Fail-closed: a failure to read the
  * record admits no version of the own scope.
  *
  * An unreadable identity (cinatra#6400). The scope of the instance's own
@@ -198,6 +199,17 @@ export async function localRegistryVersionAdmission(
     const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
     const localHost = registryHostOf((await loadVerdaccioConfigForServer()).registryUrl);
     if (!localHost || registryHostOf(registryUrl) !== localHost) return null;
+    // cinatra#6400 — an own registry on the marketplace's host: the installers
+    // take no record there (the marketplace's rules apply), so the listing
+    // does not filter it either. When the marketplace setting cannot be read,
+    // the own scope stays filtered, as `admitLocalRegistryPackage` refuses.
+    let sharedWithMarketplace = false;
+    try {
+      sharedWithMarketplace = isMarketplaceRegistryHost(registryUrl);
+    } catch {
+      // Cannot be told apart: fail closed for the own scope.
+    }
+    if (sharedWithMarketplace) return null;
   } catch (err) {
     const code = (err as { code?: unknown } | null)?.code;
     if (typeof code === "string" && REGISTRY_NOT_CONFIGURED_CODES.has(code)) return null;
@@ -215,6 +227,21 @@ export async function localRegistryVersionAdmission(
       return false;
     }
   };
+}
+
+/**
+ * cinatra#6400 — whether a registry is on the marketplace's host (the
+ * deployment's `publicRegistryUrl`). The listing rule, the direct installer's
+ * admission and the proposal build read this one answer, so they agree: the
+ * approved-versions rule (a record per own-scope version) does not apply on
+ * that host, the marketplace's own rules do, and a proposal is not built into
+ * it. Throws when the deployment registry config cannot be read; each caller
+ * fails closed on that.
+ */
+export function isMarketplaceRegistryHost(registryUrl: string | null | undefined): boolean {
+  const host = registryHostOf(registryUrl);
+  const marketplaceHost = registryHostOf(loadDeploymentRegistryConfig().publicRegistryUrl);
+  return host !== null && marketplaceHost !== null && host === marketplaceHost;
 }
 
 /** The loader errors that mean "this instance has no registry of its own", by design, not a fault. */
@@ -267,7 +294,7 @@ export async function admitLocalRegistryPackage(input: {
   const from = `${what} from the instance's own registry (${host})`;
   try {
     const deployment = loadDeploymentRegistryConfig();
-    if (registryHostOf(deployment.publicRegistryUrl) === host) return { checkedIntegrity: null };
+    if (isMarketplaceRegistryHost(input.registryUrl)) return { checkedIntegrity: null };
     if (deployment.privateDestinationConfigured && registryHostOf(deployment.privateRegistryUrl) === host) {
       return { checkedIntegrity: null };
     }

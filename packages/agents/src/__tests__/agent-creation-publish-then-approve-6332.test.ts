@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
@@ -196,6 +196,7 @@ import {
   proposalBuildLimits,
 } from "../mcp/agent-creation-request-handlers";
 import { admitLocalRegistryPackage } from "@/lib/extension-trust-config";
+import { loadDeploymentRegistryConfig } from "@/lib/deployment-registry-config";
 import {
   getPublishedExtensionSummary,
   listAgentPackages,
@@ -708,4 +709,69 @@ describe("agent creation: built in a private folder, published under `proposed`,
     await vi.waitFor(() => expect(rowOf(stuck).publishResult).toBeNull());
     await vi.waitFor(async () => expect(await proposalFolders()).toEqual(foldersBefore));
   }, 30_000);
+
+  // cinatra#6400 — an instance whose own registry is on the marketplace's host.
+  describe("the own registry on the marketplace's host (cinatra#6400)", () => {
+    const deployment = vi.mocked(loadDeploymentRegistryConfig);
+    const marketplaceAt = (url: () => string) =>
+      deployment.mockImplementation(() => ({ publicRegistryUrl: url(), privateDestinationConfigured: false }) as never);
+    const unreadable = () =>
+      deployment.mockImplementation(() => {
+        throw new Error("the deployment registry setting cannot be read");
+      });
+    afterEach(() => {
+      marketplaceAt(() => "https://marketplace.fixture.test");
+    });
+
+    const admit = (version: string) =>
+      admitLocalRegistryPackage({
+        registryUrl: state.registryUrl,
+        packageName: "@fixture-ns/pending-notes-agent",
+        version,
+        resolveIntegrity: async () =>
+          (packument("@fixture-ns/pending-notes-agent")!.versions[version].dist as { integrity: string }).integrity,
+      });
+    const listed = async () =>
+      (await listExtensionPackages({ limit: 500 }, registryConfig())).map((e) => [e.packageName, e.packageVersion]);
+
+    it("a proposal build refuses there with the reason and publishes nothing", async () => {
+      marketplaceAt(() => state.registryUrl);
+
+      const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+
+      expect(out.structuredContent?.buildError?.code).toBe("proposal_registry_shared_with_marketplace");
+      expect(out.structuredContent?.buildError?.error).toMatch(/marketplace/);
+      expect(out.structuredContent?.buildError?.error).not.toContain(state.registryUrl);
+      expect(rowOf(out).publishResult).toBeNull();
+      expect(registry.puts).toEqual([]);
+    });
+
+    it("the listing and the installers agree there: neither takes the record, so an unrecorded own-scope version is listed and not refused", async () => {
+      // An own-scope version without a record (an unapproved proposal published before the host was shared).
+      await propose(proposal("pending-notes-agent", "0.1.0"), author);
+      expect(await listed()).toEqual([]);
+      expect(await admit("0.1.0")).toHaveProperty("refusal");
+
+      marketplaceAt(() => state.registryUrl);
+
+      expect(await listed()).toEqual([["@fixture-ns/pending-notes-agent", "0.1.0"]]);
+      expect(await admit("0.1.0")).toEqual({ checkedIntegrity: null });
+    });
+
+    it("the marketplace setting cannot be read: the build refuses neutrally, the listing hides the own scope and the installer refuses", async () => {
+      await propose(proposal("pending-notes-agent", "0.1.0"), author);
+      registry.puts = [];
+      unreadable();
+
+      const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+
+      expect(out.structuredContent?.buildError).toEqual({
+        code: "publish_settings_unusable",
+        error: "The package registry of this instance is not available.",
+      });
+      expect(registry.puts).toEqual([]);
+      expect(await listed()).toEqual([]);
+      expect(await admit("0.1.0")).toHaveProperty("refusal");
+    });
+  });
 });

@@ -1732,6 +1732,30 @@ async function buildProposalPackage(input: {
     return { error: "The package registry of this instance is not available.", code: "publish_settings_unusable", adminDetail: resolved.error };
   }
   const { config } = resolved;
+  // cinatra#6400 — a proposal stays unlisted and uninstallable until its
+  // approval only where the approved-versions rule applies. On the
+  // marketplace's host it does not (the listing and the installers follow the
+  // marketplace's rules there), so nothing is built into that registry.
+  let sharedWithMarketplace: boolean;
+  try {
+    const { isMarketplaceRegistryHost } = await import("@/lib/extension-trust-config");
+    sharedWithMarketplace = isMarketplaceRegistryHost(config.registryUrl);
+  } catch (err) {
+    return {
+      error: "The package registry of this instance is not available.",
+      code: "publish_settings_unusable",
+      adminDetail: `the marketplace registry setting could not be read: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (sharedWithMarketplace) {
+    return {
+      error:
+        "This instance's package registry is the marketplace's, so a proposal cannot be published there before an " +
+        "administrator approves it. An administrator has to give the instance a registry of its own.",
+      code: "proposal_registry_shared_with_marketplace",
+      adminDetail: "the publish destination and the marketplace registry are on the same host",
+    };
+  }
   const packageJson = {
     ...request.proposalSnapshot.packageJson,
     name: packageName,
