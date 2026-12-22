@@ -106,6 +106,39 @@ export async function POST(
     return NextResponse.json({ error: message }, { status: 502 });
   }
 
+  // cinatra#6310: this proxy hands a call to another agent in the flow runtime
+  // and runs no tool boundary of its own; the other agent's calls are not proven
+  // to come back on the calling run's frame. So a run of the private test install
+  // of a proposal may not call another agent through it. The calling run is the
+  // one its context id resolves to (the header the flow runtime sends); a context
+  // id that cannot be read refuses (fail-closed).
+  const contextId = req.headers.get("x-cinatra-a2a-context-id");
+  if (contextId) {
+    let refused = true;
+    try {
+      const { readAgentRunByContextId } = await import("@cinatra-ai/agents");
+      const run = await readAgentRunByContextId(contextId);
+      if (!run) {
+        refused = false;
+      } else {
+        const { runIsProposalTestInstall } = await import("@/lib/extension-trust-config");
+        refused = await runIsProposalTestInstall(run.id);
+      }
+    } catch {
+      refused = true;
+    }
+    if (refused) {
+      return NextResponse.json(
+        {
+          error:
+            "This agent is a proposal installed only for a test, so it may not call another agent; a test run calls only its own steps.",
+          code: "proposal_test_install_refused",
+        },
+        { status: 403 },
+      );
+    }
+  }
+
   // Content-Length precheck returns 413 before allocating. Reject honest
   // oversize clients (and negative-Content-Length oddities) upfront.
   const contentLengthHeader = req.headers.get("content-length");

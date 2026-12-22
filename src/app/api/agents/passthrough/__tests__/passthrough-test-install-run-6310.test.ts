@@ -21,6 +21,8 @@ const h = vi.hoisted(() => ({
   resolveLatestWayflowGateTaskId: vi.fn(async () => "task-gate-1" as string | null),
   runIsProposalTestInstall: vi.fn(async (_runId: string) => true),
   materializeToolArtifact: vi.fn(async () => ({ ok: true, artifactId: "art-1", representationRevisionId: "rep-1", deduped: false })),
+  artifactWrittenOnlyByRun: vi.fn(async (_input: { orgId: string; artifactId: string; runId: string }) => false),
+  appendArtifactRevision: vi.fn(async () => ({ ok: true, artifactId: "art-own", representationRevisionId: "rep-2", revision: 2, deduped: false })),
   observed: [] as string[],
 }));
 
@@ -68,7 +70,11 @@ vi.mock("@/lib/extension-host-context", () => ({
 }));
 vi.mock("@/lib/artifacts/run-artifact-materializer", () => ({
   materializeToolArtifact: h.materializeToolArtifact,
-  authorizeToolMaterializeWrite: vi.fn(async () => ({ ok: true })),
+  authorizeToolMaterializeWrite: vi.fn(async () => ({ ok: true, target: { objectTypeId: "blog-post" } })),
+}));
+vi.mock("@/lib/artifacts/artifact-revision-append", () => ({
+  artifactWrittenOnlyByRun: h.artifactWrittenOnlyByRun,
+  appendArtifactRevision: h.appendArtifactRevision,
 }));
 vi.mock("@/lib/extension-trust-config", () => ({
   runIsProposalTestInstall: h.runIsProposalTestInstall,
@@ -105,6 +111,7 @@ beforeEach(() => {
   h.resolveLatestWayflowGateTaskId.mockReset().mockResolvedValue("task-gate-1");
   h.publishCallAllowed.mockReset().mockResolvedValue(true);
   h.runIsProposalTestInstall.mockReset().mockResolvedValue(true);
+  h.artifactWrittenOnlyByRun.mockReset().mockResolvedValue(false);
 });
 afterEach(() => vi.clearAllMocks());
 
@@ -135,6 +142,42 @@ describe("the passthrough road of a run of a private test install (cinatra#6310)
     const send = await POST(req({ tool: "campaign_test_send_plan", input: { envelopeJson: ENVELOPE } }));
     expect(send.status).toBe(403);
     expect(h.observed).toEqual(["objects_save"]);
+  });
+
+  const appendInput = (artifactId: string) => ({
+    extension: "@cinatra-ai/blog-post-artifact", content: "# Next", declaredMime: "text/markdown", title: "Result",
+    node_id: "persist_draft", artifactId, baseRepresentationRevisionId: "rep-1",
+  });
+
+  it("refuses an append to an artifact its run did not make (another member's), before anything is written", async () => {
+    h.artifactWrittenOnlyByRun.mockResolvedValue(false);
+    const res = await POST(req({ tool: "artifact_materialize", input: appendInput("art-other") }));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "proposal_test_install_artifact_not_its_own" });
+    expect(h.artifactWrittenOnlyByRun).toHaveBeenCalledWith({ orgId: "org-1", artifactId: "art-other", runId: "run-1" });
+    expect(h.appendArtifactRevision).not.toHaveBeenCalled();
+  });
+
+  it("appends to an artifact its own run made", async () => {
+    h.artifactWrittenOnlyByRun.mockResolvedValue(true);
+    const res = await POST(req({ tool: "artifact_materialize", input: appendInput("art-own") }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ artifactId: "art-own", representationRevisionId: "rep-2", revision: 2 });
+    expect(h.appendArtifactRevision).toHaveBeenCalledWith(expect.objectContaining({ artifactId: "art-own", runId: "run-1" }));
+  });
+
+  it("refuses an append when the artifact cannot be read", async () => {
+    h.artifactWrittenOnlyByRun.mockRejectedValue(new Error("database unavailable"));
+    const res = await POST(req({ tool: "artifact_materialize", input: appendInput("art-own") }));
+    expect(res.status).toBe(403);
+    expect(h.appendArtifactRevision).not.toHaveBeenCalled();
+  });
+
+  it("appends to another artifact as before in a run that is not a test install", async () => {
+    h.runIsProposalTestInstall.mockResolvedValue(false);
+    const res = await POST(req({ tool: "artifact_materialize", input: appendInput("art-other") }));
+    expect(res.status).toBe(200);
+    expect(h.artifactWrittenOnlyByRun).not.toHaveBeenCalled();
   });
 
   it("refuses when the run cannot be read", async () => {

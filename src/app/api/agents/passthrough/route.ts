@@ -842,6 +842,28 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
         // DIRECT caller in this route — the create path takes the same
         // authorization inside materializeToolArtifact and need not reach for
         // this export at all.
+        // cinatra#6310: a run of the private test install of a proposal appends
+        // only to its own output, an artifact whose every revision this run
+        // wrote; any other artifact (another member's included) is refused.
+        // Fail-closed: a run or an artifact that cannot be read refuses.
+        {
+          const trust = await import("@/lib/extension-trust-config");
+          if (await trust.runIsProposalTestInstall(run.id).catch(() => true)) {
+            const { artifactWrittenOnlyByRun } = await import("@/lib/artifacts/artifact-revision-append");
+            const own = await artifactWrittenOnlyByRun({ orgId: run.orgId, artifactId: shaped.artifactId, runId: run.id })
+              .catch(() => false);
+            if (!own) {
+              return NextResponse.json(
+                {
+                  error:
+                    "This agent is a proposal installed only for a test, so it may add a revision only to an artifact its own run made.",
+                  code: "proposal_test_install_artifact_not_its_own",
+                },
+                { status: 403 },
+              );
+            }
+          }
+        }
         const { authorizeToolMaterializeWrite } = await import(
           "@/lib/artifacts/run-artifact-materializer"
         );
