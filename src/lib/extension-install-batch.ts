@@ -2375,3 +2375,220 @@ export async function gcOrphanedSideBySideCapsules(depsOverride?: {
   }
   return { cleared };
 }
+
+// ---------------------------------------------------------------------------
+// cinatra#6310 — the private test install of an agent proposal (maintainer
+// decision of 2026-12-18).
+//
+// When a proposal is published to the local registry as a version
+// (cinatra#6332), that exact version is installed for its creator and the
+// administrators only, so both can run it before the decision:
+//
+//   - through the shared install road (`installExtensionWithDependencies`):
+//     the install row, the stored payload and every install gate, as every
+//     package; the pipeline admits exactly the recorded bytes for this one call
+//     (`withProposalTestInstallAdmission`) and nothing is written to the publish
+//     record, so the version stays out of every listing and every other install;
+//   - personal to the creator (row and template owner level `user`): the run
+//     scope admits the creator, and a platform administrator through the record
+//     of this test install (`proposalTestInstallAdmitsAdministrators`); the
+//     template is a draft (the member agent list shows none) and its access
+//     policy is the owner-only default of the agent kind (installer: the creator);
+//   - an edit replaces it with the new version (an update of the same install);
+//     a rejection removes it, and so does the approval before it installs the
+//     approved version at the scope the administrator chose.
+//
+// A run of it is an ordinary run: its outward writes wait at the publish card
+// like in every run.
+// ---------------------------------------------------------------------------
+
+export type ProposalTestInstallInput = {
+  requestId: string;
+  orgId: string;
+  creatorId: string;
+  packageName: string;
+  packageVersion: string;
+  integrity: string;
+};
+
+export type ProposalTestInstallResult =
+  | { ok: true; templateId: string; packageVersion: string }
+  /** `recorded`: the install is in place and recorded (a later step failed), so
+   *  a rejection or an approval still removes it. */
+  | { ok: false; error: string; recorded?: true };
+
+type ProposalTestInstallDeps = {
+  install: (input: Parameters<typeof installExtensionWithDependencies>[0]) => Promise<unknown>;
+  liveRows: (packageName: string) => Promise<Array<{ status: string; ownerLevel?: string | null; ownerId?: string | null }>>;
+  readTemplate: (packageName: string) => Promise<{ id: string; orgId: string | null } | null>;
+  markDraft: (templateId: string, creatorId: string, orgId: string) => Promise<void>;
+  setOwnerAccess: (templateId: string, creatorId: string) => Promise<void>;
+  forceDelete: (packageName: string, version: string, actor: Record<string, unknown>) => Promise<void>;
+};
+
+const defaultProposalTestInstallDeps: ProposalTestInstallDeps = {
+  install: async (input) => {
+    await import("@cinatra-ai/extensions/handler-bootstrap");
+    return installExtensionWithDependencies(input);
+  },
+  liveRows: async (packageName) => {
+    const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
+    return readInstalledExtensionsByPackageName(packageName);
+  },
+  readTemplate: async (packageName) => {
+    const { readAgentTemplateByPackageName } = await import("@cinatra-ai/agents/store");
+    const t = await readAgentTemplateByPackageName(packageName);
+    return t ? { id: t.id, orgId: t.orgId ?? null } : null;
+  },
+  markDraft: async (templateId, creatorId, orgId) => {
+    const { updateAgentTemplate } = await import("@cinatra-ai/agents/store");
+    const { claimOfAuthorizedTemplate } = await import("@cinatra-ai/agents/agent-template-identity");
+    await updateAgentTemplate(templateId, { creatorId, status: "draft" }, claimOfAuthorizedTemplate({ orgId }));
+  },
+  setOwnerAccess: async (templateId, creatorId) => {
+    const { setExtensionInstallAccess, defaultAccessPolicyForKind } = await import(
+      "@cinatra-ai/extensions/install-access-contract"
+    );
+    await setExtensionInstallAccess({
+      kind: "agent_template",
+      resourceId: templateId,
+      policy: defaultAccessPolicyForKind("agent_template"),
+      installedByUserId: creatorId,
+    });
+  },
+  forceDelete: async (packageName, version, actor) => {
+    await import("@cinatra-ai/extensions/handler-bootstrap");
+    const { extensionRegistry } = await import("@cinatra-ai/extensions");
+    await extensionRegistry.forceDelete(
+      "agent",
+      { registryUrl: "", packageName, version },
+      actor as never,
+      "the private test install of an agent proposal is removed",
+    );
+  },
+};
+
+const liveTestInstallRow = (row: { status: string }) => row.status === "active" || row.status === "locked";
+
+/**
+ * Install the proposal's published version privately for its creator (and the
+ * administrators). An install of this request already in place is updated to
+ * the new version. Refused when the package name is installed otherwise.
+ */
+export async function installProposalTestCopy(
+  input: ProposalTestInstallInput,
+  deps: ProposalTestInstallDeps = defaultProposalTestInstallDeps,
+): Promise<ProposalTestInstallResult> {
+  const { requestId, orgId, creatorId, packageName, packageVersion, integrity } = input;
+  const what = `${packageName}@${packageVersion}`;
+  try {
+    const { readProposalTestInstall, withProposalTestInstallAdmission, writeProposalTestInstall } = await import("@/lib/extension-trust-config");
+    const record = await readProposalTestInstall(packageName);
+    if (record && record.requestId !== requestId) {
+      return { ok: false, error: `${packageName} is already installed for testing another proposal.` };
+    }
+    const rows = (await deps.liveRows(packageName)).filter(liveTestInstallRow);
+    const ours = rows.length > 0 && !!record && rows.every((r) => r.ownerLevel === "user" && r.ownerId === creatorId);
+    if (rows.length > 0 && !ours) {
+      return { ok: false, error: `${packageName} is already installed, so it cannot be installed for a test.` };
+    }
+    await withProposalTestInstallAdmission({ packageName, version: packageVersion, integrity }, () =>
+      deps.install({
+        packageName,
+        version: packageVersion,
+        ...(ours ? { rootAction: "update" as const } : {}),
+        actor: { actorType: "human", source: "ui", userId: creatorId, orgId },
+        rowOwnership: { ownerLevel: "user", ownerId: creatorId, organizationId: orgId },
+        allowedRootKinds: ["agent"],
+        // cinatra#6407 — installs no other agent.
+        agentDependencies: "refuse",
+      }),
+    );
+    const template = await deps.readTemplate(packageName);
+    if (!template || template.orgId !== orgId) {
+      return { ok: false, error: `${what} was installed, but its agent could not be read.` };
+    }
+    // Recorded first: whatever fails below, the decision still finds and removes it.
+    await writeProposalTestInstall({
+      requestId,
+      orgId,
+      creatorId,
+      packageName,
+      packageVersion,
+      templateId: template.id,
+      installedAt: new Date().toISOString(),
+    });
+    try {
+      await deps.markDraft(template.id, creatorId, orgId);
+      await deps.setOwnerAccess(template.id, creatorId);
+    } catch (err) {
+      return {
+        ok: false,
+        recorded: true,
+        error: `${what} is installed for a test, but its access could not be set: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    return { ok: true, templateId: template.id, packageVersion };
+  } catch (err) {
+    return { ok: false, error: `${what} could not be installed for a test: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/**
+ * Remove the private test install of this request, if one is in place. The
+ * remover is the administrator who decides; the removal is the full one (the
+ * install was never open to anyone else), test runs included.
+ */
+export async function removeProposalTestCopy(
+  input: { requestId: string; packageName: string; orgId: string; adminUserId: string },
+  deps: ProposalTestInstallDeps = defaultProposalTestInstallDeps,
+): Promise<{ ok: true; removed: boolean } | { ok: false; error: string }> {
+  const { readProposalTestInstall, clearProposalTestInstall } = await import("@/lib/extension-trust-config");
+  const record = await readProposalTestInstall(input.packageName);
+  if (!record || record.requestId !== input.requestId || record.orgId !== input.orgId) {
+    return { ok: true, removed: false };
+  }
+  try {
+    const rows = (await deps.liveRows(input.packageName)).filter(liveTestInstallRow);
+    if (rows.length > 0) {
+      await deps.forceDelete(input.packageName, record.packageVersion, {
+        actorType: "human",
+        source: "ui",
+        userId: input.adminUserId,
+        orgId: input.orgId,
+        platformRole: "platform_admin",
+      });
+    }
+    await clearProposalTestInstall(input.packageName);
+    return { ok: true, removed: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `The test install of ${input.packageName} could not be removed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/**
+ * Whether the package name is held only by this request's own test install
+ * (its record, live rows personal to its creator, its template): the approval
+ * then does not read the name as taken; it removes the test install and installs.
+ */
+export async function proposalTestCopyHoldsName(
+  input: { requestId: string; packageName: string; orgId: string },
+  deps: ProposalTestInstallDeps = defaultProposalTestInstallDeps,
+): Promise<boolean> {
+  try {
+    const { readProposalTestInstall } = await import("@/lib/extension-trust-config");
+    const record = await readProposalTestInstall(input.packageName);
+    if (!record || record.requestId !== input.requestId || record.orgId !== input.orgId) return false;
+    const rows = (await deps.liveRows(input.packageName)).filter(liveTestInstallRow);
+    const template = await deps.readTemplate(input.packageName);
+    return (
+      rows.every((r) => r.ownerLevel === "user" && r.ownerId === record.creatorId) &&
+      (!template || template.id === record.templateId)
+    );
+  } catch {
+    return false;
+  }
+}

@@ -363,6 +363,7 @@ export async function handleAgentCreationRequestPropose(
   // installed; a build error is answered here, before an admin decides. (The
   // instant grant below publishes it before its approval is recorded.)
   let row = saved;
+  let testInstall: TestInstallAnswer | undefined;
   if (!isPlatformAdminActor(req.actor) || req.actor.delegatedRestricted === true) {
     const built = await publishProposalPackage({ request: saved, actor: req.actor, orgId });
     if ("error" in built) {
@@ -372,6 +373,8 @@ export async function handleAgentCreationRequestPropose(
       });
     }
     row = { ...saved, publishResult: built.proposalPackage };
+    // cinatra#6310 — that version is installed for the creator and the administrators.
+    testInstall = await installTestCopyOf(row, built.proposalPackage);
   }
 
   // Admin "instant grant" (issue #382): when the authoring actor is a
@@ -449,7 +452,10 @@ export async function handleAgentCreationRequestPropose(
     return grant;
   }
 
-  return toEnvelope(row, collisionWarning ? { collisionWarning } : undefined);
+  return toEnvelope(row, {
+    ...(collisionWarning ? { collisionWarning } : {}),
+    ...(testInstall ? { testInstall } : {}),
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -547,7 +553,9 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
     // cinatra#6332 — an edited proposal is published as a new version.
     const built = await publishProposalPackage({ request: row, actor: req.actor, orgId });
     if ("error" in built) return toEnvelope(row, { buildError: refusalFor(built, isPlatformAdminActor(req.actor)) });
-    return toEnvelope({ ...row, publishResult: built.proposalPackage });
+    // cinatra#6310 — the new version replaces the test install.
+    const testInstall = await installTestCopyOf(row, built.proposalPackage);
+    return toEnvelope({ ...row, publishResult: built.proposalPackage }, { testInstall });
   } catch (err) {
     if (err instanceof InvalidStateTransitionError) {
       return { error: err.message };
@@ -1225,7 +1233,7 @@ async function approveAndPublishCreationRequest(input: {
     if ("error" in built) return refusalFor(built, true);
     pkg = built.proposalPackage;
   }
-  if (pkg) {
+  if (pkg && !(await testCopyOfHoldsName(cur, pkg.packageName))) {
     const taken = await packageNameTakenRefusal(pkg.packageName);
     if (taken) return refusalFor({ ...taken, code: "proposal_name_taken" }, true);
   }
@@ -1468,7 +1476,9 @@ export async function handleAgentCreationRequestDecide(req: PrimitiveReq): Promi
       },
     });
     await notifyAuthorOfDecision(after);
-    return toEnvelope(after);
+    // cinatra#6310 — a rejected proposal's test install is removed.
+    const removal = await removeTestCopyOf(after, userId);
+    return toEnvelope(after, removal.error ? { testInstallRemovalError: removal.error } : undefined);
   }
 
   // Approve path — delegate to the shared approve→publish pipeline. Presence of
@@ -1841,6 +1851,9 @@ async function installProposalPackage(input: {
   orgId: string;
 }): Promise<{ error?: string; publishResult?: unknown }> {
   const { pkg, request, adminActor, orgId } = input;
+  // cinatra#6310 — the private test install goes before the approved version is installed.
+  const removal = adminActor.userId ? await removeTestCopyOf(request, adminActor.userId, pkg.packageName) : {};
+  if (removal.error) return { error: removal.error };
   try {
     await installPublishedAgentThroughPipeline({
       packageName: pkg.packageName,
@@ -1904,6 +1917,88 @@ async function installProposalPackage(input: {
       installed: true,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#6310 — the private test install of a proposal (maintainer decision
+// of 2026-12-18). A proposal published to the local registry (filed, or edited
+// after a rejection) is installed for its creator and the administrators
+// (`installProposalTestCopy`, the shared install road); a rejection removes it;
+// an approval removes it before it installs the approved version at the access
+// scope the administrator chose. The row records a test install beside its
+// published version (`testInstall`), so a row without one is left alone. A
+// failed test install never refuses the proposal: the answer and the approval
+// screen say that none is in place.
+// ---------------------------------------------------------------------------
+
+/** What a proposal answer says about its test install. */
+type TestInstallAnswer =
+  | { installed: true; packageName: string; packageVersion: string }
+  | { installed: false; error: string };
+
+/** The published name of the row's test install, or null when it made none. */
+function testInstallNameOf(row: AgentCreationRequestRow): string | null {
+  const p = row.publishResult as { packageName?: unknown; testInstall?: unknown } | null;
+  return p && p.testInstall && typeof p.packageName === "string" ? p.packageName : null;
+}
+
+/** Install the version the proposal was just published as, for its creator. */
+async function installTestCopyOf(row: AgentCreationRequestRow, pkg: ProposalPackage): Promise<TestInstallAnswer> {
+  let result: { ok: true; packageVersion: string } | { ok: false; error: string; recorded?: true };
+  try {
+    const { installProposalTestCopy } = await import("@/lib/extension-install-batch");
+    result = await installProposalTestCopy({
+      requestId: row.id,
+      orgId: row.orgId,
+      creatorId: row.authorId,
+      packageName: pkg.packageName,
+      packageVersion: pkg.packageVersion,
+      integrity: pkg.integrity,
+    });
+  } catch (err) {
+    result = { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+  // A test install that is in place is recorded on the row, so the decision removes it.
+  if (result.ok || result.recorded) {
+    recordAgentCreationRequestProposalPackage({
+      id: row.id,
+      orgId: row.orgId,
+      snapshotHash: pkg.snapshotHash,
+      proposalPackage: { ...pkg, testInstall: { packageVersion: pkg.packageVersion } },
+    });
+  }
+  if (!result.ok) {
+    console.warn(`[agent_creation_request] test install of request '${row.id}' failed:`, result.error);
+    return { installed: false, error: result.error };
+  }
+  return { installed: true, packageName: pkg.packageName, packageVersion: result.packageVersion };
+}
+
+/** Remove the row's test install, if it made one (a rejection, an approval). */
+async function removeTestCopyOf(
+  row: AgentCreationRequestRow,
+  adminUserId: string,
+  packageName: string | null = testInstallNameOf(row),
+): Promise<{ error?: string }> {
+  if (!packageName || !testInstallNameOf(row)) return {};
+  try {
+    const { removeProposalTestCopy } = await import("@/lib/extension-install-batch");
+    const result = await removeProposalTestCopy({ requestId: row.id, packageName, orgId: row.orgId, adminUserId });
+    return result.ok ? {} : { error: result.error };
+  } catch (err) {
+    return { error: `The test install of ${packageName} could not be removed: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/** Whether the package name is held only by the row's own test install. */
+async function testCopyOfHoldsName(row: AgentCreationRequestRow, packageName: string): Promise<boolean> {
+  if (!testInstallNameOf(row)) return false;
+  try {
+    const { proposalTestCopyHoldsName } = await import("@/lib/extension-install-batch");
+    return await proposalTestCopyHoldsName({ requestId: row.id, packageName, orgId: row.orgId });
+  } catch {
+    return false;
+  }
 }
 
 /** A row approved by the one-step approval of before cinatra#6332, whose

@@ -34,8 +34,9 @@ import { VendorCredentialsMissingError } from "@/lib/marketplace-credentials";
 // scope is listed or resolved only with the trust record the installers check.
 try {
   setRegistryVersionAdmission(async (registryUrl) => {
-    const { localRegistryVersionAdmission } = await import("@/lib/extension-trust-config");
-    return localRegistryVersionAdmission(registryUrl);
+    const { localRegistryVersionAdmission, withProposalTestInstallVersion } = await import("@/lib/extension-trust-config");
+    // cinatra#6310 — plus the one version a running private test install takes, inside it only.
+    return withProposalTestInstallVersion(await localRegistryVersionAdmission(registryUrl));
   });
 } catch {
   // Only a test double of the registry client lacks the registration.
