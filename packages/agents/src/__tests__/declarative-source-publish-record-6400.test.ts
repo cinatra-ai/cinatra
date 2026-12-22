@@ -30,6 +30,8 @@ const state = vi.hoisted(() => ({
   metadata: new Map<string, unknown>(),
   publish: { alreadyPublished: false },
   templates: new Map<string, Record<string, unknown>>(),
+  // The files the template publisher packs for agent_registry_publish.
+  agentPackage: { license: "MIT" as string | null, oas: {} as Record<string, unknown> },
   marketplaceUrl: "https://marketplace.lantern.test",
   recordWriteFails: false,
 }));
@@ -83,18 +85,40 @@ const publisher = vi.hoisted(() => ({
   }),
 }));
 const agentPublisher = vi.hoisted(() => ({
-  // The publisher of a saved template: it answers the integrity of the tarball it sent.
-  publishAgentPackage: vi.fn(async (input: { semver: string; template: { packageName: string } }) =>
-    state.publish.alreadyPublished
-      ? { packageName: input.template.packageName, packageVersion: input.semver, registryUrl: REGISTRY, published: false, alreadyPublished: true }
-      : {
+  // The publisher of a saved template: it packs its files in a folder, runs the
+  // caller's check over that folder, and answers the integrity of the tarball it sent.
+  publishAgentPackage: vi.fn(
+    async (
+      input: { semver: string; template: { packageName: string } },
+      _config: unknown,
+      options?: { checkPackageDir?: (dir: string) => Promise<{ code: string; error: string } | null> },
+    ) => {
+      if (state.publish.alreadyPublished) {
+        return { packageName: input.template.packageName, packageVersion: input.semver, registryUrl: REGISTRY, published: false, alreadyPublished: true };
+      }
+      const fsp = await import("node:fs/promises");
+      const { join } = await import("node:path");
+      const { tmpdir } = await import("node:os");
+      const dir = await fsp.mkdtemp(join(tmpdir(), "lantern-agent-package-"));
+      try {
+        await fsp.mkdir(join(dir, "cinatra"));
+        const manifest = { name: input.template.packageName, version: input.semver, ...(state.agentPackage.license ? { license: state.agentPackage.license } : {}) };
+        await fsp.writeFile(join(dir, "package.json"), JSON.stringify(manifest));
+        await fsp.writeFile(join(dir, "cinatra", "oas.json"), JSON.stringify(state.agentPackage.oas));
+        const checkRefusal = options?.checkPackageDir ? await options.checkPackageDir(dir) : undefined;
+        return {
           packageName: input.template.packageName,
           packageVersion: input.semver,
           registryUrl: REGISTRY,
           published: true,
           alreadyPublished: false,
           integrity: INTEGRITY,
-        },
+          ...(checkRefusal !== undefined ? { checkRefusal } : {}),
+        };
+      } finally {
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    },
   ),
 }));
 vi.mock("../verdaccio/client", () => ({
@@ -167,6 +191,26 @@ vi.mock("@cinatra-ai/mcp-client", () => ({
 import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
 import { isMarketplaceRegistryHost, localRegistryVersionAdmission } from "@/lib/extension-trust-config";
 
+/** A flow with one API step; with a literal credential in its body the deterministic review blocks it. */
+function courierFlow(body: Record<string, unknown> = { note: "lantern" }): Record<string, unknown> {
+  return {
+    agentspec_version: "26.1.0",
+    component_type: "Flow",
+    id: "lantern-courier",
+    name: "Lantern courier",
+    description: "Carries lantern notes.",
+    metadata: { cinatra: { type: "node", packageName: "@lantern-ns/lantern-courier-agent" } },
+    nodes: [{ $component_ref: "start" }, { $component_ref: "post" }, { $component_ref: "end" }],
+    start_node: { $component_ref: "start" },
+    control_flow_connections: [],
+    $referenced_components: {
+      start: { component_type: "StartNode", id: "start" },
+      end: { component_type: "EndNode", id: "end" },
+      post: { component_type: "ApiNode", id: "post", url: "{{CINATRA_BASE_URL}}/api/echo", method: "POST", body },
+    },
+  };
+}
+
 const ARTIFACT_MANIFEST = {
   accepts: { file: { mimeTypes: ["text/markdown", "text/plain"] } },
   matcherConfidenceThreshold: 0.7,
@@ -189,6 +233,7 @@ beforeEach(async () => {
     orgId: "org-1",
   });
   agentPublisher.publishAgentPackage.mockClear();
+  state.agentPackage = { license: "MIT", oas: courierFlow() };
   state.marketplaceUrl = "https://marketplace.lantern.test";
   state.recordWriteFails = false;
   publisher.publishExtensionPackageFromDir.mockClear();
@@ -324,6 +369,29 @@ describe("cinatra#6400: an agent version agent_registry_publish sends to the own
     expect(state.metadata.get(`instance_local_publish:${COURIER}@1.2.0`)).toMatchObject({ integrity: INTEGRITY });
     expect(await judge(COURIER)).toBe("listed");
     expect(await judge(COURIER, "1.2.0", `sha512-${"R".repeat(86)}==`)).toBe("hidden");
+  });
+
+  it("agent_registry_publish: an unlicensed package is published but not recorded, and stays hidden", async () => {
+    state.agentPackage.license = null;
+
+    const out = (await publish()) as { published?: boolean; notRecorded?: { code: string; error: string } };
+
+    expect(out.published).toBe(true);
+    expect(out.notRecorded?.code).toBe("license_refused");
+    expect(out.notRecorded?.error).toMatch(/not recorded/);
+    expect(state.metadata.size).toBe(0);
+    expect(await judge(COURIER)).toBe("hidden");
+  });
+
+  it("agent_registry_publish: a flow the deterministic review blocks is published but not recorded, and stays hidden", async () => {
+    state.agentPackage.oas = courierFlow({ Authorization: "Bearer sk-1234567890abcdef1234567890abcdef" });
+
+    const out = (await publish()) as { published?: boolean; notRecorded?: { code: string } };
+
+    expect(out.published).toBe(true);
+    expect(out.notRecorded?.code).toBe("review_blocked");
+    expect(state.metadata.size).toBe(0);
+    expect(await judge(COURIER)).toBe("hidden");
   });
 
   it("agent_registry_publish: a member's call publishes nothing and records nothing", async () => {

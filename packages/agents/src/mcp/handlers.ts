@@ -5947,6 +5947,8 @@ async function handleAgentBuilderRegistryPublish(
       agentDependencies: buildPublishAgentDependencies(template.agentDependencies),
     },
     registryPublishConfig,
+    // cinatra#6400 — the checks a version must pass before it is recorded.
+    { checkPackageDir: (await import("./own-registry-publish-record")).ownRegistryRecordRefusal },
 );
 
   // persist origin coordinates after successful publish.
@@ -5992,9 +5994,17 @@ async function handleAgentBuilderRegistryPublish(
 
   // cinatra#6400 — a new version this administrator's publish sent to the
   // private destination is recorded with the integrity of the bytes sent (with
-  // a read-back), as agent_source_publish records its own. A version the
-  // registry already held is not recorded: its bytes may be someone else's.
-  if (result.published && result.integrity) {
+  // a read-back), as agent_source_publish records its own, only when those
+  // files passed the same review, credential scan and license check. A version
+  // the registry already held is not recorded: its bytes may be someone else's.
+  const notRecorded = result.published && result.checkRefusal !== null
+    ? {
+        code: result.checkRefusal?.code ?? "package_check_failed",
+        error: `${result.packageName}@${result.packageVersion} was published but not recorded, so this instance does not ` +
+          `list or install it: ${result.checkRefusal?.error ?? "the package was not checked"}`,
+      }
+    : null;
+  if (result.published && result.integrity && !notRecorded) {
     const { recordOwnRegistryPublish } = await import("./own-registry-publish-record");
     const recordFailure = await recordOwnRegistryPublish({
       packageName: result.packageName,
@@ -6012,6 +6022,7 @@ async function handleAgentBuilderRegistryPublish(
     published: result.published,
     alreadyPublished: result.alreadyPublished,
     detailPath,
+    ...(notRecorded ? { notRecorded } : {}),
     ...(namespaceFreezeWarning ? { namespaceFreezeWarning } : {}),
   };
 }

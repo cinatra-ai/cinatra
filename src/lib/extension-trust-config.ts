@@ -253,16 +253,20 @@ const REGISTRY_NOT_CONFIGURED_CODES = new Set(["INSTANCE_NAMESPACE_NOT_CONFIGURE
  * registry this instance publishes its own packages to, and it is not on the
  * marketplace's host (`isMarketplaceRegistryHost`). Those registries are the
  * instance's own registry (the host of `loadVerdaccioConfigForServer`) and the
- * deployment's configured private destination (`privateRegistryUrl`), where the
- * publish tools and a proposal build publish when one is configured. The listing
+ * deployment's configured private destination, where the publish tools and a
+ * proposal build publish when one is configured. The destination's address is
+ * the one stored with its credential (`readDestinationCredential`), which the
+ * publish destination and the install environment use; an administrator may
+ * store another address than the deployment setting names. The listing
  * rule, the direct installer's admission and the install pipeline's trust check
  * (`instanceLocalRegistry`) read this one answer, so they agree on every host.
  *
  * Throws when it cannot be told: the own registry setting cannot be read (other
  * than "not configured", which means the instance has no registry of its own),
- * or the deployment registry setting cannot be read and the registry is the own
- * one. Without the deployment setting no private destination is resolved for a
- * publish or an install, so a registry on another host is not covered then.
+ * the deployment registry setting cannot be read and the registry is the own
+ * one, or the stored destination cannot be read. Without the deployment
+ * setting no private destination is resolved for a publish or an install, so a
+ * registry on another host is not covered then.
  * Each caller fails closed on a throw.
  */
 export async function isApprovedVersionsRegistry(registryUrl: string | null | undefined): Promise<boolean> {
@@ -286,7 +290,11 @@ export async function isApprovedVersionsRegistry(registryUrl: string | null | un
   const marketplaceHost = registryHostOf(deployment.publicRegistryUrl);
   if (marketplaceHost !== null && host === marketplaceHost) return false;
   if (host === localHost) return true;
-  return deployment.privateDestinationConfigured === true && registryHostOf(deployment.privateRegistryUrl) === host;
+  if (deployment.privateDestinationConfigured !== true || !deployment.privateDestinationId) return false;
+  const { readDestinationCredential } = await import("@/lib/extension-destinations-store");
+  const stored = await readDestinationCredential(deployment.privateDestinationId);
+  // No stored destination: nothing is published to or installed from it.
+  return stored !== null && registryHostOf(stored.registryUrl) === host;
 }
 
 /**

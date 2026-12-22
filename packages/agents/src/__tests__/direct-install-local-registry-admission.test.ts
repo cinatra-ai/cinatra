@@ -50,7 +50,11 @@ vi.mock("@/lib/deployment-registry-config", () => ({
     publicRegistryUrl: MARKETPLACE,
     privateRegistryUrl: m.privateDestination ? LOCAL : null,
     privateDestinationConfigured: m.privateDestination,
+    privateDestinationId: m.privateDestination ? "dest-acme" : null,
   }),
+}));
+vi.mock("@/lib/extension-destinations-store", () => ({
+  readDestinationCredential: async (id: string) => (id === "dest-acme" ? { id, registryUrl: LOCAL } : null),
 }));
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => ({ instanceNamespace: "acme-instance" }) }));
 vi.mock("@/lib/database", () => ({

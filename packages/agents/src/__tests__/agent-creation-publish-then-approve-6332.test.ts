@@ -30,6 +30,8 @@ const state = vi.hoisted(() => ({
   registryUrl: "",
   token: "fixture-token" as string | null,
   sourceRoot: "",
+  // cinatra#6400 — the address stored with the private destination's credential.
+  storedDestinationUrl: null as string | null,
 }));
 
 const storeMock = vi.hoisted(() => {
@@ -144,6 +146,11 @@ vi.mock("@/lib/deployment-registry-config", () => ({
     publicRegistryUrl: "https://marketplace.fixture.test",
     privateDestinationConfigured: false,
   })),
+}));
+vi.mock("@/lib/extension-destinations-store", () => ({
+  readDestinationCredential: vi.fn(async (id: string) =>
+    id === "dest-lantern" && state.storedDestinationUrl ? { id, registryUrl: state.storedDestinationUrl } : null,
+  ),
 }));
 vi.mock("../agent-runtime-mount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agent-runtime-mount")>()),
@@ -786,16 +793,22 @@ describe("agent creation: built in a private folder, published under `proposed`,
     // The same in-process registry, named by another host: the own registry is
     // there, the private destination is at state.registryUrl.
     const otherHostOfTheRegistry = () => state.registryUrl.replace("127.0.0.1", "localhost");
-    const privateDestinationAt = (url: () => string) =>
+    // The deployment names the destination; publish and install use the address
+    // stored with its credential (the same unless an administrator stored another).
+    const privateDestinationAt = (url: () => string, stored: () => string = url) => {
+      state.storedDestinationUrl = stored();
       deployment.mockImplementation(
         () =>
           ({
             publicRegistryUrl: "https://marketplace.fixture.test",
             privateDestinationConfigured: true,
             privateRegistryUrl: url(),
+            privateDestinationId: "dest-lantern",
           }) as never,
       );
+    };
     afterEach(() => {
+      state.storedDestinationUrl = null;
       deployment.mockImplementation(
         () => ({ publicRegistryUrl: "https://marketplace.fixture.test", privateDestinationConfigured: false }) as never,
       );
@@ -841,6 +854,28 @@ describe("agent creation: built in a private folder, published under `proposed`,
       expect(await trust()).toEqual({ host: new URL(state.registryUrl).host, scope: "@fixture-ns", publishedByThisInstance: true });
     });
 
+    it("the stored destination address decides, not the deployment's, when an administrator stored another", async () => {
+      privateDestinationAt(() => "https://private.deployment.test", () => state.registryUrl);
+      ownRegistry.mockImplementation(async () => ({ ...registryConfig(), registryUrl: otherHostOfTheRegistry() }) as never);
+
+      const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+      expect(out.structuredContent?.buildError).toBeUndefined();
+      const integrity = integrityOf("@fixture-ns/lantern-notes-agent", "0.1.0");
+
+      expect(await listed()).toEqual([]);
+      expect(await admit("@fixture-ns/lantern-notes-agent", "0.1.0")).toHaveProperty("refusal");
+
+      expect((await decide(rowOf(out), "approve", admin)).error).toBeUndefined();
+
+      expect(await listed()).toEqual([["@fixture-ns/lantern-notes-agent", "0.1.0"]]);
+      expect(await admit("@fixture-ns/lantern-notes-agent", "0.1.0")).toEqual({ checkedIntegrity: integrity });
+      expect(
+        await instanceLocalRegistry({
+          packageName: "@fixture-ns/lantern-notes-agent", version: "0.1.0", integrity, registryUrl: state.registryUrl,
+        }),
+      ).toEqual({ host: new URL(state.registryUrl).host, scope: "@fixture-ns", publishedByThisInstance: true });
+    });
+
     it("on the own registry's host: the direct installer no longer skips the record, as the listing does not", async () => {
       await propose(proposal("pending-notes-agent", "0.1.0"), author);
       privateDestinationAt(() => state.registryUrl);
@@ -884,9 +919,12 @@ describe("agent creation: built in a private folder, published under `proposed`,
         hasApprovalGates: false,
       },
       registryConfig() as never,
+      { checkPackageDir: (await import("../mcp/own-registry-publish-record")).ownRegistryRecordRefusal },
     );
 
     expect(result.published).toBe(true);
+    // The package a template publish builds names no license, so it is never recorded.
+    expect(result.checkRefusal).toMatchObject({ code: "license_refused" });
     const { createHash } = await import("node:crypto");
     const received = Buffer.from(registry.tarballs.get("@fixture-ns/lantern-courier-agent-1.2.0.tgz")!, "base64");
     expect(result.integrity).toBe(`sha512-${createHash("sha512").update(received).digest("base64")}`);

@@ -332,6 +332,8 @@ export type PublishAgentPackageResult = {
   alreadyPublished: boolean;
   /** cinatra#6316: the sha512 SRI of the tarball this call published (absent when nothing was published). */
   integrity?: string;
+  /** cinatra#6400: the refusal of `checkPackageDir` over the files sent, or null when they passed (absent without a check). */
+  checkRefusal?: { code: string; error: string } | null;
 };
 
 type RegistryPackument = {
@@ -442,6 +444,10 @@ export async function isVersionPublished(
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
+  options: {
+    /** cinatra#6400 — run over the exact package folder that is packed, before the registry write; a throw counts as a refusal. Its answer does not stop the publish. */
+    checkPackageDir?: (packageDir: string) => Promise<{ code: string; error: string } | null>;
+  } = {},
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
   const packageFiles = buildAgentPackageFiles(input, resolvedConfig);
@@ -473,6 +479,15 @@ export async function publishAgentPackage(
 
     // pacote.tarball() on a local dir requires Arborist in v21+ — use `tar` directly.
     // npm tarballs require all paths prefixed with "package/".
+    let checkRefusal: { code: string; error: string } | null | undefined;
+    if (options.checkPackageDir) {
+      try {
+        checkRefusal = await options.checkPackageDir(tempDir);
+      } catch (checkErr) {
+        checkRefusal = { code: "package_check_failed", error: `the package could not be checked: ${checkErr instanceof Error ? checkErr.message : String(checkErr)}` };
+      }
+    }
+
     const entries = await readdir(tempDir);
     const tarballData: Buffer = await new Promise<Buffer>((resolve, reject) => {
       const chunks: Buffer[] = [];
@@ -527,6 +542,7 @@ export async function publishAgentPackage(
       alreadyPublished: false,
       // cinatra#6400 — the sha512 of the exact tarball sent, for the publish record.
       integrity: tarballIntegrity,
+      ...(checkRefusal !== undefined ? { checkRefusal } : {}),
     };
   } catch (error) {
     const message = error instanceof Error ? redactToken(error.message, resolvedConfig.token) : "Verdaccio publish failed.";

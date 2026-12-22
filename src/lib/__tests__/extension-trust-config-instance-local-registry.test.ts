@@ -15,6 +15,9 @@ const state = vi.hoisted(() => ({
   deploymentThrows: false,
   publicRegistryUrl: "https://registry.cinatra.ai",
   privateUrl: null as string | null,
+  // The address stored with the destination's credential; undefined = the deployment's.
+  storedUrl: undefined as string | null | undefined,
+  storedThrows: false,
   localUrl: "http://verdaccio.local:4873",
   localThrows: false,
   localError: null as Error | null,
@@ -33,6 +36,7 @@ vi.mock("@/lib/deployment-registry-config", () => ({
       publicRegistryUrl: state.publicRegistryUrl,
       privateDestinationConfigured: state.privateUrl !== null,
       privateRegistryUrl: state.privateUrl,
+      privateDestinationId: state.privateUrl !== null ? "dest-acme" : null,
     };
   },
 }));
@@ -41,6 +45,13 @@ vi.mock("@/lib/verdaccio-config", () => ({
     if (state.localError) throw state.localError;
     if (state.localThrows) throw new Error("no registry identity");
     return { registryUrl: state.localUrl, token: null, packageScope: "@ignored" };
+  },
+}));
+vi.mock("@/lib/extension-destinations-store", () => ({
+  readDestinationCredential: async (id: string) => {
+    if (state.storedThrows) throw new Error("destination store unreadable");
+    const url = state.storedUrl === undefined ? state.privateUrl : state.storedUrl;
+    return id === "dest-acme" && url ? { id, registryUrl: url } : null;
   },
 }));
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => state.identity }));
@@ -69,6 +80,8 @@ beforeEach(() => {
   state.deploymentThrows = false;
   state.publicRegistryUrl = "https://registry.cinatra.ai";
   state.privateUrl = null;
+  state.storedUrl = undefined;
+  state.storedThrows = false;
   state.localUrl = "http://verdaccio.local:4873";
   state.localError = null;
   state.localThrows = false;
@@ -220,6 +233,17 @@ describe("isApprovedVersionsRegistry()", () => {
     expect(await isApprovedVersionsRegistry(null)).toBe(false);
     state.privateUrl = "https://registry.cinatra.ai";
     expect(await isApprovedVersionsRegistry("https://registry.cinatra.ai")).toBe(false);
+  });
+
+  it("the private destination's address is the one stored with its credential, as publish and install use it", async () => {
+    state.privateUrl = PRIVATE;
+    state.storedUrl = "https://stored.acme-registry.test";
+    expect(await isApprovedVersionsRegistry("https://stored.acme-registry.test")).toBe(true);
+    expect(await isApprovedVersionsRegistry(PRIVATE)).toBe(false);
+    state.storedUrl = null;
+    expect(await isApprovedVersionsRegistry(PRIVATE)).toBe(false);
+    state.storedThrows = true;
+    await expect(isApprovedVersionsRegistry(PRIVATE)).rejects.toThrow(/destination store unreadable/);
   });
 
   it("an instance without a registry of its own still covers its private destination", async () => {
