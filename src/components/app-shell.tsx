@@ -434,6 +434,12 @@ export function bypassesAppShellForPathname(pathname: string): boolean {
     // nonsense. It is NOT public — the bypass is presentation only; the island's
     // own session + per-row access checks are what authorize it.
     pathname === "/lifecycle/review-island" ||
+    // cinatra#4731. The theme builder's PREVIEW FRAME is the design fixtures
+    // page as a same-origin document inside the appearance screen, which paints
+    // the draft palette into it. A sidebar inside that frame would be a second
+    // app inside the first. NOT public: the page carries its own
+    // requireAdminSession gate, and the bypass is presentation only.
+    pathname === "/configuration/appearance/preview" ||
     // OWNER RULING 2026-08-13 — the widget sign-in popup shows the sign-in form
     // and nothing else. A sidebar, a breadcrumb bar and a notifications bell
     // inside a login window are chrome for an app the person is not in yet, and
