@@ -58,7 +58,6 @@
     "./lifecycle-target-resolver": "./src/lifecycle-target-resolver.ts",
     "./extension-resource-identity": "./src/extension-resource-identity.ts",
     "./mcp-module": "./src/mcp/module.ts",
-    "./components/publish-destination-picker": "./src/components/publish-destination-picker.tsx",
     "./components/license-warning-dialog": "./src/components/license-warning-dialog.tsx"
   },
   "scripts": {
