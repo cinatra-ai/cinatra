@@ -397,7 +397,7 @@ describe("cinatra#6400: an agent version agent_registry_publish sends to the own
   it("agent_registry_publish: a member's call publishes nothing and records nothing", async () => {
     const out = await publish(false);
 
-    expect(out.error).toMatch(/admin/);
+    expect(out.error).toContain("admin");
     expect(agentPublisher.publishAgentPackage).not.toHaveBeenCalled();
     expect(state.metadata.size).toBe(0);
   });
