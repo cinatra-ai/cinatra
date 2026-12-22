@@ -166,6 +166,36 @@ describe("cinatra#6415 — stage 1's review requirements for this stage", () => 
     expect(check(doc)).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "later" inside node "use_child" is a component of a kind an optional step cannot hold/);
   });
 
+  it("S3: a template node (it only renders text from its inputs) is a known kind inside an optional step", () => {
+    const doc = copy(FIXTURE.authored);
+    const child = refsOf(doc)["child-6415"]!;
+    (child.$referenced_components as Record<string, Node>).render = {
+      component_type: "PluginTemplateNode", id: "render", name: "render", template: "{{ site }}",
+      inputs: [{ title: "site", type: "string" }], outputs: [{ title: "text", type: "string" }],
+    };
+    (child.nodes as unknown[]).push({ $component_ref: "render" });
+    expect(check(doc)).toBe("ok");
+    expect(OPTIONAL_STEP_INNER_KINDS.has("PluginTemplateNode")).toBe(true);
+  });
+
+  it("S4: the built-in web search is a read for an optional model step; the other built-in tools are not", async () => {
+    const withTools = (tools: string[]) => {
+      const doc = copy(FIXTURE.authored);
+      ((refsOf(doc).read_site!.metadata as { cinatra: Record<string, unknown> }).cinatra).tools = tools;
+      return doc;
+    };
+    const judged = async (doc: Doc) => {
+      const res = checkOptionalSteps(doc, await readOptionalStepToolReadingsFor(doc));
+      return res.ok ? "ok" : res.error;
+    };
+    expect(await judged(withTools(["web_search"]))).toBe("ok");
+    for (const tool of ["shell", "container_skills", "sandbox_execution", "web_search_preview", "made_up_search"]) {
+      expect(await judged(withTools([tool])), tool).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "read_site" names a tool that core does not classify as a read/);
+    }
+    // A write the inventory classifies stays a write beside the web search.
+    expect(await judged(withTools(["web_search", "objects_save"]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "read_site" names a tool that core does not classify as a read/);
+  });
+
   it("S4: a connector's tool that its registration declares a read step is a read; any other declaration is not", async () => {
     const withTool = (tool: string) => {
       const doc = copy(FIXTURE.authored);
