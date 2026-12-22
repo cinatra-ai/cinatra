@@ -921,6 +921,73 @@ export function findPublishingAncestor(document: unknown, stepId: string): Publi
   return { kind: "resolved", nodeId };
 }
 
+export type OptionalDeclarationReading =
+  | { kind: "none" }
+  | { kind: "declared"; nodeId: string | null; own: boolean };
+
+/**
+ * cinatra#6415 (the publish road's own refusal of an optional step that acts outward): whether the ApiNode step with
+ * the given id declares `metadata.cinatra.optional`, or sits inside a node that does, anywhere under a top-level node
+ * of the flow document. Only the key is read, whatever its value (the compile judges the declaration itself,
+ * checkOptionalSteps): the publish road refuses an outward step on the word "optional" alone, so a malformed
+ * declaration cannot take the step off it. The walk is the one of `findPublishingAncestor` (the top-level nodes, then
+ * `$referenced_components`, `subflow`, `subflows`, `nodes`, `start_node` and a catch node's `flow`; a
+ * `$component_ref` resolves to the innermost enclosing `$referenced_components` that holds its key), with the path
+ * kept: a node reached on more than one path is read once for each answer, so a step that two nodes hold is declared
+ * when either path is. `nodeId` is the id of the outermost declaring node on the path that was read first; `own` is
+ * true when that node is the step itself. A step the walk does not reach reads as `none`.
+ */
+export function findOptionalDeclarationOnPath(document: unknown, stepId: string): OptionalDeclarationReading {
+  if (!isPlainObject(document) || typeof stepId !== "string" || stepId === "") return { kind: "none" };
+  const rootRefs = isPlainObject(document.$referenced_components) ? document.$referenced_components : {};
+  const declares = (node: Record<string, unknown>): boolean => {
+    const metadata = isPlainObject(node.metadata) ? node.metadata : null;
+    const cinatra = metadata && isPlainObject(metadata.cinatra) ? metadata.cinatra : null;
+    return cinatra !== null && Object.prototype.hasOwnProperty.call(cinatra, "optional");
+  };
+  type Above = { node: Record<string, unknown>; id: string | null } | null;
+  const stack: Array<[unknown, Array<Record<string, unknown>>, Above]> = [];
+  for (const entry of Array.isArray(document.nodes) ? document.nodes : []) {
+    const ref = resolveComponentRef(entry);
+    if (ref !== null && Object.prototype.hasOwnProperty.call(rootRefs, ref)) stack.push([rootRefs[ref], [rootRefs], null]);
+  }
+  // A node is read once without and once with a declaring node above it: the answer differs, the children are the same.
+  const seen = new Map<unknown, Set<boolean>>();
+  while (stack.length > 0) {
+    const [value, scopes, above] = stack.pop()!;
+    if (!isPlainObject(value)) continue;
+    const ref = resolveComponentRef(value);
+    if (ref !== null) {
+      for (let i = scopes.length - 1; i >= 0; i--) {
+        if (Object.prototype.hasOwnProperty.call(scopes[i], ref)) {
+          stack.push([scopes[i]![ref], scopes.slice(0, i + 1), above]);
+          break;
+        }
+      }
+      continue;
+    }
+    const flag = above !== null;
+    const read = seen.get(value) ?? new Set<boolean>();
+    if (read.has(flag)) continue;
+    read.add(flag);
+    seen.set(value, read);
+    const here: Above = above ?? (declares(value) ? { node: value, id: typeof value.id === "string" ? value.id : null } : null);
+    if (value.component_type === "ApiNode" && value.id === stepId && here !== null) {
+      return { kind: "declared", nodeId: here.id, own: here.node === value };
+    }
+    const refs = value.$referenced_components;
+    const inner = isPlainObject(refs) ? [...scopes, refs] : scopes;
+    if (isPlainObject(refs)) for (const child of Object.values(refs)) stack.push([child, inner, here]);
+    for (const key of ["subflow", "start_node"]) stack.push([value[key], inner, here]);
+    if (value.component_type === "PluginCatchExceptionNode") stack.push([value.flow, inner, here]);
+    for (const key of ["subflows", "nodes"]) {
+      const list = value[key];
+      if (Array.isArray(list)) for (const child of list) stack.push([child, inner, here]);
+    }
+  }
+  return { kind: "none" };
+}
+
 function scanForStepToolDeclarations(
   parsed: Record<string, unknown>,
 ): ReviewFinding[] {
@@ -2643,7 +2710,8 @@ function scanEnvironmentPlaceholders(
  *                            tool step (its work is not in this flow); a model step
  *                            without a valid tool list, or listing a tool that is
  *                            outward (OUTWARD_EFFECT_TOOL_NAMES), reads as a write
- *                            or is not classified as a read by core's inventory; a
+ *                            or is not classified as a read by core's inventory (the
+ *                            built-in web search counts as a read: BUILTIN_READ_TOOLS); a
  *                            passthrough step whose tool cannot be read, is outward,
  *                            reads as a write or is not classified as a read by the
  *                            passthrough route; any other call that is not a GET;
@@ -2753,7 +2821,7 @@ export async function readOptionalStepToolReadingsFor(document: unknown): Promis
   }
   return {
     outwardToolNames: OUTWARD_EFFECT_TOOL_NAMES,
-    modelToolAction: (tool) => lookupPrimitiveClassification(tool)?.action,
+    modelToolAction: (tool) => lookupPrimitiveClassification(tool)?.action ?? (BUILTIN_READ_TOOLS.has(tool) ? "read" : undefined),
     passthroughToolAction: (tool) =>
       Object.hasOwn(PASSTHROUGH_TOOL_CLASSIFICATIONS, tool)
         ? PASSTHROUGH_TOOL_CLASSIFICATIONS[tool]?.action
@@ -2782,16 +2850,25 @@ function passthroughToolsOf(document: unknown): Set<string> {
 
 /** The actions of a tool that only reads. */
 const READ_ACTIONS: ReadonlySet<string> = new Set(["read", "list"]);
+/**
+ * The built-in tool kinds a model step may name (STEP_BUILTIN_TOOL_TYPES, packages/llm/src/index.ts) that only read.
+ * Core's inventory classifies primitives of the tool server, not these (cinatra#6415): the provider's web search reads
+ * pages and writes nothing, so it is read as a read, after the inventory. The others (shell, container_skills and
+ * sandbox_execution) run code or touch files and stay unclassified, so an optional step cannot name them.
+ */
+const BUILTIN_READ_TOOLS: ReadonlySet<string> = new Set(["web_search"]);
 /** Component kinds whose work this flow does not show (an agent and its tools, a tool step): never proven read-only. */
 const UNREADABLE_KINDS: ReadonlySet<string> = new Set(["AgentNode", "ToolNode", "ManagerWorkers", "Swarm"]);
 /**
  * The component kinds an optional step may hold (cinatra#6415): any other kind is refused, never judged by a deny
  * list. A catch node is the loader's own wrapping of a declared step inside it (an authored one is refused by
- * OAS-RUNTIME-018). The loader holds the same set (_OPTIONAL_INNER_KINDS in docker/wayflow/agent_loader.py).
+ * OAS-RUNTIME-018). A template node only renders text from its inputs and writes nothing, so a step may hold one (the
+ * embedded web scrape copy's schema steps are such nodes). The loader holds the same set (_OPTIONAL_INNER_KINDS in
+ * docker/wayflow/agent_loader.py).
  */
 export const OPTIONAL_STEP_INNER_KINDS: ReadonlySet<string> = new Set([
   "Flow", "StartNode", "EndNode", "ApiNode", "FlowNode", "MapNode", "ParallelFlowNode", "BranchingNode",
-  "ControlFlowEdge", "DataFlowEdge", "PluginCatchExceptionNode",
+  "ControlFlowEdge", "DataFlowEdge", "PluginCatchExceptionNode", "PluginTemplateNode",
 ]);
 /** The url a model step writes: the bridge route in its one exact form (the publishing-call check's reading). */
 const LLM_BRIDGE_WRITTEN_URL = "{{CINATRA_BASE_URL}}/api/llm-bridge";
