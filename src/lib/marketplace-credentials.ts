@@ -177,6 +177,31 @@ export function hasConsumerOrVendorMarketplaceToken(identity: InstanceIdentity |
 }
 
 /**
+ * {@link resolveConsumerOrVendorMarketplaceToken}, but `undefined` instead of
+ * {@link VendorCredentialsMissingError} when no bearer is available (and when
+ * the attachment is corrupted). Crypto and other unexpected errors still
+ * propagate.
+ *
+ * This is the reader for the instance's OWN vendor and submission steps: the
+ * My extension submissions page, withdraw, vendor register / status / profile
+ * visibility / registry-token rotation, and the CLI submit route (cinatra#6600).
+ * An attached instance therefore uses its stored marketplace login when
+ * `MARKETPLACE_INSTANCE_TOKEN` is not set; an env token still wins.
+ */
+export function resolveConsumerOrVendorMarketplaceTokenOrUndefined(
+  identity: InstanceIdentity | null,
+): string | undefined {
+  try {
+    return resolveConsumerOrVendorMarketplaceToken(identity);
+  } catch (err) {
+    if (err instanceof VendorCredentialsMissingError) {
+      return undefined;
+    }
+    throw err;
+  }
+}
+
+/**
  * Non-secret label of WHICH credential source {@link resolveConsumerOrVendorMarketplaceToken}
  * would draw from, given `identity`. Mirrors the resolver's resolution order
  * exactly but NEVER decrypts or returns any token value — it is a pure

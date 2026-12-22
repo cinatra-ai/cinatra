@@ -33,8 +33,9 @@ import type {
 // list-admin/approve/reject must not read the consumer/instance token):
 //   • extension-submission MODERATION         → `resolveMarketplaceAdminToken()`
 //     (`MARKETPLACE_ADMIN_TOKEN`) — #1224, same credential as vendor-app moderation.
-//   • my submissions (self)                    → `MARKETPLACE_INSTANCE_TOKEN`
-//     (the self drill-down page's local instance-token read).
+//   • my submissions (self)                    → `resolveConsumerOrVendorMarketplaceToken`
+//     (env override → consumer attachment → legacy vendor token; the same
+//     reader as the self drill-down page and withdraw, cinatra#6600).
 //   • vendor-application moderation           → `resolveMarketplaceAdminToken()`
 //     (`MARKETPLACE_ADMIN_TOKEN`).
 //   • my vendor-application status            → `resolveConsumerOrVendorMarketplaceToken`
@@ -70,12 +71,17 @@ export const REMOTE_COUNT_CAP = 9;
 // --- Credential presence (no network) --------------------------------------
 
 /** Instance token — the consumer/self bearer used by the my-submissions (self)
- *  surface and withdraw (a direct `MARKETPLACE_INSTANCE_TOKEN` env read). The
- *  extension-submission MODERATION queue moved to the ADMIN token in #1224, so
- *  this is no longer the moderation credential. */
+ *  surface and withdraw. `MARKETPLACE_INSTANCE_TOKEN` when set, else the stored
+ *  marketplace login of an attached instance through {@link resolveVendorToken}
+ *  (cinatra#6600), so it never throws. The extension-submission
+ *  MODERATION queue moved to the ADMIN token in #1224, so this is no longer the
+ *  moderation credential. */
 export function resolveInstanceToken(): string | undefined {
-  const t = process.env.MARKETPLACE_INSTANCE_TOKEN;
-  return t && t.length > 0 ? t : undefined;
+  // The env token is read here first, as before; the resolver reads it first
+  // too, so the order is the resolver's own.
+  const envToken = process.env.MARKETPLACE_INSTANCE_TOKEN?.trim();
+  if (envToken) return envToken;
+  return resolveVendorToken();
 }
 
 export function hasInstanceToken(): boolean {
