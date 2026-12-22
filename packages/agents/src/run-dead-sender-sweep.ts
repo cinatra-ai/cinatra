@@ -12,7 +12,7 @@ import { createWayflowFetch, resolveWayflowUrl } from "./wayflow-url";
 // cinatra#5983 — THE DEAD-SENDER SWEEP: a run whose sender died does not stay `running` for ever.
 // ---------------------------------------------------------------------------
 //
-// The publish card's Allow and the ordinary approve move the run `pending_approval → running` (the fence, which starts
+// The publish card's Allow, the ordinary approve (Continue) and the resume tool move the run `pending_approval → running` (the fence, which starts
 // the sender's alive time) and then send the person's answer to the flow runtime; their keeper renews the alive time
 // every 100 seconds while the sender lives (run-pause-claim.ts keepSenderAlive). Every status change clears the time,
 // and a fence of a road that keeps none clears it too, so the time always belongs to the send the run holds now.
