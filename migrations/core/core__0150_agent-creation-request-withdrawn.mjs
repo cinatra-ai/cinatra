@@ -1,4 +1,4 @@
-// core__0148 — an agent proposal can be withdrawn by its author (cinatra#6427).
+// core__0150 — an agent proposal can be withdrawn by its author (cinatra#6427).
 // The status check of `agent_creation_request` takes the new final status
 // `withdrawn`.
 //
@@ -21,7 +21,7 @@
 // withdrawn are kept as they are (nothing is rewritten or deleted) and new
 // writes are held to the old five statuses again.
 //
-// SEQ 0148: 0146 is the highest sequence on main (2026-12-22) and 0147 is taken by another open change; the ledger allows a gap.
+// SEQ 0150: 0149 is the highest sequence on main (2026-12-22); the number follows it (the gate asks for a sequence above the highest shipped one).
 
 export const AGENT_CREATION_REQUEST_TABLE = "agent_creation_request";
 export const STATUS_CHECK = "acr_status_chk";
