@@ -733,7 +733,7 @@ async function runInstallPipelineCore(
     // where the deployment's host allowlist is the only origin answer).
     ...(operatorSuppliedOrigin ? { operatorSuppliedOrigin: true } : {}),
     trustedActivationHosts: (deps.trustedActivationHosts ?? trustedActivationHosts)(),
-    instanceLocalRegistry: await (deps.instanceLocalRegistry ?? instanceLocalRegistry)({ packageName: input.packageName, version: resolvedVersion, integrity }), // cinatra#6316
+    instanceLocalRegistry: await (deps.instanceLocalRegistry ?? instanceLocalRegistry)({ packageName: input.packageName, version: resolvedVersion, integrity, registryUrl }), // cinatra#6316, #6400
     allowMarketplaceBootstrapTrust: (
       deps.allowMarketplaceBootstrapTrust ?? allowMarketplaceBootstrapTrust
     )(),
