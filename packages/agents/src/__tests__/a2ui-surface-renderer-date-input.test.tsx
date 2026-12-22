@@ -15,6 +15,7 @@
 // red-first-pin: a box ticked once the surface is disabled
 import { createElement, type ComponentType } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { A2UI_BASIC_CATALOG_ID } from "@cinatra-ai/agent-ui-protocol";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { a2uiFieldProblem } from "@cinatra-ai/agent-ui-protocol/surface-reader";
 import type * as Renderer from "../a2ui-surface-renderer";
@@ -34,15 +35,15 @@ async function load(): Promise<Partial<typeof Renderer>> {
 
 type Any = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const SID = "run-6:form";
-const frame = (kind: string, body: Any): Any => ({ kind, surfaceId: SID, message: { version: "v0.9", [kind]: { surfaceId: SID, ...body } } });
-const create = () => frame("createSurface", { catalogId: "cinatra-default" });
+const frame = (kind: string, body: Any): Any => ({ kind, surfaceId: SID, message: { version: "1.0", [kind]: { surfaceId: SID, ...body } } });
+const create = () => frame("createSurface", { catalogId: A2UI_BASIC_CATALOG_ID });
 const comps = (list: Any[]) => frame("updateComponents", { components: list });
 const data = (value: Any) => frame("updateDataModel", { path: "/", value });
 
 const components = (day: Any = {}): Any[] => [
   { id: "root", component: "Column", children: ["name", "day", "go"] },
-  { id: "name", component: "TextField", label: "Zorbel name", value: { path: "/form/name" } },
-  { id: "day", component: "DateTimeInput", label: "Zorbel day", enableDate: true, value: { path: "/form/day" }, ...day },
+  { id: "name", component: "TextField", label: "Zorbel name", value: { "@path": "/form/name" } },
+  { id: "day", component: "DateTimeInput", label: "Zorbel day", enableDate: true, value: { "@path": "/form/day" }, ...day },
   { id: "go", component: "Button", child: "go-label", variant: "primary", action: { event: { name: "send", context: {} } } },
   { id: "go-label", component: "Text", text: "Send" },
 ];
@@ -141,8 +142,8 @@ describe("the date input is drawn with the product's date picker, named by its l
 
 describe("a date's problem holds the submit and is shown under the input", () => {
   it("a required date: the submit is held while it is empty and released by a pick", async () => {
-    const required = [{ condition: { call: "required", args: { value: { path: "/form/day" } } }, message: "Pick a day." }];
-    await draw(framesOf(formData(""), components({ checks: required })));
+    const required = [{ condition: { "@call": "required", args: { value: { "@path": "/form/day" } } }, message: "Pick a day." }];
+    await draw(framesOf(formData(""), components({ "@checks": required })));
     expect(sendButton().hasAttribute("disabled")).toBe(true);
     expect(screen.queryByText("Pick a day.")).toBeNull();
     // An empty value opens the calendar on today's month: pick its first day.
@@ -153,7 +154,7 @@ describe("a date's problem holds the submit and is shown under the input", () =>
 
   it("each input is judged exactly once per render, per field, the date input with its current day", async () => {
     const buttons = Array.from({ length: 10 }, (_, i) => i);
-    const list = components({ checks: [{ condition: { call: "required", args: { value: { path: "/form/day" } } }, message: "Pick a day." }] });
+    const list = components({ "@checks": [{ condition: { "@call": "required", args: { value: { "@path": "/form/day" } } }, message: "Pick a day." }] });
     list[0]!.children.push(...buttons.map((i) => `b${i}`));
     list.push(...buttons.flatMap((i) => [{ id: `b${i}`, component: "Button", child: `b${i}-label`, action: { event: { name: `send-${i}`, context: {} } } }, { id: `b${i}-label`, component: "Text", text: `Send ${i}` }]));
     await draw(framesOf(formData(), list));
@@ -175,7 +176,7 @@ describe("a date's problem holds the submit and is shown under the input", () =>
   });
 
   it("a day outside the range holds the submit and shows the range's problem", async () => {
-    const { onAction } = await draw(framesOf({ ...formData(), last: "2026-03-25" }, components({ min: "2026-03-02", max: { path: "/last" } })));
+    const { onAction } = await draw(framesOf({ ...formData(), last: "2026-03-25" }, components({ min: "2026-03-02", max: { "@path": "/last" } })));
     await pick("2026-03-01");
     expect(screen.getByText("Pick a date on or after 2026-03-02.")).toBeTruthy();
     expect(sendButton().hasAttribute("disabled")).toBe(true);
@@ -208,7 +209,7 @@ describe("a picked day is kept as every input's value is", () => {
   });
 });
 
-const REQUIRED_DAY = { checks: [{ condition: { call: "required", args: { value: { path: "/form/day" } } }, message: "Pick a day." }] };
+const REQUIRED_DAY = { "@checks": [{ condition: { "@call": "required", args: { value: { "@path": "/form/day" } } }, message: "Pick a day." }] };
 const clearButton = () => screen.queryByRole("button", { name: "Clear Zorbel day" });
 
 describe("an optional date can be cleared", () => {
@@ -292,8 +293,8 @@ describe("a surface disabled after it was drawn takes no value", () => {
     create(),
     comps([
       { id: "root", component: "Column", children: ["name", "keep", "go"] },
-      { id: "name", component: "TextField", label: "Zorbel name", value: { path: "/form/name" } },
-      { id: "keep", component: "CheckBox", label: "Keep the plinth", value: { path: "/form/keep" } },
+      { id: "name", component: "TextField", label: "Zorbel name", value: { "@path": "/form/name" } },
+      { id: "keep", component: "CheckBox", label: "Keep the plinth", value: { "@path": "/form/keep" } },
       { id: "go", component: "Button", child: "go-label", variant: "primary", action: { event: { name: "send", context: {} } } },
       { id: "go-label", component: "Text", text: "Send" },
     ]),

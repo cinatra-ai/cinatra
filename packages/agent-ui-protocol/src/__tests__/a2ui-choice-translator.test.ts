@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { A2UiMessage, ChoicePickerComponent, ComponentDefinition } from "../a2ui-messages";
 import type { ChoiceGateInput } from "../a2ui-choice-translator";
-import { installedUpstreamFolder } from "./upstream-spec-support";
+import { installedUpstreamFolder, specSchemaDir, upstreamMessageProblems } from "./upstream-spec-support";
 
 // The module is loaded inside the tests so that this file still loads where
 // the module does not exist yet.
@@ -60,15 +60,15 @@ describe("translateChoiceGateToA2Ui", () => {
     expect(picker).toMatchObject({
       variant: "multipleSelection",
       options: [
-        { label: { path: "/rows/0/title" }, value: "q-1" },
-        { label: { path: "/rows/1/title" }, value: "q-2" },
-        { label: { path: "/rows/2/title" }, value: "q-3" },
+        { label: { "@path": "/rows/0/title" }, value: "q-1" },
+        { label: { "@path": "/rows/1/title" }, value: "q-2" },
+        { label: { "@path": "/rows/2/title" }, value: "q-3" },
       ],
-      value: { path: "/selected" },
+      value: { "@path": "/selected" },
     });
-    expect(byId("root")?.children).toEqual(["question", picker?.id, "submit-btn"]);
-    expect(byId("submit-btn")?.action).toEqual({
-      event: { name: "evt-go", context: { selected: { path: "/selected" }, rows: { path: "/rows" } } },
+    expect(byId("root")?.children).toEqual(["question", picker?.id, "submit_btn"]);
+    expect(byId("submit_btn")?.action).toEqual({
+      event: { name: "evt-go", context: { selected: { "@path": "/selected" }, rows: { "@path": "/rows" } } },
     });
     expect(data).toMatchObject({ rows, selected: [], minSelected: 2, selection: "several" });
   });
@@ -77,7 +77,7 @@ describe("translateChoiceGateToA2Ui", () => {
     const { components, data } = await run({ ...base, selection: "one", minSelected: 1 });
     const picker = components.find((c) => c.component === "ChoicePicker");
     expect(picker?.variant).toBe("mutuallyExclusive");
-    expect((picker?.options as { label: unknown }[])[1]?.label).toEqual({ path: "/rows/1/title" });
+    expect((picker?.options as { label: unknown }[])[1]?.label).toEqual({ "@path": "/rows/1/title" });
     expect(data).toMatchObject({ rows, minSelected: 1, selection: "one" });
   });
 
@@ -131,8 +131,8 @@ describe("translateChoiceGateToA2Ui", () => {
     const button = translate({ ...typed, submitAction: plain })[1] as {
       updateComponents: { components: ComponentDefinition[] };
     };
-    expect(button.updateComponents.components.find((c) => c.id === "submit-btn")?.action).toEqual({
-      event: { name: "evt-go", context: { selected: { path: "/selected" }, rows: { path: "/rows" } } },
+    expect(button.updateComponents.components.find((c) => c.id === "submit_btn")?.action).toEqual({
+      event: { name: "evt-go", context: { selected: { "@path": "/selected" }, rows: { "@path": "/rows" } } },
     });
   });
 
@@ -140,7 +140,7 @@ describe("translateChoiceGateToA2Ui", () => {
     if (Array.isArray(node)) node.forEach((item) => emittedPaths(item, out));
     else if (node && typeof node === "object") {
       for (const [k, v] of Object.entries(node)) {
-        if (k === "path" && typeof v === "string") out.push(v);
+        if (k === "@path" && typeof v === "string") out.push(v);
         else emittedPaths(v, out);
       }
     }
@@ -214,7 +214,7 @@ describe("translateChoiceGateToA2Ui", () => {
     ]) {
       const { components, data } = await run(input);
       expect(data, JSON.stringify(input)).toEqual({ selection: input.selection, read: input.read, rows: [] });
-      expect(components.some((c) => c.id === "submit-btn" || c.component === "ChoicePicker")).toBe(false);
+      expect(components.some((c) => c.id === "submit_btn" || c.component === "ChoicePicker")).toBe(false);
     }
   });
 
@@ -236,7 +236,7 @@ describe("translateChoiceGateToA2Ui", () => {
 
   // Walk the known message structure. Structural positions are not text values:
   // the envelope (version, surfaceId, catalogId), a component's own id, type
-  // name, child ids and style variant, and data-model bindings ({ path }).
+  // name, child ids and style variant, and data-model bindings ({ "@path": path }).
   // Every other string, at any depth, is a text value.
   const COMPONENT_STRUCTURE = new Set(["id", "component", "child", "children", "variant"]);
   function collect(node: unknown, out: string[]): void {
@@ -244,7 +244,7 @@ describe("translateChoiceGateToA2Ui", () => {
     else if (Array.isArray(node)) node.forEach((item) => collect(item, out));
     else if (node && typeof node === "object") {
       const keys = Object.keys(node);
-      if (keys.length === 1 && keys[0] === "path") return;
+      if (keys.length === 1 && keys[0] === "@path") return;
       Object.values(node).forEach((v) => collect(v, out));
     }
   }
@@ -332,17 +332,18 @@ describe("translateChoiceGateToA2Ui", () => {
   });
 });
 
-// The ChoicePicker of the installed spec 0.9 basic catalog: the property names
-// and required names of its allOf parts (common types and the catalog's own).
+// The ChoicePicker of the installed basic catalog of the spec the copy states:
+// the property names and required names of the component envelope and of its
+// allOf parts (common types and the catalog's own).
 type SchemaPart = { $ref?: string; properties?: Record<string, { enum?: string[] }>; required?: string[] };
 function choicePickerSchema(folder: string) {
-  const dir = path.join(folder, "src", "v0_9", "schemas");
+  const dir = specSchemaDir(folder);
   const read = (f: string) => JSON.parse(readFileSync(path.join(dir, f), "utf8"));
   const catalog = read("catalogs/basic/catalog.json");
   const common = read("common_types.json");
   const props: Record<string, { enum?: string[] }> = {};
   const required: string[] = [];
-  for (const part of catalog.components.ChoicePicker.allOf as SchemaPart[]) {
+  for (const part of [{ $ref: "common_types.json#/$defs/ComponentCommon" }, ...(catalog.components.ChoicePicker.allOf as SchemaPart[])]) {
     const ref = part.$ref;
     const def: SchemaPart = ref
       ? ref.startsWith("#/$defs/")
@@ -355,9 +356,9 @@ function choicePickerSchema(folder: string) {
   return { props, required };
 }
 // Left out of the type on purpose (see a2ui-messages.ts): no translator emits them.
-const NOT_MODELLED = ["accessibility", "checks"];
+const NOT_MODELLED = ["@catalogId", "@accessibility", "@metadata"];
 
-describe("ChoicePicker against the installed spec 0.9 schema", () => {
+describe("ChoicePicker against the installed schema of the spec the copy states", () => {
   const folder = installedUpstreamFolder(import.meta.url);
   const need = (ctx: { skip: (note: string) => void }) => {
     if (!folder) {
@@ -375,7 +376,7 @@ describe("ChoicePicker against the installed spec 0.9 schema", () => {
     const block = source.slice(start);
     const body = block.slice(block.indexOf("{") + 1, block.indexOf("\n};"));
     expect(body).not.toMatch(/\[\s*\w+\s*:\s*string\s*\]/);
-    const typeProps = [...body.matchAll(/^ {2}(\w+)\??:/gm)].map((m) => m[1]!);
+    const typeProps = [...body.matchAll(/^ {2}(\w+|"@\w+")\??:/gm)].map((m) => m[1]!.replace(/"/g, ""));
     expect([...typeProps].sort()).toEqual(Object.keys(props).filter((k) => !NOT_MODELLED.includes(k)).sort());
     for (const k of NOT_MODELLED) expect(Object.keys(props)).toContain(k);
     expect(body).toContain(`variant?: ${props.variant!.enum!.map((v) => JSON.stringify(v)).join(" | ")};`);
@@ -384,8 +385,8 @@ describe("ChoicePicker against the installed spec 0.9 schema", () => {
       id: "c",
       component: "ChoicePicker",
       options: [],
-      value: { path: "/selected" },
-      // @ts-expect-error -- `child` is not a ChoicePicker property in spec 0.9
+      value: { "@path": "/selected" },
+      // @ts-expect-error -- `child` is not a ChoicePicker property of the spec
       child: "x",
     };
     // The closed alias still fits the open components list of a message.
@@ -409,37 +410,14 @@ describe("ChoicePicker against the installed spec 0.9 schema", () => {
       for (const option of picker.options as Record<string, unknown>[]) {
         expect(Object.keys(option).sort()).toEqual(["label", "value"]);
         expect(typeof option.value).toBe("string");
-        expect(Object.keys(option.label as object)).toEqual(["path"]);
+        expect(Object.keys(option.label as object)).toEqual(["@path"]);
       }
-      expect(picker.value).toEqual({ path: "/selected" });
+      expect(picker.value).toEqual({ "@path": "/selected" });
     }
   });
 
-  it("the whole output of each state matches the installed message, component and action schemas key by key", async (ctx) => {
+  it("the whole output of each state is valid under the installed package's own checks of the spec", async (ctx) => {
     need(ctx);
-    const dir = path.join(folder!, "src", "v0_9", "schemas");
-    const read = (f: string) => JSON.parse(readFileSync(path.join(dir, f), "utf8"));
-    const msgs = read("server_to_client.json").$defs;
-    const catalog = read("catalogs/basic/catalog.json");
-    const common = read("common_types.json").$defs;
-    const partsOf = (name: string) => {
-      const props: Record<string, { enum?: string[]; const?: string }> = {};
-      const required: string[] = [];
-      for (const part of catalog.components[name].allOf as SchemaPart[]) {
-        const def: SchemaPart = part.$ref
-          ? part.$ref.startsWith("#/$defs/") ? catalog.$defs[part.$ref.slice(8)] : common[part.$ref.split("#/$defs/")[1]!]
-          : part;
-        Object.assign(props, def.properties ?? {});
-        required.push(...(def.required ?? []));
-      }
-      return { props, required };
-    };
-    const keysWithin = (obj: object, allowed: string[], required: string[], where: string) => {
-      for (const k of Object.keys(obj)) expect(allowed, `${where}: ${k}`).toContain(k);
-      for (const k of required) expect(Object.keys(obj), `${where}: ${k}`).toContain(k);
-    };
-    const isBinding = (v: unknown) =>
-      !!v && typeof v === "object" && Object.keys(v).length === 1 && typeof (v as { path?: unknown }).path === "string";
     const retryAction = { name: "r", label: "R" };
     for (const input of [
       { ...base, selection: "one", minSelected: 1 },
@@ -450,30 +428,9 @@ describe("ChoicePicker against the installed spec 0.9 schema", () => {
     ]) {
       const where = JSON.stringify(input).slice(0, 80);
       const messages = (await loadTranslate())!(input);
-      for (const m of messages) {
-        const kind = Object.keys(m).find((k) => k !== "version")!;
-        const def = msgs[`${kind[0]!.toUpperCase()}${kind.slice(1)}Message`];
-        keysWithin(m, Object.keys(def.properties), def.required, where);
-        expect(m.version).toBe(def.properties.version.const);
-        const inner = def.properties[kind];
-        keysWithin((m as unknown as Record<string, object>)[kind]!, Object.keys(inner.properties), inner.required ?? [], `${where} ${kind}`);
-      }
+      expect(await upstreamMessageProblems(messages), where).toEqual([]);
       const components = (messages[1] as { updateComponents: { components: ComponentDefinition[] } }).updateComponents.components;
       expect(components.some((c) => c.id === "root")).toBe(true);
-      for (const c of components) {
-        const { props, required } = partsOf(c.component);
-        keysWithin(c, Object.keys(props), required, `${where} ${c.id}`);
-        expect(props.component!.const).toBe(c.component);
-        if (typeof c.variant === "string") expect(props.variant!.enum, `${where} ${c.id}`).toContain(c.variant);
-        if (c.component === "Button") {
-          const action = c.action as { event: Record<string, unknown> };
-          expect(Object.keys(action)).toEqual(["event"]);
-          keysWithin(action.event, ["name", "context"], ["name"], `${where} ${c.id} event`);
-          for (const v of Object.values(action.event.context as object)) expect(isBinding(v), `${where} ${c.id}`).toBe(true);
-        }
-        if (c.component === "Column") expect((c.children as unknown[]).every((x) => typeof x === "string")).toBe(true);
-        if (c.component === "Text") expect(typeof c.text === "string" || isBinding(c.text)).toBe(true);
-      }
     }
   });
 });
