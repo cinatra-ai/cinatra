@@ -1,6 +1,7 @@
 import "server-only";
 import { objectTypeRegistry, type ArtifactPackSurfaceEntry } from "@cinatra-ai/objects/registry";
 import { parseSemanticArtifactManifest } from "@cinatra-ai/objects/semantic-manifest";
+import type { ArtifactTemplateVariant } from "@cinatra-ai/objects";
 import {
   resolveClaimWinner,
   claimWinnerProjectionDisposition,
@@ -400,16 +401,55 @@ export async function readInstalledPackDeclaredObjectTypeIds(
   return (await readInstalledPackManifestFields(extension))?.objectTypeIds ?? null;
 }
 
+/** One `form: "file"` template an installed artifact pack declares in its
+ *  manifest (`cinatra.artifact.templates`), with the pack dir it is read from. */
+export type InstalledPackFileTemplateEntry = {
+  id: string;
+  mimeType: string;
+  path: string;
+  default: boolean;
+};
+
+/**
+ * The file templates the installed artifact pack declares (cinatra#6285), and
+ * the pack dir its manifest was read from: the same manifest
+ * `readInstalledPackAcceptedMimeTypes` reads. Only `form: "file"` entries whose
+ * mime the pack also accepts are returned. `null` when no readable
+ * `kind:"artifact"` manifest is found. Reads `package.json` only.
+ */
+export async function readInstalledPackFileTemplateEntries(
+  extension: string,
+): Promise<{ packDir: string; templates: InstalledPackFileTemplateEntry[] } | null> {
+  const fields = await readInstalledPackManifestFields(extension);
+  if (!fields) return null;
+  return {
+    packDir: fields.packDir,
+    templates: fields.templates
+      .filter((t) => t.form === "file" && fields.accepts.includes(t.mimeType))
+      .map((t) => ({ id: t.id, mimeType: t.mimeType, path: t.path, default: t.default === true })),
+  };
+}
+
+type InstalledPackManifestFields = {
+  accepts: string[];
+  objectTypeIds: string[];
+  templates: ArtifactTemplateVariant[];
+  packDir: string;
+};
+
 /** ONE read of the pack manifest yielding every field the callers above need.
  *  Same discovery order as before: SRI-vetted store records first, then the
  *  bundled/in-tree extension dir (dev/verify). Reads `package.json` only. */
 async function readInstalledPackManifestFields(
   extension: string,
-): Promise<{ accepts: string[]; objectTypeIds: string[] } | null> {
+): Promise<InstalledPackManifestFields | null> {
   const { readFile } = await import("node:fs/promises");
   const path = await import("node:path");
 
-  const parseAccepts = (raw: string): { accepts: string[]; objectTypeIds: string[] } | null => {
+  const parseFields = (
+    raw: string,
+    packDir: string,
+  ): InstalledPackManifestFields | null => {
     let pkg: { cinatra?: { kind?: unknown; artifact?: unknown } };
     try {
       pkg = JSON.parse(raw);
@@ -422,6 +462,8 @@ async function readInstalledPackManifestFields(
     return {
       accepts: parsed.manifest.accepts?.file?.mimeTypes ?? [],
       objectTypeIds: (parsed.manifest.objectTypes ?? []).map((c) => c.type),
+      templates: parsed.manifest.templates ?? [],
+      packDir,
     };
   };
 
@@ -436,8 +478,11 @@ async function readInstalledPackManifestFields(
     for (const rec of records) {
       if (rec.packageName !== extension) continue;
       try {
-        const accepts = parseAccepts(await readFile(path.join(rec.storeDir, "package.json"), "utf8"));
-        if (accepts) return accepts;
+        const fields = parseFields(
+          await readFile(path.join(rec.storeDir, "package.json"), "utf8"),
+          rec.storeDir,
+        );
+        if (fields) return fields;
       } catch {
         // next record
       }
@@ -459,8 +504,8 @@ async function readInstalledPackManifestFields(
     ];
     for (const cand of candidates) {
       try {
-        const accepts = parseAccepts(await readFile(cand, "utf8"));
-        if (accepts) return accepts;
+        const fields = parseFields(await readFile(cand, "utf8"), path.dirname(cand));
+        if (fields) return fields;
       } catch {
         // next candidate
       }

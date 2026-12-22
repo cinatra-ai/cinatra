@@ -48,6 +48,7 @@ import { withAttribution, type ExtensionToolAttribution } from "@/lib/extension-
 import {
   ArtifactContentRefusal,
   EXTENSION_ARTIFACT_CONTENT_MAX_BYTES,
+  isExtensionArtifactTextMime,
   readArtifactRepresentationText,
   type ExtensionArtifactContent,
 } from "./artifact-representation-text";
@@ -496,4 +497,113 @@ export async function extensionArtifactContentsRead(
     }
   }
   return { contents };
+}
+
+/** One template of an admitted artifact package, as the template read answers it. */
+export type ExtensionArtifactTemplateEntry = {
+  /** The artifact package that ships the template. */
+  package: string;
+  id: string;
+  mimeType: string;
+  default: boolean;
+  /** The template file's text; `null` with a `reason` when it is not read. */
+  text: string | null;
+  reason?: "not-text" | "outside-package" | "too-large" | "unreadable" | "total-cap";
+};
+
+/** The reads the template list makes; injectable for tests. */
+export type ExtensionArtifactTemplateReads = {
+  readEntries?: (
+    packageName: string,
+  ) => Promise<{
+    packDir: string;
+    templates: { id: string; mimeType: string; path: string; default: boolean }[];
+  } | null>;
+  readFile?: (absolutePath: string) => Promise<Buffer>;
+};
+
+/**
+ * THE TEMPLATES OF THE ADMITTED ARTIFACT PACKAGES (cinatra#6285): the
+ * `form: "file"` templates each artifact package the caller declares as a
+ * dependency ships and names in its manifest (`cinatra.artifact.templates`),
+ * with each file's text. Read-only: it reads the installed package's own files
+ * and writes nothing. The package set is the admission's; core names no
+ * package. Each file must lie inside its package, be of a text form the
+ * package accepts, and fit the content cap; the answer fits the batch cap. Its
+ * path is written relative to the package (`./templates/x.json`); an absolute
+ * path or a `..` segment is refused. A
+ * file that is not read is answered with its reason, never dropped.
+ */
+export async function extensionArtifactTemplatesList(
+  ctx: ExtensionArtifactReadContext,
+  reads: ExtensionArtifactTemplateReads = {},
+): Promise<{ templates: ExtensionArtifactTemplateEntry[] }> {
+  const audit = withAttribution(ctx.audit ?? defaultAudit, ctx.attribution);
+  const base = auditBase({ ...ctx, operation: "artifacts_list" });
+  const path = await import("node:path");
+  const readEntries =
+    reads.readEntries ??
+    (async (packageName: string) =>
+      (await import("./resolve-bound-artifact-type")).readInstalledPackFileTemplateEntries(
+        packageName,
+      ));
+  const readFile =
+    reads.readFile ?? (async (p: string) => (await import("node:fs/promises")).readFile(p));
+  const templates: ExtensionArtifactTemplateEntry[] = [];
+  let spent = 0;
+  for (const packageName of ctx.admission.admittedPackages) {
+    const entries = await readEntries(packageName);
+    if (!entries) continue;
+    for (const t of entries.templates) {
+      const entry = { package: packageName, id: t.id, mimeType: t.mimeType, default: t.default };
+      // A template path is relative to its package ("./templates/x.json" or
+      // "templates/x.json"). An absolute path, a backslash and any ".." segment
+      // are refused as written, before anything is resolved; the resolved file
+      // must still lie inside the package.
+      const written = t.path;
+      const resolved = path.resolve(entries.packDir, written);
+      const rel = path.relative(entries.packDir, resolved);
+      if (
+        path.isAbsolute(written) ||
+        written.includes("\\") ||
+        written.split("/").includes("..") ||
+        rel === "" ||
+        rel.startsWith("..") ||
+        path.isAbsolute(rel)
+      ) {
+        templates.push({ ...entry, text: null, reason: "outside-package" });
+        continue;
+      }
+      if (!isExtensionArtifactTextMime(t.mimeType)) {
+        templates.push({ ...entry, text: null, reason: "not-text" });
+        continue;
+      }
+      let bytes: Buffer;
+      try {
+        bytes = await readFile(resolved);
+      } catch {
+        templates.push({ ...entry, text: null, reason: "unreadable" });
+        continue;
+      }
+      if (bytes.byteLength > EXTENSION_ARTIFACT_CONTENT_MAX_BYTES) {
+        templates.push({ ...entry, text: null, reason: "too-large" });
+        continue;
+      }
+      if (spent + bytes.byteLength > EXTENSION_ARTIFACT_BATCH_MAX_TOTAL_BYTES) {
+        templates.push({ ...entry, text: null, reason: "total-cap" });
+        continue;
+      }
+      spent += bytes.byteLength;
+      templates.push({ ...entry, text: bytes.toString("utf8") });
+    }
+  }
+  await audit({
+    ...base,
+    decision: "allowed",
+    metadata: {
+      ...admissionMetadata(ctx.admission),
+      templates: templates.map((t) => `${t.package}#${t.id}`),
+    },
+  }).catch(() => {});
+  return { templates };
 }
