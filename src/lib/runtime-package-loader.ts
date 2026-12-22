@@ -590,6 +590,10 @@ export async function loadRuntimePackageExtensions(
   // Still last-write-wins ACROSS successful registrations, which is the truth:
   // the last one to register owns the package's unversioned global names.
   const servingVersionByPackage = new Map<string, string | null>();
+  // cinatra#5459: the DEFAULT record that registered, per package, so its own
+  // manifest's inbound webhooks reach the webhook route once the record is serving
+  // (the same outcome gate as the serving record below).
+  const servingRecordByPackage = new Map<string, object>();
 
   // PUBLISH the pre-resolved edge maps BEFORE activation (codex S8 round-0
   // #2): a dependent's `register(ctx)` may resolve capabilities during THIS
@@ -746,6 +750,7 @@ export async function loadRuntimePackageExtensions(
       // must not claim a half-activated version is serving.
       if (registered && record.isDefault !== false) {
         servingVersionByPackage.set(record.packageName, record.version ?? null);
+        servingRecordByPackage.set(record.packageName, record);
       }
       // cinatra#3745: a failed attempt retires only the identity it stamped
       // (compare-and-delete), never a newer one of a concurrent attempt. A
@@ -875,6 +880,7 @@ export async function loadRuntimePackageExtensions(
   //     that failed to register leaves no entry and nothing is written;
   //   - BOOTSTRAP: `bootstrapFailedNames` suppresses a register-passes /
   //     bootstrap-throws default, which must not claim to be serving.
+  const servingNames = new Set<string>();
   for (const result of activationResults) {
     if (
       (result.status === "registered" || result.status === "bootstrapped") &&
@@ -893,6 +899,33 @@ export async function loadRuntimePackageExtensions(
         origin: "install",
         version: servingVersionByPackage.get(result.packageName) ?? null,
       });
+      servingNames.add(result.packageName);
+    }
+  }
+
+  // cinatra#5459: the inbound webhooks the serving record's own manifest declares
+  // reach the webhook route, read from the install (the store dir this pass
+  // verified and activated). The generated map answers the same for a connector
+  // present at build.
+  if (servingNames.size > 0) {
+    const { recordRuntimeInstalledWebhooks } = await import("@/lib/runtime-installed-webhooks");
+    for (const packageName of servingNames) {
+      // The settled record is the discovered store record (its store dir and the
+      // path-derived kind ride on it).
+      const record = servingRecordByPackage.get(packageName) as { storeDir?: unknown; kind?: unknown } | undefined;
+      if (!record || typeof record.storeDir !== "string") continue;
+      try {
+        await recordRuntimeInstalledWebhooks({
+          packageName,
+          kind: typeof record.kind === "string" ? record.kind : null,
+          storeDir: record.storeDir,
+        });
+      } catch (err) {
+        console.warn(
+          `[runtime-package-loader] the webhooks of ${packageName} were not read (non-fatal): ` +
+            `${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
   }
 
