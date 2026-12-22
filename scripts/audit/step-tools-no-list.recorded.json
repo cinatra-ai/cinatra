@@ -26,10 +26,6 @@
       "issue": "cinatra#6431"
     },
     {
-      "item": "@cinatra-ai/blog-pipeline-agent: cinatra/oas.json blog-image-generator-agent__generate",
-      "issue": "cinatra#6431"
-    },
-    {
       "item": "@cinatra-ai/blog-pipeline-agent: cinatra/oas.json blog-linkedin-writer-agent__write",
       "issue": "cinatra#6431"
     },
@@ -91,10 +87,6 @@
     },
     {
       "item": "@cinatra-ai/media-transcript-agent: cinatra/oas.json call_bridge",
-      "issue": "cinatra#6431"
-    },
-    {
-      "item": "@cinatra-ai/web-scrape-agent: cinatra/oas.json extract",
       "issue": "cinatra#6431"
     },
     {
