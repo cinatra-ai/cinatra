@@ -1,7 +1,7 @@
 /**
  * cinatra#5983 step 2, DB tier: a run whose sender of a person's answer died does not stay `running` for ever.
  *
- * The publish card's Allow and the ordinary approve claim the pause, fence it (`pending_approval → running`, which
+ * The publish card's Allow, the ordinary approve (Continue) and the resume tool claim the pause, fence it (`pending_approval → running`, which
  * starts the sender's alive time) and send the answer; their keeper renews the time every 100 seconds while the sender
  * lives. The dead-sender sweep (run-dead-sender-sweep.ts) ends a `running` run whose time is older than the bound:
  *   - a process that stops between the fence and the send (or during it): the time goes stale, the run ends;
@@ -17,6 +17,8 @@
  * doubles.
  *
  * Red at the base commit: ../run-dead-sender-sweep does not exist, and the fence writes no alive time.
+ * The resume tool's cases (its real road, run-resume-under-claim.ts) are red before it keeps the time: its fence
+ * cleared the time, so the sweep never read its run.
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. With X5983_DEAD_SENDER_REALDB=1 a missing database
  * throws instead of skipping.
@@ -30,6 +32,9 @@ vi.mock("@cinatra-ai/a2a", async (orig) => {
   const actual = await orig<typeof import("@cinatra-ai/a2a")>();
   return { ...actual, expireRunStream: vi.fn(async () => undefined), publishAgUiEvent: vi.fn(async () => undefined) };
 });
+vi.mock("../wayflow-run-token-carrier", () => ({
+  mintResumeRunTokenMetadata: vi.fn(async () => ({ token: "t" })),
+}));
 vi.mock("../run-wait-notifier", async (orig) => {
   const actual = await orig<typeof import("../run-wait-notifier")>();
   return { ...actual, dispatchRunWaitTransition: vi.fn(async () => undefined) };
@@ -53,6 +58,7 @@ let claims: typeof import("../run-pause-claim");
 let fence: typeof import("../run-send-fence");
 let receipt: typeof import("../run-final-response-receipt");
 let sweep: typeof import("../run-dead-sender-sweep");
+let resumer: typeof import("../run-resume-under-claim");
 
 async function pool(text: string, values: unknown[] = []) {
   return dbMod.agentBuilderPool.query(text, values);
@@ -104,6 +110,11 @@ async function runRow(id: string) {
   return rows[0] as { status: string; error: string | null; token: string | null; phase: string | null; alive: Date | null; context: string | null };
 }
 
+async function taskRow(id: string): Promise<string | null> {
+  const { rows } = await pool(`SELECT a2a_task_id AS task FROM ${T("agent_runs")} WHERE id = $1`, [id]);
+  return (rows[0] as { task: string | null }).task;
+}
+
 const asked = vi.fn();
 function answering(answer: import("../run-dead-sender-sweep").RuntimeAnswer) {
   return async (run: { id: string; a2aTaskId?: string | null }) => {
@@ -149,6 +160,7 @@ beforeAll(async () => {
   fence = await import("../run-send-fence");
   receipt = await import("../run-final-response-receipt");
   sweep = await import("../run-dead-sender-sweep");
+  resumer = await import("../run-resume-under-claim");
 }, 90_000);
 
 afterAll(async () => {
@@ -254,7 +266,7 @@ describe.skipIf(!HAS_DB)("cinatra#5983 the dead-sender sweep (real database)", (
 
   it("a road that keeps no alive time is never read, and a stale time of an earlier send never stands for a new one", async () => {
     // A run with several gates: an earlier send left an old time on the row (as before this change, when the fence
-    // kept it). A road that keeps no time (the resume tool, Continue) fences again: the fence clears the time.
+    // kept it). A road that keeps no time (the resume after a review) fences again: the fence clears the time.
     const keeperless = await seedWaitingRun();
     await pool(`UPDATE ${T("agent_runs")} SET pause_send_alive_at = now() - interval '1 day' WHERE id = $1`, [keeperless]);
     await claimAndFence(keeperless, false);
@@ -380,5 +392,124 @@ describe.skipIf(!HAS_DB)("cinatra#5983 the dead-sender sweep (real database)", (
       warn.mockRestore();
     }
     expect(await runRow(id)).toMatchObject({ status: "stopped", token: null, error: null });
+  });
+});
+
+describe.skipIf(!HAS_DB)("cinatra#5983 the resume tool's sender is swept too (its real road, real database)", () => {
+  type Reply = { id: string; contextId: string; status: { state: string } };
+  /** The resume tool answers the waiting run; its send waits until the test lets the runtime reply. */
+  async function resumeThroughTheTool(id: string, send: () => Promise<Reply>) {
+    const run = await store.readAgentRunById(id);
+    const sendTask = vi.fn(send);
+    const resuming = resumer.resumeWayflowUnderPauseClaim({
+      run: run as never,
+      client: { sendTask } as never,
+      resumeText: "go on",
+      prompt: { agentId: "@cinatra-ai/test-5983", message: "go on", submittedValues: null },
+      authority: SESSION,
+      readRun: () => store.readAgentRunById(id),
+    });
+    return { sendTask, resuming };
+  }
+  function heldReply() {
+    let reply!: (task: Reply) => void;
+    const answered = new Promise<Reply>((resolve) => { reply = resolve; });
+    return { send: () => answered, reply };
+  }
+  const nextGate = (id: string): Reply => ({ id: `${taskOf(id)}-next`, contextId: "ctx-5983", status: { state: "input-required" } });
+
+  it("a resume whose send fails after the person's answer: the run ends without a person acting", async () => {
+    const id = await seedWaitingRun();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const { resuming } = await resumeThroughTheTool(id, async () => { throw new Error("the flow runtime timed out"); });
+      await expect(resuming).rejects.toThrow("the flow runtime timed out");
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await runRow(id)).toMatchObject({ status: "running", token: null, alive: new Date(0) });
+    expect(await pass({ kind: "unknown" }, [id])).toEqual(["failed"]);
+    expect(await runRow(id)).toMatchObject({ status: "failed", error: sweep.DEAD_SEND_REASON.unknown, token: null, alive: null });
+  });
+
+  it("a resume whose sender dies during the send: the run ends, and a late reply of that sender lands nothing", async () => {
+    const id = await seedWaitingRun();
+    const held = heldReply();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const { sendTask, resuming } = await resumeThroughTheTool(id, held.send);
+      await vi.waitFor(() => expect(sendTask).toHaveBeenCalledTimes(1));
+      // The fence started the time: the sender's send is not taken for dead.
+      expect(await runRow(id)).toMatchObject({ status: "running", phase: "sending" });
+      expect((await runRow(id)).alive).toBeInstanceOf(Date);
+      await new Promise((r) => setTimeout(r, 300)); // the keeper's first write lands; its next one is 100 seconds away
+      expect(await pass({ kind: "not-final" }, [id])).toEqual([]);
+
+      // No keeper writes any more (the process is gone): once the time is old, the next pass ends the run.
+      await ageAliveTime(id);
+      expect(await pass({ kind: "not-final" }, [id])).toEqual(["failed"]);
+      expect(await runRow(id)).toMatchObject({ status: "failed", error: sweep.DEAD_SEND_REASON.notFinal, token: null });
+
+      // The sender was only slow after all: its reply arrives, and nothing of it lands on the ended run. The resume
+      // tool answers with the run's real status, never with the reply's pause.
+      held.reply(nextGate(id));
+      const answer = await resuming;
+      expect(answer).toMatchObject({ runId: id, status: "failed" });
+      expect(answer.error).toMatch(/the reply was not applied/);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await runRow(id)).toMatchObject({ status: "failed", error: sweep.DEAD_SEND_REASON.notFinal, token: null, alive: null });
+    expect(await taskRow(id)).toEqual(taskOf(id));
+  });
+
+  it("a reply of a dead-taken resume that lands WHILE the sweep asks the runtime writes nothing; the sweep ends the run", async () => {
+    const id = await seedWaitingRun();
+    const held = heldReply();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const { sendTask, resuming } = await resumeThroughTheTool(id, held.send);
+      await vi.waitFor(() => expect(sendTask).toHaveBeenCalledTimes(1));
+      await new Promise((r) => setTimeout(r, 300)); // the keeper's first write lands
+      await ageAliveTime(id);
+      const [candidate] = (await sweep.listDeadSends(500)).filter((c) => c.runId === id);
+      let answer: Record<string, unknown> | undefined;
+      const outcome = await sweep.endDeadSend(candidate!, SESSION, {
+        askRuntime: async () => {
+          // The sweep holds the send now and asks the runtime; the old sender's reply arrives in between.
+          held.reply(nextGate(id));
+          answer = await resuming;
+          // Nothing of the reply landed: the run still waits for the sweep, at its own task and context.
+          expect(await runRow(id)).toMatchObject({ status: "running", phase: "sending", context: "ctx-5983" });
+          expect(await taskRow(id)).toEqual(taskOf(id));
+          return { kind: "not-final" };
+        },
+      });
+      expect(outcome).toBe("failed");
+      expect(answer).toMatchObject({ runId: id, status: "running" });
+      expect(answer!.error).toMatch(/the reply was not applied/);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await runRow(id)).toMatchObject({ status: "failed", error: sweep.DEAD_SEND_REASON.notFinal, token: null, alive: null });
+    expect(await taskRow(id)).toEqual(taskOf(id));
+  });
+
+  it("a live resume sender is never ended, and its reply is handled as before", async () => {
+    const id = await seedWaitingRun();
+    const held = heldReply();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const { sendTask, resuming } = await resumeThroughTheTool(id, held.send);
+      await vi.waitFor(() => expect(sendTask).toHaveBeenCalledTimes(1));
+      expect(await pass({ kind: "unknown" }, [id])).toEqual([]);
+      expect(await runRow(id)).toMatchObject({ status: "running", phase: "sending" });
+      held.reply(nextGate(id));
+      await expect(resuming).resolves.toMatchObject({ runId: id, status: "pending_approval" });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await runRow(id)).toMatchObject({ status: "pending_approval", token: null, alive: null });
+    expect(await pass({ kind: "unknown" }, [id])).toEqual([]);
   });
 });
