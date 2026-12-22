@@ -8,9 +8,13 @@
  * `cinatra_publish_gate__<node>`, docker/wayflow/agent_loader.py), and only
  * there. A step that names such a tool and declares `publishes: false`, or the
  * risk class `read_only`, fails too: the pack's own word may not take the step
- * off that road. Today only a refusal at run time catches such a step; this
- * check joins the three facts "this step names tool X", "X acts outward" and
- * "this step is a publishing step" over ALL pinned agents on every change.
+ * off that road. A step that names such a tool also fails when it declares
+ * `metadata.cinatra.optional` (an agent's declaration that the step may fail and
+ * the run go on, cinatra#6415), or sits inside a node that does: a step that acts
+ * outward is never one a run carries on past. Today only a refusal at run time
+ * catches such a step; this check joins the three facts "this step names tool X",
+ * "X acts outward" and "this step is a publishing step" over ALL pinned agents on
+ * every change.
  *
  * WHAT IT READS (the stated scope of this stage). No word list and no
  * per-extension data in core: the outward names come from core's own set, the
@@ -41,6 +45,18 @@
  *     `metadata.cinatra.riskClass` of every ApiNode with the step's id (the
  *     run's traversal `forEachRunStep`). `publishes: false` or the risk class
  *     `read_only` on it is a finding, also under a publishing ancestor.
+ *   - THE OPTIONAL DECLARATION: whether the step's own node, or any node that
+ *     holds it on its way down from the flow root (through the links the compile
+ *     reads when it judges a declared step, which the loader reads too: a
+ *     reference written as an object or as a bare id, the references' registries,
+ *     subflow, subflows, nodes, start_node and a catch node's flow), carries the
+ *     key `metadata.cinatra.optional`,
+ *     by the run's own reader `findOptionalDeclarationOnPath`
+ *     (packages/agents/src/validate-oas-runtime-invariants.ts, which the
+ *     decision consumption calls too). Only the key is read, whatever its value:
+ *     the compile judges the declaration itself (checkOptionalSteps). Such a
+ *     step is a finding, also when it publishes and sits under a publishing
+ *     node: the pack's own word may not make an outward step optional.
  *
  * STATED LIMITS (this stage).
  *   - A tool acts outward here only when core's set names it. A connector
@@ -60,8 +76,11 @@
  *     be the publishing node itself at run time; that declaration is in code and
  *     is not read, so such a step is judged by the ancestor rule only.
  *   - The flags of the nodes between a nested step and its top-level ancestor
- *     are not read; a child agent's own flow is judged in its own pack; flow
- *     files other than `cinatra/oas.json` are not read.
+ *     are not read, except the key `metadata.cinatra.optional`; a child agent's
+ *     own flow is judged in its own pack; flow files other than
+ *     `cinatra/oas.json` are not read.
+ *   - A step that declares `optional` and names no tool of the outward set is
+ *     not judged here (the compile refuses what is not provably a read).
  *   - A step's wording is never read: a pack's own confirm step (an input step
  *     in front of the step) does not count as the publish card, and the step
  *     behind it is judged by the rule above. A step that names no tool of the
@@ -124,6 +143,7 @@ export async function loadProduct() {
     findStepToolDeclaration: invariants.findStepToolDeclaration,
     isModelBridgeApiNode: invariants.isModelBridgeApiNode,
     findPublishingAncestor: invariants.findPublishingAncestor,
+    findOptionalDeclarationOnPath: invariants.findOptionalDeclarationOnPath,
   };
 }
 
@@ -192,8 +212,9 @@ const cinatraOf = (node) => (isPlainObject(node?.metadata) && isPlainObject(node
 
 /**
  * Judge one step that names an outward tool. Returns null when it is a
- * publishing step (or under one) and declares neither `publishes: false` nor
- * `riskClass: "read_only"`, else the reasons.
+ * publishing step (or under one), declares neither `publishes: false` nor
+ * `riskClass: "read_only"`, and neither it nor a node that holds it declares
+ * `optional`, else the reasons.
  */
 export function judgeStep(product, flow, stepId) {
   const reasons = [];
@@ -217,23 +238,25 @@ export function judgeStep(product, flow, stepId) {
   });
   if (saysNotPublishing) reasons.push("it declares metadata.cinatra.publishes: false");
   if (saysReadOnly) reasons.push("it declares metadata.cinatra.riskClass \"read_only\"");
+  const optional = product.findOptionalDeclarationOnPath(flow, stepId);
+  if (optional.kind === "declared") {
+    reasons.push(optional.own
+      ? "it declares metadata.cinatra.optional (a step that acts outward cannot be optional)"
+      : `its node ${optional.nodeId === null ? "(without a text id)" : JSON.stringify(optional.nodeId)} declares metadata.cinatra.optional (a step that acts outward cannot sit in an optional step)`);
+  }
   return reasons.length ? reasons.join("; ") : null;
 }
 
 /**
- * Scan the pinned packs. Returns `{ found, notRead, counts }`; `found` maps each
- * item (`<package>: cinatra/oas.json <step> <tool>`) to its reason. `outwardNames`
- * (a Set of tool names) replaces core's outward set: the connector stage of the
- * check (outward-tool-publishing-step-connectors-gate.mjs) passes the tools the
- * pinned connectors state as outward.
+ * Call `visit(name, flow)` for the `cinatra/oas.json` of every pinned agent, read at its
+ * pinned commit. Returns `{ notRead, counts }`. The input step check of cinatra#6424
+ * (input-step-before-outward-step-gate.mjs) reads the pinned flows through it too.
  */
-export function scan(root, product, outwardNames) {
+export function forEachPinnedAgentFlow(root, visit) {
   if (!existsSync(join(root, "extensions"))) throw new ScannerError("no extensions/ tree: run `node scripts/ci/sync-dev-extensions.mjs --pinned` first");
-  const outward = outwardNames ?? readOutwardSet(root);
   const required = requiredNames(root);
-  const found = new Map();
   const notRead = [];
-  const counts = { outwardTools: outward.size, packsRead: 0, agentsRead: 0, agentsWithoutFlow: 0, toolsNamed: 0, outwardSteps: 0 };
+  const counts = { packsRead: 0, agentsRead: 0, agentsWithoutFlow: 0 };
   for (const { name, sha } of pinnedPacks(root)) {
     if (!existsSync(join(root, "extensions", name.slice(1)))) {
       if (required.has(name)) throw new ScannerError(`the pack ${name} is pinned by ${REQUIRED_LOCK} and is not checked out`);
@@ -252,16 +275,34 @@ export function scan(root, product, outwardNames) {
     }
     const flow = readPinnedJson(dir, sha, flowEntry, `${rel}/${FLOW_REL}`);
     counts.agentsRead += 1;
+    visit(name, flow);
+  }
+  return { notRead: notRead.sort(), counts };
+}
+
+/**
+ * Scan the pinned packs. Returns `{ found, notRead, counts }`; `found` maps each
+ * item (`<package>: cinatra/oas.json <step> <tool>`) to its reason. `outwardNames`
+ * (a Set of tool names) replaces core's outward set: the connector stage of the
+ * check (outward-tool-publishing-step-connectors-gate.mjs) passes the tools the
+ * pinned connectors state as outward.
+ */
+export function scan(root, product, outwardNames) {
+  const outward = outwardNames ?? readOutwardSet(root);
+  const found = new Map();
+  let toolsNamed = 0;
+  let outwardSteps = 0;
+  const { notRead, counts } = forEachPinnedAgentFlow(root, (name, flow) => {
     const { tools } = namedTools(product, flow);
-    counts.toolsNamed += tools.length;
+    toolsNamed += tools.length;
     for (const t of tools) {
       if (!outward.has(t.tool)) continue;
-      counts.outwardSteps += 1;
+      outwardSteps += 1;
       const why = judgeStep(product, flow, t.stepId);
       if (why !== null) found.set(`${name}: ${FLOW_REL} ${t.stepId} ${t.tool}`, `${t.kind} step names an outward tool: ${why}`);
     }
-  }
-  return { found, notRead: notRead.sort(), counts };
+  });
+  return { found, notRead, counts: { ...counts, outwardTools: outward.size, toolsNamed, outwardSteps } };
 }
 
 /** Parse the recorded list: `findings`, a sorted array of distinct `{ item, issue }`. Throws otherwise. */
@@ -328,7 +369,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   const fresh = [...found.keys()].sort().filter((i) => !listed.has(i));
   const stale = list.items.filter((i) => !found.has(i) && !skip.has(packOf(i)));
   if (fresh.length) {
-    lines.push(`${TAG} FAIL — a pinned agent's step names a tool that acts outward and is not a publishing step (core's publish card is shown only in front of a top-level node that declares metadata.cinatra.publishes: true):`, ...fresh.map((i) => `  + ${i} — ${found.get(i)}`));
+    lines.push(`${TAG} FAIL — a pinned agent's step names a tool that acts outward and is off the publish road (core's publish card is shown only in front of a top-level node that declares metadata.cinatra.publishes: true, and a step declared optional is never on it):`, ...fresh.map((i) => `  + ${i} — ${found.get(i)}`));
   }
   if (stale.length) lines.push(`${TAG} FAIL — recorded items that are gone (remove them from ${LIST_REL}):`, ...stale.map((i) => `  - ${i}`));
   ok &&= fresh.length + stale.length === 0;
