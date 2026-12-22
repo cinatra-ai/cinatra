@@ -224,6 +224,10 @@ export async function emitArtifactReviewGate(input: {
    *  gate of an unknown attempt continues as one). A missing gate, or one of another run, stamps -1. Wins over
    *  runGeneration. */
   successorOfGateId?: string;
+  /** cinatra#5983: a gate reached in a sender's reply is written only while the run still holds that sender's token,
+   *  checked under the run row's share lock in the gate's own transaction; a lost token writes nothing and throws
+   *  SendFenceLostError. */
+  sendFence?: import("./run-status").SendFence;
 }, executor: GateStoreExecutor = db, plan?: DeclaredReviewPlan): Promise<EmitReviewGateResult> {
   const normalized = normalizeReviewTargets(input.targets);
   if (!normalized.ok) {
@@ -266,6 +270,10 @@ export async function emitArtifactReviewGate(input: {
   // that read (and seen there), or this transaction reads the call's claim after the lock and refuses.
   return executor.transaction(async (tx) => {
     await tx.execute(sql`select 1 from ${agentRuns} where ${agentRuns.id} = ${input.runId} for key share`);
+    if (input.sendFence) {
+      const { lockSendFenceInTx } = await import("./run-send-fence");
+      await lockSendFenceInTx(tx as unknown as typeof db, input.runId, input.sendFence, `the review gate ${input.reviewTaskId}`);
+    }
     const gateId = randomUUID();
     const [inserted] = await tx
       .insert(artifactReviewGates)
@@ -361,6 +369,8 @@ export async function emitDeclaredReviewGateFamily(input: {
   runId: string; orgId: string; reviewTaskId: string; targets: unknown;
   /** cinatra#4762: the raising attempt's reset generation; every leg carries it (see emitArtifactReviewGate). */
   runGeneration?: number | null;
+  /** cinatra#5983: every leg carries the sender's token (see emitArtifactReviewGate). */
+  sendFence?: import("./run-status").SendFence;
 }): Promise<void> {
   const plan = declaredReviewPlan(input);
   if (!plan) throw new ArtifactReviewGateError("invalid-targets", "The declared review set cannot form exact singleton legs.");

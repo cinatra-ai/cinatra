@@ -435,7 +435,7 @@ describe("a pause that is not a context ask is an ordinary question (cinatra#598
     const a = await pause(steps, "Ready?");
     expect(a.xRenderer).toBe(FALLBACK);
     for (const surface of SURFACE_NAMES) {
-      expect((await answerOn(surface, a, "hello"))[1], surface).toBe("hello");
+      expect((await answerOn(surface, a, "hello"))[1], surface).toMatchObject({ userResponse: "hello" });
     }
   });
 

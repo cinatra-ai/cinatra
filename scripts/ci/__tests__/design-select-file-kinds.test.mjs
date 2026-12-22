@@ -36,6 +36,7 @@ import {
   REPO_ROOT,
   buildFamilies,
   discoverSpecFiles,
+  scriptPaths,
   selectFamilies,
   wideningRuleFor,
 } from "../design-select.mjs";
@@ -275,6 +276,166 @@ describe("cinatra#6443: a conditional export is followed to every file it can lo
   });
 });
 
+// A script the drawn app starts by path instead of importing it (the next
+// stage after #6445's walk): the two written forms the walk reads.
+const BY_PATH = {
+  ...REPO,
+  "src/app/design-fixtures/alpha/page.tsx": `
+    import { runSeed } from "@/lib/seed-runner";
+    import { renderIsolated } from "@/lib/isolated";
+    import { renderBuilt } from "@/lib/built";
+    export default function Page() { return null; }
+  `,
+  "src/lib/seed-runner.ts": `
+    import { spawn } from "node:child_process";
+    // A comment that names scripts/audit/some-gate.mjs is no edge.
+    /* Nor is "scripts/audit/other-gate.mjs" in a block comment. */
+    export const runSeed = () => spawn(process.execPath, ["scripts/seed.mjs"]);
+  `,
+  "src/lib/isolated.ts": `
+    import path from "node:path";
+    export const renderIsolated = () => path.join(process.cwd(), "scripts", "preview-capture", "isolated-render.mjs");
+  `,
+  "src/lib/built.ts": "export const renderBuilt = (root) => `${root}/scripts/render/built.mjs`;",
+  "src/lib/not-drawn.ts": 'export const run = () => "./scripts/audit/third-gate.mjs";',
+  "scripts/seed.mjs": 'import { rows } from "./lib/seed-rows.mjs";\nrows();',
+  "scripts/lib/seed-rows.mjs": "export const rows = () => [];",
+  "scripts/preview-capture/isolated-render.mjs": "export {};",
+  "scripts/render/built.mjs": "export {};",
+  "scripts/audit/other-gate.mjs": "export {};",
+  "scripts/audit/third-gate.mjs": "export {};",
+};
+
+describe("cinatra#6443: a script the drawn app starts by path is reached like an import", () => {
+  it("selects the families that start it, for a string literal and for the modules it imports", () => {
+    for (const file of ["scripts/seed.mjs", "scripts/lib/seed-rows.mjs"]) {
+      const result = select([file], BY_PATH);
+      expect(result.mode, file).toBe("subset");
+      expect(result.specs, file).toEqual(["tests/e2e/design/alpha.spec.ts"]);
+    }
+  });
+
+  it("reads the segments of a path.join call and a path led by a template placeholder", () => {
+    for (const file of ["scripts/preview-capture/isolated-render.mjs", "scripts/render/built.mjs"]) {
+      expect(select([file], BY_PATH).specs, file).toEqual(["tests/e2e/design/alpha.spec.ts"]);
+    }
+  });
+
+  it("selects nothing for a script named only in a comment or only by a module no family reaches", () => {
+    for (const file of ["scripts/audit/some-gate.mjs", "scripts/audit/other-gate.mjs", "scripts/audit/third-gate.mjs"]) {
+      expect(select([file], BY_PATH).mode, file).toBe("none");
+    }
+  });
+
+  // scriptPaths reads the text only; whether the named file exists is decided
+  // by the walk, which follows only a path that names a file.
+  it("reads only the stated path forms, from the repository root, with a script extension", () => {
+    expect(
+      scriptPaths(`
+        spawn(process.execPath, ["scripts/a.mjs"]);
+        run('./scripts/b/c.sh');
+        join(root, "scripts", "d", "e.ts");
+        const f = \`\${root}/scripts/f.cjs\`;
+        const g = "packages/x/scripts/g.mjs";
+        const h = "scripts/../src/h.ts";
+        const i = "scripts/notes.md";
+      `).sort(),
+    ).toEqual(["scripts/a.mjs", "scripts/b/c.sh", "scripts/d/e.ts", "scripts/f.cjs"]);
+  });
+});
+
+// The review of this stage: the script edge only ever ADDS families. A helper
+// an app-wide entry imports selects every family; a family that also starts a
+// script importing it must not narrow that to the one family.
+const ADDS_ONLY = {
+  ...BY_PATH,
+  "src/proxy.ts": 'import { guard } from "@/lib/shared-guard";\nexport default guard;',
+  "src/lib/shared-guard.ts": "export const guard = () => null;",
+  "scripts/seed.mjs": 'import { guard } from "../src/lib/shared-guard.ts";\nimport "../config/seed.json";\nguard();',
+  "config/seed.json": "{}",
+};
+
+describe("cinatra#6443: the script edge can add families but never remove one", () => {
+  it("keeps every family for a helper an app-wide entry imports, when a started script imports it too", () => {
+    const result = select(["src/lib/shared-guard.ts"], ADDS_ONLY);
+    expect(result.mode).toBe("all");
+  });
+
+  it("keeps every family for an unknown file kind a started script imports", () => {
+    expect(select(["config/seed.json"], ADDS_ONLY).mode).toBe("all");
+  });
+
+  it("unites the families of both reaches", () => {
+    const repo = {
+      ...BY_PATH,
+      "scripts/seed.mjs": 'import { Other } from "../src/lib/other.tsx";\nOther();',
+    };
+    // other.tsx is drawn by beta through an import and by alpha only through the started script.
+    expect(select(["src/lib/other.tsx"], repo).specs).toEqual(SPECS);
+  });
+});
+
+describe("cinatra#6443: the other written forms of a path.join call and a template", () => {
+  const withRunner = (body) => ({
+    ...BY_PATH,
+    "src/lib/seed-runner.ts": body,
+  });
+
+  it("reads backtick segments and a template placeholder written over several lines", () => {
+    const joined = withRunner('import path from "node:path";\nexport const runSeed = () => path.join(root, `scripts`, `seed.mjs`);');
+    expect(select(["scripts/seed.mjs"], joined).specs).toEqual(["tests/e2e/design/alpha.spec.ts"]);
+    const mixed = withRunner('export const runSeed = () => path.resolve(root, "scripts", `seed.mjs`);');
+    expect(select(["scripts/seed.mjs"], mixed).specs).toEqual(["tests/e2e/design/alpha.spec.ts"]);
+    const template = withRunner("export const runSeed = () => `${\n  process.cwd()\n}/scripts/seed.mjs`;");
+    expect(select(["scripts/seed.mjs"], template).specs).toEqual(["tests/e2e/design/alpha.spec.ts"]);
+  });
+
+  it("selects every family for a path.join with a scripts segment it cannot read fully", () => {
+    for (const body of [
+      "export const runSeed = (name) => path.join(root, \"scripts\", name);",
+      "export const runSeed = (name) => path.join(root, \"scripts\", `${name}.mjs`);",
+    ]) {
+      const result = select(["docs/a.md"], withRunner(body));
+      expect(result.mode, body).toBe("all");
+      expect(result.summary, body).toMatch(/a script path it cannot read fully/);
+    }
+  });
+
+  it("does not read a list or a directory join as a script", () => {
+    const listed = withRunner('export const DIRS = ["scripts", "docs"];\nexport const dir = path.join(root, "scripts", "lib");\nexport const runSeed = () => null;');
+    expect(select(["docs/a.md"], listed).mode).toBe("none");
+  });
+});
+
+// Export forms the real repository covered alone before (the review of #6445).
+describe("cinatra#6443: the other export forms of a workspace package", () => {
+  const withPackage = (manifest, files, importer) => ({
+    ...REPO,
+    "src/app/design-fixtures/beta/page.tsx": `import { X } from "${importer}";\nexport default X;`,
+    "packages/forms/package.json": JSON.stringify({ name: "@cinatra-ai/forms", ...manifest }),
+    ...files,
+  });
+
+  it("follows a top-level string export and a top-level array of fallbacks", () => {
+    const one = withPackage({ exports: "./src/main.ts" }, { "packages/forms/src/main.ts": "export const X = 1;" }, "@cinatra-ai/forms");
+    expect(select(["packages/forms/src/main.ts"], one).mode).toBe("all");
+    const two = withPackage(
+      { exports: ["./src/a.ts", "./src/b.ts"] },
+      { "packages/forms/src/a.ts": "export const X = 1;", "packages/forms/src/b.ts": "export const X = 1;" },
+      "@cinatra-ai/forms",
+    );
+    for (const file of ["packages/forms/src/a.ts", "packages/forms/src/b.ts"]) expect(select([file], two).mode, file).toBe("all");
+  });
+
+  it("follows main when a package has no exports, and a deep import into it", () => {
+    const files = { "packages/forms/src/entry.ts": "export const X = 1;", "packages/forms/src/deep/field.ts": "export const X = 1;" };
+    expect(select(["packages/forms/src/entry.ts"], withPackage({ main: "./src/entry.ts" }, files, "@cinatra-ai/forms")).mode).toBe("all");
+    const deep = withPackage({ main: "./src/entry.ts" }, files, "@cinatra-ai/forms/src/deep/field");
+    expect(select(["packages/forms/src/deep/field.ts"], deep).mode).toBe("all");
+    expect(select(["packages/forms/src/entry.ts"], deep).mode).toBe("none");
+  });
+});
+
 describe("cinatra#6443: what the comparison job runs selects every family", () => {
   it("selects every family for the schema the comparison's provisioning reads at run time", () => {
     const result = select(["tests/e2e/rbac/fixtures/public-schema.sql"]);
@@ -415,5 +576,127 @@ describe("cinatra#6443: THIS repo's sample pages", () => {
       const result = selectFamilies({ changedFiles: [file], ...walk });
       expect(result.mode, file).toBe("all");
     }
+  });
+});
+
+// The suite's own setup: Playwright loads the configuration and the global
+// setup files it names by path before every family, in the one job that
+// compares them all. What they import runs for every family.
+const SETUP = {
+  ...REPO,
+  "tests/e2e/config/design.config.ts": `
+    import { defineConfig } from "@playwright/test";
+    import { part } from "../../../src/lib/test-support/part";
+    import { repoPath } from "./base";
+    // A path named only in a comment is no root: repoPath("tests/e2e/design/old-setup.ts")
+    export default defineConfig({
+      globalSetup: [
+        ...(part ? [repoPath("tests/e2e/design/partition-setup.ts")] : []),
+        repoPath('tests/e2e/design/seed-setup.ts'),
+        repoPath("tests/e2e/design/missing-setup.ts"),
+      ],
+    });
+  `,
+  "tests/e2e/config/base.ts": "export const repoPath = (p) => p;",
+  "tests/e2e/design/partition-setup.ts": 'import { preflight } from "../../../scripts/ci/setup-preflight.mjs";\nexport default preflight;',
+  "tests/e2e/design/seed-setup.ts": `
+    import { Widget } from "@/lib/widget";
+    export default async function seed() { const { seed } = await import("@/lib/seed-client"); await seed(Widget); }
+  `,
+  "tests/e2e/design/old-setup.ts": 'import { old } from "../../../scripts/ci/old-setup.mjs";\nexport default old;',
+  "src/lib/test-support/part.ts": "export const part = null;",
+  "src/lib/seed-client.ts": "export const seed = async () => {};",
+  "scripts/ci/setup-preflight.mjs": "export const preflight = () => {};",
+  "scripts/ci/old-setup.mjs": "export const old = () => {};",
+};
+const selectSetup = (changedFiles) =>
+  selectFamilies({ changedFiles, ...buildFamilies({ specFiles: SPECS, io: makeIo(SETUP) }) });
+
+describe("cinatra#6443: what the suite's configuration and global setups run selects every family", () => {
+  it("selects every family for a module only the configuration or a global setup imports", () => {
+    for (const file of ["src/lib/test-support/part.ts", "scripts/ci/setup-preflight.mjs", "src/lib/seed-client.ts"]) {
+      const result = selectSetup([file]);
+      expect(result.mode, file).toBe("all");
+      expect(result.summary, file).toContain(`${file}: the suite's configuration or a global setup runs it`);
+    }
+  });
+
+  it("keeps the attribution of a module a family reaches too", () => {
+    const result = selectSetup(["src/lib/widget.tsx"]);
+    expect(result.mode).toBe("subset");
+    expect(result.specs).toEqual(["tests/e2e/design/alpha.spec.ts"]);
+  });
+
+  it("does not root a path named only in a comment, nor one naming no file", () => {
+    expect(selectSetup(["scripts/ci/old-setup.mjs"]).mode).toBe("none");
+    expect(buildFamilies({ specFiles: SPECS, io: makeIo(SETUP) }).unresolved).toEqual([]);
+  });
+
+  it("selects nothing more without a configuration, and a script-only change still selects nothing", () => {
+    expect(select(["src/lib/test-support/part.ts"]).mode).toBe("none");
+    expect(selectSetup(["scripts/audit/some-gate.mjs"]).mode).toBe("none");
+  });
+
+  it("roots THIS repo's configuration and both of its global setups", async () => {
+    const { setupRoots } = await import("../design-select.mjs");
+    expect(setupRoots?.()).toEqual(
+      expect.arrayContaining([
+        "tests/e2e/config/design.config.ts",
+        "tests/e2e/design/partition-setup.ts",
+        "tests/e2e/design/seed-setup.ts",
+      ]),
+    );
+    const result = selectFamilies({
+      changedFiles: ["scripts/ci/design-partition-preflight.mjs"],
+      ...buildFamilies({ specFiles: discoverSpecFiles() }),
+    });
+    expect(result.mode).toBe("all");
+  });
+});
+
+// The configuration is read by a character scan: only WHOLE string literals
+// count, comments are never code and a glob is never a comment.
+const withConfig = (config) => ({ ...SETUP, "tests/e2e/config/design.config.ts": config });
+const selectWith = (config, changedFiles) =>
+  selectFamilies({ changedFiles, ...buildFamilies({ specFiles: SPECS, io: makeIo(withConfig(config)) }) });
+
+describe("cinatra#6443: the configuration's setup paths are whole string literals outside comments", () => {
+  it("does not root a path in a comment after code on the same line", () => {
+    const config = 'export default { globalSetup: [], // repoPath("tests/e2e/design/old-setup.ts")\n};';
+    expect(selectWith(config, ["scripts/ci/old-setup.mjs"]).mode).toBe("none");
+  });
+
+  it("reads a setup between two globs that hold the characters of a block comment", () => {
+    const config = `export default {
+      testMatch: "**/*.spec.ts",
+      globalSetup: [repoPath("tests/e2e/design/partition-setup.ts")],
+      testIgnore: "**/conformance/**",
+    };`;
+    const result = selectWith(config, ["scripts/ci/setup-preflight.mjs"]);
+    expect(result.mode).toBe("all");
+    expect(result.summary).toContain("scripts/ci/setup-preflight.mjs");
+  });
+
+  it("does not root a path quoted inside a longer string", () => {
+    const config = `export default { metadata: { note: 'Former setup "tests/e2e/design/old-setup.ts"' } };`;
+    expect(selectWith(config, ["scripts/ci/old-setup.mjs"]).mode).toBe("none");
+  });
+
+  it("reads past a regular expression literal and a template placeholder", () => {
+    const config = `const ignore = /\\/x\\/"'\`/;
+      const url = \`http://localhost:\${port + "/x"}\`;
+      export default { globalSetup: [\`tests/e2e/design/partition-setup.ts\`] };`;
+    expect(selectWith(config, ["scripts/ci/setup-preflight.mjs"]).mode).toBe("all");
+  });
+
+  it("selects every family when the configuration cannot be read to its end", () => {
+    const result = selectWith('export default { /* an unclosed comment\n globalSetup: [] };', ["scripts/audit/some-gate.mjs"]);
+    expect(result.mode).toBe("all");
+    expect(result.summary).toContain("tests/e2e/config/design.config.ts");
+  });
+
+  it("does not read a path with an escape sequence or a template placeholder (stated limit)", () => {
+    const config = `export default { globalSetup: ["tests\\/e2e/design/old-setup.ts", \`tests/e2e/design/\${"old-setup"}.ts\`] };`;
+    expect(selectWith(config, ["scripts/ci/old-setup.mjs"]).mode).toBe("none");
   });
 });
