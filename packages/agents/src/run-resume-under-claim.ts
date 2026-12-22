@@ -30,7 +30,7 @@ import { randomUUID } from "node:crypto";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { captureHitlPromptForContinue, hasHitlPromptForStep, readDurableHitlGateForContinue } from "./agent-run-hitl-prompts";
 import type { AgentRunRecord } from "./agent-run-record";
-import { claimPause, PauseClaimReleaseError, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
+import { claimPause, keepSenderAlive, PauseClaimReleaseError, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import { PAUSE_SEND_LEASE_SECONDS, RunTransitionError, TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
 import { readAgentTemplateById, readRunPauseSteps, transitionRunStatus } from "./store";
 import { verifyGateNodeClaim } from "@/lib/agent-run-token";
@@ -206,14 +206,16 @@ export async function failPreSendStep(
 }
 
 /** Settle a send's lease; the text that names a failure, or null. Call right
- * after the fence for `fencedAt`: the row's expiry is the database clock's. */
+ * after the fence for `fencedAt`: the row's expiry is the database clock's.
+ * `sendFailed` after a send that threw (cinatra#5983, settlePauseSend). */
 export async function settleSendOrDescribe(
   ref: ClaimRef,
   authority: OrgWriteAuthority | undefined,
   fencedAt: number,
+  opts?: { readonly sendFailed?: boolean },
 ): Promise<string | null> {
   try {
-    await settlePauseSend(ref, authority);
+    await settlePauseSend(ref, authority, opts?.sendFailed ? { sendFailed: true } : undefined);
     return null;
   } catch (err) {
     const until = new Date(fencedAt + PAUSE_SEND_LEASE_SECONDS * 1000).toISOString();
@@ -271,6 +273,13 @@ type WayflowTask = Parameters<typeof import("./execution").handleWayflowTaskStat
  * The WayFlow branch of `agent_run_resume`. Nothing is sent unless the fence
  * landed. A failed send is not given back, because WayFlow may hold the message:
  * the lease is settled and the run stays where the fence put it.
+ *
+ * cinatra#5983: while this sender lives, the run records that it is alive, as on
+ * the publish card's Allow and Continue: the fence starts the time
+ * (`keepsSenderAlive`), the keeper renews it and is stopped before the settle. A
+ * send (or its handling) that throws is settled with `sendFailed`, and a sender
+ * that dies leaves the time to go stale: either way the dead-sender sweep
+ * (run-dead-sender-sweep.ts) ends the run with a reason a person can read.
  */
 export async function resumeWayflowUnderPauseClaim(args: {
   run: AgentRunRecord & { a2aTaskId: string; a2aContextId: string };
@@ -323,7 +332,7 @@ export async function resumeWayflowUnderPauseClaim(args: {
       run.id,
       "pending_approval",
       "running",
-      { pauseFence: { token: claim.token, generation: claim.generation }, resumeGate: gate, onLegStarted: (n) => { leg = n; } },
+      { pauseFence: { token: claim.token, generation: claim.generation, keepsSenderAlive: true }, resumeGate: gate, onLegStarted: (n) => { leg = n; } },
       authority,
     );
   } catch (stepError) {
@@ -356,6 +365,8 @@ export async function resumeWayflowUnderPauseClaim(args: {
   }
 
   const fencedAt = Date.now();
+  // cinatra#5983: the keeper of this sender's alive time, from the fence that won to the settle.
+  const keeper = keepSenderAlive(ref, authority);
   // The answer is recorded under the fence this claimer won (see the header). A
   // failed capture stays best-effort, as it was before the claim.
   await captureHitlPromptForContinue({
@@ -371,6 +382,7 @@ export async function resumeWayflowUnderPauseClaim(args: {
   });
   let finalState: string | undefined;
   let failure: { error: unknown } | null = null;
+  let notApplied = false;
   try {
     const task = (await client.sendTask({
       message: resumeMessage,
@@ -381,15 +393,28 @@ export async function resumeWayflowUnderPauseClaim(args: {
     await handleResumedLegTaskState({
       runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: claim.token, claimedGate: gate,
       resumed: { leg, previousLegEnded: claim.previousLegEnded },
+      onAnswerNotApplied: () => { notApplied = true; },
     });
     finalState = task.status?.state;
   } catch (error) {
     failure = { error };
   }
-  const settleFailure = await settleSendOrDescribe(ref, authority, fencedAt);
+  keeper.stop();
+  // cinatra#5983: a send that threw hands the run to the dead-sender sweep.
+  const settleFailure = await settleSendOrDescribe(ref, authority, fencedAt, failure ? { sendFailed: true } : undefined);
   if (failure) {
     if (settleFailure === null) throw failure.error;
     throw new Error(`${message(failure.error)}; ${settleFailure}`, { cause: failure.error });
+  }
+  if (notApplied) {
+    // cinatra#5983: the run left this resume's claim before its reply was handled (a stop, or the dead-sender sweep
+    // took the send over and ended the run): the reply changed nothing, so the answer is the run's own status.
+    const live = await readRun();
+    return {
+      runId: run.id,
+      status: live?.status ?? "unknown",
+      error: "The answer was sent, but the run had moved on before its reply came back, so the reply was not applied.",
+    };
   }
   return {
     runId: run.id,
