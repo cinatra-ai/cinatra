@@ -49,10 +49,8 @@ const GMAIL_CONTEXT = {
 };
 const EMPTY_CONTEXT = { connectedApps: [] as string[] };
 
-// The retired LinkedIn publish screen's binding id (cinatra#4150); its package
-// is the part before the colon.
+// The retired LinkedIn publish screen's binding id (cinatra#4150).
 const LINKEDIN_DRAFT_REVIEW_ID = "@cinatra-ai/blog-linkedin-publish-agent:draft-review";
-const LINKEDIN_PUBLISH_PACKAGE = LINKEDIN_DRAFT_REVIEW_ID.split(":")[0]!;
 
 function resolveWith(xRenderer: string, context: Record<string, unknown> = EMPTY_CONTEXT) {
   return fieldRendererRegistry.resolve(
@@ -230,29 +228,25 @@ describe("resolution parity with the retired hand map", () => {
   // cinatra#3650 / #4150: the WordPress publish pack at this pin declares no
   // field renderer (the host's review card, then its publish card, replace its
   // draft-confirm screen), so the bundled tree carries no binding for the old
-  // id. The KIND stays in the host's vocabulary: a workspace that still has an
-  // older version of the pack installed at runtime keeps its binding, so a run
-  // parked on that screen keeps the host's schema floor with its Continue (the
-  // runtime-path case below).
-  it("the WordPress draft-confirm id has no bundled binding at this pin, and its kind stays", () => {
+  // id. No pinned pack declares its kind, so core no longer keeps it
+  // (cinatra#5849; an older pack at runtime: the runtime-path case below).
+  it("the WordPress draft-confirm id has no bundled binding at this pin, and its kind is gone", () => {
+    // red-first-expect: expected true to be false
     const id = "@cinatra-ai/blog-wordpress-publish-agent:draft-confirm";
+    expect(KNOWN_FIELD_RENDERER_KINDS.includes("wordpress-draft-confirm")).toBe(false);
+    expect(knownFieldRendererKinds()).not.toContain("wordpress-draft-confirm");
     expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.id === id)).toBe(false);
     expect(resolveWith(id), id).toBeNull();
-    expect(KNOWN_FIELD_RENDERER_KINDS).toContain("wordpress-draft-confirm");
-    expect(knownFieldRendererKinds()).toContain("wordpress-draft-confirm");
   });
 
   // cinatra#4150: the LinkedIn publish pack at this pin declares no field
-  // renderer either (the host's review card, then its publish card, replace its
-  // draft-review screen), so the bundled tree carries no binding for the old
-  // id. The KIND stays in the host's vocabulary for an older version of the
-  // pack installed at runtime (the runtime-path case below).
-  it("the LinkedIn draft-review id has no bundled binding at this pin, and its kind stays", () => {
+  // renderer either, and core no longer keeps its kind (cinatra#5849).
+  it("the LinkedIn draft-review id has no bundled binding at this pin, and its kind is gone", () => {
     const id = LINKEDIN_DRAFT_REVIEW_ID;
+    expect(KNOWN_FIELD_RENDERER_KINDS.includes("linkedin-draft-review")).toBe(false);
+    expect(knownFieldRendererKinds()).not.toContain("linkedin-draft-review");
     expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.id === id)).toBe(false);
     expect(resolveWith(id), id).toBeNull();
-    expect(KNOWN_FIELD_RENDERER_KINDS).toContain("linkedin-draft-review");
-    expect(knownFieldRendererKinds()).toContain("linkedin-draft-review");
   });
 
   // cinatra#5444: the follow-up agent at this pin declares no `:output`
@@ -512,58 +506,62 @@ describe("kind vocabulary cannot drift", () => {
 });
 
 describe("registerFieldRendererBindings (runtime path)", () => {
-  it("an older LinkedIn publish pack installed at runtime keeps its draft-review step on the floor, with its Continue", () => {
-    // The declaration the pack shipped before this pin (version 0.5.4).
-    const id = LINKEDIN_DRAFT_REVIEW_ID;
-    const { entries, errors } = validateFieldRendererDeclarations(LINKEDIN_PUBLISH_PACKAGE, [
-      {
-        id,
-        kind: "linkedin-draft-review",
-        priority: 90,
-        midRunHitl: true,
-        component: { entry: "./src/renderers/draft-review.tsx", propsApiVersion: 1 },
-      },
-    ]);
-    expect(errors.join("\n")).toBe("");
-    registerFieldRendererBindings(entries);
-    const entry = resolveWith(id);
-    expect(entry?.renderer).toBe(SchemaOnlyFloorRenderer);
-    expect(entry?.drawsOwnSubmit).toBe(true);
+  // cinatra#5849: core no longer keeps these two kinds. A package built into
+  // core that names one still fails generation (the generator calls the shared
+  // check without keepUnknownKind). An older pack installed at runtime keeps
+  // its binding as an unknown kind (the collector passes keepUnknownKind), so
+  // its step is drawn by the plain schema form and stays a mid-run step.
+  it.each([
+    // The declarations the packs shipped before this pin (versions 0.5.4, 0.5.0).
+    [LINKEDIN_DRAFT_REVIEW_ID, "linkedin-draft-review", "./src/renderers/draft-review.tsx"],
+    ["@cinatra-ai/blog-wordpress-publish-agent:draft-confirm", "wordpress-draft-confirm", "./src/renderers/draft-confirm.tsx"],
+  ])("an older pack's %s binding of a removed kind is refused at generation and drawn by the plain form at runtime", (id, kind, entry) => {
+    // red-first-expect: expected '' to contain 'unknown kind
+    const pkg = id.split(":")[0]!;
+    const declaration = { id, kind, priority: 90, midRunHitl: true, component: { entry, propsApiVersion: 1 } };
+    // The generator's call: two arguments, an unknown kind is an error.
+    const built = validateFieldRendererDeclarations(pkg, [declaration]);
+    expect(built.errors.join("\n")).toContain(`unknown kind "${kind}"`);
+    expect(built.entries).toEqual([]);
+    // The runtime collector's call: the binding is kept, with a warning.
+    const installed = validateFieldRendererDeclarations(pkg, [declaration], { keepUnknownKind: true });
+    expect(installed.errors).toEqual([]);
+    expect(installed.warnings).toHaveLength(1);
+    expect(() => registerFieldRendererBindings(installed.entries)).not.toThrow();
+    const drawn = resolveWith(id);
+    expect(drawn?.renderer).toBe(SchemaOnlyFloorRenderer);
+    expect(drawn).toMatchObject({ drawsOwnSubmit: true, credentialSafe: true });
     expect(hasMidRunHitlBinding(id)).toBe(true);
     expect(classifyMidRunHitl(id)).toBe(true);
   });
 
-  it("an older WordPress publish pack installed at runtime keeps its draft-confirm step on the floor, with its Continue", () => {
-    // The declaration the pack shipped before this pin (version 0.5.0).
-    const id = "@cinatra-ai/blog-wordpress-publish-agent:draft-confirm";
-    const { entries, errors } = validateFieldRendererDeclarations(
-      "@cinatra-ai/blog-wordpress-publish-agent",
-      [
-        {
-          id,
-          kind: "wordpress-draft-confirm",
-          priority: 90,
-          midRunHitl: true,
-          component: { entry: "./src/renderers/draft-confirm.tsx", propsApiVersion: 1 },
-        },
-      ],
-    );
-    expect(errors.join("\n")).toBe("");
-    registerFieldRendererBindings(entries);
-    const entry = resolveWith(id);
-    expect(entry?.renderer).toBe(SchemaOnlyFloorRenderer);
-    expect(entry?.drawsOwnSubmit).toBe(true);
-    expect(hasMidRunHitlBinding(id)).toBe(true);
-    expect(classifyMidRunHitl(id)).toBe(true);
-  });
+  // cinatra#5849, review 1: a kind named like an inherited property is an
+  // unknown kind too, never Object's member read as a table entry.
+  it.each(["constructor", "__proto__", "toString", "hasOwnProperty"])(
+    "a binding of the kind %s is drawn by the plain form, not by an inherited member",
+    (kind) => {
+      const id = `@example-org/proto-agent:${kind.replace(/_/g, "u")}-step`;
+      expect(() => registerFieldRendererBindings([{ id, kind, priority: 70 }])).not.toThrow();
+      const entry = resolveWith(id);
+      expect(entry?.renderer).toBe(SchemaOnlyFloorRenderer);
+      expect(entry).toMatchObject({ drawsOwnSubmit: true, credentialSafe: true });
+    },
+  );
 
-  it("registers a runtime binding idempotently and skips unknown kinds with a warning", () => {
+  it("registers a runtime binding idempotently and draws an unknown kind by the plain form, with a warning", () => {
     registerFieldRendererBindings([
       { id: "@cinatra-ai/future-agent:thing", kind: "cta", priority: 70 },
-      { id: "@cinatra-ai/future-agent:unknown", kind: "no-such-kind", priority: 70 },
+      { id: "@cinatra-ai/future-agent:unknown", kind: "no-such-kind", priority: 70, midRunHitl: true },
     ]);
     expect(resolveWith("@cinatra-ai/future-agent:thing")?.renderer).toBe(CtaRenderer);
-    expect(resolveWith("@cinatra-ai/future-agent:unknown")).toBeNull();
+    // cinatra#5849: the binding is kept on the plain schema form, which draws its
+    // own Continue and needs no session; its declared mid-run flag is kept.
+    const unknown = resolveWith("@cinatra-ai/future-agent:unknown");
+    expect(unknown?.renderer).toBe(SchemaOnlyFloorRenderer);
+    expect(unknown).toMatchObject({ priority: 70, drawsOwnSubmit: true, credentialSafe: true });
+    expect(classifyMidRunHitl("@cinatra-ai/future-agent:unknown")).toBe(true);
+    // An id with no binding at all still resolves to nothing.
+    expect(resolveWith("@cinatra-ai/future-agent:unbound")).toBeNull();
     // replace-by-id idempotency
     registerFieldRendererBindings([
       { id: "@cinatra-ai/future-agent:thing", kind: "cta", priority: 70 },
