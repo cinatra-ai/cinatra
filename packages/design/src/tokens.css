@@ -40,10 +40,14 @@
  * brand-colour generator read the retro blocks by, and the review island's
  * frame still carries them.
  *
- * The neutral values are written in the application's names through the map
- * `scripts/design/pack-map.json` (contract token -> application token);
- * `src/lib/theme/__tests__/neutral-pack-map.test.ts` holds this file and the
- * map in step.
+ * GENERATED NEUTRAL BLOCKS (cinatra#5876). The declarations of the two
+ * neutral blocks are written by `scripts/design/generate-pack-tokens.mjs`
+ * between its BEGIN and END markers. It reads the design system's built
+ * values of the pack `shadcn-neutral` (a copy in
+ * `scripts/design/design-tokens/`) and the application's form of each name
+ * (`scripts/design/pack-map.json`). Edit the map or the copy, never the
+ * region. Its `--check` fails when a region is stale or when a value of any
+ * pack block differs from the design system.
  *
  * Consumer usage:
  *   @import "@cinatra-ai/design/tokens.css";
@@ -451,7 +455,8 @@
 
 /* =====================================================================
    neutral, light mode: the default pack
-   Written from scripts/design/pack-map.json. The second selector paints a
+   Generated from the design system's pack values and
+   scripts/design/pack-map.json. The second selector paints a
    root with no pack or an unknown one; the third a nested light frame.
    Every colour, radius and shadow name is declared, so no retro default
    leaks through. The values are the shadcn neutral theme plus ONE action
@@ -461,6 +466,7 @@
 :root[data-theme="neutral"]:not([data-mode="dark"]),
 :root:not([data-theme="retro"]):not([data-mode="dark"]),
 :root:not([data-theme="retro"]) [data-mode="light"] {
+  /* BEGIN GENERATED (shadcn-neutral, light) by scripts/design/generate-pack-tokens.mjs: do not edit by hand. */
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --surface: var(--card);
@@ -482,9 +488,6 @@
   --warning: oklch(0.666 0.179 58.318);
   --warning-foreground: oklch(1 0 0);
   --mustard-ink: oklch(0.555 0.163 48.998);
-  /* The pack's status text and soft grounds (cinatra#5874). The faint ink
-     reads the muted ink and the link ink reads the action colour, as the
-     pack aliases them; the soft grounds are the Tailwind 50 and 950 stops. */
   --faint: var(--muted-foreground);
   --accent-text: var(--primary);
   --destructive-text: oklch(0.577 0.245 27.325);
@@ -581,6 +584,7 @@
   --extension-accent-clay: var(--muted);
   --extension-accent-clay-foreground: var(--muted-foreground);
   --extension-accent-clay-mark: var(--muted-foreground);
+  /* END GENERATED (shadcn-neutral, light) */
 }
 
 /* =====================================================================
@@ -589,6 +593,7 @@
 :root[data-theme="neutral"][data-mode="dark"],
 :root:not([data-theme="retro"])[data-mode="dark"],
 :root:not([data-theme="retro"]) [data-mode="dark"] {
+  /* BEGIN GENERATED (shadcn-neutral, dark) by scripts/design/generate-pack-tokens.mjs: do not edit by hand. */
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
   --surface: var(--card);
@@ -610,9 +615,6 @@
   --warning: oklch(0.666 0.179 58.318);
   --warning-foreground: oklch(1 0 0);
   --mustard-ink: oklch(0.879 0.169 91.605);
-  /* The pack's status text and soft grounds (cinatra#5874). The faint ink
-     reads the muted ink and the link ink reads the action colour, as the
-     pack aliases them; the soft grounds are the Tailwind 50 and 950 stops. */
   --faint: var(--muted-foreground);
   --accent-text: var(--primary);
   --destructive-text: oklch(0.704 0.191 22.216);
@@ -704,4 +706,5 @@
   --extension-accent-clay: var(--muted);
   --extension-accent-clay-foreground: var(--muted-foreground);
   --extension-accent-clay-mark: var(--muted-foreground);
+  /* END GENERATED (shadcn-neutral, dark) */
 }

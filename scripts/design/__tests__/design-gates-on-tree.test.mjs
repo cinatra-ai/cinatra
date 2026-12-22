@@ -8,6 +8,8 @@
 //   - every token value per scope equals the committed snapshot
 //     (snapshot-tokens.mjs --check), so a retro or neutral value changes only
 //     with the snapshot in the same diff;
+//   - the generated neutral pack blocks are current and every pack block holds
+//     the design system's values (generate-pack-tokens.mjs --check);
 //   - the generated brand colours are current (generate-brand-colors.mjs --check).
 // The raw-colour ratchet is raw-colors-inventory.test.mjs; the `dark:` ratchet
 // is dark-utilities-inventory.test.mjs; the pinned names and the one owner per
@@ -117,6 +119,10 @@ describe("the scripts that gate the working tree", () => {
   });
   it("snapshot-tokens --check passes: every token value per scope equals the committed snapshot", () => {
     const r = run("scripts/design/snapshot-tokens.mjs", "--check");
+    expect(r.status, r.out).toBe(0);
+  });
+  it("generate-pack-tokens --check passes: the neutral blocks are generated and every pack block is konform", () => {
+    const r = run("scripts/design/generate-pack-tokens.mjs", "--check");
     expect(r.status, r.out).toBe(0);
   });
   it("generate-brand-colors --check passes: the generated brand colours are current", () => {
