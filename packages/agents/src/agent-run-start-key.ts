@@ -113,3 +113,41 @@ export function describeAlreadyStartedRun(input: {
     `(runId: \`${input.runId}\`, status: \`${input.status}\`). No second run was started.${again}`
   );
 }
+
+/**
+ * The stored key for a start by this caller, or null when the frame has no
+ * caller scope to bind a key to (such a start is refused).
+ */
+export function startKeyForCaller(input: {
+  readonly orgId: string;
+  readonly userId?: string | null;
+  readonly startedByRunId?: string | null;
+  readonly key: string;
+  readonly oboCeiling: OboCeilingChain | null | undefined;
+}): string | null {
+  const scope = agentRunStartKeyScope({ userId: input.userId ?? null, startedByRunId: input.startedByRunId ?? null });
+  return scope ? deriveAgentRunStartKey(input.orgId, scope, input.key, input.oboCeiling) : null;
+}
+
+/**
+ * The answer of a repeated start, from the first run its key found (already read
+ * by a caller who may read it). A first run of another agent is refused. A first
+ * run still `queued` goes on to the launch fence, which repairs a lost job.
+ */
+export function firstRunAnswer(input: {
+  readonly first: { readonly id: string; readonly templateId?: string | null; readonly status: string } | null;
+  readonly templateId: string;
+  readonly packageName: string;
+  readonly requeue?: FirstRunRequeue;
+}) {
+  const { first } = input;
+  if (first?.templateId !== input.templateId) return { error: AGENT_RUN_START_KEY_OTHER_AGENT };
+  const said = first.status === "queued" ? input.requeue : undefined;
+  return {
+    runId: first.id,
+    status: first.status,
+    alreadyStarted: true as const,
+    ...said,
+    message: describeAlreadyStartedRun({ packageName: input.packageName, runId: first.id, status: first.status, requeue: said }),
+  };
+}

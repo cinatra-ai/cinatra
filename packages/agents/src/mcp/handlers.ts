@@ -50,11 +50,9 @@ import {
 import {
   AGENT_RUN_START_KEY_INVALID,
   AGENT_RUN_START_KEY_NO_SCOPE,
-  AGENT_RUN_START_KEY_OTHER_AGENT,
-  agentRunStartKeyScope,
-  deriveAgentRunStartKey,
-  describeAlreadyStartedRun,
+  firstRunAnswer,
   isValidAgentRunStartKey,
+  startKeyForCaller,
   type FirstRunRequeue,
 } from "../agent-run-start-key";
 import { resumeMessageFromInput } from "./resume-message";
@@ -998,15 +996,9 @@ async function handleAgentBuilderRun(
     }
   }
 
-  // THE START KEY, after the access gates above: a repeated start still needs a
-  // caller who may start this agent. Bound to this org, caller and scope ceiling and
-  // stored as a digest (../agent-run-start-key); a key seen before answers with its
-  // first run. A first run still `queued` goes on to the launch fence, which repairs
-  // a lost job.
+  // THE START KEY, after the access gates above (the rules: ../agent-run-start-key).
   let startKey: string | undefined;
-  // The first run is answered only to a caller who may READ it: the road, policy
-  // and token scopes of agent_run_get. The scope ceiling alone is left out, because
-  // the key already proved it EQUAL to the ceiling the first start ran under.
+  // The first run is answered only to a caller who may READ it (agent_run_get's road, policy and token scopes).
   const answerFirstRun = async (firstRunId: string, requeue?: FirstRunRequeue) => {
     let first: AgentRunRecord | null;
     try {
@@ -1016,9 +1008,7 @@ async function handleAgentBuilderRun(
       emitReadDenialAudit(actor, firstRunId);
       return authzErrorToResponse(err, "Run access denied.");
     }
-    if (first?.templateId !== resolvedTemplateId) return { error: AGENT_RUN_START_KEY_OTHER_AGENT };
-    const said = first.status === "queued" ? requeue : undefined;
-    return { runId: first.id, status: first.status, alreadyStarted: true as const, ...said, message: describeAlreadyStartedRun({ packageName: template.packageName ?? identifierForError, runId: first.id, status: first.status, requeue: said }) };
+    return firstRunAnswer({ first, templateId: resolvedTemplateId, packageName: template.packageName ?? identifierForError, requeue });
   };
   // A start that cannot go on now still names the first run of its key, when there is one.
   const refuseStart = async <R extends { error: string }>(refusal: R) => {
@@ -1026,18 +1016,16 @@ async function handleAgentBuilderRun(
     return first && first.id !== runId ? answerFirstRun(first.id, { requeued: false, requeueRefusal: refusal }) : refusal;
   };
   if (idempotencyKey !== undefined) {
-    let scope: string | null;
+    let startedByRunId: string | null = null;
     try {
       const { runStartedByFromFrame } = await import("../agent-run-serde");
-      scope = agentRunStartKeyScope({
-        userId: actor.userId ?? null,
-        startedByRunId: actor.userId ? null : runStartedByFromFrame(mcpRequestContextStorage.getStore()),
-      });
+      if (!actor.userId) startedByRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
     } catch (err) {
       return startFailureAnswer(err, identifierForError);
     }
-    if (!scope) return { error: AGENT_RUN_START_KEY_NO_SCOPE };
-    startKey = deriveAgentRunStartKey(organizationId, scope, idempotencyKey, actor.oboCeiling);
+    const bound = startKeyForCaller({ orgId: organizationId, userId: actor.userId, startedByRunId, key: idempotencyKey, oboCeiling: actor.oboCeiling });
+    if (!bound) return { error: AGENT_RUN_START_KEY_NO_SCOPE };
+    startKey = bound;
     const prior = await readAgentRunByIdempotencyKey(startKey, organizationId);
     if (prior) {
       const answer = await answerFirstRun(prior.id);
@@ -1150,8 +1138,7 @@ async function handleAgentBuilderRun(
       enqueueOptions: enqueueDepsForTemplate(template),
     });
     const run = launched.run;
-    // The key's first run came back: a concurrent start won the insert, or the run was
-    // still queued and the launch fence has just put it in the queue again.
+    // The key's first run came back (a concurrent start won, or the launch fence re-queued it).
     if (startKey && run.id !== runId) return await answerFirstRun(run.id, launched.status === "queued" ? { requeued: true } : undefined);
 
     void logAuditEvent({
