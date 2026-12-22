@@ -11,8 +11,9 @@
 //        --toolbar:    #dcddd5   (primary ground)
 //        --toolbar-l2: #e3e4dc   (child level 2, ~6L lighter)
 //        --toolbar-l3: #e9eae2   (child level 3, ~6L lighter again)
-//      The dark blocks intentionally diverge (children step toward the dark
-//      page background) and are not value-pinned here.
+//      The dark blocks hold one ground for the three levels
+//      (`--surface-muted`, as the design system's retro pack states it) and
+//      are not value-pinned here.
 //
 //   2. NON-CANONICAL TOOLBARS — product JSX may not hand-roll a toolbar:
 //      `role="toolbar"` belongs to the canonical primitives in

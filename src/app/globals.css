@@ -865,14 +865,15 @@ textarea:focus::placeholder {
 
    THE DEFECT. `card.tsx` cuts its corner on the shared `xl` step,
    `calc(var(--radius) + 4px)`. This product declares `--radius` three times:
-   0.625rem on the bare `:root`, 0.5rem on the light palette the app boots in
-   (`.cinatra`), and 0.625rem again on `.dark`. The step therefore resolves to
-   12px light — inside the band, at the top — and to 14px dark, OUTSIDE it. Two
+   0.625rem on the bare `:root`, and 0.5rem on the light palette (`.cinatra`)
+   and on `.dark`. When this rule was written, `.dark` declared 0.625rem. The
+   step then resolved to 12px light (inside the band, at the top) and to 14px
+   dark, OUTSIDE it. Two
    earlier gradings of this row each measured a single palette, which is how a
    corner that conforms in one and not in the other survived both of them.
 
    THE RECIPE. Two steps above the radius base, `calc(var(--radius) + 2px)`,
-   lands inside the band under all three declarations — 12px, 10px and 12px —
+   lands inside the band under every declaration (12px on `:root`, 10px in both palettes)
    so the clause holds in either palette and under the bare defaults too.
    Moving the shared `xl` step instead would move `empty`, `command` and the
    inset sidebar, none of which this wave has graded.

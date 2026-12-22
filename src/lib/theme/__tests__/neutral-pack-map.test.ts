@@ -213,17 +213,14 @@ describe("the neutral pack map covers every colour, radius and shadow name", () 
   });
 
   it("every pack block declares every colour and shadow name, so no pack inherits another pack's value", () => {
-    // Two retro dark gaps predate cinatra#5613 and are not this change's to
-    // close: `--logo-color` (the retro logo is drawn burgundy in light only) and
-    // `--sidebar-muted` (the retro dark sidebar reads `--muted` through the
-    // alias layer). They are listed here so a third gap cannot hide behind them.
-    const knownGaps: Record<string, string[]> = { ".dark": ["--logo-color", "--sidebar-muted"] };
+    // The retro dark block declares `--logo-color` and `--sidebar-muted` too,
+    // as the design system's retro pack does, so no scope has a known gap.
     const names = Object.values(readPin().scopes)
       .flat()
       .filter((name) => ["colour", "shadow"].includes(tokenKind(name)));
     for (const scope of [".cinatra", ".dark", NEUTRAL_LIGHT, NEUTRAL_DARK]) {
       const declared = block(scope);
-      const missing = names.filter((name) => !(name in declared) && !(knownGaps[scope] ?? []).includes(name));
+      const missing = names.filter((name) => !(name in declared));
       expect(missing, `${scope} does not declare`).toEqual([]);
     }
   });
