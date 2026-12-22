@@ -73,6 +73,7 @@ async function commitTerminalTransitionWithOutbox(
     pauseClaimToken: null,
     pauseClaimPhase: null,
     pauseClaimExpiresAt: null,
+    pauseSendAliveAt: null, // cinatra#5983: and the sender's alive time
   };
   // ONE terminal timestamp for the whole transactional write (the caller's, or
   // now()); no divergence between the snapshot and a side-effect clock.

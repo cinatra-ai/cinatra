@@ -30,7 +30,7 @@ import {
   // setup- branch already runs through `resumeRunFromSetupApproval`.
   transitionRunStatus,
 } from "./store";
-import { claimPause } from "./run-pause-claim";
+import { claimPause, keepSenderAlive, type SenderAliveKeeper } from "./run-pause-claim";
 import {
   choiceAnswerRefusalForPause,
   DECISION_REFUSAL_PREFIX,
@@ -1137,6 +1137,7 @@ export async function approveReviewTaskInternal(
     let dispatchStarted = false;
     let leg: number | undefined; // cinatra#6074: the leg the fence starts
     let fencedAt = 0;
+    let keeper: SenderAliveKeeper | undefined;
     let settled = false;
     let capturedPromptId: string | null = null;
     try {
@@ -1182,7 +1183,7 @@ export async function approveReviewTaskInternal(
           run.id,
           "pending_approval",
           "running",
-          { pauseFence: { token: claim.token, generation: claim.generation }, onLegStarted: (n) => { leg = n; } },
+          { pauseFence: { token: claim.token, generation: claim.generation, keepsSenderAlive: true }, onLegStarted: (n) => { leg = n; } },
           resumeAuthority,
         );
       } catch (e) {
@@ -1196,6 +1197,10 @@ export async function approveReviewTaskInternal(
         );
       }
       fencedAt = Date.now();
+      // cinatra#5983: while this sender lives, the run records that it is alive (the fence started the time); the
+      // keeper is stopped before every settle and put-back below. A sender that dies leaves the time to go stale, and
+      // the dead-sender sweep ends the run (run-dead-sender-sweep.ts).
+      keeper = keepSenderAlive(claimRef, resumeAuthority);
 
       // cinatra#4245: what records THIS answer runs only under a fence this answer
       // won. A claimer whose lease expired and was taken over stops at the fence
@@ -1241,6 +1246,7 @@ export async function approveReviewTaskInternal(
           // gate is put back by the status edge (#3423's release edge): the run waits
           // at this task again, its claim is cleared, and the person can answer again.
           settled = true;
+          keeper?.stop();
           try {
             await transitionRunStatus(run.id, "running", "pending_approval", { pauseTaskId: taskId }, resumeAuthority);
           } catch (backError) {
@@ -1331,10 +1337,12 @@ export async function approveReviewTaskInternal(
         resultState: task.status?.state,
       });
       settled = true;
+      keeper?.stop();
       const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt);
       if (settleFailure !== null) throw new Error(`The answer was sent, but ${settleFailure}`);
       return;
     } catch (e) {
+      keeper?.stop();
       if (settled) throw e;
       if (!dispatchStarted) {
         // cinatra#4150: a publish-hold refusal gives the claim back and is the answer; a release that fails
@@ -1342,8 +1350,9 @@ export async function approveReviewTaskInternal(
         if (await givePauseBackOnHoldFault(claimRef, resumeAuthority, e, "[approveReviewTaskInternal] could not release the gate claim")) throw e;
         return await failPreSendStep({ ...claimRef, expiresAt: claim.expiresAt }, resumeAuthority, e);
       }
-      // A failed send is not given back (WayFlow may hold the message): it is settled.
-      const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt);
+      // A failed send is not given back (WayFlow may hold the message): it is settled, and the run goes to the
+      // dead-sender sweep (cinatra#5983), which ends it with a reason a person can read.
+      const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt, { sendFailed: true });
       if (settleFailure === null) throw e;
       throw new Error(`${e instanceof Error ? e.message : String(e)}; ${settleFailure}`, { cause: e });
     }

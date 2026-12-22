@@ -3514,18 +3514,8 @@
     },
     {
       "rule": "pack-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::linkedin-draft-review (@cinatra-ai/linkedin-connector, @cinatra-ai/linkedin-oauth-connector)",
-      "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#3470 removes it: the agent declares its screen with a generic kind and the key leaves the table."
-    },
-    {
-      "rule": "pack-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::test-delivery-input (@cinatra-ai/email-test-delivery-agent)",
       "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table."
-    },
-    {
-      "rule": "pack-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::wordpress-draft-confirm (@cinatra-ai/wordpress-agent, @cinatra-ai/wordpress-assistant-connector, @cinatra-ai/wordpress-mcp-connector)",
-      "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#3470 removes it: the agent declares its screen with a generic kind and the key leaves the table."
     },
     {
       "rule": "pack-type-id-in-core",

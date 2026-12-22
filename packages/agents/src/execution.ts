@@ -1853,6 +1853,7 @@ async function resolveWayflowXRenderer(
   runId: string,
   taskId: string,
   approvalPolicySteps: Array<{ stepNumber?: number; requiresApproval?: boolean; hitlOwnedBy?: string; xRenderer?: string; gateCount?: number; schema?: Record<string, unknown>; inputMessageSchema?: Record<string, unknown>; skipLlm?: boolean; firesRendererGate?: boolean; artifactReviewTargetsInput?: string; surfaceGateInputKeys?: unknown }>,
+  gateNode: string | null,
 ): Promise<{ xRenderer: string; stepNumber: number | null; schema: Record<string, unknown> | null; artifactReviewTargetsInput: string | null; surfaceGateInputKeys: string[] | null }> {
   const fallback = SCHEMA_FIELD_FALLBACK_RENDERER_ID;
   // cinatra#4457 — a gate the walk below cannot pin to one step withholds every
@@ -1913,9 +1914,8 @@ async function resolveWayflowXRenderer(
   //     is not consulted at all;
   //   • a Redis fault: the reverse-map write below is best-effort, so the sole
   //     renderer resolves even when Redis is unavailable (never `fallback`).
-  // Soundness for MULTI-gate flows is preserved by the compile-time reachability
-  // invariant (validate-oas-runtime-invariants.ts): a re-entrant gate MUST be the
-  // sole renderer gate, so every re-entrant gate that reaches runtime lands here.
+  // In a MULTI-gate flow a repeat visit keeps its place through the node the
+  // runtime signed for the pause (`gateNode`, cinatra#6050).
   if (childSteps.length === 1) {
     const step = childSteps[0]!;
     // Keep the task→run reverse-map current so the resume lookup still resolves
@@ -1941,7 +1941,7 @@ async function resolveWayflowXRenderer(
   // #824: index into the RENDERER-gate sequence (excludes context-selection
   // gates, which are resolved by payload shape and never consume a policy slot),
   // so this stays aligned with `childSteps` even when context gates interleave.
-  const idx = await getOrAddWayflowRendererGateIndex(runId, taskId);
+  const idx = await getOrAddWayflowRendererGateIndex(runId, taskId, gateNode ?? undefined);
 
   // gateCount tells the resolver how many orchestrator-level input-required events
   // a single approval step spans.
@@ -2374,7 +2374,8 @@ export async function handleResumedLegTaskState(args: HandleWayflowTaskStateArgs
   try {
     await handleFirstDispatchTaskState({
       ...handlerArgs,
-      onAnswerNotApplied: () => { notApplied = true; },
+      // cinatra#5983: the caller learns it too (the resume tool answers with the run's real outcome).
+      onAnswerNotApplied: () => { notApplied = true; args.onAnswerNotApplied?.(); },
       leg: resumed.previousLegEnded ? resumed.leg : undefined,
       mayRecordEnd: () => !notApplied,
     });
@@ -2398,7 +2399,17 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   // gate's id, where a stale claim of that gate would win: the caller's catch
   // decides what the run becomes. From `pending_approval` the write stays best
   // effort; see the unclaimed resync below.
-  let legFence: { resumeLeg?: ResumeGateIdentity; sendFence?: SendFence } | undefined;
+  // cinatra#5983: the answer to a sender that holds a pause claim (the publish card's Allow, the ordinary approve, the
+  // resume tool, the resume delivery) is handled only while the run still holds that sender's token in phase
+  // `sending`: every durable write below carries the token (run-send-fence.ts), in its own statement or under the run
+  // row's lock in its own transaction. A run that was stopped, ended, taken over by the dead-sender sweep or fenced
+  // again by a newer claim in the meantime gets nothing from this answer. A claimed resume leg (claimedGate) is bound
+  // by its leg as well, and its binding requires the token too.
+  // A skipped write marks the answer as not applied (onLost), so no end of the leg is recorded for it.
+  const sendFence: SendFence | undefined =
+    pauseClaimToken !== undefined ? { token: pauseClaimToken, onLost: () => args.onAnswerNotApplied?.() } : undefined;
+  const sendFenceArg = sendFence ? { sendFence } : {};
+  let legFence: { resumeLeg?: ResumeGateIdentity; sendFence?: SendFence } | undefined = sendFence ? { sendFence } : undefined;
   if (claimedGate) {
     // A claimed resume leg: the answer is applied only while the run is still
     // `running` at the claimed gate in the claimed attempt. An answer that comes
@@ -2410,6 +2421,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       claimed: claimedGate,
       taskId: task.id,
       contextId: task.contextId ?? null,
+      ...sendFenceArg,
     });
     if (!bound) {
       console.warn(
@@ -2419,20 +2431,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       args.onAnswerNotApplied?.();
       return;
     }
-    legFence = { resumeLeg: { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId } };
+    legFence = { resumeLeg: { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId }, ...sendFenceArg };
   }
-  // cinatra#5983: the answer to a sender that holds a pause claim (the publish card's Allow, the ordinary approve) is
-  // handled only while the run still holds that sender's token in phase `sending`: every durable write below carries
-  // the token (run-send-fence.ts), in its own statement or under the run row's lock in its own transaction. A run that
-  // was stopped, ended or fenced again by a newer claim in the meantime gets nothing from this answer. A claimed resume
-  // leg (claimedGate) is bound by its leg instead.
-  // A skipped write marks the answer as not applied (onLost), so no end of the leg is recorded for it.
-  const sendFence: SendFence | undefined =
-    pauseClaimToken !== undefined && !claimedGate
-      ? { token: pauseClaimToken, onLost: () => args.onAnswerNotApplied?.() }
-      : undefined;
-  if (sendFence) legFence = { sendFence };
-  const sendFenceArg = sendFence ? { sendFence } : {};
 
   // The handler's failure path (the `failed` branch below, and a pause that cannot be
   // placed). cinatra#3007 — `failed` is terminal too. A run that wrote an artifact
@@ -2740,6 +2740,12 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // the renderer resolved. The predicate is the same shape test the renderer
     // branch already runs, asked once and kept.
     const gateAsksForContext = isContextSelectorInterruptPayload(spreadFromOutput);
+    const signedPauseNode = verifyGateNodeClaim({
+      key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
+      contextId: task.contextId ?? run.a2aContextId,
+      taskId: task.id,
+      claim: gateNodeClaim,
+    });
     try {
       if (gateAsksForContext) {
         // cinatra#4457 — a context ask names no step, and a flagged gate can
@@ -2778,7 +2784,10 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             surfaceGateInputKeys: readStoredKeyList(s.surfaceGateInputKeys),
           };
         }
-        const resolved = await resolveWayflowXRenderer(runId, task.id, policySteps);
+        // cinatra#6050: a pause signed with the node of one step is that step's
+        // gate, so a repeat visit (Try again) keeps its place in the count.
+        const isStampedGate = placePauseByNode({ steps: policySteps, verifiedNode: signedPauseNode, positionalStepNumber: null }).kind === "matched";
+        const resolved = await resolveWayflowXRenderer(runId, task.id, policySteps, isStampedGate ? signedPauseNode : null);
         ({ xRenderer: wayflowXRenderer, stepNumber: wayflowStepNumber, schema: wayflowSchema, artifactReviewTargetsInput: wayflowArtifactReviewTargetsInput } =
           resolved);
         // An absent template has no compiled step to say which keys are the
@@ -2821,12 +2830,6 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       wayflowArtifactReviewTargetsInput = null;
       wayflowSurfaceGateInputKeys = templateGateKeys;
     }
-    const signedPauseNode = verifyGateNodeClaim({
-      key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
-      contextId: task.contextId ?? run.a2aContextId,
-      taskId: task.id,
-      claim: gateNodeClaim,
-    });
     // cinatra#5291: a step stamped with the node that paused is this pause's
     // step, whatever its position (a branch may have skipped an earlier gate).
     // A pause or a snapshot without a stamp keeps the position's pick.
