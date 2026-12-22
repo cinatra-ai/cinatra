@@ -28,6 +28,7 @@ import {
 import {
   Field,
   FieldDescription,
+  FieldError,
   FieldGroup,
   FieldLabel,
 } from "@/components/ui/field";
@@ -150,6 +151,9 @@ function ApplyDialog({
   const [tier, setTier] = useState<"free" | "commercial">("free");
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [name, setName] = useState(displayName);
+  // The trader question has no answer at first; the vendor must pick one.
+  const [trader, setTrader] = useState<"yes" | "no" | null>(null);
+  const [traderMissing, setTraderMissing] = useState(false);
 
   const isValid =
     termsAccepted &&
@@ -165,6 +169,8 @@ function ApplyDialog({
           setTier("free");
           setTermsAccepted(false);
           setName(displayName);
+          setTrader(null);
+          setTraderMissing(false);
         }
       }}
     >
@@ -227,6 +233,39 @@ function ApplyDialog({
                 </Field>
               </RadioGroup>
             </Field>
+            <Field data-invalid={traderMissing || undefined}>
+              <FieldLabel id="vendor-trader-label">
+                Do you act as a trader?{" "}
+                <span className="text-destructive" aria-hidden="true">
+                  *
+                </span>
+              </FieldLabel>
+              <RadioGroup
+                name="is_trader"
+                aria-labelledby="vendor-trader-label"
+                aria-required="true"
+                aria-invalid={traderMissing || undefined}
+                value={trader ?? ""}
+                onValueChange={(value) => {
+                  if (value === "yes" || value === "no") {
+                    setTrader(value);
+                    setTraderMissing(false);
+                  }
+                }}
+              >
+                <Field orientation="horizontal">
+                  <RadioGroupItem value="yes" id="vendor-trader-yes" />
+                  <FieldLabel htmlFor="vendor-trader-yes">Yes</FieldLabel>
+                </Field>
+                <Field orientation="horizontal">
+                  <RadioGroupItem value="no" id="vendor-trader-no" />
+                  <FieldLabel htmlFor="vendor-trader-no">No</FieldLabel>
+                </Field>
+              </RadioGroup>
+              {traderMissing ? (
+                <FieldError>Answer whether you act as a trader.</FieldError>
+              ) : null}
+            </Field>
             <Field orientation="horizontal">
               <Checkbox
                 id="terms-accepted"
@@ -257,7 +296,20 @@ function ApplyDialog({
               </FieldLabel>
             </Field>
           </FieldGroup>
-          <DialogFooter className="mt-4">
+          <DialogFooter
+            className="mt-4"
+            onClickCapture={(event) => {
+              // The trader question is required: a click on the submit button
+              // without an answer (an Enter press in a field submits through
+              // that click too) is cancelled, so the form is not posted, and
+              // the question shows its field error.
+              const target = event.target as HTMLElement;
+              if (trader === null && target.closest('button[type="submit"]')) {
+                event.preventDefault();
+                setTraderMissing(true);
+              }
+            }}
+          >
             <DialogClose asChild>
               <Button type="button" variant="ghost">
                 Cancel
