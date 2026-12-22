@@ -436,6 +436,17 @@ export function mayWriteOutside(classification: PrimitiveClassification, extensi
   return extensionTool || classification.resourceType === "connector_instance";
 }
 
+/**
+ * cinatra#6310: whether a call starts or continues another agent's run, or a
+ * chat turn: core's run tools of the `agent_run` resource that create or
+ * execute (`agent_run`, `agent_named_start`, `agent_run_resume`, the test
+ * sends) and the assistant send.
+ */
+export function startsAnotherRunOrChat(primitiveName: string, classification: PrimitiveClassification): boolean {
+  if (primitiveName === "assistant_send") return true;
+  return classification.resourceType === "agent_run" && (classification.action === "create" || classification.action === "execute");
+}
+
 async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boolean): Promise<McpBoundaryDecision> {
   let classification = lookupPrimitiveClassification(req.primitiveName);
 
@@ -520,7 +531,10 @@ async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boole
   // outside system (an extension's tool or a connector-instance tool that is not
   // marked read-only) is refused unless it is the guarded outward run action a
   // person released on the publish card. Fail-closed: an unreadable run refuses.
-  if (!outwardAdmitted && req.ctx?.runId && mayWriteOutside(classification, extensionClassificationPackage !== undefined || req.declaredPassthroughStep === true)) {
+  // The same run may not start or continue another agent's run or a chat
+  // either: that run's writes would not be this guard's to refuse.
+  const reachesOtherRun = startsAnotherRunOrChat(req.primitiveName, classification);
+  if (!outwardAdmitted && req.ctx?.runId && (reachesOtherRun || mayWriteOutside(classification, extensionClassificationPackage !== undefined || req.declaredPassthroughStep === true))) {
     let testRun = true;
     try {
       const { runIsProposalTestInstall } = await import("@/lib/extension-trust-config");
@@ -529,19 +543,16 @@ async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boole
       testRun = true;
     }
     if (testRun) {
-      const { PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED, PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED_SENTENCE } = await import(
-        "@/lib/extension-trust-config"
-      );
+      const trust = await import("@/lib/extension-trust-config");
+      const [code, sentence] = reachesOtherRun
+        ? [trust.PROPOSAL_TEST_INSTALL_OTHER_RUN_REFUSED, trust.PROPOSAL_TEST_INSTALL_OTHER_RUN_REFUSED_SENTENCE]
+        : [trust.PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED, trust.PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED_SENTENCE];
       await audit(req, classification.resourceType, "denied", {
         mode: "enforced",
         boundary: req.delegatedRestricted ? "delegated_chat_token" : "mcp_handler_dispatch",
-        reason: PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED,
+        reason: code,
       });
-      return {
-        allowed: false,
-        reason: `${PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED}: ${PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED_SENTENCE}`,
-        shouldBlock: true,
-      };
+      return { allowed: false, reason: `${code}: ${sentence}`, shouldBlock: true };
     }
   }
 

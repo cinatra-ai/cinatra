@@ -17,6 +17,12 @@
  */
 import "server-only";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as proposalTestInstallTrust from "@/lib/extension-trust-config";
+
+// cinatra#6310: these runs are not the private test install of a proposal.
+beforeEach(() => {
+  vi.spyOn(proposalTestInstallTrust, "runIsProposalTestInstall").mockResolvedValue(false);
+});
 
 import * as auditModule from "../audit";
 import * as augmentModule from "../inventory-augment";

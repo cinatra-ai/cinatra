@@ -266,7 +266,11 @@ describe("agent proposals: the private test install (cinatra#6310)", () => {
     storeReadMock.templateRowsByPackageName.clear();
     betterAuthDbMock.countOtherPlatformAdmins.mockResolvedValue(1);
     betterAuthDbMock.readUserIsPlatformAdmin.mockResolvedValue(false);
-    testInstallMock.installProposalTestCopy.mockResolvedValue({ ok: true, templateId: "tmpl-test", packageVersion: "0.1.0" });
+    // As the install road does: the test install records itself on the proposal.
+    testInstallMock.installProposalTestCopy.mockImplementation((async (input: { keepOnProposal?: () => boolean }) => {
+      input.keepOnProposal?.();
+      return { ok: true, templateId: "tmpl-test", packageVersion: "0.1.0" };
+    }) as never);
     testInstallMock.removeProposalTestCopy.mockResolvedValue({ ok: true, removed: true });
     testInstallMock.proposalTestCopyHoldsName.mockResolvedValue(false);
   });
@@ -277,14 +281,14 @@ describe("agent proposals: the private test install (cinatra#6310)", () => {
       req("agent_creation_request_propose", SAMPLE_INPUT, NON_ADMIN),
     )) as { structuredContent: { testInstall?: unknown } };
     expect(testInstallMock.installProposalTestCopy).toHaveBeenCalledTimes(1);
-    expect(testInstallMock.installProposalTestCopy).toHaveBeenCalledWith({
+    expect(testInstallMock.installProposalTestCopy).toHaveBeenCalledWith(expect.objectContaining({
       requestId: "req-1",
       orgId: "org-1",
       creatorId: "user-author",
       packageName: "@instance-ns/test-agent",
       packageVersion: "0.1.0",
       integrity: "sha512-Zml4dHVyZS1ieXRlcw==",
-    });
+    }));
     expect(storeMock.recordAgentCreationRequestProposalPackage).toHaveBeenLastCalledWith(
       expect.objectContaining({
         id: "req-1",
@@ -314,7 +318,10 @@ describe("agent proposals: the private test install (cinatra#6310)", () => {
 
   it("a test install that is in place but failed a later step is recorded on the row, so the decision removes it", async () => {
     storeMock.createAgentCreationRequest.mockReturnValue({ ...PROPOSED_ROW });
-    testInstallMock.installProposalTestCopy.mockResolvedValue({ ok: false, recorded: true, error: "its access could not be set" });
+    testInstallMock.installProposalTestCopy.mockImplementation((async (input: { keepOnProposal?: () => boolean }) => {
+      input.keepOnProposal?.();
+      return { ok: false, recorded: true, error: "its access could not be set" };
+    }) as never);
     const out = (await handleAgentCreationRequestPropose(
       req("agent_creation_request_propose", SAMPLE_INPUT, NON_ADMIN),
     )) as { structuredContent: { testInstall?: unknown } };
@@ -324,18 +331,55 @@ describe("agent proposals: the private test install (cinatra#6310)", () => {
     );
   });
 
-  it("a test install made while the proposal was decided is removed again by its creator (the row's recording lost)", async () => {
+  it("the test install reads the proposal's state and records itself on the proposal through the install road's lock", async () => {
     storeMock.createAgentCreationRequest.mockReturnValue({ ...PROPOSED_ROW });
-    // The build's own recording wins; the test install's recording finds the row decided.
-    storeMock.recordAgentCreationRequestProposalPackage.mockImplementation(((input: { proposalPackage: { testInstall?: unknown } | null }) =>
-      !input.proposalPackage?.testInstall) as never);
-    const out = (await handleAgentCreationRequestPropose(
-      req("agent_creation_request_propose", SAMPLE_INPUT, NON_ADMIN),
-    )) as { structuredContent: { testInstall?: { installed: boolean; error?: string } } };
-    expect(testInstallMock.removeProposalTestCopy).toHaveBeenCalledWith(
-      expect.objectContaining({ requestId: "req-1", packageName: "@instance-ns/test-agent", orgId: "org-1", adminUserId: "user-author" }),
+    let seen: { stillPending?: () => boolean; keepOnProposal?: () => boolean } = {};
+    testInstallMock.installProposalTestCopy.mockImplementation((async (input: typeof seen) => {
+      seen = input;
+      return { ok: true, templateId: "tmpl-test", packageVersion: "0.1.0" };
+    }) as never);
+    await handleAgentCreationRequestPropose(req("agent_creation_request_propose", SAMPLE_INPUT, NON_ADMIN));
+    storeMock.readAgentCreationRequestById.mockReturnValue({ ...PROPOSED_ROW });
+    expect(seen.stillPending?.()).toBe(true);
+    storeMock.readAgentCreationRequestById.mockReturnValue({ ...PROPOSED_ROW, status: "approved" });
+    expect(seen.stillPending?.()).toBe(false);
+    storeMock.recordAgentCreationRequestProposalPackage.mockReturnValue(false);
+    expect(seen.keepOnProposal?.()).toBe(false);
+    expect(storeMock.recordAgentCreationRequestProposalPackage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "req-1", proposalPackage: expect.objectContaining({ testInstall: { packageVersion: "0.1.0" } }) }),
     );
-    expect(out.structuredContent.testInstall).toMatchObject({ installed: false, error: expect.stringMatching(/decided while/) });
+  });
+
+  it("an approval waits for a test install that is still being made, then removes it and installs", async () => {
+    const { withInstallLock } = await import("../materialize-agent-package");
+    let finishTestInstall!: () => void;
+    const testInstallRunning = new Promise<void>((resolve) => {
+      finishTestInstall = resolve;
+    });
+    const order: string[] = [];
+    // The filing's test install holds the package's install lock and records itself on the proposal at its end.
+    const filing = withInstallLock("@instance-ns/test-agent", async () => {
+      order.push("test-install-started");
+      await testInstallRunning;
+      order.push("test-install-recorded");
+    });
+    testInstallMock.removeProposalTestCopy.mockImplementation(async () => {
+      order.push("remove-test-install");
+      return { ok: true, removed: true };
+    });
+    pipelineMock.installExtensionWithDependencies.mockImplementation(async () => {
+      order.push("install-approved");
+      return {};
+    });
+    storeMock.readAgentCreationRequestById.mockReturnValue({ ...PROPOSED_ROW, publishResult: TESTED_PACKAGE });
+    storeMock.decideAgentCreationRequestCas.mockReturnValue({ ...PROPOSED_ROW, status: "approved", publishResult: TESTED_PACKAGE });
+    storeMock.markAgentCreationRequestPublished.mockReturnValue({ ...PROPOSED_ROW, status: "published" });
+    const approval = approve();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(order).toEqual(["test-install-started"]);
+    finishTestInstall();
+    await Promise.all([filing, approval]);
+    expect(order).toEqual(["test-install-started", "test-install-recorded", "remove-test-install", "install-approved"]);
   });
 
   it("a proposal that could not be built is not installed for a test", async () => {

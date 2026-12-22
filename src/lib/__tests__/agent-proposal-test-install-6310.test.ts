@@ -79,14 +79,18 @@ type Row = { status: string; ownerLevel?: string | null; ownerId?: string | null
 function fakeRoad() {
   const rows: Row[] = [];
   const templates = new Map<string, { id: string; orgId: string | null }>();
-  const seen: { admittedDuringInstall: boolean[]; installs: Array<Record<string, unknown>>; locked: number } = {
+  const seen: {
+    admittedDuringInstall: boolean[]; installs: Array<Record<string, unknown>>; locked: number; lockedDuringInstall: number[];
+  } = {
     admittedDuringInstall: [],
     installs: [],
     locked: 0,
+    lockedDuringInstall: [],
   };
   const deps = {
     install: vi.fn(async (input: Record<string, unknown>) => {
       seen.installs.push(input);
+      seen.lockedDuringInstall.push(seen.locked);
       // What the registry admission and the pipeline's trust reading answer DURING the install.
       seen.admittedDuringInstall.push(
         await proposalTestInstallAdmits({ packageName: PKG, version: String(input.version), integrity: SRI }),
@@ -198,6 +202,38 @@ describe("the private test install (cinatra#6310)", () => {
     });
     // Nothing is written to the instance's publish record (the general admission).
     expect([...metadata.keys()].filter((k) => k.startsWith("instance_local_publish:"))).toEqual([]);
+  });
+
+  it("runs the whole test install under the package's install lock", async () => {
+    const road = fakeRoad();
+    await installProposalTestCopy({ ...INPUT, stillPending: () => true, keepOnProposal: () => true }, road.deps);
+    expect(road.seen.lockedDuringInstall).toEqual([1]);
+  });
+
+  it("installs nothing for a proposal decided before its test install", async () => {
+    const road = fakeRoad();
+    const result = await installProposalTestCopy({ ...INPUT, stillPending: () => false }, road.deps);
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/decided before/) });
+    expect(road.deps.install).not.toHaveBeenCalled();
+    expect(await readProposalTestInstall(PKG)).toBeNull();
+  });
+
+  it("removes the install again, before releasing the lock, when the proposal was decided while it was made", async () => {
+    const road = fakeRoad();
+    let lockedAtRemoval = 0;
+    road.deps.forceDelete.mockImplementation(async () => {
+      lockedAtRemoval = road.seen.locked;
+      road.rows.splice(0, road.rows.length);
+      road.templates.delete(PKG);
+    });
+    const result = await installProposalTestCopy({ ...INPUT, stillPending: () => true, keepOnProposal: () => false }, road.deps);
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/decided while/) });
+    expect(road.deps.forceDelete).toHaveBeenCalledWith(
+      PKG, "0.1.0", expect.objectContaining({ userId: "user-quill" }), expect.stringMatching(/removed by the platform for the creator/),
+    );
+    expect(lockedAtRemoval).toBeGreaterThanOrEqual(1);
+    expect(road.rows).toEqual([]);
+    expect(await readProposalTestInstall(PKG)).toBeNull();
   });
 
   it("an edited proposal's new version updates the same install", async () => {

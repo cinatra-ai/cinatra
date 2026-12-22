@@ -2409,6 +2409,10 @@ export type ProposalTestInstallInput = {
   packageName: string;
   packageVersion: string;
   integrity: string;
+  /** Whether the proposal is still waiting for its decision (read under the lock, before the install). */
+  stillPending?: () => boolean;
+  /** Record the test install on the proposal; false when the proposal was decided meanwhile. */
+  keepOnProposal?: () => boolean;
 };
 
 export type ProposalTestInstallResult =
@@ -2487,6 +2491,38 @@ export async function installProposalTestCopy(
   input: ProposalTestInstallInput,
   deps: ProposalTestInstallDeps = defaultProposalTestInstallDeps,
 ): Promise<ProposalTestInstallResult> {
+  // The whole test install, from the proposal's state to its record on the
+  // proposal, runs under the package's install lock, which the approval holds
+  // too while it removes the test install and installs the approved version:
+  // a decision made meanwhile is seen here (nothing is installed, or what was
+  // installed is removed again before the lock is released), and the approval
+  // never installs over a test install that is still being made.
+  return deps.lock(input.packageName, async () => {
+    if (input.stillPending && !input.stillPending()) {
+      return { ok: false, error: "The proposal was decided before its test install was made, so none was made." };
+    }
+    const result = await installProposalTestCopyLocked(input, deps);
+    if ((result.ok || result.recorded) && input.keepOnProposal && !input.keepOnProposal()) {
+      const undone = await removeProposalTestCopy(
+        {
+          requestId: input.requestId, packageName: input.packageName, orgId: input.orgId, adminUserId: input.creatorId,
+          reason: "the proposal was decided while its test install was made; removed by the platform for the creator",
+        },
+        deps,
+      );
+      const error = undone.ok
+        ? "The proposal was decided while its test install was made, so the test install was removed again."
+        : `The proposal was decided while its test install was made, and it could not be removed: ${undone.error}`;
+      return { ok: false, error };
+    }
+    return result;
+  });
+}
+
+async function installProposalTestCopyLocked(
+  input: ProposalTestInstallInput,
+  deps: ProposalTestInstallDeps,
+): Promise<ProposalTestInstallResult> {
   const { requestId, orgId, creatorId, packageName, packageVersion, integrity } = input;
   const what = `${packageName}@${packageVersion}`;
   let recorded = false;
@@ -2547,7 +2583,7 @@ export async function installProposalTestCopy(
       // Compensated: the install that cannot be described is removed again (by
       // its creator, whose personal install it is; checked to be exactly it).
       const undone = await removeProposalTestCopy(
-        { requestId, packageName, orgId, adminUserId: creatorId, reason: "its agent could not be read after the install" },
+        { requestId, packageName, orgId, adminUserId: creatorId, reason: "its agent could not be read after the install; removed by the platform for the creator" },
         deps,
       );
       const error = `${what} was installed, but its agent could not be read.`;

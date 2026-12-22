@@ -502,6 +502,10 @@ export const PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED = "proposal_test_install_outw
 export const PROPOSAL_TEST_INSTALL_OUTWARD_REFUSED_SENTENCE =
   "This agent is a proposal installed only for a test, so it may not write to an outside system here; " +
   "only a publishing step that a person releases on the publish card may write outside.";
+/** The code and the sentence a test-install run's call that starts or continues another run or a chat is answered with. */
+export const PROPOSAL_TEST_INSTALL_OTHER_RUN_REFUSED = "proposal_test_install_other_run_refused";
+export const PROPOSAL_TEST_INSTALL_OTHER_RUN_REFUSED_SENTENCE =
+  "This agent is a proposal installed only for a test, so it may not start or continue another agent's run or a chat here.";
 
 /**
  * Whether the run runs the private test install of a proposal (its template is

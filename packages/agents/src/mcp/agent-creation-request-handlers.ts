@@ -1865,10 +1865,25 @@ async function installProposalPackage(input: {
   orgId: string;
 }): Promise<{ error?: string; publishResult?: unknown }> {
   const { pkg, request, adminActor, orgId } = input;
-  // cinatra#6310 — the private test install goes before the approved version is installed.
-  const removal = adminActor.userId ? await removeTestCopyOf(request, adminActor.userId, pkg.packageName) : {};
-  if (removal.error) return { error: removal.error };
-  try {
+  // cinatra#6310 — under the package's install lock, which a test install still
+  // being made holds until it is done (or removed again): the private test
+  // install goes before the approved version is installed.
+  const { withInstallLock } = await import("../materialize-agent-package");
+  const installed = await withInstallLock(pkg.packageName, async (): Promise<{ error?: string }> => {
+    const current = readAgentCreationRequestById(request.id, orgId) ?? request;
+    const removal = adminActor.userId ? await removeTestCopyOf(current, adminActor.userId, pkg.packageName) : {};
+    if (removal.error) return { error: removal.error };
+    try {
+      await installApprovedVersion();
+      return {};
+    } catch (err) {
+      return {
+        error: `${pkg.packageName}@${pkg.packageVersion} could not be installed: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  });
+  if (installed.error) return { error: installed.error };
+  async function installApprovedVersion(): Promise<void> {
     await installPublishedAgentThroughPipeline({
       packageName: pkg.packageName,
       packageVersion: pkg.packageVersion,
@@ -1876,10 +1891,6 @@ async function installProposalPackage(input: {
       publisherUserId: adminActor.userId,
       publisherOrgId: orgId,
     });
-  } catch (err) {
-    return {
-      error: `${pkg.packageName}@${pkg.packageVersion} could not be installed: ${err instanceof Error ? err.message : String(err)}`,
-    };
   }
   const afterInstall: Array<[string, () => Promise<unknown>]> = [
     ["origin", async () => {
@@ -1968,36 +1979,22 @@ async function installTestCopyOf(row: AgentCreationRequestRow, pkg: ProposalPack
       packageName: pkg.packageName,
       packageVersion: pkg.packageVersion,
       integrity: pkg.integrity,
+      // Read and written under the package's install lock (see installProposalTestCopy).
+      stillPending: () => {
+        const now = readAgentCreationRequestById(row.id, row.orgId);
+        return !!now && now.status === "proposed" && now.snapshotHash === pkg.snapshotHash;
+      },
+      // A test install that is in place is recorded on the row, so the decision removes it.
+      keepOnProposal: () =>
+        recordAgentCreationRequestProposalPackage({
+          id: row.id,
+          orgId: row.orgId,
+          snapshotHash: pkg.snapshotHash,
+          proposalPackage: { ...pkg, testInstall: { packageVersion: pkg.packageVersion } },
+        }),
     });
   } catch (err) {
     result = { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
-  // A test install that is in place is recorded on the row, so the decision removes it.
-  if (result.ok || result.recorded) {
-    const kept = recordAgentCreationRequestProposalPackage({
-      id: row.id,
-      orgId: row.orgId,
-      snapshotHash: pkg.snapshotHash,
-      proposalPackage: { ...pkg, testInstall: { packageVersion: pkg.packageVersion } },
-    });
-    if (!kept) {
-      // The proposal was decided (or changed) while it was installed: the
-      // decision found no test install, so the one just made is removed again,
-      // by its creator, whose personal install it is.
-      let error = "The proposal was decided while its test install was made, so the test install was removed again.";
-      try {
-        const { removeProposalTestCopy } = await import("@/lib/extension-install-batch");
-        const undone = await removeProposalTestCopy({
-          requestId: row.id, packageName: pkg.packageName, orgId: row.orgId, adminUserId: row.authorId,
-          reason: "the proposal was decided while it was installed",
-        });
-        if (!undone.ok) error = `The proposal was decided while its test install was made, and it could not be removed: ${undone.error}`;
-      } catch (err) {
-        error = `The proposal was decided while its test install was made, and it could not be removed: ${err instanceof Error ? err.message : String(err)}`;
-      }
-      console.warn(`[agent_creation_request] request '${row.id}':`, error);
-      return { installed: false, error };
-    }
   }
   if (!result.ok) {
     console.warn(`[agent_creation_request] test install of request '${row.id}' failed:`, result.error);

@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as auditModule from "../authz/audit";
 import * as extensionRegistryModule from "@/lib/extension-mcp-registry";
 import * as trustConfig from "@/lib/extension-trust-config";
-import { enforceMcpBoundary, mayWriteOutside } from "../authz/mcp-boundary";
+import { enforceMcpBoundary, mayWriteOutside, startsAnotherRunOrChat } from "../authz/mcp-boundary";
 
 const CODE = "proposal_test_install_outward_refused";
 const runCtx = () => ({ orgId: "org-1", userId: "user-1", runId: "run-test" });
@@ -88,6 +88,28 @@ describe("outward calls in a run of a private test install (cinatra#6310)", () =
     testRun.mockRejectedValue(new Error("database unavailable"));
     const d = await enforceMcpBoundary({ primitiveName: "crm_contact_create", ctx: runCtx(), delegatedRestricted: false });
     expect(d.reason?.startsWith(CODE)).toBe(true);
+  });
+
+  // agent_run_resume is refused on every run frame already (the outward-effect set, never admitted there).
+  it.each(["agent_run", "agent_named_start", "assistant_send"])(
+    "refuses %s, which starts or continues another agent's run or a chat, with a plain sentence",
+    async (tool) => {
+      const d = await enforceMcpBoundary({ primitiveName: tool, ctx: adminRunCtx(), delegatedRestricted: false });
+      expect(d).toMatchObject({ allowed: false, shouldBlock: true });
+      expect(d.reason).toBe(`proposal_test_install_other_run_refused: ${trustConfig.PROPOSAL_TEST_INSTALL_OTHER_RUN_REFUSED_SENTENCE}`);
+    },
+  );
+
+  it("keeps agent_run in a run that is not a test install", async () => {
+    testRun.mockResolvedValue(false);
+    const d = await enforceMcpBoundary({ primitiveName: "agent_run", ctx: adminRunCtx(), delegatedRestricted: false });
+    expect(d.reason ?? "").not.toMatch(/proposal_test_install/);
+  });
+
+  it("names the calls that start or continue another run or a chat", () => {
+    expect(startsAnotherRunOrChat("agent_run", { resourceType: "agent_run", action: "create", status: "enforced" })).toBe(true);
+    expect(startsAnotherRunOrChat("assistant_send", { resourceType: "platform", action: "execute", status: "enforced" })).toBe(true);
+    expect(startsAnotherRunOrChat("agent_run_get", { resourceType: "agent_run", action: "read", status: "enforced" })).toBe(false);
   });
 
   it("reads which calls may write outside from the markings", () => {
