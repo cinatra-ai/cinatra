@@ -15,6 +15,13 @@
  * for the tools that step declares, and refuses as the real store does.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach as beforeEachTestInstall6310, vi as viTestInstall6310 } from "vitest";
+import * as proposalTestInstall6310 from "@/lib/extension-trust-config";
+
+// cinatra#6310: these runs are not the private test install of a proposal.
+beforeEachTestInstall6310(() => {
+  viTestInstall6310.spyOn(proposalTestInstall6310, "runIsProposalTestInstall").mockResolvedValue(false);
+});
 import { mcpRequestContextStorage, type McpRequestContext } from "@cinatra-ai/mcp-server";
 import * as auditModule from "@/lib/authz/audit";
 import * as augmentModule from "@/lib/authz/inventory-augment";

@@ -25,6 +25,13 @@
  * passthrough-verified-step.test.ts).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach as beforeEachTestInstall6310, vi as viTestInstall6310 } from "vitest";
+import * as proposalTestInstall6310 from "@/lib/extension-trust-config";
+
+// cinatra#6310: these runs are not the private test install of a proposal.
+beforeEachTestInstall6310(() => {
+  viTestInstall6310.spyOn(proposalTestInstall6310, "runIsProposalTestInstall").mockResolvedValue(false);
+});
 import { createHmac } from "node:crypto";
 
 const h = vi.hoisted(() => ({

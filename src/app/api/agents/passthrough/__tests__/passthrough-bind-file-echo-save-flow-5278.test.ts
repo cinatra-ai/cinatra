@@ -34,6 +34,13 @@
  *   pnpm exec vitest run src/app/api/agents/passthrough/__tests__/passthrough-bind-file-echo-save-flow-5278.test.ts
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach as beforeEachTestInstall6310, vi as viTestInstall6310 } from "vitest";
+import * as proposalTestInstall6310 from "@/lib/extension-trust-config";
+
+// cinatra#6310: these runs are not the private test install of a proposal.
+beforeEachTestInstall6310(() => {
+  viTestInstall6310.spyOn(proposalTestInstall6310, "runIsProposalTestInstall").mockResolvedValue(false);
+});
 import { createHmac } from "node:crypto";
 
 const AGENT = "@example-org/example-letter-agent";

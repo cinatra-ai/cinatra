@@ -18,6 +18,7 @@ import * as auditModule from "../authz/audit";
 import * as augmentModule from "../authz/inventory-augment";
 import * as extensionRegistryModule from "@/lib/extension-mcp-registry";
 import * as boundary from "../authz/mcp-boundary";
+import * as trustConfig from "@/lib/extension-trust-config";
 
 const { enforceMcpBoundary } = boundary;
 
@@ -40,6 +41,8 @@ describe("wordpress_site_tool_write is held by its outward declaration", () => {
   beforeEach(() => {
     auditSpy = vi.spyOn(auditModule, "logAuditEvent").mockResolvedValue(undefined);
     extensionSpy = vi.spyOn(extensionRegistryModule, "getEffectiveExtensionMcpTool").mockReturnValue(undefined);
+    // cinatra#6310: run-1 is not the private test install of a proposal.
+    vi.spyOn(trustConfig, "runIsProposalTestInstall").mockResolvedValue(false);
   });
 
   afterEach(() => {
