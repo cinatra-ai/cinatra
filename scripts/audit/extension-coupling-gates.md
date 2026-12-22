@@ -1800,6 +1800,32 @@ list of their own.
   - *Next stage.* The run offers a step exactly its declared tools and the
     fallback to the whole toolbox is removed once the recorded model steps are
     gone (cinatra#6431); the two publishing steps without a list declare theirs.
+- **An embedded copy is judged as its source's step (cinatra#6391).** A step
+  of a copy that the embedded copy check (below) proves equal to its source is
+  the source's step: for both rules its item is covered exactly when the source
+  step's same item (`<source>: cinatra/oas.json <source step id>`, plus the
+  tool for the first rule) is recorded, and is a new finding otherwise. No copy
+  item is added to either list.
+  - *What it reads.* The copies through the embedded copy check's own reading
+    (`readCopy` of `scripts/audit/embedded-copy-gate.mjs`): a nested Flow of
+    the agent's `cinatra/oas.json` with a source record, whose source is a
+    declared agent dependency that core pins at the recorded version, compared
+    with the source by the shared rule; and its declared differences
+    (`metadata.cinatra.embeddedDifferences`). A copy step is an entry of the
+    copy's `$referenced_components` under the source step's key (read back from
+    the prefix `<source name>__`). It is a proven copy when the comparison finds
+    no undeclared difference in it, no declared difference of that step lies at,
+    above or below a place this check reads (`component_type`, `id`, `name`,
+    `url`, `data`, `metadata.cinatra.tools`; a whole-step difference `""`
+    included), both steps carry a string id, and no other step of the flow
+    carries the copy step's id.
+  - *Stated limits.* Any other step, a copy step that is not proven included
+    (a copy without a record, of another version, with an undeclared
+    difference in that step, or a declared difference on what this check
+    reads), is judged on its own. Whether a tool of a proven copy's step is
+    provided is judged with the embedding agent's own dependencies. A step
+    nested inside a copy's step (a subflow or a wrapped step of it) is judged
+    on its own.
 - **An absent pack.** A pack pinned only for development that is not checked
   out is named and its recorded items are not judged; an agent that declares
   such a pack is named and not judged; a pack of the required lock that is
@@ -1999,6 +2025,9 @@ difference is a new item); the list may only shrink.
   package that is not a declared agent dependency, not pinned, or not an agent
   with a flow. A declaration that covers no difference is named on the run and
   does not fail.
+- **Its reading is shared.** The step tools check (above) reads the copies with
+  this check's own reading (`readCopy`), so a step this check proves equal to
+  its source is judged there as the source's step.
 - **Stated limits.** A nested flow without a source record is not read; it is
   named on the run, and the list holds the email outreach agent's three copies
   of other agents that carry no record yet. Deliberate evasion is outside the

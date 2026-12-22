@@ -362,6 +362,91 @@ describe("a model step declares its tool list (cinatra#6431)", () => {
   }, 120_000);
 });
 
+describe("an embedded copy that the embedded copy check proves equal to its source is judged as its source's step", () => {
+  // The source agent: a model step without a list and a model step naming a tool nothing provides, both recorded.
+  const noListStep = (id, metadata) => ({ component_type: "ApiNode", id, name: id, url: MODEL_BRIDGE, http_method: "POST", data: { toolbox_ids: ["cinatra-mcp"] }, ...(metadata ? { metadata } : {}) });
+  const sourceSteps = () => [noListStep("extract"), modelStep("fetch", ["example_gone_send"])];
+  const SRC_NO_LIST = "@example-org/scrape-agent: cinatra/oas.json extract";
+  const SRC_FOUND = "@example-org/scrape-agent: cinatra/oas.json fetch example_gone_send";
+  const COPY_NO_LIST = "@example-org/pipeline-agent: cinatra/oas.json scrape-agent__extract";
+  const COPY_FOUND = "@example-org/pipeline-agent: cinatra/oas.json scrape-agent__fetch example_gone_send";
+  const entry = (item) => ({ item, issue: "cinatra#6431" });
+
+  /** The source flow with every step id renamed `scrape-agent__<id>` (keys, ids, names and references), as an embedding does. */
+  function prefixedCopy(source, embeddedDifferences, change = (steps) => steps) {
+    const ids = new Set(Object.keys(source.$referenced_components));
+    const rename = (v) => {
+      if (typeof v === "string") return ids.has(v) ? `scrape-agent__${v}` : v;
+      if (Array.isArray(v)) return v.map(rename);
+      if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [ids.has(k) ? `scrape-agent__${k}` : k, rename(x)]));
+      return v;
+    };
+    const copy = rename(structuredClone(source));
+    copy.id = "scrape-agent-subflow";
+    copy.name = "scrape-agent-subflow";
+    copy.metadata = { cinatra: { packageName: "@example-org/scrape-agent", packageVersion: "1.0.0", ...(embeddedDifferences ? { embeddedDifferences } : {}) } };
+    copy.$referenced_components = change(copy.$referenced_components);
+    return copy;
+  }
+
+  /** The packs: the source agent, and the pipeline agent whose flow runs the copy as a subflow, plus `ownSteps`. */
+  function packs({ embeddedDifferences, change, ownSteps = [] } = {}) {
+    const source = flow(sourceSteps());
+    const outer = flow([{ component_type: "FlowNode", id: "scrape", name: "scrape", subflow: { $component_ref: "scrape-agent-subflow" } }, ...ownSteps]);
+    outer.$referenced_components["scrape-agent-subflow"] = prefixedCopy(source, embeddedDifferences, change);
+    const agentDep = { packageName: "@example-org/scrape-agent", edgeType: "runtime", versionConstraint: { kind: "semver-range", range: "^1.0.0" }, requirement: "required", kind: "agent" };
+    return {
+      "scrape-agent": { cinatra: { kind: "agent", dependencies: [] }, oas: source },
+      "pipeline-agent": { cinatra: { kind: "agent", dependencies: [agentDep] }, oas: outer },
+    };
+  }
+
+  it("a copy of recorded source steps passes: its steps are covered by the source's recorded items", async () => {
+    const r = await check(makeRoot({ packs: packs(), list: [{ item: SRC_FOUND, issue: "cinatra#1" }], noListed: [entry(SRC_NO_LIST)] }));
+    expect(r.ok, text(r)).toBe(true);
+    expect([...r.noList.keys()].sort()).toEqual([COPY_NO_LIST, SRC_NO_LIST]);
+    expect([...r.found.keys()].sort()).toEqual([COPY_FOUND, SRC_FOUND]);
+    expect(text(r)).toContain(`= ${COPY_NO_LIST} (a proven copy of ${SRC_NO_LIST})`);
+    expect(text(r)).toContain(`= ${COPY_FOUND} — model step: core does not register it on its MCP server, and no connector the agent declares claims it by a declared prefix (a proven copy of ${SRC_FOUND})`);
+    expect(r.counts.found).toBe(r.counts.recorded);
+    expect(r.counts.noList).toBe(r.counts.noListRecorded);
+  }, 120_000);
+
+  it("a copy whose source step is not recorded is found", async () => {
+    const r = await check(makeRoot({ packs: packs(), list: [{ item: SRC_FOUND, issue: "cinatra#1" }] }));
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`+ ${COPY_NO_LIST} — `);
+    expect(text(r)).toContain(`+ ${SRC_NO_LIST} — `);
+    expect(text(r)).not.toContain(`+ ${COPY_FOUND}`);
+  }, 120_000);
+
+  it("a copy with a declared difference on the step's tool metadata is judged on its own", async () => {
+    const addMeta = (steps) => ({ ...steps, "scrape-agent__extract": { ...steps["scrape-agent__extract"], metadata: { cinatra: { publishes: false } } } });
+    const r = await check(makeRoot({
+      packs: packs({ embeddedDifferences: [{ step: "extract", path: "/metadata", reason: "the copy marks the step" }], change: addMeta }),
+      list: [{ item: SRC_FOUND, issue: "cinatra#1" }],
+      noListed: [entry(SRC_NO_LIST)],
+    }));
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`+ ${COPY_NO_LIST} — `);
+    expect(text(r)).toContain(`= ${COPY_FOUND} — `);
+  }, 120_000);
+
+  it("a copy step with a difference that no declaration covers is judged on its own", async () => {
+    const changeData = (steps) => ({ ...steps, "scrape-agent__extract": { ...steps["scrape-agent__extract"], http_method: "PUT" } });
+    const r = await check(makeRoot({ packs: packs({ change: changeData }), list: [{ item: SRC_FOUND, issue: "cinatra#1" }], noListed: [entry(SRC_NO_LIST)] }));
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`+ ${COPY_NO_LIST} — `);
+  }, 120_000);
+
+  it("an unrelated new step of the embedding agent is still found", async () => {
+    const r = await check(makeRoot({ packs: packs({ ownSteps: [noListStep("own_plan")] }), list: [{ item: SRC_FOUND, issue: "cinatra#1" }], noListed: [entry(SRC_NO_LIST)] }));
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("+ @example-org/pipeline-agent: cinatra/oas.json own_plan — ");
+    expect(text(r)).not.toContain(`+ ${COPY_NO_LIST}`);
+  }, 120_000);
+});
+
 describe("the real tree", () => {
   it(
     "every tool a pinned agent's step names is provided, or recorded with its issue (and, on a pull request's run, the list is held against the base)",

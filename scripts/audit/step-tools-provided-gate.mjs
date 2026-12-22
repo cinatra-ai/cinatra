@@ -106,6 +106,34 @@
  *   - Deliberate disguise is outside the rule: a tool name built at run time
  *     is not seen.
  *
+ * AN EMBEDDED COPY (cinatra#6391). An agent may run in its own flow a copy of
+ * another agent's flow; the embedded copy check (scripts/audit/embedded-copy-gate.mjs,
+ * cinatra#6403) proves such a copy equal to its source except for the
+ * differences it declares. A step of a PROVEN COPY is the source's step and is
+ * judged as that step: its item is covered exactly when the source step's same
+ * item (`<source>: cinatra/oas.json <source step id>`, plus the tool for the
+ * first rule) is recorded, and is a new finding otherwise. What is read for it:
+ *   - the copies through the embedded copy check's own reading `readCopy`
+ *     (nested Flow objects of the agent's `cinatra/oas.json` with a source
+ *     record, the source a declared agent dependency pinned by core at the
+ *     recorded version, compared by the shared rule
+ *     packages/agents/src/embedded-copy-equality.ts) and its declared
+ *     differences (`metadata.cinatra.embeddedDifferences`);
+ *   - a copy step is an entry of the copy's `$referenced_components` (under the
+ *     source step's key, read back from the prefix `<source name>__` as the rule
+ *     reads it). It is a proven copy when the comparison finds no undeclared
+ *     difference in it, no declared difference of that step lies at, above or
+ *     below a place this check reads (`TOOL_READING_PATHS`: `component_type`,
+ *     `id`, `name`, `url`, `data`, `metadata.cinatra.tools`; the whole step ""
+ *     included), both steps carry a string id, and no other step of the flow
+ *     the run reads carries the copy step's id.
+ * Every other step, a copy step that is not proven included, is judged on its
+ * own as before. Stated limits: whether a tool of a proven copy's step is
+ * provided is judged with the embedding agent's own dependencies (the item is
+ * then covered when the source's same item is recorded); a step nested inside
+ * a copy's step (a subflow or a wrapped step of it) is judged on its own; the
+ * recorded lists are not changed and a copy's item is never added to them.
+ *
  * AN ABSENT PACK. A pack pinned only for development that is not checked out
  * is not read and is named on the run; its recorded items are neither new nor
  * gone. An agent that declares such a pack is not judged either (the
@@ -177,11 +205,15 @@ const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArr
 /** The run's own readers of a flow's steps. Loaded where the TypeScript sources load (vitest). */
 export async function loadProduct() {
   const invariants = await import("../../packages/agents/src/validate-oas-runtime-invariants.ts");
+  const copies = await import("./embedded-copy-gate.mjs");
   return {
     forEachRunStep: invariants.forEachRunStep,
     findStepToolDeclaration: invariants.findStepToolDeclaration,
     isModelBridgeApiNode: invariants.isModelBridgeApiNode,
     builtinToolKinds: readBuiltinToolKinds(REPO_ROOT),
+    // The embedded copy check's own reading of a copy (cinatra#6403): which nested flow is a copy of which source,
+    // its declared differences, and its comparison with the source at core's pin.
+    copies: { readCopy: copies.readCopy, readPack: copies.readPack, nestedFlows: copies.nestedFlows, isPrefixedCopy: copies.isPrefixedCopy },
   };
 }
 
@@ -343,6 +375,54 @@ function requiredNames(root) {
 const startsWithAny = (tool, prefixes) => prefixes.some((p) => tool.startsWith(p));
 
 /**
+ * The places of a step that this check's readers read: whether it is a step and of which kind (`component_type`,
+ * `url`), its name (`id`, and `name` where a passthrough step has no id), its passthrough tool (`data`) and its
+ * model tool list (`metadata.cinatra.tools`). A declared difference of an embedded copy at, above or below one of
+ * them changes what this check reads, so such a copy step is judged on its own.
+ */
+export const TOOL_READING_PATHS = Object.freeze(["/component_type", "/id", "/name", "/url", "/data", "/metadata/cinatra/tools"]);
+export const touchesToolReading = (path) => path === "" || TOOL_READING_PATHS.some((r) => r === path || r.startsWith(`${path}/`) || path.startsWith(`${r}/`));
+
+/**
+ * The steps of an agent's flow that are a PROVEN COPY of a source agent's step: `Map<copy step id, { source,
+ * sourceStepId }>`. A copy is read by the embedded copy check's own reading (`readCopy`,
+ * scripts/audit/embedded-copy-gate.mjs): a nested flow with a source record whose source is a declared agent
+ * dependency pinned by core at the recorded version, compared with that source by the shared rule. A step of such a
+ * copy (an entry of its `$referenced_components`, under its source step's key, read back from the prefix the way
+ * the rule reads it) is a proven copy of the source step when the comparison finds no undeclared difference in it,
+ * no declared difference of that step touches what this check reads (`touchesToolReading`), both steps carry a
+ * string id, and no other step of the agent's flow that the run reads carries the copy step's id. Anything else
+ * (a copy without a record, a record problem, another version, a source not checked out) is no proven copy.
+ */
+export function provenCopySteps(product, flow, ctx) {
+  const { readCopy, nestedFlows, isPrefixedCopy } = product.copies;
+  const idCount = new Map();
+  product.forEachRunStep(flow, ({ id }) => {
+    if (id !== null) idCount.set(id, (idCount.get(id) ?? 0) + 1);
+  });
+  const out = new Map();
+  for (const copy of nestedFlows(flow)) {
+    const reading = readCopy(copy, ctx);
+    if (reading.kind !== "compared") continue;
+    const copySteps = isPlainObject(copy.$referenced_components) ? copy.$referenced_components : {};
+    const sourceSteps = isPlainObject(reading.sourceFlow?.$referenced_components) ? reading.sourceFlow.$referenced_components : {};
+    const prefixed = isPrefixedCopy(copySteps, reading.prefix);
+    for (const [step, sourceNode] of Object.entries(sourceSteps)) {
+      const key = prefixed ? `${reading.prefix}${step}` : step;
+      if (!Object.hasOwn(copySteps, key)) continue;
+      const copyNode = copySteps[key];
+      if (!isPlainObject(copyNode) || !isPlainObject(sourceNode)) continue;
+      if (reading.result.found.some((d) => d.step === step)) continue;
+      if (reading.declarations.some((d) => d.step === step && touchesToolReading(d.path))) continue;
+      if (typeof copyNode.id !== "string" || copyNode.id === "" || typeof sourceNode.id !== "string" || sourceNode.id === "") continue;
+      if (idCount.get(copyNode.id) !== 1) continue;
+      out.set(copyNode.id, { source: reading.source, sourceStepId: sourceNode.id });
+    }
+  }
+  return out;
+}
+
+/**
  * Judge one named tool. Returns null when it is provided, else the reason.
  * `connectors` maps every read connector to its declared prefixes (or null).
  */
@@ -377,6 +457,7 @@ export function scan(root, product) {
   const coreMcp = readCoreMcpTools(root);
   const builtinKinds = product.builtinToolKinds;
   if (!(builtinKinds instanceof Set) || builtinKinds.size === 0) throw new ScannerError("the run's readers carry no built-in tool kinds (loadProduct)");
+  if (typeof product.copies?.readCopy !== "function") throw new ScannerError("the readers carry no reading of an embedded copy (loadProduct)");
   const required = requiredNames(root);
   const pinned = pinnedPacks(root);
   const pinnedNames = new Set(pinned.map((p) => p.name));
@@ -395,6 +476,21 @@ export function scan(root, product) {
   }
   const connectors = new Map();
   for (const [name, p] of packs) if (p.pkg?.cinatra?.kind === "connector") connectors.set(name, declaredPrefixes(name, p.pkg));
+  const pins = new Map(pinned.map((p) => [p.name, p.sha]));
+  const copyPacks = new Map();
+  const copyContext = (name, pkg) => ({
+    name,
+    pkg,
+    pins,
+    required,
+    present: (n) => existsSync(join(root, "extensions", n.slice(1))),
+    packOf: (n) => {
+      if (!copyPacks.has(n)) copyPacks.set(n, product.copies.readPack(root, n, pins.get(n)));
+      return copyPacks.get(n);
+    },
+  });
+  // Each item of a proven copy's step: the same item of its source step (`<source>: cinatra/oas.json <source step>`).
+  const copySource = new Map();
 
   const found = new Map();
   const noList = new Map();
@@ -420,13 +516,25 @@ export function scan(root, product) {
     counts.modelStepsWithoutList += modelStepsWithoutList;
     counts.otherApiSteps += otherApiSteps;
     counts.toolsNamed += tools.length;
-    for (const id of withoutList) noList.set(`${name}: ${FLOW_REL} ${id}`, NO_LIST_REASON);
+    const copies = provenCopySteps(product, flow, copyContext(name, p.pkg));
+    const sourceItem = (stepId) => {
+      const c = copies.get(stepId);
+      return c ? `${c.source}: ${FLOW_REL} ${c.sourceStepId}` : null;
+    };
+    for (const id of withoutList) {
+      const item = `${name}: ${FLOW_REL} ${id}`;
+      noList.set(item, NO_LIST_REASON);
+      if (sourceItem(id)) copySource.set(item, sourceItem(id));
+    }
     for (const t of tools) {
       const why = judgeTool(t, { passthrough, coreMcp, declared, connectors, builtinKinds });
-      if (why !== null) found.set(`${name}: ${FLOW_REL} ${t.stepId} ${t.tool}`, `${t.kind} step: ${why}`);
+      if (why === null) continue;
+      const item = `${name}: ${FLOW_REL} ${t.stepId} ${t.tool}`;
+      found.set(item, `${t.kind} step: ${why}`);
+      if (sourceItem(t.stepId)) copySource.set(item, `${sourceItem(t.stepId)} ${t.tool}`);
     }
   }
-  return { found, noList, notRead: notRead.sort(), notJudged: notJudged.sort(), counts };
+  return { found, noList, copySource, notRead: notRead.sort(), notJudged: notJudged.sort(), counts };
 }
 
 /** Parse the recorded list: `findings`, a sorted array of distinct `{ item, issue }`. Throws otherwise. */
@@ -476,7 +584,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   } catch (e) {
     return { ok: false, lines: [`${TAG} scanner error: ${e?.message ?? e}`], counts: null };
   }
-  const { found, noList, notRead, notJudged, counts } = scanned;
+  const { found, noList, copySource, notRead, notJudged, counts } = scanned;
   let ok = true;
 
   const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: list, parse: parseList, grown: listGrowth, repoRoot, env });
@@ -505,19 +613,24 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   ok &&= noListGuardOk;
 
   const skip = new Set([...notRead, ...notJudged.map((n) => n.slice(0, n.indexOf(" ")))]);
+  // A proven copy's step is its source's step: covered exactly when the source's same item is recorded.
+  const coveredBy = (set) => (i) => set.has(i) || (copySource.has(i) && set.has(copySource.get(i)));
+  const copyNote = (i, set) => (!set.has(i) && copySource.has(i) ? ` (a proven copy of ${copySource.get(i)})` : "");
   const listed = new Set(list.items);
-  const fresh = [...found.keys()].sort().filter((i) => !listed.has(i));
+  const isListed = coveredBy(listed);
+  const fresh = [...found.keys()].sort().filter((i) => !isListed(i));
   const stale = list.items.filter((i) => !found.has(i) && !skip.has(packOf(i)));
   if (fresh.length) {
     lines.push(`${TAG} FAIL — a pinned agent's step names a tool that nothing provides (core, or a connector the agent declares as a dependency):`, ...fresh.map((i) => `  + ${i} — ${found.get(i)}`));
   }
   if (stale.length) lines.push(`${TAG} FAIL — recorded items that are gone (remove them from ${LIST_REL}):`, ...stale.map((i) => `  - ${i}`));
   ok &&= fresh.length + stale.length === 0;
-  const recorded = [...found.keys()].sort().filter((i) => listed.has(i));
-  if (recorded.length) lines.push(`${TAG} recorded (each with its issue in ${LIST_REL}):`, ...recorded.map((i) => `  = ${i} — ${found.get(i)}`));
+  const recorded = [...found.keys()].sort().filter(isListed);
+  if (recorded.length) lines.push(`${TAG} recorded (each with its issue in ${LIST_REL}):`, ...recorded.map((i) => `  = ${i} — ${found.get(i)}${copyNote(i, listed)}`));
 
   const noListedSet = new Set(noListed.items);
-  const freshNoList = [...noList.keys()].sort().filter((i) => !noListedSet.has(i));
+  const isNoListed = coveredBy(noListedSet);
+  const freshNoList = [...noList.keys()].sort().filter((i) => !isNoListed(i));
   const staleNoList = noListed.items.filter((i) => !noList.has(i) && !skip.has(packOf(i)));
   if (freshNoList.length) {
     lines.push(`${TAG} FAIL — a model step of a pinned agent declares no tool list (add metadata.cinatra.tools to the step, an empty list for a step that needs no tool; without it the run offers the step the whole toolbox):`, ...freshNoList.map((i) => `  + ${i} — ${noList.get(i)}`));
@@ -526,8 +639,8 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
     lines.push(`${TAG} FAIL — recorded model steps that now declare their tool list, or are gone (remove it from ${NO_LIST_REL}):`, ...staleNoList.map((i) => `  - ${i}`));
   }
   ok &&= freshNoList.length + staleNoList.length === 0;
-  const recordedNoList = [...noList.keys()].sort().filter((i) => noListedSet.has(i));
-  if (recordedNoList.length) lines.push(`${TAG} recorded model steps without a tool list (each with its issue in ${NO_LIST_REL}):`, ...recordedNoList.map((i) => `  = ${i}`));
+  const recordedNoList = [...noList.keys()].sort().filter(isNoListed);
+  if (recordedNoList.length) lines.push(`${TAG} recorded model steps without a tool list (each with its issue in ${NO_LIST_REL}):`, ...recordedNoList.map((i) => `  = ${i}${copyNote(i, noListedSet)}`));
 
   if (notRead.length) lines.push(`${TAG} not read (not checked out, pinned only for development): ${notRead.join(", ")}; their recorded items are not judged.`);
   if (notJudged.length) lines.push(`${TAG} not judged (an agent that declares a pack that is not checked out): ${notJudged.join("; ")}.`);
