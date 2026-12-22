@@ -1549,6 +1549,29 @@ export async function downloadAgentPackageTarball(
   }
 }
 
+/**
+ * cinatra#6427 — remove a dist-tag (a withdrawn proposal's `proposed` tag).
+ * A tag that is already gone (404) is not an error.
+ */
+export async function removeRegistryDistTag(
+  input: { packageName: string; tag: string },
+  config?: VerdaccioConfig,
+): Promise<void> {
+  const resolvedConfig = ensureConfig(config, "removeRegistryDistTag");
+  requireVerdaccioToken(resolvedConfig);
+  const packagePath = encodePackageName(input.packageName);
+  try {
+    await registryJson<unknown>(
+      resolvedConfig,
+      `/-/package/${packagePath}/dist-tags/${encodeURIComponent(input.tag)}`,
+      { method: "DELETE" },
+    );
+  } catch (error) {
+    if ((error as { status?: number }).status === 404) return;
+    throw error;
+  }
+}
+
 export async function setRegistryDistTag(
   input: {
     packageName: string;

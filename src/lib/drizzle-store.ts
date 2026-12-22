@@ -3749,8 +3749,8 @@ END $$` },
       notification_state     jsonb,
       created_at             timestamptz NOT NULL DEFAULT now(),
       updated_at             timestamptz NOT NULL DEFAULT now(),
-      CONSTRAINT acr_status_chk CHECK (status IN ('draft','proposed','approved','rejected','published'))
-    )` },
+      CONSTRAINT acr_status_chk CHECK (status IN ('draft','proposed','approved','rejected','published','withdrawn'))
+    )` }, { text: `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid = '"${schemaName.replaceAll('"', '""').replaceAll("'", "''")}"."agent_creation_request"'::regclass AND c.conname = 'acr_status_chk' AND pg_get_constraintdef(c.oid) LIKE '%withdrawn%') THEN ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_creation_request" DROP CONSTRAINT IF EXISTS acr_status_chk; ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_creation_request" ADD CONSTRAINT acr_status_chk CHECK (status IN ('draft','proposed','approved','rejected','published','withdrawn')); END IF; END $$` }, // cinatra#6427: a table made before takes the author's `withdrawn` into its status check
     { text: `CREATE INDEX IF NOT EXISTS agent_creation_request_org_status_idx ON "${schemaName.replaceAll('"', '""')}"."agent_creation_request" (org_id, status)` },
     { text: `CREATE INDEX IF NOT EXISTS agent_creation_request_author_idx ON "${schemaName.replaceAll('"', '""')}"."agent_creation_request" (author_id, status)` },
     { text: `CREATE INDEX IF NOT EXISTS agent_creation_request_resolved_approvers_gin ON "${schemaName.replaceAll('"', '""')}"."agent_creation_request" USING gin (resolved_approver_ids)` },
