@@ -5,8 +5,13 @@
 // `ctx.capabilities` (the existing `capabilities` grant). The provider returns
 // a client secret, so the capability is meant for first-party providers only.
 //
-// TYPES ONLY: this module declares the provider shape. A host of this ABI
-// does not read the capability yet.
+// This module declares the provider shape and the capability id. The id is a
+// host value: it is exported only through the host-only `./internal` subpath
+// (an extension inlines the string literal). The host reserves the id for
+// first-party providers; it does not read the capability yet.
+
+/** The capability id an OAuth connector registers its sign-in client under. */
+export const SIGN_IN_CLIENT_CAPABILITY = "sign-in-client";
 
 /** The provider an OAuth connector registers under the `sign-in-client` capability. */
 export type SignInClientProvider = {

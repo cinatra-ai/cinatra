@@ -5266,7 +5266,8 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(gate.KNOWN_RULES.has(PAGE_RULE)).toBe(true);
       const r = vgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
       const found = r.findings.filter((f) => f.rule === PAGE_RULE).map((f) => `${f.file}::${f.detail}`).sort();
-      expect(found).toContain("src/app/setup/secrets/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)");
+      // cinatra#5500: the setup secrets page reads its connection provider through a port now.
+      expect(found).not.toContain("src/app/setup/secrets/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)");
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.rules).toContain(PAGE_RULE);
       const recorded = doc.entries.filter((x: { rule: string }) => x.rule === PAGE_RULE);

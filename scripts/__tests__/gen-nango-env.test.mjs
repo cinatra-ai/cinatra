@@ -246,19 +246,20 @@ describe("gen-nango-env — NANGO_SECRET_KEY read query", () => {
     );
     const example = fs.readFileSync(path.join(REPO_ROOT, ".env.example"), "utf8");
     expect(example).toContain(NANGO_SECRET_KEY_QUERY);
-    // The wizard states the same read in JSX: its quotes are entity-escaped and
-    // the statement is wrapped across source lines. Unescape and collapse the
-    // whitespace, then pin the WHOLE command — a screen that changed the
-    // environment name or dropped `LIMIT 1` must fail this test, which pinning
-    // fragments would not catch.
-    const page = fs.readFileSync(
-      path.join(REPO_ROOT, "src/app/setup/secrets/page.tsx"),
+    // The Secrets screen draws the help text of the connection provider's
+    // setup step (cinatra#5500), so the screen's read lives in the connector's
+    // source: a string concatenated across source lines with escaped quotes.
+    // Join the pieces, unescape and collapse the whitespace, then pin the WHOLE
+    // command — a screen that changed the environment name or dropped
+    // `LIMIT 1` must fail this test, which pinning fragments would not catch.
+    // red-first-expect: ENOENT: no such file or directory
+    const screen = fs.readFileSync(
+      path.join(REPO_ROOT, "extensions/cinatra-ai/nango-connector/src/connection-service-setup.ts"),
       "utf8",
     );
-    const pageText = page
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/&amp;/g, "&")
+    const pageText = screen
+      .replace(/"\s*\+\s*"/g, "")
+      .replace(/\\"/g, '"')
       .replace(/\s+/g, " ");
     expect(pageText).toContain(
       `docker compose exec -T nango-db psql -U nango -d nango -tAc "${NANGO_SECRET_KEY_QUERY}"`,

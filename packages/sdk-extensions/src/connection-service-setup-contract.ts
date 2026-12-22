@@ -10,8 +10,13 @@
 //   - `value` is never set for a field of kind `secret`.
 //   - The capability is meant for first-party providers only.
 //
-// TYPES ONLY: this module declares the provider shape. A host of this ABI
-// does not read the capability yet.
+// This module declares the provider shape and the capability id. The id is a
+// host value: it is exported only through the host-only `./internal` subpath
+// (an extension inlines the string literal). The host reserves the id for
+// first-party providers and draws its setup secrets step from it.
+
+/** The capability id a connection provider registers its setup step under. */
+export const CONNECTION_SERVICE_SETUP_CAPABILITY = "connection-service-setup";
 
 /** The provider a connection provider registers under the `connection-service-setup` capability. */
 export type ConnectionServiceSetupProvider = {
