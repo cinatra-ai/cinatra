@@ -22,7 +22,7 @@ const storedReport = {
     { code: "S1", severity: "suggestion", message: "Name the second step.", source: "agent-code-reviewer" },
   ],
   ranAdvisoryAgents: ["agent-code-reviewer"],
-  ranPolicyAgent: "@cinatra-ai/lint-policy-agent",
+  ranPolicyAgent: "@acme/example-policy-agent",
 };
 
 describe("ReviewReportPanel", () => {

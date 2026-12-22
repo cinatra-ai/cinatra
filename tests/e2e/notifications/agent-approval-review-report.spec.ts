@@ -35,7 +35,7 @@ const REVIEW_REPORT = {
     { code: "S-STEP-NAME", severity: "suggestion", message: SUGGESTION, source: "agent-code-reviewer" },
   ],
   ranAdvisoryAgents: ["agent-code-reviewer"],
-  ranPolicyAgent: "@cinatra-ai/lint-policy-agent",
+  ranPolicyAgent: "@acme/example-policy-agent",
 };
 
 async function withPool<T>(fn: (pool: Pool) => Promise<T>): Promise<T> {
@@ -125,7 +125,7 @@ test("a pending proposal whose report holds a blocker of the fixed rule check ca
     suggestions: [],
     findings: [blocker],
     ranAdvisoryAgents: ["agent-code-reviewer"],
-    ranPolicyAgent: "@cinatra-ai/lint-policy-agent",
+    ranPolicyAgent: "@acme/example-policy-agent",
   });
   await page.goto(`/configuration/agents/approvals/${BLOCKED_ID}`, { waitUntil: "domcontentloaded" });
   const report = page.getByRole("region", { name: "Review report" });

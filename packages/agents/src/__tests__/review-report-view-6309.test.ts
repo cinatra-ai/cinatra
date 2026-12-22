@@ -20,7 +20,7 @@ const report = (findings: unknown[], extra: Record<string, unknown> = {}) => ({
   findings,
   // As the review stores them: each lane by its source, `agent-<lane>`.
   ranAdvisoryAgents: ["agent-code-reviewer"],
-  ranPolicyAgent: "@cinatra-ai/lint-policy-agent",
+  ranPolicyAgent: "@acme/example-policy-agent",
   ...extra,
 });
 
