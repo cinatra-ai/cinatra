@@ -578,3 +578,125 @@ describe("cinatra#6443: THIS repo's sample pages", () => {
     }
   });
 });
+
+// The suite's own setup: Playwright loads the configuration and the global
+// setup files it names by path before every family, in the one job that
+// compares them all. What they import runs for every family.
+const SETUP = {
+  ...REPO,
+  "tests/e2e/config/design.config.ts": `
+    import { defineConfig } from "@playwright/test";
+    import { part } from "../../../src/lib/test-support/part";
+    import { repoPath } from "./base";
+    // A path named only in a comment is no root: repoPath("tests/e2e/design/old-setup.ts")
+    export default defineConfig({
+      globalSetup: [
+        ...(part ? [repoPath("tests/e2e/design/partition-setup.ts")] : []),
+        repoPath('tests/e2e/design/seed-setup.ts'),
+        repoPath("tests/e2e/design/missing-setup.ts"),
+      ],
+    });
+  `,
+  "tests/e2e/config/base.ts": "export const repoPath = (p) => p;",
+  "tests/e2e/design/partition-setup.ts": 'import { preflight } from "../../../scripts/ci/setup-preflight.mjs";\nexport default preflight;',
+  "tests/e2e/design/seed-setup.ts": `
+    import { Widget } from "@/lib/widget";
+    export default async function seed() { const { seed } = await import("@/lib/seed-client"); await seed(Widget); }
+  `,
+  "tests/e2e/design/old-setup.ts": 'import { old } from "../../../scripts/ci/old-setup.mjs";\nexport default old;',
+  "src/lib/test-support/part.ts": "export const part = null;",
+  "src/lib/seed-client.ts": "export const seed = async () => {};",
+  "scripts/ci/setup-preflight.mjs": "export const preflight = () => {};",
+  "scripts/ci/old-setup.mjs": "export const old = () => {};",
+};
+const selectSetup = (changedFiles) =>
+  selectFamilies({ changedFiles, ...buildFamilies({ specFiles: SPECS, io: makeIo(SETUP) }) });
+
+describe("cinatra#6443: what the suite's configuration and global setups run selects every family", () => {
+  it("selects every family for a module only the configuration or a global setup imports", () => {
+    for (const file of ["src/lib/test-support/part.ts", "scripts/ci/setup-preflight.mjs", "src/lib/seed-client.ts"]) {
+      const result = selectSetup([file]);
+      expect(result.mode, file).toBe("all");
+      expect(result.summary, file).toContain(`${file}: the suite's configuration or a global setup runs it`);
+    }
+  });
+
+  it("keeps the attribution of a module a family reaches too", () => {
+    const result = selectSetup(["src/lib/widget.tsx"]);
+    expect(result.mode).toBe("subset");
+    expect(result.specs).toEqual(["tests/e2e/design/alpha.spec.ts"]);
+  });
+
+  it("does not root a path named only in a comment, nor one naming no file", () => {
+    expect(selectSetup(["scripts/ci/old-setup.mjs"]).mode).toBe("none");
+    expect(buildFamilies({ specFiles: SPECS, io: makeIo(SETUP) }).unresolved).toEqual([]);
+  });
+
+  it("selects nothing more without a configuration, and a script-only change still selects nothing", () => {
+    expect(select(["src/lib/test-support/part.ts"]).mode).toBe("none");
+    expect(selectSetup(["scripts/audit/some-gate.mjs"]).mode).toBe("none");
+  });
+
+  it("roots THIS repo's configuration and both of its global setups", async () => {
+    const { setupRoots } = await import("../design-select.mjs");
+    expect(setupRoots?.()).toEqual(
+      expect.arrayContaining([
+        "tests/e2e/config/design.config.ts",
+        "tests/e2e/design/partition-setup.ts",
+        "tests/e2e/design/seed-setup.ts",
+      ]),
+    );
+    const result = selectFamilies({
+      changedFiles: ["scripts/ci/design-partition-preflight.mjs"],
+      ...buildFamilies({ specFiles: discoverSpecFiles() }),
+    });
+    expect(result.mode).toBe("all");
+  });
+});
+
+// The configuration is read by a character scan: only WHOLE string literals
+// count, comments are never code and a glob is never a comment.
+const withConfig = (config) => ({ ...SETUP, "tests/e2e/config/design.config.ts": config });
+const selectWith = (config, changedFiles) =>
+  selectFamilies({ changedFiles, ...buildFamilies({ specFiles: SPECS, io: makeIo(withConfig(config)) }) });
+
+describe("cinatra#6443: the configuration's setup paths are whole string literals outside comments", () => {
+  it("does not root a path in a comment after code on the same line", () => {
+    const config = 'export default { globalSetup: [], // repoPath("tests/e2e/design/old-setup.ts")\n};';
+    expect(selectWith(config, ["scripts/ci/old-setup.mjs"]).mode).toBe("none");
+  });
+
+  it("reads a setup between two globs that hold the characters of a block comment", () => {
+    const config = `export default {
+      testMatch: "**/*.spec.ts",
+      globalSetup: [repoPath("tests/e2e/design/partition-setup.ts")],
+      testIgnore: "**/conformance/**",
+    };`;
+    const result = selectWith(config, ["scripts/ci/setup-preflight.mjs"]);
+    expect(result.mode).toBe("all");
+    expect(result.summary).toContain("scripts/ci/setup-preflight.mjs");
+  });
+
+  it("does not root a path quoted inside a longer string", () => {
+    const config = `export default { metadata: { note: 'Former setup "tests/e2e/design/old-setup.ts"' } };`;
+    expect(selectWith(config, ["scripts/ci/old-setup.mjs"]).mode).toBe("none");
+  });
+
+  it("reads past a regular expression literal and a template placeholder", () => {
+    const config = `const ignore = /\\/x\\/"'\`/;
+      const url = \`http://localhost:\${port + "/x"}\`;
+      export default { globalSetup: [\`tests/e2e/design/partition-setup.ts\`] };`;
+    expect(selectWith(config, ["scripts/ci/setup-preflight.mjs"]).mode).toBe("all");
+  });
+
+  it("selects every family when the configuration cannot be read to its end", () => {
+    const result = selectWith('export default { /* an unclosed comment\n globalSetup: [] };', ["scripts/audit/some-gate.mjs"]);
+    expect(result.mode).toBe("all");
+    expect(result.summary).toContain("tests/e2e/config/design.config.ts");
+  });
+
+  it("does not read a path with an escape sequence or a template placeholder (stated limit)", () => {
+    const config = `export default { globalSetup: ["tests\\/e2e/design/old-setup.ts", \`tests/e2e/design/\${"old-setup"}.ts\`] };`;
+    expect(selectWith(config, ["scripts/ci/old-setup.mjs"]).mode).toBe("none");
+  });
+});
