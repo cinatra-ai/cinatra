@@ -1535,7 +1535,7 @@ export async function classifyRecordedInstall(
     }),
     ...(anchor.operatorSuppliedOrigin ? { operatorSuppliedOrigin: true } : {}),
     trustedActivationHosts: trustedActivationHosts(),
-    instanceLocalRegistry: await instanceLocalRegistry({ packageName, version, integrity: anchor.integrity }),
+    instanceLocalRegistry: await instanceLocalRegistry({ packageName, version, integrity: anchor.integrity, registryUrl: anchor.registryUrl ?? undefined }),
     allowMarketplaceBootstrapTrust: allowMarketplaceBootstrapTrust(),
   });
 }
