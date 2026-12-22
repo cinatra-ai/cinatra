@@ -327,7 +327,9 @@ describe("cinatra#6443: a script the drawn app starts by path is reached like an
     }
   });
 
-  it("names the path forms it reads, from the repository root, and only existing script files", () => {
+  // scriptPaths reads the text only; whether the named file exists is decided
+  // by the walk, which follows only a path that names a file.
+  it("reads only the stated path forms, from the repository root, with a script extension", () => {
     expect(
       scriptPaths(`
         spawn(process.execPath, ["scripts/a.mjs"]);
@@ -339,6 +341,69 @@ describe("cinatra#6443: a script the drawn app starts by path is reached like an
         const i = "scripts/notes.md";
       `).sort(),
     ).toEqual(["scripts/a.mjs", "scripts/b/c.sh", "scripts/d/e.ts", "scripts/f.cjs"]);
+  });
+});
+
+// The review of this stage: the script edge only ever ADDS families. A helper
+// an app-wide entry imports selects every family; a family that also starts a
+// script importing it must not narrow that to the one family.
+const ADDS_ONLY = {
+  ...BY_PATH,
+  "src/proxy.ts": 'import { guard } from "@/lib/shared-guard";\nexport default guard;',
+  "src/lib/shared-guard.ts": "export const guard = () => null;",
+  "scripts/seed.mjs": 'import { guard } from "../src/lib/shared-guard.ts";\nimport "../config/seed.json";\nguard();',
+  "config/seed.json": "{}",
+};
+
+describe("cinatra#6443: the script edge can add families but never remove one", () => {
+  it("keeps every family for a helper an app-wide entry imports, when a started script imports it too", () => {
+    const result = select(["src/lib/shared-guard.ts"], ADDS_ONLY);
+    expect(result.mode).toBe("all");
+  });
+
+  it("keeps every family for an unknown file kind a started script imports", () => {
+    expect(select(["config/seed.json"], ADDS_ONLY).mode).toBe("all");
+  });
+
+  it("unites the families of both reaches", () => {
+    const repo = {
+      ...BY_PATH,
+      "scripts/seed.mjs": 'import { Other } from "../src/lib/other.tsx";\nOther();',
+    };
+    // other.tsx is drawn by beta through an import and by alpha only through the started script.
+    expect(select(["src/lib/other.tsx"], repo).specs).toEqual(SPECS);
+  });
+});
+
+describe("cinatra#6443: the other written forms of a path.join call and a template", () => {
+  const withRunner = (body) => ({
+    ...BY_PATH,
+    "src/lib/seed-runner.ts": body,
+  });
+
+  it("reads backtick segments and a template placeholder written over several lines", () => {
+    const joined = withRunner('import path from "node:path";\nexport const runSeed = () => path.join(root, `scripts`, `seed.mjs`);');
+    expect(select(["scripts/seed.mjs"], joined).specs).toEqual(["tests/e2e/design/alpha.spec.ts"]);
+    const mixed = withRunner('export const runSeed = () => path.resolve(root, "scripts", `seed.mjs`);');
+    expect(select(["scripts/seed.mjs"], mixed).specs).toEqual(["tests/e2e/design/alpha.spec.ts"]);
+    const template = withRunner("export const runSeed = () => `${\n  process.cwd()\n}/scripts/seed.mjs`;");
+    expect(select(["scripts/seed.mjs"], template).specs).toEqual(["tests/e2e/design/alpha.spec.ts"]);
+  });
+
+  it("selects every family for a path.join with a scripts segment it cannot read fully", () => {
+    for (const body of [
+      "export const runSeed = (name) => path.join(root, \"scripts\", name);",
+      "export const runSeed = (name) => path.join(root, \"scripts\", `${name}.mjs`);",
+    ]) {
+      const result = select(["docs/a.md"], withRunner(body));
+      expect(result.mode, body).toBe("all");
+      expect(result.summary, body).toMatch(/a script path it cannot read fully/);
+    }
+  });
+
+  it("does not read a list or a directory join as a script", () => {
+    const listed = withRunner('export const DIRS = ["scripts", "docs"];\nexport const dir = path.join(root, "scripts", "lib");\nexport const runSeed = () => null;');
+    expect(select(["docs/a.md"], listed).mode).toBe("none");
   });
 });
 
