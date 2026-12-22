@@ -115,7 +115,8 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
 vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
 const pipelineMock = vi.hoisted(() => ({ installExtensionWithDependencies: vi.fn(async () => ({})) }));
 vi.mock("@/lib/extension-install-batch", () => pipelineMock);
-vi.mock("@/lib/extension-trust-config", () => ({ recordInstanceLocalPublish: vi.fn(async () => undefined) }));
+// cinatra#6400: the build asks whether the registry is on the marketplace host; here it is not.
+vi.mock("@/lib/extension-trust-config", () => ({ recordInstanceLocalPublish: vi.fn(async () => undefined), isMarketplaceRegistryHost: vi.fn(() => false) }));
 vi.mock("../agent-template-identity", () => ({
   claimOfAuthorizedTemplate: vi.fn(() => ({})),
   preflightAgentPublishClaim: vi.fn(async () => null),
