@@ -1,6 +1,8 @@
 /**
  * The theme builder's derivation (cinatra#4731): a few brand inputs in, a diff
- * over the retro pack out that the save road's validator accepts by construction.
+ * over a pack out that the save road's validator accepts by construction. The
+ * pinned cases run on the retro pack; the last block runs the rules on the
+ * default pack, neutral.
  *
  *   pnpm exec vitest run src/lib/theme/__tests__/derive-palette.test.ts
  */
@@ -337,6 +339,135 @@ describe("derivePalette: the rules", () => {
       expect(effective(follows.set, "--sidebar-primary", mode)).toBe(effective(follows.set, "--primary", mode));
       expect(overrideFor(follows.set, "--chart-2", mode)).toBeUndefined();
     }
+  });
+});
+
+describe("derivePalette on the default pack, neutral", () => {
+  // In light the derivation darkens an accent until white text reaches 4.5:1
+  // and the accent reaches 3:1 on the ring grounds. On both packs the ring
+  // grounds are so light that the text floor decides first, so the light
+  // accent is the same on neutral as in the retro snapshots above. In dark
+  // the three inputs pass the neutral dark ink at their lifted lightness, so
+  // they stay as lifted, again as in the retro snapshots.
+  const NEUTRAL_ACCENT = resolveTokenValue(packValues("neutral", "light"), "--primary") as string;
+
+  it("the defaults: the pack's own accent gives zero refusals in both modes", () => {
+    const result = derivePalette({ accent: NEUTRAL_ACCENT }, "neutral");
+    expect(result.set.pack).toBe("neutral");
+    expect(result.refusals).toEqual([]);
+    expect(validateOperatorTheme(result.set).ok).toBe(true);
+    expect(new Set(result.measurements.map((m) => m.mode))).toEqual(new Set(["light", "dark"]));
+    expect(result.measurements.filter((m) => m.level === "error")).toEqual([]);
+    // White text reads on the pack's accent, so light keeps it and writes no accent.
+    expect(result.adjustments.filter((a) => a.token === "--primary")).toEqual([]);
+    expect(result.set.overrides.light["--primary"]).toBeUndefined();
+    expect(result.set.overrides.light["--ring"]).toBeUndefined();
+    expect(effective(result.set, "--primary", "light")).toBe(NEUTRAL_ACCENT);
+    // The pack's light primary ink is not pure white; the derived ink is.
+    expect(result.set.overrides.light["--primary-foreground"]).toBe("#ffffff");
+    // In dark the accent is lifted on its hue and the pack's dark ink reads on it.
+    const dark = rgb(effective(result.set, "--primary", "dark"));
+    expect(srgbToOklch(dark).l).toBeGreaterThanOrEqual(DARK_ACCENT_LIGHTNESS - 0.01);
+    expect(contrastRatio(rgb(effective(result.set, "--primary-foreground", "dark")), dark)).toBeGreaterThanOrEqual(TEXT_CONTRAST_FLOOR);
+  });
+
+  it("the three brand inputs: zero refusals, and the accent lands where it lands on retro", () => {
+    const cases: Array<{ inputs: BrandInputs; light: string; dark: string }> = [
+      { inputs: COBALT, light: "#2559c9", dark: "#73a2ff" },
+      { inputs: BRIGHT_AMBER, light: "#a66900", dark: "#f59e0b" },
+      { inputs: NEAR_GREY, light: "#71767f", dark: "#a0a5af" },
+    ];
+    for (const { inputs, light, dark } of cases) {
+      const result = derivePalette(inputs, "neutral");
+      expect(result.set.pack, inputs.accent).toBe("neutral");
+      expect(result.refusals, inputs.accent).toEqual([]);
+      expect(validateOperatorTheme(result.set).ok, `${inputs.accent} re-validated`).toBe(true);
+      expect(result.set.overrides.light["--primary"], `${inputs.accent} light`).toBe(light);
+      expect(result.set.overrides.dark["--primary"], `${inputs.accent} dark`).toBe(dark);
+      for (const mode of ["light", "dark"] as const) {
+        // The neutral pack states the sidebar's selection as the accent itself.
+        expect(effective(result.set, "--sidebar-primary", mode), `${inputs.accent} ${mode}`).toBe(effective(result.set, "--primary", mode));
+        const fill = rgb(effective(result.set, "--primary", mode));
+        const ink = rgb(effective(result.set, "--primary-foreground", mode));
+        expect(contrastRatio(ink, fill), `${inputs.accent} ${mode} ink`).toBeGreaterThanOrEqual(TEXT_CONTRAST_FLOOR);
+      }
+    }
+    // The light primary inks are white; the dark one is the pack's own, so it is not written.
+    expect(derivePalette(COBALT, "neutral").set.overrides.light["--primary-foreground"]).toBe("#ffffff");
+    expect(derivePalette(COBALT, "neutral").set.overrides.dark["--primary-foreground"]).toBeUndefined();
+  });
+
+  it("a known-bad accent: bright amber fails white text and is moved the same way as on retro", () => {
+    const result = derivePalette(BRIGHT_AMBER, "neutral");
+    expect(result.refusals).toEqual([]);
+    expect(result.adjustments.filter((a) => a.token === "--primary")).toEqual([
+      {
+        field: "accent",
+        from: "#f59e0b",
+        mode: "light",
+        reason: "white text on it reaches 2.15:1, the floor is 4.5:1; the colour moved in lightness from 0.77 to 0.57 on the same hue",
+        to: "#a66900",
+        token: "--primary",
+      },
+    ]);
+    const nearGrey = derivePalette(NEAR_GREY, "neutral");
+    expect(nearGrey.refusals).toEqual([]);
+    expect(nearGrey.adjustments.filter((a) => a.token === "--primary").map((a) => [a.token, a.mode, a.from, a.to])).toEqual([
+      ["--primary", "light", "#8a8f99", "#71767f"],
+    ]);
+  });
+
+  it("a very light accent: the nearest passing accent in light, as given in dark", () => {
+    const result = derivePalette({ accent: "#ffff00" }, "neutral");
+    expect(result.refusals).toEqual([]);
+    const light = result.set.overrides.light["--primary"];
+    expect(light).not.toBe("#ffff00");
+    expect(contrastRatio(rgb("#ffffff"), rgb(light))).toBeGreaterThanOrEqual(TEXT_CONTRAST_FLOOR);
+    const written = srgbToOklch(rgb(light));
+    const wanted = srgbToOklch(rgb("#ffff00"));
+    expect(hueDistance(written.h, wanted.h)).toBeLessThan(3);
+    expect(written.l).toBeLessThan(wanted.l);
+    const oneStepLighter = parseCssColor(`oklch(${(written.l + 0.012).toFixed(3)} ${written.c.toFixed(3)} ${written.h.toFixed(1)})`) as Rgba;
+    expect(contrastRatio(rgb("#ffffff"), oneStepLighter)).toBeLessThan(TEXT_CONTRAST_FLOOR);
+    const adjustment = result.adjustments.find((a) => a.token === "--primary" && a.mode === "light");
+    expect(adjustment?.from).toBe("#ffff00");
+    expect(adjustment?.to).toBe(light);
+    expect(adjustment?.reason).toMatch(/white text on it reaches 1\.\d\d:1, the floor is 4\.5:1/);
+    expect(result.set.overrides.dark["--primary"]).toBe("#ffff00");
+  });
+
+  it("passes the save road's validator with zero refusals over a grid of accents", () => {
+    let checked = 0;
+    for (let hue = 0; hue < 360; hue += 30) {
+      for (const l of [0.15, 0.4, 0.6, 0.8, 0.97]) {
+        for (const c of [0.03, 0.12, 0.25]) {
+          const accent = `oklch(${l} ${c} ${hue})`;
+          const parsed = parseBrandInputs({ accent });
+          expect(parsed.ok).toBe(true);
+          if (!parsed.ok) continue;
+          const result = derivePalette(parsed.inputs, "neutral");
+          expect(result.refusals, `accent ${accent}`).toEqual([]);
+          expect(validateOperatorTheme(result.set).ok, `accent ${accent} re-validated`).toBe(true);
+          checked += 1;
+        }
+      }
+    }
+    expect(checked).toBe(180);
+  });
+
+  it("passes with a second accent, a neutral tint and every radius step", () => {
+    for (const tint of ["#c0392b", "#2e7d32", "#5b3cc4", "#8a8f99", "#111111", "#fafafa"]) {
+      for (const secondary of ["#1f7a5c", "#f59e0b", "#ffffff", "#000000"]) {
+        const result = derivePalette({ accent: "#2559c9", secondaryAccent: secondary, neutralTint: tint, radiusStep: 0 }, "neutral");
+        expect(result.refusals, `tint ${tint} secondary ${secondary}`).toEqual([]);
+      }
+    }
+    for (const step of [0, 1, 2, 3, 4] as const) {
+      const result = derivePalette({ accent: "#2559c9", radiusStep: step }, "neutral");
+      expect(result.refusals).toEqual([]);
+    }
+    // The neutral pack's radii are not step 2 (its `--radius` is 0.625rem), so step 2 is written.
+    expect(derivePalette({ ...COBALT, radiusStep: 2 }, "neutral").set.overrides.shared["--radius"]).toBe("0.5rem");
   });
 });
 
