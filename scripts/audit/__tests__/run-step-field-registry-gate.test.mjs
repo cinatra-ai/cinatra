@@ -1430,8 +1430,7 @@ function floorsAt(m, text, file = FLOOR_MODULE, moduleText = `export ${FLOOR_CON
   return scan.floors.findings.map((f) => f.replace(`${item}: `, ""));
 }
 
-// red-first-expect: the rule floor reads the mount
-// red-first-expect: the command fails on a mount without a floor
+// red-first-expect: two sends: the surface is drawn
 describe("the rule floor: a mount of the surface renderer is written in the one form", () => {
   const DISABLED = "disabled={p.busy}";
   const CONTINUE = "<HitlContinueControl held={held} onPress={press} />";
@@ -1671,7 +1670,7 @@ describe("the rule floor: the surface renderer beside its host's floor", () => {
       const twoSends = structuredClone(choice());
       const { components } = twoSends.find((f) => "updateComponents" in f).updateComponents;
       components.find((c) => c.id === "root").children.push("other-send");
-      components.push({ id: "other-label", component: "Text", text: "Another send" }, { ...components.find((c) => c.id === "submit-btn"), id: "other-send", child: "other-label" });
+      components.push({ id: "other-label", component: "Text", text: "Another send" }, { ...components.find((c) => c.id === "submit_btn"), id: "other-send", child: "other-label" });
       const readings = {
         // An option's mark is a button with the role of a radio or a checkbox and no text; the retry of a failed read is the only control.
         "one pick": [choice(), ["radio: ", "radio: "]],
