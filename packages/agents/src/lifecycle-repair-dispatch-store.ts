@@ -92,7 +92,7 @@ import { agentRuns, agentTemplates, artifactReviewGates, lifecycleRepair } from 
 import { advanceAgentRun, clearRunLifecycleMomentOrThrow, launchAgentRun } from "./lifecycle-coordinator";
 import { carryDeclaredReviewDecision, markRepairDispatched } from "./lifecycle-repair-store";
 import { RunTransitionError, TERMINAL_RUN_STATUSES, runExecutionIsOver, type AgentRunStatus } from "./run-status";
-import { REPAIR_ENDED_NOTICE_OWED } from "./run-wait-notifier";
+import { REPAIR_ENDED_NOTICE_NONE, REPAIR_ENDED_NOTICE_OWED } from "./run-wait-notifier";
 import { stopRunRespectingPauseClaim } from "./run-resume-under-claim";
 
 import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
@@ -426,10 +426,9 @@ async function deliverRepair(row: typeof lifecycleRepair.$inferSelect): Promise<
   }
   const originatingRole = await resolveOrgRoleForUser(row.orgId, originatingRunByCandidate);
   if (!originatingRole) {
-    const escalated = await escalateRepairBeforeRunRead(
-      row,
-      "the originating producing run's runBy is no longer a verified member of this organization",
-    );
+    // cinatra#6007: the requester lost access before the dispatch. The repair
+    // ends, and the reviewed run it held ends with it when that person started it.
+    const escalated = await escalateRepairOfRemovedRequester(row, "requested", originatingRunByCandidate);
     return escalated ? "escalated" : "raced";
   }
   // Narrowed + stable for the rest of this iteration (never re-read off
@@ -837,13 +836,87 @@ async function escalateRepairBeforeRunRead(
   reason: string,
 ): Promise<boolean> {
   if (hasRegenerateIntent(row.regenerateNodeId)) {
-    await stopExistingRepairRun(repairRunId(row.id), row.orgId);
+    await stopLiveRun(repairRunId(row.id), row.orgId);
   }
   return escalateRepair(row.id, reason);
 }
 
+/** The reason a repair whose requester lost access ends with (behind the sentinel). */
+export const REPAIR_REQUESTER_LOST_ACCESS = "its requester lost access";
+
 /**
- * Stop the repair run with this id when it exists and is not terminal, through
+ * cinatra#6007 — END a repair whose requester (the human the repair runs for:
+ * the producing run's `runBy`, checked again just now) is no longer a member of
+ * the organization. Maintainer decision of 2026-12-15: nobody takes the repair
+ * over, the repair ends, no notice goes to the removed person, nothing is resumed
+ * on their behalf, and the reviewed run does not stay parked for ever.
+ *
+ * The requester is the person who started the reviewed run (the changes
+ * requested store takes the producing run as the reviewed run's own, the gate's
+ * run, when no produced event names another). A run cannot go on without the
+ * person it runs for, so the reviewed run ends too:
+ *   1. the repair run, when there is one and it is not over, is stopped (a
+ *      dispatched repair, and a Regenerate retry as `escalateRepairBeforeRunRead`
+ *      does): it runs for the removed person;
+ *   2. the reviewed run (the run of the repair's gate), when it is parked at
+ *      `pending_approval` and the removed person started it, is stopped through
+ *      `agent_run_stop`'s own compare-and-set and its moment is cleared
+ *      (`stopLiveRun`). Its own lifecycle rules apply; nothing is resumed;
+ *   3. the repair moves `from` -> `escalated` with this reason, and
+ *      `ended_notice = 'none'`: no ended notice is owed. A declared review's
+ *      decision is carried (`carryDeclaredReviewDecision`) only when the reviewed
+ *      run was started by someone else, so the run goes on for that person and
+ *      never for the removed one.
+ *
+ * The stops commit in the stop road's own guarded transaction, so they come
+ * BEFORE the escalation: a pass that dies in between leaves the repair open, and
+ * the next pass meets the same lost access, finds the runs stopped, and ends the
+ * repair. A run that cannot be stopped throws, and the repair stays open. Answers
+ * true only when this call ended the repair.
+ */
+export async function escalateRepairOfRemovedRequester(
+  repair: { id: string; orgId: string; gateId: string; regenerateNodeId?: string | null },
+  from: "requested" | "dispatched",
+  removedUserId: string,
+): Promise<boolean> {
+  if (from === "dispatched" || hasRegenerateIntent(repair.regenerateNodeId)) {
+    await stopLiveRun(repairRunId(repair.id), repair.orgId);
+  }
+  const [gate] = await db
+    .select({ runId: artifactReviewGates.runId })
+    .from(artifactReviewGates)
+    .where(and(eq(artifactReviewGates.id, repair.gateId), eq(artifactReviewGates.orgId, repair.orgId)))
+    .limit(1);
+  const [reviewed] = gate
+    ? await db
+        .select({ status: agentRuns.status, runBy: agentRuns.runBy })
+        .from(agentRuns)
+        .where(and(eq(agentRuns.id, gate.runId), eq(agentRuns.orgId, repair.orgId)))
+        .limit(1)
+    : [];
+  const startedByRemovedPerson = Boolean(gate && reviewed && reviewed.runBy === removedUserId);
+  if (gate && startedByRemovedPerson && reviewed?.status === "pending_approval") {
+    await stopLiveRun(gate.runId, repair.orgId);
+  }
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .update(lifecycleRepair)
+      .set({
+        status: "escalated",
+        changeSummary: `${DISPATCH_ESCALATION_PREFIX}${REPAIR_REQUESTER_LOST_ACCESS}`,
+        endedNotice: REPAIR_ENDED_NOTICE_NONE,
+        updatedAt: sql`now()`,
+      })
+      .where(and(eq(lifecycleRepair.id, repair.id), eq(lifecycleRepair.status, from)))
+      .returning({ lineageId: lifecycleRepair.lineageId });
+    if (rows.length !== 1) return false;
+    if (!startedByRemovedPerson) await carryDeclaredReviewDecision(tx, rows[0].lineageId);
+    return true;
+  });
+}
+
+/**
+ * Stop the run with this id when it exists and is not terminal, through
  * `agent_run_stop`'s own compare-and-set (`stopRunRespectingPauseClaim`, the
  * writer's guarded caller), under the system dispatch authority this drain
  * mints (its `run.complete` covers a terminal edge), then the strict moment
@@ -852,7 +925,7 @@ async function escalateRepairBeforeRunRead(
  * terminal on a read needs no stop; every other run left unstopped throws, as
  * does any other failure.
  */
-async function stopExistingRepairRun(runId: string, orgId: string): Promise<void> {
+async function stopLiveRun(runId: string, orgId: string): Promise<void> {
   const authority = mintLifecycleRepairDispatchAuthority(orgId);
   let gone = false;
   const readRun = async () => {
@@ -877,7 +950,7 @@ async function stopExistingRepairRun(runId: string, orgId: string): Promise<void
     return;
   }
   if (gone || !("error" in notStopped)) return;
-  throw new Error(`the repair run ${runId} was not stopped: ${String(notStopped.error)}`);
+  throw new Error(`the run ${runId} was not stopped: ${String(notStopped.error)}`);
 }
 
 // cinatra#4264: the escalation of a Regenerate repair whose run is not in the
