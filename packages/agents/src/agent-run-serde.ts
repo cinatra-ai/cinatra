@@ -398,7 +398,7 @@ export type AgentRunScopeStage = "create" | "dispatch" | "execute";
  * The template scope ref PLUS the persisted installation principal used as the
  * autonomous-run fallback.
  */
-type TemplateScopeRow = AgentTemplateScopeRef & { creatorId: string | null };
+type TemplateScopeRow = AgentTemplateScopeRef & { creatorId: string | null; packageName: string | null };
 
 async function readTemplateScopeRow(
   templateId: string,
@@ -410,6 +410,7 @@ async function readTemplateScopeRow(
       ownerLevel: agentTemplates.ownerLevel,
       ownerId: agentTemplates.ownerId,
       creatorId: agentTemplates.creatorId,
+      packageName: agentTemplates.packageName,
     })
     .from(agentTemplates)
     .where(eq(agentTemplates.id, templateId))
@@ -421,6 +422,7 @@ async function readTemplateScopeRow(
     ownerLevel: row.ownerLevel ?? null,
     ownerId: row.ownerId ?? null,
     creatorId: row.creatorId ?? null,
+    packageName: row.packageName ?? null,
   };
 }
 
@@ -636,9 +638,25 @@ export async function assertAgentRunScopeAuthorized(
   }
 
   for (const candidate of candidates) {
-    assertActorWithinAgentTemplateScope(template, candidate.actor, {
-      stage: `${input.stage}/${candidate.label}`,
-    });
+    try {
+      assertActorWithinAgentTemplateScope(template, candidate.actor, {
+        stage: `${input.stage}/${candidate.label}`,
+      });
+    } catch (err) {
+      // cinatra#6310 — the private test install of an agent proposal is personal
+      // to its creator and open to the platform administrators, who decide the
+      // proposal (maintainer decision of 2026-12-18). Only that template, read
+      // from the record of the test install; every other refusal stands.
+      if (
+        err instanceof AgentTemplateScopeError &&
+        err.reason === "not_owner" &&
+        candidate.actor.platformRole === "platform_admin" &&
+        (await (await import("@/lib/extension-trust-config")).proposalTestInstallAdmitsAdministrators(template))
+      ) {
+        continue;
+      }
+      throw err;
+    }
   }
 }
 

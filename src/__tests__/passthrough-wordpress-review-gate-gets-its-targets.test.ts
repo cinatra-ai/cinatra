@@ -28,6 +28,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+// cinatra#6310: these runs are not the private test install of a proposal.
+vi.mock("@/lib/extension-trust-config", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runIsProposalTestInstall: async () => false,
+}));
 
 const h = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),

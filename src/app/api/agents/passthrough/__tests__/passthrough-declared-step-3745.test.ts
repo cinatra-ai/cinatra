@@ -7,6 +7,11 @@
  * (passthrough-declared-step-3745.integration.test.ts).
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+// cinatra#6310: these runs are not the private test install of a proposal.
+vi.mock("@/lib/extension-trust-config", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runIsProposalTestInstall: async () => false,
+}));
 import { createHmac } from "node:crypto";
 
 const h = vi.hoisted(() => ({ claim: null as string | null, used: new Set<string>(), calls: [] as Array<{ tool: string; input: unknown }>, source: "" }));

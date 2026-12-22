@@ -18,6 +18,13 @@
 import "server-only";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// cinatra#6310: these runs are not the private test install of a proposal.
+vi.mock("@/lib/extension-trust-config", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runIsProposalTestInstall: async () => false,
+}));
+
+
 import * as auditModule from "../audit";
 import * as augmentModule from "../inventory-augment";
 import * as extensionRegistryModule from "@/lib/extension-mcp-registry";

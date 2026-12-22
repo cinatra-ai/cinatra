@@ -11,6 +11,11 @@
  * actor builder are test doubles (the same seams as publish-not-released.test.ts).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// cinatra#6310: these runs are not the private test install of a proposal.
+vi.mock("@/lib/extension-trust-config", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runIsProposalTestInstall: async () => false,
+}));
 
 const h = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),

@@ -214,7 +214,9 @@ describe("the publish card's mounts (cinatra#4150)", () => {
     // route serves (instance-screens routes every flow and orchestrator run to the stepper panel above), and which
     // shows an orchestrator's child ledger, never a publishing flow's own run. Should a route ever serve it, this
     // fails and the panel joins the inventory with a mount.
-    const notARunHost = new Set(["OrchestratorRunPanel"]);
+    // cinatra#6310: `ProposalTestRunPanel` (the approval screen's test run card) draws no run: it only links to the
+    // ordinary run start of a proposal's private test install, whose run page mounts the card as every run does.
+    const notARunHost = new Set(["OrchestratorRunPanel", "ProposalTestRunPanel"]);
     const appReferences: string[] = [];
     const scanApp = (rel: string) => {
       for (const name of readdirSync(path.join(ROOT, rel))) {

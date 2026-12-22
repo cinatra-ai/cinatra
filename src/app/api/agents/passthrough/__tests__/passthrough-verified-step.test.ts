@@ -32,6 +32,11 @@
  * builder and the run-authority mint are test doubles.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// cinatra#6310: these runs are not the private test install of a proposal.
+vi.mock("@/lib/extension-trust-config", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runIsProposalTestInstall: async () => false,
+}));
 import { createHmac } from "node:crypto";
 
 const h = vi.hoisted(() => ({

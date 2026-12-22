@@ -22,6 +22,11 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+// cinatra#6310: the flow runtime sends the calling task's context id; it names
+// an ordinary run here (not the private test install of a proposal).
+vi.mock("@cinatra-ai/agents", () => ({ readAgentRunByContextId: async () => ({ id: "run-1" }) }));
+vi.mock("@/lib/extension-trust-config", () => ({ runIsProposalTestInstall: async () => false }));
+
 const undiciFetchMock = vi.fn();
 
 vi.mock("undici", () => ({
@@ -71,7 +76,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       "http://localhost:3000/api/a2a/agents/cinatra/email-outreach-agent",
       {
         method: "POST",
-        headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
+        headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-run-1" },
         body,
       },
     );
@@ -94,7 +99,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
     });
     const req = new Request(
       "http://localhost:3000/api/a2a/agents/cinatra/email-outreach-agent/.well-known/agent-card.json",
-      { headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" } },
+      { headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-run-1" } },
     );
     await GET(req, {
       params: Promise.resolve({
@@ -110,7 +115,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
   it("returns 404 when fewer than 2 path segments (POST)", async () => {
     const req = new Request("http://localhost:3000/api/a2a/agents/foo", {
       method: "POST",
-      headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
+      headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-run-1" },
       body: "{}",
     });
     const res = await POST(req, { params: Promise.resolve({ slug: ["foo"] }) });
@@ -121,7 +126,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
 
   it("returns 404 when fewer than 2 path segments (GET)", async () => {
     const req = new Request("http://localhost:3000/api/a2a/agents/foo", {
-      headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
+      headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-run-1" },
     });
     const res = await GET(req, { params: Promise.resolve({ slug: ["foo"] }) });
     expect(res.status).toBe(404);
@@ -132,7 +137,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       "http://localhost:3000/api/a2a/agents/CINATRA/email-outreach-agent",
       {
         method: "POST",
-        headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
+        headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-run-1" },
         body: "{}",
       },
     );
@@ -150,7 +155,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       "http://localhost:3000/api/a2a/extensions/cinatra-ai/email-outreach-agent",
       {
         method: "POST",
-        headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
+        headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-run-1" },
         body: "{}",
       },
     );
@@ -168,7 +173,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
     });
     const req = new Request(
       "http://localhost:3000/api/a2a/agents/cinatra/email-outreach-agent/.well-known/agent-card.json",
-      { headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" } },
+      { headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-run-1" } },
     );
     const res = await GET(req, {
       params: Promise.resolve({
@@ -193,7 +198,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       {
         method: "POST",
         headers: {
-          "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ",
+          "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-run-1",
           "content-length": "2000000",
         },
         body: "{}",
@@ -220,7 +225,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       {
         method: "POST",
         headers: {
-          "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ",
+          "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-run-1",
           "content-length": "100",
         },
         body: "{}",
@@ -242,14 +247,14 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
 
     const reqA = new Request("http://localhost:3000/api/a2a/agents/cinatra/foo", {
       method: "POST",
-      headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
+      headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-run-1" },
       body: "{}",
     });
     await POST(reqA, { params: Promise.resolve({ slug: ["cinatra", "foo"] }) });
 
     const reqB = new Request("http://localhost:3000/api/a2a/agents/acme/foo", {
       method: "POST",
-      headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
+      headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-run-1" },
       body: "{}",
     });
     await POST(reqB, { params: Promise.resolve({ slug: ["acme", "foo"] }) });

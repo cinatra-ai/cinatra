@@ -176,6 +176,9 @@ export type ConnectorInstanceDestructiveHookDeps = {
    * today comes from the matrix (only OFF-default surfaces can reach the
    * invoker before S7), not from a disabled hook. */
   enabled?: () => boolean;
+  /** cinatra#6310: whether a run runs the private test install of a proposal
+   *  (default: `runIsProposalTestInstall`). */
+  isProposalTestInstallRun?: (runId: string) => Promise<boolean>;
 };
 
 /**
@@ -194,6 +197,26 @@ export function buildConnectorInstanceDestructiveHook(
   return {
     enabled: deps.enabled ?? (() => true),
     fire: async (input: DestructiveHookFireInput) => {
+      // cinatra#6310 — a run of the private test install of a proposal writes
+      // nothing outside without a person's release: neither the surface default
+      // (`agent_run` is off) nor a standing org override (`disabled`) applies to
+      // it, and no card can be shown in a run, so the call is refused, before
+      // either is read. Fail-closed: a run that cannot be read refuses too.
+      const runId = deps.getForensicsContext?.()?.runId;
+      if (runId) {
+        let testRun = true;
+        try {
+          const isTestRun =
+            deps.isProposalTestInstallRun ?? (await import("@/lib/extension-trust-config")).runIsProposalTestInstall;
+          testRun = await isTestRun(runId);
+        } catch {
+          testRun = true;
+        }
+        if (testRun) {
+          const { PROPOSAL_TEST_INSTALL_REFUSED_SENTENCE } = await import("@/lib/extension-trust-config");
+          throw new InvokerError("confirmation_unavailable", PROPOSAL_TEST_INSTALL_REFUSED_SENTENCE);
+        }
+      }
       // Matrix leg 1 — surface default (D7). OFF surfaces continue WITHOUT a
       // policy read or an audit row (§7.3: the absent park row is the signal;
       // step-5's execution audit already records `derivedClass`).

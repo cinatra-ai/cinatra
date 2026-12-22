@@ -23,6 +23,11 @@
  *   pnpm exec vitest run src/app/api/agents/passthrough/__tests__/passthrough-run-org-role-4313.test.ts
  */
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+// cinatra#6310: these runs are not the private test install of a proposal.
+vi.mock("@/lib/extension-trust-config", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runIsProposalTestInstall: async () => false,
+}));
 
 const h = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
