@@ -12,10 +12,10 @@ import path from "node:path";
 
 vi.mock("server-only", () => ({}));
 
-import {
-  recordRuntimeInstalledWebhooks,
-  clearRuntimeInstalledWebhooksForPackage,
-} from "@/lib/runtime-installed-webhooks";
+// The module under test is loaded inside each case (not by a static import), so a
+// tree without it fails each case with its name rather than failing to load.
+// red-first-expect: runtime-installed-webhooks
+const load = () => import("../runtime-installed-webhooks");
 import { resolveWebhook, buildWebhookHandler } from "@/lib/webhook-registry.server";
 
 const CONNECTOR = "@ornavel/tessik-connector";
@@ -28,7 +28,8 @@ beforeAll(async () => {
 afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
-afterEach(() => {
+afterEach(async () => {
+  const { clearRuntimeInstalledWebhooksForPackage } = await load();
   for (const pkg of [CONNECTOR, ARTIFACT]) clearRuntimeInstalledWebhooksForPackage(pkg);
 });
 
@@ -52,6 +53,7 @@ function connector(name: string, webhooks: unknown) {
 
 describe("a connector installed at run time: its webhook reaches the webhook route", () => {
   it("the webhook lookup resolves the hook, and the handler comes from the install", async () => {
+    const { recordRuntimeInstalledWebhooks } = await load();
     const dir = await storeDir(
       "ok",
       connector(CONNECTOR, { hooks: [{ id: "ping", handler: "./hooks/ping.mjs", factory: "createPing", rejectStatus: 422 }] }),
@@ -68,6 +70,7 @@ describe("a connector installed at run time: its webhook reaches the webhook rou
   });
 
   it("a handler that is not a built module inside the package is refused, the others are taken", async () => {
+    const { recordRuntimeInstalledWebhooks } = await load();
     const dir = await storeDir(
       "bad-handlers",
       connector(CONNECTOR, {
@@ -87,6 +90,7 @@ describe("a connector installed at run time: its webhook reaches the webhook rou
   });
 
   it("a declaration that breaks the generator's rule is refused whole", async () => {
+    const { recordRuntimeInstalledWebhooks } = await load();
     const dir = await storeDir("bad-decl", connector(CONNECTOR, { hooks: [{ id: "Not Kebab", handler: "./hooks/ping.mjs", factory: "createPing" }] }), {
       "hooks/ping.mjs": HOOK_MODULE,
     });
@@ -96,6 +100,7 @@ describe("a connector installed at run time: its webhook reaches the webhook rou
   });
 
   it("a package that is not a connector declares no webhook", async () => {
+    const { recordRuntimeInstalledWebhooks } = await load();
     const dir = await storeDir(
       "artifact",
       { name: ARTIFACT, version: "1.0.0", cinatra: { kind: "artifact", webhooks: { hooks: [{ id: "ping", handler: "./hooks/ping.mjs", factory: "createPing" }] } } },
@@ -107,6 +112,7 @@ describe("a connector installed at run time: its webhook reaches the webhook rou
   });
 
   it("a later activation replaces the hooks; the teardown removes them and nothing of another package", async () => {
+    const { recordRuntimeInstalledWebhooks, clearRuntimeInstalledWebhooksForPackage } = await load();
     const v1 = await storeDir("v1", connector(CONNECTOR, { hooks: [{ id: "old", handler: "./hooks/ping.mjs", factory: "createPing" }] }), {
       "hooks/ping.mjs": HOOK_MODULE,
     });
