@@ -408,25 +408,36 @@ export type InstalledPackFileTemplateEntry = {
   mimeType: string;
   path: string;
   default: boolean;
+  /** Whether the pack accepts the template's mime (`accepts.file.mimeTypes`). */
+  accepted: boolean;
 };
 
 /**
  * The file templates the installed artifact pack declares (cinatra#6285), and
- * the pack dir its manifest was read from: the same manifest
- * `readInstalledPackAcceptedMimeTypes` reads. Only `form: "file"` entries whose
- * mime the pack also accepts are returned. `null` when no readable
- * `kind:"artifact"` manifest is found. Reads `package.json` only.
+ * the pack dir its manifest was read from, by the same store-then-development-tree
+ * read `readInstalledPackAcceptedMimeTypes` makes, except that a manifest is
+ * taken only when its own `name` is this package (a development folder found by
+ * its slug alone may hold another scope's package). Every `form: "file"` entry
+ * is returned, each saying whether the pack accepts its mime. `null` when no
+ * readable `kind:"artifact"` manifest of this package is found. Reads
+ * `package.json` only.
  */
 export async function readInstalledPackFileTemplateEntries(
   extension: string,
 ): Promise<{ packDir: string; templates: InstalledPackFileTemplateEntry[] } | null> {
-  const fields = await readInstalledPackManifestFields(extension);
+  const fields = await readInstalledPackManifestFields(extension, { requireOwnName: true });
   if (!fields) return null;
   return {
     packDir: fields.packDir,
     templates: fields.templates
-      .filter((t) => t.form === "file" && fields.accepts.includes(t.mimeType))
-      .map((t) => ({ id: t.id, mimeType: t.mimeType, path: t.path, default: t.default === true })),
+      .filter((t) => t.form === "file")
+      .map((t) => ({
+        id: t.id,
+        mimeType: t.mimeType,
+        path: t.path,
+        default: t.default === true,
+        accepted: fields.accepts.includes(t.mimeType),
+      })),
   };
 }
 
@@ -442,6 +453,7 @@ type InstalledPackManifestFields = {
  *  bundled/in-tree extension dir (dev/verify). Reads `package.json` only. */
 async function readInstalledPackManifestFields(
   extension: string,
+  opts: { requireOwnName?: boolean } = {},
 ): Promise<InstalledPackManifestFields | null> {
   const { readFile } = await import("node:fs/promises");
   const path = await import("node:path");
@@ -450,13 +462,14 @@ async function readInstalledPackManifestFields(
     raw: string,
     packDir: string,
   ): InstalledPackManifestFields | null => {
-    let pkg: { cinatra?: { kind?: unknown; artifact?: unknown } };
+    let pkg: { name?: unknown; cinatra?: { kind?: unknown; artifact?: unknown } };
     try {
       pkg = JSON.parse(raw);
     } catch {
       return null;
     }
     if (pkg?.cinatra?.kind !== "artifact") return null;
+    if (opts.requireOwnName && pkg.name !== extension) return null;
     const parsed = parseSemanticArtifactManifest(pkg.cinatra?.artifact);
     if (!parsed.ok) return null;
     return {
