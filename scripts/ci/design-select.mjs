@@ -34,6 +34,11 @@
 // The scripts the comparison job itself runs (to build, seed and boot what it
 // compares) and every module they import run every family as well.
 //
+// A script the app starts by path rather than imports (a child process the
+// drawn app spawns) is an edge of the walk too, in the two written forms
+// `scriptPaths` reads. That edge only ever ADDS: the selection is the union of
+// the selection without it and the selection with it.
+//
 // Every design sample page is a root of the reach, named by a family's route
 // literal or not, and so are the entries Next loads by name for every page
 // (proxy, middleware, instrumentation, the app's not-found, error and loading
@@ -517,6 +522,107 @@ export function importSpecifiers(source) {
   }));
 }
 
+// SCRIPTS STARTED BY PATH (cinatra#6443). The app can run a repository script
+// as a child process instead of importing it: `spawn(process.execPath,
+// ["scripts/seed.mjs"])`, `path.join(process.cwd(), "scripts",
+// "preview-capture", "isolated-render.mjs")`. A script run that way runs
+// inside what the comparison draws, so it is an edge of the walk like an
+// import. Read from the code with the comments out, in two forms:
+//
+//   * a string literal whose whole text is a path under `scripts/` with a
+//     script extension, led by nothing, by "./" or by one template
+//     placeholder (on one line or several) and a slash: "scripts/seed.mjs",
+//     "./scripts/x.mjs", `${root}/scripts/x.mjs`;
+//   * a join(...) or resolve(...) call (path.join, path.resolve) with a
+//     "scripts" argument followed only by string literals (any quote, a
+//     template without a placeholder) whose joined path ends in a script
+//     extension.
+//
+// Such a call that goes on after "scripts" with anything else (a variable, a
+// template with a placeholder), or that does not close, cannot be read fully:
+// it is an unresolved edge and the selection runs every family.
+//
+// The path is read from the repository root (the app runs from it). A path
+// that names no file is no edge: nothing at that path can run. Stated limits:
+// a script file name with a space or a leading dot, a path under another
+// folder than scripts/, and a path built from a variable in another form are
+// not read.
+const SCRIPT_FILE = /^scripts\/(?:[A-Za-z0-9_@-][A-Za-z0-9_.@-]*\/)*[A-Za-z0-9_@-][A-Za-z0-9_.@-]*\.(?:mjs|cjs|js|ts|sh)$/;
+const SCRIPT_LITERAL = /["'`](?:\.\/|\$\{[^}]*\}\/)?(scripts\/[^"'`\s]+)["'`]/g;
+const JOIN_CALL = /\b(?:join|resolve)\s*\(/g;
+const PLAIN_LITERAL = /^(?:"([^"\n]*)"|'([^'\n]*)'|`([^`$]*)`)$/;
+
+/** The top-level arguments of the call whose "(" ends at `open`, or null when the call does not close. */
+function callArguments(code, open) {
+  const args = [];
+  let depth = 0;
+  let current = "";
+  for (let index = open; index < code.length; index += 1) {
+    const char = code[index];
+    if (char === '"' || char === "'" || char === "`") {
+      let end = index + 1;
+      while (end < code.length && code[end] !== char) end += code[end] === "\\" ? 2 : 1;
+      current += code.slice(index, end + 1);
+      index = end;
+      continue;
+    }
+    if (char === "(" || char === "[" || char === "{") depth += 1;
+    if (char === ")" || char === "]" || char === "}") {
+      if (depth === 0) {
+        args.push(current.trim());
+        return args;
+      }
+      depth -= 1;
+    }
+    if (char === "," && depth === 0) {
+      args.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  return null;
+}
+
+/**
+ * What a source file starts by path: {paths, unreadable}. `paths` are the
+ * repository scripts in the two forms above; `unreadable` the path.join or
+ * path.resolve calls with a "scripts" segment that cannot be read fully.
+ */
+export function scriptPathReading(source) {
+  const code = stripComments(source);
+  const found = new Set();
+  const unreadable = [];
+  for (const match of code.matchAll(SCRIPT_LITERAL)) found.add(match[1]);
+  for (const match of code.matchAll(JOIN_CALL)) {
+    const args = callArguments(code, match.index + match[0].length);
+    const literal = (argument) => {
+      const read = PLAIN_LITERAL.exec(argument ?? "");
+      return read ? (read[1] ?? read[2] ?? read[3]) : null;
+    };
+    const at = args?.findIndex((argument) => literal(argument) === "scripts") ?? -1;
+    if (args === null) {
+      if (/["'`]scripts["'`]/.test(code.slice(match.index, match.index + 200))) {
+        unreadable.push(code.slice(match.index, match.index + 80));
+      }
+      continue;
+    }
+    if (at === -1) continue;
+    const segments = args.slice(at + 1).filter((argument) => argument !== "").map(literal);
+    if (segments.some((segment) => segment === null)) {
+      unreadable.push(`${match[0]}${args.join(", ")})`);
+      continue;
+    }
+    found.add(["scripts", ...segments].join("/"));
+  }
+  return { paths: [...found].filter((path) => SCRIPT_FILE.test(path)), unreadable };
+}
+
+/** The repository scripts a source file starts by path, in the two forms above. */
+export function scriptPaths(source) {
+  return scriptPathReading(source).paths;
+}
+
 /**
  * Route literals a family drives by URL rather than by import: the fixture
  * routes themselves and the API routes those pages and drivers call (the
@@ -697,10 +803,9 @@ export function buildFamilies({ specFiles, io = defaultIo }) {
   const workspaces = workspacePackagesFor(io);
   if (workspaces.failed) unresolved.push({ from: WORKSPACE_DIR, specifier: workspaces.failed });
   // One walk: the files `seeds` reach by import and, when `routes` is given, by
-  // the route literals they name.
-  const walk = (seeds, routes = null) => {
-    const seen = new Set();
-    const queue = [...seeds];
+  // the route literals they name. Then, from that reach, the scripts its files
+  // start by path and everything those reach (`followScripts`).
+  const grow = (queue, seen, routes, followScripts) => {
     while (queue.length > 0) {
       const file = queue.pop();
       if (seen.has(file)) continue;
@@ -714,6 +819,7 @@ export function buildFamilies({ specFiles, io = defaultIo }) {
           unresolved.push({ from: file, specifier });
         }
       }
+      if (followScripts) queue.push(...scriptsStartedBy(file, source));
       if (!routes) continue;
       for (const route of routeLiterals(source)) {
         routes.add(route);
@@ -722,10 +828,35 @@ export function buildFamilies({ specFiles, io = defaultIo }) {
     }
     return seen;
   };
+  const scriptsStartedBy = (file, source) => {
+    const { paths, unreadable } = scriptPathReading(source);
+    for (const run of unreadable) {
+      unresolved.push({ from: file, specifier: `a script path it cannot read fully (${run.replace(/\s+/g, " ")})` });
+    }
+    return paths.filter((script) => io.exists(script));
+  };
+  // The reach without the script edge is kept beside the reach with it, so
+  // the selection can take the union of both: the edge only ever adds.
+  const walk = (seeds, routes = null, baseRoutes = null) => {
+    const base = grow([...seeds], new Set(), baseRoutes, false);
+    if (routes && baseRoutes) for (const route of baseRoutes) routes.add(route);
+    const started = [];
+    for (const file of base) {
+      const source = io.read(file);
+      if (source != null) started.push(...scriptsStartedBy(file, source));
+    }
+    return { base, all: grow(started, new Set(base), routes, true) };
+  };
+  const baseFamilies = new Map();
+  const baseRoutes = new Map();
   for (const spec of specFiles) {
     const routes = new Set();
-    families.set(spec, walk([spec], routes));
+    const before = new Set();
+    const reach = walk([spec], routes, before);
+    families.set(spec, reach.all);
     familyRoutes.set(spec, routes);
+    baseFamilies.set(spec, reach.base);
+    baseRoutes.set(spec, before);
   }
   // What the comparison job itself runs, and every module that reaches by
   // import (cinatra#6443): a node process, so imports only, no route literals.
@@ -736,8 +867,16 @@ export function buildFamilies({ specFiles, io = defaultIo }) {
   // under the sample routes, the layouts above them, and the entries Next loads
   // by name for every page are walked too; a changed file reached only from
   // these runs every family, because it cannot be attributed to one.
-  const samples = walk(sampleRoots(io), new Set());
-  return { families, routes: familyRoutes, unresolved, tooling, samples };
+  const samples = walk(sampleRoots(io), new Set(), new Set());
+  return {
+    families,
+    routes: familyRoutes,
+    unresolved,
+    tooling: tooling.all,
+    samples: samples.all,
+    // The same reach without the script edge (the selection's other half).
+    base: { families: baseFamilies, routes: baseRoutes, tooling: tooling.base, samples: samples.base },
+  };
 }
 
 /**
@@ -1058,8 +1197,31 @@ const allResult = (families, summary) => ({
 /**
  * The decision. `changedFiles` are repo-relative paths from the diff.
  * mode "all" | "subset" | "none"; "none" means Playwright must not start.
+ *
+ * With `base` (the reach without the script edge, from buildFamilies) it is
+ * the union of the decision over that reach and the decision over the whole
+ * reach, so the script edge can add families but never remove one.
  */
-export function selectFamilies({
+export function selectFamilies({ base = null, ...input }) {
+  const now = selectOnce(input);
+  if (!base) return now;
+  const before = selectOnce({ ...input, ...base });
+  if (now.mode === "all") return now;
+  if (before.mode === "all") return before;
+  if (before.mode === "none") return now;
+  if (now.mode === "none") return before;
+  const picked = new Map([...now.reasons, ...before.reasons].reverse().map((reason) => [reason.family, reason]));
+  const reasons = [...input.families.keys()].filter((spec) => picked.has(spec)).map((spec) => picked.get(spec));
+  if (reasons.length === now.reasons.length) return now;
+  return {
+    mode: "subset",
+    specs: reasons.map((reason) => reason.family),
+    reasons,
+    summary: `design suite: ${reasons.length} of ${input.families.size} spec families selected`,
+  };
+}
+
+function selectOnce({
   changedFiles,
   families,
   routes = new Map(),
@@ -1390,8 +1552,10 @@ export function resolveChangedFiles({
     if (mergeBase === "") {
       return { mode: "all", files: [], reason: `no merge base with ${base}` };
     }
+    // Both names of a renamed file: the old path is a change too (a family
+    // that drew it no longer can), and the default diff lists only the new one.
     const files = new Set(
-      git(["diff", "--name-only", mergeBase, head])
+      git(["diff", "--name-only", "--no-renames", mergeBase, head])
         .split("\n")
         .map((line) => line.trim())
         .filter(Boolean),
@@ -1401,7 +1565,7 @@ export function resolveChangedFiles({
       // has, not only what is committed.
       for (const line of git(["status", "--porcelain"]).split("\n")) {
         const path = line.slice(3).trim();
-        if (path) files.add(path.includes(" -> ") ? path.split(" -> ")[1] : path);
+        for (const name of path.split(" -> ")) if (name) files.add(name);
       }
     }
     const reason =
@@ -1625,7 +1789,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
       : null;
 
   const specFiles = discoverSpecFiles();
-  const { families, routes, unresolved, tooling, samples } = buildFamilies({ specFiles });
+  const { families, routes, unresolved, tooling, samples, base } = buildFamilies({ specFiles });
   const diff = hypothetical
     ? { mode: "diff", files: hypothetical, reason: `--changed ${hypothetical.join(" ")}` }
     : resolveChangedFiles({ env });
@@ -1636,7 +1800,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   const result =
     diff.mode === "all"
       ? allResult(families, `design suite: running ALL families — ${diff.reason}`)
-      : selectFamilies({ changedFiles: diff.files, families, routes, unresolved, lockReading, tooling, samples });
+      : selectFamilies({ changedFiles: diff.files, families, routes, unresolved, lockReading, tooling, samples, base });
 
   printPlan(result, diff, env);
 

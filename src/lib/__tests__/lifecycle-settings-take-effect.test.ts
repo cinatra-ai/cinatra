@@ -100,9 +100,21 @@
  *       answers no gate, so the run neither parks nor holds an effect, for every
  *       type the agent declares it produces, every destination class, origin
  *       kind and continuation mode, under the agent's own compiled lifecycle
- *       declaration and a run elevation that asks for the review. It runs
- *       for every pinned agent, a config-only assistant (an agent pack without
- *       a flow) included: its produced types come from its package.json.
+ *       declaration and a run elevation that asks for the review. That
+ *       produced-output reading runs for every pinned agent, a config-only
+ *       assistant (an agent pack without a flow) included: its produced types
+ *       come from its package.json.
+ *       The same waiver also reads the review a flow ITSELF declares (an
+ *       InputMessageNode with the `artifactReview.targetsInput` marker, found
+ *       with the run's own step walk and marker reader), for every pinned agent
+ *       whose flow declares one and for a made-up agent: the production
+ *       declared-review decision (`proveReviewBinding`, `decideReviewPolicy`,
+ *       `decideDeclaredReview`, src/lib/lifecycle/lifecycle-review-core.ts)
+ *       over the same rule store passes the step with no human gate when the
+ *       review is waived (the answer `review: false, waived: true`, the one
+ *       answer on which the run executor passes a step, `passWaivedReview` in
+ *       packages/agents/src/execution.ts), and stops it for the review when it
+ *       is not waived (`review: true`, with the targets pinned).
  *
  * STAGE 2 LIMITS.
  *   - (c) The revision store is a double: the lifecycle store's two reads
@@ -126,9 +138,13 @@
  *     bound context are not read here. A slot the agent declares "autonomous"
  *     asks no person and is not read.
  *   - (e) The rule store is a double that applies the production lookup (an
- *     exact type beats the wildcard). Only the produced road is read; a review
- *     step the flow itself declares (an InputMessageNode with the
- *     `artifactReview.targetsInput` marker) is not read in this stage.
+ *     exact type beats the wildcard). The declared review's decision is read
+ *     over that store; the facts the production store resolves from the
+ *     database are doubles: the artifact's type (each type the agent produces,
+ *     and one more) and the agent's compiled declaration. The executor's own
+ *     pass of the step (the resume with the waiver's approval marker, and the
+ *     fences for a stopped or restarted run) is driven in
+ *     src/lib/__tests__/declared-review-waiver-passes-the-step.test.ts, not here.
  *
  * NEXT STAGES (not read here): the schedule a person sets, the confirmation
  * card's consent ("do not ask me again"), the optional step, triggers,
@@ -307,6 +323,7 @@ import { resetAnthropicSkillSyncMap, setAnthropicSkillSyncMap } from "../../../p
 import { withActorContext } from "../../../packages/llm/src/actor-context";
 import type { GenerateInput, LlmResponse, LlmTool } from "../../../packages/llm/src/types";
 import { forEachRunStep, isModelBridgeApiNode } from "../../../packages/agents/src/validate-oas-runtime-invariants";
+import { readArtifactReviewTargetsInput } from "../../../packages/agents/src/artifact-binding";
 import { readTrustedStepToolDeclaration } from "../../../packages/agents/src/agent-run-serde";
 import { resolveEffectiveAssignedSkills } from "../../../packages/agents/src/effective-assigned-skills";
 import { injectedSkillMembers, resolveInjectedSkillSet } from "@cinatra-ai/skills/injection";
@@ -321,6 +338,14 @@ import { deriveSelectionFromOfferedSet, type OfferedSkill } from "@cinatra-ai/sk
 import { POST as contextResolvePost } from "@/app/api/context-resolve/route";
 import { POST as contextFinalizePost } from "@/app/api/context-finalize/route";
 import { planReviewForEvent } from "@/lib/lifecycle/lifecycle-orchestration";
+import {
+  decideDeclaredReview,
+  decideReviewPolicy,
+  proveReviewBinding,
+  DECLARED_REVIEW_DESTINATION_CLASS,
+  DECLARED_REVIEW_ORIGIN_KIND,
+  type DeclaredReviewDecision,
+} from "@/lib/lifecycle/lifecycle-review-core";
 import { CONTINUATION_MODES } from "@/lib/lifecycle/lifecycle-produced-event";
 import {
   DESTINATION_CLASSES,
@@ -851,6 +876,61 @@ function reviewWaiverFindings(name: string, pkg: unknown): { findings: string[];
   return { findings, types: types.length, events };
 }
 
+// --- (e) the review a flow itself declares ------------------------------------
+/** The review steps a flow declares: an InputMessageNode with the `artifactReview.targetsInput` marker, as the run reads it. */
+function declaredReviewSteps(flow: unknown): Array<{ id: string; targetsInput: string }> {
+  const steps: Array<{ id: string; targetsInput: string }> = [];
+  forEachRunStep(flow, ({ node, id }) => {
+    const targetsInput = readArtifactReviewTargetsInput(node);
+    if (node.component_type === "InputMessageNode" && targetsInput !== undefined) steps.push({ id: id ?? "(no id)", targetsInput });
+  });
+  return steps;
+}
+/** The artifacts the declared step's flow input names, as the run pins them. */
+const DECLARED_TARGETS = [{ artifactId: "artifact-1", representationRevisionId: "revision-1" }];
+/**
+ * The declared review's decision as the review store answers it
+ * (packages/agents/src/lifecycle-declared-review-store.ts, `decideDeclaredReviewForGate`): the real
+ * core over the rule store's lookup. The artifact's type and the compiled declaration are the caller's.
+ */
+function declaredReviewDecision(artifactType: string, manifest: CompiledManifestLifecycle | undefined): DeclaredReviewDecision {
+  const binding = proveReviewBinding({ kind: "declared-targets", targets: DECLARED_TARGETS });
+  if (!binding.bound || binding.kind !== "declared-targets") throw new Error("the made-up targets are not a usable binding");
+  const key = { artifactType, destinationClass: DECLARED_REVIEW_DESTINATION_CLASS, originKind: DECLARED_REVIEW_ORIGIN_KIND };
+  return decideDeclaredReview({
+    binding,
+    perTarget: binding.targets.map(() =>
+      decideReviewPolicy({ ...key, humanPresent: false, orgRule: orgRuleFor(key), manifest }),
+    ),
+  });
+}
+/** The run executor passes a declared review step with no human gate on exactly this answer (`passWaivedReview`). */
+const passesWithNoHumanGate = (decision: DeclaredReviewDecision): boolean => !decision.review && decision.waived === true;
+/** A type the made-up agent does not produce: the artifact a declared review names is not tied to what the agent produces. */
+const OTHER_DECLARED_TYPE = "@example/made-up-other-artifact:other";
+
+/** Findings of (e) for one agent's flow: each declared review step that does not pass for a type of artifact once the review is waived. */
+function declaredReviewFindings(name: string, pkg: unknown, flow: unknown): { findings: string[]; steps: number; decisions: number } {
+  const findings: string[] = [];
+  const manifest = compiledLifecycle(pkg);
+  const types = [...new Set([...producedTypes(pkg, manifest), OTHER_DECLARED_TYPE])].sort();
+  const steps = declaredReviewSteps(flow);
+  let decisions = 0;
+  for (const step of steps)
+    for (const artifactType of types) {
+      decisions += 1;
+      const decision = declaredReviewDecision(artifactType, manifest);
+      if (!passesWithNoHumanGate(decision)) {
+        findings.push(
+          `${name}: ${FLOW_REL} ${step.id}: a ${artifactType} the step names (${step.targetsInput}) stops for a review the person waived (${
+            decision.review ? decision.reason : decision.why
+          })`,
+        );
+      }
+    }
+  return { findings, steps: steps.length, decisions };
+}
+
 // --- made-up agents ---------------------------------------------------------
 const MODEL_BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 const modelStep = (id: string, tools?: unknown) => ({
@@ -894,6 +974,14 @@ const slotOf = (slotId: string, extension: string | string[], resolutionMode: "o
   selectionMode: "autonomous",
   resolutionMode,
   ...(maxItems ? { maxItems } : {}),
+});
+/** A review step the flow itself declares over the flow input `notes`, as the compiler reads it. */
+const declaredReviewStep = (id: string, targetsInput: string) => ({
+  component_type: "InputMessageNode",
+  id,
+  name: id,
+  inputs: [{ title: targetsInput }],
+  metadata: { cinatra: { artifactReview: { targetsInput }, surfaceGateInputs: true } },
 });
 const MADE_UP = "@example/made-up-agent";
 /** The tools a made-up connector serves to the made-up agent. */
@@ -1164,6 +1252,69 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     );
     savedRules = [];
   });
+
+  // red-first-pin: (e) a review the flow itself declares: waived, the step passes with no human gate; not waived, it stops for the review
+  it("(e) a review the flow itself declares: waived, the step passes with no human gate; not waived, it stops for the review", () => {
+    const pkg = {
+      name: MADE_UP,
+      cinatra: {
+        kind: "agent",
+        produces: [{ extension: "@example/made-up-notes-artifact", objectTypeId: "@example/made-up-notes-artifact:note" }],
+        lifecycle: { producedTypes: ["@example/made-up-voice-artifact:voice"] },
+      },
+    };
+    // Two steps that are not review steps: a model step, and an input step with no marker.
+    const flow = flowOf([
+      modelStep("write"),
+      { component_type: "InputMessageNode", id: "ask", name: "ask", inputs: [{ title: "notes" }], metadata: { cinatra: {} } },
+      declaredReviewStep("review-notes", "notes"),
+    ]);
+    expect(declaredReviewSteps(flow)).toEqual([{ id: "review-notes", targetsInput: "notes" }]);
+
+    // Not waived: the same step stops for the review, with the targets it names pinned.
+    savedRules = [];
+    const notWaived = declaredReviewFindings(MADE_UP, pkg, flow);
+    expect(notWaived.steps).toBe(1);
+    expect(notWaived.decisions).toBe(3);
+    // Without the waiver the core default opens the review, so the check can fail.
+    expect(notWaived.findings).toHaveLength(notWaived.decisions);
+    const stopped = declaredReviewDecision("@example/made-up-notes-artifact:note", compiledLifecycle(pkg));
+    expect(stopped).toMatchObject({ review: true, targets: DECLARED_TARGETS });
+    expect(passesWithNoHumanGate(stopped)).toBe(false);
+
+    // Waived on the review policy screen: the step passes, for every type the agent produces and any other.
+    waiveReview();
+    const waived = declaredReviewFindings(MADE_UP, pkg, flow);
+    const passed = declaredReviewDecision("@example/made-up-notes-artifact:note", compiledLifecycle(pkg));
+    savedRules = [];
+    expect(waived.decisions).toBe(3);
+    expect(waived.findings).toEqual([]);
+    expect(passed).toMatchObject({ review: false, waived: true });
+    expect(passesWithNoHumanGate(passed)).toBe(true);
+  });
+
+  // red-first-pin: (e) a waiver for another artifact type leaves a declared review step stopping for the review
+  it("(e) a waiver for another artifact type leaves a declared review step stopping for the review", () => {
+    const pkg = { name: MADE_UP, cinatra: { kind: "agent", produces: [{ objectTypeId: "@example/made-up-notes-artifact:note" }] } };
+    const flow = flowOf([declaredReviewStep("review-notes", "notes")]);
+    savedRules = [];
+    const parsed = parsePolicyBoundInput({
+      checkpoint: "review",
+      artifactType: "@example/made-up-voice-artifact:voice",
+      destinationClass: "none",
+      originKind: "agent_produced",
+      bound: "forbidden",
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    savedRules.push(parsed.value);
+    const r = declaredReviewFindings(MADE_UP, pkg, flow);
+    const stopped = declaredReviewDecision("@example/made-up-notes-artifact:note", compiledLifecycle(pkg));
+    savedRules = [];
+    expect(stopped).toMatchObject({ review: true, targets: DECLARED_TARGETS });
+    expect(r.findings).toContain(
+      `${MADE_UP}: ${FLOW_REL} review-notes: a @example/made-up-notes-artifact:note the step names (notes) stops for a review the person waived (core default fires review)`,
+    );
+  });
 });
 
 // --- the pinned fleet -------------------------------------------------------
@@ -1336,6 +1487,29 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     savedRules = [];
     console.info(`[lifecycle-settings] (e) ${fleet.agents.length} agents with a flow and ${fleet.configOnly.length} config-only, ${types} produced types, ${events} produced outputs`);
     if (fleet.notRead.length === 0) expect(events).toBeGreaterThan(0);
+    expect(findings).toEqual([]);
+  });
+
+  // red-first-pin: (e) a waived review passes every review step the flow of any pinned agent declares
+  it("(e) a waived review passes every review step the flow of any pinned agent declares", () => {
+    waiveReview();
+    const findings: string[] = [];
+    let steps = 0;
+    let decisions = 0;
+    for (const { name, pkg, flow } of fleet.agents) {
+      const r = declaredReviewFindings(name, pkg, flow);
+      findings.push(...r.findings);
+      steps += r.steps;
+      decisions += r.decisions;
+    }
+    savedRules = [];
+    console.info(`[lifecycle-settings] (e) ${steps} declared review steps, ${decisions} declared decisions`);
+    // Refuse to pass vacuously: with every pinned pack read, the fleet declares review steps (8 today), and each one is decided
+    // for at least one type, so an empty `findings` means the steps passed and not that none were read.
+    if (fleet.notRead.length === 0) {
+      expect(steps).toBeGreaterThan(0);
+      expect(decisions).toBeGreaterThanOrEqual(steps);
+    }
     expect(findings).toEqual([]);
   });
 });

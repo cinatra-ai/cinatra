@@ -102,16 +102,13 @@ describe("TWENTY_POINTER_REPAIR through the crm-pointer-writer capability", () =
   });
 });
 
-describe("GRAPHITI_PROJECTION_REPAIR sync bootstrap through the crm-sync-bootstrap capability", () => {
+describe("GRAPHITI_PROJECTION_REPAIR runs no CRM sync bootstrap (cinatra#6463)", () => {
   // NOTE on the degraded semantics asserted here:
   // `processGraphitiProjectionCycle` is mocked, so this covers the
-  // DISPATCHER's contract (cycle proceeds; bootstrap ordering). The real
-  // cycle's behavior with NO adapter registered is documented at the
-  // dispatch site: adapter-owned rows fall through to the GENERIC
-  // projection (terminal, no Twenty hydration) — the accepted degraded
-  // mode for a genuinely absent crm-connector, pinned by the projector's
-  // own routing tests in packages/objects.
-  it("the outbox cycle still runs with no bootstrap registered (degraded, anonymous duplicate dies)", async () => {
+  // DISPATCHER's contract (the cycle proceeds and fetches no CRM record).
+  // CRM pointer rows take the projector's GENERIC projection, pinned by the
+  // projector's own routing tests in packages/objects.
+  it("the outbox cycle runs (anonymous duplicate dies)", async () => {
     // Non-canonical job id → run once + return (no moveToDelayed path).
     await expect(
       dispatchBackgroundJob(
@@ -121,10 +118,10 @@ describe("GRAPHITI_PROJECTION_REPAIR sync bootstrap through the crm-sync-bootstr
     expect(processGraphitiProjectionCycleMock).toHaveBeenCalledTimes(1);
   });
 
-  it("invokes the registered sync bootstrap before processing the outbox", async () => {
+  it("never invokes a provider registered under the retired crm-sync-bootstrap capability: the cycle copies no CRM record into the graph", async () => {
     const calls: string[] = [];
     registerCapabilityProvider("crm-sync-bootstrap", {
-      packageName: "@v/crm-connector",
+      packageName: "@example/connector",
       impl: { ensureSyncRegistrations: () => calls.push("bootstrap") },
     });
     processGraphitiProjectionCycleMock.mockImplementationOnce(async () => {
@@ -134,7 +131,7 @@ describe("GRAPHITI_PROJECTION_REPAIR sync bootstrap through the crm-sync-bootstr
     await dispatchBackgroundJob(
       makeJob(BACKGROUND_JOB_NAMES.GRAPHITI_PROJECTION_REPAIR, {}, "anonymous-duplicate"),
     );
-    expect(calls).toEqual(["bootstrap", "outbox"]);
+    expect(calls).toEqual(["outbox"]);
   });
 
   it("drains the binding-reconcile queue BEFORE the projection cycle (cinatra#1429)", async () => {

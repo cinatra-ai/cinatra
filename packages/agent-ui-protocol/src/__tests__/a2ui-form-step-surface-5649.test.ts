@@ -8,8 +8,7 @@
 // same fields. The adapter publishes the surface where the host's reader gives
 // a step's form. Made-up fields only.
 //
-// red-first-expect: a plain input step compiles to a form surface
-// red-first-expect: the adapter publishes the form surface of a plain step
+// red-first-expect: expected null to deeply equal
 // red-first-pin: not for another renderer, a step the reader gives no form or an adapter built without a reader
 import { describe, expect, it, vi } from "vitest";
 import { readA2UiFrame, type A2UiMessage } from "../a2ui-messages";
@@ -180,7 +179,7 @@ describe("the submit's answer", () => {
   async function submit(s: FormStep, values: { path: string; value: unknown }[]) {
     const t = await load();
     const model = await read(s);
-    const action = resolveA2UiAction(model, "submit-btn", [], values);
+    const action = resolveA2UiAction(model, "submit_btn", [], values);
     if (!action.ok) return { refused: action.reason, answer: null };
     const answer = t.readFormStepAnswer(s, action);
     if (!answer.ok) return { refused: answer.reason, answer: null };
@@ -273,7 +272,7 @@ describe("the submit's answer", () => {
     for (const [i, list] of candidates.entries()) {
       for (const candidate of list) {
         const values = valid.map((v, j) => ({ path: `/values/${j}`, value: j === i ? candidate : v }));
-        const byReader = resolveA2UiAction(model, "submit-btn", [], values);
+        const byReader = resolveA2UiAction(model, "submit_btn", [], values);
         const names = { key: "names", value: s.fields.map((f) => f.name) };
         const byForm = t.readFormStepAnswer(s, byReader.ok ? byReader : { name: "submit", context: [names], fields: values });
         const key = `${i} ${JSON.stringify(candidate)}`;
@@ -288,7 +287,7 @@ describe("the submit's answer", () => {
   it("keeps a field named __proto__ as an own property", async () => {
     const t = await load();
     const s = step([field("__proto__", "shortText")]);
-    const action = resolveA2UiAction(await read(s), "submit-btn", [], [{ path: "/values/0", value: "plinth" }]);
+    const action = resolveA2UiAction(await read(s), "submit_btn", [], [{ path: "/values/0", value: "plinth" }]);
     const result = t.readFormStepAnswer(s, action as never);
     if (!result.ok) throw new Error(result.reason);
     expect(Object.hasOwn(result.answer, "__proto__")).toBe(true);
@@ -300,11 +299,11 @@ describe("the submit's answer", () => {
     const filled = [{ path: "/values/0", value: "plinth" }, { path: "/values/2", value: "up" }];
     for (const input of inputs(model) as Any[]) {
       if (input.component !== "TextField" || input.required) continue;
-      const typed = resolveA2UiAction(model, "submit-btn", [], [...filled, { path: input.valuePath, value: "Zz" }]);
-      const back = resolveA2UiAction(model, "submit-btn", [], [...filled, { path: input.valuePath, value: "" }]);
+      const typed = resolveA2UiAction(model, "submit_btn", [], [...filled, { path: input.valuePath, value: "Zz" }]);
+      const back = resolveA2UiAction(model, "submit_btn", [], [...filled, { path: input.valuePath, value: "" }]);
       expect([typed.ok ? "read" : typed.reason, back.ok ? "read" : back.reason], input.label).toEqual(["read", "read"]);
     }
-    expect(resolveA2UiAction(model, "submit-btn", [], []).ok).toBe(true);
+    expect(resolveA2UiAction(model, "submit_btn", [], []).ok).toBe(true);
   });
 });
 
