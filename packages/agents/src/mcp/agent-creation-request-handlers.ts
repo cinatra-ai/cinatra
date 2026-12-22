@@ -835,12 +835,8 @@ function checkAgentCreationLimits(input: {
 
   const windowMs = limits.reviewWindowMinutes * 60_000;
   const since = now.getTime() - windowMs;
-  const runs = listAgentCreationRequests({ orgId: input.orgId, authorId: input.authorId, status: "all" })
-    .flatMap(reviewRunsOf)
-    .concat(blockedReviewRunsOf(input.orgId, input.authorId))
-    .map((r) => Date.parse(r))
-    .concat(ownHeld.map((p) => p.at))
-    .filter((t) => Number.isFinite(t) && t > since);
+  const runs = reviewRunsInWindow({ orgId: input.orgId, authorId: input.authorId, since })
+    .concat(ownHeld.map((p) => p.at).filter((t) => Number.isFinite(t) && t > since));
   if (runs.length >= limits.maxReviewsPerAuthorPerWindow) {
     const oldest = Math.min(...runs);
     const retryAfter = new Date(oldest + windowMs).toISOString();
@@ -900,6 +896,22 @@ function recordReviewRun<T>(ticket: string, write: () => T): T {
 /** The metadata entry that keeps one author's refused review runs (cinatra#6341). */
 function blockedReviewRunsKey(orgId: string, authorId: string): string {
   return `agent_creation_blocked_review_runs:${JSON.stringify([orgId, authorId])}`;
+}
+
+/** cinatra#6427 — the start every refused-runs key of the organization shares. */
+export function blockedReviewRunsKeyPrefix(orgId: string): string {
+  return `agent_creation_blocked_review_runs:${JSON.stringify([orgId]).slice(0, -1)},`;
+}
+
+/** The author's review runs after `since` (ms) that the rows and the refused
+ *  runs record: the count the limit check uses, and the administrator's screen
+ *  shows (cinatra#6427). This process's holds are added by the check only. */
+export function reviewRunsInWindow(input: { orgId: string; authorId: string; since: number }): number[] {
+  return listAgentCreationRequests({ orgId: input.orgId, authorId: input.authorId, status: "all" })
+    .flatMap(reviewRunsOf)
+    .concat(blockedReviewRunsOf(input.orgId, input.authorId))
+    .map((r) => Date.parse(r))
+    .filter((t) => Number.isFinite(t) && t > input.since);
 }
 
 export function blockedReviewRunsOf(orgId: string, authorId: string): string[] {
@@ -1610,6 +1622,15 @@ const PROPOSAL_DIST_TAG = "proposed";
 
 let proposalBuildQueue: Promise<unknown> = Promise.resolve();
 
+/** cinatra#6427 — run a registry change of a proposal's version (a withdrawal's
+ *  tag removal) in the proposal build queue, so no build of this process writes
+ *  the registry between its read and its write. */
+export function withProposalBuildQueue<T>(run: () => Promise<T>): Promise<T> {
+  const next = proposalBuildQueue.then(run);
+  proposalBuildQueue = next.catch(() => undefined);
+  return next;
+}
+
 /** Build and publish (only) the row's snapshot, one build at a time in this
  *  process; the record lands on the row before the registry write. */
 function publishProposalPackage(input: {
@@ -1777,6 +1798,14 @@ async function buildProposalPackage(input: {
         : { error: "The registry did not take the package.", code: "proposal_publish_failed", adminDetail: message };
     }
     const proposalPackage = recorded as ProposalPackage;
+    // cinatra#6427 — the author may have withdrawn the proposal between the
+    // record and the registry write (from any process): the version this build
+    // just tagged is then taken back here, so it is not offered.
+    if (readAgentCreationRequestById(request.id, orgId)?.status === "withdrawn") {
+      const { untagProposalVersion } = await import("./agent-creation-withdraw");
+      await untagProposalVersion(proposalPackage);
+      return { error: "The proposal was withdrawn while it was built; its version is not offered.", code: "proposal_withdrawn" };
+    }
     await logAuditEventStrict({
       organizationId: orgId,
       actorPrincipalId: input.actor.userId,

@@ -8,6 +8,7 @@ import {
 } from "@/lib/agent-creation-requests-store";
 import { logAuditEventStrict } from "@/lib/authz/audit";
 import { resolveAgentPublishConfig } from "./agent-source-paths";
+import { withProposalBuildQueue } from "./agent-creation-request-handlers";
 
 // ---------------------------------------------------------------------------
 // cinatra#6427 — agent_creation_request_withdraw: the author takes their own
@@ -31,6 +32,12 @@ import { resolveAgentPublishConfig } from "./agent-source-paths";
 //     `proposed` dist-tag is removed when it still names this version, so no
 //     name points at it. A proposal is never installed before its approval, so
 //     there is no install of it to remove.
+//
+// Races with a build of the same package: the tag removal runs in the proposal
+// build queue, so no build of this process writes the registry between its read
+// and its write; and a build that wrote its version after the withdrawal (it
+// records the version before its registry write) reads the row after that write
+// and takes its own tag back (`buildProposalPackage`), whichever process ran it.
 // ---------------------------------------------------------------------------
 
 const WithdrawInput = z.object({ id: z.string().min(1) });
@@ -62,7 +69,7 @@ function proposalVersionOf(row: AgentCreationRequestRow): ProposalVersion | null
  * answered with its reason and changes nothing else (the version still has no
  * record, so it is not offered either way).
  */
-async function untagProposalVersion(version: ProposalVersion): Promise<{ untagged: boolean; error?: string }> {
+export async function untagProposalVersion(version: ProposalVersion): Promise<{ untagged: boolean; error?: string }> {
   const resolved = await resolveAgentPublishConfig("private");
   if ("error" in resolved) return { untagged: false, error: resolved.error };
   try {
@@ -112,7 +119,7 @@ export async function handleAgentCreationRequestWithdraw(req: PrimitiveReq): Pro
   }
 
   const version = proposalVersionOf(after);
-  const tag = version ? await untagProposalVersion(version) : null;
+  const tag = version ? await withProposalBuildQueue(() => untagProposalVersion(version)) : null;
   if (tag?.error) {
     console.warn(
       `[agent_creation_request_withdraw] ${version!.packageName}@${version!.packageVersion}: the '${PROPOSAL_DIST_TAG}' dist-tag was not removed:`,

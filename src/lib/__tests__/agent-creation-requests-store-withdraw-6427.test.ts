@@ -32,6 +32,7 @@ vi.mock("@/lib/database", () => ({
 
 import {
   decideAgentCreationRequestCas,
+  listAgentCreationReviewAuthorIds,
   withdrawAgentCreationRequestCas,
   InvalidStateTransitionError,
 } from "@/lib/agent-creation-requests-store";
@@ -105,5 +106,29 @@ describe("a withdrawn proposal cannot be approved", () => {
       }),
     ).toThrow(InvalidStateTransitionError);
     expect(capturedQueries.filter((q) => /^UPDATE/.test(q.text))).toHaveLength(0);
+  });
+});
+
+describe("listAgentCreationReviewAuthorIds — every author the review limit counts", () => {
+  it("names the authors of request rows and the authors with refused runs only", () => {
+    const prefix = `agent_creation_blocked_review_runs:${JSON.stringify(["org-1"]).slice(0, -1)},`;
+    cannedResults = [
+      { rows: [{ author_id: "user-author" }], rowCount: 1 },
+      {
+        rows: [
+          { key: `agent_creation_blocked_review_runs:${JSON.stringify(["org-1", "user-refused"])}` },
+          { key: `agent_creation_blocked_review_runs:${JSON.stringify(["org-1", "user-author"])}` },
+          { key: `${prefix}not json]` },
+        ],
+        rowCount: 3,
+      },
+    ];
+    expect(listAgentCreationReviewAuthorIds, "the store exports it").toBeTypeOf("function");
+
+    expect(listAgentCreationReviewAuthorIds("org-1", prefix)).toEqual(["user-author", "user-refused"]);
+    expect(capturedQueries[0]!.text).toMatch(/SELECT DISTINCT author_id FROM "cinatra_test"\."agent_creation_request" WHERE org_id = \$1/);
+    expect(capturedQueries[0]!.values).toEqual(["org-1"]);
+    expect(capturedQueries[1]!.text).toMatch(/FROM "cinatra_test"\."metadata" WHERE left\(key, length\(\$1\)\) = \$1/);
+    expect(capturedQueries[1]!.values).toEqual([prefix]);
   });
 });

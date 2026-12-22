@@ -11,6 +11,15 @@ const h = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
   config: {} as Record<string, unknown>,
   distTags: {} as Record<string, unknown>,
+  /** Refused review runs per metadata key (cinatra#6341). */
+  blocked: {} as Record<string, string[]>,
+  /** The publisher's registry write waits for this, when set. */
+  publishGate: null as Promise<void> | null,
+  /** Called inside the publisher between its record and its registry write. */
+  betweenRecordAndWrite: null as null | (() => void),
+  /** Resolves once the publisher wrote the registry. */
+  published: Promise.resolve() as Promise<void>,
+  configReadFails: false,
 }));
 
 const storeMock = vi.hoisted(() => {
@@ -28,6 +37,13 @@ const storeMock = vi.hoisted(() => {
           .filter((r) => !q.authorId || r.authorId === q.authorId)
           .slice(0, q.limit ?? 200),
     ),
+    listAgentCreationReviewAuthorIds: vi.fn((orgId: string, prefix: string) => {
+      const authors = new Set(h.rows.filter((r) => r.orgId === orgId).map((r) => r.authorId as string));
+      for (const key of Object.keys(h.blocked)) {
+        if (key.startsWith(prefix)) authors.add(JSON.parse(key.slice(prefix.length, -1)) as string);
+      }
+      return [...authors].sort();
+    }),
     countOpenAgentCreationRequestsByAuthor: vi.fn((orgId: string) => {
       const by = new Map<string, number>();
       for (const r of h.rows) {
@@ -52,7 +68,14 @@ const storeMock = vi.hoisted(() => {
     }),
     markAgentCreationRequestPublished: vi.fn(),
     markAgentCreationRequestNotificationSent: vi.fn(),
-    recordAgentCreationRequestProposalPackage: vi.fn(() => false),
+    recordAgentCreationRequestProposalPackage: vi.fn(
+      (q: { id: string; orgId: string; snapshotHash: string; proposalPackage: unknown }) => {
+        const r = h.rows.find((x) => x.id === q.id && x.orgId === q.orgId);
+        if (!r || r.snapshotHash !== q.snapshotHash || !["proposed", "approved"].includes(String(r.status))) return false;
+        r.publishResult = q.proposalPackage;
+        return true;
+      },
+    ),
     computeSnapshotHash: vi.fn(() => "hash-of-snapshot"),
     AgentCreationRequestNotFoundError: class extends Error {},
     StaleProposalError: class extends Error {},
@@ -63,11 +86,14 @@ vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
 const auditMock = vi.hoisted(() => ({ logAuditEventStrict: vi.fn(async () => ({ id: "audit-row" })) }));
 vi.mock("@/lib/authz/audit", () => auditMock);
 const dbMock = vi.hoisted(() => ({
-  readConnectorConfigFromDatabase: vi.fn((key: string, fallback: unknown) => (key === "agent_creation" ? h.config : fallback)),
+  readConnectorConfigFromDatabase: vi.fn((key: string, fallback: unknown) => {
+    if (h.configReadFails) throw new Error("the database is not reachable");
+    return key === "agent_creation" ? h.config : fallback;
+  }),
   writeConnectorConfigToDatabase: vi.fn((key: string, value: Record<string, unknown>) => {
     if (key === "agent_creation") h.config = value;
   }),
-  readMetadataValueFromDatabase: vi.fn((_k: string, d: unknown) => d),
+  readMetadataValueFromDatabase: vi.fn((k: string, d: unknown) => h.blocked[k] ?? d),
 }));
 vi.mock("@/lib/database", () => dbMock);
 vi.mock("@/lib/better-auth-db", () => ({
@@ -88,6 +114,27 @@ const registryMock = vi.hoisted(() => ({
   removeRegistryDistTag: vi.fn(async (input: { tag: string }) => {
     delete h.distTags[input.tag];
   }),
+  // The proposal build's publisher: it records the version first, then writes
+  // the registry (the version and its `proposed` tag), as the real one does.
+  publishAgentPackageFromGitDir: vi.fn(
+    async (input: {
+      distTag: string;
+      beforeRegistryWrite: (p: { packageName: string; packageVersion: string; integrity: string }) => Promise<void>;
+    }) => {
+      let wrote!: () => void;
+      h.published = new Promise<void>((resolve) => (wrote = resolve));
+      await input.beforeRegistryWrite({ packageName: "@quarry/tide-notes", packageVersion: "0.2.0", integrity: "sha512-new" });
+      h.betweenRecordAndWrite?.();
+      if (h.publishGate) await h.publishGate;
+      h.distTags[input.distTag] = "0.2.0";
+      wrote();
+      return { alreadyPublished: false };
+    },
+  ),
+}));
+vi.mock("../agent-template-identity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agent-template-identity")>()),
+  preflightAgentPublishClaim: vi.fn(async () => null),
 }));
 vi.mock("../verdaccio/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../verdaccio/client")>()),
@@ -96,6 +143,7 @@ vi.mock("../verdaccio/client", async (importOriginal) => ({
 vi.mock("../mcp/agent-source-paths", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../mcp/agent-source-paths")>()),
   resolveAgentPublishConfig: vi.fn(async () => ({ config: { registryUrl: "http://registry.invalid/", token: "registry-token" } })),
+  resolveInstanceVendorSegment: vi.fn(() => "quarry"),
 }));
 // The approval's record is what admits a version to the listing and to every
 // installer; a withdrawal never writes it.
@@ -152,6 +200,30 @@ type Answer = {
   };
 };
 
+/** An agent that only starts and ends: enough for the real flow checks. */
+function lanternFlow(name: string): Record<string, unknown> {
+  return {
+    agentspec_version: "26.1.0",
+    component_type: "Flow",
+    id: name,
+    name,
+    description: name,
+    metadata: { cinatra: { type: "flow" } },
+    inputs: [],
+    outputs: [],
+    start_node: { $component_ref: "start" },
+    nodes: [{ $component_ref: "start" }, { $component_ref: "end" }],
+    control_flow_connections: [
+      { component_type: "ControlFlowEdge", name: "e0", from_node: { $component_ref: "start" }, to_node: { $component_ref: "end" } },
+    ],
+    data_flow_connections: [],
+    $referenced_components: {
+      start: { component_type: "StartNode", id: "start", name: "start", inputs: [], metadata: { cinatra: { required: [] } } },
+      end: { component_type: "EndNode", id: "end", name: "end", outputs: [] },
+    },
+  };
+}
+
 function call(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return { primitiveName: name, input, actor, mode: "deterministic" } as any;
@@ -185,12 +257,17 @@ describe("cinatra#6427 — an author withdraws an open agent proposal", () => {
     h.rows = [];
     h.config = {};
     h.distTags = { latest: "0.0.9", proposed: "0.1.0" };
+    h.blocked = {};
+    h.publishGate = null;
+    h.betweenRecordAndWrite = null;
+    h.published = Promise.resolve();
+    h.configReadFails = false;
     proposal = {
       packageSlug: "tide-notes",
       packageName: "@quarry/tide-notes",
       packageVersion: "0.2.0",
-      oas: { agentspec_version: "26.1.0", component_type: "Flow" },
-      packageJson: { name: "@quarry/tide-notes", version: "0.2.0" },
+      oas: lanternFlow("tide-notes"),
+      packageJson: { name: "@quarry/tide-notes", version: "0.2.0", license: "MIT" },
       skillMd: null,
     };
     let n = 0;
@@ -208,9 +285,9 @@ describe("cinatra#6427 — an author withdraws an open agent proposal", () => {
       createdAt: "2020-01-01T00:00:00.000Z",
       ...fields,
     });
-    reviewMock.handleAgentCreationReview.mockImplementation(async () => ({ ok: true, findings: [] }));
+    reviewMock.handleAgentCreationReview.mockImplementation(async () => ({ blockers: [], warnings: [], suggestions: [], findings: [] }));
     storeMock.createAgentCreationRequest.mockImplementation((input: Record<string, unknown>) => {
-      const created = row({ ...input, id: "req-new" });
+      const created = row({ ...input, id: "req-new", publishResult: null, proposalSnapshot: input.proposalSnapshot });
       h.rows.push(created);
       return created;
     });
@@ -320,6 +397,81 @@ describe("cinatra#6427 — an author withdraws an open agent proposal", () => {
     );
   });
 
+  it("a withdrawal does not take the proposed tag of a build that publishes meanwhile", async () => {
+    h.rows = [row({ id: "req-a", publishResult: PUBLISHED })];
+    let reached!: () => void;
+    const atRegistryWrite = new Promise<void>((resolve) => (reached = resolve));
+    let open!: () => void;
+    h.publishGate = new Promise<void>((resolve) => (open = resolve));
+    h.betweenRecordAndWrite = () => reached();
+    // The withdrawal's registry read: what the registry holds when it is read,
+    // answered once the build in flight has written.
+    registryMock.getRegistryPackument.mockImplementationOnce(async () => {
+      const snapshot = { "dist-tags": { ...h.distTags } };
+      await h.published;
+      return snapshot;
+    });
+
+    const filing = handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, author));
+    await atRegistryWrite;
+    const withdrawing = handleAgentCreationRequestWithdraw(call("agent_creation_request_withdraw", { id: "req-a" }, author));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    open();
+    const [filed, withdrawn] = (await Promise.all([filing, withdrawing])) as [Answer, Answer];
+
+    expect(filed.structuredContent?.request?.id).toBe("req-new");
+    expect(withdrawn.structuredContent?.request?.status).toBe("withdrawn");
+    expect(h.distTags.proposed).toBe("0.2.0");
+    expect(registryMock.removeRegistryDistTag).not.toHaveBeenCalled();
+  });
+
+  it("a build that writes its version after the withdrawal takes its own proposed tag back", async () => {
+    h.distTags = { latest: "0.0.9" };
+    // Another process withdraws between the build's record and its registry write.
+    h.betweenRecordAndWrite = () => {
+      storeMock.withdrawAgentCreationRequestCas({ id: "req-new", orgId: "org-quarry", authorId: "user-fennel" });
+    };
+
+    const out = (await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, author))) as Answer & {
+      structuredContent?: { buildError?: { code?: string } };
+    };
+
+    expect(h.rows.find((r) => r.id === "req-new")!.status).toBe("withdrawn");
+    expect(h.distTags).toEqual({ latest: "0.0.9" });
+    expect(out.structuredContent?.buildError?.code).toBe("proposal_withdrawn");
+  });
+
+  it("a build of an open proposal keeps its proposed tag", async () => {
+    h.distTags = { latest: "0.0.9" };
+    const out = (await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, author))) as Answer & {
+      structuredContent?: { buildError?: unknown };
+    };
+    expect(out.structuredContent?.buildError).toBeUndefined();
+    expect(h.distTags.proposed).toBe("0.2.0");
+  });
+
+  it("limits an administrator saves are the ones the next proposal is checked against", async () => {
+    h.rows = [row({ id: "req-a" }), row({ id: "req-b" })];
+    const values = (perAuthor: string) => ({
+      maxOpenProposalsPerAuthor: perAuthor,
+      maxOpenProposalsPerOrganization: "40",
+      maxReviewsPerAuthorPerWindow: "12",
+      reviewWindowMinutes: "60",
+    });
+
+    expect((await writeAgentCreationLimits({ orgId: "org-quarry", actorUserId: "user-admin", values: values("2") })).ok).toBe(true);
+    const refused = (await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, author))) as Answer & { max?: number };
+    expect(refused.code).toBe("agent_creation_limit_reached");
+    expect(refused.limit).toBe("maxOpenProposalsPerAuthor");
+    expect(refused.max).toBe(2);
+    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
+
+    expect((await writeAgentCreationLimits({ orgId: "org-quarry", actorUserId: "user-admin", values: values("3") })).ok).toBe(true);
+    const filed = (await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, author))) as Answer;
+    expect(filed.code).toBeUndefined();
+    expect(filed.structuredContent?.request?.id).toBe("req-new");
+  });
+
   it("a proposed tag that names another proposal's version stays", async () => {
     h.distTags = { latest: "0.0.9", proposed: "0.3.0" };
     h.rows = [row({ id: "req-a", publishResult: PUBLISHED })];
@@ -337,6 +489,8 @@ describe("cinatra#6427 — an administrator sees and sets the proposal limits", 
     vi.clearAllMocks();
     h.rows = [];
     h.config = {};
+    h.blocked = {};
+    h.configReadFails = false;
   });
 
   it("shows the limits in force, their defaults and ceilings, and the organization's current use", async () => {
@@ -357,7 +511,40 @@ describe("cinatra#6427 — an administrator sees and sets the proposal limits", 
     expect(overview.use).toEqual({ openInOrganization: 3, mostOpenByOneAuthor: 2, mostReviewsByOneAuthorInWindow: 3 });
   });
 
-  it("sets the limits, keeps the other keys of the setting, and the next proposal is checked against them", async () => {
+  it("counts the reviews of an author whose every filing was refused, as the limit check does", async () => {
+    const recent = new Date(Date.now() - 60_000).toISOString();
+    h.rows = [
+      { id: "a", orgId: "org-quarry", authorId: "user-fennel", status: "proposed", reviewReport: { reviewRuns: [recent, recent] }, createdAt: recent },
+    ];
+    h.blocked = {
+      [`agent_creation_blocked_review_runs:${JSON.stringify(["org-quarry", "user-lark"])}`]: [recent, recent, recent, recent],
+      [`agent_creation_blocked_review_runs:${JSON.stringify(["org-elsewhere", "user-moss"])}`]: [recent, recent, recent, recent, recent],
+    };
+
+    const overview = await readAgentCreationLimitsOverview("org-quarry");
+
+    expect(overview.use.mostReviewsByOneAuthorInWindow).toBe(4);
+  });
+
+  it("a setting that cannot be read stops the save, so its other keys are not erased", async () => {
+    h.config = { allowSelfApproval: true };
+    h.configReadFails = true;
+    const out = await writeAgentCreationLimits({
+      orgId: "org-quarry",
+      actorUserId: "user-admin",
+      values: {
+        maxOpenProposalsPerAuthor: "7",
+        maxOpenProposalsPerOrganization: "40",
+        maxReviewsPerAuthorPerWindow: "12",
+        reviewWindowMinutes: "60",
+      },
+    });
+    expect(out.ok).toBe(false);
+    expect(dbMock.writeConnectorConfigToDatabase).not.toHaveBeenCalled();
+    expect(h.config).toEqual({ allowSelfApproval: true });
+  });
+
+  it("sets the limits and keeps the other keys of the setting", async () => {
     h.config = { allowSelfApproval: true };
     const out = await writeAgentCreationLimits({
       orgId: "org-quarry",

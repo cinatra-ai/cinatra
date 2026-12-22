@@ -556,3 +556,37 @@ ORDER BY open DESC, author_id`,
   });
   return ((res?.rows ?? []) as { author_id: string; open: number }[]).map((r) => ({ authorId: r.author_id, open: r.open }));
 }
+
+/** cinatra#6427 — every author of the organization whose review runs the limit
+ *  check counts: an author of a request row, and an author with refused review
+ *  runs only (their metadata entries start with `blockedRunsKeyPrefix`, the
+ *  rest of the key is the JSON-quoted author id and `]`). */
+export function listAgentCreationReviewAuthorIds(orgId: string, blockedRunsKeyPrefix: string): string[] {
+  ensurePostgresSchema();
+  const schema = q();
+  const [rows, keys] = runPostgresQueriesSync({
+    connectionString: conn(),
+    queries: [
+      {
+        text: `SELECT DISTINCT author_id FROM "${schema}"."agent_creation_request" WHERE org_id = $1`,
+        values: [orgId],
+      },
+      {
+        text: `SELECT key FROM "${schema}"."metadata" WHERE left(key, length($1)) = $1`,
+        values: [blockedRunsKeyPrefix],
+      },
+    ],
+  });
+  const authors = new Set(((rows?.rows ?? []) as { author_id: string }[]).map((r) => r.author_id));
+  for (const { key } of (keys?.rows ?? []) as { key: string }[]) {
+    const rest = key.slice(blockedRunsKeyPrefix.length);
+    if (!rest.endsWith("]")) continue;
+    try {
+      const authorId: unknown = JSON.parse(rest.slice(0, -1));
+      if (typeof authorId === "string") authors.add(authorId);
+    } catch {
+      // Not a key this rule wrote.
+    }
+  }
+  return [...authors].sort();
+}

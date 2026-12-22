@@ -2,7 +2,7 @@ import "server-only";
 
 import {
   countOpenAgentCreationRequestsByAuthor,
-  listAgentCreationRequests,
+  listAgentCreationReviewAuthorIds,
 } from "@/lib/agent-creation-requests-store";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
 import { logAuditEventStrict } from "@/lib/authz/audit";
@@ -10,9 +10,9 @@ import {
   AGENT_CREATION_LIMIT_CEILINGS,
   DEFAULT_AGENT_CREATION_LIMITS,
   LIMITS_CONFIG_KEY,
-  blockedReviewRunsOf,
+  blockedReviewRunsKeyPrefix,
   readAgentCreationLimits,
-  reviewRunsOf,
+  reviewRunsInWindow,
   type AgentCreationLimits,
 } from "./agent-creation-request-handlers";
 
@@ -48,9 +48,6 @@ export type AgentCreationLimitsOverview = {
   };
 };
 
-/** The rows read for the review count: more than any window holds per author. */
-const MAX_ROWS_READ = 1_000;
-
 export function readAgentCreationLimitsOverview(orgId: string | null, now: Date = new Date()): AgentCreationLimitsOverview {
   const limits = readAgentCreationLimits();
   const use = { openInOrganization: 0, mostOpenByOneAuthor: 0, mostReviewsByOneAuthorInWindow: 0 };
@@ -58,15 +55,11 @@ export function readAgentCreationLimitsOverview(orgId: string | null, now: Date 
     const open = countOpenAgentCreationRequestsByAuthor(orgId);
     use.openInOrganization = open.reduce((sum, a) => sum + a.open, 0);
     use.mostOpenByOneAuthor = open.reduce((max, a) => Math.max(max, a.open), 0);
+    // The count the limit check uses, for every author it would count: an
+    // author of a request row and an author whose runs were all refused.
     const since = now.getTime() - limits.reviewWindowMinutes * 60_000;
-    const rows = listAgentCreationRequests({ orgId, status: "all", limit: MAX_ROWS_READ });
-    for (const authorId of new Set(rows.map((r) => r.authorId))) {
-      const runs = rows
-        .filter((r) => r.authorId === authorId)
-        .flatMap(reviewRunsOf)
-        .concat(blockedReviewRunsOf(orgId, authorId))
-        .map((r) => Date.parse(r))
-        .filter((t) => Number.isFinite(t) && t > since).length;
+    for (const authorId of listAgentCreationReviewAuthorIds(orgId, blockedReviewRunsKeyPrefix(orgId))) {
+      const runs = reviewRunsInWindow({ orgId, authorId, since }).length;
       use.mostReviewsByOneAuthorInWindow = Math.max(use.mostReviewsByOneAuthorInWindow, runs);
     }
   }
@@ -80,7 +73,7 @@ export function readAgentCreationLimitsOverview(orgId: string | null, now: Date 
 
 export type AgentCreationLimitsWriteResult =
   | { ok: true; limits: AgentCreationLimits }
-  | { ok: false; error: string; field: keyof AgentCreationLimits };
+  | { ok: false; error: string; field?: keyof AgentCreationLimits };
 
 /**
  * Set the limits. Every value must be a whole number from 1 to its ceiling; a
@@ -103,13 +96,22 @@ export async function writeAgentCreationLimits(input: {
     }
     next[key] = value;
   }
-  let current: Record<string, unknown> = {};
+  // The other keys of the setting (allowSelfApproval) are kept: a setting that
+  // cannot be read, or is not an object, stops the save, so nothing is erased.
+  let stored: unknown;
   try {
-    const stored = readConnectorConfigFromDatabase<unknown>(LIMITS_CONFIG_KEY, {});
-    current = stored && typeof stored === "object" && !Array.isArray(stored) ? (stored as Record<string, unknown>) : {};
-  } catch {
-    current = {};
+    stored = readConnectorConfigFromDatabase<unknown>(LIMITS_CONFIG_KEY, {});
+  } catch (err) {
+    return {
+      ok: false,
+      error: `The current setting could not be read, so nothing was saved: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
+  if (stored === null || stored === undefined) stored = {};
+  if (typeof stored !== "object" || Array.isArray(stored)) {
+    return { ok: false, error: `The stored "${LIMITS_CONFIG_KEY}" setting is not an object, so nothing was saved.` };
+  }
+  const current = stored as Record<string, unknown>;
   const before = readAgentCreationLimits();
   writeConnectorConfigToDatabase(LIMITS_CONFIG_KEY, { ...current, ...next });
   await logAuditEventStrict({
