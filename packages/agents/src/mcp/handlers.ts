@@ -47,14 +47,7 @@ import {
   readAgentRunByIdempotencyKey,
   type AgentRunRecord,
 } from "../store";
-import {
-  AGENT_RUN_START_KEY_INVALID,
-  AGENT_RUN_START_KEY_NO_SCOPE,
-  firstRunAnswer,
-  isValidAgentRunStartKey,
-  startKeyForCaller,
-  type FirstRunRequeue,
-} from "../agent-run-start-key";
+import { startKeyFlow, startKeyInputRefusal } from "../agent-run-start-key";
 import { resumeMessageFromInput } from "./resume-message";
 // Run-scoped test-delivery send + parse primitives (#1625): the two handlers
 // live in ./test-delivery-handlers (extracted to keep this primitive hub under
@@ -143,7 +136,7 @@ import {
 // are not synced. No-ops when the pin is inactive.
 import { preflightAgentCreation, type AgentCreationPreflightResult } from "../preflight-agent-creation";
 import { refuseIfCreationPreflightFails } from "../run-start-creation-preflight";
-import { roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
+import { resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
 // packageName alias resolver for agent_run.
 import { aliasPackageNameToCanonicalScope } from "../package-name-alias";
@@ -764,6 +757,35 @@ async function handleAgentBuilderSave(
 // agent_run
 // ---------------------------------------------------------------------------
 
+/**
+ * The agent's own trusted parties for the start check: the user owner of a
+ * user-level agent, its creator, its installer and its co-owners. Mirrors the
+ * owner / installer / co-owner parties of the agent's published access. A
+ * failed read of the install records admits nobody extra (fail closed): those
+ * callers still pass when the agent's execute policy admits them.
+ */
+async function readAgentTemplateTrustedUserIds(
+  template: Pick<AgentTemplateRecord, "id" | "ownerLevel" | "ownerId" | "creatorId">,
+): Promise<string[]> {
+  const ids = new Set<string>();
+  if (template.ownerLevel === "user" && template.ownerId) ids.add(template.ownerId);
+  if (template.creatorId) ids.add(template.creatorId);
+  try {
+    const { readExtensionInstalledBy, readExtensionCoOwners } = await import(
+      "@cinatra-ai/extensions/permissions-store"
+    );
+    const [installedBy, coOwners] = await Promise.all([
+      readExtensionInstalledBy("agent_template", template.id),
+      readExtensionCoOwners("agent_template", template.id),
+    ]);
+    if (installedBy) ids.add(installedBy);
+    for (const row of coOwners) if (row.userId) ids.add(row.userId);
+  } catch {
+    // Fail closed: no extra trusted parties.
+  }
+  return [...ids];
+}
+
 async function handleAgentBuilderRun(
   request: PrimitiveRequest<{
     templateId?: string;
@@ -787,9 +809,7 @@ async function handleAgentBuilderRun(
     return { error: "Pass exactly one of templateId or packageName to agent_run." };
   }
   // The optional start key (../agent-run-start-key), checked before any store read.
-  if (idempotencyKey !== undefined && !isValidAgentRunStartKey(idempotencyKey)) {
-    return { error: AGENT_RUN_START_KEY_INVALID };
-  }
+  const badKey = startKeyInputRefusal(idempotencyKey); if (badKey) return badKey;
 
   let inputParamsParsed: Record<string, unknown> = {};
   if (inputParams && typeof inputParams === "string") {
@@ -872,22 +892,24 @@ async function handleAgentBuilderRun(
   const resolvedTemplateId = template.id;
 
   // RUNTIME-LIFECYCLE + PROVISIONING GATE (cinatra#659, cinatra#2605): fail-CLOSED on a runtime-archived package, on a bundled opt-in package that was never installed, and on an unmet required-dependency closure (refusal texts + CG-1/fail-open semantics live in the shared gate). The version fences the catalog's dependency edges against an upgraded install.
-  // A start with a key holds a refusal of these three gates until the key is looked up: they say whether the agent can start NOW, and a repeated start must still learn its first run.
   const actor = request.actor as PrimitiveActorContext;
-  const readStartRefusal = async (template: AgentTemplateRecord): Promise<{ error: string } | null> => {
-    const notRunnable = await assertAgentPackageRunnable(template.packageName, identifierForError, {
-      packageVersion: template.packageVersion ?? null,
-    });
+  const startRefusal = await (async () => {
+    const notRunnable = await assertAgentPackageRunnable(template.packageName, identifierForError, { packageVersion: template.packageVersion ?? null });
     if (notRunnable) return notRunnable;
     // #1057(b) config-needs run gate: fail-closed until required connectors are configured (src/lib/agent-run-readiness).
     const notConfigured = await (await import("@/lib/agent-run-readiness")).assertAgentRunReadyByPackage(template.packageName, identifierForError, { userId: actor.userId ?? null });
     if (notConfigured) return notConfigured;
     // cinatra#2935 (lifecycle-b W5d): the agent-creation preflight used to run ONLY on the removed chat sentence-matcher; it now guards EVERY start, and the role hints are the FRAME's own standing when it has one (never a cookie that may belong to somebody else).
     return await refuseIfCreationPreflightFails(template.packageName, identifierForError);
-  };
-  const startRefusal = await readStartRefusal(template);
+  })();
+  // A start with a key holds a refusal of these gates until the key is looked up: a repeated start must still learn its first run.
   if (startRefusal && idempotencyKey === undefined) return startRefusal;
-  const roles = await resolveRoleHintsFromSession(actor);
+  // The standing of the actor's OWN user, read from the store (never a cookie).
+  const roles = await resolveStartProbeRoleHints(actor, organizationId);
+  // The probe stands for a run that does not exist yet, so the caller is not
+  // its owner for this check: `templateExecuteProbe` makes enforceRunAccess
+  // apply the agent's own execute policy and admit directly only the agent's
+  // trusted parties (owner, installer, creator, co-owners).
   const probeRun = {
     id: "probe",
     runBy: actor.userId ?? null,
@@ -895,6 +917,7 @@ async function handleAgentBuilderRun(
     authPolicy: template.agentAuthPolicy ?? null,
     effectivePolicy: template.agentAuthPolicy ?? null,
     coOwnerUserIds: [] as string[],
+    templateExecuteProbe: { trustedUserIds: await readAgentTemplateTrustedUserIds(template) },
   };
   try {
     await enforceRunAccess(probeRun, actor, "execute", roles);
@@ -997,24 +1020,12 @@ async function handleAgentBuilderRun(
   }
 
   // THE START KEY, after the access gates above (the rules: ../agent-run-start-key).
-  let startKey: string | undefined;
-  // The first run is answered only to a caller who may READ it (agent_run_get's road, policy and token scopes).
-  const answerFirstRun = async (firstRunId: string, requeue?: FirstRunRequeue) => {
-    let first: AgentRunRecord | null;
-    try {
-      first = await readAgentRunById(firstRunId, { ...actor, oboCeiling: undefined }, roles);
-    } catch (err) {
-      if (!(err instanceof AuthzError)) throw err;
-      emitReadDenialAudit(actor, firstRunId);
-      return authzErrorToResponse(err, "Run access denied.");
-    }
-    return firstRunAnswer({ first, templateId: resolvedTemplateId, packageName: template.packageName ?? identifierForError, requeue });
-  };
-  // A start that cannot go on now still names the first run of its key, when there is one.
-  const refuseStart = async <R extends { error: string }>(refusal: R) => {
-    const first = startKey ? await readAgentRunByIdempotencyKey(startKey, organizationId) : null;
-    return first && first.id !== runId ? answerFirstRun(first.id, { requeued: false, requeueRefusal: refusal }) : refusal;
-  };
+  const startFlow = startKeyFlow({
+    orgId: organizationId, runId, templateId: resolvedTemplateId, packageName: template.packageName ?? identifierForError,
+    findByKey: (key, org) => readAgentRunByIdempotencyKey(key, org),
+    readRun: (id) => readAgentRunById(id, { ...actor, oboCeiling: undefined }, roles),
+    denial: (err, id) => (err instanceof AuthzError ? (emitReadDenialAudit(actor, id), authzErrorToResponse(err, "Run access denied.")) : null),
+  });
   if (idempotencyKey !== undefined) {
     let startedByRunId: string | null = null;
     try {
@@ -1023,15 +1034,7 @@ async function handleAgentBuilderRun(
     } catch (err) {
       return startFailureAnswer(err, identifierForError);
     }
-    const bound = startKeyForCaller({ orgId: organizationId, userId: actor.userId, startedByRunId, key: idempotencyKey, oboCeiling: actor.oboCeiling });
-    if (!bound) return { error: AGENT_RUN_START_KEY_NO_SCOPE };
-    startKey = bound;
-    const prior = await readAgentRunByIdempotencyKey(startKey, organizationId);
-    if (prior) {
-      const answer = await answerFirstRun(prior.id);
-      if ("error" in answer || answer.status !== "queued") return answer;
-    }
-    if (startRefusal) return refuseStart(startRefusal);
+    const early = await startFlow.begin({ key: idempotencyKey, userId: actor.userId, startedByRunId, oboCeiling: actor.oboCeiling, startRefusal }); if (early) return early;
   }
 
   // Preflight WayFlow agent-card registration before enqueueing. If the
@@ -1050,7 +1053,7 @@ async function handleAgentBuilderRun(
       preflight.code === "WAYFLOW_AGENT_NOT_REGISTERED" ||
       preflight.code === "WAYFLOW_NOT_CONFIGURED"
 ) {
-      return refuseStart(preflight);
+      return startFlow.refuse(preflight);
     }
     // OK | PREFLIGHT_UNAVAILABLE → proceed; the BullMQ worker handles
     // transient runtime issues via its own error path.
@@ -1129,7 +1132,7 @@ async function handleAgentBuilderRun(
         orgId: organizationId,
         projectId: projectIdForRun,
         delegatedActorSnapshot: delegatedActorSnapshotJson,
-        idempotencyKey: startKey,
+        idempotencyKey: startFlow.key,
         // cinatra#2485 C — install-scope run gate (see scopeActorFromFrame).
         scopeActor: request.actor?.userId ? (scopeActorFromFrame as unknown as ActorContext) : null,
       },
@@ -1138,8 +1141,7 @@ async function handleAgentBuilderRun(
       enqueueOptions: enqueueDepsForTemplate(template),
     });
     const run = launched.run;
-    // The key's first run came back (a concurrent start won, or the launch fence re-queued it).
-    if (startKey && run.id !== runId) return await answerFirstRun(run.id, launched.status === "queued" ? { requeued: true } : undefined);
+    const firstRun = await startFlow.afterLaunch(run, launched.status); if (firstRun) return firstRun;
 
     void logAuditEvent({
       actorPrincipalId: request.actor?.userId,
@@ -1156,7 +1158,7 @@ async function handleAgentBuilderRun(
     return { runId: run.id, status: launched.status, message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) };
   } catch (err) {
     const failure = startFailureAnswer(err, identifierForError);
-    return refuseStart(failure).catch(() => failure);
+    return startFlow.refuse(failure).catch(() => failure);
   }
 }
 

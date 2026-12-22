@@ -151,3 +151,82 @@ export function firstRunAnswer(input: {
     message: describeAlreadyStartedRun({ packageName: input.packageName, runId: first.id, status: first.status, requeue: said }),
   };
 }
+
+/** The refusal of a start key that does not follow the grammar, or null (also when there is no key). */
+export function startKeyInputRefusal(key: unknown): { readonly error: string } | null {
+  return key !== undefined && !isValidAgentRunStartKey(key) ? { error: AGENT_RUN_START_KEY_INVALID } : null;
+}
+
+/**
+ * THE START FLOW of `agent_run` with a key, after its access gates: a repeated
+ * start still needs a caller who may start the agent. What it needs from the
+ * runtime is handed in, so this module still imports none of it.
+ *
+ *   - `readRun` reads a run the way the caller may READ it (the road, policy and
+ *     token scopes of agent_run_get; the scope ceiling alone is left out, because
+ *     the key already proved it EQUAL to the ceiling of the first start), and
+ *     `denial` turns the error of a caller who may not into the answer to give
+ *     (null: not a denial, the error goes on).
+ *   - `begin` binds the key and answers with the first run of a key seen before,
+ *     unless that run is still `queued`: it goes on to the launch fence, which
+ *     repairs a lost job. A start that cannot go on now (`startRefusal`) still
+ *     names the first run of its key.
+ *   - `refuse` does the same for a refusal after `begin`; `afterLaunch` answers
+ *     when the launch came back with the first run of the key (a concurrent
+ *     start won, or the launch fence put it in the queue again).
+ */
+export function startKeyFlow(deps: {
+  readonly orgId: string;
+  readonly runId: string;
+  readonly templateId: string;
+  readonly packageName: string;
+  readonly readRun: (
+    id: string,
+  ) => Promise<{ readonly id: string; readonly templateId?: string | null; readonly status: string } | null>;
+  readonly denial: (err: unknown, id: string) => { readonly error: string } | null;
+  readonly findByKey: (key: string, orgId: string) => Promise<{ readonly id: string } | null>;
+}) {
+  let storedKey: string | undefined;
+  const answer = async (id: string, requeue?: FirstRunRequeue) => {
+    let first: Awaited<ReturnType<typeof deps.readRun>>;
+    try {
+      first = await deps.readRun(id);
+    } catch (err) {
+      const denied = deps.denial(err, id);
+      if (!denied) throw err;
+      return denied;
+    }
+    return firstRunAnswer({ first, templateId: deps.templateId, packageName: deps.packageName, requeue });
+  };
+  const refuse = async <R extends { readonly error: string }>(refusal: R) => {
+    const first = storedKey ? await deps.findByKey(storedKey, deps.orgId) : null;
+    return first && first.id !== deps.runId ? answer(first.id, { requeued: false, requeueRefusal: refusal }) : refusal;
+  };
+  return {
+    /** The stored key of this start, once `begin` bound it. */
+    get key(): string | undefined {
+      return storedKey;
+    },
+    refuse,
+    async begin(input: {
+      readonly key: string;
+      readonly userId?: string | null;
+      readonly startedByRunId?: string | null;
+      readonly oboCeiling: OboCeilingChain | null | undefined;
+      readonly startRefusal: { readonly error: string } | null;
+    }) {
+      const bound = startKeyForCaller({ orgId: deps.orgId, ...input });
+      if (!bound) return { error: AGENT_RUN_START_KEY_NO_SCOPE };
+      storedKey = bound;
+      const prior = await deps.findByKey(bound, deps.orgId);
+      if (prior) {
+        const first = await answer(prior.id);
+        if ("error" in first || first.status !== "queued") return first;
+      }
+      return input.startRefusal ? refuse(input.startRefusal) : undefined;
+    },
+    async afterLaunch(run: { readonly id: string }, status: string) {
+      return storedKey && run.id !== deps.runId ? answer(run.id, status === "queued" ? { requeued: true } : undefined) : undefined;
+    },
+  };
+}
