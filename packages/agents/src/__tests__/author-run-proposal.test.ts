@@ -16,7 +16,7 @@
  *
  *   pnpm exec vitest run packages/agents/src/__tests__/author-run-proposal.test.ts
  */
-// red-first-expect: Cannot find module '/src/author-run-proposal'
+// red-first-expect: expected { ok: true
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -177,5 +177,30 @@ describe("cinatra#6322: an author run files its draft as a proposal", () => {
     h.propose.mockResolvedValue({ error: "authenticated user required" });
     const outcome = await fileAuthorRunProposal({ run: RUN, draft: draft(), actor: ACTOR });
     expect(outcome).toMatchObject({ ok: false, status: 422, code: "proposal_refused" });
+  });
+
+  // cinatra#6400 — the proposal was filed but its package was not built: the run fails with the build's own refusal.
+  it("answers a build error beside the filed row as a failure, with the build's code and text", async () => {
+    h.propose.mockResolvedValue({
+      structuredContent: {
+        request: { id: "req-7", status: "proposed", packageName: PACKAGE_JSON.name },
+        buildError: { code: "proposal_license_refused", error: "package.json#license must name one permissive license (for example MIT)." },
+      },
+    });
+    const outcome = await fileAuthorRunProposal({ run: RUN, draft: draft(), actor: ACTOR });
+    expect(outcome).toEqual({
+      ok: false,
+      status: 422,
+      code: "proposal_license_refused",
+      error: "package.json#license must name one permissive license (for example MIT).",
+    });
+  });
+
+  it("a build error with no code or text still fails the run", async () => {
+    h.propose.mockResolvedValue({
+      structuredContent: { request: { id: "req-8", status: "proposed" }, buildError: {} },
+    });
+    const outcome = await fileAuthorRunProposal({ run: RUN, draft: draft(), actor: ACTOR });
+    expect(outcome).toMatchObject({ ok: false, status: 422, code: "proposal_build_failed" });
   });
 });
