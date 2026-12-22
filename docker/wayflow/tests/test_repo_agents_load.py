@@ -629,6 +629,26 @@ def _sender_read_nodes(doc: object) -> list[dict]:
     return found
 
 
+#: The step ids of the sender reads the pinned tree holds: one in each of three agents, written as the
+#: ids themselves (no pack name). A tree that holds the anchor agent below is the pinned tree; renaming
+#: or removing the read in any one agent would otherwise leave it out of the parametrization unseen.
+_EXPECTED_SENDER_READ_STEPS = ["from_list", "from_list", "sender_list"]
+
+
+def test_the_pinned_tree_holds_exactly_the_three_expected_sender_reads() -> None:
+    if not (AGENTS_DIR / _ANCHOR_DISK_LABEL / "cinatra" / "oas.json").is_file():
+        pytest.skip("not the pinned tree (the anchor agent is absent); the mount guard's tree holds it")
+    steps = sorted(
+        node["id"]
+        for oas_path in AGENTS_DIR.glob("*/*/cinatra/oas.json")
+        for node in _sender_read_nodes(json.loads(oas_path.read_text(encoding="utf-8")))
+    )
+    assert steps == _EXPECTED_SENDER_READ_STEPS, (
+        "the pinned tree must hold the three sender reads (a renamed or removed one drops its agent "
+        f"from the wrapping test): found {steps}"
+    )
+
+
 @pytest.mark.skipif(agent_loader is None, reason="the runtime deps are not installed (run inside the wayflow image)")
 @pytest.mark.parametrize("oas_path", _sender_read_params())
 def test_the_sender_read_of_an_agent_is_wrapped_as_optional(oas_path: Path) -> None:
