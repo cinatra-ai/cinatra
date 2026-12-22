@@ -8,7 +8,10 @@
  * step at the version the copy records, except for the differences the copy
  * declares, each with its reason. The comparison is one shared rule,
  * packages/agents/src/embedded-copy-equality.ts: the creation review of a new
- * agent (cinatra#6408) reads a copy of an installed agent with it too.
+ * agent (cinatra#6408) reads a copy of an installed agent with it too. The
+ * step tools check (scripts/audit/step-tools-provided-gate.mjs) reads the
+ * copies with this check's own reading `readCopy`, and judges a step this
+ * check proves equal to its source as the source's step.
  *
  * WHAT A COPY IS (the stated scope of this stage). A copy is recognised ONLY by
  * its source record: a Flow object nested in a pinned agent's flow (any object
@@ -151,7 +154,7 @@ function requiredNames(root) {
 }
 
 /** The pinned `package.json` and agent flow of a checked-out pack. */
-function readPack(root, name, sha) {
+export function readPack(root, name, sha) {
   const { dir, rel } = packCheckout(root, name, sha);
   const entries = new Map(packFiles(dir, sha, rel).map((e) => [e.rel, e]));
   const pkg = readPinnedJson(dir, sha, entries.get("package.json"), `${rel}/package.json`);
@@ -163,6 +166,49 @@ function readPack(root, name, sha) {
 
 const declaresAgentDependency = (pkg, source) =>
   Array.isArray(pkg?.cinatra?.dependencies) && pkg.cinatra.dependencies.some((d) => isPlainObject(d) && d.packageName === source && d.kind === "agent");
+
+/**
+ * This check's reading of one nested flow `copy` of the pinned agent `name` (its pinned `pkg`). `pins` maps each
+ * pinned pack to its commit, `present(name)` says whether a pack is checked out, `required` holds the packs of the
+ * required lock, `packOf(name)` reads a pack (`{ pkg, isAgent, flow }`). Returns, with `at` (`<package>:
+ * cinatra/oas.json <copy id>`):
+ *   - `{ kind: "no-record" }`: a nested flow without a source record (not read by this stage);
+ *   - `{ kind: "problem", item, reason }`: a finding about the record (version, declaration, source);
+ *   - `{ kind: "not-judged", line }`: its source is a development pack that is not checked out;
+ *   - `{ kind: "compared", source, version, sourceFlow, prefix, declarations, result }`: the copy compared with its
+ *     source at core's pin by the shared rule (`compareCopy`); `declarations` its declared differences.
+ * The step tools check (scripts/audit/step-tools-provided-gate.mjs) reads the copies with this same function.
+ * Throws a ScannerError when the source is a pack of the required lock that is not checked out.
+ */
+export function readCopy(copy, { name, pkg, pins, present, required, packOf }) {
+  const id = typeof copy.id === "string" ? copy.id : "(no id)";
+  const at = `${name}: ${FLOW_REL} ${id}`;
+  const record = cinatraOf(copy);
+  if (typeof record?.packageName !== "string") return { kind: "no-record", at };
+  const source = record.packageName;
+  const recordProblem = (why) => ({ kind: "problem", at, item: `${at} (source record)`, reason: `the copy records ${source}: ${why}` });
+  const declarations = readDeclarations(record);
+  if (declarations.problem) return { kind: "problem", at, item: `${at} (declared differences)`, reason: declarations.problem };
+  if (typeof record.packageVersion !== "string" || record.packageVersion === "") return recordProblem("it records no packageVersion");
+  if (!declaresAgentDependency(pkg, source)) return recordProblem(`${name} declares no agent dependency on it (cinatra.dependencies)`);
+  if (!pins.has(source)) return recordProblem("core's locks pin no such pack, so its flow cannot be read");
+  if (!present(source)) {
+    if (required.has(source)) throw new ScannerError(`the pack ${source} is pinned by ${REQUIRED_LOCK} and is not checked out`);
+    return { kind: "not-judged", at, line: `${at} (its source ${source} is not checked out)` };
+  }
+  const src = packOf(source);
+  if (!src.isAgent || !isPlainObject(src.flow)) return recordProblem(`at core's pin it is not an agent with ${FLOW_REL}`);
+  if (src.pkg?.version !== record.packageVersion) {
+    return {
+      kind: "problem",
+      at,
+      item: `${at} (version)`,
+      reason: `the copy records ${source} ${record.packageVersion}; core pins ${source} at ${src.pkg?.version} (commit ${pins.get(source).slice(0, 12)}), so the recorded version cannot be read: take the copy from the pinned version`,
+    };
+  }
+  const result = compareCopy(copy, src.flow, source, declarations.entries);
+  return { kind: "compared", at, source, version: record.packageVersion, sourceFlow: src.flow, prefix: stepPrefix(source), declarations: declarations.entries, result };
+}
 
 /**
  * Scan the pinned packs. Returns `{ found, noRecord, unused, notRead, notJudged, counts }`;
@@ -195,57 +241,28 @@ export function scan(root) {
     if (!isAgent || !isPlainObject(flow)) continue;
     counts.agentsRead += 1;
     for (const copy of nestedFlows(flow)) {
-      const id = typeof copy.id === "string" ? copy.id : "(no id)";
-      const at = `${name}: ${FLOW_REL} ${id}`;
-      const record = cinatraOf(copy);
-      if (typeof record?.packageName !== "string") {
+      const reading = readCopy(copy, { name, pkg, pins, present, required, packOf });
+      const { at } = reading;
+      if (reading.kind === "no-record") {
         counts.withoutRecord += 1;
         noRecord.add(`${at} (no source record)`);
         continue;
       }
       counts.copies += 1;
-      const source = record.packageName;
-      const recordProblem = (why) => found.set(`${at} (source record)`, `the copy records ${source}: ${why}`);
-      const declarations = readDeclarations(record);
-      if (declarations.problem) {
-        found.set(`${at} (declared differences)`, declarations.problem);
+      if (reading.kind === "problem") {
+        found.set(reading.item, reading.reason);
         continue;
       }
-      if (typeof record.packageVersion !== "string" || record.packageVersion === "") {
-        recordProblem("it records no packageVersion");
+      if (reading.kind === "not-judged") {
+        notJudged.push(reading.line);
         continue;
       }
-      if (!declaresAgentDependency(pkg, source)) {
-        recordProblem(`${name} declares no agent dependency on it (cinatra.dependencies)`);
-        continue;
-      }
-      if (!pins.has(source)) {
-        recordProblem("core's locks pin no such pack, so its flow cannot be read");
-        continue;
-      }
-      if (!present(source)) {
-        if (required.has(source)) throw new ScannerError(`the pack ${source} is pinned by ${REQUIRED_LOCK} and is not checked out`);
-        notJudged.push(`${at} (its source ${source} is not checked out)`);
-        continue;
-      }
-      const src = packOf(source);
-      if (!src.isAgent || !isPlainObject(src.flow)) {
-        recordProblem(`at core's pin it is not an agent with ${FLOW_REL}`);
-        continue;
-      }
-      if (src.pkg?.version !== record.packageVersion) {
-        found.set(
-          `${at} (version)`,
-          `the copy records ${source} ${record.packageVersion}; core pins ${source} at ${src.pkg?.version} (commit ${pins.get(source).slice(0, 12)}), so the recorded version cannot be read: take the copy from the pinned version`,
-        );
-        continue;
-      }
+      const { source, version, declarations, result } = reading;
       counts.copiesCompared += 1;
-      counts.declared += declarations.entries.length;
-      const result = compareCopy(copy, src.flow, source, declarations.entries);
+      counts.declared += declarations.length;
       counts.stepsCompared += result.steps;
       for (const d of result.found) {
-        found.set(`${at} ${d.step} ${d.path === "" ? WHOLE_STEP : d.path} (content sha256:${d.digest})`, d.path === "" ? `the step is on one side only (copy or ${source} ${record.packageVersion})` : `differs from ${source} ${record.packageVersion}`);
+        found.set(`${at} ${d.step} ${d.path === "" ? WHOLE_STEP : d.path} (content sha256:${d.digest})`, d.path === "" ? `the step is on one side only (copy or ${source} ${version})` : `differs from ${source} ${version}`);
       }
       for (const d of result.unused) unused.push(`${at} ${d.step} ${d.path === "" ? WHOLE_STEP : d.path}`);
     }

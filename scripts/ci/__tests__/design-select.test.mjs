@@ -406,7 +406,7 @@ describe("4. FAIL OPEN — every uncertainty runs the whole suite", () => {
     expect(diff.mode).toBe("diff");
     expect(diff.files).toEqual(["src/app/design-fixtures/alpha/page.tsx", "README.md"]);
     expect(calls).toContain(`merge-base origin/main ${head}`);
-    expect(calls).toContain(`diff --name-only abc123 ${head}`);
+    expect(calls).toContain(`diff --name-only --no-renames abc123 ${head}`);
   });
 });
 

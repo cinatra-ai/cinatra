@@ -1,0 +1,284 @@
+/**
+ * cinatra#6400 — an artifact or skill package an administrator publishes with
+ * the source tools (`artifact_source_publish`, `skill_source_publish`) to the
+ * instance's own registry gets its publish record, as `agent_source_publish`
+ * records its own. Without the record the listing rule of cinatra#6332 hides
+ * the version (it is of the instance's own scope) and the installers refuse it.
+ *
+ * Real here: the source tools (write, then publish), the record writer and the
+ * listing rule (`recordInstanceLocalPublish`, `localRegistryVersionAdmission`
+ * over an in-memory metadata table). Stood in: the registry write (the
+ * publisher answers with the integrity it computed), the publish destination
+ * and the instance identity (a made-up namespace).
+ *
+ *   pnpm exec vitest run packages/agents/src/__tests__/declarative-source-publish-record-6400.test.ts
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as path from "node:path";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+
+const REGISTRY = "http://registry.lantern.test:4873";
+const INTEGRITY = `sha512-${"Q".repeat(86)}==`;
+
+const state = vi.hoisted(() => ({
+  metadata: new Map<string, unknown>(),
+  publish: { alreadyPublished: false },
+  marketplaceUrl: "https://marketplace.lantern.test",
+  recordWriteFails: false,
+}));
+
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/instance-identity-store", () => ({
+  readInstanceIdentity: vi.fn(() => ({ instanceNamespace: "lantern-ns" })),
+  markFirstPublishedIfCurrentScope: vi.fn(),
+}));
+vi.mock("@/lib/database", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/database")>()),
+  isAgentCreationPinActive: () => false,
+  readMetadataValueFromDatabase: (key: string, fallback: unknown) => (state.metadata.has(key) ? state.metadata.get(key) : fallback),
+  writeMetadataValueIfAbsentToDatabase: (key: string, value: unknown) => {
+    if (state.recordWriteFails) throw new Error("the metadata table cannot be written");
+    if (!state.metadata.has(key)) state.metadata.set(key, value);
+  },
+}));
+vi.mock("@/lib/deployment-registry-config", () => ({
+  loadDeploymentRegistryConfig: () => ({ publicRegistryUrl: state.marketplaceUrl, privateDestinationConfigured: false }),
+}));
+const registryConfig = () => ({ registryUrl: REGISTRY, uiUrl: REGISTRY, token: "fixture-token", packageScope: "@lantern-ns" });
+vi.mock("@/lib/verdaccio-config", () => ({
+  loadVerdaccioConfigForServer: vi.fn(async () => registryConfig()),
+  loadVerdaccioConfigForReads: vi.fn(async () => registryConfig()),
+}));
+vi.mock("@cinatra-ai/extensions/destination-resolver", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@cinatra-ai/extensions/destination-resolver")>()),
+  resolvePublishDestination: vi.fn(async () => registryConfig()),
+}));
+vi.mock("@/lib/dev-extensions", () => ({ readEffectivePublishScopeOverride: vi.fn(() => null) }));
+vi.mock("@cinatra-ai/llm", () => ({
+  getActorContext: () => null,
+  getActorContextOrThrow: () => {
+    throw new Error("not used");
+  },
+  withActorContext: (_ctx: unknown, fn: () => unknown) => fn(),
+  resolveProviderAdapter: () => null,
+  ANTHROPIC_API_LOG_DIRECTORY: "/tmp",
+  setAnthropicLoggingEnabled: () => {},
+}));
+const publisher = vi.hoisted(() => ({
+  publishExtensionPackageFromDir: vi.fn(async (input: { packageDir: string }) => {
+    const pkg = JSON.parse(await (await import("node:fs/promises")).readFile(`${input.packageDir}/package.json`, "utf8")) as {
+      name: string;
+      version: string;
+    };
+    return state.publish.alreadyPublished
+      ? { packageName: pkg.name, packageVersion: pkg.version, registryUrl: REGISTRY, published: false, alreadyPublished: true }
+      : { packageName: pkg.name, packageVersion: pkg.version, registryUrl: REGISTRY, published: true, alreadyPublished: false, integrity: INTEGRITY };
+  }),
+}));
+vi.mock("../verdaccio/client", () => ({
+  deleteAgentPackageVersion: vi.fn(),
+  deprecateAgentPackageVersion: vi.fn(),
+  publishAgentPackage: vi.fn(),
+  publishAgentPackageFromGitDir: vi.fn(),
+  publishExtensionPackageFromDir: publisher.publishExtensionPackageFromDir,
+}));
+vi.mock("../compiler", () => ({ compileWorkflow: vi.fn() }));
+vi.mock("../wayflow-url", () => ({ resolveWayflowUrl: vi.fn(), WAYFLOW_UNDICI_TIMEOUT_MS: 60_000 }));
+vi.mock("../verdaccio/publish-metadata", () => ({ derivePublishMetadataFromSnapshot: vi.fn() }));
+vi.mock("../install-from-package", () => ({ installAgentFromPackage: vi.fn() }));
+vi.mock("../review-task-actions", () => ({ approveReviewTaskInternal: vi.fn() }));
+vi.mock("../trigger-service", () => ({
+  setRunTriggerForActor: vi.fn(),
+  getRunTriggerForActor: vi.fn(),
+  deleteRunTriggerForActor: vi.fn(),
+}));
+vi.mock("../agent-runtime-mount", () => ({
+  resolveAgentRuntimeMountDir: vi.fn(() => process.cwd()),
+  resolveDevExtensionSourceRoot: vi.fn(() => process.cwd()),
+}));
+vi.mock("../zip-helpers", () => ({ createZipBuffer: vi.fn() }));
+vi.mock("../oas-compiler", () => ({ compileOasAgentJson: vi.fn((p: unknown) => p) }));
+vi.mock("@/lib/background-jobs", () => ({
+  enqueueBackgroundJob: vi.fn(async () => undefined),
+  BACKGROUND_JOB_NAMES: { AGENT_BUILDER_EXECUTION: "agent_builder_execution" },
+}));
+vi.mock("@/lib/primitive-handlers", () => ({ collectAllPrimitiveHandlers: vi.fn(() => ({})) }));
+vi.mock("@/lib/mcp-pagination", () => ({
+  decodeCursor: vi.fn(() => 0),
+  buildListPage: vi.fn(() => ({ items: [], nextCursor: null })),
+}));
+vi.mock("@/lib/better-auth-db", () => ({
+  readTeamsForUser: vi.fn(async () => []),
+  readProjectsForUser: vi.fn(async () => []),
+  readUserById: vi.fn(async () => null),
+}));
+vi.mock("@/lib/auth-session", () => ({
+  getAuthSession: vi.fn(async () => null),
+  isPlatformAdmin: vi.fn(() => true),
+  requireAuthSession: vi.fn(),
+}));
+vi.mock("@/lib/authz", () => ({
+  logAuditEvent: vi.fn(async () => undefined),
+  POLICY_VERSION: "1.0",
+  AuthzError: class extends Error {
+    statusCode = 403;
+    reason = "denied";
+  },
+}));
+vi.mock("../auth-policy", () => ({ enforceRunAccess: vi.fn(async () => undefined) }));
+vi.mock("../store", () => ({ resolveDefaultOrgId: vi.fn(async () => "org-1") }));
+vi.mock("@cinatra-ai/mcp-client", () => ({
+  invokePrimitive: vi.fn(),
+  createInProcessPrimitiveTransport: vi.fn(),
+  PrimitiveInvocationError: class extends Error {},
+}));
+
+import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
+import { isMarketplaceRegistryHost, localRegistryVersionAdmission } from "@/lib/extension-trust-config";
+
+const ARTIFACT_MANIFEST = {
+  accepts: { file: { mimeTypes: ["text/markdown", "text/plain"] } },
+  matcherConfidenceThreshold: 0.7,
+};
+const SKILL_MD = "---\nname: lantern-notes\ndescription: Lantern notes.\n---\nWrite lantern notes.";
+
+let tmpRoot: string;
+let originalCwd: string;
+
+beforeEach(async () => {
+  state.metadata.clear();
+  state.publish.alreadyPublished = false;
+  state.marketplaceUrl = "https://marketplace.lantern.test";
+  state.recordWriteFails = false;
+  publisher.publishExtensionPackageFromDir.mockClear();
+  tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lantern-declarative-publish-"));
+  originalCwd = process.cwd();
+  process.chdir(tmpRoot);
+});
+afterEach(async () => {
+  process.chdir(originalCwd);
+  await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
+});
+
+function req(primitiveName: string, input: Record<string, unknown>) {
+  return {
+    primitiveName,
+    input,
+    actor: { actorType: "user", source: "ui", userId: "u-warden", platformRole: "platform_admin" },
+    mode: "deterministic",
+  };
+}
+
+type Handlers = Record<string, (r: ReturnType<typeof req>) => Promise<unknown>>;
+
+async function writeAndPublish(kind: "artifact" | "skill", slug: string, destination?: "private" | "public") {
+  const handlers = createAgentBuilderPrimitiveHandlers() as unknown as Handlers;
+  const packageJson = JSON.stringify({
+    name: `@lantern-ns/${slug}`,
+    version: "1.2.0",
+    license: "MIT",
+    ...(kind === "artifact" ? { cinatra: { artifact: ARTIFACT_MANIFEST } } : {}),
+  });
+  const written = (await handlers[`${kind}_source_write`](
+    req(`${kind}_source_write`, { packageSlug: slug, packageJson, ...(kind === "skill" ? { skillMd: SKILL_MD } : {}) }),
+  )) as { written?: boolean; error?: string };
+  expect(written.error).toBeUndefined();
+  return (await handlers[`${kind}_source_publish`](
+    req(`${kind}_source_publish`, { packageSlug: slug, ...(destination ? { destination } : {}) }),
+  )) as { published?: boolean; packageName?: string; packageVersion?: string; error?: string; code?: string };
+}
+
+async function judge(packageName: string, version = "1.2.0", integrity: string | null = INTEGRITY) {
+  const rule = await localRegistryVersionAdmission(REGISTRY);
+  return rule === null ? "unfiltered" : (await rule({ packageName, version, integrity })) ? "listed" : "hidden";
+}
+
+describe("cinatra#6400: a package published by the source tools to the own registry is recorded", () => {
+  it.each(["artifact", "skill"] as const)("%s: a package published to the own registry is listed with its bytes", async (kind) => {
+    const slug = `lantern-notes-${kind}`;
+    expect(await judge(`@lantern-ns/${slug}`)).toBe("hidden");
+
+    const out = await writeAndPublish(kind, slug);
+
+    expect(out.error).toBeUndefined();
+    expect(out.published).toBe(true);
+    expect(out.packageName).toBe(`@lantern-ns/${slug}`);
+    expect(state.metadata.get(`instance_local_publish:@lantern-ns/${slug}@1.2.0`)).toMatchObject({ integrity: INTEGRITY });
+    expect(await judge(`@lantern-ns/${slug}`)).toBe("listed");
+    // Other bytes under the same name and version stay hidden.
+    expect(await judge(`@lantern-ns/${slug}`, "1.2.0", `sha512-${"R".repeat(86)}==`)).toBe("hidden");
+  });
+
+  it("a version the registry already held is not recorded: its bytes may be someone else's", async () => {
+    state.publish.alreadyPublished = true;
+
+    const out = await writeAndPublish("artifact", "lantern-held-artifact");
+
+    expect(out.published).toBe(false);
+    expect(state.metadata.size).toBe(0);
+    expect(await judge("@lantern-ns/lantern-held-artifact")).toBe("hidden");
+  });
+
+  it("a publish to the public destination writes no record of the own registry", async () => {
+    const out = await writeAndPublish("skill", "lantern-public-skill", "public");
+
+    expect(out.published).toBe(true);
+    expect(state.metadata.size).toBe(0);
+  });
+
+  it("a record of other bytes for the same name and version is kept and reported, never a silent success", async () => {
+    // A version deleted and published again with other bytes, or a replacement registry with the database kept.
+    const OTHER = `sha512-${"R".repeat(86)}==`;
+    state.metadata.set("instance_local_publish:@lantern-ns/lantern-again-artifact@1.2.0", { integrity: OTHER, recordedAt: "earlier" });
+
+    const out = await writeAndPublish("artifact", "lantern-again-artifact");
+
+    expect(out.code).toBe("publish_record_conflict");
+    expect(out.published).toBe(true);
+    expect(out.error).toMatch(/other bytes/);
+    expect(out.error).toMatch(/new version/);
+    expect(state.metadata.get("instance_local_publish:@lantern-ns/lantern-again-artifact@1.2.0")).toMatchObject({ integrity: OTHER });
+    expect(await judge("@lantern-ns/lantern-again-artifact")).toBe("hidden");
+  });
+
+  it("a record that cannot be written is reported as a failure", async () => {
+    state.recordWriteFails = true;
+
+    const out = await writeAndPublish("skill", "lantern-unrecorded-skill");
+
+    expect(out.code).toBe("publish_record_failed");
+    expect(out.published).toBe(true);
+    expect(out.error).toMatch(/record could not be written/);
+  });
+
+  it("a record that cannot be written on the marketplace's host promises no containment", async () => {
+    // There the listing does not filter and the direct installer takes no record.
+    state.marketplaceUrl = REGISTRY;
+    state.recordWriteFails = true;
+
+    const out = await writeAndPublish("artifact", "lantern-shared-artifact");
+
+    expect(out.code).toBe("publish_record_failed");
+    expect(out.error).toMatch(/record could not be written/);
+    expect(out.error).not.toMatch(/not listed|unlisted|not installable|uninstallable|or installable/);
+    expect(await judge("@lantern-ns/lantern-shared-artifact")).toBe("unfiltered");
+  });
+});
+
+describe("cinatra#6400: which registry is on the marketplace's host", () => {
+  it("the host decides, with its port; the scheme, the case and the path do not", () => {
+    state.marketplaceUrl = "https://marketplace.lantern.test";
+    expect(isMarketplaceRegistryHost("https://marketplace.lantern.test")).toBe(true);
+    expect(isMarketplaceRegistryHost("http://marketplace.lantern.test")).toBe(true);
+    expect(isMarketplaceRegistryHost("https://MARKETPLACE.lantern.test/npm/")).toBe(true);
+    expect(isMarketplaceRegistryHost("https://marketplace.lantern.test:4873")).toBe(false);
+    expect(isMarketplaceRegistryHost("http://marketplace.lantern.test:4873")).toBe(false);
+    expect(isMarketplaceRegistryHost(REGISTRY)).toBe(false);
+    expect(isMarketplaceRegistryHost("not a url")).toBe(false);
+    expect(isMarketplaceRegistryHost(null)).toBe(false);
+    state.marketplaceUrl = "http://registry.lantern.test:4873";
+    expect(isMarketplaceRegistryHost(REGISTRY)).toBe(true);
+    expect(isMarketplaceRegistryHost("https://registry.lantern.test")).toBe(false);
+  });
+});

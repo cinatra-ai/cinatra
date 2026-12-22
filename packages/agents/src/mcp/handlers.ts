@@ -241,7 +241,7 @@ import {
   cleanupForAgent,
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
-import { approveReviewTaskInternal, resumeToolDecisionRefusal } from "../review-task-actions";
+import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
 import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
 import { describeStartedRun } from "../run-status";
@@ -2190,7 +2190,10 @@ async function handleAgentBuilderRunResume(
         fetchImpl: createWayflowFetch(),
       });
       // The resume message and its submitted values (precedence: ./resume-message, as the UI approve).
-      const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(userResponse, approvalNote);
+      // cinatra#5649: a question that has fields is not resumed without its answer.
+      let answer: { userResponse?: unknown; approvalNote?: unknown };
+      try { answer = await requireAnswerToPausedGate(run.id, `wayflow-${run.a2aTaskId}`, { userResponse, approvalNote }); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+      const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(answer.userResponse, answer.approvalNote);
 
       // cinatra#6390: a declared decision is checked first, before the claim.
       // cinatra#4245: claim, token and message, fence, prompt, send, answer, settle.
@@ -5390,6 +5393,44 @@ async function publishDeclarativePackage(
         published: false,
         alreadyPublished: true,
       };
+    }
+    // cinatra#6400 — an administrator's publish to the instance's own
+    // registry is recorded, as agent_source_publish records its own: the
+    // listing then shows that version and the installers take its bytes. The
+    // record is written once per name and version, so a record of other bytes
+    // (a version deleted and published again, a replaced registry) stays and
+    // is reported; it is never replaced silently.
+    if (destination === "private" && result.integrity) {
+      const what = `${result.packageName}@${result.packageVersion}`;
+      const failed = (code: string, error: string) => ({
+        error,
+        code,
+        packageName: result.packageName,
+        packageVersion: result.packageVersion,
+        published: true,
+      });
+      let stored: string | null;
+      try {
+        const { recordInstanceLocalPublish, readInstanceLocalPublishIntegrity } = await import("@/lib/extension-trust-config");
+        await recordInstanceLocalPublish({ packageName: result.packageName, version: result.packageVersion, integrity: result.integrity });
+        stored = await readInstanceLocalPublishIntegrity(result.packageName, result.packageVersion);
+      } catch (recordErr) {
+        return failed(
+          "publish_record_failed",
+          `${what} was published, but its publish record could not be written ` +
+            `(${recordErr instanceof Error ? recordErr.message : String(recordErr)}). ` +
+            "Fix the cause, then publish the package again under a new version.",
+        );
+      }
+      const { sha512SriMatchesRecord } = await import("@cinatra-ai/registries");
+      if (!sha512SriMatchesRecord(stored, result.integrity)) {
+        return failed(
+          "publish_record_conflict",
+          `${what} was published, but this instance already recorded other bytes for that name and version ` +
+            "(the version was published before, then deleted or replaced). The record is kept, so this instance " +
+            "does not take the new bytes as its own publish. Publish the package again under a new version.",
+        );
+      }
     }
     return {
       packageName: result.packageName,
