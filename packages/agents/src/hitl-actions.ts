@@ -9,7 +9,7 @@
 // argument; the approve path short-circuits when values is undefined.
 
 import { approveReviewTask as _approveReviewTask, rejectReviewTask as _rejectReviewTask } from "./actions";
-import { classifyGateRejection, type GateSubmitOutcome } from "./hitl-gate-submit";
+import { classifyGateRejection, GateAnswerMissingError, type GateApproveOutcome, type GateSubmitOutcome } from "./hitl-gate-submit";
 
 /**
  * Optional 3rd arg `fieldName` is forwarded when a real UUID task needs to
@@ -22,7 +22,7 @@ export async function approveReviewTask(
   values?: unknown,
   fieldName?: string,
   schemaSnapshot?: Record<string, unknown> | null,
-): Promise<GateSubmitOutcome> {
+): Promise<GateApproveOutcome> {
   // cinatra#3219 — THE STALE-GATE REFUSAL LEAVES HERE AS DATA.
   //
   // Someone presses Continue in the window where the run has already moved on,
@@ -42,6 +42,7 @@ export async function approveReviewTask(
     await _approveReviewTask(taskId, values, fieldName, schemaSnapshot);
     return { ok: true };
   } catch (err) {
+    if (err instanceof GateAnswerMissingError) return { ok: false, answerMissing: true };
     const blocked = classifyGateRejection(err);
     if (blocked) return { ok: false, blocked };
     throw err;

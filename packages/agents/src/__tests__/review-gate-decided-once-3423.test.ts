@@ -61,6 +61,7 @@ vi.mock("../run-pause-claim", () => ({
   },
   releasePauseClaim: async () => { lease.holder = null; return "released"; },
   settlePauseSend: async () => { lease.holder = null; return "settled"; },
+  keepSenderAlive: () => ({ stop: () => undefined }),
   PauseClaimReleaseError: class extends Error {},
 }));
 vi.mock("../agent-run-hitl-prompts", () => ({

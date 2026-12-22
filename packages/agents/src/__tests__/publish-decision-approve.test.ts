@@ -246,7 +246,7 @@ describe("Publish (A7)", () => {
     expect(claims.claimPause).toHaveBeenCalledTimes(1);
     expect((claims.claimPause.mock.calls[0] as unknown[])[0]).toEqual({ runId: "run-1", orgId: "org-1", generation: 3, taskId: "task-1" });
     expect(moves()).toEqual([["run-1", "pending_approval", "running"]]);
-    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4 }, onLegStarted: expect.any(Function) });
+    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4, keepsSenderAlive: true }, onLegStarted: expect.any(Function) });
     // cinatra#3745: the resume names the decision it released, for the calls of this visit.
     expect(prepareWayflowResume).toHaveBeenCalledWith("run-1", "http://wayflow.test/@acme/poster", { publishDecisionId: "d1" });
     expect(sendWayflowResume).toHaveBeenCalledTimes(1);
@@ -741,16 +741,18 @@ describe("Publish (A7)", () => {
 describe("the sender-alive keeper of the Allow (cinatra#5983)", () => {
   const order = (...mocks: Array<{ mock: { invocationCallOrder: number[] } }>) => mocks.map((m) => m.mock.invocationCallOrder[0]!);
 
-  it("the fence is unchanged; the keeper starts right after it with the claim's token and stops before the settle", async () => {
+  it("the fence starts the alive time; the keeper starts right after it with the claim's token and stops before the settle", async () => {
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
     // cinatra#6074: the fence also hands back the leg it started; what it fences on is the same.
-    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4 }, onLegStarted: expect.any(Function) });
+    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4, keepsSenderAlive: true }, onLegStarted: expect.any(Function) });
     expect(claims.keepSenderAlive, "the Allow started no sender-alive keeper").toHaveBeenCalledTimes(1);
     expect(claims.keepSenderAlive.mock.calls[0]![0]).toEqual({ runId: "run-1", orgId: "org-1", token: "tok-1" });
     expect(claims.keepSenderAlive.mock.calls[0]![1]).toMatchObject({ orgId: "org-1" });
     expect(keeperStop).toHaveBeenCalledTimes(1);
     const seen = order(storeMock.transitionRunStatus, claims.keepSenderAlive, sendWayflowResume, keeperStop, claims.settlePauseSend);
     expect([...seen].sort((a, b) => a - b)).toEqual(seen);
+    // A send that was answered is settled as such: its alive time is cleared, and no sweep reads the run.
+    expect(claims.settlePauseSend.mock.calls[0]![2]).toEqual({ sendFailed: false });
   });
 
   it("a send that throws: the keeper is stopped before the settle, and the answer is the fixed failure", async () => {
@@ -765,6 +767,8 @@ describe("the sender-alive keeper of the Allow (cinatra#5983)", () => {
     expect(keeperStop).toHaveBeenCalledTimes(1);
     const seen = order(claims.keepSenderAlive, sendWayflowResume, keeperStop, claims.settlePauseSend);
     expect([...seen].sort((a, b) => a - b)).toEqual(seen);
+    // cinatra#5983 step 2: the run of a failed send goes to the dead-sender sweep.
+    expect(claims.settlePauseSend.mock.calls[0]![2]).toEqual({ sendFailed: true });
   });
 
   // red-first-pin: a fence lost to a stop starts no keeper and sends nothing

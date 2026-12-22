@@ -810,7 +810,14 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "publish runs (private-scoped, under the admin's actor frame). For a platform_admin author the " +
       "documented 'instant grant' fires: the proposal is immediately auto-approved + published under the " +
       "admin actor via that same gated pipeline (no manual approval step) — only platform_admin reaches " +
-      "the publish path here.",
+      "the publish path here. " +
+      "A new agent may use as a subflow only an agent installed on this instance at an approved version. " +
+      "Declare each subflow agent as a dependency with kind \"agent\" in package.json cinatra.dependencies, " +
+      "at the installed version (an exact version, or a range in which the installed version is the newest the registry has), " +
+      "and give every dependency its kind. " +
+      "The chat and the author agent name the installed agent and its inputs and outputs (a FlowNode whose " +
+      "metadata.cinatra.packageName names it) without writing its steps: the host places the installed " +
+      "agent's steps.",
     inputSchema: z
       .object({
         packageSlug: z.string().describe("On-disk slug (no path separators)."),
