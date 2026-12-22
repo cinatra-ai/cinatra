@@ -525,7 +525,8 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     // cinatra#5983: the keeper of a send's alive time. Each write is ONE
     // guarded UPDATE of pause_send_alive_at on ONE run row (run.execute,
     // org-scoped), only while the caller's token is still in phase
-    // `sending`. The publish card's Allow and the ordinary approve start it.
+    // `sending`. The publish card's Allow, the ordinary approve (Continue) and
+    // the resume tool start it.
     module: "packages/agents/src/run-pause-claim.ts",
     exportName: "keepSenderAlive",
     capability: "run.execute",
@@ -536,6 +537,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     allowedImporters: [
       "packages/agents/src/publish-decision-actions.ts",
       "packages/agents/src/review-task-actions.ts",
+      "packages/agents/src/run-resume-under-claim.ts",
     ],
   },
   {

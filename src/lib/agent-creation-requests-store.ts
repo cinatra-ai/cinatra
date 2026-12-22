@@ -41,6 +41,9 @@ export type AgentCreationRequestSnapshot = {
   oas: Record<string, unknown>;
   packageJson: Record<string, unknown>;
   skillMd?: string | null;
+  /** cinatra#6317: the installed agent this proposal is a new version of, as it
+   *  was installed when the proposal was filed; absent for a new agent. */
+  updateOf?: { packageName: string; templateId: string; installedVersion: string } | null;
 };
 
 /** Author-facing decision-notification tracking (issue #79). The claim
