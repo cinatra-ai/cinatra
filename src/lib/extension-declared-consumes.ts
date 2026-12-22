@@ -108,3 +108,39 @@ export async function assertPrimitiveDeclared(
       `(add { "primitive": "${shown}", "requirement": "required" | "optional" } to its manifest).`,
   );
 }
+
+/**
+ * The host primitives one pack declares in `cinatra.consumes` (a "required" and
+ * an "optional" entry both count), read the way `assertPrimitiveDeclared` reads
+ * them. `declaration` is the pack's own declaration as its loader handed it over
+ * (a runtime-store record's, see `consumesDeclarationOfStoreRecord`), `null`
+ * when the loader could not read it, and `undefined` for a compiled-in pack,
+ * whose declaration is then looked up in the generated map by package name.
+ *
+ * Fail closed: returns `null` when the declaration cannot be determined (none
+ * handed over, no generated entry, a malformed list), so the caller grants
+ * nothing for this pack, never everything. A pack whose manifest has no
+ * `consumes` declares nothing (an empty list). This function names no pack and
+ * no primitive.
+ */
+export async function declaredPrimitivesOf(
+  packageName: string,
+  declaration: ConsumesDeclaration | null | undefined,
+): Promise<string[] | null> {
+  let resolved: ConsumesDeclaration | null;
+  if (declaration === undefined) {
+    const { GENERATED_EXTENSION_CONSUMES_DECLARATIONS } = await import("@/lib/generated/extensions.server");
+    resolved = Object.prototype.hasOwnProperty.call(GENERATED_EXTENSION_CONSUMES_DECLARATIONS, packageName)
+      ? GENERATED_EXTENSION_CONSUMES_DECLARATIONS[packageName]
+      : null;
+  } else {
+    resolved = declaration;
+  }
+  if (!isPlainObject(resolved)) return null;
+  const { parseConsumedPrimitives } = await import("@cinatra-ai/sdk-extensions/consumes");
+  try {
+    return parseConsumedPrimitives({ cinatra: resolved }, { packageName }).map((entry) => entry.primitive);
+  } catch {
+    return null;
+  }
+}
