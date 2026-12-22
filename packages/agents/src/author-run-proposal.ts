@@ -163,10 +163,22 @@ export async function fileAuthorRunProposal(params: {
     mode: "agentic",
   })) as {
     error?: unknown;
-    structuredContent?: { request?: { id?: unknown; status?: unknown } | null };
+    structuredContent?: {
+      request?: { id?: unknown; status?: unknown } | null;
+      buildError?: { error?: unknown; code?: unknown } | null;
+    };
   };
   if (answer && typeof answer === "object" && "error" in answer && answer.error) {
     return refuse(422, "proposal_refused", String(answer.error));
+  }
+  // cinatra#6400 — a proposal that was filed but could not be built and
+  // published is a failure of the run, not a success: the handler answers it
+  // as `buildError` beside the saved row.
+  const buildError = answer?.structuredContent?.buildError;
+  if (buildError) {
+    const code = typeof buildError.code === "string" && buildError.code ? buildError.code : "proposal_build_failed";
+    const text = typeof buildError.error === "string" && buildError.error ? buildError.error : "the proposal could not be built";
+    return refuse(422, code, text);
   }
   const request = answer?.structuredContent?.request ?? null;
   return {
