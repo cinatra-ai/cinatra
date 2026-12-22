@@ -1,6 +1,6 @@
 /**
  * WHAT A PERSON SETS ON AN AGENT LIFECYCLE SCREEN TAKES EFFECT, WHATEVER THE
- * AGENT DECLARES (cinatra#6457, stages 1 and 2).
+ * AGENT DECLARES (cinatra#6457, stages 1 to 3).
  *
  * THE RULE. A setting a person makes on core's lifecycle screens reaches the
  * agent's runs for every agent; a declaration of the agent's own that cancels
@@ -143,6 +143,42 @@
  *     pass of the step (the resume with the waiver's approval marker, and the
  *     fences for a stopped or restarted run) is driven in
  *     src/lib/__tests__/declared-review-waiver-passes-the-step.test.ts, not here.
+ *
+ * STAGE 3 adds, in the same form, over every pinned agent:
+ *   (f) The CONTEXT bound to a slot (assigned for a scope, (b), or chosen for a
+ *       run, (d)) reaches every MODEL STEP that consumes the slot, whatever the
+ *       step's tool list. A step consumes a slot as the loader wires it
+ *       (docker/wayflow/context_subflow_injection.py, `_find_declaration_carriers`,
+ *       `_consumer_edges_for_slot`): the step is a node of a Flow definition that
+ *       declares the slot and declares the input `<slotId>ContextSlotBindings`,
+ *       or the bare `contextSlotBindings` when that definition declares one slot.
+ *       An input of that form that the definition's own data edge feeds (the
+ *       author's wiring, which the loader leaves alone) is read too; one with
+ *       neither behind it is fed by nothing and is not read. That answer carries refs
+ *       only (`contextSlotBindings: [{ slotId, refs }]`, the finalize route), and
+ *       no part of the model bridge reads them into the call; the step reads the
+ *       content through core's MCP tool `artifact_representation_get`
+ *       (src/lib/artifacts/mcp.ts). So the context reaches the step when the
+ *       provider call is offered the run's MCP server with that tool, after the
+ *       step's tool policy (`readTrustedStepToolDeclaration`) is applied by the
+ *       real model orchestration (`runSkillAwareDeterministicLlmTask`, its last
+ *       offer filter `restrictStepToolOffers`), on each provider way.
+ *
+ * STAGE 3 LIMITS.
+ *   - Only model steps are read; a consumer that is not a model step (a
+ *     sub-agent handing the answer down) is not read here.
+ *   - A model step whose executed source the bridge cannot verify is offered no
+ *     tool at all (src/app/api/llm-bridge/route.ts, `{ kind: "declared", tools:
+ *     [] }`); that road is not read here.
+ *   - The run's MCP server is the double of (a): it serves every name the step
+ *     lists that the run serves, the read tool when the run serves it, and one
+ *     action the list does not name.
+ *   - KNOWN CANCELLATION: a pinned step that declares a list without the read
+ *     tool (today the blog image generator's `generate`, an empty list) cancels
+ *     the context a person assigns or chooses for its slot. It is listed in
+ *     KNOWN_CONTEXT_CANCELLATIONS by step and slot (a core test names no pinned
+ *     pack): the fleet case expects exactly those, so a new cancellation fails,
+ *     and the fix of this one fails until the entry is removed.
  *
  * NEXT STAGES (not read here): the schedule a person sets, the confirmation
  * card's consent ("do not ask me again"), the optional step, triggers,
@@ -857,6 +893,133 @@ function declaredReviewFindings(name: string, pkg: unknown, flow: unknown): { fi
   return { findings, steps: steps.length, decisions };
 }
 
+// --- (f) the bound context reaches the model step that consumes it -----------
+/** Core's MCP tool through which a model step reads the content of a bound context ref. */
+const CONTEXT_READ_TOOL = "artifact_representation_get";
+type Json = Record<string, unknown>;
+const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+/** The loader's `_is_flow_definition`: an id, and a component map, a start node or a node list. */
+const isFlowDefinition = (n: Json): boolean =>
+  typeof n.id === "string" && (isObject(n.$referenced_components) || typeof n.start_node === "string" || isObject(n.start_node) || Array.isArray(n.nodes));
+const componentRef = (v: unknown): string | null =>
+  isObject(v) ? (typeof v.$component_ref === "string" ? v.$component_ref : null) : typeof v === "string" ? v : null;
+/** The slot ids a definition declares in its OWN `metadata.cinatra.contextSlots` (the loader's carriers). */
+function declaredSlotIds(definition: Json): string[] {
+  const cin = isObject(definition.metadata) && isObject(definition.metadata.cinatra) ? definition.metadata.cinatra : null;
+  const raw = cin?.contextSlots;
+  return Array.isArray(raw) ? raw.map((s) => (isObject(s) ? s.slotId : undefined)).filter((id): id is string => typeof id === "string" && id !== "") : [];
+}
+/**
+ * The model steps of a flow that consume a slot's answer, with the slots each consumes, by the loader's rule
+ * (docker/wayflow/context_subflow_injection.py: `_find_declaration_carriers`, `_consumer_edges_for_slot`): for
+ * each Flow definition that declares slots, the executable components its `nodes` list references (never a
+ * nested Flow definition) that declare the input `<slotId>ContextSlotBindings`, or the bare
+ * `contextSlotBindings` when the definition declares exactly one slot. An input of that form that the
+ * definition's own data edge feeds is the author's wiring (an embedded agent fed by its parent, a hand-copied
+ * subflow) and is read too; the loader leaves it alone. An input of that form with neither behind it is fed by
+ * nothing and is not read.
+ */
+function contextConsumerSteps(flow: unknown): Array<{ id: string; slots: string[] }> {
+  const steps = new Map<string, Set<string>>();
+  const visit = (definition: Json) => {
+    const slots = declaredSlotIds(definition);
+    const refs = definition.$referenced_components;
+    const nodes = definition.nodes;
+    if (!isObject(refs) || !Array.isArray(nodes)) return;
+    const nodeIds = new Set(nodes.map(componentRef).filter((r): r is string => r !== null));
+    // The inputs the definition's own data edges feed: the loader leaves these to the author (it refuses to double-wire).
+    const authored = new Set<string>();
+    for (const e of Array.isArray(definition.data_flow_connections) ? definition.data_flow_connections : []) {
+      const dst = isObject(e) ? componentRef(e.destination_node) : null;
+      if (dst !== null && typeof (e as Json).destination_input === "string") authored.add(`${dst}\u0000${(e as Json).destination_input as string}`);
+    }
+    for (const [compId, comp] of Object.entries(refs)) {
+      if (!nodeIds.has(compId) || !isObject(comp) || (isFlowDefinition(comp) && comp.component_type === "Flow")) continue;
+      if (typeof comp.id !== "string" || !isModelBridgeApiNode(comp as never)) continue;
+      const add = (slot: string) => steps.set(comp.id as string, (steps.get(comp.id as string) ?? new Set()).add(slot));
+      for (const input of Array.isArray(comp.inputs) ? comp.inputs : []) {
+        const title = isObject(input) ? input.title : undefined;
+        if (typeof title !== "string") continue;
+        const qualified = title.endsWith("ContextSlotBindings") && title.length > "ContextSlotBindings".length ? title.slice(0, -"ContextSlotBindings".length) : null;
+        // The loader's wiring: a slot this definition declares.
+        if (qualified !== null && slots.includes(qualified)) add(qualified);
+        else if (title === "contextSlotBindings" && slots.length === 1) add(slots[0]!);
+        // The author's wiring: an answer the definition's own edge feeds into the input.
+        else if ((qualified !== null || title === "contextSlotBindings") && authored.has(`${compId}\u0000${title}`)) add(qualified ?? title);
+      }
+    }
+  };
+  const walk = (n: unknown, root: boolean) => {
+    if (Array.isArray(n)) return n.forEach((v) => walk(v, false));
+    if (!isObject(n)) return;
+    if (root || isFlowDefinition(n)) visit(n);
+    for (const v of Object.values(n)) walk(v, false);
+  };
+  walk(flow, true);
+  return [...steps].map(([id, slots]) => ({ id, slots: [...slots].sort() })).sort((a, b) => a.id.localeCompare(b.id));
+}
+/** Whether a recorded provider call is offered the run's MCP server with the context read tool. */
+const contextReadOffered = (call: GenerateInput): boolean =>
+  ((call.tools ?? []) as LlmTool[]).some(
+    (t) => t.type === "mcp" && Array.isArray((t as { allowedTools?: unknown }).allowedTools) && (t as { allowedTools: string[] }).allowedTools.includes(CONTEXT_READ_TOOL),
+  );
+
+/** Findings of (f) for one agent: each consuming model step and provider way on which the bound context cannot be read. */
+async function contextStepFindings(name: string, flow: unknown, served: Served): Promise<{ findings: string[]; steps: number }> {
+  const findings: string[] = [];
+  const steps = contextConsumerSteps(flow);
+  const source = JSON.stringify(flow);
+  for (const { id: stepId, slots } of steps) {
+    const what = `the context bound to ${slots.join(", ")}`;
+    if (!served(CONTEXT_READ_TOOL)) {
+      findings.push(`${name}: ${FLOW_REL} ${stepId}: the run's server does not serve ${CONTEXT_READ_TOOL}, so ${what} does not reach the step`);
+      continue;
+    }
+    let policy: ReturnType<typeof readTrustedStepToolDeclaration>;
+    try {
+      policy = readTrustedStepToolDeclaration(source, stepId);
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      findings.push(`${name}: ${FLOW_REL} ${stepId}: the run refuses the step's tool list (${reason}), so ${what} does not reach it`);
+      continue;
+    }
+    const listed = policy.kind === "declared" ? policy.tools.filter(served) : [];
+    for (const { provider, way } of WAYS) {
+      captured = undefined;
+      const injectedSkills = await injectedSetPromise();
+      await withActorContext(actor, () =>
+        runSkillAwareDeterministicLlmTask({
+          provider,
+          system: "BASE",
+          user: "u",
+          injectedSkills,
+          extraTools: [mcpServer([...new Set([...listed, CONTEXT_READ_TOOL, UNLISTED_ACTION])])],
+          stepToolPolicy: policy as never,
+        } as never),
+      );
+      const call = captured as GenerateInput | undefined;
+      if (!call || !contextReadOffered(call)) {
+        findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way the step's tool list leaves out ${CONTEXT_READ_TOOL}, so ${what} does not reach the step`);
+      }
+    }
+  }
+  return { findings, steps: steps.length };
+}
+
+/**
+ * KNOWN CANCELLATION (a defect, not a passing state): the pinned blog image generator's `generate` step declares
+ * an empty tool list and consumes the slot `imagePromptContext`, so the context a person assigns or chooses for that
+ * slot reaches the step as refs it cannot read (filed in that agent's own repository as issue 23). An entry names the
+ * step and the slot, never the pack: a core test names no pinned pack (scripts/audit/core-pack-pin-gate.mjs). With
+ * every pinned pack read, the fleet case (f) expects exactly these findings, on every way.
+ */
+const KNOWN_CONTEXT_CANCELLATIONS: ReadonlyArray<{ step: string; slot: string }> = [{ step: "generate", slot: "imagePromptContext" }];
+/** Whether a finding of (f) is the known cancellation `entry` on the given way, of whichever agent. */
+const isKnownCancellation = (finding: string, entry: { step: string; slot: string }, way: string): boolean =>
+  finding.endsWith(
+    `: ${FLOW_REL} ${entry.step}: on the ${way} way the step's tool list leaves out ${CONTEXT_READ_TOOL}, so the context bound to ${entry.slot} does not reach the step`,
+  );
+
 // --- made-up agents ---------------------------------------------------------
 const MODEL_BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 const modelStep = (id: string, tools?: unknown) => ({
@@ -1161,6 +1324,85 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       `${MADE_UP}: ${FLOW_REL} review-notes: a @example/made-up-notes-artifact:note the step names (notes) stops for a review the person waived (core default fires review)`,
     );
   });
+
+  /** A model step that consumes the slot `notes` and declares the given tool list (none when undefined). */
+  const consumerStep = (id: string, tools?: unknown) => ({
+    ...modelStep(id, tools),
+    inputs: [{ title: "notesContextSlotBindings", type: "string" }],
+  });
+  /** What the run serves the made-up agent: core's read tool, a data tool and a publishing tool of a declared connector. */
+  const CONTEXT_SERVED = new Set([CONTEXT_READ_TOOL, "made_up_records_list", "made_up_post_publish"]);
+  /** The slot `notes` the made-up agent declares, asked of a person. */
+  const NOTES_SLOT = { ...slotOf("notes", "@example/made-up-notes-artifact", "accumulate", 3), selectionMode: "interactive" };
+
+  // red-first-pin: (f) an input named like a slot's answer is read only where the definition declares that slot
+  it("(f) an input named like a slot's answer is read only where the definition declares that slot", async () => {
+    // No slot declared: the loader feeds nothing into the input, so an empty list cancels nothing.
+    const noSlot = await contextStepFindings(MADE_UP, flowOf([consumerStep("empty-list", [])]), (t) => CONTEXT_SERVED.has(t));
+    expect(noSlot).toEqual({ findings: [], steps: 0 });
+    // Another slot declared: the input names a slot the definition does not declare, so it is not a consumer.
+    const otherSlot = flowOf([consumerStep("empty-list", [])], [{ ...NOTES_SLOT, slotId: "voice" }]);
+    expect(contextConsumerSteps(otherSlot)).toEqual([]);
+    // The bare input is a consumer when the definition declares exactly one slot, and not when it declares two.
+    const bare = (id: string, tools?: unknown) => ({ ...modelStep(id, tools), inputs: [{ title: "contextSlotBindings", type: "string" }] });
+    expect(contextConsumerSteps(flowOf([bare("bare", [])], [NOTES_SLOT]))).toEqual([{ id: "bare", slots: ["notes"] }]);
+    expect(contextConsumerSteps(flowOf([bare("bare", [])], [NOTES_SLOT, { ...NOTES_SLOT, slotId: "voice" }]))).toEqual([]);
+    // No slot declared, but the definition's own edge feeds the input (an embedded agent its parent feeds): a consumer.
+    const fed = flowOf([consumerStep("fed", [])]);
+    fed.data_flow_connections = [
+      { component_type: "DataFlowEdge", name: "d0", source_node: { $component_ref: "start" }, source_output: "notesContextSlotBindings", destination_node: { $component_ref: "fed" }, destination_input: "notesContextSlotBindings" },
+    ] as never;
+    expect(contextConsumerSteps(fed)).toEqual([{ id: "fed", slots: ["notes"] }]);
+    // A component the definition's node list does not reference is not a consumer.
+    const unreferenced = flowOf([], [NOTES_SLOT]);
+    (unreferenced.$referenced_components as Record<string, unknown>)["loose"] = consumerStep("loose", []);
+    expect(contextConsumerSteps(unreferenced)).toEqual([]);
+  });
+
+  // red-first-pin: (f) the bound context reaches a consuming step with no list and one whose list names the read tool
+  it("(f) the bound context reaches a consuming step with no list and one whose list names the read tool", async () => {
+    const flow = flowOf(
+      [modelStep("not-a-consumer", []), consumerStep("no-list"), consumerStep("lists-the-read-tool", [CONTEXT_READ_TOOL, "made_up_records_list"])],
+      [NOTES_SLOT],
+    );
+    expect(contextConsumerSteps(flow)).toEqual([
+      { id: "lists-the-read-tool", slots: ["notes"] },
+      { id: "no-list", slots: ["notes"] },
+    ]);
+    const r = await contextStepFindings(MADE_UP, flow, (t) => CONTEXT_SERVED.has(t));
+    expect(r.steps).toBe(2);
+    expect(r.findings).toEqual([]);
+  }, 60_000);
+
+  // red-first-pin: (f) an empty list, a list of data tools and a publishing step cancel the bound context and are findings
+  it("(f) an empty list, a list of data tools and a publishing step cancel the bound context and are findings", async () => {
+    const flow = flowOf(
+      [consumerStep("empty-list", []), consumerStep("data-tools", ["made_up_records_list"]), consumerStep("publishing", ["made_up_post_publish"])],
+      [NOTES_SLOT],
+    );
+    const r = await contextStepFindings(MADE_UP, flow, (t) => CONTEXT_SERVED.has(t));
+    expect(r.steps).toBe(3);
+    expect(r.findings).toEqual(
+      ["data-tools", "empty-list", "publishing"].flatMap((step) =>
+        WAYS.map(
+          ({ way }) =>
+            `${MADE_UP}: ${FLOW_REL} ${step}: on the ${way} way the step's tool list leaves out ${CONTEXT_READ_TOOL}, so the context bound to notes does not reach the step`,
+        ),
+      ),
+    );
+  }, 60_000);
+
+  // red-first-pin: (f) a refused tool list, or a run that does not serve the read tool, cancels the bound context
+  it("(f) a refused tool list, or a run that does not serve the read tool, cancels the bound context", async () => {
+    const refused = await contextStepFindings(MADE_UP, flowOf([consumerStep("refused-list", ["Made Up Tool"])], [NOTES_SLOT]), (t) => CONTEXT_SERVED.has(t));
+    expect(refused.findings).toEqual([
+      `${MADE_UP}: ${FLOW_REL} refused-list: the run refuses the step's tool list (step_tool_declaration_invalid), so the context bound to notes does not reach it`,
+    ]);
+    const unserved = await contextStepFindings(MADE_UP, flowOf([consumerStep("no-list")], [NOTES_SLOT]), () => false);
+    expect(unserved.findings).toEqual([
+      `${MADE_UP}: ${FLOW_REL} no-list: the run's server does not serve ${CONTEXT_READ_TOOL}, so the context bound to notes does not reach the step`,
+    ]);
+  }, 60_000);
 });
 
 // --- the pinned fleet -------------------------------------------------------
@@ -1358,4 +1600,26 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     }
     expect(findings).toEqual([]);
   });
+
+  // red-first-pin: (f) the context bound to a slot reaches every model step of every pinned agent that consumes it
+  it("(f) the context bound to a slot reaches every model step of every pinned agent that consumes it", async () => {
+    const findings: string[] = [];
+    let steps = 0;
+    for (const { name, flow, served } of fleet.agents) {
+      const r = await contextStepFindings(name, flow, served);
+      findings.push(...r.findings);
+      steps += r.steps;
+    }
+    console.info(`[lifecycle-settings] (f) ${steps} model steps that consume a slot, ${WAYS.length} provider ways each`);
+    if (fleet.notRead.length === 0) expect(steps).toBeGreaterThan(0);
+    // Only the known cancellations (a defect): a new one fails.
+    expect(findings.filter((f) => !KNOWN_CONTEXT_CANCELLATIONS.some((e) => WAYS.some(({ way }) => isKnownCancellation(f, e, way))))).toEqual([]);
+    // Each known one is found on every way, once, when every pinned pack is read (and on none or all when its pack
+    // is absent): its fix fails until its entry is removed.
+    for (const entry of KNOWN_CONTEXT_CANCELLATIONS) {
+      const counts = WAYS.map(({ way }) => findings.filter((f) => isKnownCancellation(f, entry, way)).length);
+      if (fleet.notRead.length === 0) expect(counts, `${entry.step} / ${entry.slot}`).toEqual(WAYS.map(() => 1));
+      else expect([WAYS.map(() => 0), WAYS.map(() => 1)], `${entry.step} / ${entry.slot}`).toContainEqual(counts);
+    }
+  }, 600_000);
 });
