@@ -6,7 +6,13 @@ import { z } from "zod";
 import { RUN_START_REPLY_RULE } from "../run-status";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "../wayflow-url";
 
-export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny };
+export type ToolMeta = {
+  description: string;
+  inputSchema: z.ZodTypeAny;
+  /** What the registration states about acting outward (cinatra#6423): `"none"`
+   *  when the tool does not send, publish or write into an outside system. */
+  outward?: "none";
+};
 
 export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_compile": {
@@ -870,6 +876,8 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "or any install road. Only the author can withdraw; an administrator decides on an open proposal " +
       "instead. Review runs it already used stay counted.",
     inputSchema: z.object({ id: z.string().describe("agent_creation_request id.") }).strict(),
+    // It writes only this instance's own request row and its own registry tag.
+    outward: "none",
   },
   "agent_creation_request_decide": {
     description:
