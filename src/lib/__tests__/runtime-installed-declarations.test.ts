@@ -14,6 +14,9 @@ import path from "node:path";
 // made-up-extension-border-proof.test.ts; this file pins the rules.
 
 vi.mock("server-only", () => ({}));
+// Whether a reservation's package still has a live install row (a stale one is dropped).
+const { liveRowMock } = vi.hoisted(() => ({ liveRowMock: vi.fn<(pkg: string) => Promise<boolean>>(async () => true) }));
+vi.mock("@/lib/artifacts/artifact-extension-access", () => ({ hasLiveInstallRow: liveRowMock }));
 
 import {
   recordRuntimeInstalledDeclarations,
@@ -21,6 +24,7 @@ import {
   RuntimeInstalledClaimError,
   clearRuntimeInstalledDeclarationsForPackage,
   releaseRuntimeInstalledClaimsOnFailure,
+  releaseRuntimeInstalledClaimReservationsForPackage,
 } from "@/lib/runtime-installed-declarations";
 import { resolveExtensionRole } from "@/lib/extension-roles";
 import { resolveWebhook, buildWebhookHandler } from "@/lib/webhook-registry.server";
@@ -42,7 +46,11 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 afterEach(() => {
-  for (const pkg of [CONNECTOR, OTHER, ARTIFACT]) clearRuntimeInstalledDeclarationsForPackage(pkg);
+  for (const pkg of [CONNECTOR, OTHER, ARTIFACT]) {
+    clearRuntimeInstalledDeclarationsForPackage(pkg);
+    releaseRuntimeInstalledClaimReservationsForPackage(pkg);
+  }
+  liveRowMock.mockReset().mockResolvedValue(true);
 });
 
 /** A materialized package: its package.json and files, in a dir of its own. */
@@ -171,7 +179,10 @@ describe("a role claimed by a run-time install: one claimant", () => {
 
 describe("two installs in flight that claim the same role or stream slug", () => {
   const THIRD = `${SCOPE}/cindral-connector`;
-  afterEach(() => clearRuntimeInstalledDeclarationsForPackage(THIRD));
+  afterEach(() => {
+    clearRuntimeInstalledDeclarationsForPackage(THIRD);
+    releaseRuntimeInstalledClaimReservationsForPackage(THIRD);
+  });
 
   it("exactly one passes the check; the other is refused while the first is in flight or finalized", async () => {
     const claims = { roles: ["race-keeper"], streams: { streams: [{ streamSlug: "race-feed", label: "Race", handler: "./streams/feed.mjs", factory: "createFeed" }] } };
@@ -210,6 +221,61 @@ describe("two installs in flight that claim the same role or stream slug", () =>
     await expect(
       enforceRuntimeInstalledClaimsInertly({}, { storeDir: c, packageName: THIRD, isLiveDigest: () => true }),
     ).rejects.toThrow(`role "relay-keeper" claimed by BOTH ${OTHER} and ${THIRD}`);
+  });
+});
+
+describe("a finalized install keeps its claim across its own activation teardown", () => {
+  // The capability teardown (extension-capability-teardown.ts) calls this slot; every
+  // activation, hot update and metadata-only update fires it before the loader records.
+  const teardown = (pkg: string) =>
+    (globalThis as unknown as Record<symbol, (p: string) => unknown>)[
+      Symbol.for("@cinatra-ai/host:runtime-installed-declarations-teardown/v1")
+    ]!(pkg);
+  const install = (storeDir: string, packageName: string) =>
+    releaseRuntimeInstalledClaimsOnFailure(
+      packageName,
+      enforceRuntimeInstalledClaimsInertly({}, { storeDir, packageName, isLiveDigest: () => true }).then(() => ({ installed: true })),
+    );
+
+  it("a claimant during the activation of a fresh install loses; the original keeps the claim", async () => {
+    const claims = { roles: ["act-keeper"], streams: { streams: [{ streamSlug: "act-feed", label: "Act", handler: "./streams/feed.mjs", factory: "createFeed" }] } };
+    const a = await storeDir("act-a", connectorManifest(CONNECTOR, claims), { "streams/feed.mjs": STREAM_MODULE });
+    const c = await storeDir("act-c", connectorManifest(OTHER, claims), { "streams/feed.mjs": STREAM_MODULE });
+    await install(a, CONNECTOR); // finalized
+    teardown(CONNECTOR); // the activation's teardown, before the loader records
+    await expect(enforceRuntimeInstalledClaimsInertly({}, { storeDir: c, packageName: OTHER, isLiveDigest: () => true })).rejects.toThrow(
+      `role "act-keeper" claimed by BOTH ${CONNECTOR} and ${OTHER}`,
+    );
+    // The loader then records A's declarations: the role and the stream are A's.
+    const recorded = await recordRuntimeInstalledDeclarations({ packageName: CONNECTOR, kind: "connector", storeDir: a, source: "loader" });
+    expect(recorded.refused).toEqual([]);
+    expect(resolveExtensionRole(role("act-keeper"))).toBe(CONNECTOR);
+    expect(resolveStream("act-feed")?.packageName).toBe(CONNECTOR);
+  });
+
+  it("a claimant during a hot update, or the update of a kind nothing activates, loses; the original keeps the claim", async () => {
+    const claims = { roles: ["upd-keeper"] };
+    const a1 = await storeDir("upd-a1", connectorManifest(CONNECTOR, claims));
+    const a2 = await storeDir("upd-a2", connectorManifest(CONNECTOR, claims));
+    const c = await storeDir("upd-c", connectorManifest(OTHER, claims));
+    await install(a1, CONNECTOR);
+    await recordRuntimeInstalledDeclarations({ packageName: CONNECTOR, kind: "connector", storeDir: a1, source: "loader" });
+    await install(a2, CONNECTOR); // the update passes its own check
+    teardown(CONNECTOR); // the update's teardown; for an agent or skill nothing records again
+    await expect(enforceRuntimeInstalledClaimsInertly({}, { storeDir: c, packageName: OTHER, isLiveDigest: () => true })).rejects.toThrow(
+      `role "upd-keeper" claimed by BOTH ${CONNECTOR} and ${OTHER}`,
+    );
+    await expect(install(a2, CONNECTOR)).resolves.toEqual({ installed: true });
+  });
+
+  it("once the original's install row is gone (uninstalled), its claim is free", async () => {
+    const claims = { roles: ["gone-keeper"] };
+    const a = await storeDir("gone-a", connectorManifest(CONNECTOR, claims));
+    const c = await storeDir("gone-c", connectorManifest(OTHER, claims));
+    await install(a, CONNECTOR);
+    teardown(CONNECTOR);
+    liveRowMock.mockImplementation(async (pkg: string) => pkg !== CONNECTOR);
+    await expect(install(c, OTHER)).resolves.toEqual({ installed: true });
   });
 });
 

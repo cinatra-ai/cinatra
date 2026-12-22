@@ -88,9 +88,12 @@ export type RuntimeInstalledDeclarations = {
   /** CLAIM RESERVATIONS: "role:<role>" / "stream:<slug>" -> the package whose install
    *  passed the one-claimant check. Taken by the install road's check in the same tick
    *  as the check itself, so two installs in flight cannot both pass with one claim;
-   *  given back when that install does not finalize (`releaseRuntimeInstalledClaimsOnFailure`)
-   *  and by the teardown. A finalized install keeps its reservation: it is that
-   *  install's claim even for a kind whose declarations nothing activates. */
+   *  given back when that install does not finalize (`releaseRuntimeInstalledClaimsOnFailure`).
+   *  A finalized install keeps its reservation: it is that install's claim even for a
+   *  kind whose declarations nothing activates, and it stays across the capability
+   *  teardown, which every activation and update fires before the loader records
+   *  again. A reservation of a package that no longer has a live install row
+   *  (uninstalled, archived, purged) is stale: the next check that meets it drops it. */
   readonly reserved: Map<string, string>;
 };
 const HOLDER_KEY = Symbol.for("@cinatra-ai/host:runtime-installed-declarations/v1");
@@ -139,17 +142,29 @@ function clearRecordedDeclarations(packageName: string): {
   return removed;
 }
 
-/** Remove everything a package declared and reserved (the teardown of every retire
- *  path); returns the roles, hook scopes and stream slugs removed. */
+/** Remove what a package declared — its roles, webhooks and streams stop
+ *  resolving (the capability teardown of every activation, update and retire
+ *  path). Its claim reservations stay: see `reserved`. Returns what was removed. */
 export function clearRuntimeInstalledDeclarationsForPackage(packageName: string): {
   roles: string[];
   webhooks: string[];
   streams: string[];
 } {
-  const d = runtimeInstalledDeclarations();
-  for (const [key, holder] of d.reserved) if (holder === packageName) d.reserved.delete(key);
-  pendingReservations.delete(packageName);
   return clearRecordedDeclarations(packageName);
+}
+
+/** Give back every claim reservation of a package (its install is gone). */
+export function releaseRuntimeInstalledClaimReservationsForPackage(packageName: string): string[] {
+  const d = runtimeInstalledDeclarations();
+  const released: string[] = [];
+  for (const [key, holder] of [...d.reserved]) {
+    if (holder === packageName) {
+      d.reserved.delete(key);
+      released.push(key);
+    }
+  }
+  pendingReservations.delete(packageName);
+  return released;
 }
 (globalThis as unknown as GlobalSlots)[TEARDOWN_KEY] = clearRuntimeInstalledDeclarationsForPackage;
 
@@ -477,6 +492,19 @@ export async function enforceRuntimeInstalledClaimsInertly(
   input: { storeDir: string; packageName: string; isLiveDigest: () => boolean },
 ): Promise<void> {
   const claims = await readClaims(input.storeDir);
+  // A reservation this install meets whose package no longer has a live install
+  // row (uninstalled, archived, purged) is stale and is dropped first.
+  const d0 = runtimeInstalledDeclarations();
+  const { keys: wanted } = claimCheckOf(claims, input.packageName);
+  const holders = new Set(
+    wanted.map((k) => d0.reserved.get(k)).filter((h): h is string => h !== undefined && h !== input.packageName),
+  );
+  if (holders.size > 0) {
+    const { hasLiveInstallRow } = await import("@/lib/artifacts/artifact-extension-access");
+    for (const holder of holders) {
+      if (!(await hasLiveInstallRow(holder))) releaseRuntimeInstalledClaimReservationsForPackage(holder);
+    }
+  }
   // Check and reserve in ONE synchronous step, so two installs in flight that
   // claim the same role or stream slug cannot both pass.
   const { problems, keys } = claimCheckOf(claims, input.packageName);
