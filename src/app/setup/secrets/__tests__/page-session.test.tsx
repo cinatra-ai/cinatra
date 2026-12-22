@@ -1,15 +1,20 @@
 /**
  * The Secrets page asks for an administrator, by the save action's own rule,
  * before it reads a setting itself, and its key field is always blank. The layout's step list is not part of it.
+ *
+ * cinatra#5500: the settings are read through the connection-service setup
+ * provider, so "reads no setting" means the provider is neither resolved nor
+ * asked to describe the step.
  */
+// Before the fix the page reads the old host reader, which no test wires:
+// red-first-expect: The nango-system capability surface is not registered
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
 
 const requireActorContext = vi.fn();
-const getNangoStatus = vi.fn();
-const getNangoSettings = vi.fn();
-const getNangoSettingsEnvManaged = vi.fn();
+const getConnectionServiceSetupProvider = vi.fn();
+const describeSetup = vi.fn();
 
 vi.mock("next/navigation", () => ({
   redirect: (url: string) => {
@@ -28,17 +33,15 @@ vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", () => ({
 vi.mock("@/lib/connector-access-resolver", () => ({
   resolveConnectorCanonicalAccessSync: () => ({ status: "absent" }),
 }));
-vi.mock("@/app/campaigns/actions", () => ({
-  saveNangoConnectionAction: vi.fn(),
+vi.mock("../actions", () => ({
+  saveConnectionServiceSetupAction: vi.fn(),
 }));
 vi.mock("@/lib/setup-wizard", () => ({
   getSetupWizardSteps: vi.fn().mockResolvedValue([]),
   getFirstIncompleteStep: vi.fn().mockReturnValue(null),
 }));
-vi.mock("@/lib/nango-system", () => ({
-  getNangoStatus: () => getNangoStatus(),
-  getNangoSettings: () => getNangoSettings(),
-  getNangoSettingsEnvManaged: () => getNangoSettingsEnvManaged(),
+vi.mock("@/lib/connection-service-setup", () => ({
+  getConnectionServiceSetupProvider: () => getConnectionServiceSetupProvider(),
 }));
 
 const stay = { searchParams: Promise.resolve({ stay: "1" }) };
@@ -46,16 +49,27 @@ const stay = { searchParams: Promise.resolve({ stay: "1" }) };
 beforeEach(() => {
   vi.clearAllMocks();
   requireActorContext.mockResolvedValue({ platformRole: "platform_admin" });
-  getNangoStatus.mockReturnValue({ status: "connected", detail: "" });
-  getNangoSettingsEnvManaged.mockReturnValue({ secretKey: false, serverUrl: false });
-  getNangoSettings.mockReturnValue({ secretKey: "value-on-file", serverUrl: "https://example.test" });
+  describeSetup.mockResolvedValue({
+    connected: true,
+    description: "Point this instance at the connection service it should use.",
+    fields: [
+      {
+        name: "secretKey",
+        label: "Secret key",
+        kind: "secret",
+        required: false,
+        help: "Leave blank to keep the current saved key.",
+      },
+      { name: "serverUrl", label: "Server URL", kind: "url", required: false, value: "https://example.test" },
+    ],
+  });
+  getConnectionServiceSetupProvider.mockReturnValue({ describe: describeSetup, save: vi.fn() });
 });
 
 describe("SetupSecretsPage — administrator and key field", () => {
   const pageReadsNoSetting = () => {
-    expect(getNangoStatus).not.toHaveBeenCalled();
-    expect(getNangoSettings).not.toHaveBeenCalled();
-    expect(getNangoSettingsEnvManaged).not.toHaveBeenCalled();
+    expect(getConnectionServiceSetupProvider).not.toHaveBeenCalled();
+    expect(describeSetup).not.toHaveBeenCalled();
   };
 
   it("sends a caller without a session to sign in, and the page reads no setting", async () => {
@@ -100,7 +114,6 @@ describe("SetupSecretsPage — administrator and key field", () => {
   it("renders the key field blank when a key is on file, and says that blank keeps it", async () => {
     const { default: SetupSecretsPage } = await import("../page");
     const html = renderToStaticMarkup((await SetupSecretsPage(stay)) as ReactElement);
-    expect(html).not.toContain("value-on-file");
     const field = html.match(/<input[^>]*name="secretKey"[^>]*>/)?.[0];
     expect(field).toBeDefined();
     expect(field?.match(/\svalue="([^"]*)"/)?.[1] ?? "").toBe("");
