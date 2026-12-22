@@ -26,8 +26,12 @@
  *     entry's `id` (`<agent package>:<step>`), `kind` and `midRunHitl`.
  *   - THE FLOWS: `cinatra/oas.json` of every pinned pack whose `package.json`
  *     says `cinatra.kind` "agent".
- *   - A PUBLISHING AGENT: an agent whose flow file holds, at any depth, a node
- *     that declares `metadata.cinatra.publishes: true` (the JSON boolean).
+ *   - A PUBLISHING AGENT: an agent whose flow has a node that declares
+ *     `metadata.cinatra.publishes: true` (the JSON boolean). The nodes are the
+ *     flow's `nodes` list, inline or by `$component_ref` resolved in the
+ *     `$referenced_components` of the flow or of a flow around it, and the
+ *     nodes of each flow a node embeds (`subflow`). Metadata elsewhere in the
+ *     file (on the flow itself, in example data) is not read.
  *   - A STEP IN USE: a binding is in use when any pinned agent's flow holds,
  *     as a text value anywhere in the file, the binding's id, the kind's name
  *     or one of the kind's bare aliases.
@@ -44,9 +48,12 @@
  * publish, is not judged here.
  *
  * STATED LIMITS (this stage).
+ *   - The bare aliases are read where the table writes them as a property
+ *     `bareAliases` with a plain name; an entry that writes that property
+ *     under a computed name is read without aliases (deliberate disguise).
  *   - Only core's step-screen kind table is read; another table, and a kind
  *     a pack installed at run time declares, are not.
- *   - An agent publishes here only when its own flow file declares
+ *   - An agent publishes here only when a node of its own flow declares
  *     `publishes: true`. A step that acts outward without it is the outward
  *     tool publishing step check's finding (outward-tool-publishing-step-gate.mjs).
  *   - A binding of an agent that is not pinned is not judged.
@@ -73,7 +80,9 @@
  * finding (the kind is what core must drop). On a pull request's run the list is
  * compared with the base's copy through the floor base guard
  * (scripts/audit/lib/floor-base-guard.mjs, own variable CONFIRM_STEP_KIND_BASE):
- * an item the base does not hold is growth and fails. The list may only shrink.
+ * an item the base does not hold is growth and fails, and so is an entry of
+ * the base removed while core's table still has its key. The list may only
+ * shrink, and only with the key.
  *
  * WHERE IT RUNS. In the root vitest suite (`pnpm test:root`) through its test
  * of record scripts/audit/__tests__/confirm-step-kind-gate.test.mjs, and on
@@ -165,12 +174,36 @@ function collectStrings(value, into) {
   return into;
 }
 
-/** Whether a JSON value holds, at any depth, a node that declares `metadata.cinatra.publishes: true`. */
-export function declaresPublishing(value) {
-  if (Array.isArray(value)) return value.some(declaresPublishing);
-  if (!isPlainObject(value)) return false;
-  if (isPlainObject(value.metadata) && isPlainObject(value.metadata.cinatra) && value.metadata.cinatra.publishes === true) return true;
-  return Object.values(value).some(declaresPublishing);
+const isFlow = (v) => isPlainObject(v) && v.component_type === "Flow";
+
+/**
+ * Whether a flow has a publishing step: a node of the flow that declares
+ * `metadata.cinatra.publishes: true` (the JSON boolean). The nodes are the
+ * flow's `nodes` list, each inline or a `$component_ref` resolved in the
+ * `$referenced_components` of the flow or of a flow around it, as the run
+ * resolves them. A node that embeds a flow (`subflow`, inline or by
+ * reference) is followed into it. Metadata anywhere else (on the flow itself,
+ * in example data, in an unlisted component) is not a node and is not read.
+ */
+export function declaresPublishing(flow, scopes = [], seen = new Set()) {
+  if (!isFlow(flow) || seen.has(flow)) return false;
+  seen.add(flow);
+  const here = isPlainObject(flow.$referenced_components) ? [flow.$referenced_components, ...scopes] : scopes;
+  const resolve = (v) => {
+    if (!isPlainObject(v)) return null;
+    const ref = v.$component_ref;
+    if (typeof ref !== "string") return v;
+    const scope = here.find((s) => Object.prototype.hasOwnProperty.call(s, ref));
+    return scope && isPlainObject(scope[ref]) ? scope[ref] : null;
+  };
+  for (const entry of Array.isArray(flow.nodes) ? flow.nodes : []) {
+    const node = resolve(entry);
+    if (!node) continue;
+    if (isPlainObject(node.metadata) && isPlainObject(node.metadata.cinatra) && node.metadata.cinatra.publishes === true) return true;
+    const sub = resolve(node.subflow);
+    if (sub && declaresPublishing(sub, here, seen)) return true;
+  }
+  return false;
 }
 
 function requiredNames(root) {
@@ -257,6 +290,19 @@ export function listGrowth(base, head) {
   return head.items.filter((i) => !was.has(i)).map((i) => `${i} (the base does not hold it)`);
 }
 
+/**
+ * The base comparison of the list: its growth, and each entry of the base
+ * that the head removed while core's table (`kinds`, a Set) still has the key.
+ * A recorded kind leaves the list only with the key.
+ */
+export function listChange(kinds) {
+  return (base, head) => {
+    const now = new Set(head.items);
+    const early = (base?.items ?? []).filter((i) => !now.has(i) && kinds.has(i)).map((i) => `${i} (removed from the list while core's table still has the key)`);
+    return [...listGrowth(base, head), ...early];
+  };
+}
+
 /** Run the check. Returns `{ ok, lines, counts, found, notRead }`; never throws for a finding. */
 export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const lines = [];
@@ -275,7 +321,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const { found, notRead, counts, table } = scanned;
   let ok = true;
 
-  const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: list, parse: parseList, grown: listGrowth, repoRoot, env });
+  const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: list, parse: parseList, grown: listChange(new Set(table.keys())), repoRoot, env });
   let guardOk = guard.ok;
   if (!guard.ok && guard.status === "unreadable" && guard.ref) {
     const notOnBase = (path) => {

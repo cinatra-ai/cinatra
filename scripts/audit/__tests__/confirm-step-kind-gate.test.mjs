@@ -177,6 +177,16 @@ describe("a kind that is fine passes", () => {
     expect(quiet.ok, text(quiet)).toBe(true);
   }, 120_000);
 
+  it("publishes: true that is not on a node of the flow does not make a publishing agent (the flow itself, example data, an unlisted component)", async () => {
+    const oas = flow([askStep("@example-org/other:x")]);
+    oas.metadata = { cinatra: { publishes: true } };
+    oas.$referenced_components.ask.examples = [{ metadata: { cinatra: { publishes: true } } }];
+    oas.$referenced_components.unlisted = sendStep();
+    const r = await check(makeRoot({ packs: { "post-agent": { cinatra: { kind: "agent", fieldRenderers: [bind(`${POST}:confirm`, "confirm-post", true)] }, oas } } }));
+    expect(r.ok, text(r)).toBe(true);
+    expect([...r.found.keys()]).toEqual([]);
+  }, 120_000);
+
   it("a binding of an agent that is not pinned is not judged", async () => {
     const r = await check(makeRoot({ packs: { "post-artifacts": { cinatra: { kind: "artifact", fieldRenderers: [bind("@example-org/gone-agent:confirm", "confirm-post", true)] } } } }));
     expect(r.ok, text(r)).toBe(true);
@@ -238,6 +248,21 @@ describe("the recorded list", () => {
     const missing = await check(makeRoot({ packs, absent: ["post-agent"], required: ["post-agent"] }));
     expect(missing.ok).toBe(false);
     expect(text(missing)).toContain("is pinned by cinatra-required-extensions.lock.json and is not checked out");
+  }, 120_000);
+
+  it("on a pull request's run, an entry removed while core's table still has the key fails; removed with the key, it passes", async () => {
+    const base = { [LIST]: { note: "base", findings: [{ item: "confirm-post", issue: "cinatra#1" }] }, "scripts/audit/confirm-step-kind-gate.mjs": "// base\n", ".gitignore": "extensions/\n" };
+    for (const [kinds, ok] of [[[["confirm-post"], ["value-pick"]], false], [[["value-pick"]], true]]) {
+      const { root, cleanup } = makeFloorRepo({ base, head: { [LIST]: { note: "head", findings: [] } } });
+      try {
+        makeRoot({ kinds, packs: { "post-agent": agent([sendStep()]) }, root });
+        const r = await check(root, { ...envWithoutBase(), ...PULL_REQUEST_RUN });
+        expect(r.ok, text(r)).toBe(ok);
+        if (!ok) expect(text(r)).toContain("confirm-post (removed from the list while core's table still has the key)");
+      } finally {
+        cleanup();
+      }
+    }
   }, 120_000);
 
   it("on a pull request's run, a list that grew against the base fails", async () => {
