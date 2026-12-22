@@ -56,12 +56,15 @@ const STAGED = {
   // and its scope chips) are no longer declared.
   // Re-copied verbatim again at version 0.14.0 (design@104eaf3c, cinatra#4476): section XI draws
   // the Lifecycle operations page; nine surfaces are added and none is changed or removed.
+  // Re-copied verbatim again at version 0.15.0 (the design system's re-verification
+  // notice for the 2026-12-22 drift): the embedded webfonts and the brand gold changed
+  // the drawing's bytes, so only the embedded contentHash moves. No surface changes.
   // Unpinned because only one of its surfaces is in scope for that adoption; it
   // joins the pin gate when every surface of the drawing has a driver.
   "app-artifacts.json": {
     spec: "specs/app-artifacts.html",
-    manifestSha256: "37c230220c838855fcc25e17392ca42af0cb7bd6b6b65d7cf1bb4cfe7629d05b",
-    contentHash: "sha256:c4aac5f31aa873714c63891d69ecd41d3b92e387a8b5161798390d7840ddd9b3",
+    manifestSha256: "fe7f72d9069061e4f31c0f07a7300fdd5e9f9158e30c453af8d9df3e79bcd8f7",
+    contentHash: "sha256:1029daa6d1568bc08fa1494d3da8915ffebd4a1fe44a9543adc0e41ec3505dce",
   },
   // The lifecycle-cards drawing, staged by cinatra#3156 (the suggestion-chip wave).
   // Re-copied verbatim at design@f77ea323 (cinatra#3978): the copy carries the
@@ -116,10 +119,16 @@ const STAGED = {
   // CMS page display draws the changed excerpts and Open in the CMS with no frame of the page
   // (no surface of that display changes). The copy also carries the cms-fields-display surface
   // the drawing gained at design#267; no wave drives it.
+  // Re-copied verbatim at version 0.36.0 (the design system's re-verification notice
+  // for the 2026-12-22 drift): version 0.35.0 removes the three email gate fields the
+  // product no longer draws (email-gate-sender-field, email-gate-drafts-review-field,
+  // email-gate-recipients-review-field), and version 0.36.0 adds run-step-failed-skipped
+  // (a step that failed and was skipped). No other surface changes, and no wave or
+  // driver names any of those four surfaces.
   "app-artifact-review.json": {
     spec: "specs/app-artifact-review.html",
-    manifestSha256: "25ae9112d640de1b3a083e7cf81789e6c334d330643c33529775a9d1eb55add1",
-    contentHash: "sha256:c4366e50ec362c3fef1984ed87c43b068900378eb2a635a454dc247a2cd88850",
+    manifestSha256: "b82f0c7a8e6d7aa3fddd7ec185a09f697b662294ab7d58ea88c181ba6616bf59",
+    contentHash: "sha256:1052a97a94811ebc116e78f2700a3d37f90870402d0acda2a8eb84636cb35192",
   },
   // The drawings of the default pack (cinatra#4728, cinatra#5614). The design
   // system draws the default theme as the pack `shadcn-neutral`, the theme the
@@ -176,11 +185,13 @@ const STAGED = {
     manifestSha256: "48b48b94c1c35bbcf3db284cfe3d46d0c42421680f8f76f0dd5590638c105b53",
     contentHash: "sha256:a36c4fffa13d1da7ef413c4a58e8f16771e9e7aff27649d10477aafa2f5d3e3a",
   },
+  // Re-copied verbatim at version 0.36.0 with its retro drawing: it adds
+  // run-step-failed-skipped and changes no other surface.
   "shadcn-neutral/app-artifact-review.json": {
     spec: "specs/shadcn-neutral/app-artifact-review.html",
     pack: "shadcn-neutral",
-    manifestSha256: "160c7e341c0e457143e4457d64daca892f10810645116b75ea656b47c0f10424",
-    contentHash: "sha256:c8e0e14d643c297bb8875971aa13fc608471b662c9aff57978762fcfef94bc99",
+    manifestSha256: "3ace20cc77dfd9e5387e81d72a6367ad1e597d73363bb2c8926c45a7ff1df1fa",
+    contentHash: "sha256:5171899540273f2a34104a491fbe08dabc2917c18a4ebd05663a11299db7b5ed",
   },
 };
 
