@@ -106,39 +106,6 @@ export async function POST(
     return NextResponse.json({ error: message }, { status: 502 });
   }
 
-  // cinatra#6310: this proxy hands a call to another agent in the flow runtime
-  // and runs no tool boundary of its own; the other agent's calls are not proven
-  // to come back on the calling run's frame. So a run of the private test install
-  // of a proposal may not call another agent through it. The calling run is the
-  // one its context id resolves to (the header the flow runtime sends); a context
-  // id that cannot be read refuses (fail-closed).
-  const contextId = req.headers.get("x-cinatra-a2a-context-id");
-  if (contextId) {
-    let refused = true;
-    try {
-      const { readAgentRunByContextId } = await import("@cinatra-ai/agents");
-      const run = await readAgentRunByContextId(contextId);
-      if (!run) {
-        refused = false;
-      } else {
-        const { runIsProposalTestInstall } = await import("@/lib/extension-trust-config");
-        refused = await runIsProposalTestInstall(run.id);
-      }
-    } catch {
-      refused = true;
-    }
-    if (refused) {
-      return NextResponse.json(
-        {
-          error:
-            "This agent is a proposal installed only for a test, so it may not call another agent; a test run calls only its own steps.",
-          code: "proposal_test_install_refused",
-        },
-        { status: 403 },
-      );
-    }
-  }
-
   // Content-Length precheck returns 413 before allocating. Reject honest
   // oversize clients (and negative-Content-Length oddities) upfront.
   const contentLengthHeader = req.headers.get("content-length");
@@ -186,6 +153,41 @@ export async function POST(
     throw err;
   } finally {
     if (inboundTimer !== undefined) clearTimeout(inboundTimer);
+  }
+
+  // cinatra#6310: this proxy hands a call to another agent in the flow runtime
+  // and runs no tool boundary of its own; the other agent's calls are not proven
+  // to come back on the calling run's frame. So a run of the private test install
+  // of a proposal may not call another agent through it. The flow runtime sends
+  // the calling task's context id on every call it makes here (beside the bridge
+  // token); the calling run is the run that context id resolves to. A call that
+  // carries no context id, or one that resolves to no run or cannot be read, is
+  // refused too (fail-closed): the proxy cannot tell which run calls.
+  {
+    const contextId = req.headers.get("x-cinatra-a2a-context-id");
+    let refusal: string | null = null;
+    if (!contextId) {
+      refusal = "The calling run could not be established: the call carries no context id.";
+    } else {
+      try {
+        const { readAgentRunByContextId } = await import("@cinatra-ai/agents");
+        const run = await readAgentRunByContextId(contextId);
+        if (!run) {
+          refusal = "The calling run could not be established: the context id names no run.";
+        } else {
+          const { runIsProposalTestInstall } = await import("@/lib/extension-trust-config");
+          if (await runIsProposalTestInstall(run.id)) {
+            refusal =
+              "This agent is a proposal installed only for a test, so it may not call another agent; a test run calls only its own steps.";
+          }
+        }
+      } catch {
+        refusal = "The calling run could not be established: its context id could not be read.";
+      }
+    }
+    if (refusal) {
+      return NextResponse.json({ error: refusal, code: "proposal_test_install_refused" }, { status: 403 });
+    }
   }
 
   // Forward an allowlisted set of

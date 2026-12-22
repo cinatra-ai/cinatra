@@ -5,8 +5,10 @@
  * not proven to come back on the calling run's frame: a run of the test install
  * may not call another agent through it. The calling run is the one its context
  * id resolves to; such a call is refused with a plain sentence before anything
- * is forwarded. A call of any other run, and one without a context id, is
- * forwarded as before; a context id that cannot be read refuses.
+ * is forwarded. The flow runtime sends the calling task's context id on every
+ * call it makes here, so a call with the bridge token but without a readable
+ * context id (none, one naming no run, one that cannot be read) is refused too;
+ * a call of any other run is forwarded as before.
  *
  * The real route; the upstream fetch, the run lookup by context id and the run
  * reading of the test install are test doubles.
@@ -79,11 +81,13 @@ describe("the A2A proxy in a run of a private test install (cinatra#6310)", () =
     expect(h.undiciFetch).toHaveBeenCalledTimes(1);
   });
 
-  it("forwards a call without a context id, or whose context id names no run", async () => {
-    expect((await POST(post(), ctx)).status).toBe(200);
+  it("refuses a bridge-token call without a context id, or whose context id names no run", async () => {
+    const without = await POST(post(), ctx);
+    expect(without.status).toBe(403);
+    expect(await without.json()).toMatchObject({ code: "proposal_test_install_refused", error: expect.stringMatching(/no context id/) });
     h.readAgentRunByContextId.mockResolvedValue(null);
-    expect((await POST(post({ "x-cinatra-a2a-context-id": "ctx-none" }), ctx)).status).toBe(200);
-    expect(h.undiciFetch).toHaveBeenCalledTimes(2);
+    expect((await POST(post({ "x-cinatra-a2a-context-id": "ctx-none" }), ctx)).status).toBe(403);
+    expect(h.undiciFetch).not.toHaveBeenCalled();
     expect(h.runIsProposalTestInstall).not.toHaveBeenCalled();
   });
 });
