@@ -18,10 +18,6 @@
       "issue": "cinatra#6431"
     },
     {
-      "item": "@cinatra-ai/blog-image-prompt-agent: cinatra/oas.json generate",
-      "issue": "cinatra#6431"
-    },
-    {
       "item": "@cinatra-ai/blog-linkedin-publish-agent: cinatra/oas.json publish",
       "issue": "cinatra#6431"
     },
