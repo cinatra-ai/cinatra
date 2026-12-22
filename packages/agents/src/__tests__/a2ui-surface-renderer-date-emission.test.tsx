@@ -13,6 +13,7 @@
 // red-first-expect: This view could not be rendered
 import { createElement, type ComponentType } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { A2UI_BASIC_CATALOG_ID } from "@cinatra-ai/agent-ui-protocol";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type * as Renderer from "../a2ui-surface-renderer";
 
@@ -39,13 +40,13 @@ async function load(): Promise<Partial<typeof Renderer>> {
 
 type Any = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const SID = "run-7:form";
-const frame = (kind: string, body: Any): Any => ({ kind, surfaceId: SID, message: { version: "v0.9", [kind]: { surfaceId: SID, ...body } } });
+const frame = (kind: string, body: Any): Any => ({ kind, surfaceId: SID, message: { version: "1.0", [kind]: { surfaceId: SID, ...body } } });
 const framesOf = (day: Any = {}): Any[] => [
-  frame("createSurface", { catalogId: "cinatra-default" }),
+  frame("createSurface", { catalogId: A2UI_BASIC_CATALOG_ID }),
   frame("updateComponents", {
     components: [
       { id: "root", component: "Column", children: ["day", "go"] },
-      { id: "day", component: "DateTimeInput", label: "Quillet day", enableDate: true, value: { path: "/form/day" }, ...day },
+      { id: "day", component: "DateTimeInput", label: "Quillet day", enableDate: true, value: { "@path": "/form/day" }, ...day },
       { id: "go", component: "Button", child: "go-label", variant: "primary", action: { event: { name: "send", context: {} } } },
       { id: "go-label", component: "Text", text: "Send" },
     ],

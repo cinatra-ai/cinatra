@@ -221,19 +221,15 @@ export function judgeStep(product, flow, stepId) {
 }
 
 /**
- * Scan the pinned packs. Returns `{ found, notRead, counts }`; `found` maps each
- * item (`<package>: cinatra/oas.json <step> <tool>`) to its reason. `outwardNames`
- * (a Set of tool names) replaces core's outward set: the connector stage of the
- * check (outward-tool-publishing-step-connectors-gate.mjs) passes the tools the
- * pinned connectors state as outward.
+ * Call `visit(name, flow)` for the `cinatra/oas.json` of every pinned agent, read at its
+ * pinned commit. Returns `{ notRead, counts }`. The input step check of cinatra#6424
+ * (input-step-before-outward-step-gate.mjs) reads the pinned flows through it too.
  */
-export function scan(root, product, outwardNames) {
+export function forEachPinnedAgentFlow(root, visit) {
   if (!existsSync(join(root, "extensions"))) throw new ScannerError("no extensions/ tree: run `node scripts/ci/sync-dev-extensions.mjs --pinned` first");
-  const outward = outwardNames ?? readOutwardSet(root);
   const required = requiredNames(root);
-  const found = new Map();
   const notRead = [];
-  const counts = { outwardTools: outward.size, packsRead: 0, agentsRead: 0, agentsWithoutFlow: 0, toolsNamed: 0, outwardSteps: 0 };
+  const counts = { packsRead: 0, agentsRead: 0, agentsWithoutFlow: 0 };
   for (const { name, sha } of pinnedPacks(root)) {
     if (!existsSync(join(root, "extensions", name.slice(1)))) {
       if (required.has(name)) throw new ScannerError(`the pack ${name} is pinned by ${REQUIRED_LOCK} and is not checked out`);
@@ -252,16 +248,34 @@ export function scan(root, product, outwardNames) {
     }
     const flow = readPinnedJson(dir, sha, flowEntry, `${rel}/${FLOW_REL}`);
     counts.agentsRead += 1;
+    visit(name, flow);
+  }
+  return { notRead: notRead.sort(), counts };
+}
+
+/**
+ * Scan the pinned packs. Returns `{ found, notRead, counts }`; `found` maps each
+ * item (`<package>: cinatra/oas.json <step> <tool>`) to its reason. `outwardNames`
+ * (a Set of tool names) replaces core's outward set: the connector stage of the
+ * check (outward-tool-publishing-step-connectors-gate.mjs) passes the tools the
+ * pinned connectors state as outward.
+ */
+export function scan(root, product, outwardNames) {
+  const outward = outwardNames ?? readOutwardSet(root);
+  const found = new Map();
+  let toolsNamed = 0;
+  let outwardSteps = 0;
+  const { notRead, counts } = forEachPinnedAgentFlow(root, (name, flow) => {
     const { tools } = namedTools(product, flow);
-    counts.toolsNamed += tools.length;
+    toolsNamed += tools.length;
     for (const t of tools) {
       if (!outward.has(t.tool)) continue;
-      counts.outwardSteps += 1;
+      outwardSteps += 1;
       const why = judgeStep(product, flow, t.stepId);
       if (why !== null) found.set(`${name}: ${FLOW_REL} ${t.stepId} ${t.tool}`, `${t.kind} step names an outward tool: ${why}`);
     }
-  }
-  return { found, notRead: notRead.sort(), counts };
+  });
+  return { found, notRead, counts: { ...counts, outwardTools: outward.size, toolsNamed, outwardSteps } };
 }
 
 /** Parse the recorded list: `findings`, a sorted array of distinct `{ item, issue }`. Throws otherwise. */

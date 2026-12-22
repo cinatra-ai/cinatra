@@ -36,6 +36,14 @@ const ports = vi.hoisted(() => ({
   clientsReleased: 0,
   selected: [] as { id: string }[],
   repairNow: new Map<string, unknown[]>(),
+  // cinatra#6007: the repair's gate (null = none) and the reviewed run it names,
+  // read by the end of a repair whose requester lost access; and the decisions
+  // carried on an escalation.
+  gate: null as { runId: string } | null,
+  reviewed: null as { status: string; runBy: string | null } | null,
+  carried: [] as string[],
+  // People who are still members whatever `role` says (the requester's answer).
+  members: new Set<string>(),
 }));
 vi.mock("server-only", () => ({}));
 // cinatra#4312 — an escalation CASes the repair and, in ONE transaction, carries a
@@ -44,7 +52,7 @@ vi.mock("server-only", () => ({}));
 // lifecycle-c-w11-picture-regenerate-parks-run-3035.integration.test.ts) is inert.
 vi.mock("../lifecycle-repair-store", async (orig) => ({
   ...(await orig<typeof import("../lifecycle-repair-store")>()),
-  carryDeclaredReviewDecision: async () => null,
+  carryDeclaredReviewDecision: async (_tx: unknown, lineageId: string) => { ports.carried.push(lineageId); return null; },
 }));
 vi.mock("../db", () => ({
   // The claim of a Regenerate repair: a pooled client's advisory lock. A key in
@@ -81,6 +89,13 @@ vi.mock("../db", () => ({
         limit: async () => {
           const condition = ports.readConditions.at(-1) as Parameters<PgDialect["sqlToQuery"]>[0];
           const params = new PgDialect().sqlToQuery(condition).params;
+          const tableName = (table as Record<symbol, unknown> | null)?.[Symbol.for("drizzle:Name")];
+          // cinatra#6007: the gate of the repair and every read of the reviewed run it
+          // names, read when the requester lost access (the only gate read of such a case).
+          if (tableName === "artifact_review_gates" && ports.role === undefined) return ports.gate ? [ports.gate] : [];
+          if (tableName === "agent_runs" && ports.gate && params.includes(ports.gate.runId)) {
+            return ports.reviewed ? [ports.reviewed] : [];
+          }
           // The claimed re-read of ONE repair (lifecycle_repair, no order): the
           // selected row, or what `ports.repairNow` says it is now.
           if (!ordered && (table as Record<symbol, unknown> | null)?.[Symbol.for("drizzle:Name")] === "lifecycle_repair") {
@@ -151,7 +166,7 @@ vi.mock("../store", () => ({
   RunTransitionError: class extends Error {},
 }));
 vi.mock("@/lib/auth-session", () => ({
-  resolveOrgRoleForUser: vi.fn(async () => ports.role),
+  resolveOrgRoleForUser: vi.fn(async (_orgId: string, userId: string) => (ports.members.has(userId) ? "member" : ports.role)),
 }));
 vi.mock("@/lib/better-auth-db", () => ({
   readOrgsWithTeamsForUser: async () => [{ id: "repair-org", teams: [] }],
@@ -232,6 +247,7 @@ beforeEach(() => {
   ports.role = "member"; ports.createFailure = null;
   ports.run = null; ports.transitions = []; ports.transitionFailure = null; ports.raceTo = null; ports.clears = []; ports.events = [];
   ports.claims = new Set(); ports.claimEvents = []; ports.clientsReleased = 0; ports.selected = []; ports.repairNow = new Map();
+  ports.gate = null; ports.reviewed = null; ports.carried = []; ports.members = new Set();
   stepRoad.dispatches = true; segmentPlan.calls = []; segmentPlan.answer = null;
   segmentPorts.provenance = null; segmentPorts.oasPath = null;
   vi.clearAllMocks();
@@ -307,6 +323,75 @@ describe("input data cannot become repair authorization", () => {
     expect(result).toMatchObject({ escalated: 1, dispatched: 0 });
     expect(ports.created).toHaveLength(0); expect(ports.queued).not.toHaveBeenCalled();
     expect(ports.writes[0].values.status).toBe("escalated");
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it("cinatra#6007: a requester who lost access and started the reviewed run: that run is stopped, the repair ends owing no notice, and no decision is carried", async () => {
+    arrangeProducer({ custom: "retained" }); ports.role = undefined;
+    ports.gate = { runId: "run-reviewed" };
+    ports.reviewed = { status: "pending_approval", runBy: "human-origin" };
+    ports.run = { status: "pending_approval" };
+    const result = await dispatchPendingProducerRepairs();
+    expect(result).toMatchObject({ escalated: 1, dispatched: 0, failed: 0 });
+    expect(ports.created).toHaveLength(0); expect(ports.queued).not.toHaveBeenCalled();
+    expect(ports.transitions.map((t) => [t.runId, t.from, t.to])).toEqual([["run-reviewed", "pending_approval", "stopped"]]);
+    expect(ports.clears).toEqual(["run-reviewed"]);
+    expect(ports.events).toEqual(["transition pending_approval->stopped", "write escalated"]);
+    const escalation = ports.writes.at(-1)!.values;
+    expect(String(escalation.changeSummary)).toContain("its requester lost access");
+    expect(escalation.endedNotice).toEqual("none");
+    expect(ports.carried).toEqual([]);
+  });
+
+  // red-first-expect: expected undefined to deeply equal 'none'
+  it("cinatra#6007: a requester who lost access, on a reviewed run another person started: the run is not stopped and its decision is carried", async () => {
+    arrangeProducer({ custom: "retained" }); ports.role = undefined;
+    ports.gate = { runId: "run-reviewed" };
+    ports.reviewed = { status: "pending_approval", runBy: "another-member" };
+    ports.members.add("another-member");
+    ports.updateResults = [[{ lineageId: "lineage-current" }]];
+    const result = await dispatchPendingProducerRepairs();
+    expect(result).toMatchObject({ escalated: 1, dispatched: 0, failed: 0 });
+    expect(ports.transitions).toHaveLength(0);
+    expect(ports.writes.at(-1)!.values.endedNotice).toEqual("none");
+    expect(ports.carried).toEqual(["lineage-current"]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it("cinatra#6007: the reviewed run is found through the lineage root, not the repair's own gate", async () => {
+    arrangeProducer({ custom: "retained" }); ports.role = undefined;
+    ports.gate = { runId: "run-reviewed" };
+    ports.reviewed = { status: "pending_approval", runBy: "human-origin" };
+    ports.run = { status: "pending_approval" };
+    await dispatchPendingProducerRepairs();
+    const gateReads = ports.readConditions
+      .map((c) => new PgDialect().sqlToQuery(c as Parameters<PgDialect["sqlToQuery"]>[0]))
+      .filter((query) => query.sql.includes('"artifact_review_gates"') && !query.sql.includes("EXISTS"));
+    expect(gateReads.map((query) => query.params)).toEqual([["lineage-current", "repair-org"]]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it("cinatra#6007: an ordinary repair retried after a crash before its dispatch mark: its live run is stopped before the repair ends", async () => {
+    arrangeProducer({ custom: "retained" }); ports.role = undefined;
+    ports.reads[3] = [{ status: "queued" }];
+    ports.run = { status: "queued" };
+    const result = await dispatchPendingProducerRepairs();
+    expect(result).toMatchObject({ escalated: 1, dispatched: 0, failed: 0 });
+    expect(ports.transitions.map((t) => [t.runId, t.from, t.to])).toEqual([[repairRunId("repair-current"), "queued", "stopped"]]);
+    expect(ports.events).toEqual(["transition queued->stopped", "write escalated"]);
+    expect(ports.queued).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it("cinatra#6007: the requester and the reviewed run's other initiator both lost access: that run is stopped and no decision is carried", async () => {
+    arrangeProducer({ custom: "retained" }); ports.role = undefined;
+    ports.gate = { runId: "run-reviewed" };
+    ports.reviewed = { status: "pending_approval", runBy: "another-removed" };
+    ports.run = { status: "pending_approval" };
+    const result = await dispatchPendingProducerRepairs();
+    expect(result).toMatchObject({ escalated: 1, failed: 0 });
+    expect(ports.transitions.map((t) => [t.runId, t.from, t.to])).toEqual([["run-reviewed", "pending_approval", "stopped"]]);
+    expect(ports.carried).toEqual([]);
   });
 
   it("refuses missing originating human even if inherited input data names one", async () => {
@@ -790,7 +875,7 @@ describe("input data cannot become repair authorization", () => {
     expect(result).toMatchObject({ escalated: 1, dispatched: 0 });
     expect(segmentPlan.calls).toHaveLength(0);
     expect(ports.created).toHaveLength(0); expect(ports.queued).not.toHaveBeenCalled();
-    expect(String(ports.writes[0].values.changeSummary)).toContain("no longer a verified member");
+    expect(String(ports.writes[0].values.changeSummary)).toContain("its requester lost access");
   });
 
   // R117 root fix (cinatra#4264 B1b): a check that escalates a Regenerate BEFORE
@@ -830,7 +915,7 @@ describe("input data cannot become repair authorization", () => {
     ports.reads[0] = [pendingRepair({ regenerateNodeId: "write_draft" })];
     ports.reads[3] = [{ status: "queued" }];
     const result = await dispatchPendingProducerRepairs();
-    expectStoppedThenEscalated(result, "queued", "no longer a verified member");
+    expectStoppedThenEscalated(result, "queued", "its requester lost access");
     expect(ports.queued).toHaveBeenCalledOnce(); // the first pass's failed call only
     expect(segmentPlan.calls).toHaveLength(1);
   });

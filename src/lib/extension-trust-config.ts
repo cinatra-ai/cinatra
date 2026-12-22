@@ -62,8 +62,12 @@ export function trustedActivationHosts(): string[] {
   return host ? [host] : [];
 }
 
-/** What the install pipeline asks about the package it resolved (cinatra#6316). */
-export type InstanceLocalRegistryProbe = { packageName: string; version: string; integrity: string };
+/**
+ * What the install pipeline asks about the package it resolved (cinatra#6316):
+ * the registry it resolved the package from (cinatra#6400), or, when absent,
+ * the instance's own registry.
+ */
+export type InstanceLocalRegistryProbe = { packageName: string; version: string; integrity: string; registryUrl?: string };
 
 /** The instance's own local registry, as the trust check reads it (cinatra#6316). */
 export type InstanceLocalRegistry = { host: string; scope: string; publishedByThisInstance: boolean };
@@ -78,11 +82,17 @@ export type InstanceLocalRegistry = { host: string; scope: string; publishedByTh
  * whether THIS instance recorded publishing exactly these bytes (name, version
  * and the resolved sha512 SRI; `recordInstanceLocalPublish` below).
  *
+ * The registry asked about (cinatra#6400): the probe's `registryUrl`, the one
+ * the package was resolved from, when it is a registry the approved-versions
+ * rule covers (`isApprovedVersionsRegistry`: the own registry or the configured
+ * private destination); without one, the own registry.
+ *
  * Install-time only, NOT boot-safe: it reads the instance identity and the
  * publish record. Fail-closed → `null` (no local registry): the deployment
  * registry config cannot be read (the marketplace host could not be told
- * apart), the local host IS the marketplace host, no identity, no namespace,
- * the first-party scope, or any failure. Never a hard-coded host.
+ * apart), the registry is not one the rule covers (the marketplace's host
+ * included), no identity, no namespace, the first-party scope, or any failure.
+ * Never a hard-coded host.
  */
 export async function instanceLocalRegistry(
   probe: InstanceLocalRegistryProbe,
@@ -93,8 +103,9 @@ export async function instanceLocalRegistry(
     const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
     const { readInstanceIdentity } = await import("@/lib/instance-identity-store");
     const { FIRST_PARTY_PACKAGE_SCOPE, sha512SriMatchesRecord } = await import("@cinatra-ai/registries");
-    const host = registryHostOf((await loadVerdaccioConfigForServer()).registryUrl);
-    if (!host || host === marketplaceHost) return null;
+    const registryUrl = probe.registryUrl ?? (await loadVerdaccioConfigForServer()).registryUrl;
+    const host = registryHostOf(registryUrl);
+    if (!host || host === marketplaceHost || !(await isApprovedVersionsRegistry(registryUrl))) return null;
     const identity = readInstanceIdentity() as { vendorName?: string; instanceNamespace?: string } | null;
     const segment = identity?.vendorName ?? identity?.instanceNamespace ?? null;
     if (!segment || !/^[a-z0-9][a-z0-9._-]*$/i.test(segment) || `@${segment}` === FIRST_PARTY_PACKAGE_SCOPE) return null;
@@ -156,14 +167,17 @@ export async function readInstanceLocalPublishIntegrity(packageName: string, ver
 /**
  * cinatra#6332 — the admission of the versions a registry LISTING shows and a
  * version RESOLUTION takes (registered with the registry client by
- * `@/lib/verdaccio-config`). For the instance's own local registry, a version
- * of the instance's own scope is admitted only when this instance recorded
- * publishing exactly those bytes: the record the installers check, compared
- * the way they compare it (`sha512SriMatchesRecord`, cinatra#6400). An agent
- * proposal that is not approved, or was rejected, has no record, so it is not
- * listed, not swept to a catalog and not picked by a range. Any other registry,
- * and any other scope, is not filtered here. Fail-closed: a failure to read the
- * record admits no version of the own scope.
+ * `@/lib/verdaccio-config`). For a registry the approved-versions rule covers
+ * (`isApprovedVersionsRegistry`: the instance's own registry or its configured
+ * private destination, cinatra#6400), a version of the instance's own scope is
+ * admitted only when this instance recorded publishing exactly those bytes: the
+ * record the installers check, compared the way they compare it
+ * (`sha512SriMatchesRecord`, cinatra#6400). An agent proposal that is not
+ * approved, or was rejected, has no record, so it is not listed, not swept to a
+ * catalog and not picked by a range. Any other registry, any other scope, and a
+ * registry on the marketplace's host (the installers take no record there
+ * either) are not filtered here. Fail-closed: a failure to read the record
+ * admits no version of the own scope.
  *
  * An unreadable identity (cinatra#6400). The scope of the instance's own
  * packages is the identity's, and nothing else states it: the registry
@@ -173,8 +187,9 @@ export async function readInstanceLocalPublishIntegrity(packageName: string, ver
  * credential in the environment, which may name any scope. So the scope is not
  * guessed. What is held back instead is the instance's OWN REGISTRY, whole:
  *   - when the registry setting can still be read (the environment road), its
- *     address is the own registry: every version of that registry is held back,
- *     whatever its scope, and any other registry is not filtered;
+ *     address is the own registry: every version of that registry (and of a
+ *     configured private destination) is held back, whatever its scope, and any
+ *     other registry is not filtered;
  *   - when the setting cannot be read either (the address is stored with the
  *     identity), nothing says which registry is the own one: every version of
  *     the registry asked about is held back.
@@ -195,13 +210,11 @@ export async function localRegistryVersionAdmission(
     identityReadable = false;
   }
   try {
-    const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
-    const localHost = registryHostOf((await loadVerdaccioConfigForServer()).registryUrl);
-    if (!localHost || registryHostOf(registryUrl) !== localHost) return null;
-  } catch (err) {
-    const code = (err as { code?: unknown } | null)?.code;
-    if (typeof code === "string" && REGISTRY_NOT_CONFIGURED_CODES.has(code)) return null;
-    // Cannot tell whether this registry is the local one: fail closed for the own scope.
+    // cinatra#6400 — the registries the installers check: the own registry and
+    // the configured private destination, never the marketplace's host.
+    if (!(await isApprovedVersionsRegistry(registryUrl))) return null;
+  } catch {
+    // Cannot tell whether this registry is one the rule covers: fail closed for the own scope.
   }
   // The registry asked about is the own one (or cannot be told apart from it).
   if (!identityReadable || ownScope === null) return refuseAll;
@@ -217,8 +230,72 @@ export async function localRegistryVersionAdmission(
   };
 }
 
+/**
+ * cinatra#6400 — whether a registry is on the marketplace's host (the
+ * deployment's `publicRegistryUrl`). The proposal build reads it, and the
+ * listing rule and both installers read it through `isApprovedVersionsRegistry`,
+ * so they agree: the approved-versions rule (a record per own-scope version)
+ * does not apply on that host, the marketplace's own rules do, and a proposal is
+ * not built into it. Throws when the deployment registry config cannot be read;
+ * each caller fails closed on that.
+ */
+export function isMarketplaceRegistryHost(registryUrl: string | null | undefined): boolean {
+  const host = registryHostOf(registryUrl);
+  const marketplaceHost = registryHostOf(loadDeploymentRegistryConfig().publicRegistryUrl);
+  return host !== null && marketplaceHost !== null && host === marketplaceHost;
+}
+
 /** The loader errors that mean "this instance has no registry of its own", by design, not a fault. */
 const REGISTRY_NOT_CONFIGURED_CODES = new Set(["INSTANCE_NAMESPACE_NOT_CONFIGURED", "VENDOR_CREDENTIALS_MISSING"]);
+
+/**
+ * cinatra#6400 — whether the approved-versions rule covers a registry: it is a
+ * registry this instance publishes its own packages to, and it is not on the
+ * marketplace's host (`isMarketplaceRegistryHost`). Those registries are the
+ * instance's own registry (the host of `loadVerdaccioConfigForServer`) and the
+ * deployment's configured private destination, where the publish tools and a
+ * proposal build publish when one is configured. The destination's address is
+ * the one stored with its credential (`readDestinationCredential`), which the
+ * publish destination and the install environment use; an administrator may
+ * store another address than the deployment setting names. The listing
+ * rule, the direct installer's admission and the install pipeline's trust check
+ * (`instanceLocalRegistry`) read this one answer, so they agree on every host.
+ *
+ * Throws when it cannot be told: the own registry setting cannot be read (other
+ * than "not configured", which means the instance has no registry of its own),
+ * the deployment registry setting cannot be read and the registry is the own
+ * one, or the stored destination cannot be read. Without the deployment
+ * setting no private destination is resolved for a publish or an install, so a
+ * registry on another host is not covered then.
+ * Each caller fails closed on a throw.
+ */
+export async function isApprovedVersionsRegistry(registryUrl: string | null | undefined): Promise<boolean> {
+  const host = registryHostOf(registryUrl);
+  if (!host) return false;
+  let localHost: string | null = null;
+  try {
+    const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
+    localHost = registryHostOf((await loadVerdaccioConfigForServer()).registryUrl);
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    if (!(typeof code === "string" && REGISTRY_NOT_CONFIGURED_CODES.has(code))) throw err;
+  }
+  let deployment: ReturnType<typeof loadDeploymentRegistryConfig>;
+  try {
+    deployment = loadDeploymentRegistryConfig();
+  } catch (err) {
+    if (host === localHost) throw err;
+    return false;
+  }
+  const marketplaceHost = registryHostOf(deployment.publicRegistryUrl);
+  if (marketplaceHost !== null && host === marketplaceHost) return false;
+  if (host === localHost) return true;
+  if (deployment.privateDestinationConfigured !== true || !deployment.privateDestinationId) return false;
+  const { readDestinationCredential } = await import("@/lib/extension-destinations-store");
+  const stored = await readDestinationCredential(deployment.privateDestinationId);
+  // No stored destination: nothing is published to or installed from it.
+  return stored !== null && registryHostOf(stored.registryUrl) === host;
+}
 
 /**
  * The admission of a package the DIRECT agent installer fetches by registry
@@ -232,15 +309,18 @@ const REGISTRY_NOT_CONFIGURED_CODES = new Set(["INSTANCE_NAMESPACE_NOT_CONFIGURE
  * fetch must enforce exactly that integrity (cinatra#6362), so different bytes
  * fail before anything is written.
  *
- * Which registry is local: the host of `loadVerdaccioConfigForServer()`, the
- * config the install environment's own-scope fallback reads. An instance with
- * no registry of its own (no identity and no registry setting, or an identity
- * without its credential) is told apart from a fault by the loader's error
- * code: "not configured" means no install environment names a local registry,
- * so nothing is checked; any other failure to read that config refuses
- * (cinatra#6362). The marketplace host and a configured private destination keep
- * their rules unchanged. Fail-closed: a failure to read the deployment config,
- * the integrity, the identity or the record refuses.
+ * Which registries: those the approved-versions rule covers
+ * (`isApprovedVersionsRegistry`, cinatra#6400): the host of
+ * `loadVerdaccioConfigForServer()`, the config the install environment's
+ * own-scope fallback reads, and a configured private destination; never the
+ * marketplace's host, which keeps its rules. An instance with no registry of its
+ * own (no identity and no registry setting, or an identity without its
+ * credential) is told apart from a fault by the loader's error code: "not
+ * configured" means no install environment names a local registry, so only a
+ * configured private destination is checked; any other failure to read that
+ * config refuses (cinatra#6362). Fail-closed: a failure to read the deployment
+ * config (for the own registry), the integrity, the identity or the record
+ * refuses.
  */
 export async function admitLocalRegistryPackage(input: {
   registryUrl: string;
@@ -249,30 +329,27 @@ export async function admitLocalRegistryPackage(input: {
   resolveIntegrity: () => Promise<string>;
 }): Promise<{ refusal: string } | { checkedIntegrity: string | null }> {
   const what = `${input.packageName}@${input.version}`;
-  let localHost: string | null;
+  let covered: boolean;
   try {
-    const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
-    localHost = registryHostOf((await loadVerdaccioConfigForServer()).registryUrl);
+    covered = await isApprovedVersionsRegistry(input.registryUrl);
   } catch (err) {
-    const code = (err as { code?: unknown } | null)?.code;
-    if (typeof code === "string" && REGISTRY_NOT_CONFIGURED_CODES.has(code)) return { checkedIntegrity: null };
     return {
       refusal:
         `${what} is refused: the instance's own registry configuration could not be read, so it cannot be told ` +
-        `whether this registry is that one (${err instanceof Error ? err.message : String(err)}).`,
+        `whether this registry is one of its own (${err instanceof Error ? err.message : String(err)}).`,
     };
   }
+  if (!covered) return { checkedIntegrity: null };
   const host = registryHostOf(input.registryUrl);
-  if (!localHost || host !== localHost) return { checkedIntegrity: null };
   const from = `${what} from the instance's own registry (${host})`;
   try {
-    const deployment = loadDeploymentRegistryConfig();
-    if (registryHostOf(deployment.publicRegistryUrl) === host) return { checkedIntegrity: null };
-    if (deployment.privateDestinationConfigured && registryHostOf(deployment.privateRegistryUrl) === host) {
-      return { checkedIntegrity: null };
-    }
     const integrity = await input.resolveIntegrity();
-    const local = await instanceLocalRegistry({ packageName: input.packageName, version: input.version, integrity });
+    const local = await instanceLocalRegistry({
+      packageName: input.packageName,
+      version: input.version,
+      integrity,
+      registryUrl: input.registryUrl,
+    });
     if (local && local.host === host && input.packageName.startsWith(`${local.scope}/`) && local.publishedByThisInstance) {
       return { checkedIntegrity: integrity };
     }
