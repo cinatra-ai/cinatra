@@ -15,7 +15,10 @@ vi.mock("@/lib/instance-identity-store", async (importActual) => ({
   readInstanceIdentity: () => h.identity,
 }));
 
-import { POST } from "../route";
+// red-first-expect: Cannot find
+// The route module is loaded in beforeEach (not a static import), so the test
+// file still loads where the route does not exist yet.
+let POST: typeof import("../route").POST;
 import {
   FAKE_ENCRYPTION_KEY,
   FAKE_APP_PASSWORD,
@@ -58,6 +61,7 @@ beforeEach(async () => {
   authorizeCliRequestMock.mockReset();
   authorizeCliRequestMock.mockResolvedValue({ ok: true, actor: { userId: "admin-1" } });
   stub = await startMarketplaceStub();
+  ({ POST } = await import("../route"));
 });
 
 const ORIGINAL_SUBMIT_TOOL = TOOLS["cinatra-extension-submit-for-review"];

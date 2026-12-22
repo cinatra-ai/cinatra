@@ -1,12 +1,19 @@
 // cinatra#6600: the bounded body read and the answer projection of
 // POST /api/cli/extensions/submit.
-import { describe, expect, it } from "vitest";
+// red-first-expect: Cannot find
+import { beforeEach, describe, expect, it } from "vitest";
 
-import {
-  describeSubmitFailure,
-  projectSubmitResult,
-  readBodyWithinLimit,
-} from "@/lib/cli-api/extension-submit";
+type SubmitModule = typeof import("../extension-submit");
+
+// Loaded in beforeEach (not a static import), so the test file still loads
+// where the module does not exist yet.
+let describeSubmitFailure: SubmitModule["describeSubmitFailure"];
+let projectSubmitResult: SubmitModule["projectSubmitResult"];
+let readBodyWithinLimit: SubmitModule["readBodyWithinLimit"];
+
+beforeEach(async () => {
+  ({ describeSubmitFailure, projectSubmitResult, readBodyWithinLimit } = await import("../extension-submit"));
+});
 
 /** A chunked request (no Content-Length) whose body is the given chunks. */
 function chunkedRequest(chunks: Uint8Array[]): { request: Request; pulled: () => number } {
