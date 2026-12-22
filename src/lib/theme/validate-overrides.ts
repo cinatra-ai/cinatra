@@ -35,6 +35,7 @@ import contrastFloors from "../../../scripts/design/baselines/contrast-floors.js
 import { DEFAULT_THEME_PACK } from "@/lib/mode";
 import { deltaE2000 } from "./color-difference";
 import {
+  BRANDING_URL_FIELDS,
   MODES_FOR_VALIDATION,
   OVERRIDE_SCOPES,
   THEME_PACKS,
@@ -538,7 +539,7 @@ export function validateOperatorTheme(input: unknown, options: ValidateOptions =
   if (!isRecord(rawBranding)) {
     refusals.push({ rule: "branding", token: "branding", message: "branding must be an object" });
   } else {
-    for (const key of ["name", "markUrl", "wordmarkUrl"] as const) {
+    for (const key of ["name", ...BRANDING_URL_FIELDS] as const) {
       const value = readBrandingField(rawBranding, key, refusals);
       if (value !== undefined) branding[key] = value;
     }
