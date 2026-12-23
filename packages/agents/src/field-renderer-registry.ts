@@ -57,6 +57,14 @@ export type FieldRendererEntry = {
    */
   midRunHitl?: boolean;
   /**
+   * The A2UI mid-run translator kind the binding's `cinatra.fieldRenderers`
+   * entry declares (`a2uiTranslator`), when it declares one (cinatra#5444).
+   * A binding that declares one is a mid-run OUTPUT step; the HITL surfaces
+   * read this through orchestrator-mid-run-hitl.ts instead of an id suffix.
+   * Absent for host-internal entries and bindings without a translator.
+   */
+  a2uiTranslator?: string;
+  /**
    * MAY THIS RENDERER BE MOUNTED WHERE THE READER HAS NO COOKIE SESSION?
    * (cinatra#2930, lifecycle-b W3; convergence.)
    *
@@ -108,12 +116,53 @@ export type FieldRendererEntry = {
   drawsOwnSubmit?: boolean;
   /** cinatra#3035: this kind's component commits a pick as `userResponse`, and a gate drawn by it holds the card's Continue until a pick is made. */
   holdsContinueUntilPicked?: boolean;
+  /**
+   * The declaration this entry was made from, as one string (cinatra#5849).
+   * The caller knows it; the registry does not (a renderer made from it is a new
+   * function every time). The entry with this id from the same source again
+   * changes nothing: the mounted entry, and so its component, stays and no
+   * reader is told. A different or absent source replaces it.
+   */
+  source?: string;
 };
 
 class FieldRendererRegistryImpl {
   private entries: FieldRendererEntry[] = [];
+  // A screen that read the registry before a runtime binding arrived reads it
+  // again when it changes (cinatra#5849): every change moves the version, and a
+  // subscriber hears of it once per change burst, after the call that made it
+  // (never inside another component's render).
+  private version = 0;
+  private readonly listeners = new Set<() => void>();
+  private notifyQueued = false;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  readonly getVersion = (): number => this.version;
+
+  private changed(): void {
+    this.version += 1;
+    if (this.notifyQueued || this.listeners.size === 0) return;
+    this.notifyQueued = true;
+    queueMicrotask(() => {
+      this.notifyQueued = false;
+      for (const listener of [...this.listeners]) listener();
+    });
+  }
 
   register(entry: FieldRendererEntry): void {
+    // The same declaration again keeps the mounted entry (see `source`).
+    if (
+      entry.source !== undefined &&
+      this.entries.some((e) => e.id === entry.id && e.source === entry.source)
+    ) {
+      return;
+    }
     // Warn in development when the ID is not in @scope/package:local-id format.
     if (process.env.NODE_ENV !== "production" && !RENDERER_NAMESPACE_RE.test(entry.id)) {
       console.warn(
@@ -125,6 +174,7 @@ class FieldRendererRegistryImpl {
     this.entries = this.entries.filter((e) => e.id !== entry.id);
     this.entries.push(entry);
     this.entries.sort((a, b) => b.priority - a.priority);
+    this.changed();
   }
 
   resolve(
@@ -144,6 +194,7 @@ class FieldRendererRegistryImpl {
 
   clear(): void {
     this.entries = [];
+    this.changed();
   }
 }
 
