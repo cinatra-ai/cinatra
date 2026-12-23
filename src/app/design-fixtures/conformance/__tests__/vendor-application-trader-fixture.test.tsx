@@ -30,6 +30,8 @@ if (typeof globalThis.ResizeObserver === "undefined") {
 }
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const FIXTURE_MODULE = "../vendor-application-trader-fixture";
+
 const roots: Root[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
@@ -37,7 +39,11 @@ afterEach(() => {
 });
 
 async function renderFixture(): Promise<HTMLElement> {
-  const { VendorApplicationTraderFixture } = await import("../vendor-application-trader-fixture");
+  // A runtime import: before the card exists the file still loads, and each
+  // test fails on the missing module rather than the whole file.
+  const { VendorApplicationTraderFixture } = (await import(/* @vite-ignore */ FIXTURE_MODULE)) as {
+    VendorApplicationTraderFixture: () => React.ReactElement;
+  };
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
