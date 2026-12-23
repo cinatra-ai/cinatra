@@ -708,3 +708,58 @@
   --extension-accent-clay-mark: var(--muted-foreground);
   /* END GENERATED (shadcn-neutral, dark) */
 }
+
+/* =====================================================================
+   STRUCTURE KEYS (cinatra#5875): the three keywords of the design system
+   that say how a pack draws its structure, per pack and mode.
+
+     --divider-style   etched | hairline   the section divider
+     --table-band      banded | flat       the even rows of a table body
+     --kicker-display  block | none        the section kicker
+
+   A rule reads a keyword through a style query
+   (`@container style(--table-band: banded)`), never through the pack name.
+   The values are the design system's (`scripts/design/design-tokens/`);
+   `generate-pack-tokens.mjs --check` compares them. The kicker shows in
+   both packs (owner decision of 2026-12-23).
+
+   These blocks are not the palette blocks above: their selector lists name
+   neither `.cinatra` nor `.dark` nor the first selector of a neutral block,
+   so the operator layer, the token pin and the snapshot do not read them.
+   An operator does not set structure. The font roles of the design system
+   (`font-heading`, `font-text`, `font-mono`) are the faces that `fonts.css`
+   sets per pack (`--font-pack-display`, `--font-pack-sans`,
+   `--font-pack-mono`); the same check compares their families.
+   ===================================================================== */
+
+/* retro, light */
+:root[data-theme="retro"]:not([data-mode="dark"]),
+[data-theme="retro"] [data-mode="light"] {
+  --divider-style: etched;
+  --table-band: banded;
+  --kicker-display: block;
+}
+
+/* retro, dark */
+:root[data-theme="retro"][data-mode="dark"],
+[data-theme="retro"] [data-mode="dark"] {
+  --divider-style: etched;
+  --table-band: banded;
+  --kicker-display: block;
+}
+
+/* neutral, light: the default pack, also for a root with no pack */
+:root:not([data-theme="retro"]):not([data-mode="dark"]),
+:root:not([data-theme="retro"]) [data-mode="light"] {
+  --divider-style: hairline;
+  --table-band: flat;
+  --kicker-display: block;
+}
+
+/* neutral, dark */
+:root:not([data-theme="retro"])[data-mode="dark"],
+:root:not([data-theme="retro"]) [data-mode="dark"] {
+  --divider-style: hairline;
+  --table-band: flat;
+  --kicker-display: block;
+}
