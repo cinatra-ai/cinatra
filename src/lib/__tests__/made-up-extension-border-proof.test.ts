@@ -102,12 +102,12 @@
 //   order, so a break in the route's own wiring does not fail them, and no step of the flow runs after the model
 //   step. A run through the real flow runtime with a model that calls a tool is not in CI: the end-to-end
 //   suite's scripted provider offers no tools (tests/e2e/extensions-upload/made-up-agent-run.spec.ts):
-//   agent.model-step-calls-connector-tool   the step declares the made-up connector's tool
-//                                   (`metadata.cinatra.tools`). The run's bound source gives that declaration;
-//                                   the product's tool server serves the tool to the run; the model call is offered
-//                                   exactly that tool (a signed run token, cut by `restrictStepToolOffers`); the
-//                                   model's call reaches the connector's handler under the token's frame, and its
-//                                   answer is the step's answer. A step that declares another name is offered nothing
+//   agent.model-step-calls-connector-tool   the step still carries a tool list (`metadata.cinatra.tools`),
+//                                   which the run no longer reads (cinatra#6459): the model call is offered the
+//                                   product's tool server with its normal allowed tools (a signed run token, no
+//                                   list); the model's call reaches the connector's handler under the token's
+//                                   frame, and its answer is the step's answer. A step whose list names another
+//                                   tool is offered and admitted the same way
 //   agent.model-step-uses-package-skill   the agent declares the made-up skill package as a run-time dependency;
 //                                   the route's mount (the declared edge by the agent's package name, the skill
 //                                   registered, the local shell tool) offers the skill to the step's model call,
@@ -1216,7 +1216,7 @@ import { checkConnectorRealpathMatch, createConnectorExtensionHandler } from "@c
 import { createArtifactExtensionHandler } from "@cinatra-ai/extensions/artifact-handler";
 import { parseDevExtensionFlags, selectEntries } from "../../../packages/cli/src/cinatra-dev-extensions.mjs";
 import { listExtensionMcpTools } from "@/lib/extension-mcp-registry";
-import { listAgentRunServedToolNames, registerAllCapabilities } from "@/lib/mcp-server";
+import { registerAllCapabilities } from "@/lib/mcp-server";
 import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime-server";
 import {
   mcpRequestContextStorage,
@@ -1305,7 +1305,6 @@ import { buildStoredZip } from "../../../packages/agents/src/upload-archive";
 import {
   bindRunStepToolPolicy,
   readCurrentRunStepToolPolicy,
-  readTrustedStepToolDeclaration,
   selectWayflowRunStepToolPolicy,
 } from "../../../packages/agents/src/agent-run-serde";
 import {
@@ -2544,15 +2543,14 @@ async function runModelStep(input: {
       executedSourceSha256: policy.executedSourceSha256,
       declarationSourceSha256: policy.declarationSourceSha256,
     };
-    const stepToolPolicy = readTrustedStepToolDeclaration(
-      (await readCurrentRunStepToolPolicy(run.id, run.orgId, verified)).source,
-      MODEL_STEP,
-    );
+    // The bridge proves the source current and keeps the default offer: the step's tool list is not read
+    // (cinatra#6459).
+    await readCurrentRunStepToolPolicy(run.id, run.orgId, verified);
+    const stepToolPolicy = { kind: "undeclared" } as const;
 
-    // The tools the server serves this run (read only for a step that declares tools), and the self-MCP
-    // server entry the model is offered, built with the run's signed token.
-    const served =
-      stepToolPolicy.kind === "declared" && stepToolPolicy.tools.length > 0 ? await listAgentRunServedToolNames(run.id) : null;
+    // The self-MCP server entry the model is offered, built with the run's signed token, with its normal
+    // allowed tools (no list of served names).
+    const served = null;
     const actor = {
       delegation: "agent_run" as const,
       userId: run.runBy,
@@ -3662,11 +3660,10 @@ const POINTS: Record<string, () => Promise<void>> = {
   },
 
   // --- The model step of a made-up agent (cinatra#5560) -----------------------
-  // (m1) An uploaded agent's model step declares the tool of the made-up connector. The call to the model is
-  // offered that tool, and only that tool, by the product's own tool server (the offer is the intersection of
-  // the declaration and what the server serves the run); the model calls it, the connector's handler answers,
-  // and the answer is the step's answer. A step that declares another name is offered nothing, and a call
-  // to the made-up tool is refused where the model makes it.
+  // (m1) An uploaded agent's model step still lists the tool of the made-up connector; the list is not read
+  // (cinatra#6459). The call to the model is offered the product's own tool server with its normal allowed
+  // tools; the model calls the made-up tool, the connector's handler answers, and the answer is the step's
+  // answer. A step whose list names another tool is offered the same server and its call is admitted.
   // red-first-pin: agent.model-step-calls-connector-tool — passes
   "agent.model-step-calls-connector-tool": async () => {
     const asked = await runModelStep({
@@ -3679,23 +3676,24 @@ const POINTS: Record<string, () => Promise<void>> = {
         return String((result.structuredContent as { answer: string }).answer);
       },
     });
-    expect(asked.stepToolPolicy, "the step's declaration, read from the source the run is bound to").toEqual({ kind: "declared", tools: [TOOL] });
-    expect(asked.served, "the tool server serves the made-up tool to this run").toContain(TOOL);
+    expect(asked.stepToolPolicy, "the step's list is not read").toEqual({ kind: "undeclared" });
     expect(
-      asked.offered.map((tools) => tools.map((t) => ({ type: t.type, serverLabel: t.serverLabel, allowedTools: t.allowedTools }))),
-      "the one model call is offered the one server, with the one declared tool",
-    ).toEqual([[{ type: "mcp", serverLabel: "cinatra", allowedTools: [TOOL] }]]);
+      asked.offered.map((tools) => tools.map((t) => ({ type: t.type, serverLabel: t.serverLabel, allowedTools: t.allowedTools ?? null }))),
+      "the one model call is offered the one server, with its normal allowed tools",
+    ).toEqual([[{ type: "mcp", serverLabel: "cinatra", allowedTools: null }]]);
     expect(asked.answer, "the connector's answer is the step's answer").toBe("vellith:hello");
 
-    await expect(
-      runModelStep({
-        agent: QUIET_AGENT,
-        dependency: { packageName: CONNECTOR, kind: "connector" },
-        tools: [`${TOOL}_other`],
-        model: async ({ callTool }) => String((await callTool(TOOL, { text: "hello" })).structuredContent),
-      }),
-      "a step that declares another name is not offered the made-up tool",
-    ).rejects.toThrow(/was not offered to the model/);
+    const quiet = await runModelStep({
+      agent: QUIET_AGENT,
+      dependency: { packageName: CONNECTOR, kind: "connector" },
+      tools: [`${TOOL}_other`],
+      model: async ({ callTool }) => {
+        const result = await callTool(TOOL, { text: "hello" });
+        expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+        return String((result.structuredContent as { answer: string }).answer);
+      },
+    });
+    expect(quiet.answer, "a step whose list names another tool is offered and admitted the made-up tool").toBe("vellith:hello");
   },
 
   // (m2) An uploaded agent depends at run time on the made-up skill. Its model step (which declares no
@@ -3777,7 +3775,7 @@ const POINTS: Record<string, () => Promise<void>> = {
       },
     });
     expect(JSON.parse(toolText ?? "null"), "the model was handed the connector's value, as the text of the tool's result").toEqual({ answer: "vellith:hello" });
-    expect(asked.offered.map((tools) => tools.map((t) => t.allowedTools)), "the one model call is offered the declared tool").toEqual([[[TOOL]]]);
+    expect(asked.offered.map((tools) => tools.map((t) => t.allowedTools ?? null)), "the one model call is offered the server with its normal allowed tools").toEqual([[null]]);
     expect(asked.answer, "the step's answer is the schema-shaped JSON with that value, the bytes the other halves start from").toBe('{"answer":"vellith:hello"}');
     const ended = asked.after as { status: string; error?: string | null; stepResults?: string };
     expect([ended.status, ended.error ?? null], "the run ends completed").toEqual(["completed", null]);

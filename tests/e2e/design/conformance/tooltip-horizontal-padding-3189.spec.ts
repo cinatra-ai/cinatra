@@ -7,6 +7,11 @@
  * substituted. Authoring does not claim a browser run or independent UI grade.
  */
 import { expect, test } from "@playwright/test";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const PALETTES = [
   { name: "light", theme: "cinatra", shadow: "rgba(21, 33, 58, 0.3) 0px 4px 8px -2px" },

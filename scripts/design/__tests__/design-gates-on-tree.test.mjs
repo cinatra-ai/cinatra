@@ -8,6 +8,8 @@
 //   - every token value per scope equals the committed snapshot
 //     (snapshot-tokens.mjs --check), so a retro or neutral value changes only
 //     with the snapshot in the same diff;
+//   - the generated neutral pack blocks are current and every pack block holds
+//     the design system's values (generate-pack-tokens.mjs --check);
 //   - the generated brand colours are current (generate-brand-colors.mjs --check).
 // The raw-colour ratchet is raw-colors-inventory.test.mjs; the `dark:` ratchet
 // is dark-utilities-inventory.test.mjs; the pinned names and the one owner per
@@ -22,15 +24,19 @@ import { beforeAll, describe, expect, it } from "vitest";
 // the fix (red-first-gate) instead of failing to load.
 let chartColorFindings;
 let findChartColors;
+let findPackSelectors;
 let findThemeNames;
 let isPackAware;
+let packSelectorFindings;
 let themeNameFindings;
 let loadError;
 
 beforeAll(async () => {
   try {
     ({ chartColorFindings, findChartColors } = await import("../scan-chart-colors.mjs"));
-    ({ findThemeNames, isPackAware, themeNameFindings } = await import("../scan-theme-names.mjs"));
+    ({ findPackSelectors, findThemeNames, isPackAware, packSelectorFindings, themeNameFindings } = await import(
+      "../scan-theme-names.mjs"
+    ));
   } catch (err) {
     loadError = err;
   }
@@ -84,6 +90,48 @@ describe("no component names a pack", () => {
   });
 });
 
+describe("no stylesheet outside the retro stylesheet names a pack in a rule that draws (cinatra#5875)", () => {
+  it("finds a rule that names a pack and draws, at the top and in a layer, with its line", () => {
+    const css = [
+      `/* [data-theme="retro"] in a comment */`,
+      `[data-theme="retro"] [data-slot="card"] {`,
+      `  border-radius: 12px;`,
+      `}`,
+      `@layer base {`,
+      `  :root:not([data-theme="retro"]) .divider-etched,`,
+      `  .divider-etched-after::after {`,
+      `    height: 1px;`,
+      `  }`,
+      `}`,
+    ].join("\n");
+    expect(findPackSelectors(css).map((f) => f.line)).toEqual([2, 6]);
+  });
+  it("does not count a token block, a rule without a pack name or a comment", () => {
+    const css = [
+      `:root[data-theme="retro"]:not([data-mode="dark"]),`,
+      `.cinatra {`,
+      `  --primary: #364e81;`,
+      `  --dc-primary-rgb: 54, 78, 129;`,
+      `}`,
+      `.divider-etched { height: var(--divider-size, 1px); }`,
+      `/* :where([data-theme="retro"]) input { box-shadow: none; } */`,
+    ].join("\n");
+    expect(findPackSelectors(css)).toEqual([]);
+  });
+  it("finds none in the working tree: the retro stylesheet holds every such rule", () => {
+    const findings = packSelectorFindings(REPO_ROOT);
+    expect(
+      findings.map((f) => `${f.file}:${f.line} ${f.selector}`),
+      "a stylesheet names a pack in a rule that draws; move it into packages/design/src/retro.css or read a token",
+    ).toEqual([]);
+  });
+  it("the command line passes and counts the rules in its JSON report", () => {
+    const out = run("scripts/design/scan-theme-names.mjs", "--json");
+    expect(out.status).toBe(0);
+    expect(JSON.parse(out.out).ruleCount).toBe(0);
+  });
+});
+
 describe("no chart series colour is a literal", () => {
   it("finds a hex on a chart line in a recharts file and ignores white and black", () => {
     const src = `import { Pie } from "recharts";\n<Cell fill="#2559c9" />\n<Cell fill="#fff" />\n<Line stroke="var(--chart-1)" />`;
@@ -117,6 +165,10 @@ describe("the scripts that gate the working tree", () => {
   });
   it("snapshot-tokens --check passes: every token value per scope equals the committed snapshot", () => {
     const r = run("scripts/design/snapshot-tokens.mjs", "--check");
+    expect(r.status, r.out).toBe(0);
+  });
+  it("generate-pack-tokens --check passes: the neutral blocks are generated and every pack block is konform", () => {
+    const r = run("scripts/design/generate-pack-tokens.mjs", "--check");
     expect(r.status, r.out).toBe(0);
   });
   it("generate-brand-colors --check passes: the generated brand colours are current", () => {

@@ -53,7 +53,8 @@ describe("pairRows and the count line", () => {
     expect(rows.at(-1)?.rule).toBe("status-separation");
     // The roles keep the order of the floors file.
     expect([...new Set(rows.map((row) => row.role))]).toEqual([
-      "text", "muted-text", "status-ink", "control-boundary", "focus-ring", "mark", "hairline", "chart", "status-separation",
+      "text", "muted-text", "faint-text", "status-ink", "status-text", "control-boundary", "focus-ring", "mark", "hairline",
+      "chart", "status-separation",
     ]);
     const primary = rows.find((row) => row.token === "--primary-foreground" && row.against === "--primary");
     expect(primary?.light?.ok).toBe(true);
