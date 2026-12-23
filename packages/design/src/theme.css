@@ -195,15 +195,16 @@
   --radius-3xl: calc(var(--radius) * 2.2 * (1 - var(--retro-radius-scale, 0)) + 1.5rem * var(--retro-radius-scale, 0));
   --radius-4xl: calc(var(--radius) * 2.6 * (1 - var(--retro-radius-scale, 0)) + 2rem * var(--retro-radius-scale, 0));
 
-  /* Typography lanes.
-     --font-sans: Inter for body text (deviation — kept against spec).
-     --font-display: Archivo for headlines, wordmark, drop-caps, brand mark,
-       and italic 800 numeric accents. Applies via `font-display` utility class.
-     --font-mono: JetBrains Mono for microcopy, IDs, table headers,
-       timestamps. */
-  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
-  --font-display: var(--font-archivo), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-jetbrains-mono), "SFMono-Regular", "IBM Plex Mono", "Menlo", monospace;
+  /* Typography lanes. The pack picks the face of each role in `fonts.css`
+     (cinatra#4729): the default pack sets Geist and Geist Mono, the retro
+     pack sets Inter, Archivo and JetBrains Mono.
+     --font-sans: body text.
+     --font-display: headlines, wordmark, drop-caps, brand mark, and italic
+       800 numeric accents. Applies via `font-display` utility class.
+     --font-mono: microcopy, IDs, table headers, timestamps. */
+  --font-sans: var(--font-pack-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-pack-display), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-pack-mono), "SFMono-Regular", "IBM Plex Mono", "Menlo", monospace;
 
 
   /* Type / tracking / badge scale — utilities `text-page-title-{sm,md,lg}`,

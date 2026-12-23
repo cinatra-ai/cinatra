@@ -14,12 +14,14 @@
  * localStorage write is the same path a real user takes via the theme
  * switcher.
  *
- * Packs (cinatra#4728): the suite opens every page in the retro pack (the
- * person's pack cookie, set in tests/e2e/config/design.config.ts), so the two
- * committed baselines `design-fixtures-{light,dark}.png` stay the retro
- * drawing. The neutral pack, the product's default, has its own two baselines
- * `design-fixtures-neutral-{light,dark}.png`: its tests set the cookie to
- * `neutral`. Until the CI runner draws them (the baseline refresh workflow),
+ * Packs (cinatra#4728, cinatra#5614): the suite opens every page in the
+ * default pack, `neutral` (the person's pack cookie, set in
+ * tests/e2e/config/design.config.ts). This spec takes its baselines in both
+ * packs and names the pack of each describe itself. The neutral pack, the
+ * product's default, has the two baselines `design-fixtures-neutral-{light,dark}.png`.
+ * The retro pack keeps the two committed baselines `design-fixtures-{light,dark}.png`:
+ * its describe opens in retro (`openInPack`, tests/e2e/design/pack-state.ts).
+ * Until the CI runner draws a neutral baseline (the baseline refresh workflow),
  * a missing neutral baseline skips its test by name instead of failing it.
  *
  * axe-core gate: zero `serious` or `critical` violations on this route.
@@ -30,6 +32,7 @@ import { existsSync } from "node:fs";
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { THEME_PACK_COOKIE } from "../../../src/lib/mode";
+import { openInPack } from "./pack-state";
 
 const FIXTURE_PATH = "/design-fixtures";
 
@@ -124,12 +127,16 @@ async function expectAxeClean(page: import("@playwright/test").Page, label: stri
 }
 
 test.describe("/design-fixtures visual + a11y harness", () => {
+  // The retro pack: these two baselines are the retro drawing (cinatra#5614).
+  openInPack(test, "retro");
+
   test("light theme — pixel-diff + axe clean", async ({ page }) => {
     await setTheme(page, "cinatra");
 
     await expect(page).toHaveScreenshot("design-fixtures-light.png", {
       fullPage: true,
     });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "retro");
 
     await expectAxeClean(page, "design-fixtures (light)");
   });
@@ -140,6 +147,7 @@ test.describe("/design-fixtures visual + a11y harness", () => {
     await expect(page).toHaveScreenshot("design-fixtures-dark.png", {
       fullPage: true,
     });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "retro");
 
     await expectAxeClean(page, "design-fixtures (dark)");
   });
