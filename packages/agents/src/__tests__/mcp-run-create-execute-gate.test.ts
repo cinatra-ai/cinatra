@@ -473,6 +473,9 @@ describe("agent_run records its verified starter independently of an orchestrato
     authPolicyMock.enforceRunAccess.mockResolvedValue(undefined);
     authSessionMock.getAuthSession.mockResolvedValue(SESSION_WITH_ORG);
     authSessionMock.isPlatformAdmin.mockReturnValue(false);
+    // The verified starter is read server-side for its ceiling (cinatra#6285).
+    storeMock.readAgentRunById.mockImplementation((async (id: string) =>
+      id === "curator-3749" ? { id, orgId: "org-1", status: "running", oboCeiling: null } : null) as never);
   });
 
   it.each(["verified-seam", "signed-obo"] as const)("records each child for %s", async (source) => {

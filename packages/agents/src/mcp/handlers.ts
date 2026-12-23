@@ -103,6 +103,7 @@ import { AGENT_TEMPLATE_TYPE_ID } from "../agent-builder-ids";
 // at insert time. Project-context propagation re-establishes the frame in the run-worker
 // entry for every artifact/object write.
 import { markUsesPublishReleaseItself, mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
 import {
   validateOasAgentJson,
   type ReviewFinding,
@@ -1120,10 +1121,16 @@ async function handleAgentBuilderRun(
     // frame creates and enqueues in one act, as before. The launch origin is
     // SERVER-DERIVED from this frame, never from the primitive's input.
     const { runStartedByFromFrame } = await import("../agent-run-serde");
+    const starterRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
+    const parentOboCeiling = await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling);
     const launched = await createAgentRunForLaunchFrame({
       frame: request.actor,
       create: {
-        id: runId, startedByRunId: runStartedByFromFrame(mcpRequestContextStorage.getStore()),
+        id: runId, startedByRunId: starterRunId,
+        // A run started by another run is never wider than that run: the
+        // starter's persisted chain is the compose operand, never copied (see
+        // starterRunCeiling). A provably-disjoint chain throws before insert.
+        parentOboCeiling,
         templateId: resolvedTemplateId,
         versionId: latestVersionId,
         inputParams: inputParamsParsed,
@@ -1157,9 +1164,41 @@ async function handleAgentBuilderRun(
 
     return { runId: run.id, status: launched.status, message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) };
   } catch (err) {
-    const failure = startFailureAnswer(err, identifierForError);
+    const failure = (err as { code?: string } | null)?.code === OBO_CEILING_DISJOINT_CODE
+      ? { error: "The starting run's scope does not cover this agent. Nothing was started.", code: OBO_CEILING_DISJOINT_CODE }
+      : startFailureAnswer(err, identifierForError);
     return startFlow.refuse(failure).catch(() => failure);
   }
+}
+
+/** Stable code carried by OboCeilingCompositionError: branch on the CODE, not
+ *  `instanceof`, as project dispatch and the A2A executor do. */
+const OBO_CEILING_DISJOINT_CODE = "AGENT_OBO_CEILING_DISJOINT";
+
+/**
+ * The scope ceiling a child run composes onto when another run starts it.
+ *
+ * A run started by another run is never wider than that run. The verified
+ * starter (the signed agent-run delegation or the verified run seam) is read
+ * SERVER-SIDE and its PERSISTED chain is the compose operand, exactly as
+ * project dispatch reads its parent run; createAgentRun derives the child's
+ * own anchor and folds this chain in, and a provably-disjoint chain fails
+ * closed before any insert. A named starter that cannot be read in this
+ * organization fails closed too. Without a starter only the frame's own
+ * ceiling is passed (set for agent-run OBO frames only), so a call outside a
+ * run frame carries none and is unchanged.
+ */
+async function starterRunCeiling(
+  starterRunId: string | null,
+  organizationId: string,
+  frameCeiling: OboCeilingChain | null | undefined,
+): Promise<OboCeilingChain | null> {
+  if (!starterRunId) return frameCeiling ?? null;
+  const starter = await readAgentRunById(starterRunId);
+  if (!starter || starter.orgId !== organizationId) {
+    throw new Error("The verified starter run could not be read in this organization; no child was started.");
+  }
+  return starter.oboCeiling ?? frameCeiling ?? null;
 }
 
 // ---------------------------------------------------------------------------

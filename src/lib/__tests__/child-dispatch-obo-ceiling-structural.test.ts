@@ -92,8 +92,10 @@ const DISPATCH_SITES: Record<string, { role: "child-dispatch" | "top-level"; why
     why: "runFromRegistry server action — user-initiated, not chat/parent-bound.",
   },
   "packages/agents/src/mcp/handlers.ts": {
-    role: "top-level",
-    why: "the agent_run MCP tool — the top-level chat/API entry; agent-as-tool child dispatch goes through agent-tools-registry, not here.",
+    role: "child-dispatch",
+    why:
+      "the agent_run MCP tool — a chat/API entry with no starter is top-level; a start from a verified " +
+      "starter run threads that run's server-read persisted oboCeiling (cinatra#6285, the rule project dispatch carried).",
   },
   // cinatra#2928 — the coordinator's launch entry and the surfaces that reach it.
   // `packages/agents/src/trigger-service.ts` was classified here until
