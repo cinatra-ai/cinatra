@@ -347,6 +347,11 @@ describe("embed-bridge.client — uplinks, legacy window transport (§5/§6c)", 
     const { bridge } = harness();
     expect(bridge.sendResize(100)).toBe(false);
   });
+
+  it("B6: the bridge offers no apply-intent uplink", () => {
+    const { bridge } = mounted();
+    expect(bridge).not.toHaveProperty("sendApplyIntent");
+  });
 });
 
 describe("embed-bridge.client — credential non-disclosure (§6i/B4/B17)", () => {

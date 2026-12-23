@@ -81,7 +81,7 @@ describe("drift pins", () => {
 
   it("the reducer's local renderableViewTypeOf matches the S1 classifier", () => {
     const matrix: unknown[] = [
-      { viewType: "change_history", entries: [] }, // registered view
+      { viewType: "content_change_proposal", fields: [] }, // registered view
       { viewType: "totally_unknown_view" }, // unregistered view
       { viewType: "" }, // empty discriminator
       { viewType: 42 }, // non-string discriminator

@@ -36,3 +36,10 @@ describe("§6h — CitationsList scheme allowlist", () => {
     expect(container.querySelector("a")).toBeNull();
   });
 });
+
+describe("§6e — the apply-intent card is removed", () => {
+  it("the renderable-views index exports no content change proposal card", async () => {
+    const views = await import("../../renderable-views/index");
+    expect(Object.keys(views)).not.toContain("ContentChangeProposalCard");
+  });
+});

@@ -44,6 +44,8 @@ afterEach(() => cleanup());
 // Minimal VALID payload per registered viewType. Keyed exhaustively: the
 // `satisfies` clause breaks the build when a new view is registered without
 // extending this dispatch matrix.
+// Before the card was removed, the registry held a view this matrix lacks:
+// red-first-expect: Cannot read properties of undefined (reading 'kind')
 const MINIMAL_VALID_VIEWS = {
   artifact_preview: {
     viewType: "artifact_preview",

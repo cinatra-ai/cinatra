@@ -150,6 +150,7 @@ describe("corpus renderable-view payloads validate against the registered invent
     expect(registeredSeen).toBeGreaterThan(0);
   });
 
+  // red-first-expect: full_turn's DATA_PART must parse as change_history
   it("full_turn carries a valid change_history view", () => {
     const [part] = dataParts(FIXTURE_FULL_TURN);
     expect(part).toBeDefined();

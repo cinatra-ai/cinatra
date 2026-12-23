@@ -254,6 +254,10 @@ describe("bridge-protocol uplinks (§5 / B9)", () => {
     expect(r.success).toBe(true);
   });
 
+  it("B14: the closed uplink list holds no apply-intent type", () => {
+    expect(Object.values(EMBED_MESSAGE_TYPES)).not.toContain("cinatra.embed.apply_intent");
+  });
+
   it("B6/B13: the uplink union rejects a context-shaped message (closed allowlist)", () => {
     const r = embedUplinkSchema.safeParse(validContext());
     expect(r.success).toBe(false);
