@@ -1,8 +1,10 @@
 import "server-only";
 import { createHash } from "node:crypto";
 
-import type { MarketplaceMcpClient } from "@cinatra-ai/marketplace-mcp-client";
-import { createHttpMarketplaceMcpClient } from "@cinatra-ai/marketplace-mcp-client/http-client";
+// The marketplace client comes through the one allowlisted factory core
+// already has for its marketplace approval sources, never through a new import
+// of the vendored client package (scripts/audit/marketplace-mcp-client-banned.mjs).
+import type { createMarketplaceClient } from "@/lib/approvals/sources/marketplace-shared";
 import { isExactVersion } from "@cinatra-ai/registries/src/version-compare";
 
 /**
@@ -66,10 +68,15 @@ export type MarketplaceSubmitRegistry =
     }
   | { ok: false; code: "registry-not-configured" };
 
+type MarketplaceSubmitClient = Pick<
+  ReturnType<typeof createMarketplaceClient>,
+  "extensionSubmitForReview"
+>;
+
 export type MarketplaceSubmitDeps = {
   resolveToken: () => Promise<MarketplaceSubmitTokenResult>;
   resolveRegistry: () => Promise<MarketplaceSubmitRegistry>;
-  createClient: (token: string) => Pick<MarketplaceMcpClient, "extensionSubmitForReview">;
+  createClient: (token: string) => MarketplaceSubmitClient | Promise<MarketplaceSubmitClient>;
 };
 
 const SCOPED_PACKAGE_NAME = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
@@ -133,8 +140,9 @@ export const marketplaceSubmitDefaultDeps: MarketplaceSubmitDeps = {
       },
     };
   },
-  createClient(token) {
-    return createHttpMarketplaceMcpClient({ token });
+  async createClient(token) {
+    const { createMarketplaceClient } = await import("@/lib/approvals/sources/marketplace-shared");
+    return createMarketplaceClient(token);
   },
 };
 
@@ -168,8 +176,8 @@ export async function submitExtensionForMarketplaceReview(
     return { ok: false, code: "tarball-unavailable" };
   }
   const description = input.description?.trim();
-  const client = deps.createClient(token.token);
   try {
+    const client = await deps.createClient(token.token);
     const out = await client.extensionSubmitForReview({
       namespace,
       extension_name: extensionName,
