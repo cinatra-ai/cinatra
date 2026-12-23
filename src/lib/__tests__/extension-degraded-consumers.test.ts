@@ -137,6 +137,14 @@ describe("external MCP toolboxes (loadExternalMcpToolboxBySlug)", () => {
   });
 });
 
+describe("widget-stream agents", () => {
+  it("the widget-stream host exports no widget-chat-tool loader (cinatra#4530)", async () => {
+    const host = await import("@/lib/widget-stream-agents.server");
+    // red-first-expect: to not include 'buildWidgetChatTool'
+    expect(Object.keys(host)).not.toContain("buildWidgetChatTool");
+  });
+});
+
 describe("chat-widget catalog (resolveChatWidgetManifests)", () => {
   it("skips an absent optional widget package per entry and keeps the present one", async () => {
     const manifest = { id: "healthy.widget", description: "healthy widget manifest" };

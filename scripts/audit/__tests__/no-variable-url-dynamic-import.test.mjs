@@ -30,6 +30,19 @@ describe("AST detector", () => {
     expect(detectVariableUrlDynamicImports("const m = await import(fn());", "a.ts")).toHaveLength(1);
   });
 
+  it.each(["a.ts", "a.mts", "a.cts"])("FLAGS a variable specifier after a generic arrow in %s", (file) => {
+    const source = "const identity = <T>(x: T) => x;\nconst m = await import(runtimeURL);\n";
+    const findings = detectVariableUrlDynamicImports(source, file);
+    // red-first-expect: expected [] to deeply equal [ 2 ]
+    expect(findings.map((f) => f.line)).toEqual([2]);
+  });
+
+  it("parses JSX in a .tsx file: flags a variable specifier after it, passes a literal one", () => {
+    const jsx = "const view = <div>text</div>;\n";
+    expect(detectVariableUrlDynamicImports(`${jsx}const m = await import(url);`, "a.tsx")).toHaveLength(1);
+    expect(detectVariableUrlDynamicImports(`${jsx}const m = await import("@/x/y");`, "a.tsx")).toHaveLength(0);
+  });
+
   it("reports the line + a snippet", () => {
     const f = detectVariableUrlDynamicImports("\n\nconst m = await import(u);", "a.ts");
     expect(f[0].line).toBe(3);
@@ -49,7 +62,7 @@ describe("repo ratchet", () => {
   });
 
   // red-first-expect: expected [ …(4) ] to not include 'src/lib/widget-stream-agents.server.ts'
-  it("the widget-stream host imports no widget-chat-tool module (cinatra#4530): its file is not on the allowlist", () => {
+  it("the widget-stream host file is not on the allowlist (cinatra#4530)", () => {
     expect(SANCTIONED_VARIABLE_URL_IMPORT_FILES).not.toContain("src/lib/widget-stream-agents.server.ts");
   });
 });

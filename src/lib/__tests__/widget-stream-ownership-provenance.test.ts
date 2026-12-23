@@ -615,4 +615,10 @@ describe("widget-stream session mint — point-of-use re-assert (provenance owne
     h.prov.verifiedFor = () => null;
     expect(await reassertWidgetStreamGrantBeforeOboRun(resolved, h.deps)).toBe(false);
   });
+
+  it("the widget-stream host exports no widget-chat-tool loader (cinatra#4530)", async () => {
+    const host = await import("@/lib/widget-stream-agents.server");
+    // red-first-expect: to not include 'buildWidgetChatTool'
+    expect(Object.keys(host)).not.toContain("buildWidgetChatTool");
+  });
 });
