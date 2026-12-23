@@ -1056,8 +1056,11 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
         },
         actor: alsActorContext,
         // cinatra#5668, cinatra#5694: objects_save_many and a tool module's
-        // objects.save write under the actor objects_save gets.
-        ...(tool === "objects_save_many" || tool === "extension_tool" ? { saveActor: actor } : {}),
+        // objects.save write under the actor objects_save gets; cinatra#6285:
+        // objects_read by identity reads under it through objects_get.
+        ...(tool === "objects_save_many" || tool === "extension_tool" || tool === "objects_read"
+          ? { saveActor: actor }
+          : {}),
       });
       if (!outcome.ok) {
         return NextResponse.json(

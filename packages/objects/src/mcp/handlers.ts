@@ -185,6 +185,23 @@ function resolveGroupId(orgId: string | null): string {
   return orgId ? `cinatra-org-${orgId}` : "cinatra-default";
 }
 
+/**
+ * THE ID A RECORD OF THIS IDENTITY HAS IN THIS ORGANISATION (cinatra#6285):
+ * exactly the id `objects_save` mints for it, from the type's layered identity
+ * and the organisation, so a reader that knows only a record's identity fields
+ * names the same row the save wrote. Null when the type gives the data no
+ * identity. It reads nothing and grants nothing: the row is still read through
+ * `objects_get` and its access checks.
+ */
+export function objectIdForIdentity(
+  type: string,
+  data: Record<string, unknown>,
+  orgId: string,
+): string | null {
+  const identityHash = resolveIdentity(type, data);
+  return identityHash ? identityHashToUuid(identityHash, resolveGroupId(orgId)) : null;
+}
+
 function deriveEntityName(data: Record<string, unknown>, type: string): string {
   const candidates = ["name", "title", "displayName", "email", "slug"];
   for (const k of candidates) {
@@ -2045,6 +2062,43 @@ const OBJECTS_COLLISION_SCOPE_CHANGE_REJECTED =
   "OBJECTS_COLLISION_SCOPE_CHANGE_REJECTED" as const;
 const OBJECTS_COLLISION_ROW_DELETED = "OBJECTS_COLLISION_ROW_DELETED" as const;
 
+/** Stable code for an `objects_save` with `ifAbsent: true` whose data the type
+ *  gives no identity (cinatra#6285; documented in packages/objects/AGENTS.md):
+ *  without an identity there is no record it could be absent by. */
+const OBJECTS_IF_ABSENT_NO_IDENTITY = "OBJECTS_IF_ABSENT_NO_IDENTITY" as const;
+
+/**
+ * THE ANSWER OF AN `ifAbsent` SAVE THAT FOUND ITS RECORD (cinatra#6285): the
+ * record as it is stored, nothing written. It is read as `objects_get` reads
+ * it, under the caller's own read scope, and authorized as `object.read`, so
+ * the answer never shows a record the caller could not read with
+ * `objects_get`; a record it cannot read answers the 404-hidden envelope.
+ */
+async function answerExistingIfAbsent(
+  objectId: string,
+  orgId: string | null,
+  actor: PrimitiveActorContext,
+  skipAuthz: boolean,
+  confidence: number,
+) {
+  const row = getObjectById(objectId, { orgId }, readScopeActor(actor, orgId));
+  if (!skipAuthz) {
+    await enforceResourceAccess(row ? buildObjectResourceCheck(row) : null, actor, "object.read");
+  }
+  if (!row) {
+    throw new Error(`Object not found: ${objectId}`);
+  }
+  return {
+    objectId: row.id,
+    type: row.type,
+    isNew: false,
+    wasMerged: false,
+    confidence,
+    version: row.version,
+    data: (row.data as Record<string, unknown> | null) ?? {},
+  };
+}
+
 /** Stable code for an `objects_update` of a stored row whose type is RETIRED
  *  (cinatra#4366; documented in packages/objects/AGENTS.md). */
 const OBJECTS_TYPE_RETIRED = "OBJECTS_TYPE_RETIRED" as const;
@@ -2431,6 +2485,15 @@ export function createObjectsPrimitiveHandlers() {
       // knowledge-graph-mcp 1.0.x rejects custom UUIDs for new episodes;
       // Graphiti assigns its own and we locate episodes by _cinatra.objectId.
       const identityHash = resolveIdentity(persistedType, persistedData);
+      const ifAbsent = input.ifAbsent === true;
+      if (ifAbsent && !identityHash) {
+        throw new PrimitiveInvocationError({
+          code: OBJECTS_IF_ABSENT_NO_IDENTITY,
+          message: `"${persistedType}" gives this record no identity, so a save only if it is absent has nothing to be absent by`,
+          retryable: false,
+          details: { attemptedType: persistedType },
+        });
+      }
 
       const groupId = resolveGroupId(orgId);
       const objectId = identityHash
@@ -2494,11 +2557,13 @@ export function createObjectsPrimitiveHandlers() {
       const existingRow = identityHash
         ? getObjectById(objectId, { orgId }, undefined, { allowDeleted: true })
         : null;
+      // An `ifAbsent` save never updates the row it finds, so it is authorized
+      // as the READ its answer is (cinatra#6285), not as an update.
       if (existingRow && !isTrustedDevModelCall) {
         await enforceResourceAccess(
           buildObjectResourceCheck(existingRow),
           request.actor,
-          "object.update",
+          ifAbsent ? "object.read" : "object.update",
         );
       }
       if (existingRow) {
@@ -2516,6 +2581,17 @@ export function createObjectsPrimitiveHandlers() {
             retryable: false,
             details: { objectId },
           });
+        }
+        // CREATE ONLY IF ABSENT (cinatra#6285): the record exists, so nothing
+        // is written; the answer is the record as it is stored.
+        if (ifAbsent) {
+          return answerExistingIfAbsent(
+            objectId,
+            orgId,
+            request.actor,
+            isTrustedDevModelCall,
+            confidence,
+          );
         }
         // A collision that REQUESTS a different project than the row already
         // carries is a project MOVE, and a move needs the move path's source-
@@ -2666,7 +2742,13 @@ export function createObjectsPrimitiveHandlers() {
       // already-scheduled/published draft.
       await enforceDraftableLock(persistedType, orgId, objectId);
 
-      const record = runGuardedSaveUpsert({
+      // The write. For `ifAbsent` the probe above found no row, so the guard is
+      // armed with a NULL version: the INSERT arm lands, and a row another save
+      // inserted in between blocks the update arm, so nothing is overwritten.
+      // That refusal is then this save's answer that the record exists: the
+      // row is re-read and answered as above (cinatra#6285). Of two concurrent
+      // saves of one identity exactly one inserts.
+      const saveWrite: Parameters<typeof runGuardedSaveUpsert>[0] = {
         upsertInput: {
           id: objectId,
           type: persistedType,
@@ -2705,7 +2787,29 @@ export function createObjectsPrimitiveHandlers() {
           expectedVersion: existingRow?.version ?? null,
           expectedProjectId: existingRow?.projectId ?? null,
         },
-      });
+      };
+      let record: ReturnType<typeof runGuardedSaveUpsert>;
+      try {
+        record = runGuardedSaveUpsert(saveWrite);
+      } catch (err) {
+        if (
+          ifAbsent &&
+          err instanceof PrimitiveInvocationError &&
+          err.code === OBJECTS_WRITE_PRECONDITION_FAILED
+        ) {
+          const raced = getObjectById(objectId, { orgId }, undefined, { allowDeleted: true });
+          if (raced && !raced.deletedAt) {
+            return answerExistingIfAbsent(
+              objectId,
+              orgId,
+              request.actor,
+              isTrustedDevModelCall,
+              confidence,
+            );
+          }
+        }
+        throw err;
+      }
 
       // version === 1 means the INSERT path executed; version > 1 means the
       // ON CONFLICT DO UPDATE path executed (existing row was bumped).
