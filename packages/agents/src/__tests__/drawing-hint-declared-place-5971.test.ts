@@ -256,7 +256,7 @@ describe("cinatra#5971 — a step's drawing hint is read only from its declared 
     expect(pause.schema[HINT_KEY]).toBeNull();
   });
 
-  // red-first-pin: with an empty history the declared input is read from the gate's pendingApproval
+  // red-first-expect: expected { type: 'card_list', …(2) } to deeply equal { type: 'card_list', …(2) }
   it("with an empty history the declared input is read from the gate's pendingApproval", async () => {
     const policy = await compiledPolicy(
       flow("plinth-flow", "ask_gate", { ask_gate: gate("ask_gate", ["plinths"], { drawingHintFrom: "plinths" }) }),
@@ -265,7 +265,7 @@ describe("cinatra#5971 — a step's drawing hint is read only from its declared 
     expect(pause.schema[HINT_KEY]).toEqual(cards("Plinth pending"));
   });
 
-  // red-first-pin: the gate's message wins over its pendingApproval when both carry the declared input
+  // red-first-expect: expected null to deeply equal { type: 'card_list', …(2) }
   it("the gate's message wins over its pendingApproval when both carry the declared input", async () => {
     const policy = await compiledPolicy(
       flow("plinth-flow", "ask_gate", { ask_gate: gate("ask_gate", ["plinths"], { drawingHintFrom: "plinths" }) }),
@@ -322,6 +322,22 @@ describe("cinatra#5971 — every other declaration of the place is a compile err
       }),
     );
     expect(error).toContain(`INVALID_DRAWING_HINT_DECLARATION: InputMessageNode ${at} needs metadata.cinatra.surfaceGateInputs`);
+  });
+
+  // red-first-expect: expected true to be false
+  it("refuses a place on a gate that core draws itself: an artifact review and a context ask", async () => {
+    const review = await refusal(
+      flow("plinth-flow", "ask_gate", {
+        ask_gate: gate("ask_gate", ["plinths", "targets"], { drawingHintFrom: "plinths", artifactReview: { targetsInput: "targets" } }),
+      }),
+    );
+    expect(review).toContain(`INVALID_DRAWING_HINT_DECLARATION: InputMessageNode ${at} cannot be on a gate that declares metadata.cinatra.artifactReview`);
+    const context = await refusal(
+      flow("plinth-flow", "ask_gate", {
+        ask_gate: gate("ask_gate", ["slotMeta", "candidates", "selectedRefs", "plinths"], { drawingHintFrom: "plinths" }),
+      }),
+    );
+    expect(context).toContain(`INVALID_DRAWING_HINT_DECLARATION: InputMessageNode ${at} cannot be on a gate whose inputs carry the context-selector signature`);
   });
 
   // red-first-expect: expected true to be false

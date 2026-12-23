@@ -452,7 +452,7 @@ describe("execution.ts — a step's drawing hint comes from its own message, nev
   // cinatra#5951: every step pause the host writes carries the key, null when
   // the step has no hint, so it is never read the way a pause from before the
   // key is read: a run input named like the hint stays data.
-  // red-first-expect: expected false to be true
+  // It failed first with cinatra#5951: the schema had no such key.
   it("a step pause without a hint carries the key as null and reads no hint from its values", async () => {
     const run = makeRun({ presentation: { type: "card_list", title: "A run input", items: [{ title: "Not a card" }] } });
     await handleWayflowTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task: taskWithAgentJson({ note: "the step's own message" }) });
@@ -466,7 +466,7 @@ describe("execution.ts — a step's drawing hint comes from its own message, nev
   // cinatra#5951: the null key does not cost a step its form surface. The form
   // reading admits the key only when null; the real A2UI adapter, given the
   // host's real form reading, still publishes the step's form.
-  // red-first-expect: expected false to be true
+  // It failed first with cinatra#5951: the schema had no such key.
   it("a step that gets a form surface still publishes it when its schema carries the null key", async () => {
     const run = makeRun();
     const task = {

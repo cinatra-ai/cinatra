@@ -2450,6 +2450,8 @@ export async function compileOasAgentJson(opts: {
   // value reaches the host only in the gate's own message (surfaceGateInputs).
   // An input named like a key the host sets itself (HOST_TRANSPORT_KEYS) is
   // stripped from the gate's values, so it is no place for a hint either.
+  // Core draws an artifact review and a context ask itself and reads no hint
+  // there, so neither gate can declare one (the choice rule below refuses both).
   // Any other declaration is a compile error, so it is never silently unread.
   const drawingHintFromByNode = new Map<string, string>();
   {
@@ -2474,6 +2476,14 @@ export async function compileOasAgentJson(opts: {
       const titles = Array.isArray(inputs) ? inputs.map((i) => (i as { title?: unknown } | null)?.title) : [];
       if (!titles.includes(from)) {
         refused = `${where} names no declared input of this step: ${JSON.stringify(from)}`;
+        return;
+      }
+      if (CONTEXT_SELECTOR_SIGNATURE_KEYS.every((k) => titles.includes(k))) {
+        refused = `${where} cannot be on a gate whose inputs carry the context-selector signature (${CONTEXT_SELECTOR_SIGNATURE_KEYS.join(", ")}); core draws that step itself`;
+        return;
+      }
+      if (readArtifactReviewTargetsInput(value) !== undefined) {
+        refused = `${where} cannot be on a gate that declares metadata.cinatra.artifactReview; core draws that step itself`;
         return;
       }
       if (HOST_TRANSPORT_KEYS.includes(from)) {
