@@ -566,16 +566,22 @@ def test_synthetic_an_unresolved_reference_fails_loudly() -> None:
 _WEBSITE_STEP = "website_flow"
 
 
-def _website_reading_oas_paths() -> list[Path]:
-    """The flows of the mounted tree that name the website reading step, by a plain walk of
-    `<vendor>/<slug>/cinatra/oas.json` (the step id is the key, not the pack that contains it)."""
-    if not AGENTS_DIR.is_dir():
+def _website_reading_oas_paths(agents_dir: Path | None = None) -> list[Path]:
+    """The flows of the mounted tree that have the website reading step: each `<vendor>/<slug>/cinatra/oas.json`
+    is parsed, and only a document with a component of that id counts (the step id is the key, not the pack
+    that contains it; a file that only names it in a field or a text does not count)."""
+    root = AGENTS_DIR if agents_dir is None else agents_dir
+    if not root.is_dir():
         return []
-    return [
-        oas_path
-        for oas_path in sorted(AGENTS_DIR.glob("*/*/cinatra/oas.json"))
-        if f'"{_WEBSITE_STEP}"' in oas_path.read_text(encoding="utf-8")
-    ]
+    paths: list[Path] = []
+    for oas_path in sorted(root.glob("*/*/cinatra/oas.json")):
+        try:
+            doc = json.loads(oas_path.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if _flow_nodes_with_id(doc, _WEBSITE_STEP):
+            paths.append(oas_path)
+    return paths
 
 
 def _flow_nodes_with_id(doc: object, node_id: str) -> list[dict]:
@@ -598,6 +604,20 @@ def _find_in_refs(doc: object, component_id: str) -> dict:
     nodes = _flow_nodes_with_id(doc, component_id)
     assert nodes, f"no component {component_id!r}"
     return nodes[0]
+
+
+def test_a_file_that_only_names_the_website_step_is_not_one_that_has_it(tmp_path: Path) -> None:
+    def write(vendor: str, slug: str, doc: dict) -> None:
+        folder = tmp_path / vendor / slug / "cinatra"
+        folder.mkdir(parents=True)
+        (folder / "oas.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    write("v", "with-step", {"$referenced_components": {_WEBSITE_STEP: {"component_type": "FlowNode", "id": _WEBSITE_STEP}}})
+    # A valid agent that carries the same text as a name, and no such step, does not count.
+    write("v", "name-only", {"name": _WEBSITE_STEP, "$referenced_components": {"other": {"component_type": "FlowNode", "id": "other"}}})
+    write("v", "no-mention", {"$referenced_components": {}})
+    found = _website_reading_oas_paths(tmp_path)
+    assert [path.parts[-3] for path in found] == ["with-step"]
 
 
 @pytest.mark.skipif(
