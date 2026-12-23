@@ -435,14 +435,18 @@ describe("execution.ts — a step's drawing hint comes from its own message, nev
     expect(published).not.toContain("Not a card");
   });
 
-  // red-first-pin: a step whose own message carries a drawing hint still draws it
-  it("a step whose own message carries a drawing hint still draws it", async () => {
+  // cinatra#5971: a hint is read only from the place the step declares
+  // (`drawingHintFrom`); a step that declares none draws no hint from its own
+  // message, whatever its keys are named. The declared place is proven in
+  // drawing-hint-declared-place-5971.test.ts.
+  // red-first-expect: expected '[{"version":"1.0","createSurface":{"s…' not to contain 'Idea one'
+  it("a step that declares no place for a hint draws none from a message key named like the hint", async () => {
     const run = makeRun();
     const published = await publishedFor(
       run,
       taskWithAgentJson({ presentation: { type: "card_list", title: "Step ideas", items: [{ title: "Idea one" }] } }),
     );
-    expect(published).toContain("Idea one");
+    expect(published).not.toContain("Idea one");
   });
 
   // cinatra#5951: every step pause the host writes carries the key, null when

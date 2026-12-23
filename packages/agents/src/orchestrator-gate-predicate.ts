@@ -223,6 +223,29 @@ export function readPausedStepChoice(
   return storedChoice.success ? { declaration: storedChoice.data, gateNode: step.choiceGateNode } : undefined;
 }
 
+// cinatra#5971: `metadata.cinatra.drawingHintFrom` on a root InputMessageNode
+// gate is the declared place of the step's drawing hint: it names one of the
+// gate's own declared inputs (its title), and the value of that input in the
+// gate's own message is the hint. A step that declares no such place has no
+// hint, whatever its inputs are named: an input named like the hint is an
+// ordinary input of the step. The compiler checks the declaration and carries it
+// on the step as `drawingHintFrom`.
+
+/**
+ * cinatra#5971: the input the paused step declares as the place of its drawing
+ * hint, or null: the step the pause resolved to by its step number, read again
+ * from the stored policy. A stored step without a non-empty text there, or no
+ * step, gives null (no hint).
+ */
+export function readPausedStepDrawingHintFrom(steps: unknown, stepNumber: number | null): string | null {
+  if (!Array.isArray(steps) || stepNumber === null) return null;
+  const step = steps.find((s) => (s as { stepNumber?: unknown } | null)?.stepNumber === stepNumber) as
+    | { drawingHintFrom?: unknown }
+    | undefined;
+  const from = step?.drawingHintFrom;
+  return typeof from === "string" && from !== "" ? from : null;
+}
+
 // cinatra#5290: THE ANSWER OF A CHOICE IS CHECKED WHERE IT IS ACCEPTED. The
 // surface holds its send until the declared minimum is picked, but the surface
 // is only one door into the approval: every answer of a paused step that
