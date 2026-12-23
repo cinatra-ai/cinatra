@@ -88,3 +88,22 @@ export function isTerminalAuthFailure(err: unknown): boolean {
   // false-positives on post-INSERT authorization errors.
   return text.includes("user not authenticated");
 }
+
+/**
+ * Whether the marketplace refused a vendor call because the vendor's trader
+ * declaration is missing (marketplace#354). The refusal has its own code,
+ * `cinatra.is_trader_required`, but the marketplace's MCP adapter puts only the
+ * refusal's MESSAGE into the tool result, so both the code and the fixed start
+ * of that message are accepted.
+ */
+export function isTraderDeclarationMissing(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) {
+    return false;
+  }
+  const { message, responseBody } = err as { message?: unknown; responseBody?: unknown };
+  return [message, responseBody].some(
+    (text) =>
+      typeof text === "string" &&
+      (text.includes("cinatra.is_trader_required") || text.includes("is_trader is required")),
+  );
+}
