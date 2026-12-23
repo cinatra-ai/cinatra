@@ -1866,7 +1866,17 @@ was empty when the check landed.
   set, the run's own reader `findPublishingAncestor` (the top-level node that
   holds the step must declare `publishes: true` on a node of an action kind),
   and `metadata.cinatra.publishes` and `metadata.cinatra.riskClass` of the
-  step's own ApiNodes. No word list and no per-extension data in core.
+  step's own ApiNodes. A step that names such a tool also fails when its own
+  node, or a node that holds it on the way down from the flow root, carries
+  the key `metadata.cinatra.optional` (the run's own reader
+  `findOptionalDeclarationOnPath`, which walks as the compile and the loader
+  do: a reference as an object or as a bare id, in the scopes of the node that
+  holds it; only the key is read, whatever its value, because the compile
+  judges the declaration itself): an agent may declare a
+  step optional only when it only reads, so a step that acts outward is never
+  optional (cinatra#6415). The decision consumption refuses the same step at
+  its call (`action_decision_node_not_publishing`). No word list and no
+  per-extension data in core.
 - **Stated limits.** A tool acts outward here only when core's set names it: a
   connector states it with `outward` on the tool's registration, in code at run
   time; no pinned manifest carries it and the generated authorization
@@ -1876,9 +1886,12 @@ was empty when the check landed.
   toolbox, the inner name of `extension_tool`, a tool name that cannot be read
   (the step tools check's finding), a connector's `passthroughStep`
   declaration (at run time such a step must be the publishing node itself),
-  the flags of the nodes between a nested step and its top-level node, a child
+  the flags of the nodes between a nested step and its top-level node (the key
+  `metadata.cinatra.optional` apart), a child
   agent's flow (judged in its own pack), flow files other than
-  `cinatra/oas.json`, a tool name built at run time. A step's wording is never
+  `cinatra/oas.json`, a tool name built at run time. A step that declares
+  `optional` and names no tool of the set is not judged here (the compile
+  refuses what is not provably a read). A step's wording is never
   read: a pack's own confirm step in front of a step is not the publish card,
   and the step behind it is judged by the rule; a step behind it that names no
   tool of the set is not seen.
