@@ -19,6 +19,8 @@
  * coverage ratchet (allowlist.json, shrink-only) is the only escape hatch.
  */
 import { expect, request as playwrightRequest, test, type Locator, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { RUN_ELIGIBILITY_AGENT, RUN_ELIGIBILITY_CONNECTOR, RUN_ELIGIBILITY_MISSING } from "../../../../src/app/design-fixtures/conformance/agent-run-eligibility-fixture-data";
 import { HYDRATION_TIMEOUT_MS } from "../../config/hydration";
 import { TOAST_DRIVER } from "./toast-driver";
@@ -1118,9 +1120,33 @@ export function scheduleCardDriver(fixture: LifecycleScheduleCardFixture): Surfa
                 buttons: [...element.querySelectorAll('button')].map((button) => button.textContent),
               };
             });
+            // The retro pack draws the modal of the retro stylesheet. The default
+            // pack draws the stock component, so its expectation is what the stock
+            // classes of src/components/ui/alert-dialog.tsx compute to on this page.
+            const pack = await page.evaluate(() => document.documentElement.dataset.theme ?? null);
+            const expectedDrawing = pack === "retro"
+              ? { radius: "8px", padding: "24px", gap: "16px", border: "1px", titleSize: "18px", titleWeight: "600", descriptionSize: "14px" }
+              : await page.evaluate((classes) => {
+                const probe = document.createElement("div");
+                probe.className = classes.content;
+                probe.style.visibility = "hidden";
+                const probeTitle = document.createElement("div");
+                probeTitle.className = classes.title;
+                const probeDescription = document.createElement("p");
+                probeDescription.className = classes.description;
+                probe.append(probeTitle, probeDescription);
+                document.body.append(probe);
+                const style = getComputedStyle(probe);
+                const reading = {
+                  radius: style.borderRadius, padding: style.padding, gap: style.gap, border: style.borderTopWidth,
+                  titleSize: getComputedStyle(probeTitle).fontSize, titleWeight: getComputedStyle(probeTitle).fontWeight,
+                  descriptionSize: getComputedStyle(probeDescription).fontSize,
+                };
+                probe.remove();
+                return reading;
+              }, stockAlertDialogClasses());
             expect(modalDrawing).toMatchObject({
-              radius: "8px", padding: "24px", gap: "16px", border: "1px",
-              titleSize: "18px", titleWeight: "600", descriptionSize: "14px",
+              ...expectedDrawing,
               title: "Stop this recurring schedule?",
               description: "No further runs will start from it. The runs it has already started are not affected, and this run is not changed. The schedule stays here, and you will not be able to change it afterwards.",
               buttons: ["Keep schedule", "Cancel schedule"],
@@ -4561,6 +4587,25 @@ function boundSelect(
       await expect(root.locator(`input[name="${key}"]`)).toHaveValue(value);
       await expect(root.locator(`[role="combobox"]#${key}`)).toContainText(optionLabel);
     },
+  };
+}
+
+/**
+ * The class lists of the stock AlertDialog (content, title, description), read
+ * from the component source, so the default pack's expectation follows the
+ * stock component and is never a restated number.
+ */
+function stockAlertDialogClasses(): { content: string; title: string; description: string } {
+  const source = readFileSync(path.join(__dirname, "../../../../src/components/ui/alert-dialog.tsx"), "utf8");
+  const classesOf = (slot: string) => {
+    const match = source.match(new RegExp(`data-slot="${slot}"[\\s\\S]*?cn\\(\\s*"([^"]+)"`));
+    if (!match) throw new Error(`src/components/ui/alert-dialog.tsx: no class list for ${slot}`);
+    return match[1];
+  };
+  return {
+    content: classesOf("alert-dialog-content"),
+    title: classesOf("alert-dialog-title"),
+    description: classesOf("alert-dialog-description"),
   };
 }
 
