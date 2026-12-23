@@ -96,6 +96,7 @@ describe("cinatra#5714 — the paired tile's Cinatra mark stays visible on the w
   // unconditional mustard token disappears on the tile. The mark is ink only
   // (`currentColor`): it sits directly in the tile, carries no text colour of
   // its own, and so takes the tile's navy, one token for every palette.
+  // red-first-pin: the mark takes the tile's navy in every palette
   it("the mark takes the tile's navy in every palette: no text colour and no variant of its own", () => {
     const tile = tileOf(renderPage(), "wordpress-assistant-connector");
     const mark = tile.querySelector<SVGElement>('svg[aria-label="Cinatra logo"]');
@@ -107,6 +108,7 @@ describe("cinatra#5714 — the paired tile's Cinatra mark stays visible on the w
     expect(classes.filter((c) => c.startsWith("text-") || c.includes(":"))).toEqual([]);
   });
 
+  // red-first-pin: the ink resolves to a dark value in the neutral dark palette
   it("the ink resolves to a dark value in the neutral dark palette, where mustard is the near-white foreground", () => {
     const tokens = readFileSync(path.join(process.cwd(), "packages/design/src/tokens.css"), "utf8");
     const start = tokens.indexOf('\n:root[data-theme="neutral"][data-mode="dark"],');
