@@ -1369,7 +1369,7 @@ import { issueAgentRunMcpActorToken, verifyAgentRunMcpActorToken } from "@/lib/a
 
 // The step screens of a made-up agent (cinatra#5576).
 import { createHmac } from "node:crypto";
-import { readA2UiFrame, type A2UiMessage } from "@cinatra-ai/agent-ui-protocol";
+import { a2uiGateSurfaceId, readA2UiFrame, type A2UiFrame, type A2UiMessage } from "@cinatra-ai/agent-ui-protocol";
 import { readA2UiSurface } from "@cinatra-ai/agent-ui-protocol/surface-reader";
 import { bindArtifactReviewGateSeam } from "../../../packages/agents/src/artifact-review-gate-seam";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../../../packages/agents/src/agent-builder-ids";
@@ -2825,6 +2825,20 @@ function stepsAgentFiles(): PackageFiles {
 
 type StepPause = (typeof stepLog.interrupts)[number] & { surface: A2UiMessage[] };
 
+// The frames of a run by the surface id each frame carries, as the run stream keeps them (`applyA2UiFrame` of
+// use-ag-ui-run-stream.ts): a frame that names no surface of the run is dropped, and so is one for a surface never created.
+function framesBySurface(runId: string, messages: readonly A2UiMessage[]): Record<string, A2UiFrame[]> {
+  const surfaces: Record<string, A2UiFrame[]> = {};
+  for (const message of messages) {
+    const frame = readA2UiFrame(message, runId);
+    if (frame === null) continue;
+    if (frame.kind === "createSurface") surfaces[frame.surfaceId] = [frame];
+    else if (frame.kind === "deleteSurface") delete surfaces[frame.surfaceId];
+    else surfaces[frame.surfaceId]?.push(frame);
+  }
+  return surfaces;
+}
+
 // Draws the three pauses with core's own components in a DOM made for this call, and gives the text of each.
 async function drawStepScreens(runId: string, pauses: Record<"review" | "pick" | "details", StepPause>) {
   const { builtinEnvironments } = await import("vitest/runtime");
@@ -2838,10 +2852,7 @@ async function drawStepScreens(runId: string, pauses: Record<"review" | "pick" |
     const { SchemaOnlyFloorRenderer } = await import("../../../packages/agents/src/schema-field-renderer");
     const { ReviewGateCard } = await import("../../../packages/agents/src/review-gate-card");
     const { LifecycleCardSurfaceProvider } = await import("../../../packages/agents/src/lifecycle-card-runtime");
-    // The run's surfaces by surface id, as the run stream hands them to a screen.
-    const surfaces = Object.fromEntries(
-      Object.values(pauses).filter((p) => p.surface.length > 0).map((p) => [`${runId}:hitl:${p.reviewTaskId}`, p.surface.map((m) => readA2UiFrame(m, runId))]),
-    );
+    const surfaces = framesBySurface(runId, [pauses.review, pauses.pick, pauses.details].flatMap((p) => p.surface));
     const gateOf = (p: StepPause) => ({ reviewTaskId: p.reviewTaskId, xRenderer: p.xRenderer, fieldName: null, schema: p.schema, values: p.values });
     try {
       // The review: the card asks the resolve route for its state by the reference the pause handed on.
@@ -3946,7 +3957,10 @@ const POINTS: Record<string, () => Promise<void>> = {
         return { ...stepLog.interrupts.at(-1)!, surface: stepLog.surfaces.slice(seen.surfaces) as A2UiMessage[] };
       };
       const surfaceText = (pause: StepPause): string => {
-        const read = readA2UiSurface(pause.surface.map((m) => readA2UiFrame(m, run.id)));
+        const surfaces = framesBySurface(run.id, pause.surface);
+        const lookedUp = a2uiGateSurfaceId(run.id, pause.reviewTaskId);
+        expect(Object.keys(surfaces), "the step's frames carry the surface id the run card looks up").toEqual([lookedUp]);
+        const read = readA2UiSurface(surfaces[lookedUp]!);
         expect(read.ok ? "read" : read.reason, "the surface reader reads the step's surface").toBe("read");
         return JSON.stringify(read.ok ? read.model.root : null);
       };
@@ -3954,12 +3968,11 @@ const POINTS: Record<string, () => Promise<void>> = {
       const review = await pauseAt("review", "Please review.");
       expect(review.xRenderer, "the review step hands on core's review card").toBe(ARTIFACT_REVIEW_REDIRECT_RENDERER_ID);
       expect(review.surface, "and publishes no step surface").toEqual([]);
-      expect(decodeLifecycleGateRef(String(review.values.lifecycleCardRef)), "the card's reference names this review").toMatchObject({
-        runId: run.id,
-        reviewTaskId: review.reviewTaskId,
-      });
-      expect(held("artifact_review_gates"), "one review, of exactly the revision the step names").toMatchObject([
-        { runId: run.id, orgId: MEMBER_ORG, status: "pending", pinnedTargets: [REVIEW_TARGET] },
+      const cardNames = decodeLifecycleGateRef(String(review.values.lifecycleCardRef));
+      expect(cardNames, "the card's reference names this review").toMatchObject({ runId: run.id, reviewTaskId: review.reviewTaskId });
+      // The card's resolver reads the stored review by both ids of the reference (lifecycle-card-refetch.ts).
+      expect(held("artifact_review_gates"), "one stored review, the one the reference names, of exactly the step's revision").toMatchObject([
+        { runId: cardNames!.runId, reviewTaskId: cardNames!.reviewTaskId, orgId: MEMBER_ORG, status: "pending", pinnedTargets: [REVIEW_TARGET] },
       ]);
 
       const pick = await pauseAt("pick", JSON.stringify({ candidates: CHOICE_ROWS }));
