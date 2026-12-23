@@ -626,7 +626,7 @@ export async function buildHostSelfPrimitiveHandlers(): Promise<Map<string, Capt
       entry.name,
       buildReplayedExtensionToolConfig(
         entry.name,
-        retained ?? { delegatedChat: entry.delegatedChat, outward: entry.outward },
+        retained ?? { delegatedChat: entry.delegatedChat, outward: entry.outward, annotations: entry.annotations },
         {
           ownerPackage: entry.packageName,
           resolvedVersion: entry.version,
