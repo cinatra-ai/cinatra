@@ -1508,6 +1508,11 @@ export type CompiledAgentOas = {
   // that declares no rows has no key. Persisted to agent_templates.publish_rows
   // by the same writers as publishingSteps.
   publishRows: PublishRows;
+  // cinatra#6415: the declarations of the root flow's API steps (ApiNodes) that declare
+  // `metadata.cinatra.optional`, by node id. Such a step is no compiled step of its own, so its
+  // declaration is kept here; a root FlowNode's is on its compiled step (`optional`). Absent when
+  // there is none, which leaves the compile byte-identical.
+  optionalApiSteps?: Record<string, CompiledOptionalStep>;
   // Sibling cinatra.json metadata: per-agent limits,
   // required connection types, and authoring-time defaults. Operator-tunable
   // overrides will land on agent_install_settings DB table in a follow-up.
@@ -2830,6 +2835,11 @@ export async function compileOasAgentJson(opts: {
     const optional = optionalSteps.steps.get(id);
     if (optional) agentSteps[idx]!.optional = optional;
   });
+  // cinatra#6415: a declared root API step is no compiled step; its declaration is kept by node id.
+  const optionalApiSteps: Record<string, CompiledOptionalStep> = {};
+  for (const [id, optional] of optionalSteps.steps) {
+    if ((localRefs[id] as { component_type?: unknown } | undefined)?.component_type === "ApiNode") optionalApiSteps[id] = optional;
+  }
 
   // cinatra#6050: the steps after a retry are placed by how many gates the run
   // has shown, and the recorded answers are read in their order. A step that asks
@@ -3365,6 +3375,7 @@ export async function compileOasAgentJson(opts: {
       publishingSteps: publishing.steps,
       // cinatra#4150 — the publish card's rows per declared node.
       publishRows: publishRows.rows,
+      ...(Object.keys(optionalApiSteps).length > 0 ? { optionalApiSteps } : {}),
       // sibling cinatra.json
       cinatraConfig,
     },

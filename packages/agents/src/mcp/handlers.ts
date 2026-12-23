@@ -44,8 +44,10 @@ import {
   readRunCoOwners,
   resolveRunCoOwnerUserIds,
   readAgentRunsByTemplateRaw,
+  readAgentRunByIdempotencyKey,
   type AgentRunRecord,
 } from "../store";
+import { startKeyFlow, startKeyInputRefusal } from "../run-start-creation-preflight";
 import { resumeMessageFromInput } from "./resume-message";
 // Run-scoped test-delivery send + parse primitives (#1625): the two handlers
 // live in ./test-delivery-handlers (extracted to keep this primitive hub under
@@ -790,9 +792,10 @@ async function handleAgentBuilderRun(
     packageName?: string;
     inputParams?: string;
     timeoutSeconds?: number;
+    idempotencyKey?: string;
   }>,
 ): Promise<unknown> {
-  const { templateId, packageName, inputParams, timeoutSeconds } = request.input;
+  const { templateId, packageName, inputParams, timeoutSeconds, idempotencyKey } = request.input;
 
   // XOR templateId/packageName. Either identifies the
   // same template, but accepting both silently risks running the wrong agent
@@ -805,6 +808,8 @@ async function handleAgentBuilderRun(
   if (!hasTemplateId && !hasPackageName) {
     return { error: "Pass exactly one of templateId or packageName to agent_run." };
   }
+  // The optional start key (../run-start-creation-preflight), checked before any store read.
+  const badKey = startKeyInputRefusal(idempotencyKey); if (badKey) return badKey;
 
   let inputParamsParsed: Record<string, unknown> = {};
   if (inputParams && typeof inputParams === "string") {
@@ -887,17 +892,18 @@ async function handleAgentBuilderRun(
   const resolvedTemplateId = template.id;
 
   // RUNTIME-LIFECYCLE + PROVISIONING GATE (cinatra#659, cinatra#2605): fail-CLOSED on a runtime-archived package, on a bundled opt-in package that was never installed, and on an unmet required-dependency closure (refusal texts + CG-1/fail-open semantics live in the shared gate). The version fences the catalog's dependency edges against an upgraded install.
-  const notRunnable = await assertAgentPackageRunnable(template.packageName, identifierForError, {
-    packageVersion: template.packageVersion ?? null,
-  });
-  if (notRunnable) return notRunnable;
-  // #1057(b) config-needs run gate: fail-closed until required connectors are configured (src/lib/agent-run-readiness).
   const actor = request.actor as PrimitiveActorContext;
-  const notConfigured = await (await import("@/lib/agent-run-readiness")).assertAgentRunReadyByPackage(template.packageName, identifierForError, { userId: actor.userId ?? null });
-  if (notConfigured) return notConfigured;
-  // cinatra#2935 (lifecycle-b W5d): the agent-creation preflight used to run ONLY on the removed chat sentence-matcher; it now guards EVERY start, and the role hints are the FRAME's own standing when it has one (never a cookie that may belong to somebody else).
-  const creationRefusal = await refuseIfCreationPreflightFails(template.packageName, identifierForError);
-  if (creationRefusal) return creationRefusal;
+  const startRefusal = await (async () => {
+    const notRunnable = await assertAgentPackageRunnable(template.packageName, identifierForError, { packageVersion: template.packageVersion ?? null });
+    if (notRunnable) return notRunnable;
+    // #1057(b) config-needs run gate: fail-closed until required connectors are configured (src/lib/agent-run-readiness).
+    const notConfigured = await (await import("@/lib/agent-run-readiness")).assertAgentRunReadyByPackage(template.packageName, identifierForError, { userId: actor.userId ?? null });
+    if (notConfigured) return notConfigured;
+    // cinatra#2935 (lifecycle-b W5d): the agent-creation preflight used to run ONLY on the removed chat sentence-matcher; it now guards EVERY start, and the role hints are the FRAME's own standing when it has one (never a cookie that may belong to somebody else).
+    return await refuseIfCreationPreflightFails(template.packageName, identifierForError);
+  })();
+  // A start with a key holds a refusal of these gates until the key is looked up: a repeated start must still learn its first run.
+  if (startRefusal && idempotencyKey === undefined) return startRefusal;
   // The standing of the actor's OWN user, read from the store (never a cookie).
   const roles = await resolveStartProbeRoleHints(actor, organizationId);
   // The probe stands for a run that does not exist yet, so the caller is not
@@ -1013,6 +1019,24 @@ async function handleAgentBuilderRun(
     }
   }
 
+  // THE START KEY, after the access gates above (the rules: ../run-start-creation-preflight).
+  const startFlow = startKeyFlow({
+    orgId: organizationId, runId, templateId: resolvedTemplateId, packageName: template.packageName ?? identifierForError,
+    findByKey: (key, org) => readAgentRunByIdempotencyKey(key, org),
+    readRun: (id) => readAgentRunById(id, { ...actor, oboCeiling: undefined }, roles),
+    denial: (err, id) => (err instanceof AuthzError ? (emitReadDenialAudit(actor, id), authzErrorToResponse(err, "Run access denied.")) : null),
+  });
+  if (idempotencyKey !== undefined) {
+    let startedByRunId: string | null = null;
+    try {
+      const { runStartedByFromFrame } = await import("../agent-run-serde");
+      if (!actor.userId) startedByRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
+    } catch (err) {
+      return startFailureAnswer(err, identifierForError);
+    }
+    const early = await startFlow.begin({ key: idempotencyKey, userId: actor.userId, startedByRunId, oboCeiling: actor.oboCeiling, startRefusal }); if (early) return early;
+  }
+
   // Preflight WayFlow agent-card registration before enqueueing. If the
   // runtime hasn't loaded this freshly published package, return the
   // structured error immediately so the chat assistant can surface it
@@ -1029,7 +1053,7 @@ async function handleAgentBuilderRun(
       preflight.code === "WAYFLOW_AGENT_NOT_REGISTERED" ||
       preflight.code === "WAYFLOW_NOT_CONFIGURED"
 ) {
-      return preflight;
+      return startFlow.refuse(preflight);
     }
     // OK | PREFLIGHT_UNAVAILABLE → proceed; the BullMQ worker handles
     // transient runtime issues via its own error path.
@@ -1108,6 +1132,7 @@ async function handleAgentBuilderRun(
         orgId: organizationId,
         projectId: projectIdForRun,
         delegatedActorSnapshot: delegatedActorSnapshotJson,
+        idempotencyKey: startFlow.key,
         // cinatra#2485 C — install-scope run gate (see scopeActorFromFrame).
         scopeActor: request.actor?.userId ? (scopeActorFromFrame as unknown as ActorContext) : null,
       },
@@ -1116,6 +1141,7 @@ async function handleAgentBuilderRun(
       enqueueOptions: enqueueDepsForTemplate(template),
     });
     const run = launched.run;
+    const firstRun = await startFlow.afterLaunch(run, launched.status); if (firstRun) return firstRun;
 
     void logAuditEvent({
       actorPrincipalId: request.actor?.userId,
@@ -1131,7 +1157,8 @@ async function handleAgentBuilderRun(
 
     return { runId: run.id, status: launched.status, message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) };
   } catch (err) {
-    return startFailureAnswer(err, identifierForError);
+    const failure = startFailureAnswer(err, identifierForError);
+    return startFlow.refuse(failure).catch(() => failure);
   }
 }
 
@@ -5362,43 +5389,16 @@ async function publishDeclarativePackage(
         alreadyPublished: true,
       };
     }
-    // cinatra#6400 — an administrator's publish to the instance's own
-    // registry is recorded, as agent_source_publish records its own: the
-    // listing then shows that version and the installers take its bytes. The
-    // record is written once per name and version, so a record of other bytes
-    // (a version deleted and published again, a replaced registry) stays and
-    // is reported; it is never replaced silently.
+    // cinatra#6400 — an administrator's publish to the private destination is
+    // recorded (with a read-back), as agent_source_publish records its own.
     if (destination === "private" && result.integrity) {
-      const what = `${result.packageName}@${result.packageVersion}`;
-      const failed = (code: string, error: string) => ({
-        error,
-        code,
+      const { recordOwnRegistryPublish } = await import("./agent-source-review-checks");
+      const recordFailure = await recordOwnRegistryPublish({
         packageName: result.packageName,
         packageVersion: result.packageVersion,
-        published: true,
+        integrity: result.integrity,
       });
-      let stored: string | null;
-      try {
-        const { recordInstanceLocalPublish, readInstanceLocalPublishIntegrity } = await import("@/lib/extension-trust-config");
-        await recordInstanceLocalPublish({ packageName: result.packageName, version: result.packageVersion, integrity: result.integrity });
-        stored = await readInstanceLocalPublishIntegrity(result.packageName, result.packageVersion);
-      } catch (recordErr) {
-        return failed(
-          "publish_record_failed",
-          `${what} was published, but its publish record could not be written ` +
-            `(${recordErr instanceof Error ? recordErr.message : String(recordErr)}). ` +
-            "Fix the cause, then publish the package again under a new version.",
-        );
-      }
-      const { sha512SriMatchesRecord } = await import("@cinatra-ai/registries");
-      if (!sha512SriMatchesRecord(stored, result.integrity)) {
-        return failed(
-          "publish_record_conflict",
-          `${what} was published, but this instance already recorded other bytes for that name and version ` +
-            "(the version was published before, then deleted or replaced). The record is kept, so this instance " +
-            "does not take the new bytes as its own publish. Publish the package again under a new version.",
-        );
-      }
+      if (recordFailure) return recordFailure;
     }
     return {
       packageName: result.packageName,
@@ -6009,6 +6009,8 @@ async function handleAgentBuilderRegistryPublish(
       agentDependencies: buildPublishAgentDependencies(template.agentDependencies),
     },
     registryPublishConfig,
+    // cinatra#6400 — the checks a version must pass before it is recorded.
+    { checkPackageDir: (await import("./agent-source-review-checks")).ownRegistryRecordRefusal },
 );
 
   // persist origin coordinates after successful publish.
@@ -6052,6 +6054,28 @@ async function handleAgentBuilderRegistryPublish(
   // is a required field; `publishAgentPackage` either throws or returns it.
   const detailPath = buildAgentWorkspacePath(result.packageName);
 
+  // cinatra#6400 — a new version this administrator's publish sent to the
+  // private destination is recorded with the integrity of the bytes sent (with
+  // a read-back), as agent_source_publish records its own, only when those
+  // files passed the same review, credential scan and license check. A version
+  // the registry already held is not recorded: its bytes may be someone else's.
+  const notRecorded = result.published && result.checkRefusal !== null
+    ? {
+        code: result.checkRefusal?.code ?? "package_check_failed",
+        error: `${result.packageName}@${result.packageVersion} was published but not recorded, so this instance does not ` +
+          `list or install it: ${result.checkRefusal?.error ?? "the package was not checked"}`,
+      }
+    : null;
+  if (result.published && result.integrity && !notRecorded) {
+    const { recordOwnRegistryPublish } = await import("./agent-source-review-checks");
+    const recordFailure = await recordOwnRegistryPublish({
+      packageName: result.packageName,
+      packageVersion: result.packageVersion,
+      integrity: result.integrity,
+    });
+    if (recordFailure) return { templateId, ...recordFailure, registryUrl: result.registryUrl, detailPath };
+  }
+
   return {
     templateId,
     packageName: result.packageName,
@@ -6060,6 +6084,7 @@ async function handleAgentBuilderRegistryPublish(
     published: result.published,
     alreadyPublished: result.alreadyPublished,
     detailPath,
+    ...(notRecorded ? { notRecorded } : {}),
     ...(namespaceFreezeWarning ? { namespaceFreezeWarning } : {}),
   };
 }

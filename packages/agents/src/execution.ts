@@ -2374,7 +2374,8 @@ export async function handleResumedLegTaskState(args: HandleWayflowTaskStateArgs
   try {
     await handleFirstDispatchTaskState({
       ...handlerArgs,
-      onAnswerNotApplied: () => { notApplied = true; },
+      // cinatra#5983: the caller learns it too (the resume tool answers with the run's real outcome).
+      onAnswerNotApplied: () => { notApplied = true; args.onAnswerNotApplied?.(); },
       leg: resumed.previousLegEnded ? resumed.leg : undefined,
       mayRecordEnd: () => !notApplied,
     });
@@ -2398,7 +2399,17 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   // gate's id, where a stale claim of that gate would win: the caller's catch
   // decides what the run becomes. From `pending_approval` the write stays best
   // effort; see the unclaimed resync below.
-  let legFence: { resumeLeg?: ResumeGateIdentity; sendFence?: SendFence } | undefined;
+  // cinatra#5983: the answer to a sender that holds a pause claim (the publish card's Allow, the ordinary approve, the
+  // resume tool, the resume delivery) is handled only while the run still holds that sender's token in phase
+  // `sending`: every durable write below carries the token (run-send-fence.ts), in its own statement or under the run
+  // row's lock in its own transaction. A run that was stopped, ended, taken over by the dead-sender sweep or fenced
+  // again by a newer claim in the meantime gets nothing from this answer. A claimed resume leg (claimedGate) is bound
+  // by its leg as well, and its binding requires the token too.
+  // A skipped write marks the answer as not applied (onLost), so no end of the leg is recorded for it.
+  const sendFence: SendFence | undefined =
+    pauseClaimToken !== undefined ? { token: pauseClaimToken, onLost: () => args.onAnswerNotApplied?.() } : undefined;
+  const sendFenceArg = sendFence ? { sendFence } : {};
+  let legFence: { resumeLeg?: ResumeGateIdentity; sendFence?: SendFence } | undefined = sendFence ? { sendFence } : undefined;
   if (claimedGate) {
     // A claimed resume leg: the answer is applied only while the run is still
     // `running` at the claimed gate in the claimed attempt. An answer that comes
@@ -2410,6 +2421,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       claimed: claimedGate,
       taskId: task.id,
       contextId: task.contextId ?? null,
+      ...sendFenceArg,
     });
     if (!bound) {
       console.warn(
@@ -2419,20 +2431,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       args.onAnswerNotApplied?.();
       return;
     }
-    legFence = { resumeLeg: { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId } };
+    legFence = { resumeLeg: { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId }, ...sendFenceArg };
   }
-  // cinatra#5983: the answer to a sender that holds a pause claim (the publish card's Allow, the ordinary approve) is
-  // handled only while the run still holds that sender's token in phase `sending`: every durable write below carries
-  // the token (run-send-fence.ts), in its own statement or under the run row's lock in its own transaction. A run that
-  // was stopped, ended or fenced again by a newer claim in the meantime gets nothing from this answer. A claimed resume
-  // leg (claimedGate) is bound by its leg instead.
-  // A skipped write marks the answer as not applied (onLost), so no end of the leg is recorded for it.
-  const sendFence: SendFence | undefined =
-    pauseClaimToken !== undefined && !claimedGate
-      ? { token: pauseClaimToken, onLost: () => args.onAnswerNotApplied?.() }
-      : undefined;
-  if (sendFence) legFence = { sendFence };
-  const sendFenceArg = sendFence ? { sendFence } : {};
 
   // The handler's failure path (the `failed` branch below, and a pause that cannot be
   // placed). cinatra#3007 — `failed` is terminal too. A run that wrote an artifact

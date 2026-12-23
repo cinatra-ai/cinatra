@@ -16,7 +16,8 @@
 //     recorded only for a top-level node that declares `publishes: true`; a
 //     top-level step is its own ancestor). The ancestor is read from the bound
 //     graph, never from the caller; no, or more than one, ancestor, or one that
-//     does not publish, is refused;
+//     does not publish, is refused; so is a step that declares
+//     `metadata.cinatra.optional` or sits in a node that does (cinatra#6415);
 //   - the decision of the call's own visit of that node, in the run's current
 //     attempt, reads `released`, names the person who decided it and belongs to
 //     the run's organization. A step entered twice in one attempt has one
@@ -75,7 +76,7 @@ import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishDecisionItemsShown
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { isDeepStrictEqual } from "node:util";
 import { isHostPassthroughUrl } from "./artifact-binding";
-import { findPublishingAncestor, forEachRunStep } from "./validate-oas-runtime-invariants";
+import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep } from "./validate-oas-runtime-invariants";
 import { db } from "./db";
 import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRowKind,
   type PublishListRowDeclaration, type PublishRowDeclaration } from "./publish-decision-card";
@@ -210,7 +211,9 @@ function decisionReleasedSubject(decision: PublishDecisionRow, subject: RunActio
 }
 
 /** The top-level publishing node of the bound graph whose decision covers the step; refused when there is none, more
- *  than one, or it declares no publication. */
+ *  than one, or it declares no publication, and when the step declares `metadata.cinatra.optional` or sits inside a node
+ *  that does (cinatra#6415: a step that acts outward is never one a run may carry on past when it fails; the compile
+ *  refuses such a flow, and this is the call's own refusal of a bound graph that still holds one). */
 function readDecisionNode(source: string, stepId: string): string {
   let document: unknown;
   try { document = JSON.parse(source); } catch { return refuse("action_decision_node_unresolved"); }
@@ -218,6 +221,7 @@ function readDecisionNode(source: string, stepId: string): string {
   if (ancestor.kind === "ambiguous") return refuse("action_decision_node_ambiguous");
   if (ancestor.kind === "not_publishing") return refuse("action_decision_node_not_publishing");
   if (ancestor.kind !== "resolved" || !fieldValid(ancestor.nodeId)) return refuse("action_decision_node_unresolved");
+  if (findOptionalDeclarationOnPath(document, stepId).kind === "declared") return refuse("action_decision_node_not_publishing");
   return ancestor.nodeId;
 }
 
@@ -311,7 +315,8 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
  *   - `step_tool_not_declared` / `action_decision_step_undeclared`: the step does not declare the action's tool, or
  *     declares no tools at all (so no decision of it can name an action);
  *   - `action_decision_node_unresolved` / `action_decision_node_ambiguous` / `action_decision_node_not_publishing`: no
- *     top-level node of the bound graph holds the step, more than one does, or the one that does declares no publication;
+ *     top-level node of the bound graph holds the step, more than one does, or the one that does declares no publication
+ *     (the last code also answers a step that declares `metadata.cinatra.optional`, or sits in a node that does);
  *   - `action_person_decision_missing`: the call names no decision, and that node has none in the run's current attempt;
  *   - `action_decision_binding_mismatch`: the call names a decision (`publishDecisionId`) that is not one of this run
  *     and node in the run's current attempt (also when the node has none);
