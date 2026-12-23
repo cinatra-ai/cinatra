@@ -202,6 +202,67 @@ describe("the pack's own word cannot take an outward step off the road", () => {
   }, 120_000);
 });
 
+describe("a step declared optional cannot name an outward tool (cinatra#6415): the compile refuses it, and so does the publish road", () => {
+  const OPTIONAL = { tolerates: ["could_not_run"], defaults: {} };
+  const ITEM = `@example-org/post-agent: cinatra/oas.json send ${OUTWARD}`;
+
+  it("the step itself declares optional: a finding even when it publishes, a model step and a passthrough step", async () => {
+    const model = await check(makeRoot({ packs: { "post-agent": agent(flow([modelStep("send", [OUTWARD], { publishes: true, optional: OPTIONAL })])) } }));
+    expect(model.ok).toBe(false);
+    expect([...model.found.keys()]).toEqual([ITEM]);
+    expect(text(model)).toContain(`+ ${ITEM} — model step names an outward tool: it declares metadata.cinatra.optional (a step that acts outward cannot be optional)`);
+    const pass = await check(makeRoot({ packs: { "post-agent": agent(flow([passStep("send", OUTWARD, { publishes: true, optional: OPTIONAL })])) } }));
+    expect(pass.ok).toBe(false);
+    expect(text(pass)).toContain("passthrough step names an outward tool: it declares metadata.cinatra.optional");
+  }, 120_000);
+
+  it("a node that holds the step declares optional, though the step sits under a publishing node: a finding naming that node", async () => {
+    const top = await check(makeRoot({ packs: { "post-agent": agent(nestedFlow([modelStep("inner_send", [OUTWARD])], { publishes: true, optional: OPTIONAL })) } }));
+    expect(top.ok).toBe(false);
+    expect([...top.found.keys()]).toEqual([`@example-org/post-agent: cinatra/oas.json inner_send ${OUTWARD}`]);
+    expect(text(top)).toContain('its node "child" declares metadata.cinatra.optional (a step that acts outward cannot sit in an optional step)');
+    // A nested node between the publishing top-level node and the step.
+    const middle = nestedFlow([modelStep("inner_send", [OUTWARD])], { optional: OPTIONAL });
+    const outer = flow([{ component_type: "FlowNode", id: "top", name: "top", subflow: { $component_ref: "middle_flow" }, metadata: { cinatra: { publishes: true } } }]);
+    outer.$referenced_components.middle_flow = middle;
+    const nested = await check(makeRoot({ packs: { "post-agent": agent(outer) } }));
+    expect(nested.ok).toBe(false);
+    expect([...nested.found.keys()]).toEqual([`@example-org/post-agent: cinatra/oas.json inner_send ${OUTWARD}`]);
+    expect(text(nested)).toContain('its node "child" declares metadata.cinatra.optional');
+    // The compile and the loader read a subflow written as a bare id.
+    middle.$referenced_components.child.subflow = "inner_flow";
+    const bare = await check(makeRoot({ packs: { "post-agent": agent(outer) } }));
+    expect(bare.ok).toBe(false);
+    expect([...bare.found.keys()]).toEqual([`@example-org/post-agent: cinatra/oas.json inner_send ${OUTWARD}`]);
+    expect(text(bare)).toContain('its node "child" declares metadata.cinatra.optional');
+  }, 120_000);
+
+  it("only the key is read: a declaration of any value is a finding", async () => {
+    for (const optional of [true, {}, "yes"]) {
+      const r = await check(makeRoot({ packs: { "post-agent": agent(flow([modelStep("send", [OUTWARD], { publishes: true, optional })])) } }));
+      expect(r.ok, JSON.stringify(optional)).toBe(false);
+    }
+  }, 120_000);
+
+  it("a step that declares optional and names no outward tool is not judged here; a publishing step beside an optional one passes", async () => {
+    const r = await check(makeRoot({
+      packs: { "post-agent": agent(flow([modelStep("read", ["example_lookup"], { riskClass: "read_only", optional: OPTIONAL }), modelStep("send", [OUTWARD], { publishes: true })])) },
+    }));
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.counts.outwardSteps).toBe(1);
+    expect([...r.found.keys()]).toEqual([]);
+  }, 120_000);
+
+  it("a recorded finding of such a step is read as any other (the list may only shrink)", async () => {
+    const r = await check(makeRoot({
+      packs: { "post-agent": agent(flow([modelStep("send", [OUTWARD], { publishes: true, optional: OPTIONAL })])) },
+      list: [{ item: ITEM, issue: "cinatra#1" }],
+    }));
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toContain(`= ${ITEM} — model step names an outward tool: it declares metadata.cinatra.optional`);
+  }, 120_000);
+});
+
 describe("core's outward set", () => {
   it("is read from the boundary module's syntax tree; an entry that is no text value is a scanner error", async () => {
     const g = await gate();

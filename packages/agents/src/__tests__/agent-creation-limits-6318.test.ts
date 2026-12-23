@@ -39,6 +39,8 @@ vi.mock("@/lib/database", () => ({
     key === "agent_creation" ? h.config : fallback,
   ),
   readMetadataValueFromDatabase: vi.fn((_k: string, d: unknown) => d),
+  // cinatra#6315 — the access an approval states is kept with the request.
+  writeMetadataValueToDatabase: vi.fn(),
 }));
 vi.mock("@/lib/better-auth-db", () => ({
   countOtherPlatformAdmins: vi.fn(async () => 1),

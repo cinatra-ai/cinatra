@@ -15,20 +15,27 @@
 // holds back the whole OWN registry (the address the environment names), not
 // the scope the setting happens to carry. Another registry is not filtered; when
 // no registry address is known either, nothing says which registry is the own
-// one and every version of the registry asked about is held back.
+// one and every version of the registry asked about is held back, except on the
+// marketplace's host: the deployment setting alone names it and the rule never
+// covers it, so an unreadable identity does not hide it.
 //
-// Before: an unreadable identity held back every version of EVERY registry.
+// Before: an unreadable identity held back every version of EVERY registry, the
+// marketplace's included, when no registry address was known.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   identity: null as Record<string, unknown> | null,
   identityThrows: false,
+  deploymentThrows: false,
   metadata: new Map<string, unknown>(),
 }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/deployment-registry-config", () => ({
-  loadDeploymentRegistryConfig: () => ({ publicRegistryUrl: "https://registry.cinatra.ai" }),
+  loadDeploymentRegistryConfig: () => {
+    if (state.deploymentThrows) throw new Error("the deployment registry setting cannot be read");
+    return { publicRegistryUrl: "https://registry.cinatra.ai" };
+  },
 }));
 vi.mock("@/lib/instance-identity-store", () => ({
   readInstanceIdentity: () => {
@@ -78,6 +85,7 @@ async function judge(registryUrl: string, packageName: string, version = "1.0.0"
 beforeEach(() => {
   state.identity = IDENTITY;
   state.identityThrows = false;
+  state.deploymentThrows = false;
   state.metadata.clear();
   vi.stubEnv("HOME", "/nonexistent-6400");
 });
@@ -137,10 +145,29 @@ describe("the identity cannot be read, no registry address in the environment", 
     await expect(loadVerdaccioConfigForServer()).rejects.toThrow(/identity row cannot be read/);
   });
 
+  // red-first-pin: nothing says which registry is the own one: every version of the registry asked about is held back
   it("nothing says which registry is the own one: every version of the registry asked about is held back", async () => {
     expect(await judge(ENV_URL, OWN)).toBe("hidden");
     expect(await judge(ENV_URL, "@someone-else/bar")).toBe("hidden");
+    expect(await judge("http://other.test:4873", "@someone-else/bar")).toBe("hidden");
+  });
+
+  it("the marketplace's host is told apart by the deployment setting alone: its versions are not hidden, whatever the scope", async () => {
+    expect(await judge("https://registry.cinatra.ai", "@cinatra-ai/anything")).toBe("unfiltered");
+    expect(await judge("https://registry.cinatra.ai", OWN)).toBe("unfiltered");
+    expect(await judge("https://REGISTRY.cinatra.ai/npm/", "@someone-else/bar")).toBe("unfiltered");
+  });
+
+  // red-first-pin: only the host is the marketplace's: the same host on another port is not told apart from the own registry
+  it("only the host is the marketplace's: the same host on another port is not told apart from the own registry", async () => {
+    expect(await judge("https://registry.cinatra.ai:4873", "@cinatra-ai/anything")).toBe("hidden");
+  });
+
+  // red-first-pin: the deployment setting cannot be read either: nothing is told apart, the marketplace's host is hidden too
+  it("the deployment setting cannot be read either: nothing is told apart, the marketplace's host is hidden too", async () => {
+    state.deploymentThrows = true;
     expect(await judge("https://registry.cinatra.ai", "@cinatra-ai/anything")).toBe("hidden");
+    expect(await judge(ENV_URL, OWN)).toBe("hidden");
   });
 });
 
