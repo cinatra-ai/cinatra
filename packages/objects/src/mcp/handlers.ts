@@ -428,6 +428,7 @@ function mapRowToObject(row: ObjectRecord): {
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  version: number;
 } {
   const data = (row.data as Record<string, unknown> | null) ?? {};
   const name =
@@ -457,6 +458,10 @@ function mapRowToObject(row: ObjectRecord): {
     deletedAt: row.deletedAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+    // The row's optimistic-concurrency version (cinatra#6392): pass it back
+    // as `objects_update.expectedVersion` to write only if nobody else wrote
+    // the row in between.
+    version: row.version,
   };
 }
 
@@ -2146,6 +2151,35 @@ function refuseUnregisteredWrite(attemptedType: string | null): never {
 const OBJECTS_WRITE_PRECONDITION_FAILED = "OBJECTS_WRITE_PRECONDITION_FAILED" as const;
 
 /**
+ * Stable code for an `objects_update` whose `expectedVersion` did not hold
+ * (cinatra#6392): the stored row is no longer at the version the caller read,
+ * so the update is refused and NOTHING is written. Generic optimistic
+ * concurrency: a caller that reads a row, decides, and writes back can tell
+ * "someone else wrote first" apart from every other failure, and re-read.
+ * Not retryable as-is: the same call carries the same stale version.
+ */
+export const OBJECTS_VERSION_CONFLICT = "OBJECTS_VERSION_CONFLICT" as const;
+
+function versionConflict(
+  objectId: string,
+  expectedVersion: number,
+  currentVersion: number | null,
+): PrimitiveInvocationError {
+  return new PrimitiveInvocationError({
+    code: OBJECTS_VERSION_CONFLICT,
+    message:
+      "version-conflict: the object is no longer at the expected version; nothing was written; re-read it with objects_get and decide again",
+    retryable: false,
+    details: {
+      reason: "version-conflict",
+      objectId,
+      expectedVersion,
+      ...(currentVersion !== null ? { currentVersion } : {}),
+    },
+  });
+}
+
+/**
  * `upsertObjectAndEnqueue` for the objects_save path, translating the writer's
  * guard refusal into the structured primitive error. Any other failure
  * propagates untouched.
@@ -3409,6 +3443,36 @@ export function createObjectsPrimitiveHandlers() {
       // write, content or project move.
       refuseRetiredTypeUpdate(existing.type);
 
+      // Optimistic-concurrency precondition (cinatra#6392). Checked here,
+      // before any gate or commit, against the row just read; the write
+      // below re-checks it in the SAME statement that writes (the store's
+      // collision guard), so a row changed between this read and the write
+      // is refused too. A project move commits in its own statement ahead
+      // of the data write and cannot ride that guard, so the two are not
+      // combined.
+      const expectedVersion = input.expectedVersion;
+      if (expectedVersion !== undefined) {
+        if (
+          input.projectId !== undefined &&
+          (input.projectId ?? null) !== (existing.projectId ?? null)
+        ) {
+          throw new Error(
+            "objects_update: expectedVersion cannot be combined with a project move; move the object first, then update it",
+          );
+        }
+        // An empty patch writes nothing, so it cannot ride the conditional
+        // write: answering `ok` would let every caller holding the version
+        // believe it won. Refused, so a conditional update always writes.
+        if (input.data !== undefined && Object.keys(input.data).length === 0) {
+          throw new Error(
+            "objects_update: expectedVersion needs a non-empty data patch; an empty patch writes nothing and cannot be conditional",
+          );
+        }
+        if (existing.version !== expectedVersion) {
+          throw versionConflict(existing.id, expectedVersion, existing.version);
+        }
+      }
+
       // Project-move branch. Detect a change in `project_id`:
       //   - `input.projectId === undefined` → caller is not requesting
       //     a move; the row's project_id is preserved.
@@ -3541,7 +3605,7 @@ export function createObjectsPrimitiveHandlers() {
         return { ok: true as const };
       }
 
-      const updated = upsertObjectAndEnqueue({
+      const upsertInput: Parameters<typeof upsertObjectAndEnqueue>[0] = {
         upsertInput: {
           id: existing.id,
           type: existing.type,
@@ -3564,7 +3628,34 @@ export function createObjectsPrimitiveHandlers() {
           visibility: existing.visibility,
         },
         operation: "upsert",
-      });
+        // With an expectedVersion the write is conditional: the store's
+        // collision guard runs the version check inside the same UPDATE that
+        // writes, so of two callers holding the same version exactly one
+        // lands. Without it the update is unconditional, as before.
+        ...(expectedVersion !== undefined
+          ? {
+              collisionGuard: {
+                expectedVersion,
+                expectedProjectId: existing.projectId ?? null,
+              },
+            }
+          : {}),
+      };
+      let updated: ReturnType<typeof upsertObjectAndEnqueue>;
+      try {
+        updated = upsertObjectAndEnqueue(upsertInput);
+      } catch (err) {
+        if (
+          expectedVersion !== undefined &&
+          (err as { code?: string } | null)?.code === OBJECTS_WRITE_PRECONDITION_FAILED
+        ) {
+          // The row moved on between the read above and this write. Its
+          // current version is not known from the failed statement, so it is
+          // not reported.
+          throw versionConflict(existing.id, expectedVersion, null);
+        }
+        throw err;
+      }
 
       // Surface the change-set id so UI write actions can offer an Undo
       // (MutationResult). The project-move-only early return above stays
