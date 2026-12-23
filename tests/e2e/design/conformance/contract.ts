@@ -1162,7 +1162,24 @@ export function scheduleCardDriver(fixture: LifecycleScheduleCardFixture): Surfa
               context.fillRect(0, 0, 1, 1);
               return { top: style.top, background: Array.from(context.getImageData(0, 0, 1, 1).data) };
             });
-            expect(overlayDrawing).toEqual({ top: "64px", background: [0, 0, 0, 128] });
+            // The retro stylesheet sets the 50% dim; the default pack keeps the
+            // stock overlay's own ground, read from its class list.
+            const expectedOverlay = pack === "retro"
+              ? [0, 0, 0, 128]
+              : await page.evaluate((overlayClasses) => {
+                const probe = document.createElement("div");
+                probe.className = overlayClasses;
+                probe.style.visibility = "hidden";
+                document.body.append(probe);
+                const canvas = document.createElement("canvas");
+                canvas.width = canvas.height = 1;
+                const context = canvas.getContext("2d")!;
+                context.fillStyle = getComputedStyle(probe).backgroundColor;
+                probe.remove();
+                context.fillRect(0, 0, 1, 1);
+                return Array.from(context.getImageData(0, 0, 1, 1).data);
+              }, stockAlertDialogClasses().overlay);
+            expect(overlayDrawing).toEqual({ top: "64px", background: expectedOverlay });
             await expect(card.locator('[data-conformance-id="schedule-cancel-confirm"]')).toHaveCount(0);
             await expect(page.locator('[data-slot="alert-dialog-overlay"]')).toBeVisible();
             await dialog.getByRole("button", { name: "Keep schedule" }).click();
@@ -4591,11 +4608,11 @@ function boundSelect(
 }
 
 /**
- * The class lists of the stock AlertDialog (content, title, description), read
+ * The class lists of the stock AlertDialog (overlay, content, title, description), read
  * from the component source, so the default pack's expectation follows the
  * stock component and is never a restated number.
  */
-function stockAlertDialogClasses(): { content: string; title: string; description: string } {
+function stockAlertDialogClasses(): { overlay: string; content: string; title: string; description: string } {
   const source = readFileSync(path.join(__dirname, "../../../../src/components/ui/alert-dialog.tsx"), "utf8");
   const classesOf = (slot: string) => {
     const match = source.match(new RegExp(`data-slot="${slot}"[\\s\\S]*?cn\\(\\s*"([^"]+)"`));
@@ -4603,6 +4620,7 @@ function stockAlertDialogClasses(): { content: string; title: string; descriptio
     return match[1];
   };
   return {
+    overlay: classesOf("alert-dialog-overlay"),
     content: classesOf("alert-dialog-content"),
     title: classesOf("alert-dialog-title"),
     description: classesOf("alert-dialog-description"),
