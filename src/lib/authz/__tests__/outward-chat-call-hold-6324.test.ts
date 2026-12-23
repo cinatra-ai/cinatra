@@ -206,7 +206,7 @@ describe("the chat hold of an outward tool call", () => {
   it("names no tool: the hold's own code carries no tool name and reads no name list", () => {
     const source = readFileSync(path.join(__dirname, "..", "mcp-boundary.ts"), "utf8");
     const start = source.indexOf("// The chat hold of an outward tool call (cinatra#6324).");
-    const end = source.indexOf("async function enforceMcpBoundaryRules(");
+    const end = source.indexOf("\ntype PackageJobAgentRun = ");
     expect(start).toBeGreaterThan(0);
     expect(end).toBeGreaterThan(start);
     const hold = source.slice(start, end);

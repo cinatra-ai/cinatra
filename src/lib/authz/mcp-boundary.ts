@@ -388,7 +388,46 @@ function synthActor(ctx: McpBoundaryRequest["ctx"], extraRoles?: string[]): Acto
  * refused.
  */
 export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBoundaryDecision> {
-  const decision = await enforceMcpBoundaryRules(req);
+  const decideByRules = async (): Promise<McpBoundaryDecision> => {
+    // cinatra#6459: a package job queued from an agent run runs later, on no run
+    // frame; its outward call is decided on the decision the job carries.
+    const jobRun = req.ctx?.runId ? undefined : packageJobAgentRun();
+    if (jobRun !== undefined) return decideJobCarriedDecision(req, jobRun);
+    if (req.outwardOwner === undefined || NEVER_ADMITTED_ON_RUN_FRAME.has(req.primitiveName) ||
+        !needsRecordedDecision(req.primitiveName, req.ctx, req.declaresOutward === true)) {
+      return decideMcpBoundary(req, false);
+    }
+    const perimeter = req.delegatedRestricted ? "delegated_chat_token" : "mcp_handler_dispatch";
+    let refusalCodeOf: (err: unknown) => string | null = () => null;
+    const refused = async (err: unknown): Promise<McpBoundaryDecision> => {
+      let code: string | null = null;
+      try { code = refusalCodeOf(err); } catch { code = null; }
+      const reason = `${RECORDED_DECISION_REQUIRED_REASON}:${code ?? "action_admission_unavailable"}`;
+      await audit(req, "agent_run", "denied", { mode: "enforced", boundary: perimeter, reason });
+      return { allowed: false, reason, shouldBlock: true };
+    };
+    try {
+      const host = await import("@/lib/extension-host-context");
+      refusalCodeOf = host.runActionRefusalClassCode;
+      // 1 + 2: the step proof from the frame, the owner's loaded identity.
+      const checked = host.checkOutwardRunAction({ frame: req.ctx, toolName: req.primitiveName, owner: req.outwardOwner,
+        subject: req.outwardSubject ?? null, args: req.toolArguments });
+      // The boundary's other rules; a call they refuse never uses the decision up.
+      const decision = await decideMcpBoundary(req, true);
+      if (!decision.allowed && decision.shouldBlock) return decision;
+      // 3: the person's decision, consumed once before the effect.
+      const consumption = await host.consumeOutwardRunAction(checked);
+      // 4: this one call is admitted.
+      await audit(req, "agent_run", "allowed", {
+        mode: "enforced", boundary: perimeter, via: "recorded_decision",
+        consumptionKey: consumption.consumptionKey, stepId: consumption.stepId,
+      });
+      return decision;
+    } catch (err) {
+      return refused(err);
+    }
+  };
+  const decision = await decideByRules();
   // A call the rules refuse is refused; only a call that would run is held.
   if (!decision.allowed && decision.shouldBlock) return decision;
   // The resume executor's one confirmed call, on the registration it was parked
@@ -533,46 +572,6 @@ async function holdOutwardChatCall(req: McpBoundaryRequest): Promise<McpBoundary
     };
   } catch {
     return refuse("park_failed");
-  }
-}
-
-async function enforceMcpBoundaryRules(req: McpBoundaryRequest): Promise<McpBoundaryDecision> {
-  // cinatra#6459: a package job queued from an agent run runs later, on no run
-  // frame; its outward call is decided on the decision the job carries.
-  const jobRun = req.ctx?.runId ? undefined : packageJobAgentRun();
-  if (jobRun !== undefined) return decideJobCarriedDecision(req, jobRun);
-  if (req.outwardOwner === undefined || NEVER_ADMITTED_ON_RUN_FRAME.has(req.primitiveName) ||
-      !needsRecordedDecision(req.primitiveName, req.ctx, req.declaresOutward === true)) {
-    return decideMcpBoundary(req, false);
-  }
-  const perimeter = req.delegatedRestricted ? "delegated_chat_token" : "mcp_handler_dispatch";
-  let refusalCodeOf: (err: unknown) => string | null = () => null;
-  const refused = async (err: unknown): Promise<McpBoundaryDecision> => {
-    let code: string | null = null;
-    try { code = refusalCodeOf(err); } catch { code = null; }
-    const reason = `${RECORDED_DECISION_REQUIRED_REASON}:${code ?? "action_admission_unavailable"}`;
-    await audit(req, "agent_run", "denied", { mode: "enforced", boundary: perimeter, reason });
-    return { allowed: false, reason, shouldBlock: true };
-  };
-  try {
-    const host = await import("@/lib/extension-host-context");
-    refusalCodeOf = host.runActionRefusalClassCode;
-    // 1 + 2: the step proof from the frame, the owner's loaded identity.
-    const checked = host.checkOutwardRunAction({ frame: req.ctx, toolName: req.primitiveName, owner: req.outwardOwner,
-      subject: req.outwardSubject ?? null, args: req.toolArguments });
-    // The boundary's other rules; a call they refuse never uses the decision up.
-    const decision = await decideMcpBoundary(req, true);
-    if (!decision.allowed && decision.shouldBlock) return decision;
-    // 3: the person's decision, consumed once before the effect.
-    const consumption = await host.consumeOutwardRunAction(checked);
-    // 4: this one call is admitted.
-    await audit(req, "agent_run", "allowed", {
-      mode: "enforced", boundary: perimeter, via: "recorded_decision",
-      consumptionKey: consumption.consumptionKey, stepId: consumption.stepId,
-    });
-    return decision;
-  } catch (err) {
-    return refused(err);
   }
 }
 
