@@ -70,12 +70,12 @@
     {
       "packageName": "@cinatra-ai/blog-image-prompt-agent",
       "repo": "cinatra-ai/blog-image-prompt-agent",
-      "resolvedSha": "82be4ba7f2c7d56f9c1529b13c7d7705f56f0e8d"
+      "resolvedSha": "8d5a104b15758b327aee7ee2fb5b2e130e5218ef"
     },
     {
       "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
       "repo": "cinatra-ai/blog-linkedin-publish-agent",
-      "resolvedSha": "03df2185c6bd1156146b06a561205327fe1beed2"
+      "resolvedSha": "a41b72030f7cec366b65ca508b54aad7edd7e954"
     },
     {
       "packageName": "@cinatra-ai/blog-linkedin-writer-agent",
@@ -85,12 +85,12 @@
     {
       "packageName": "@cinatra-ai/blog-pipeline-agent",
       "repo": "cinatra-ai/blog-pipeline-agent",
-      "resolvedSha": "851b9ed887aa61fd79ce38a70a25aab81fcf6a93"
+      "resolvedSha": "3ac9961046b1a8fa166921b25a6a386c5f02bc44"
     },
     {
       "packageName": "@cinatra-ai/blog-post-artifact",
       "repo": "cinatra-ai/blog-post-artifact",
-      "resolvedSha": "b5d7051e2bad4875ea616071d9edd1735546a2e4"
+      "resolvedSha": "78c1f37326c4a5e5b5943f90d72670322cf27856"
     },
     {
       "packageName": "@cinatra-ai/blog-post-html-skill",
@@ -165,7 +165,7 @@
     {
       "packageName": "@cinatra-ai/crm-connector",
       "repo": "cinatra-ai/crm-connector",
-      "resolvedSha": "ef8dbf0f6873162cd9de260c0a238b00479a10b7"
+      "resolvedSha": "3b03fb4b68182ff6a43e1dff7d39649a27a52d12"
     },
     {
       "packageName": "@cinatra-ai/drupal-agent",
@@ -205,7 +205,7 @@
     {
       "packageName": "@cinatra-ai/email-delivery-agent",
       "repo": "cinatra-ai/email-delivery-agent",
-      "resolvedSha": "852bcc7213d630f93a2e2ab4c3d30b3edf354b79"
+      "resolvedSha": "3759766124465c980afe284cbe7c103c56a40a78"
     },
     {
       "packageName": "@cinatra-ai/email-drafting-agent",
@@ -220,7 +220,7 @@
     {
       "packageName": "@cinatra-ai/email-outreach-agent",
       "repo": "cinatra-ai/email-outreach-agent",
-      "resolvedSha": "dbabccb253cef1228d1c341bfbfebb0606aeef61"
+      "resolvedSha": "e939d2a0a97c512b04e433e19c6921154f099c5e"
     },
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
@@ -230,7 +230,7 @@
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",
       "repo": "cinatra-ai/email-test-delivery-agent",
-      "resolvedSha": "0675511a15013c7ee59412be1ae01e45751fec30"
+      "resolvedSha": "a24ec8de48527c5a041c8fb20e77b56e32468470"
     },
     {
       "packageName": "@cinatra-ai/gemini-connector",

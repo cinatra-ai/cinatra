@@ -96,8 +96,13 @@ function renderBadge(
 // Resolved from the vitest root (the repository root), not from
 // import.meta.url: the file is transformed, so its module URL is not a file URL
 // and cannot be turned into a path.
+// The HOST rules of the retro stylesheet hold the seam of the retro badge
+// (cinatra#5875); the host loads that file before its own rules. Both sit
+// outside every layer.
 function globals(): string {
-  return readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+  return ["packages/design/src/retro.css", "src/app/globals.css"]
+    .map((rel) => readFileSync(join(process.cwd(), rel), "utf8"))
+    .join("\n");
 }
 
 /**

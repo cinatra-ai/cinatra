@@ -1,16 +1,15 @@
 // cinatra#2582 — the GRAPHITI_PROJECTION_REPAIR projection work backs off when
-// the outbox is idle, WITHOUT touching the two other duties on the same loop.
+// the outbox is idle, WITHOUT touching the other duty on the same loop.
 //
 // The projection cycle ran every 30s unconditionally: 4,248 runs on the
 // reported install, each against an empty outbox, and on a keyed instance the
 // continuous driver of Graphiti's OpenAI fan-out. The owner's ruling attaches a
 // hard constraint to fixing that: the SAME loop drains the binding-reconcile
-// queue and re-runs `ensureCrmSyncRegistrations`, and the backoff must keep
-// those live.
+// queue, and the backoff must keep that live.
 //
 // So the LOOP cadence is deliberately untouched (30s, asserted below) and the
 // PROJECTION CYCLE is what gets skipped while idle. This file is the proof of
-// both halves: the projection work thins out, and the other two duties run on
+// both halves: the projection work thins out, and the reconcile drain runs on
 // every single cycle with byte-identical latency.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -18,6 +17,9 @@ import { DelayedError } from "bullmq";
 
 vi.mock("server-only", () => ({}));
 
+// cinatra#6463: the loop runs no CRM sync registration any more. The stand-in
+// keeps the retired name only so a loop that still called it reaches the
+// assertion below instead of failing on a missing mock export.
 const { ensureCrmSyncRegistrations, resolveCrmPointerWriter } = vi.hoisted(() => ({
   ensureCrmSyncRegistrations: vi.fn(),
   resolveCrmPointerWriter: vi.fn(() => null),
@@ -164,14 +166,15 @@ describe("the LOOP cadence never moves — that is what protects the other dutie
     }
   });
 
-  it("re-registers CRM sync and drains the reconcile queue on EVERY cycle", async () => {
+  it("drains the reconcile queue on EVERY cycle", async () => {
     const cycles = GRAPHITI_REPAIR_IDLE_GRACE_CYCLES + 8;
     for (let i = 0; i < cycles; i += 1) await runCycle();
 
     // Not "most cycles", not "the hot ones" — every single one, including the
     // ones whose projection work was skipped.
-    expect(ensureCrmSyncRegistrations).toHaveBeenCalledTimes(cycles);
     expect(processBindingReconcileQueue).toHaveBeenCalledTimes(cycles);
+    // …and no cycle runs a CRM sync registration (cinatra#6463).
+    expect(ensureCrmSyncRegistrations).not.toHaveBeenCalled();
     // …and the projection work did NOT run on all of them.
     expect(processGraphitiProjectionCycle.mock.calls.length).toBeLessThan(cycles);
   });
@@ -186,12 +189,9 @@ describe("the LOOP cadence never moves — that is what protects the other dutie
       order.push("projection");
       return { ...IDLE_CYCLE };
     });
-    ensureCrmSyncRegistrations.mockImplementation(() => {
-      order.push("crm-registrations");
-    });
 
     await runCycle();
-    expect(order).toEqual(["crm-registrations", "reconcile", "projection"]);
+    expect(order).toEqual(["reconcile", "projection"]);
   });
 });
 

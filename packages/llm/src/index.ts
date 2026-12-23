@@ -444,7 +444,7 @@ import {
   resolveImplicitGlobalProviderOrder,
   resolveMcpToolsForDeclaredIds,
 } from "./registry";
-import { deliverInjectedSkillsInline, inlineSkillReaderShells } from "./tools/skills";
+import { deliverInjectedSkillsInline, inlineSkillReaderShells, withPinnedSkillRevisions } from "./tools/skills";
 import { selectSkillDeliveryAdapter } from "./tools/skill-delivery";
 import type { SkillSelectionMode } from "./tools/skill-delivery";
 // The typed injection contract (cinatra#2091, epic #2086 S4). Pure leaf — no
@@ -453,6 +453,7 @@ import {
   assertAttributedInjectedSkillSet,
   describeInjectedSelection,
   injectedCatalogSkillIds,
+  injectedCatalogSkillRevisions,
   injectedIntentLabel,
   injectedPersonalDelta,
   injectedSkillDrops,
@@ -1194,12 +1195,17 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
       // deliver — a delta-only set never touches the provider seam.
       if (catalogSkillIds.length > 0) {
         const delivery = selectSkillDeliveryAdapter(input.provider, transportDeclaration);
-        const result = await delivery.deliver({
-          skillIds: catalogSkillIds,
-          selectionMode: input.skillSelectionMode,
-          // Attributable per-skill invocations (OpenAI shell reads) accrue here.
-          onSkillRead: (id) => invokedSkillIds.add(id),
-        });
+        // The adapter is asked for skill ids; the pinned revision of each chosen
+        // skill rides in scope, so the hosted reader mounts and the provider
+        // container references that revision (cinatra#6534).
+        const result = await withPinnedSkillRevisions(injectedCatalogSkillRevisions(input.injectedSkills), () =>
+          delivery.deliver({
+            skillIds: catalogSkillIds,
+            selectionMode: input.skillSelectionMode,
+            // Attributable per-skill invocations (OpenAI shell reads) accrue here.
+            onSkillRead: (id) => invokedSkillIds.add(id),
+          }),
+        );
         skillTools = result.tools;
         skillContext = result.systemContext;
         skillExposure.push(...result.exposure);

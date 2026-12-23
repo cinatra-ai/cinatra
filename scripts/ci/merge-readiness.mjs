@@ -276,7 +276,7 @@ export function resolveBaseRef({ eventName, payload }) {
 }
 
 /* Queue authority comes only from the immutable, separately checked-out engine. */
-export const QUEUE_ENGINE_PIN = "7c767fe7fabc5e4fb93e2142987a2b2dff502014";
+export const QUEUE_ENGINE_PIN = "d32c401a6b13dd2f6b1666f8a7343e35036219b8";
 export const QUEUE_ENGINE_DIRECTORY = ".merge-readiness-engine";
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -295,7 +295,10 @@ export function validateQueueBinding(report, expected) {
     && positive(q.repositoryId) && positive(q.headRepositoryId) && positive(q.pullRequest)
     && FULL_SHA.test(q.headSha) && FULL_SHA.test(q.baseSha) && FULL_SHA.test(q.groupHeadSha) && FULL_SHA.test(q.groupTree)
     && q.groupHeadSha === expected.groupHeadSha && q.baseSha === expected.baseSha && q.baseRef === expected.baseRef
-    && Array.isArray(q.parents) && q.parents.length === 2 && q.parents[0] === q.baseSha && q.parents[1] === q.headSha
+    // A merge-shaped group head has the parents [base, queued head]; a squash-shaped
+    // group head is one commit on the base, so its only parent is the base.
+    && Array.isArray(q.parents) && q.parents[0] === q.baseSha
+    && (q.parents.length === 2 ? q.parents[1] === q.headSha : q.parents.length === 1)
     && ["review", "delegated-v1"].includes(q.authority), "binding does not match the event and exact candidate");
   requireQueue(q.authority !== "delegated-v1" || q.headRepositoryId === q.repositoryId, "delegated head repository differs");
   return Object.fromEntries(["schema", "repository", "repositoryId", "pullRequest", "headSha", "headRepositoryId", "baseRef", "baseSha", "groupHeadSha", "parents", "groupTree", "authority"].map(key => [key, q[key]]));

@@ -272,6 +272,16 @@
       "timeoutMinutes": 5
     },
     {
+      "context": "Detect changed paths (org-write-boundary-gate)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/org-write-boundary-gate.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": false,
+      "timeoutMinutes": 5
+    },
+    {
       "context": "Detect CI impact (build-image)",
       "app": "github-actions",
       "workflow": ".github/workflows/build-image.yml",
@@ -524,6 +534,16 @@
       ],
       "skippable": true,
       "timeoutMinutes": 40
+    },
+    {
+      "context": "org-write-boundary-gate",
+      "app": "github-actions",
+      "workflow": ".github/workflows/org-write-boundary-gate.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 15
     },
     {
       "context": "Perpetual core invariants (loops, ratchets, unit tiers)",
@@ -952,6 +972,12 @@
       }
     },
     ".github/workflows/merge-readiness.yml": {
+      "pull_request": {
+        "branches": null,
+        "branches-ignore": null
+      }
+    },
+    ".github/workflows/org-write-boundary-gate.yml": {
       "pull_request": {
         "branches": null,
         "branches-ignore": null

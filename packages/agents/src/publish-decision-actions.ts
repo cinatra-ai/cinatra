@@ -39,6 +39,8 @@ import {
   type AgentRunStatus,
 } from "./store";
 import { resolveWayflowUrl } from "./wayflow-url";
+import type { SendFence } from "./run-status";
+import { isSendFenceLost } from "./run-send-fence";
 import { claimPause, keepSenderAlive, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import { declaredPublishRowsFor } from "./publish-decision-card";
 import {
@@ -291,10 +293,14 @@ export async function holdRunAtPublishGate(args: {
   task: GateTask;
   claim: { node: string; attestation: string } | null;
   authority: OrgWriteAuthority;
+  /** cinatra#5983: the gate was reached in a sender's reply: the decision row and every move of the run here land only
+   *  while the run still holds that sender's token. */
+  sendFence?: SendFence;
 }): Promise<boolean> {
-  const { run, fromStatus, task, claim, authority } = args;
+  const { run, fromStatus, task, claim, authority, sendFence } = args;
   // cinatra#4762: the attempt that reached this gate, as the run record its caller read for the attempt names it.
-  const attempt = { attemptGeneration: run.resetGeneration ?? 0 };
+  // cinatra#5983: every move below carries the sender's token with the attempt, when the gate came in a reply.
+  const attempt = { attemptGeneration: run.resetGeneration ?? 0, ...(sendFence ? { sendFence } : {}) };
   const contextId = task.contextId ?? run.a2aContextId;
   const verified = verifyGateNodeClaim({
     key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
@@ -383,6 +389,7 @@ export async function holdRunAtPublishGate(args: {
       declaredRows: await readDispatchedPublishRows(run.id, nodeId).catch(() => null),
       // cinatra#4762: the row is written only while the run is still at this attempt, in the insert's own transaction.
       attemptGeneration: attempt.attemptGeneration,
+      ...(sendFence ? { sendFence } : {}),
     });
     // The stop belongs to an attempt that has ended: an existing row of an earlier reset generation, or a new row
     // stamped while the run was no longer held at a gate (its attempt failed and may have been reset meanwhile). It
@@ -394,6 +401,8 @@ export async function holdRunAtPublishGate(args: {
   } catch (err) {
     // A callback of an attempt a retry's reset ended: the store wrote no row, and nothing of the next attempt moves.
     if ((err as { code?: unknown } | null)?.code === "stale-attempt") return true;
+    // cinatra#5983: the run left the sender's claim (logged by the store): nothing of this reply is written.
+    if (isSendFenceLost(err)) return true;
     await moveRun(run.id, fromStatus, "failed", { error: PUBLISH_DECISION_UNRECORDED_TEXT, completedAt: new Date(), ...attempt }, authority);
     return true;
   }
@@ -765,7 +774,8 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
   // cinatra#4245: everything that can fail before the send comes before the fence and gives the claim back; past the
   // fence every failure counts as possibly sent, so the send's lease is settled and nothing is given back.
   let stage: "before-fence" | "fence-lost" | "fenced" = "before-fence";
-  const settle = () => settlePauseSend({ runId: run.id, orgId: run.orgId, token: claim.token }, authority).then(() => undefined, (err: unknown) => {
+  // cinatra#5983: after a send that threw, the settle hands the run to the dead-sender sweep (sendFailed).
+  const settle = (sendFailed = false) => settlePauseSend({ runId: run.id, orgId: run.orgId, token: claim.token }, authority, { sendFailed }).then(() => undefined, (err: unknown) => {
     // The lease frees itself when it ends.
     console.warn(`[publish-decision] the claim of a sent publish could not be settled: ${nameOf(err)}`);
   });
@@ -776,15 +786,16 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     let leg: number | undefined; // cinatra#6074: the leg the fence starts
     try {
       await transitionRunStatus(run.id, "pending_approval", "running",
-        { pauseFence: { token: claim.token, generation: claim.generation }, onLegStarted: (n) => { leg = n; } }, authority);
+        { pauseFence: { token: claim.token, generation: claim.generation, keepsSenderAlive: true }, onLegStarted: (n) => { leg = n; } }, authority);
     } catch (err) {
       // A stop or another claimer since the claim: the lease is no longer this Publish's, and nothing is sent.
       if (isStale(err)) stage = "fence-lost";
       throw err;
     }
     stage = "fenced";
-    // cinatra#5983: while this sender lives, the run records that it is alive (keepSenderAlive); the keeper is
-    // stopped before the settle, on every road past the fence. The fence's send lease is unchanged.
+    // cinatra#5983: while this sender lives, the run records that it is alive (keepSenderAlive; the fence started the
+    // time); the keeper is stopped before the settle, on every road past the fence. The fence's send lease is unchanged.
+    // A sender that dies leaves the time to go stale, and the dead-sender sweep ends the run (run-dead-sender-sweep.ts).
     // cinatra#6074: the send also records the end of the leg the fence started, once the answer is handled; a send
     // that throws records none, so the run's repair stays open.
     const keeper = keepSenderAlive({ runId: run.id, orgId: run.orgId, token: claim.token }, authority);
@@ -797,7 +808,7 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
   } catch (err) {
     console.warn(`[publish-decision] a released publish could not resume its run: ${nameOf(err)}`);
     if (stage === "before-fence") await giveBack().catch((fault: unknown) => { throw opaque(fault); });
-    else if (stage === "fenced") await settle();
+    else if (stage === "fenced") await settle(true);
     throw Object.assign(new Error("The publish is approved, but the run could not go on."), { code: PUBLISH_RESUME_FAILED });
   }
   await settle();

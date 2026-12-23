@@ -24,12 +24,14 @@ import {
   readMetadataValueFromDatabase,
   readRawMetadataStringFromDatabase,
   writeMetadataValueIfAbsentToDatabase,
+  writeMetadataValueToDatabase,
 } from "@/lib/database";
 import { countOtherPlatformAdmins, readUserIsPlatformAdmin } from "@/lib/better-auth-db";
 import { logAuditEventStrict } from "@/lib/authz/audit";
 import {
   AgentApprovalAccessTargetSchema,
   type AgentApprovalAccessDecision,
+  type AgentApprovalAccessTarget,
 } from "../auth-policy-types";
 import { reviewApprovalRefusal, reviewFilingRefusal } from "../review-merge";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -50,6 +52,14 @@ import {
   placeInstalledAgentCopies,
   type PlacementRefusal,
 } from "../embedded-agent-copy";
+import {
+  chatAgentUpdateOf,
+  installTargetRefusal,
+  isNewerVersion,
+  readInstalledChatAgent,
+  recordedUpdateOf,
+  type RecordedUpdate,
+} from "./agent-creation-update";
 
 // ---------------------------------------------------------------------------
 // Agent-Creation Approval Workflow — MCP primitive handlers.
@@ -155,6 +165,11 @@ const ProposeInput = z.object({
   oas: z.unknown(),
   packageJson: z.unknown(),
   skillMd: z.string().nullable().optional(),
+  // cinatra#6315 — who can access the agent when an administrator's proposal
+  // from a client other than the chat is published at once; the same target the
+  // approval decision takes. Without it that proposal waits at `proposed` for
+  // the approval screen. A proposal that queues anyway gets its access there.
+  accessTarget: AgentApprovalAccessTargetSchema.optional(),
 });
 
 const EditInput = z.object({
@@ -240,10 +255,11 @@ function toEnvelope(
 // creating an agent_creation_request row at status 'proposed'.
 //
 // For a NON-admin author the row is returned as-is (queues for admin review).
-// For a platform_admin author the documented "instant grant" fires (issue
-// #382): the proposal is immediately auto-approved + published under the admin
-// actor via the SAME gated approve→publish pipeline the reviewer decide path
-// uses — the admin publishes directly rather than waiting on the approvals UI.
+// For a platform_admin author outside the chat that states the access
+// (`accessTarget`), the documented "instant grant" fires (issue #382,
+// cinatra#6315): the proposal is immediately auto-approved + published under the
+// admin actor via the SAME gated approve→publish pipeline the reviewer decide
+// path uses, and the stated access is written. Without an access it queues.
 // Every proposal is built and published (not installed) to the local registry
 // (cinatra#6332); only an approval installs, the admin instant grant included.
 // ---------------------------------------------------------------------------
@@ -289,15 +305,38 @@ export async function handleAgentCreationRequestPropose(
   // A refusal that costs nothing runs before the limit check takes its hold.
   const versionRefusal = proposalVersionRefusal(snapshot.packageJson, input.packageVersion);
   if (versionRefusal) return versionRefusal;
+  // cinatra#6315 — an administrator outside the chat publishes at once only
+  // with a stated access, checked as the approval decision checks it, before
+  // anything is saved. Without one the proposal waits for the approval screen.
+  const grantAtOnce = isPlatformAdminActor(req.actor) && req.actor.delegatedRestricted !== true;
+  const accessTarget = grantAtOnce ? input.accessTarget : undefined;
+  if (accessTarget) {
+    const { agentApprovalAccessTargetRefusal } = await import("../agent-approval-access");
+    const refusal = await agentApprovalAccessTargetRefusal({ userId, orgId, isAdmin: true, target: accessTarget });
+    if (refusal) return { error: refusal.message, code: refusal.code };
+  }
   const allowed = checkAgentCreationLimits({ orgId, authorId: userId });
   if ("code" in allowed) return allowed;
+  // cinatra#6317 — under the name of an installed chat-created agent, this is a
+  // new version of it: only a person who may edit that agent proposes one.
+  const update = await chatAgentUpdateOf({ actor: req.actor, orgId, packageSlug: input.packageSlug, version: input.packageVersion });
+  if (update && "error" in update) {
+    releaseReviewHold(allowed.ticket);
+    return update;
+  }
+  // The proposal records which installed agent it is a new version of; the
+  // approval and a retry install it over exactly that agent only.
+  if (update) snapshot.updateOf = recordedUpdateOf(update.update);
+  const updateMeta = update
+    ? { updateOf: { packageName: update.update.packageName, installedVersion: update.update.installedVersion } }
+    : {};
 
   // Early collision feedback (best-effort UX — the hard block runs at publish).
   // Importing readAgentTemplates lazily avoids a circular handlers.ts dep.
   let collisionWarning: string | undefined;
   try {
     const { readAgentTemplates } = await import("../store");
-    const templates = await readAgentTemplates();
+    const templates = update ? { items: [] } : await readAgentTemplates();
     if (templates.items.some((t) => t.packageName === input.packageName)) {
       collisionWarning =
         `An agent_template with packageName '${input.packageName}' already exists. ` +
@@ -363,45 +402,37 @@ export async function handleAgentCreationRequestPropose(
   // installed; a build error is answered here, before an admin decides. (The
   // instant grant below publishes it before its approval is recorded.)
   let row = saved;
-  if (!isPlatformAdminActor(req.actor) || req.actor.delegatedRestricted === true) {
+  if (!accessTarget) {
     const built = await publishProposalPackage({ request: saved, actor: req.actor, orgId });
     if ("error" in built) {
       return toEnvelope(saved, {
         ...(collisionWarning ? { collisionWarning } : {}),
+        ...updateMeta,
         buildError: refusalFor(built, isPlatformAdminActor(req.actor)),
       });
     }
     row = { ...saved, publishResult: built.proposalPackage };
   }
 
-  // Admin "instant grant" (issue #382): when the authoring actor is a
-  // platform_admin, the documented design is that the admin publishes DIRECTLY
-  // — they do not queue behind a manual approval step (the approvals UI exists
-  // for NON-admin proposals). Since the live agent_source_* tools are
-  // intentionally NOT chat-reachable (prompt-injection boundary), the faithful
-  // way to honor "admin publishes directly" from the chat-authoring surface is
-  // to auto-approve+publish the freshly-created proposal under the admin actor,
-  // reusing the SAME gated approve→publish pipeline the reviewer decide path
-  // uses (collision checks, private-scoped publish, strict audit). This does
-  // NOT widen who can publish: only platform_admin — exactly the role
-  // agent_creation_request_decide already authorizes — reaches this branch.
+  // Admin "instant grant" (issue #382): a platform_admin outside the chat
+  // publishes DIRECTLY, through the SAME gated approve→publish pipeline the
+  // reviewer decide path uses (the review report's rule, collision checks,
+  // private-scoped publish, strict audit). Only platform_admin — exactly the role
+  // agent_creation_request_decide already authorizes — reaches this branch. The
+  // reviewer self-approval guard is deliberately NOT applied: it protects the
+  // approvals-UI reviewer from rubber-stamping, a different concern from an
+  // admin publishing the agent they authored.
   //
-  // The reviewer self-approval guard is deliberately NOT applied here: it
-  // protects the approvals-UI reviewer from rubber-stamping their own
-  // proposal, which is a different concern from an admin publishing the agent
-  // they authored. A NON-admin actor falls through and returns the `proposed`
-  // row unchanged (the proposal still queues for admin review).
+  // cinatra#538: withheld for delegated-CHAT callers (the chat model can call
+  // propose repeatedly in one turn); from the chat the proposal waits at
+  // `proposed` for the approvals UI.
   //
-  // EXCEPTION (cinatra#538): the instant grant is withheld for delegated-CHAT
-  // callers. The chat model can call `agent_creation_request_propose`
-  // repeatedly in a single turn; with instant-publish ON that produced N
-  // auto-published versions per "create" confirmation. From chat we always
-  // return a `proposed` row; the admin then publishes deliberately via the
-  // Approvals UI (agent_creation_request_decide — which permits single-admin
-  // self-approval when there is no other reviewer, so this does NOT reintroduce
-  // the #382/#392 deadlock). Non-delegated admin authoring (UI) keeps the
-  // instant grant.
-  if (isPlatformAdminActor(req.actor) && req.actor.delegatedRestricted !== true) {
+  // cinatra#6315: the access of the agent is stated, never a silent default. It
+  // publishes at once only with an access target given with the call (checked
+  // above, as the approval decision checks it) and that access is written after
+  // the publish, by the same code the decision uses. Without one the proposal
+  // waits at `proposed` for the approval screen, where the access is chosen.
+  if (accessTarget) {
     const grant = (await approveAndPublishCreationRequest({
       current: row,
       adminActor: req.actor,
@@ -409,21 +440,16 @@ export async function handleAgentCreationRequestPropose(
       decidedBy: userId,
       expectedSnapshotHash: row.snapshotHash,
       decisionOrigin: "admin_authoring_instant_grant",
-      // cinatra#1327 fork: a chat surface cannot show the access-scope dialog,
-      // so the documented platform_admin instant grant (cinatra#382) keeps its
-      // pre-existing default access — no explicit org/team/project scope is
-      // written here. Behavior is deliberately UNCHANGED; the required
-      // access-scope step is added to the approvals-UI reviewer path only.
-      accessDecision: { mode: "instant_grant_default" },
+      accessDecision: { mode: "scoped", target: accessTarget },
     })) as {
       error?: string;
       code?: string;
       request?: unknown;
-      structuredContent?: Record<string, unknown>;
+      structuredContent?: Record<string, unknown> & { request?: unknown; agentTemplateId?: string | null };
     };
-    // Refused before the approval (cinatra#6177): the proposal above is saved
-    // and stays `proposed`, so name it. The answer keeps no `request`, which
-    // means an approval that is recorded.
+    // Refused before the approval (cinatra#6177, cinatra#6302): the proposal
+    // above is saved and stays `proposed`, so name it. The answer keeps no
+    // `request`, which means an approval that is recorded.
     if (grant.code && !grant.request) {
       return {
         ...grant,
@@ -440,16 +466,40 @@ export async function handleAgentCreationRequestPropose(
     if (grant.error) {
       return { ...grant, instantGrant: true };
     }
-    // Success: the proposal was auto-approved + published. Re-attach the
-    // collisionWarning meta (best-effort) so the chat surface keeps parity
-    // with the non-admin propose response shape.
+    // Published: write the stated access, as the approval decision does.
+    const { applyAgentApprovalAccess } = await import("../agent-approval-access");
+    const accessRefusal = await applyAgentApprovalAccess({
+      agentTemplateId: grant.structuredContent?.agentTemplateId,
+      target: accessTarget,
+      userId,
+    });
+    if (accessRefusal) {
+      return {
+        error: accessRefusal.message,
+        code: accessRefusal.code,
+        request: grant.structuredContent?.request,
+        instantGrant: true,
+      };
+    }
+    // Re-attach the collisionWarning meta (best-effort) so the response keeps
+    // parity with the queued propose response shape.
     if (collisionWarning && grant.structuredContent) {
       grant.structuredContent = { ...grant.structuredContent, collisionWarning };
     }
+    if (update && grant.structuredContent) grant.structuredContent = { ...grant.structuredContent, ...updateMeta };
     return grant;
   }
 
-  return toEnvelope(row, collisionWarning ? { collisionWarning } : undefined);
+  if (grantAtOnce) {
+    return toEnvelope(row, {
+      ...(collisionWarning ? { collisionWarning } : {}),
+      ...updateMeta,
+      accessScopeRequired:
+        "No access scope was given, so the agent is not published: the proposal waits at 'proposed'. " +
+        "Approve it on the approval screen at /configuration/agents/approvals, where its access is chosen.",
+    });
+  }
+  return toEnvelope(row, collisionWarning || update ? { ...(collisionWarning ? { collisionWarning } : {}), ...updateMeta } : undefined);
 }
 
 // ---------------------------------------------------------------------------
@@ -506,6 +556,15 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
   if (editVersionRefusal) return editVersionRefusal;
   const allowed = checkAgentCreationLimits({ orgId, authorId: userId });
   if ("code" in allowed) return allowed;
+  // cinatra#6317 — an edited new version of an installed chat-created agent: as at propose.
+  const editUpdate = await chatAgentUpdateOf({
+    actor: req.actor, orgId, packageSlug: cur.packageSlug, version: typeof editedVersion === "string" ? editedVersion : "",
+  });
+  if (editUpdate && "error" in editUpdate) {
+    releaseReviewHold(allowed.ticket);
+    return editUpdate;
+  }
+  if (editUpdate) newSnapshot.updateOf = recordedUpdateOf(editUpdate.update);
   // Rerun review on the edited snapshot (review-report generation also applies to edit).
   let editReviewReport: unknown | undefined;
   try {
@@ -868,6 +927,11 @@ function checkAgentCreationLimits(input: {
   return { ticket };
 }
 
+/** End the call's hold when it is refused before its review ran (cinatra#6317). */
+function releaseReviewHold(ticket: string): void {
+  globalThis.__cinatraAgentCreationInFlight?.delete(ticket);
+}
+
 /**
  * End the call's hold without a written record: the review ran, so the hold
  * stays as a SPENT run for the review window in this process.
@@ -1153,13 +1217,10 @@ async function approveAndPublishCreationRequest(input: {
   decisionOrigin: "reviewer_decide" | "admin_authoring_instant_grant";
   /** The approval-time access decision (cinatra#1327) — REQUIRED, so the
    *  publish pipeline is structurally unreachable without the caller having
-   *  decided who can access the agent. `scoped` carries the reviewer's chosen
-   *  org/team/project target; the actual access WRITE happens in the app layer
-   *  (decision-helpers.ts, via setExtensionInstallAccess — the agents package
-   *  cannot import @cinatra-ai/extensions), keyed by the `agentTemplateId`
-   *  returned in the success envelope. `instant_grant_default` is the
-   *  documented platform_admin chat instant grant, which keeps the pre-existing
-   *  default access unchanged (a chat surface cannot show the scope dialog). */
+   *  decided who can access the agent. It carries the chosen org/team/project
+   *  target; the caller writes the access after the publish
+   *  (applyAgentApprovalAccess in ../agent-approval-access), keyed by the
+   *  `agentTemplateId` returned in the success envelope. */
   accessDecision: AgentApprovalAccessDecision;
 }): Promise<unknown> {
   const { current: cur, adminActor, orgId, decidedBy, expectedSnapshotHash, decisionOrigin, accessDecision } = input;
@@ -1226,9 +1287,25 @@ async function approveAndPublishCreationRequest(input: {
     pkg = built.proposalPackage;
   }
   if (pkg) {
-    const taken = await packageNameTakenRefusal(pkg.packageName);
+    const taken = await packageNameTakenRefusal(pkg.packageName, {
+      orgId, version: pkg.packageVersion, updateOf: cur.proposalSnapshot.updateOf,
+    });
     if (taken) return refusalFor({ ...taken, code: "proposal_name_taken" }, true);
+    // cinatra#6317 — the check above admits a held name only for the agent the
+    // proposal was filed as a new version of; its author must still be allowed to edit it.
+    const target = cur.proposalSnapshot.updateOf
+      ? await installTargetRefusal({
+          packageName: pkg.packageName, version: pkg.packageVersion, orgId, authorId: cur.authorId, updateOf: cur.proposalSnapshot.updateOf,
+        })
+      : null;
+    if (target) return target;
   }
+
+  // cinatra#6315 — the access this approval states is kept with the request, so
+  // a retry of a failed publish applies exactly it. Written before the CAS: a
+  // failed write decides nothing; a lost CAS leaves an entry the next approval
+  // of this request overwrites.
+  writeApprovedAccessTarget(orgId, cur.id, accessDecision.target);
 
   // CAS update proposed → approved. StaleProposalError if the snapshot hash
   // changed since this approval was prepared.
@@ -1266,12 +1343,8 @@ async function approveAndPublishCreationRequest(input: {
       authorId: cur.authorId,
       decisionOrigin,
       // Record the access decision applied at approval (cinatra#1327) so the
-      // audit trail shows WHO the agent was scoped to (or that the documented
-      // instant-grant default was kept).
-      accessScope:
-        accessDecision.mode === "scoped"
-          ? { level: accessDecision.target.level, id: accessDecision.target.id }
-          : "instant_grant_default",
+      // audit trail shows WHO the agent was scoped to.
+      accessScope: { level: accessDecision.target.level, id: accessDecision.target.id },
     },
   });
 
@@ -1295,13 +1368,12 @@ async function approveAndPublishCreationRequest(input: {
     publishResult: result.publishResult,
   });
 
-  // Resolve the published agent_template's canonical id so the app-layer caller
-  // (decision-helpers.ts) can persist the chosen access scope through the SAME
-  // install path (setExtensionInstallAccess, kind "agent_template"). The agents
-  // package cannot import @cinatra-ai/extensions (it would create a package
-  // cycle — extensions depends on agents), so the persistence is performed one
-  // layer up; this envelope hands it the template id + the decision it must
-  // apply. `instant_grant_default` needs no scope write.
+  // Resolve the published agent_template's canonical id so the caller (the
+  // approval decision in decision-helpers.ts, or the administrator's proposal
+  // published at once) can persist the chosen access scope through the SAME
+  // install path (applyAgentApprovalAccess → setExtensionInstallAccess, kind
+  // "agent_template"); this envelope hands it the template id + the decision it
+  // must apply.
   //
   // cinatra#2597 — KEY ON THE PUBLISHED NAME, NOT THE PROPOSED ONE.
   // `agent_source_write_files` rewrites `package.json#name` UNCONDITIONALLY to
@@ -1337,8 +1409,40 @@ async function approveAndPublishCreationRequest(input: {
   // lookup would hand back a FOREIGN template id — applying this reviewer's access
   // scope to somebody else's agent. The collision gates above now reject that case
   // before publishing; this is the defence-in-depth that makes a miss harmless.
+  const agentTemplateId = await approvedTemplateIdOf(result.publishResult, orgId, cur);
+  return toEnvelope(published, {
+    agentTemplateId,
+    accessDecision,
+  });
+}
+
+/** The access target an approval of this request stated (cinatra#6315). */
+function approvedAccessTargetKey(orgId: string, requestId: string): string {
+  return `agent_creation_approved_access:${JSON.stringify([orgId, requestId])}`;
+}
+
+function writeApprovedAccessTarget(orgId: string, requestId: string, target: AgentApprovalAccessTarget): void {
+  writeMetadataValueToDatabase(approvedAccessTargetKey(orgId, requestId), { level: target.level, id: target.id });
+}
+
+function readApprovedAccessTarget(orgId: string, requestId: string): AgentApprovalAccessTarget | null {
+  const parsed = AgentApprovalAccessTargetSchema.safeParse(
+    readMetadataValueFromDatabase<unknown>(approvedAccessTargetKey(orgId, requestId), null),
+  );
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * The id of the agent_template the install of an approved request wrote, or
+ * null (fail-closed). See the comment at its call in the approval pipeline.
+ */
+async function approvedTemplateIdOf(
+  publishResult: unknown,
+  orgId: string,
+  cur: AgentCreationRequestRow,
+): Promise<string | null> {
   const publishedPackageName =
-    (result.publishResult as { packageName?: string | null } | undefined)?.packageName ?? null;
+    (publishResult as { packageName?: string | null } | undefined)?.packageName ?? null;
   let agentTemplateId: string | null = null;
   if (publishedPackageName) {
     try {
@@ -1356,7 +1460,7 @@ async function approveAndPublishCreationRequest(input: {
       agentTemplateId = null;
     }
   }
-  if (!agentTemplateId && accessDecision.mode === "scoped") {
+  if (!agentTemplateId) {
     // Loud, because this is the state in which a scoped approval publishes an
     // agent WITHOUT applying the requested scope. Name both identities so the
     // operator can see which one the row was expected under; only the published
@@ -1367,10 +1471,7 @@ async function approveAndPublishCreationRequest(input: {
         `Looked up published='${publishedPackageName ?? "<none>"}' (proposed was '${cur.packageName}').`,
     );
   }
-  return toEnvelope(published, {
-    agentTemplateId,
-    accessDecision,
-  });
+  return agentTemplateId;
 }
 
 // ---------------------------------------------------------------------------
@@ -1511,6 +1612,45 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
   }
   const blocker = await findPublishBlocker();
   if (blocker) return { ...blocker, request: cur };
+  // cinatra#6315 — the retry applies exactly the access the approval stated,
+  // checked again as the approval decision checks it. A request without one is
+  // not published by a retry.
+  const accessTarget = readApprovedAccessTarget(orgId, input.id);
+  if (!accessTarget) {
+    return {
+      code: "access_scope_missing",
+      error:
+        "This approved request has no recorded access scope, so a retry cannot publish it with the access " +
+        "its approval chose. Nothing was published.",
+      request: cur,
+    };
+  }
+  const { agentApprovalAccessTargetRefusal, applyAgentApprovalAccess } = await import("../agent-approval-access");
+  const targetRefusal = await agentApprovalAccessTargetRefusal({ userId, orgId, isAdmin: true, target: accessTarget });
+  if (targetRefusal) return { error: targetRefusal.message, code: targetRefusal.code, request: cur };
+  // cinatra#6408 — the retry asks the approval's named-agent question again
+  // before anything is installed: an agent it names may have been removed or
+  // moved to another version since the approval.
+  const named = await refuseUnavailableNamedAgents({
+    ...cur.proposalSnapshot, orgId, stage: "retry", viewer: { userId, admin: true },
+  });
+  if (named) return { ...named, request: cur };
+  // The approval's copy question too: a copy the review left out as unchanged
+  // must still equal the agent installed here now, or its steps were never
+  // reviewed against what would run.
+  const changed = await copiesChangedSinceReview(cur.proposalSnapshot.oas, cur.reviewReport, installedAgentFlowReader(orgId));
+  if (changed.length > 0) {
+    return {
+      code: PROPOSAL_COPY_CHANGED_SINCE_REVIEW,
+      agents: changed.map((c) => ({ packageName: c.packageName, reason: c.reason })),
+      error:
+        "This agent cannot be installed: its review left out the steps of " +
+        changed.map((c) => `${c.packageName} (${c.reason})`).join(", ") +
+        " as an unchanged copy of the installed agent, and that is no longer true. Its steps have to be reviewed " +
+        "again: the agent is proposed again, which places the steps again and runs the review. Nothing was installed.",
+      request: cur,
+    };
+  }
   await logAuditEventStrict({
     organizationId: orgId,
     actorPrincipalId: userId,
@@ -1540,14 +1680,35 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
       pkg = built.proposalPackage;
     }
   }
+  // cinatra#6317 — what holds the name now, asked again before the install.
+  const target = await installTargetRefusal({
+    packageName: pkg.packageName, version: pkg.packageVersion, orgId, authorId: cur.authorId, updateOf: cur.proposalSnapshot.updateOf,
+  });
+  if (target) return { ...target, request: cur };
   const result = await installProposalPackage({ pkg, request: cur, adminActor: req.actor, orgId });
   if (result.error) return { error: result.error, request: cur };
+  // The stated access is on the agent before the request is marked published;
+  // if it cannot be applied the request stays `approved` and can be retried.
+  const accessRefusal = await applyAgentApprovalAccess({
+    agentTemplateId: await approvedTemplateIdOf(result.publishResult, orgId, cur),
+    target: accessTarget,
+    userId,
+  });
+  if (accessRefusal) {
+    return {
+      code: accessRefusal.code,
+      error:
+        "The agent is installed, but its access scope could not be applied, so the request stays approved. " +
+        "Retry the publish when this is solved.",
+      request: cur,
+    };
+  }
   const published = markAgentCreationRequestPublished({
     id: input.id,
     orgId,
     publishResult: result.publishResult,
   });
-  return toEnvelope(published);
+  return toEnvelope(published, { accessDecision: { mode: "scoped", target: accessTarget } });
 }
 
 // ---------------------------------------------------------------------------
@@ -1684,7 +1845,9 @@ async function buildProposalPackage(input: {
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err), code: "proposal_slug_refused" };
   }
-  const taken = await packageNameTakenRefusal(packageName);
+  const taken = await packageNameTakenRefusal(packageName, {
+    orgId, version: request.packageVersion, updateOf: request.proposalSnapshot.updateOf,
+  });
   if (taken) return { ...taken, code: "proposal_name_taken" };
   // The version the row shows is the version the registry holds.
   const versionRefusal = proposalVersionRefusal(request.proposalSnapshot.packageJson, request.packageVersion);
@@ -1709,6 +1872,30 @@ async function buildProposalPackage(input: {
     return { error: "The package registry of this instance is not available.", code: "publish_settings_unusable", adminDetail: resolved.error };
   }
   const { config } = resolved;
+  // cinatra#6400 — a proposal stays unlisted and uninstallable until its
+  // approval only where the approved-versions rule applies. On the
+  // marketplace's host it does not (the listing and the installers follow the
+  // marketplace's rules there), so nothing is built into that registry.
+  let sharedWithMarketplace: boolean;
+  try {
+    const { isMarketplaceRegistryHost } = await import("@/lib/extension-trust-config");
+    sharedWithMarketplace = isMarketplaceRegistryHost(config.registryUrl);
+  } catch (err) {
+    return {
+      error: "The package registry of this instance is not available.",
+      code: "publish_settings_unusable",
+      adminDetail: `the marketplace registry setting could not be read: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (sharedWithMarketplace) {
+    return {
+      error:
+        "This instance's package registry is the marketplace's, so a proposal cannot be published there before an " +
+        "administrator approves it. An administrator has to give the instance a registry of its own.",
+      code: "proposal_registry_shared_with_marketplace",
+      adminDetail: "the publish destination and the marketplace registry are on the same host",
+    };
+  }
   const packageJson = {
     ...request.proposalSnapshot.packageJson,
     name: packageName,
@@ -1795,8 +1982,14 @@ async function buildProposalPackage(input: {
 }
 
 /** A name an agent template or a live installed package already holds is
- *  refused before a proposal build and before an approval. */
-async function packageNameTakenRefusal(packageName: string): Promise<{ error: string; adminDetail?: string } | null> {
+ *  refused before a proposal build and before an approval, except a higher
+ *  version of an installed agent this organization created through the chat,
+ *  filed as a new version of exactly that agent (cinatra#6317): that installs
+ *  as an update of it. */
+async function packageNameTakenRefusal(
+  packageName: string,
+  update: { orgId: string; version: string; updateOf: RecordedUpdate | null | undefined },
+): Promise<{ error: string; adminDetail?: string } | null> {
   try {
     const { readAgentTemplateByPackageName } = await import("../store");
     const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
@@ -1804,6 +1997,11 @@ async function packageNameTakenRefusal(packageName: string): Promise<{ error: st
       (row) => row.status === "active" || row.status === "locked",
     );
     if (!installed && !(await readAgentTemplateByPackageName(packageName))) return null;
+    const chatAgent = await readInstalledChatAgent(packageName, update.orgId);
+    if (
+      chatAgent && update.updateOf && chatAgent.template.id === update.updateOf.templateId
+      && isNewerVersion(update.version, chatAgent)
+    ) return null;
     return { error: `package-name collision: '${packageName}' is already used by an installed package or agent_template.` };
   } catch (err) {
     // The read's own text stays in the server log and with an administrator.
@@ -2081,24 +2279,55 @@ export const PROPOSAL_NAMES_UNAVAILABLE_AGENT = "proposal_names_unavailable_agen
 export const PROPOSAL_AGENT_LISTS_DISAGREE = "proposal_agent_lists_disagree" as const;
 export const PROPOSAL_DEPENDENCIES_INVALID = "proposal_dependencies_invalid" as const;
 export const PROPOSAL_COPY_CHANGED_SINCE_REVIEW = "proposal_copy_changed_since_review" as const;
+export const PROPOSAL_AGENT_VERSION_NOT_INSTALLED = "proposal_agent_version_not_installed" as const;
 
 export type NamedAgentRefusal = {
   error: string;
   code:
     | typeof PROPOSAL_NAMES_UNAVAILABLE_AGENT
     | typeof PROPOSAL_AGENT_LISTS_DISAGREE
-    | typeof PROPOSAL_DEPENDENCIES_INVALID;
+    | typeof PROPOSAL_DEPENDENCIES_INVALID
+    | typeof PROPOSAL_AGENT_VERSION_NOT_INSTALLED;
   agents?: Array<{ packageName: string; reason: string }>;
 };
 
 type InstalledAgentTrust = import("@/lib/extension-install-anchor").InstalledAgentTrust;
+
+type DependencyEdge = {
+  packageName: string;
+  kind?: string;
+  requirement?: string;
+  edgeType?: string;
+  versionConstraint?: { kind: string; range?: string; version?: string; ref?: string };
+};
 
 export type NamedAgentDeps = {
   readInstalled: (packageName: string, orgId: string) => Promise<InstalledAgentTrust>;
   /** The organization's agent proposals: the names each is known by (the
    *  proposed name and the name it is published under here) and its state. */
   listProposals: (orgId: string) => Promise<Array<{ names: string[]; status: string; authorId: string }>>;
-  parseEdges: (packageJson: unknown) => Promise<Array<{ packageName: string; kind?: string }>>;
+  parseEdges: (packageJson: unknown) => Promise<DependencyEdge[]>;
+  /** The installer's own rule for the edges it resolves and installs
+   *  (`isAutoInstallableEdge`: required, not peer); only those are pinned by the
+   *  install, so only those have their version checked here. */
+  isAutoInstallableEdge: (edge: DependencyEdge) => Promise<boolean>;
+  /**
+   * The version the install road takes for an agent dependency's constraint
+   * (an exact version or a range), by the planner's own rule: the registry's
+   * answer (the highest version it lists in the range); when it lists none in
+   * a range, the installed version if that satisfies the range and the registry
+   * still carries it (cinatra#6400). `version: null` when the install can take
+   * no version. `notKnown` on the gatekept install road: there the version comes
+   * from the marketplace's exact-pinned closure of the install batch's root,
+   * which does not exist before the approval's install, so it is not refused
+   * here (the install guard still refuses another version). Throws when the
+   * registry cannot be read.
+   */
+  resolveVersion: (
+    packageName: string,
+    constraint: string,
+    installed: string | null,
+  ) => Promise<{ version: string | null } | "notKnown">;
 };
 
 /**
@@ -2141,7 +2370,18 @@ export async function namedAgentsOf(
   oas: unknown,
   packageJson: unknown,
   parseEdges: NamedAgentDeps["parseEdges"],
-): Promise<{ subflows: string[]; dependencies: string[]; inCopies: string[] }> {
+  isAutoInstallableEdge: NamedAgentDeps["isAutoInstallableEdge"] = async () => false,
+): Promise<{
+  subflows: string[];
+  dependencies: string[];
+  inCopies: string[];
+  /** Per declared agent dependency the install resolves (`isAutoInstallableEdge`),
+   *  its constraint as the install reads it (the range, or the exact version);
+   *  null for a git reference. */
+  constraints: Record<string, string | null>;
+  /** cinatra.dependencies entries without a `kind` (the legacy map's names excepted). */
+  withoutKind: string[];
+}> {
   const flow = new Set<string>();
   collectFlowNames(oas, flow, true);
   const everywhere = new Set<string>();
@@ -2149,19 +2389,33 @@ export async function namedAgentsOf(
   const cinatra = cinatraBlockOf(packageJson);
   const declares = cinatra !== null && (cinatra.dependencies !== undefined || cinatra.agentDependencies !== undefined);
   const dependencies = new Set<string>();
+  const constraints: Record<string, string | null> = {};
+  const withoutKind: string[] = [];
   if (declares) {
     const parsed = typeof packageJson === "string" ? safeParse(packageJson) : packageJson;
     const legacy = cinatra!.agentDependencies;
     const legacyNames =
       legacy && typeof legacy === "object" && !Array.isArray(legacy) ? Object.keys(legacy as object) : [];
     for (const edge of await parseEdges(parsed)) {
-      if (edge.kind === "agent" || legacyNames.includes(edge.packageName)) dependencies.add(edge.packageName);
+      if (edge.kind === "agent" || legacyNames.includes(edge.packageName)) {
+        dependencies.add(edge.packageName);
+        if (!(await isAutoInstallableEdge(edge))) continue;
+        const vc = edge.versionConstraint;
+        constraints[edge.packageName] =
+          vc?.kind === "semver-range" ? (vc.range ?? null) : vc?.kind === "exact" ? (vc.version ?? null) : null;
+      } else if (edge.kind === undefined) {
+        // cinatra#6408: the install reads the kind of such an entry from the
+        // package itself, so it may be an agent; this check cannot tell.
+        withoutKind.push(edge.packageName);
+      }
     }
   }
   return {
     subflows: [...flow].sort(),
     dependencies: [...dependencies].sort(),
     inCopies: [...everywhere].filter((n) => !flow.has(n)).sort(),
+    constraints,
+    withoutKind: withoutKind.sort(),
   };
 }
 
@@ -2194,6 +2448,33 @@ async function defaultNamedAgentDeps(): Promise<NamedAgentDeps> {
       // Dynamic import: @cinatra-ai/agents -> @cinatra-ai/extensions is a static cycle.
       const { parseManifestDependencyEdges } = await import("@cinatra-ai/extensions/manifest-dependencies");
       return parseManifestDependencyEdges(packageJson).edges;
+    },
+    isAutoInstallableEdge: async (edge) => {
+      const { isAutoInstallableEdge } = await import("@cinatra-ai/extensions/dependency-closure");
+      return isAutoInstallableEdge(edge as Parameters<typeof isAutoInstallableEdge>[0]);
+    },
+    resolveVersion: async (packageName, constraint, installed) => {
+      // The gatekept road pins members from the marketplace closure of the
+      // batch's root, read under its grant: not known before that install.
+      const { isGatekeptInstallEnabled } = await import("@/lib/gatekept-install");
+      if (isGatekeptInstallEnabled()) return "notKnown";
+      // The planner's registry read (`fetchSummary` of the install batch) and
+      // its cinatra#6400 fallback, so the proposal and the install agree.
+      const { fetchRegistryExtensionSummary } = await import("@/lib/extension-install-batch");
+      const { NO_SATISFYING_VERSION_CODE } = await import("@/lib/extension-dependency-plan");
+      try {
+        return { version: (await fetchRegistryExtensionSummary(packageName, constraint)).resolvedVersion };
+      } catch (err) {
+        if ((err as { code?: unknown } | null)?.code !== NO_SATISFYING_VERSION_CODE) throw err;
+        const { maxSatisfyingVersion } = await import("@cinatra-ai/registries");
+        if (installed === null || maxSatisfyingVersion([installed], constraint) !== installed) return { version: null };
+        try {
+          const exact = await fetchRegistryExtensionSummary(packageName, installed);
+          return { version: exact.resolvedVersion === installed ? installed : null };
+        } catch {
+          return { version: null };
+        }
+      }
     },
   };
 }
@@ -2230,18 +2511,22 @@ export async function refuseUnavailableNamedAgents(input: {
   oas: unknown;
   packageJson: unknown;
   orgId: string;
-  stage: "proposal" | "approval";
+  /** `retry`: the retry of an approved proposal's failed install asks the
+   *  approval's question again (cinatra#6408). */
+  stage: "proposal" | "approval" | "retry";
   /** Who asks: an administrator reads every detail; a member reads, per named
    *  agent, its name and one generic reason, or the state of a proposal of
    *  their own (the proposal list and get tools show a member only their own). */
   viewer: { userId: string; admin: boolean };
   deps?: NamedAgentDeps;
 }): Promise<NamedAgentRefusal | null> {
-  const verb = input.stage === "approval" ? "approved" : "proposed";
+  const verb = input.stage === "approval" ? "approved" : input.stage === "retry" ? "installed" : "proposed";
   const after =
     input.stage === "approval"
       ? " Nothing was decided and nothing was installed."
-      : " The proposal was not saved.";
+      : input.stage === "retry"
+        ? " Nothing was installed."
+        : " The proposal was not saved.";
   const flow = new Set<string>();
   collectFlowNames(input.oas, flow);
   const cinatra = cinatraBlockOf(input.packageJson);
@@ -2249,15 +2534,28 @@ export async function refuseUnavailableNamedAgents(input: {
     return null;
   }
   const deps = input.deps ?? (await defaultNamedAgentDeps());
-  let named: { subflows: string[]; dependencies: string[]; inCopies: string[] };
+  let named: Awaited<ReturnType<typeof namedAgentsOf>>;
   try {
-    named = await namedAgentsOf(input.oas, input.packageJson, deps.parseEdges);
+    named = await namedAgentsOf(input.oas, input.packageJson, deps.parseEdges, deps.isAutoInstallableEdge);
   } catch (err) {
     return {
       code: PROPOSAL_DEPENDENCIES_INVALID,
       error:
         `This agent cannot be ${verb}: the dependencies in its package.json cannot be read ` +
         `(${err instanceof Error ? err.message : String(err)}).${after}`,
+    };
+  }
+  // cinatra#6408: an entry without a kind is not guessed to be or not to be an
+  // agent; it is refused, and the author declares its kind.
+  if (named.withoutKind.length > 0) {
+    return {
+      code: PROPOSAL_DEPENDENCIES_INVALID,
+      agents: named.withoutKind.map((packageName) => ({ packageName, reason: "declared without a kind" })),
+      error:
+        `This agent cannot be ${verb}: its package.json declares ${named.withoutKind.join(", ")} in ` +
+        "cinatra.dependencies without a kind, so this check cannot tell whether it names an agent. Declare the " +
+        'kind of each dependency: "agent" for an installed agent the flow uses in a subflow, otherwise the kind ' +
+        `of that package (skill, connector, artifact).${after}`,
     };
   }
   // The agents the copies of installed agents name are checked too; only the
@@ -2274,9 +2572,12 @@ export async function refuseUnavailableNamedAgents(input: {
   const proposalFor = (name: string) => proposals.find((p) => p.names.includes(name));
 
   const unavailable: Array<{ packageName: string; reason: string; detail: string }> = [];
+  const installedVersions = new Map<string, string | null>();
   for (const packageName of all) {
     const proposal = proposalFor(packageName);
-    const reason = reasonOf(await deps.readInstalled(packageName, input.orgId), proposal);
+    const trust = await deps.readInstalled(packageName, input.orgId);
+    if (trust.state === "installed-trusted") installedVersions.set(packageName, trust.version);
+    const reason = reasonOf(trust, proposal);
     if (!reason) continue;
     const own = reason.fromProposal && proposal?.authorId === input.viewer.userId;
     unavailable.push({
@@ -2330,6 +2631,70 @@ export async function refuseUnavailableNamedAgents(input: {
           : "") +
         (unused.length > 0 ? ` Declared as an agent dependency but used in no subflow: ${unused.join(", ")}.` : "") +
         after,
+    };
+  }
+
+  // cinatra#6408: the install of the new agent takes each agent dependency at
+  // the version the install road resolves for its declared range (the highest
+  // the registry lists in it), and it installs or updates no other agent. So
+  // the version installed here must be that version; otherwise the approval's
+  // install would be refused after the decision. An installed row without a
+  // registry version (a development checkout's own) is present for any range,
+  // as the planner reads it. Only the edges the install resolves are checked
+  // (required, not peer); on the gatekept road the version is not known before
+  // the install, and nothing is refused here.
+  const mismatched: Array<{ packageName: string; reason: string; detail: string }> = [];
+  for (const packageName of named.dependencies) {
+    const installed = installedVersions.get(packageName) ?? null;
+    // Not resolved by the install (optional or peer): any installed version stays.
+    if (installed === null || !(packageName in named.constraints)) continue;
+    const constraint = named.constraints[packageName] ?? null;
+    if (constraint === null) {
+      const reason = "its declared version is not a registry version or range; the install takes registry versions only";
+      mismatched.push({ packageName, reason, detail: reason });
+      continue;
+    }
+    let takes: string | null;
+    try {
+      const resolved = await deps.resolveVersion(packageName, constraint, installed);
+      if (resolved === "notKnown") continue;
+      takes = resolved.version;
+    } catch (err) {
+      mismatched.push({
+        packageName,
+        reason: `the version the install takes for ${constraint} cannot be read now`,
+        detail: `the version the install takes for ${constraint} cannot be read (${err instanceof Error ? err.message : String(err)})`,
+      });
+      continue;
+    }
+    if (takes === installed) continue;
+    const reason =
+      takes === null
+        ? `installed at ${installed}, and the registry has no version in ${constraint} that the install can take`
+        : `installed at ${installed}, but the install takes ${takes} for ${constraint} (the highest version the registry has in it)`;
+    mismatched.push({ packageName, reason, detail: reason });
+  }
+  if (mismatched.length > 0) {
+    const details = mismatched.map((a) => `${a.packageName}: ${a.detail}`).join("; ");
+    console.warn(`[agent_creation_request] ${input.stage} refused, agent versions: ${details}`);
+    const shown = refusalFor(
+      {
+        code: PROPOSAL_AGENT_VERSION_NOT_INSTALLED,
+        error:
+          `This agent cannot be ${verb}: its install would take another version of an agent it uses than the one ` +
+          "installed here, and that install installs or updates no other agent. " +
+          mismatched.map((a) => `${a.packageName}: ${a.reason}.`).join(" ") +
+          " Declare a range that admits only the installed version, or an administrator updates the installed " +
+          "agent to that version first." +
+          after,
+        ...(mismatched.some((a) => a.reason !== a.detail) ? { adminDetail: details } : {}),
+      },
+      input.viewer.admin,
+    );
+    return {
+      code: PROPOSAL_AGENT_VERSION_NOT_INSTALLED,
+      error: shown.error,
+      agents: mismatched.map(({ packageName, reason }) => ({ packageName, reason })),
     };
   }
   return null;

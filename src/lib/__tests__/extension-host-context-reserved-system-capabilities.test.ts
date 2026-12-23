@@ -27,6 +27,8 @@ import {
   HOST_CONNECTOR_SERVICE_CAPABILITIES,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
+  CONNECTION_SERVICE_SETUP_CAPABILITY,
+  SIGN_IN_CLIENT_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 
@@ -287,6 +289,53 @@ describe("extension-facing capability port — reserved system credential capabi
     const hostSide = resolveCapabilityProviders(CAP_ID);
     expect(hostSide).toHaveLength(1);
     expect(hostSide[0].packageName).toBe(FIRST_PARTY_REGISTRAR);
+  });
+
+  // cinatra#5500: the connection-service setup step saves the connection
+  // service's secret key, and the sign-in client returns an OAuth client
+  // secret. Both ids are written as literals here, so the test reads the ids
+  // an extension inlines, not only the host's constants.
+  it.each([
+    ["connection-service-setup", { describe: async () => ({ connected: true, description: "", fields: [] }), save: async () => {} }],
+    ["sign-in-client", { signInId: "google", readClient: async () => ({ clientId: "client-id", clientSecret: "client-secret" }) }],
+  ] as const)("%s is RESERVED: a third party can neither resolve nor register it; a first party can do both", (capabilityId, impl) => {
+    const firstPartyCtx = createExtensionHostContext(FIRST_PARTY_REGISTRAR, [CAP]);
+    expect(() =>
+      firstPartyCtx.capabilities.registerProvider(capabilityId, {
+        packageName: FIRST_PARTY_REGISTRAR,
+        impl,
+      }),
+    ).not.toThrow();
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // The third party never obtains the provider (the sign-in client's secret,
+    // the setup step's save).
+    const thirdPartyCtx = createExtensionHostContext(THIRD_PARTY, [CAP]);
+    expect(thirdPartyCtx.capabilities.resolveProviders(capabilityId)).toEqual([]);
+    expect(warn).toHaveBeenCalled();
+    const thirdPartyProbe = createExtensionProbeHostContext(THIRD_PARTY, [CAP]);
+    expect(thirdPartyProbe.ctx.capabilities.resolveProviders(capabilityId)).toEqual([]);
+
+    // A third-party REGISTER is denied fail-loud, and the registry keeps only
+    // the first-party provider.
+    expect(() =>
+      thirdPartyCtx.capabilities.registerProvider(capabilityId, {
+        packageName: THIRD_PARTY,
+        impl,
+      }),
+    ).toThrow(/may not register\b[\s\S]*host-internal system capability/i);
+    const hostSide = resolveCapabilityProviders(capabilityId);
+    expect(hostSide).toHaveLength(1);
+    expect(hostSide[0].packageName).toBe(FIRST_PARTY_REGISTRAR);
+
+    // A first-party consumer still resolves it.
+    const firstPartyConsumer = createExtensionHostContext(FIRST_PARTY_CONSUMER, [CAP]);
+    expect(firstPartyConsumer.capabilities.resolveProviders(capabilityId)).toHaveLength(1);
+  });
+
+  it("the host constants of both reserved ids are the ids an extension inlines", () => {
+    expect(CONNECTION_SERVICE_SETUP_CAPABILITY).toBe("connection-service-setup");
+    expect(SIGN_IN_CLIENT_CAPABILITY).toBe("sign-in-client");
   });
 
   it("PROBE parity: a third-party probe denies reserved resolve ([]) and reserved register (throws); a first-party probe resolves normally", () => {

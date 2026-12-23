@@ -17,8 +17,15 @@
  */
 
 import type { FormStep, FormStepEntry } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import {
+  GATE_DRAWING_HINT,
+  gateSchemaHasDrawingHintKey,
+  readDrawingHint,
+  readGateDrawingHint,
+  type GateDrawingHint,
+} from "@cinatra-ai/agent-ui-protocol";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
-import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
+import { GROUPED_SETUP_FORM_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
 import { GATE_KEYS_NOT_FROM_RUN_INPUTS } from "./gate-keys-not-from-run-inputs";
 import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
@@ -63,6 +70,22 @@ export function hitlGateIdentityKey(gate: {
 }
 
 /**
+ * WHETHER A GATE NAMES ONE OF THE APPLICATION'S OWN RENDERERS: the id itself,
+ * and with `variants` also its `<id>:` prefixed variants. The one comparison of
+ * a renderer id with an application renderer's own id in this module; the
+ * grouped setup form and the schema-field fallback both read it here
+ * (cinatra#6168), so a shared reading adds no comparison of its own.
+ */
+function namesOwnRenderer(xRenderer: string, rendererId: string, variants: boolean): boolean {
+  return xRenderer === rendererId || (variants && xRenderer.startsWith(`${rendererId}:`));
+}
+
+/** Whether a gate names the schema-field fallback renderer (its id exactly). */
+function isSchemaFieldFallbackRenderer(xRenderer: string): boolean {
+  return namesOwnRenderer(xRenderer, SCHEMA_FIELD_FALLBACK_RENDERER_ID, false);
+}
+
+/**
  * Grouped-setup form classification. Both panels match the base renderer
  * id and its `<id>:` prefixed variants; the orchestrator stepper
  * additionally treats a renderer whose binding declares the setup form kind
@@ -74,12 +97,7 @@ export function isGroupedSetupRenderer(
   xRenderer: string,
   opts?: { includeSetupFormSuffix?: boolean },
 ): boolean {
-  if (
-    xRenderer === GROUPED_SETUP_FORM_RENDERER_ID ||
-    xRenderer.startsWith(`${GROUPED_SETUP_FORM_RENDERER_ID}:`)
-  ) {
-    return true;
-  }
+  if (namesOwnRenderer(xRenderer, GROUPED_SETUP_FORM_RENDERER_ID, true)) return true;
   return opts?.includeSetupFormSuffix === true && hasSetupFormBinding(xRenderer);
 }
 
@@ -108,6 +126,32 @@ export function isAlreadyResolvedError(message: string): boolean {
 export type GateSubmitOutcome =
   | { ok: true }
   | { ok: false; blocked: "no-longer-pending" };
+
+/** What a person reads when an answer did not arrive with the press (cinatra#5649). */
+export const GATE_ANSWER_MISSING_TEXT =
+  "This step asks a question, and no answer arrived. Nothing was sent and the question is still open. Fill it in and continue.";
+
+/** The refusal of a press that carries no answer to a question that has fields (`requireGivenAnswer`). */
+export class GateAnswerMissingError extends Error {
+  constructor() {
+    super(GATE_ANSWER_MISSING_TEXT);
+    this.name = "GateAnswerMissingError";
+  }
+}
+
+/** What an approve press did: the outcomes above, or a refusal for want of an answer. Returned as data, as they are. */
+export type GateApproveOutcome = GateSubmitOutcome | { ok: false; answerMissing: true };
+
+/** A surface's reading of an approve press: the missing answer is thrown into the surface's own failure path. */
+export function readApproveOutcome(outcome: GateApproveOutcome): GateSubmitOutcome {
+  if ("answerMissing" in outcome) throw new GateAnswerMissingError();
+  return outcome;
+}
+
+/** The line a surface shows for a failed press. */
+export function gateSubmitFailureText(err: unknown): string {
+  return err instanceof GateAnswerMissingError ? err.message : "Could not continue this run.";
+}
 
 /**
  * Classify a gate-submit rejection from its TYPE, never from its message.
@@ -826,13 +870,12 @@ export function createGateValidityStore(): GateValidityStore {
  * Generic by construction: it reads a schema and a buffer, never a renderer id
  * or an agent name. A gate that declares nothing is held by nothing.
  *
- * A gate that carries a PRESENTATION HINT (`currentValues.presentation`, an
- * object with a string `type`) is out of the rule on the run panel, the card and
- * the published submit (the stepper draws no presentation-hint branch): such a gate
- * is drawn through the generic dispatch renderer, which writes nothing into the
- * buffer, so a hold would never be released. `gateCarriesPresentationHint` is
- * that reading; the run panel and the card apply identical inline copies of it
- * to choose that branch.
+ * A gate that carries a DRAWING HINT (`gateDrawingHint`: the pause's schema
+ * under GATE_DRAWING_HINT, cinatra#5951) is out of the rule on the run panel,
+ * the card and the published submit (the stepper draws no presentation-hint
+ * branch): such a gate is drawn through the generic dispatch renderer, which
+ * writes nothing into the buffer, so a hold would never be released. The run
+ * panel and the card choose that branch by the same reading.
  */
 
 function isBlankRendererValue(value: unknown): boolean {
@@ -910,26 +953,56 @@ export function withDeclaredRendererValues(
 }
 
 /**
- * `true` when a gate's current values carry a presentation hint: an object
- * `presentation` with a string `type`. Such a gate is out of the rule above.
+ * THE DRAWING HINT OF A PAUSED STEP (cinatra#5951), or null. It is read from the
+ * pause's own road, its schema under GATE_DRAWING_HINT, which only the host
+ * writes, from the step's own message. It is never read from the gate's current
+ * values: those carry the run's inputs and a step's data, keys an agent's author
+ * named. A question about one of the outer agent's inputs (a setup question)
+ * has none, whatever its schema holds.
+ *
+ * The host writes the key on every step pause, the hint or null. A step pause
+ * without the key was written by the previous version, which put the hint in
+ * the values under `presentation`; it is read the way that version read it.
  */
-export function gateCarriesPresentationHint(currentValues: unknown): boolean {
-  if (!currentValues || typeof currentValues !== "object") return false;
-  const candidate = (currentValues as { presentation?: unknown }).presentation;
-  return (
-    candidate !== null &&
-    typeof candidate === "object" &&
-    !Array.isArray(candidate) &&
-    typeof (candidate as { type?: unknown }).type === "string"
-  );
+export function gateDrawingHint(gate: {
+  inputSchema: unknown;
+  reviewTaskId: string;
+  currentValues?: unknown;
+}): GateDrawingHint | null {
+  if (isSetupGateTaskId(gate.reviewTaskId)) return null;
+  if (gateSchemaHasDrawingHintKey(gate.inputSchema)) return readGateDrawingHint(gate.inputSchema);
+  if (typeof gate.reviewTaskId !== "string" || !gate.reviewTaskId.startsWith("wayflow-")) return null;
+  // A STEP PAUSE FROM BEFORE THE KEY: the reading the previous version did, kept
+  // only for pauses that were already pending at the upgrade, so that each still
+  // draws its hint and can be continued. It still reads a run input of that name
+  // as a hint, as that version did; a pause the current host writes never comes
+  // here. Remove this branch once no pending run's latest step pause row lacks
+  // the key.
+  if (!isPlainSchemaObject(gate.currentValues)) return null;
+  return readDrawingHint(ownValue(gate.currentValues, "presentation"));
+}
+
+/** `true` when a gate carries a drawing hint (`gateDrawingHint`). Such a gate is out of the rule above. */
+export function gateCarriesPresentationHint(gate: {
+  inputSchema: unknown;
+  reviewTaskId: string;
+  currentValues?: unknown;
+}): boolean {
+  return gateDrawingHint(gate) !== null;
 }
 
 // ---------------------------------------------------------------------------
 // A schema-drawn gate that asks for fields of its own (cinatra#4244)
 // ---------------------------------------------------------------------------
 
-/** Keys every approval payload carries; a schema naming only these asks nothing. */
-const APPROVAL_BOOKKEEPING_KEYS: ReadonlySet<string> = new Set(["approved", "approvedAt"]);
+/**
+ * Keys every approval payload carries; a schema naming only these asks nothing.
+ * `choiceRetryRecord` is the key a Try again is recorded under
+ * (`CHOICE_RETRY_RECORD_KEY`, orchestrator-gate-predicate.ts, which this module
+ * does not import): a form never draws a field of this name, so no answer of a
+ * form is recorded in the shape of a Try again (cinatra#6050).
+ */
+const APPROVAL_BOOKKEEPING_KEYS: ReadonlySet<string> = new Set(["approved", "approvedAt", "choiceRetryRecord"]);
 
 function isPlainSchemaObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1096,6 +1169,28 @@ export function readSchemaFieldGate(schema: unknown): SchemaFieldGateReading {
   };
 }
 
+/**
+ * THE FORM A PAUSED GATE'S DECLARED FIELDS ARE DRAWN FROM (cinatra#4244,
+ * cinatra#6168). A gate that is not a setup gate, reaches a surface on the
+ * schema-field fallback and declares fields of its own is drawn by the fallback
+ * from its reading's `renderSchema` (no bookkeeping keys, the declared required
+ * values folded into `required`), inside `GateContinueHoldContext`: one frame
+ * around the declared fields and a Continue held until every declared value is
+ * written (design V.1). Every surface that mounts the fallback (the stepper,
+ * the run card, the conversation card) reads it here, so the hold reads the
+ * same on each. Any other gate answers `null` and is drawn as before.
+ */
+export function fallbackGateFieldsSchema(gate: {
+  xRenderer: string | null | undefined;
+  reviewTaskId: string;
+  schema: unknown;
+}): Record<string, unknown> | null {
+  if (typeof gate.xRenderer !== "string" || !isSchemaFieldFallbackRenderer(gate.xRenderer)) return null;
+  if (isSetupGateTaskId(gate.reviewTaskId)) return null;
+  const reading = readSchemaFieldGate(gate.schema);
+  return reading.kind === "fields" ? reading.renderSchema : null;
+}
+
 // ---------------------------------------------------------------------------
 // The form of a schema-drawn gate as catalogue fields (cinatra#5649)
 // ---------------------------------------------------------------------------
@@ -1180,6 +1275,18 @@ function readDeclaredAnswers(sub: Record<string, unknown>): { value: string; lab
   }
   return out;
 }
+
+/** Whether the schema's property `name` declares answers (`readDeclaredAnswers`): a decision (cinatra#6390). */
+const isDecisionProperty = (properties: unknown, name: string): boolean => {
+  const sub = isPlainSchemaObject(properties) ? ownValue(properties, name) : undefined;
+  return isPlainSchemaObject(sub) && readDeclaredAnswers(sub) !== null;
+};
+
+/** Whether the schema's property `name` is a read-only fact (`readOnly: true`): shown, never asked, never an answer. */
+const isFactProperty = (properties: unknown, name: string): boolean => {
+  const sub = isPlainSchemaObject(properties) ? ownValue(properties, name) : undefined;
+  return isPlainSchemaObject(sub) && ownValue(sub, "readOnly") === true;
+};
 
 function readGateFormField(
   name: string,
@@ -1267,7 +1374,13 @@ export function readSchemaFieldGateForm(gate: {
   const reading = readSchemaFieldGate(gate.schema);
   if (reading.kind !== "fields") return null;
   const schema = gate.schema as Record<string, unknown>;
-  if (Object.keys(schema).some((key) => !FORM_GATE_SCHEMA_KEYS.has(key))) return null;
+  // The drawing hint key (cinatra#5951) is admitted only when null: the host
+  // writes it on every step pause, and null is its mark of a step without a
+  // hint, so such a step keeps its form. A real hint is not admitted: that step
+  // is drawn by its hint, not by a form, as before the key existed.
+  const formKey = (key: string) =>
+    FORM_GATE_SCHEMA_KEYS.has(key) || (key === GATE_DRAWING_HINT && schema[GATE_DRAWING_HINT] === null);
+  if (Object.keys(schema).some((key) => !formKey(key))) return null;
   const title = ownValue(schema, "title");
   const description = ownValue(schema, "description");
   if (!isAbsentOrText(title) || !isAbsentOrText(description)) return null;
@@ -1326,6 +1439,9 @@ export function readSchemaFieldGateForm(gate: {
  *    fields - is sent as one JSON object of the declared fields that were
  *    answered (a blank text or an empty list is not an answer), the
  *    structured round-trip the server parses back into the submitted values.
+ *    A read-only fact (`readOnly: true`, cinatra#5851) is never an answer and
+ *    is not counted: a gate of facts and one text field resumes with that
+ *    text verbatim.
  *  - A number that is not finite cannot travel as JSON (it would reach the
  *    flow as `null`): the payload is refused with `NonFiniteAnswerError`.
  *  - No declared field answered: no resume text, so the flow receives the
@@ -1347,8 +1463,10 @@ export function buildSchemaFieldGatePayload(args: {
   if (typeof answer.userResponse === "string") return payload;
   const reading = readSchemaFieldGate(args.schema);
   if (reading.kind !== "fields") return payload;
+  // A read-only fact is shown, never asked: it is no answer and does not count as a field the gate asks for.
+  const asked = reading.fields.filter((name) => !isFactProperty(reading.renderSchema.properties, name));
   const answered = Object.create(null) as Record<string, unknown>;
-  for (const name of reading.fields) {
+  for (const name of asked) {
     const value = ownValue(answer, name);
     if (value === undefined || value === null) continue;
     if (typeof value === "string" && value.trim() === "") continue;
@@ -1358,8 +1476,8 @@ export function buildSchemaFieldGatePayload(args: {
   }
   const names = Object.keys(answered);
   if (names.length === 0) return payload;
-  if (reading.fields.length === 1) {
-    const only = reading.fields[0]!;
+  if (asked.length === 1) {
+    const only = asked[0]!;
     const declared = ownValue(reading.renderSchema.properties as Record<string, unknown>, only) as
       | { type?: unknown }
       | undefined;
@@ -1547,6 +1665,177 @@ export function declaredDecisionRefusal(schema: unknown, resumeText: string | nu
     }
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// A question's answer reaches the run (cinatra#5649)
+// ---------------------------------------------------------------------------
+
+const APPROVAL_MARKER = "[Approved by operator]";
+const isText = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+
+/** A schema that asks for one value that is not an object: `{ type: "string" }` and the like. */
+const ONE_VALUE_TYPES: ReadonlySet<unknown> = new Set(["string", "number", "integer", "boolean", "array"]);
+const asksForOneValue = (schema: unknown): boolean =>
+  isPlainSchemaObject(schema) && ONE_VALUE_TYPES.has(ownValue(schema, "type"));
+
+/**
+ * Whether the question declares no field a person fills in: `{}`, or an object
+ * schema with none. Drawn without a component it is a text box (`{}`) or a
+ * plain Continue, so an answer that is not an object is the person's own text
+ * (cinatra#6168).
+ */
+const declaresNoField = (schema: unknown): boolean => {
+  const { kind } = readSchemaFieldGate(schema);
+  return kind === "not-object" || kind === "bare";
+};
+
+/**
+ * Whether the question names a component of its own to draw it; without one it is drawn as a form of its fields.
+ * The renderer is the one the gate STORES (`xRenderer`, as the screens read it: a compiled gate keeps it beside its
+ * schema), else the schema's own `x-renderer`. The schema-field fallback is the app's own form of the declared
+ * fields, not a component of the question's own, though a normalised schema names it in its key (cinatra#6168).
+ */
+const namesItsComponent = (schema: unknown, xRenderer?: unknown): boolean => {
+  const named = isText(xRenderer) ? xRenderer : isPlainSchemaObject(schema) ? ownValue(schema, "x-renderer") : undefined;
+  return isText(named) && !isSchemaFieldFallbackRenderer(named);
+};
+
+/** Words that answer: text that is not blank and is not the approval marker (the resume text of a press with no answer). */
+const isAnswerText = (v: unknown): v is string => isText(v) && v.trim() !== APPROVAL_MARKER;
+
+/**
+ * What the form drawn in a component's place holds when the page's own Continue
+ * is pressed (cinatra#6168). `untouched`: the person changed nothing, so the
+ * press is what it was. `unsendable`: what stands there cannot be sent, and
+ * the form says why; nothing is sent.
+ */
+export type GateBoxAnswer =
+  | { kind: "untouched" }
+  | { kind: "unsendable" }
+  | { kind: "words"; words: string }
+  | { kind: "fields"; names: readonly string[]; values: Record<string, unknown> };
+
+/**
+ * The buffered values of a gate with the form's own answer laid over them: its
+ * words as the resume text, or its fields, a field the person cleared taken
+ * out. The approval's own keys are never the form's to write.
+ */
+export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: GateBoxAnswer): Record<string, unknown> {
+  if (answer.kind === "words") return { ...buffered, userResponse: answer.words };
+  if (answer.kind !== "fields") return buffered;
+  const isForms = (name: string) => !APPROVAL_BOOKKEEPING_KEYS.has(name);
+  const kept = Object.entries(buffered).filter(([name]) => !isForms(name) || !answer.names.includes(name));
+  const given = Object.entries(answer.values).filter(([name]) => isForms(name));
+  return Object.fromEntries([...kept, ...given]);
+}
+
+/**
+ * The payload a run surface sends for a gate, with the person's answer in the
+ * text the run resumes with. Every surface passes what it is about to send
+ * through here, whichever component drew the question: without a
+ * `userResponse` the run would receive the approval marker in place of a
+ * chosen "reject" or a typed value.
+ *
+ *  - A setup question, and a payload that already carries its words
+ *    (`userResponse`, or an `approvalNote`), is returned as it is.
+ *  - A list step's pick travels in its note (`liftRendererApprovalNote`).
+ *  - A value that is not an object, given to a question that asks for one value
+ *    or declares no field, is the answer itself: a typed text word for word.
+ *  - Any other payload keeps its keys and gains the approval with the answer of
+ *    the fields the question declares (`buildSchemaFieldGatePayload`).
+ *  - Nothing answered: the payload as it is.
+ *
+ * `attachments` join an answer that is put into words here. A payload that
+ * cannot be put into words (a number that is not finite) is returned as it is,
+ * and the server refuses it.
+ */
+export function carryGateAnswer(args: {
+  reviewTaskId: string;
+  xRenderer: string;
+  schema: unknown;
+  payload: unknown;
+  attachments?: ReadonlyArray<LlmAttachmentRef>;
+  now?: string;
+}): unknown {
+  const { reviewTaskId, xRenderer, schema, payload, attachments = [] } = args;
+  if (isSetupGateTaskId(reviewTaskId)) return payload;
+  const given = isPlainSchemaObject(payload) ? payload : {};
+  if (isText(given.userResponse) || isText(given.approvalNote)) return payload;
+  const attach = (sent: Record<string, unknown>, words: string): Record<string, unknown> =>
+    attachments.length === 0 ? sent : { ...sent, userResponse: wrapUserResponseWithAttachments(words, attachments).userResponse };
+  if (isMidRunListStepGate(xRenderer, reviewTaskId)) {
+    const lift = hasUsableListPick(given) ? liftRendererApprovalNote(xRenderer, given, args.now) : null;
+    return lift === null ? payload : attach(applyRendererApprovalNote(xRenderer, given, lift), lift.approvalNote);
+  }
+  if (asksForOneValue(schema) || declaresNoField(schema)) {
+    if (isPlainSchemaObject(payload) || isBlankRendererValue(payload) || holdsNonFiniteNumber(payload)) return payload;
+    const words = typeof payload === "string" ? payload : JSON.stringify(payload);
+    return attach({ approved: true, approvedAt: args.now ?? new Date().toISOString(), userResponse: words }, words);
+  }
+  const { userResponse: _blank, ...answer } = given;
+  void _blank;
+  let built: Record<string, unknown>;
+  try {
+    built = buildSchemaFieldGatePayload({ schema, next: answer, now: args.now });
+  } catch {
+    return payload;
+  }
+  // What the payload already holds is kept, a declared `approved` included.
+  return isText(built.userResponse) ? attach({ ...built, ...answer }, built.userResponse) : payload;
+}
+
+/**
+ * The server's side of the same rule: the values to resume a gate with, or
+ * `GateAnswerMissingError`. `schema` and `xRenderer` are the question the server
+ * stored at the pause (the gate's own renderer, else the one its schema names),
+ * never the caller's copy.
+ *
+ *  - Words (`userResponse`, or an `approvalNote`) are an answer. The approval
+ *    marker is not, in either field, alone or beside attachments.
+ *  - Values that hold an answer to a declared field, without words, are refused
+ *    on every gate: the answer would be lost and the marker sent in its place.
+ *    So is a value that is not an object on a question without fields: it can
+ *    only be the person's own text. Values under names on such a question keep
+ *    the plain approve: the stored question does not say whether they are an
+ *    answer or what its component holds.
+ *  - A question that is drawn as the form of its fields: a press without an
+ *    answer is refused while a required field has none, or when the question
+ *    cannot be read. Where every field may stay empty, the run receives `{}`,
+ *    "nothing was filled in", and not an approval.
+ *  - A question that names its own component, with no answer in the values,
+ *    keeps its plain approve, and so does a gate without fields.
+ *  - A declared decision (a field that declares its answers, cinatra#6390) is
+ *    not counted among the fields a press must answer: a press without its
+ *    answer is refused where the decision is checked, with that check's reason.
+ */
+export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?: unknown): unknown {
+  const given = isPlainSchemaObject(values) ? values : {};
+  const envelope = typeof given.userResponse === "string" ? tryParseWrappedUserResponse(given.userResponse) : null;
+  const words = envelope === null ? given.userResponse : envelope.text;
+  if (isAnswerText(words)) return values;
+  if (!isText(words) && isAnswerText(given.approvalNote)) return values;
+  const { userResponse: _marker, ...answer } = given;
+  void _marker;
+  let carried: unknown;
+  try {
+    carried = buildSchemaFieldGatePayload({ schema, next: answer }).userResponse;
+  } catch {
+    throw new GateAnswerMissingError();
+  }
+  if (isText(carried)) throw new GateAnswerMissingError();
+  const oneValue = asksForOneValue(schema);
+  if ((oneValue || declaresNoField(schema)) && !isPlainSchemaObject(values) && !isBlankRendererValue(values)) throw new GateAnswerMissingError();
+  if (namesItsComponent(schema, xRenderer)) return values;
+  if (oneValue && (schema as Record<string, unknown>)["x-required"] === true) throw new GateAnswerMissingError();
+  const reading = readSchemaFieldGate(schema);
+  if (reading.kind === "malformed") throw new GateAnswerMissingError();
+  if (reading.kind !== "fields") return values;
+  // A declared decision (cinatra#6390) is no field to fill in here: its missing answer is refused, with its reason, where the decision is checked (`declaredDecisionRefusal`).
+  const isAsked = (name: string) => !isFactProperty(reading.renderSchema.properties, name) && !isDecisionProperty(reading.renderSchema.properties, name);
+  if (!reading.fields.some(isAsked)) return values;
+  if ((reading.renderSchema.required as string[]).some(isAsked)) throw new GateAnswerMissingError();
+  return { ...given, userResponse: wrapUserResponseWithAttachments("{}", envelope?.attachments).userResponse };
 }
 
 // ---------------------------------------------------------------------------

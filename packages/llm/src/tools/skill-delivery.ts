@@ -49,7 +49,14 @@ export type {
   SkillDeliveryAdapter,
   SkillDeliveryFloor,
 };
-import { buildSkillTools, readSkillContent, resolveSkillSummaries } from "./skills";
+import {
+  buildSkillTools,
+  pinnedRevisionState,
+  pinnedSkillRevisionFor,
+  readSkillContent,
+  resolveSkillSummaries,
+  uploadMatchesPinnedRevision,
+} from "./skills";
 import {
   resolveSkillDeliveryMechanism,
   type SkillDeliveryTransportDeclaration,
@@ -72,6 +79,7 @@ import {
 import {
   AnthropicSkillNotSyncedError,
   AnthropicSkillCapError,
+  PinnedSkillRevisionUnreadableError,
 } from "../errors";
 
 // Anthropic's hard per-request Custom Skills maximum. Inlined here (the
@@ -193,6 +201,23 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
     // dropped by rank-and-truncate to hide it: it is ALWAYS a config error.
     if (unsynced.length > 0) {
       throw new AnthropicSkillNotSyncedError(unsynced);
+    }
+
+    // A pinned chosen skill is referenced only by an upload made from its
+    // pinned revision (cinatra#6534), whether or not that revision is the
+    // active one. The mirror keeps one upload per skill; an upload of another
+    // revision, or one that records no revision, fails the step, never falling
+    // back to whatever bytes were uploaded last.
+    for (const ref of refs) {
+      const pin = pinnedSkillRevisionFor(ref.catalogSkillId);
+      if (pin === null || pinnedRevisionState(ref.catalogSkillId, pin) === "none") continue;
+      if (!uploadMatchesPinnedRevision(ref.catalogSkillId, pin, ref.revisionId)) {
+        throw new PinnedSkillRevisionUnreadableError(
+          ref.catalogSkillId,
+          pin,
+          `the provider container holds the upload of ${ref.revisionId ? `revision "${ref.revisionId}"` : "an unrecorded revision"}, not of the pinned one`,
+        );
+      }
     }
 
     // Dedupe by Anthropic skill id (a catalog set may map to the same

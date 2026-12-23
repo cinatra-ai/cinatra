@@ -1599,3 +1599,106 @@ describe("AgenticRunPanel — one gate's state and answer stay with that gate (c
     }
   });
 });
+
+// cinatra#5951: A DRAWING HINT IS NEVER READ FROM A RUN INPUT. A run input named
+// like the hint (an object with a text `type`) is an answer, not an instruction:
+// a question about one of the outer agent's inputs asked after it draws its
+// field and is answered, and a step during the run draws its own screen.
+describe("AgenticRunPanel — a run input named like the drawing hint is no hint (cinatra#5951)", () => {
+  const RUN_INPUT_HINT = { type: "card_list", title: "A run input", items: [{ title: "Not a card" }] };
+  async function setPause(pause: {
+    xRenderer: string;
+    schema: Record<string, unknown>;
+    reviewTaskId: string;
+    fieldName?: string;
+  }) {
+    const { useAgUiRunStream } = await import("../use-ag-ui-run-stream");
+    (useAgUiRunStream as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
+      ...streamResultFor(pause.xRenderer, pause.fieldName ?? "", pause.schema, pause.reviewTaskId),
+      interruptContext: {
+        schema: pause.schema,
+        xRenderer: pause.xRenderer,
+        values: { presentation: RUN_INPUT_HINT, offeringCompanyWebsite: "https://example.com" },
+        reviewTaskId: pause.reviewTaskId,
+        ...(pause.fieldName ? { fieldName: pause.fieldName } : {}),
+      },
+    });
+  }
+
+  // red-first-expect: expected null not to be null
+  it("a setup question after an answered run input named like the hint draws its field and is answered", async () => {
+    await setPause({
+      xRenderer: CONTROL_LESS_RENDERER_ID,
+      schema: { type: "string", "x-required": true },
+      reviewTaskId: "setup-run-3532",
+      fieldName: "callToAction",
+    });
+    await renderPanel();
+    await waitFor(() => expect(document.querySelector("#field-callToAction")).not.toBeNull());
+    expect(document.body.textContent).not.toContain("Not a card");
+    fireEvent.change(document.querySelector("#field-callToAction")!, { target: { value: "Book a call" } });
+    await waitFor(() => expect(productContinue()).not.toBeNull());
+    fireEvent.click(productContinue()!);
+    await waitFor(() =>
+      expect(hitlActions.approveReviewTask).toHaveBeenCalledWith(
+        "setup-run-3532",
+        { callToAction: "Book a call" },
+        "callToAction",
+      ),
+    );
+  });
+
+  // red-first-expect: expected null not to be null
+  it("a step during the run whose values hold a run input named like the hint draws its own screen", async () => {
+    await setPause({
+      xRenderer: CONTROL_LESS_RENDERER_ID,
+      // A pause the current host wrote: the key is there, null (no hint).
+      schema: { type: "string", "x-gate-drawing-hint": null },
+      reviewTaskId: "wayflow-task-5951",
+    });
+    await renderPanel();
+    await waitFor(() => expect(document.querySelector("[id^=field-]")).not.toBeNull());
+    expect(document.body.textContent).not.toContain("Not a card");
+  });
+});
+
+// cinatra#5951: A STEP PAUSE FROM BEFORE THE DRAWING HINT KEY. The previous
+// version wrote a step's hint into the pause's values; its schema has no
+// drawing hint key. Such a pause, still pending at the upgrade, is drawn as that
+// version drew it: by its hint, with its Continue, whether or not its renderer
+// is registered. Made-up names only.
+describe("AgenticRunPanel — a step pause written before the drawing hint key (cinatra#5951)", () => {
+  const OLD_HINT = { type: "card_list", title: "Plinth drafts", items: [{ title: "Plinth draft one" }] };
+  async function setOldPause(xRenderer: string) {
+    const { useAgUiRunStream } = await import("../use-ag-ui-run-stream");
+    const schema = { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] };
+    (useAgUiRunStream as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
+      ...streamResultFor(xRenderer, "", schema, "wayflow-task-old-5951"),
+      interruptContext: {
+        schema,
+        xRenderer,
+        values: { presentation: OLD_HINT },
+        reviewTaskId: "wayflow-task-old-5951",
+      },
+    });
+  }
+  const hintItem = () =>
+    [...document.querySelectorAll("body *")].find((el) => el.textContent === "Plinth draft one") ?? null;
+
+  it("with a registered renderer, a pause from before the key still draws its hint and has its Continue", async () => {
+    await setOldPause(CONTROL_LESS_RENDERER_ID);
+    await renderPanel();
+    await waitFor(() => expect(hintItem()).not.toBeNull());
+    // The hint is drawn in place of the renderer's own screen, as before.
+    expect(document.body.textContent).not.toContain("Call To Action");
+    expect(productContinue()).not.toBeNull();
+  });
+
+  it("with an unregistered renderer, a pause from before the key draws its hint as before, with its Continue", async () => {
+    await setOldPause("@example-org/plinth-agent:unregistered");
+    await renderPanel();
+    await waitFor(() => expect(hintItem()).not.toBeNull());
+    expect(document.body.textContent).not.toContain("no renderer configured");
+    expect(productContinue()).not.toBeNull();
+  });
+});

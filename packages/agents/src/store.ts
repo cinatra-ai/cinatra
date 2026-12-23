@@ -425,7 +425,7 @@ export type CreateAgentRunInput = {
   // When a dispatcher spawns a child run it passes a run-scoped idempotencyKey.
   // A retried at-least-once dispatch with the same key resolves to the SAME
   // child run via the partial-unique index rather than spawning a duplicate.
-  // Omitted by every top-level caller → behavior unchanged.
+  // agent_run passes a caller's start key bound by ./run-start-creation-preflight; omitted → unchanged.
   idempotencyKey?: string;
   // delegated execution-actor snapshot.
   // JSON-serializable identity captured at instantiate. The run-worker
@@ -1734,6 +1734,13 @@ export async function clearAgentRunFailureMetadata(id: string): Promise<void> {
     .where(eq(agentRuns.id, id));
 }
 
+/** The run a start key already created in this org, or null (see ./run-start-creation-preflight). */
+export async function readAgentRunByIdempotencyKey(idempotencyKey: string, orgId: string): Promise<AgentRunRecord | null> {
+  const [row] = await db.select().from(agentRuns)
+    .where(and(eq(agentRuns.idempotencyKey, idempotencyKey), eq(agentRuns.orgId, orgId))).limit(1);
+  return row ? deserializeRun(row) : null;
+}
+
 /**
  * read a single agent_runs row, optionally enforcing
  * AgentAuthPolicy.
@@ -3036,6 +3043,8 @@ export type CreateAgentRunMessageInput = {
  */
 export async function appendAgentRunMessage(
   input: CreateAgentRunMessageInput,
+  /** cinatra#5983: a transaction of the caller's (the fenced final message); the pooled db otherwise. */
+  executor: Pick<typeof db, "insert" | "select"> = db,
 ): Promise<AgentRunMessageRecord> {
   const id = randomUUID();
   const body = input.body;
@@ -3052,7 +3061,7 @@ export async function appendAgentRunMessage(
       ? body.toolName
       : null;
 
-  await db.insert(agentRunMessages).values({
+  await executor.insert(agentRunMessages).values({
     id,
     runId: input.runId,
     sequence: input.sequence,
@@ -3064,7 +3073,7 @@ export async function appendAgentRunMessage(
     contentJson: JSON.stringify(body),
   });
 
-  const rows = await db
+  const rows = await executor
     .select()
     .from(agentRunMessages)
     .where(eq(agentRunMessages.id, id))
@@ -4058,7 +4067,9 @@ export {
 
 // #3745 public package subpath remains ./store; no held export-map edit.
 export { bindRunStepToolPolicy, readRunPauseSteps, readRunStepToolPolicy, readCurrentRunStepToolPolicy, verifyRunExecutedSource, isRunExecutedSourceCurrent, withRunActionPolicyTransaction } from "./agent-run-serde";
-export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
+export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, readTrustedOptionalStepToolLimit, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
 // cinatra#3745: the single-use consumption of a person's decision; its caller is the host's guarded outward run action.
 export { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
 export type { RunStepToolPolicy, StepToolReading } from "./agent-run-serde";
+// cinatra#6459: the decision a package job queued from an agent run carries is read again when the job acts outward.
+export { readDecisionOfRun } from "./publish-decision-store";
