@@ -15,6 +15,8 @@
  * §I and §IV unchanged, so the four tabs and their order are the same.
  * Read again at version 0.14.0 (design@104eaf3c, cinatra#4476): the new section XI leaves §I and §IV unchanged, so the
  * four tabs and their order are the same.
+ * Read again at version 0.15.0 (2026-12-22): the changes since version 0.14.0 are the embedded webfonts, the brand gold
+ * and the version string; §I and §IV are unchanged, so the four tabs and their order are the same.
  *
  * The console page is a server component, so its wiring is pinned by source assertion, the repository's
  * established pattern (see ./review-policy-surface.test.ts).
@@ -31,7 +33,7 @@ const CONSOLE_PAGE = "src/app/configuration/artifacts/page.tsx";
 const CONSOLE_STRIP = "src/components/artifacts/console/console-tabs.tsx";
 
 /** The spec-source hash of the drawing the tab list below was read from. */
-const DRAWING_CONTENT_HASH = "sha256:c4aac5f31aa873714c63891d69ecd41d3b92e387a8b5161798390d7840ddd9b3";
+const DRAWING_CONTENT_HASH = "sha256:1029daa6d1568bc08fa1494d3da8915ffebd4a1fe44a9543adc0e41ec3505dce";
 
 /** The console's tabs as the drawing draws them, in order, each with the manifest surface of its panel. */
 const DRAWN_TABS = [
