@@ -173,8 +173,13 @@ describe('clause: "right-align numerics and timestamps" / "IDs/times mono 11px s
 // import.meta.url: the file is transformed, so its module URL is not a file
 // URL and cannot be turned into a path. Same helper shape as the card
 // checklist, which grades its own seam out of this file.
+// The HOST rules of the retro stylesheet hold the seams of the retro table
+// (cinatra#5875); the host loads that file before its own rules. Both sit
+// outside every layer.
 function globals(): string {
-  return readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+  return ["packages/design/src/retro.css", "src/app/globals.css"]
+    .map((rel) => readFileSync(join(process.cwd(), rel), "utf8"))
+    .join("\n");
 }
 
 /**

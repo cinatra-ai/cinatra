@@ -431,7 +431,7 @@ export default defineConfig({
       // (source-text + module-load smoke; vitest env is node — no DOM render).
       "packages/sdk-ui/src/**/__tests__/**/*.test.{ts,tsx}",
       // Connectors grid design-system contract (#604/#605/#606): source-text
-      // assertions on the toggle-group spec, plug-status icon, and mustard mark
+      // assertions on the toggle-group spec, plug-status icon, and the ink mark
       // (vitest env is node — no DOM render).
       "packages/connectors/src/**/__tests__/**/*.test.{ts,tsx}",
       // Notifications service (cinatra#6437): the module read directly, its host
