@@ -4,6 +4,11 @@
  * Native compilation is separate; this case grades the browser cascade.
  */
 import { expect, test } from "@playwright/test";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 for (const palette of ["cinatra", "dark"] as const) {
   test(`specs/app-components.html#Skeleton default corners stay 4px in ${palette}`, async ({ page }) => {

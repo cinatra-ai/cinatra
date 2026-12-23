@@ -15,6 +15,11 @@
  * drawing's fixed indigo, independently of the application's primary token.
  */
 import { test, expect, type Page } from "@playwright/test";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const FIXTURE = "/design-fixtures/header-rule?controls=timezones";
 const CONTROLS = ["timezone-scheduled", "timezone-recurring"] as const;

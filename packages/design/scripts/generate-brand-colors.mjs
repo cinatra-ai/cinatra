@@ -6,6 +6,14 @@
 // cascade resolves them. They were kept by hand before; now the CSS is the one
 // source and this script writes the TypeScript.
 //
+// DEFAULT_PACK_DARK (cinatra#4729) is the default pack's dark block, the
+// neutral pack in dark mode, with `var()` followed inside that block. The
+// crash page `src/app/global-error.tsx` has no style sheet and paints it inline.
+//
+// WORDMARK_COLOR is the default pack's light `--foreground`, read from the
+// default pack's light block. The logo is ink only, so the wordmark colour of
+// the embed bundles is the ink of the default pack, not a brand colour.
+//
 // RATIFIED ENTRIES. Three values are not read from the CSS, because the CSS
 // has no counterpart and the embed bundles have shipped them as they are:
 //   accentHover      #2d416c  hand-tuned darker indigo; the app's own hover
@@ -95,6 +103,39 @@ function hex(token, seen = new Set()) {
   return raw.toLowerCase();
 }
 
+/** The selector of the default pack's light block (the neutral pack, light mode). */
+const DEFAULT_PACK_LIGHT_SELECTOR = ':root[data-theme="neutral"]:not([data-mode="dark"])';
+/** The selector of the default pack's dark block (the neutral pack, dark mode). */
+const DEFAULT_PACK_DARK_SELECTOR = ':root[data-theme="neutral"][data-mode="dark"]';
+
+/**
+ * A reader for one default-pack block: the literal of a token, `var()`
+ * followed inside the same block.
+ */
+function packReader(selector) {
+  const values = block(css, selector);
+  return function read(token, seen = new Set()) {
+    if (seen.has(token)) throw new Error(`token cycle at ${token}`);
+    seen.add(token);
+    const raw = values.get(token);
+    if (raw === undefined) throw new Error(`${token} is not declared in ${selector}`);
+    const alias = /^var\(\s*(--[A-Za-z0-9-]+)\s*\)$/.exec(raw);
+    if (alias) return read(alias[1], seen);
+    if (raw.includes("var(")) throw new Error(`${token} resolves to ${raw}, not a literal`);
+    return raw;
+  };
+}
+
+/** The default pack's light literal of a token (the wordmark ink). */
+const neutralLight = packReader(DEFAULT_PACK_LIGHT_SELECTOR);
+
+/**
+ * The default pack's dark literal of a token. The crash page
+ * (`src/app/global-error.tsx`) replaces the root layout and has no style
+ * sheet, so it paints these values inline (cinatra#4729).
+ */
+const neutralDark = packReader(DEFAULT_PACK_DARK_SELECTOR);
+
 const q = (v) => JSON.stringify(v);
 
 export function render() {
@@ -118,7 +159,12 @@ export function render() {
  * with their reasons.
  */
 
-export const WORDMARK_COLOR = ${q(hex("--brand-mustard"))} as const;
+/**
+ * The wordmark colour: the default pack's light \`--foreground\`, from
+ * \`${DEFAULT_PACK_LIGHT_SELECTOR}\` in tokens.css.
+ * The logo is ink only.
+ */
+export const WORDMARK_COLOR = ${q(neutralLight("--foreground"))} as const;
 
 export const CINATRA_THEME = {
   background: ${q(hex("--background"))},
@@ -139,7 +185,7 @@ export const CINATRA_THEME = {
   line: ${q(RATIFIED.line)},
   lineStrong: ${q(hex("--line-strong"))},
   sidebar: ${q(hex("--sidebar"))},
-  /** Mustard wordmark color for sidebar header + embed bundles. */
+  /** Ink wordmark color for embed bundles: the default pack's light foreground. */
   wordmarkColor: WORDMARK_COLOR,
   /** Burgundy logo color — exclusive to \`.cinatra\` themed mode. */
   logoColor: ${q(hex("--logo-color"))},
@@ -168,8 +214,26 @@ export const CINATRA_CHART_PALETTE = [
   ${q(hex("--chart-5"))}, // chart-5 red
 ] as const;
 
+/**
+ * The default pack's dark values (\`${DEFAULT_PACK_DARK_SELECTOR}\` in
+ * tokens.css), for a surface that has no style sheet: the crash page
+ * \`src/app/global-error.tsx\` replaces the root layout and paints these
+ * values inline (cinatra#4729).
+ */
+export const DEFAULT_PACK_DARK = {
+  background: ${q(neutralDark("--background"))},
+  foreground: ${q(neutralDark("--foreground"))},
+  card: ${q(neutralDark("--card"))},
+  border: ${q(neutralDark("--border"))},
+  mutedForeground: ${q(neutralDark("--muted-foreground"))},
+  destructive: ${q(neutralDark("--destructive"))},
+  primary: ${q(neutralDark("--primary"))},
+  primaryForeground: ${q(neutralDark("--primary-foreground"))},
+} as const;
+
 export type CinatraTheme = typeof CINATRA_THEME;
 export type CinatraStatus = typeof CINATRA_STATUS;
+export type DefaultPackDark = typeof DEFAULT_PACK_DARK;
 `;
 }
 

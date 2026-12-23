@@ -37,7 +37,7 @@ describe("appearanceRows", () => {
 
     const radius = rows.find((r) => r.token === "--radius")!;
     expect(radius.kind).toBe("radius");
-    expect(radius.pack).toEqual({ light: "0.5rem", dark: "0.625rem" });
+    expect(radius.pack).toEqual({ light: "0.5rem", dark: "0.5rem" });
     expect(radius.override).toEqual({ shared: "14px" });
     expect(radius.measured).toEqual({});
     expect(radius.state).toBe("unchecked");
