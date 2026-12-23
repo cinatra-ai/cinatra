@@ -27,6 +27,7 @@ import {
   renderNextConfig,
   checkExitCode,
   withGeneratedTsconfigPaths,
+  withGeneratedServerExternalPackages,
 } from "../generate-build-config.mjs";
 import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 
@@ -37,12 +38,16 @@ const MANIFEST_PATH = join(REPO_ROOT, "config", "build-config.manifest.json");
 const TSCONFIG_PATH = join(REPO_ROOT, "tsconfig.json");
 const NEXT_CONFIG_PATH = join(REPO_ROOT, "next.config.ts");
 const GENERATED_PATHS_REL = join("src", "lib", "generated", "artifact-renderer-aliases.json");
+const GENERATED_SERVER_EXTERNALS_REL = join("src", "lib", "generated", "server-external-packages.json");
 
 // The generated alias file lists the renderers of the extensions present on
 // disk, and the committed tsconfig.json is rendered from it in the full tree.
 // With only the required extensions present (cinatra#5323) the regenerated file
 // omits the absent packs while tsconfig.json keeps their aliases, so the two
 // committed-tree comparisons below skip there; the full-tree job runs them.
+// The generated server externals (cinatra#5318) behave the same way: the
+// regenerated file omits what an absent connector declares, while
+// next.config.ts keeps it.
 const REQUIRED_ONLY = requiredOnlyTree();
 
 // No suite in this file may mutate REPO_ROOT/tsconfig.json or next.config.ts.
@@ -76,6 +81,7 @@ function makeIsolatedRoot() {
   copyFileSync(NEXT_CONFIG_PATH, join(root, "next.config.ts"));
   mkdirSync(join(root, "src", "lib", "generated"), { recursive: true });
   copyFileSync(join(REPO_ROOT, GENERATED_PATHS_REL), join(root, GENERATED_PATHS_REL));
+  copyFileSync(join(REPO_ROOT, GENERATED_SERVER_EXTERNALS_REL), join(root, GENERATED_SERVER_EXTERNALS_REL));
   return root;
 }
 
@@ -86,11 +92,19 @@ function loadManifest() {
   return JSON.parse(readFileSync(MANIFEST_PATH, "utf8"));
 }
 
-/** The manifest as the generator renders it: with the generated aliases merged in. */
+/** The generated server externals file, as committed (or as regenerated in this tree). */
+function loadGeneratedServerExternals() {
+  return JSON.parse(readFileSync(join(REPO_ROOT, GENERATED_SERVER_EXTERNALS_REL), "utf8"));
+}
+
+/** The manifest as the generator renders it: with the generated aliases and server externals merged in. */
 function loadRenderedManifest() {
-  return withGeneratedTsconfigPaths(
-    loadManifest(),
-    JSON.parse(readFileSync(join(REPO_ROOT, GENERATED_PATHS_REL), "utf8")),
+  return withGeneratedServerExternalPackages(
+    withGeneratedTsconfigPaths(
+      loadManifest(),
+      JSON.parse(readFileSync(join(REPO_ROOT, GENERATED_PATHS_REL), "utf8")),
+    ),
+    loadGeneratedServerExternals(),
   );
 }
 
@@ -114,22 +128,50 @@ describe("manifest", () => {
   });
 });
 
+// cinatra#5318: a server-only dependency of a connector is named by the
+// connector (cinatra.serverExternalPackages), never by core's hand-kept list.
+describe("the server externals the installed connectors declare", () => {
+  it("are named by no line of the hand-kept manifest", () => {
+    // red-first-expect: server-external-packages.json
+    const hand = new Set(loadManifest().nextServerExternalPackages.filter((i) => i.package).map((i) => i.package));
+    const declared = loadGeneratedServerExternals().nextServerExternalPackages.map((e) => e.package);
+    expect(declared.filter((name) => hand.has(name))).toEqual([]);
+  });
+
+  it("are exactly the union of what the installed connectors declare", async () => {
+    // red-first-expect: server-external-packages.json
+    const { buildInventory } = await import("../../extensions/inventory.mjs");
+    const inv = await buildInventory();
+    const union = new Map();
+    for (const x of inv.extensions) {
+      const pkg = JSON.parse(readFileSync(join(REPO_ROOT, x.dir, "package.json"), "utf8"));
+      if (pkg?.cinatra?.kind !== "connector" || !Array.isArray(pkg.cinatra.serverExternalPackages)) continue;
+      for (const name of pkg.cinatra.serverExternalPackages) {
+        union.set(name, [...(union.get(name) ?? []), pkg.name].sort());
+      }
+    }
+    const expected = [...union.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([name, declaredBy]) => ({ package: name, declaredBy }));
+    expect(loadGeneratedServerExternals().nextServerExternalPackages).toEqual(expected);
+  });
+});
+
 describe("generate == committed (byte-exact)", () => {
   it.skipIf(REQUIRED_ONLY)("renders the committed tsconfig.json identically from the manifest", () => {
-    // red-first-expect: artifact-renderer-aliases.json
     const manifest = loadRenderedManifest();
     const current = readFileSync(TSCONFIG_PATH, "utf8");
     expect(renderTsconfig(current, manifest)).toBe(current);
   });
 
-  it("renders the committed next.config.ts identically from the manifest", () => {
-    const manifest = loadManifest();
+  it.skipIf(REQUIRED_ONLY)("renders the committed next.config.ts identically from the manifest", () => {
+    // red-first-expect: server-external-packages.json
+    const manifest = loadRenderedManifest();
     const current = readFileSync(NEXT_CONFIG_PATH, "utf8");
     expect(renderNextConfig(current, manifest)).toBe(current);
   });
 
   it.skipIf(REQUIRED_ONLY)("--check exits 0 against the committed tree", () => {
-    // red-first-expect: artifact-renderer-aliases.json
     // Throws (non-zero exit) on drift; success = no throw.
     expect(() =>
       execFileSync("node", [GENERATOR, "--check"], { cwd: REPO_ROOT, stdio: "pipe" }),
@@ -139,7 +181,6 @@ describe("generate == committed (byte-exact)", () => {
 
 describe("--check fails on drift", () => {
   it("detects a hand-edited tsconfig paths region", () => {
-    // red-first-expect: artifact-renderer-aliases.json
     const root = makeIsolatedRoot();
     try {
       const tsconfigPath = join(root, "tsconfig.json");
@@ -171,12 +212,11 @@ describe("--check fails on drift", () => {
   });
 
   it("detects a drifted next.config.ts package list", () => {
-    // red-first-expect: artifact-renderer-aliases.json
     const root = makeIsolatedRoot();
     try {
       const nextConfigPath = join(root, "next.config.ts");
       const original = readFileSync(nextConfigPath, "utf8");
-      const drifted = original.replace('"openai",', '"openai",\n    "drifted-extra-pkg",');
+      const drifted = original.replace('"bullmq",', '"bullmq",\n    "drifted-extra-pkg",');
       expect(drifted).not.toBe(original);
       writeFileSync(nextConfigPath, drifted);
       let failed = false;
@@ -310,7 +350,7 @@ describe("validateManifest", () => {
     expect(() =>
       validateManifest({
         tsconfigPaths: [],
-        nextServerExternalPackages: [{ package: "openai" }, { package: "openai" }],
+        nextServerExternalPackages: [{ package: "example-lib" }, { package: "example-lib" }],
         nextTranspilePackages: [],
       }),
     ).toThrow(/duplicate package/);

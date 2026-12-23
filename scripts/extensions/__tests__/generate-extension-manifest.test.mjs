@@ -68,6 +68,8 @@ describe("the zero-tolerance flip (#36) fail-closed --check + the shared generat
       // HITL field-renderer modules. Empty until a claimant declares
       // cinatra.fieldRenderers[].component.
       "src/lib/generated/field-renderer-components.ts",
+      // The server-only dependencies the installed connectors declare (cinatra#5318).
+      "src/lib/generated/server-external-packages.json",
       // Neutral stream primitives capability (cinatra#344): the host-owned
       // generated maps for the generic /api/streams/<slug> route (dispatch map +
       // slug-only public-path list). Inert until an extension declares
@@ -1455,7 +1457,6 @@ describe("the generated display map imports through package exports, never a hos
   });
 
   it("the generated alias file carries exactly the emitted specifiers, each into its own package (cinatra#5318)", () => {
-    // red-first-expect: artifact-renderer-aliases.json
     const generated = JSON.parse(
       readFileSync(path.join(REPO_ROOT, "src/lib/generated/artifact-renderer-aliases.json"), "utf8"),
     ).tsconfigPaths;

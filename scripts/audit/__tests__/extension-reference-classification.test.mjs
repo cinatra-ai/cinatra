@@ -65,6 +65,10 @@ describe("extension-reference classification taxonomy", () => {
       // until an agent declares cinatra.fieldRenderers[].component (per-claimant
       // companion slices).
       "src/lib/generated/field-renderer-components.ts",
+      // The server-only dependencies the installed connectors declare
+      // (cinatra#5318): import-free data, same generated-tree class, same
+      // --check byte pin.
+      "src/lib/generated/server-external-packages.json",
       // Neutral stream primitives capability (cinatra#344): the host-owned
       // generated maps for the generic /api/streams/<slug> route —
       // stream-public-paths.ts (import-free slug-only auth-exemption list),
