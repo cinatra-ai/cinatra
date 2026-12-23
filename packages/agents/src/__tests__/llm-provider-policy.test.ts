@@ -1,30 +1,27 @@
 /**
- * Contract tests for the shared default OpenAI model constant in
- * `llm-provider-policy.ts`.
- *
- * Locks DEFAULT_OPENAI_MODEL_ID to "gpt-5.5" so the /setup/model and
- * /configuration/llm default-model pickers and the persisted
- * openai-connection store (which all route their fallbacks through the
- * constant) cannot silently drift to another default, and asserts the
- * constant stays a member of the allowlist of the openai connector (a
- * required extension).
+ * Contract tests for `llm-provider-policy.ts`: the default model a provider's
+ * connector declares (cinatra#5115: core keeps no default model id of its own)
+ * and the capability matrix read from the activated declarations.
  *
  * Run: cd packages/agents && pnpm exec vitest run \
  *      src/__tests__/llm-provider-policy.test.ts
  */
+import { readFileSync } from "node:fs";
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   ALLOWED_MODEL_IDS,
-  DEFAULT_OPENAI_MODEL_ID,
+  defaultModelIdFor,
   canProviderSatisfyCapability,
   providersForCapability,
   describeCapabilityRequirement,
+  recordActivatedLlmProviderDeclaration,
 } from "../llm-provider-policy";
 import {
   madeUpLlmProviderCatalog,
+  madeUpLlmProviderDeclaration,
   recordLlmProviderDeclarations,
-  requiredGeneratedLlmProviderDeclarationEntries,
 } from "./helpers/activated-llm-provider-declarations";
 
 // cinatra#5115: the readers answer from the ACTIVATED declarations. This is a
@@ -38,20 +35,42 @@ beforeAll(() => {
 });
 afterAll(() => clearDeclarations());
 
-describe("DEFAULT_OPENAI_MODEL_ID", () => {
-  it('is "gpt-5.5"', () => {
-    expect(DEFAULT_OPENAI_MODEL_ID).toBe("gpt-5.5");
+describe("the default model a connector declares (cinatra#5115)", () => {
+  it("is the models.default of the provider's activated declaration", () => {
+    for (const { declaration } of madeUpLlmProviderCatalog()) {
+      expect(defaultModelIdFor(declaration.provider)).toBe(declaration.models.default);
+    }
   });
 
-  // The openai connector is a REQUIRED extension, so its declaration is in the
-  // generated map in every installation; core's default must be one of its models.
-  // red-first-pin: is a member of the required openai connector's allowlist
-  it("is a member of the required openai connector's allowlist", async () => {
-    const openai = (await requiredGeneratedLlmProviderDeclarationEntries()).filter(
-      (e) => e.declaration.provider === "openai",
-    );
-    expect(openai).toHaveLength(1);
-    expect(openai[0].declaration.models.allowed).toContain(DEFAULT_OPENAI_MODEL_ID);
+  it("is undefined for a provider with no activated declaration", () => {
+    expect(defaultModelIdFor("made-up-provider-with-no-connector")).toBeUndefined();
+  });
+
+  it("follows the declaration: a different connector default is answered as declared", () => {
+    const packageName = "@example-org/made-up-openai-llm-connector";
+    const original = madeUpLlmProviderCatalog().find((e) => e.packageName === packageName)!;
+    const changed = madeUpLlmProviderDeclaration("openai", {
+      native_mcp: "native",
+      models: ["made-up-openai-model-mini", "made-up-openai-model"],
+      defaultCapable: true,
+      wizardEligible: true,
+    });
+    recordActivatedLlmProviderDeclaration(packageName, changed);
+    try {
+      expect(defaultModelIdFor("openai")).toBe("made-up-openai-model-mini");
+    } finally {
+      recordActivatedLlmProviderDeclaration(packageName, original.declaration);
+    }
+  });
+
+  it("core exports no default model id of its own", async () => {
+    const policy = (await import("../llm-provider-policy")) as Record<string, unknown>;
+    expect(Object.keys(policy).filter((k) => /^DEFAULT_\w*MODEL/.test(k))).toEqual([]);
+    // The package entry re-exports the policy; read its source rather than
+    // loading the whole package in this unit test.
+    const index = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+    expect(index.match(/\bDEFAULT_\w*MODEL\w*/g) ?? []).toEqual([]);
+    expect(index).toMatch(/\bdefaultModelIdFor\b/);
   });
 });
 
