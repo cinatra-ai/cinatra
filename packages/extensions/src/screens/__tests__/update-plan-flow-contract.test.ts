@@ -115,7 +115,7 @@ describe("§II flow source contract — dry-run first, confirm before apply", ()
   });
   it("renders the four §II member groups with the drawing's tag colours", () => {
     expect(FLOW).toContain('update: "bg-info text-info-foreground"');
-    expect(FLOW).toContain('install: "bg-success text-success-foreground"');
+    expect(FLOW).toContain('install: "bg-success/10 text-success dark:bg-success/20"');
     expect(FLOW).toContain('"side-by-side": "bg-warning text-warning-foreground"');
     expect(FLOW).toContain('rebound: "bg-muted-foreground text-background"');
     expect(FLOW).toContain("Update plan");
