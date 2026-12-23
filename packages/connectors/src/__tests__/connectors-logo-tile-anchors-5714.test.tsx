@@ -93,21 +93,18 @@ describe("cinatra#5714 — /connectors: the logo tile is white in both palettes"
 describe("cinatra#5714 — the paired tile's Cinatra mark stays visible on the white tile", () => {
   // The neutral packs set `--brand-mustard` to the page foreground (near-white in
   // dark mode) while `--logo-tile` stays white, so a mark inked with the
-  // unconditional mustard token disappears on the tile. The mark's own ink must
-  // be the tile's navy, one token for every palette.
-  function markClasses(): string[] {
-    const container = renderPage();
-    const mark = tileOf(container, "wordpress-assistant-connector").querySelector<SVGElement>('svg[aria-label="Cinatra logo"]');
+  // unconditional mustard token disappears on the tile. The mark is ink only
+  // (`currentColor`): it sits directly in the tile, carries no text colour of
+  // its own, and so takes the tile's navy, one token for every palette.
+  it("the mark takes the tile's navy in every palette: no text colour and no variant of its own", () => {
+    const tile = tileOf(renderPage(), "wordpress-assistant-connector");
+    const mark = tile.querySelector<SVGElement>('svg[aria-label="Cinatra logo"]');
     expect(mark, "the paired tile draws the Cinatra mark").not.toBeNull();
-    return (mark!.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
-  }
-
-  it("the mark inks the tile's navy in every palette: no variant, no mustard, no foreground", () => {
-    const classes = markClasses();
-    expect(classes).toContain("text-brand-navy");
-    expect(classes.filter((c) => c.includes(":"))).toEqual([]);
-    expect(classes).not.toContain("text-brand-mustard");
-    expect(classes).not.toContain("text-foreground");
+    expect(mark!.getAttribute("fill")).toBe("currentColor");
+    expect(mark!.parentElement).toBe(tile);
+    expect(tile.className.split(/\s+/)).toContain("text-brand-navy");
+    const classes = (mark!.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+    expect(classes.filter((c) => c.startsWith("text-") || c.includes(":"))).toEqual([]);
   });
 
   it("the ink resolves to a dark value in the neutral dark palette, where mustard is the near-white foreground", () => {

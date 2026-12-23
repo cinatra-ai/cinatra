@@ -113,12 +113,9 @@ function PairedConnectorLogo({ brand, icon }: { brand: string; icon: ReactNode }
       {/* The arrow inks the tile's own navy, softened: on the white tile a
           `text-muted-foreground` arrow would turn light in the dark palette. */}
       <ArrowLeftRight className="size-4 text-brand-navy/60" aria-hidden="true" />
-      {/* The Cinatra mark inks the tile's own navy, the same ink the arrow beside
-          it uses. The tile stays white in every palette, so the mark reads the
-          token held for the white tile (`--brand-navy`); the brand mustard is
-          the page foreground in the neutral packs and would vanish on the tile
-          in dark mode. `CinatraLogo` fills with currentColor. */}
-      <CinatraLogo className="size-5 text-brand-navy" />
+      {/* The Cinatra mark is ink only: `CinatraLogo` fills with currentColor,
+          so it takes the tile's own text colour, as the brand icon beside it. */}
+      <CinatraLogo className="size-5" />
     </div>
   );
 }
