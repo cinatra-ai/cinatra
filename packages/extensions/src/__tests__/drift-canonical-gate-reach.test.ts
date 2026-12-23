@@ -284,6 +284,14 @@ describe("canonical lifecycle status reachability guard", () => {
         // install rows of an uploaded agent into the test's own schema, so the
         // real tool reads them. Nothing outside the test writes through it.
         "src/lib/artifacts/__tests__/lifecycle-c-w8-image-tool.integration.test.ts",
+        // Content-writers-moved integration test (cinatra#4529): its FIXTURE seeds
+        // the install row of a made-up uploaded agent with a raw INSERT into the
+        // test own per-test schema, next to the package it stored through the
+        // product package store, so the real run dispatch reads it - the same
+        // fixture class as the image tool test above. Confined to its own
+        // per-test schema (dropped in afterAll); the code under test never writes
+        // installed_extension.
+        "src/lib/artifacts/__tests__/connector-content-writers-moved-4529.integration.test.ts",
       ]);
       const offenders = hits.filter((f) => !allowed.has(f));
       expect(

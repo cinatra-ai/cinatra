@@ -1,8 +1,16 @@
-import { describe, it, expect } from "vitest";
+import { beforeAll, describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { validateOasAgentJson } from "../validate-agent-json";
-import { scanOasForRuntimeInvariantFindings } from "../validate-oas-runtime-invariants";
+import { readOptionalStepToolReadingsFor, scanOasForRuntimeInvariantFindings } from "../validate-oas-runtime-invariants";
+
+// cinatra#6415: three pinned agents read the sending addresses in an optional step. The compile
+// accepts that around a connector's tool only when the host sees the connector register the
+// tool as a read step, and this process registers no connector: the host's reader is answered
+// for that one tool, as the connector's registration does.
+vi.mock("@/lib/extension-self-mcp", () => ({
+  readDeclaredStepOf: async (tool: string) => (tool === "email_sender_addresses_list" ? "read" : null),
+}));
 
 const PKGS = [
   "context-selection-agent",
@@ -22,8 +30,14 @@ describe.each(PKGS)("%s OAS validates", (pkg) => {
     ),
   ) as Record<string, unknown>;
 
+  // The tool readings of the flow (the optional-step check reads them), taken before the tests run.
+  let toolReadings: Awaited<ReturnType<typeof readOptionalStepToolReadingsFor>>;
+  beforeAll(async () => {
+    toolReadings = await readOptionalStepToolReadingsFor(oas);
+  });
+
   it("validateOasAgentJson clean", () => {
-    const errors = validateOasAgentJson(oas);
+    const errors = validateOasAgentJson(oas, { toolReadings });
     if (errors.length) console.error(`[${pkg}] VALIDATE ERRORS:\n` + errors.join("\n"));
     expect(errors).toEqual([]);
   });

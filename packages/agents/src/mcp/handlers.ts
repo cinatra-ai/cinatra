@@ -103,6 +103,7 @@ import { AGENT_TEMPLATE_TYPE_ID } from "../agent-builder-ids";
 // at insert time. Project-context propagation re-establishes the frame in the run-worker
 // entry for every artifact/object write.
 import { markUsesPublishReleaseItself, mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import { starterRunCeiling, oboCeilingStartFailure } from "../agent-run-serde";
 import {
   validateOasAgentJson,
   type ReviewFinding,
@@ -1120,10 +1121,12 @@ async function handleAgentBuilderRun(
     // frame creates and enqueues in one act, as before. The launch origin is
     // SERVER-DERIVED from this frame, never from the primitive's input.
     const { runStartedByFromFrame } = await import("../agent-run-serde");
+    const starterRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
     const launched = await createAgentRunForLaunchFrame({
       frame: request.actor,
       create: {
-        id: runId, startedByRunId: runStartedByFromFrame(mcpRequestContextStorage.getStore()),
+        // A run started by another run is never wider than that run (see starterRunCeiling).
+        id: runId, startedByRunId: starterRunId, parentOboCeiling: await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling),
         templateId: resolvedTemplateId,
         versionId: latestVersionId,
         inputParams: inputParamsParsed,
@@ -1157,7 +1160,7 @@ async function handleAgentBuilderRun(
 
     return { runId: run.id, status: launched.status, message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) };
   } catch (err) {
-    const failure = startFailureAnswer(err, identifierForError);
+    const failure = oboCeilingStartFailure(err) ?? startFailureAnswer(err, identifierForError);
     return startFlow.refuse(failure).catch(() => failure);
   }
 }
@@ -5389,43 +5392,16 @@ async function publishDeclarativePackage(
         alreadyPublished: true,
       };
     }
-    // cinatra#6400 — an administrator's publish to the instance's own
-    // registry is recorded, as agent_source_publish records its own: the
-    // listing then shows that version and the installers take its bytes. The
-    // record is written once per name and version, so a record of other bytes
-    // (a version deleted and published again, a replaced registry) stays and
-    // is reported; it is never replaced silently.
+    // cinatra#6400 — an administrator's publish to the private destination is
+    // recorded (with a read-back), as agent_source_publish records its own.
     if (destination === "private" && result.integrity) {
-      const what = `${result.packageName}@${result.packageVersion}`;
-      const failed = (code: string, error: string) => ({
-        error,
-        code,
+      const { recordOwnRegistryPublish } = await import("./agent-source-review-checks");
+      const recordFailure = await recordOwnRegistryPublish({
         packageName: result.packageName,
         packageVersion: result.packageVersion,
-        published: true,
+        integrity: result.integrity,
       });
-      let stored: string | null;
-      try {
-        const { recordInstanceLocalPublish, readInstanceLocalPublishIntegrity } = await import("@/lib/extension-trust-config");
-        await recordInstanceLocalPublish({ packageName: result.packageName, version: result.packageVersion, integrity: result.integrity });
-        stored = await readInstanceLocalPublishIntegrity(result.packageName, result.packageVersion);
-      } catch (recordErr) {
-        return failed(
-          "publish_record_failed",
-          `${what} was published, but its publish record could not be written ` +
-            `(${recordErr instanceof Error ? recordErr.message : String(recordErr)}). ` +
-            "Fix the cause, then publish the package again under a new version.",
-        );
-      }
-      const { sha512SriMatchesRecord } = await import("@cinatra-ai/registries");
-      if (!sha512SriMatchesRecord(stored, result.integrity)) {
-        return failed(
-          "publish_record_conflict",
-          `${what} was published, but this instance already recorded other bytes for that name and version ` +
-            "(the version was published before, then deleted or replaced). The record is kept, so this instance " +
-            "does not take the new bytes as its own publish. Publish the package again under a new version.",
-        );
-      }
+      if (recordFailure) return recordFailure;
     }
     return {
       packageName: result.packageName,
@@ -6036,6 +6012,8 @@ async function handleAgentBuilderRegistryPublish(
       agentDependencies: buildPublishAgentDependencies(template.agentDependencies),
     },
     registryPublishConfig,
+    // cinatra#6400 — the checks a version must pass before it is recorded.
+    { checkPackageDir: (await import("./agent-source-review-checks")).ownRegistryRecordRefusal },
 );
 
   // persist origin coordinates after successful publish.
@@ -6079,6 +6057,28 @@ async function handleAgentBuilderRegistryPublish(
   // is a required field; `publishAgentPackage` either throws or returns it.
   const detailPath = buildAgentWorkspacePath(result.packageName);
 
+  // cinatra#6400 — a new version this administrator's publish sent to the
+  // private destination is recorded with the integrity of the bytes sent (with
+  // a read-back), as agent_source_publish records its own, only when those
+  // files passed the same review, credential scan and license check. A version
+  // the registry already held is not recorded: its bytes may be someone else's.
+  const notRecorded = result.published && result.checkRefusal !== null
+    ? {
+        code: result.checkRefusal?.code ?? "package_check_failed",
+        error: `${result.packageName}@${result.packageVersion} was published but not recorded, so this instance does not ` +
+          `list or install it: ${result.checkRefusal?.error ?? "the package was not checked"}`,
+      }
+    : null;
+  if (result.published && result.integrity && !notRecorded) {
+    const { recordOwnRegistryPublish } = await import("./agent-source-review-checks");
+    const recordFailure = await recordOwnRegistryPublish({
+      packageName: result.packageName,
+      packageVersion: result.packageVersion,
+      integrity: result.integrity,
+    });
+    if (recordFailure) return { templateId, ...recordFailure, registryUrl: result.registryUrl, detailPath };
+  }
+
   return {
     templateId,
     packageName: result.packageName,
@@ -6087,6 +6087,7 @@ async function handleAgentBuilderRegistryPublish(
     published: result.published,
     alreadyPublished: result.alreadyPublished,
     detailPath,
+    ...(notRecorded ? { notRecorded } : {}),
     ...(namespaceFreezeWarning ? { namespaceFreezeWarning } : {}),
   };
 }

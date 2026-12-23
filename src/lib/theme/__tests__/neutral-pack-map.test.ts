@@ -4,11 +4,13 @@
  *
  *   pnpm exec vitest run src/lib/theme/__tests__/neutral-pack-map.test.ts
  *
- * The neutral contract names 39 tokens; the application pins 209 names. The
- * map `scripts/design/pack-map.json` gives every colour, radius and shadow
- * name of the application its neutral value: mapped from one contract token,
- * derived by a stated rule, or kept at its brand or retro value on purpose.
- * This suite reads the pin, the map and `packages/design/src/tokens.css`
+ * The map `scripts/design/pack-map.json` gives every colour, radius and
+ * shadow name of the application its neutral value: mapped from one key of
+ * the design system's built pack values (the copy the map's
+ * `contract.input` names), derived by a stated rule, or kept at its brand or
+ * retro value on purpose. `scripts/design/generate-pack-tokens.mjs` writes the
+ * two neutral blocks from the map and that copy (cinatra#5876). This suite
+ * reads the pin, the map, the copy and `packages/design/src/tokens.css`
  * inside each test (a missing file fails by an assertion that names it) and
  * holds four things:
  *
@@ -49,9 +51,10 @@ type MapEntry = {
   invented?: boolean;
 };
 type PackMap = {
-  contract: { values: Record<string, { light: string; dark: string }> };
+  contract: { input: string };
   tokens: Record<string, MapEntry>;
 };
+type PackInput = Record<Mode, Record<string, string>>;
 
 function readJson<T>(rel: string, why: string): T {
   const file = path.join(ROOT, rel);
@@ -62,6 +65,8 @@ function readJson<T>(rel: string, why: string): T {
 const readPin = () =>
   readJson<{ scopes: Record<string, string[]> }>(PIN, "it pins the token names the application exports");
 const readMap = () => readJson<PackMap>(MAP, "it maps the neutral contract onto the application's token names");
+const readInput = (map: PackMap) =>
+  readJson<PackInput>(map.contract.input, "it holds the design system's built values of the default pack");
 
 /** Top-level rules of a stylesheet, comments stripped first. */
 function rules(css: string): { parts: string[]; body: Record<string, string> }[] {
@@ -112,9 +117,9 @@ function mapValue(map: PackMap, name: string, mode: Mode): string | null {
   const entry = map.tokens[name]!;
   if (entry.kind === "kept" && entry.inherit) return null;
   if (entry.value !== undefined) return typeof entry.value === "string" ? entry.value : entry.value[mode];
-  const source = map.contract.values[entry.from ?? ""];
-  expect(source, `${name}: the map names the contract token ${entry.from}, which the map's contract group does not carry`).toBeDefined();
-  return source![mode];
+  const source = readInput(map)[mode][entry.from ?? ""];
+  expect(source, `${name}: the map names the pack key ${entry.from}, which ${map.contract.input} does not carry in ${mode} mode`).toBeDefined();
+  return source!;
 }
 
 /** Follow `var(--x)` through the composed table. Returns the literal and the scope it came from. */
@@ -213,17 +218,14 @@ describe("the neutral pack map covers every colour, radius and shadow name", () 
   });
 
   it("every pack block declares every colour and shadow name, so no pack inherits another pack's value", () => {
-    // Two retro dark gaps predate cinatra#5613 and are not this change's to
-    // close: `--logo-color` (the retro logo is drawn burgundy in light only) and
-    // `--sidebar-muted` (the retro dark sidebar reads `--muted` through the
-    // alias layer). They are listed here so a third gap cannot hide behind them.
-    const knownGaps: Record<string, string[]> = { ".dark": ["--logo-color", "--sidebar-muted"] };
+    // The retro dark block declares `--logo-color` and `--sidebar-muted` too,
+    // as the design system's retro pack does, so no scope has a known gap.
     const names = Object.values(readPin().scopes)
       .flat()
       .filter((name) => ["colour", "shadow"].includes(tokenKind(name)));
     for (const scope of [".cinatra", ".dark", NEUTRAL_LIGHT, NEUTRAL_DARK]) {
       const declared = block(scope);
-      const missing = names.filter((name) => !(name in declared) && !(knownGaps[scope] ?? []).includes(name));
+      const missing = names.filter((name) => !(name in declared));
       expect(missing, `${scope} does not declare`).toEqual([]);
     }
   });

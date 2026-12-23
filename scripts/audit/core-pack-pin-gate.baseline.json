@@ -46,9 +46,6 @@
     "packages/agents/src/__tests__/agent-hitl-screen-card-idea-hold-3035.test.tsx": {
       "@cinatra-ai/blog-pipeline-agent": 1
     },
-    "packages/agents/src/__tests__/agent-hitl-screen-card-idea-row-type-3035.test.tsx": {
-      "@cinatra-ai/blog-pipeline-agent": 1
-    },
     "packages/agents/src/__tests__/agent-hitl-screen-card.test.tsx": {
       "@cinatra-ai/email-outreach-agent": 1
     },
@@ -226,9 +223,6 @@
       "@cinatra-ai/email-drafting-agent": 1,
       "@cinatra-ai/email-follow-up-agent": 1
     },
-    "packages/agents/src/__tests__/email-delivery-agent-validates.test.ts": {
-      "@cinatra-ai/email-delivery-agent": 1
-    },
     "packages/agents/src/__tests__/email-drafting-auditor-wiring.test.ts": {
       "@cinatra-ai/email-drafting-agent": 1
     },
@@ -297,7 +291,7 @@
       "@cinatra-ai/list-curator-agent": 2
     },
     "packages/agents/src/__tests__/field-renderer-bindings-server.test.ts": {
-      "@cinatra-ai/blog-pipeline-agent": 2,
+      "@cinatra-ai/blog-pipeline-agent": 1,
       "@cinatra-ai/email-follow-up-agent": 1
     },
     "packages/agents/src/__tests__/field-renderer-component-cutover.test.tsx": {
