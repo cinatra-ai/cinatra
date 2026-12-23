@@ -547,6 +547,7 @@ describe("§I — the mid-run gate keeps the shape it already had, on every host
     });
   }
 
+  // red-first-expect: the mid-run renderer is not told to hide its submit: expected 'true' to be 'false'
   it.each([...SUBORDINATE_HOSTS, ...PRIMARY_HOSTS])(
     "%s: the renderer keeps its own control and the card keeps its own Continue",
     async (host) => {
@@ -714,7 +715,6 @@ describe("§I — the setup takeover only happens where the card can answer", ()
   // an answered run input named like the hint (an object with a text `type`),
   // draws its field and is answered. The run's inputs are its current values:
   // data, not an instruction.
-  // red-first-expect: the question's own field: expected null not to be null
   it("a setup question after an answered run input named like the hint draws its field and is answered", async () => {
     registerKeystrokeRenderer();
     screenStateMock.mockImplementation(async () => ({
@@ -742,7 +742,6 @@ describe("§I — the setup takeover only happens where the card can answer", ()
     expect(approveReviewTask).toHaveBeenCalledWith("setup-run-2930", { idea: "an answer" }, "idea");
   });
 
-  // red-first-expect: the step's own renderer: expected null not to be null
   it("a step during the run whose values hold a run input named like the hint draws its own screen", async () => {
     registerKeystrokeRenderer();
     screenStateMock.mockImplementation(async () => ({
