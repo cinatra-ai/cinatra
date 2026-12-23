@@ -161,7 +161,9 @@ type Site = { file: string; args: string };
 /**
  * Every RUN-CREATION call site (not the definition/import) in the product tree.
  *
- * TWO NAMES SINCE cinatra#2928. Every producer now creates through the
+ * THREE NAMES: the coordinator's `launchAgentRun`, the store's `createAgentRun`
+ * and the launch-frame wrapper `createAgentRunForLaunchFrame` the agent_run
+ * tool calls (cinatra#6285). Two names since cinatra#2928. Every producer now creates through the
  * coordinator's `launchAgentRun`, which is the one caller of `createAgentRun`
  * left — so scanning only the old name would find the coordinator and NOTHING
  * ELSE, and this guard would go quietly vacuous over exactly the dispatch paths
@@ -172,7 +174,7 @@ type Site = { file: string; args: string };
 function findCreateAgentRunCallSites(): Site[] {
   const sites: Site[] = [];
   const files = SCAN_ROOTS.flatMap((r) => collectFiles(join(ROOT, r)));
-  const CALL = /(?:createAgentRun|launchAgentRun)\s*\(/g;
+  const CALL = /(?:createAgentRunForLaunchFrame|createAgentRun|launchAgentRun)\s*\(/g;
   for (const abs of files) {
     const src = readFileSync(abs, "utf8");
     const rel = abs.slice(ROOT.length + 1);
@@ -206,6 +208,11 @@ describe("child-dispatch OBO-ceiling structural guard (#1035)", () => {
     expect(
       sites.some((s) => s.file === "packages/agents/src/lifecycle-coordinator.ts"),
     ).toBe(true);
+    // …and the agent_run tool's launch through the launch-frame wrapper, so its
+    // parentOboCeiling is inspected like every other child dispatch.
+    expect(
+      sites.filter((s) => s.file === "packages/agents/src/mcp/handlers.ts").length,
+    ).toBeGreaterThanOrEqual(1);
   });
 
   it("every createAgentRun call site is CLASSIFIED (a new dispatch path fails closed)", () => {
