@@ -33,6 +33,8 @@ import {
   TEXT_AUTHORING_COMPATIBLE_MIMES,
 } from "./artifact-authoring";
 import { isArtifactExtensionWriteAllowed } from "./artifact-extension-access";
+import { declaredJsonContentRefusal, isDeclaredJsonAuthoringMime } from "./declared-json-authoring";
+import { isJsonDocumentMime } from "./artifact-content-channel";
 import { holdArtifactWriteGuard, type ArtifactWriteGuard } from "./artifact-write-guard";
 import {
   claimMaterialization,
@@ -1928,10 +1930,13 @@ export async function authorizeToolMaterializeWrite(input: {
   // The type itself, too, when the installed manifest pins one for this extension.
   const undeclaredType = uploaded ? undeclaredTypeRefusal(packageName, loaded.producesRefs, input) : null;
   if (undeclaredType !== null) return { ok: false, error: undeclaredType };
-  if (!TEXT_AUTHORING_COMPATIBLE_MIMES.has(input.mime)) {
+  // Beside the closed text set, a JSON document form (`application/<x>+json`)
+  // is admitted here when the resolved type declares it, below (cinatra#6285).
+  const closedTextForm = TEXT_AUTHORING_COMPATIBLE_MIMES.has(input.mime);
+  if (!closedTextForm && !isJsonDocumentMime(input.mime)) {
     return {
       ok: false,
-      error: `declaredMime "${input.mime}" is not text-authorable — artifact_materialize is v1-scoped to ${[...TEXT_AUTHORING_COMPATIBLE_MIMES].join(", ")}`,
+      error: `declaredMime "${input.mime}" is not text-authorable — artifact_materialize is v1-scoped to ${[...TEXT_AUTHORING_COMPATIBLE_MIMES].join(", ")}, and an application/<x>+json type the target declares`,
     };
   }
   const contentBytes = new TextEncoder().encode(input.content).byteLength;
@@ -1951,6 +1956,18 @@ export async function authorizeToolMaterializeWrite(input: {
       producesObjectTypeIdForExtension(loaded.producesRefs, input.extension) ?? undefined,
   });
   if (!resolved.ok) return { ok: false, error: resolved.error };
+  if (!closedTextForm) {
+    if (!isDeclaredJsonAuthoringMime(input.mime, resolved.target.acceptedFileMimeTypes)) {
+      return {
+        ok: false,
+        error:
+          `declaredMime "${input.mime}" is not text-authorable — ${resolved.target.objectTypeId} ` +
+          `does not declare it (accepts ${resolved.target.acceptedFileMimeTypes.join(", ") || "none"})`,
+      };
+    }
+    const notJson = declaredJsonContentRefusal(input.mime, input.content);
+    if (notJson !== null) return { ok: false, error: notJson };
+  }
   return {
     ok: true,
     target: resolved.target,
