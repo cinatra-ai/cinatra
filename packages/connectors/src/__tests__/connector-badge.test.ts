@@ -31,10 +31,24 @@ describe("ConnectorBadge shared component", () => {
     expect(SRC.startsWith('"use client"')).toBe(true);
   });
 
-  it("exports ConnectorBadge with the {connected,label} contract", () => {
+  it("exports ConnectorBadge with the {connected,label,iconOnly} contract", () => {
     expect(SRC).toMatch(
-      /export function ConnectorBadge\(\{ connected, label \}: \{ connected: boolean; label\?: string \}\)/,
+      /export function ConnectorBadge\(\{\s*connected,\s*label,\s*iconOnly = false,\s*\}: \{\s*connected: boolean;\s*label\?: string;\s*iconOnly\?: boolean;\s*\}\)/,
     );
+  });
+
+  it("draws the icon-only tile badge round, 24x24, padding 0, with a 14px glyph (spec section I)", () => {
+    const shape = SRC.match(/const ICON_ONLY_BADGE =\s*"([^"]+)";/);
+    expect(shape).not.toBeNull();
+    expect(shape![1].split(/\s+/)).toEqual([
+      "h-6",
+      "w-6",
+      "rounded-full",
+      "p-0",
+      "has-data-[icon=inline-start]:pl-0",
+      "[&>svg]:size-3.5!",
+    ]);
+    expect(SRC).toMatch(/const shape = iconOnly \? ICON_ONLY_BADGE : undefined;/);
   });
 
   it("uses the design-system Badge with the paired plug glyphs (cinatra#2356)", () => {
@@ -63,8 +77,8 @@ describe("ConnectorBadge shared component", () => {
     expect(SRC).toMatch(/variant="destructive"[\s\S]*?<Unplug\b/);
   });
 
-  it("keeps the connection-count label alongside the connected plug", () => {
-    expect(SRC).toMatch(/<PlugConnected[\s\S]*?\{label \? <span/);
+  it("keeps the connection-count label alongside the connected plug, except in the icon-only badge", () => {
+    expect(SRC).toMatch(/<PlugConnected[\s\S]*?\{label && !iconOnly \? <span/);
   });
 
   it("declares the sdk-ui glyph dependency explicitly (cinatra#2356 AC)", () => {
@@ -79,17 +93,27 @@ describe("ConnectorBadge shared component", () => {
     expect(SRC).toContain('aria-label="Not connected"');
   });
 
-  describe("the badge uses the stock variant tint, with no class override (replaces cinatra#1014)", () => {
-    it("gives the connected StatusBadge no className, so the success tone renders unchanged", () => {
-      const openTag = SRC.match(/<StatusBadge\s+variant="success"[\s\S]*?>/);
-      expect(openTag).not.toBeNull();
-      expect(openTag![0]).not.toContain("className");
+  describe("the badge uses the stock variant tint, with no colour override (replaces cinatra#1014)", () => {
+    // The only className is the icon-only shape. It sets geometry, never a
+    // colour, so the stock tone renders unchanged.
+    it("the icon-only shape carries no colour class", () => {
+      const shape = SRC.match(/const ICON_ONLY_BADGE =\s*"([^"]+)";/);
+      expect(shape).not.toBeNull();
+      expect(shape![1]).not.toMatch(/(^|\s)(dark:)?(bg|text|border|ring)-(?!\[)/);
     });
 
-    it("gives the disconnected Badge no className, so the destructive variant renders unchanged", () => {
+    it("gives the connected StatusBadge only the shape className", () => {
+      const openTag = SRC.match(/<StatusBadge\s+variant="success"[\s\S]*?>/);
+      expect(openTag).not.toBeNull();
+      expect(openTag![0]).toContain("className={shape}");
+      expect(openTag![0].match(/className=/g)).toHaveLength(1);
+    });
+
+    it("gives the disconnected Badge only the shape className", () => {
       const openTag = SRC.match(/<Badge\s+variant="destructive"[\s\S]*?>/);
       expect(openTag).not.toBeNull();
-      expect(openTag![0]).not.toContain("className");
+      expect(openTag![0]).toContain("className={shape}");
+      expect(openTag![0].match(/className=/g)).toHaveLength(1);
     });
 
     it("draws no solid chip at the call site", () => {

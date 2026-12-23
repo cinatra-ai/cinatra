@@ -94,9 +94,8 @@
  *             CTA — render ONLY for an actor who can reach the marketplace;
  *             the destination is admin-gated, so "+ Connector" was a dead
  *             action for every non-admin and the pair is fixed together.
- *           · The `.faded-bottom` overlay is CONTAINED to the list (the <ul>
- *             becomes the positioned block) and the CTA sits outside it, so
- *             the fade can never wash over the button.
+ *           · (#6747 removed the `.faded-bottom` overlay: spec section I
+ *             draws none, and its gutter put the CTA 152px below the grid.)
  *   #2355 (epic #2353) adopts that spec version into the checking machinery
  *         and owns the rationale of every lock the epic re-specified. Nothing
  *         in this file asserts the artifact — that is the conformance suite's
@@ -127,14 +126,6 @@ const SRC = readFileSync(
 // assertions stay on `connectors-client.tsx` (`SRC`).
 const BADGE_SRC = readFileSync(
   join(__dirname, "..", "connector-badge.tsx"),
-  "utf8",
-);
-
-// The app stylesheet, read for the ONE cross-file invariant this suite owns:
-// the `.faded-bottom` overlay's height and the list's trailing gutter are a
-// single decision split across two files (cinatra#2357 scope 3).
-const GLOBALS = readFileSync(
-  join(__dirname, "..", "..", "..", "..", "src", "app", "globals.css"),
   "utf8",
 );
 
@@ -209,7 +200,7 @@ describe("ConnectorsClient design-system contract", () => {
 
     it("keeps the connectedLabel count alongside the connected plug", () => {
       // label is rendered inside the connected branch (after the plug icon)
-      expect(BADGE_SRC).toMatch(/<PlugConnected[\s\S]*?\{label \? <span/);
+      expect(BADGE_SRC).toMatch(/<PlugConnected[\s\S]*?\{label && !iconOnly \? <span/);
     });
   });
 
@@ -233,7 +224,7 @@ describe("ConnectorsClient design-system contract", () => {
       // hardcoded `connected={true}` (or dropped the count) would still import
       // and render <ConnectorBadge> but break the card's real status.
       expect(SRC).toMatch(
-        /<ConnectorBadge\s+connected=\{connector\.connected\}\s+label=\{connector\.connectedLabel\}\s*\/>/,
+        /<ConnectorBadge\s+connected=\{connector\.connected\}\s+label=\{connector\.connectedLabel\}\s+iconOnly\s*\/>/,
       );
     });
 
@@ -244,15 +235,16 @@ describe("ConnectorsClient design-system contract", () => {
 
     it("renders the connected state as a stock success-tint badge", () => {
       // The stock badge has no success variant (cinatra#5902): the status
-      // tone comes from the host component StatusBadge. No className
-      // override, so the tone renders unchanged (replaces cinatra#1014).
+      // tone comes from the host component StatusBadge. The only className
+      // is the icon-only shape, which sets no colour, so the tone renders
+      // unchanged (replaces cinatra#1014).
       expect(BADGE_SRC).toMatch(/<StatusBadge\s+variant="success"[^>]*>/);
-      expect(BADGE_SRC).not.toMatch(/<StatusBadge[^>]*className=/);
+      expect(BADGE_SRC).not.toMatch(/<StatusBadge[^>]*className=\{(?!shape\})/);
     });
 
     it("renders the disconnected state as a stock destructive-tint badge", () => {
       expect(BADGE_SRC).toMatch(/<Badge\s+variant="destructive"[^>]*>/);
-      expect(BADGE_SRC).not.toMatch(/<Badge[^>]*className=/);
+      expect(BADGE_SRC).not.toMatch(/<Badge[^>]*className=\{(?!shape\})/);
     });
   });
 
@@ -617,75 +609,73 @@ describe("ConnectorsClient design-system contract", () => {
     });
   });
 
-  describe("cinatra#2357 fade containment", () => {
-    // The live overlap proof is the Playwright viewport check on the running
-    // page; these are the STRUCTURAL facts that make the overlap impossible,
-    // each of which a refactor could silently undo.
-    // The fade, its positioning and its gutter are ONE conditional class
-    // group — they must never be separable, which is what these read.
-    const fadeGroup = () => {
-      const m = SRC.match(/"(faded-bottom[^"]*)"/);
+  describe("#6747 the grid closes 24px above the install CTA (spec section I)", () => {
+    // The old `faded-bottom` band needed a 128px `md:pb-32` gutter, which put
+    // the CTA 152px below the last row. Spec section I draws no fade and no
+    // gutter: the CTA wrapper's own 24px (`mt-6`) is the only gap.
+    const gridClass = () => {
+      const m = SRC.match(/data-conformance-id="connector-grid"\s+className="([^"]+)"/);
       expect(m).not.toBeNull();
       return m![1];
     };
 
-    it("makes the faded list its OWN positioned containing block", () => {
-      // `after:absolute` resolves against the nearest positioned ancestor —
-      // without `relative` on the same element the band escapes the list.
-      expect(fadeGroup()).toContain("relative");
+    it("the list carries no fade, no bottom padding and no overflow clip", () => {
+      expect(gridClass()).not.toContain("faded-bottom");
+      expect(gridClass()).not.toMatch(/(^|\s)(md:)?(pb|py|p)-/);
+      expect(gridClass()).not.toMatch(/overflow-/);
+      expect(gridClass()).toContain("pt-4");
     });
 
-    it("gives the fade a trailing gutter AT LEAST as tall as the band itself", () => {
-      // The rework that matters: a contained band is anchored to this
-      // element's bottom, so anything shorter than the band's own height gets
-      // washed. Read the utility's height out of globals.css rather than
-      // restating it — the two are ONE decision, and a future change to either
-      // side alone is exactly the regression this guards.
-      const utility = GLOBALS.match(/@utility faded-bottom \{[\s\S]*?\n\}/);
-      expect(utility).not.toBeNull();
-      const bandHeight = Number(utility![0].match(/after:h-(\d+)\b/)![1]);
-      // The band is `md:after:block` — hidden below `md` — so the 128px gutter
-      // must be `md:`-scoped too, or it is dead space on a phone.
-      expect(utility![0]).toContain("md:after:block");
-      const gutter = fadeGroup().match(/\bmd:pb-(\d+)\b/);
-      expect(gutter).not.toBeNull();
-      expect(Number(gutter![1])).toBeGreaterThanOrEqual(bandHeight);
-      // …and it is genuinely a rework of the old value, not the old value.
-      expect(fadeGroup()).not.toContain("pb-16");
-    });
-
-    it("reserves the fade and its gutter ONLY when there are cards to fade", () => {
-      // An empty grid (Disconnected+0, or a search that matches nothing) has
-      // nothing to fade, so it must not reserve the band's gutter above the
-      // CTA either.
-      expect(SRC).toMatch(
-        /filteredConnectors\.length > 0 && "faded-bottom relative pb-\d+ md:pb-\d+"/,
-      );
-    });
-
-    it("places the CTA OUTSIDE that block, and wraps neither in a positioned parent", () => {
+    it("places the CTA after the list, with mt-6 as its only top gap", () => {
       const ulClose = SRC.indexOf("</ul>");
       const ctaIdx = SRC.indexOf('data-testid="connectors-install-cta"');
       expect(ulClose).toBeGreaterThan(-1);
       expect(ctaIdx).toBeGreaterThan(ulClose);
-      // Between the list's close and the CTA there is no positioned wrapper —
-      // the two are siblings under the component's bare fragment, so nothing
-      // can establish a shared containing block for the overlay.
-      const between = SRC.slice(ulClose, ctaIdx);
-      expect(between).not.toMatch(/className="[^"]*\b(relative|absolute|fixed|sticky)\b/);
-      expect(SRC).not.toMatch(/<div className="[^"]*relative[^"]*">\s*<ul className="[^"]*faded-bottom/);
+      expect(SRC.slice(ulClose, ctaIdx)).toMatch(/<div className="mt-6 flex justify-center pb-4">/);
+    });
+  });
+
+  describe("#6747 the connector tile draws the stock Card (spec section I)", () => {
+    const tileClass = () => {
+      const m = SRC.match(/data-testid="connector-card"[\s\S]*?className="([^"]+)"/);
+      expect(m).not.toBeNull();
+      return m![1].split(/\s+/);
+    };
+
+    it("uses the stock Card radius, ring, ground and shadow, with no border", () => {
+      const c = tileClass();
+      for (const cls of ["rounded-[min(var(--radius-4xl),24px)]", "bg-card", "shadow-sm", "ring-1", "ring-foreground/5"]) {
+        expect(c).toContain(cls);
+      }
+      expect(c).not.toContain("border");
+      expect(c).not.toContain("border-line");
+      expect(c).not.toContain("rounded-card");
+    });
+
+    it("keeps its hover: the edge darkens and the ground goes muted", () => {
+      const c = tileClass();
+      expect(c).toContain("hover:ring-foreground/30");
+      expect(c).toContain("hover:bg-surface-muted");
+    });
+
+    it("draws the logo at 22px in its tile", () => {
+      expect(SRC).toMatch(/data-slot="connector-logo-tile"\s+className="[^"]*\*:\[svg\]:size-\[22px\]"/);
+    });
+
+    it("renders the round icon-only status badge", () => {
+      expect(SRC).toMatch(/<ConnectorBadge\s+connected=\{connector\.connected\}\s+label=\{connector\.connectedLabel\}\s+iconOnly\s*\/>/);
     });
   });
 
   describe("cinatra#1482 — a self-declared cinatra.logo is contained, never stretched", () => {
-    it("renders the manifest logo in the 20px tile with an EXPLICIT object-fit", () => {
+    it("renders the manifest logo in the 22px tile with an EXPLICIT object-fit", () => {
       // The logo bytes come from the EXTENSION author, not from this repo, so
       // the aspect-ratio contract cannot rest on the asset's own viewBox /
       // preserveAspectRatio: `fill` is the CSS initial value, and a non-square
       // mark under it is stretched to the box. `object-contain` letterboxes it.
       const img = SRC.match(/<img\s+src=\{connector\.logo\}[\s\S]*?\/>/);
       expect(img).not.toBeNull();
-      expect(img![0]).toMatch(/className="size-5 object-contain"/);
+      expect(img![0]).toMatch(/className="size-\[22px\] object-contain"/);
     });
 
     it("keeps the host icon map as the FALLBACK for a connector that declares none", () => {

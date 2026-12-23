@@ -27,17 +27,35 @@ import { Badge } from "@/components/ui/badge";
 // no such icon, so the first-party `PlugConnected` glyph is defined ONCE in
 // `@cinatra-ai/sdk-ui/icons` (sdk-ui sits BELOW this package in the dependency
 // graph) and consumed by every render site — no per-package twins.
-export function ConnectorBadge({ connected, label }: { connected: boolean; label?: string }) {
+//
+// `iconOnly` draws the round icon-only badge of the `/connectors` tile (spec
+// section I): 24x24, padding 0, rounded-full, a 14px glyph, the same stock
+// tint. The count label then lives only in the aria-label. The setup-page
+// header keeps the default pill.
+const ICON_ONLY_BADGE =
+  "h-6 w-6 rounded-full p-0 has-data-[icon=inline-start]:pl-0 [&>svg]:size-3.5!";
+
+export function ConnectorBadge({
+  connected,
+  label,
+  iconOnly = false,
+}: {
+  connected: boolean;
+  label?: string;
+  iconOnly?: boolean;
+}) {
+  const shape = iconOnly ? ICON_ONLY_BADGE : undefined;
   if (connected) {
     return (
       <StatusBadge
         variant="success"
         data-testid="connector-badge"
         data-connected=""
+        className={shape}
         aria-label={label ? `Connected (${label})` : "Connected"}
       >
         <PlugConnected data-icon="inline-start" aria-hidden="true" />
-        {label ? <span aria-hidden="true">{label}</span> : null}
+        {label && !iconOnly ? <span aria-hidden="true">{label}</span> : null}
       </StatusBadge>
     );
   }
@@ -45,6 +63,7 @@ export function ConnectorBadge({ connected, label }: { connected: boolean; label
     <Badge
       variant="destructive"
       data-testid="connector-badge"
+      className={shape}
       aria-label="Not connected"
     >
       <Unplug data-icon="inline-start" aria-hidden="true" />

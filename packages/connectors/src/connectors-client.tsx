@@ -31,7 +31,6 @@ import { iconForSlug } from "@/components/connector-brand-icons";
 import { CinatraLogo } from "@/app/cinatra-logo";
 import { ScopeFilterCombobox } from "@/components/scope-filter-combobox";
 import type { AvailableScopes } from "@/components/access-combobox";
-import { cn } from "@/lib/utils";
 
 // ---------------------------------------------------------------------------
 // Public catalog-driven shape: cards keep their look while the boolean-prop
@@ -437,30 +436,12 @@ export function ConnectorsClient({
           </Button>
         </section>
       ) : (
-      // FADE CONTAINMENT (cinatra#2357 scope 3). `.faded-bottom` is an
-      // `after:absolute` overlay, so it resolves against the nearest POSITIONED
-      // ancestor — this <ul> had none, so the band escaped the list entirely
-      // and landed against the initial containing block. `relative` makes the
-      // list itself the containing block, which is also what keeps the fade off
-      // the CTA: the button is a SIBLING below this element, never a
-      // descendant, and nothing positioned wraps the two together.
-      //
-      // The `pb-16` rework is the other half of containing it, and it is
-      // EXACTLY as conditional as the band itself. The overlay is `after:h-32`
-      // anchored to this element's bottom, so wherever it renders the trailing
-      // gutter must be at least that tall or the band washes the final card row
-      // (with the old 64px gutter it would have tinted ~26px of that row the
-      // moment `relative` made it land here — a regression the page has never
-      // actually shown). But the utility is `md:after:block`: below `md` there
-      // is no band, and a 128px gutter there would be pure dead space above the
-      // CTA. And with no cards there is nothing to fade at all, so an empty
-      // list must not reserve the gutter either. Hence: the fade, its
-      // positioning and its gutter ride together, only when there are cards,
-      // and the 128px only from `md` up. The CTA then takes the spec's 24px of
-      // clearance below the list box.
-      // `packages/connectors/src/__tests__/connectors-client-design.test.ts`
-      // reads the utility out of globals.css and fails if the gutter and the
-      // band's height ever diverge.
+      // Spec section I: the grid has no bottom fade and no trailing gutter,
+      // so the closing CTA sits the spec's 24px (`mt-6`) below the last row.
+      // The old `faded-bottom` band needed a 128px `md:pb-32` gutter to stay
+      // off the last row, which put the CTA 152px below it. The list does not
+      // clip (no `overflow-auto`), so the ring and shadow of the stock card
+      // tiles show at every edge. The CTA is a sibling below this element.
       <ul
         // Conformance stable-id contract (cinatra#2355, testid-contract.json):
         // the LIST CONTAINER itself is identified, not just its cards. The
@@ -470,10 +451,7 @@ export function ConnectorsClient({
         // still-present empty grid.
         data-testid="connectors-grid-list"
         data-conformance-id="connector-grid"
-        className={cn(
-          "no-scrollbar grid gap-4 overflow-auto pt-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5",
-          filteredConnectors.length > 0 && "faded-bottom relative pb-4 md:pb-32",
-        )}
+        className="grid gap-4 pt-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5"
       >
         {filteredConnectors.map((connector) => {
           const paired = PAIRED_BRAND_BY_SLUG.get(connector.slug);
@@ -487,7 +465,7 @@ export function ConnectorsClient({
               data-testid="connector-card"
               data-connector-slug={connector.slug}
               data-connected={connector.connected ? "" : undefined}
-              className="group flex flex-col gap-4 rounded-card border border-line bg-surface p-5 shadow-sm transition hover:border-foreground/30 hover:bg-surface-muted cursor-pointer"
+              className="group flex flex-col gap-4 rounded-[min(var(--radius-4xl),24px)] bg-card p-5 shadow-sm ring-1 ring-foreground/5 transition hover:ring-foreground/30 hover:bg-surface-muted cursor-pointer"
               onClick={() => router.push(connector.href)}
             >
               <div className="flex items-start justify-between gap-3">
@@ -500,7 +478,7 @@ export function ConnectorsClient({
                   // navy ink keeps a `currentColor` mark legible on that white.
                   <div
                     data-slot="connector-logo-tile"
-                    className="flex h-10 w-10 items-center justify-center rounded-control border border-line bg-logo-tile text-brand-navy"
+                    className="flex h-10 w-10 items-center justify-center rounded-control border border-line bg-logo-tile text-brand-navy *:[svg]:size-[22px]"
                   >
                     {connector.logo ? (
                       // eslint-disable-next-line @next/next/no-img-element -- bounded, sanitized inline-SVG data URI (no remote fetch); Next <Image> is unnecessary
@@ -508,14 +486,14 @@ export function ConnectorsClient({
                       // contract EXPLICIT rather than relying on the asset's own
                       // viewBox/preserveAspectRatio — a self-declared logo comes
                       // from the extension author, so a non-square mark must be
-                      // letterboxed in the 20px box, never stretched to fill it
+                      // letterboxed in the 22px box, never stretched to fill it
                       // (`fill` is the CSS initial value). No-op for the square
                       // 24×24 glyphs this rollout ships.
                       <img
                         src={connector.logo}
                         alt=""
                         aria-hidden="true"
-                        className="size-5 object-contain"
+                        className="size-[22px] object-contain"
                       />
                     ) : (
                       iconForSlug(connector.slug)
@@ -525,6 +503,7 @@ export function ConnectorsClient({
                 <ConnectorBadge
                   connected={connector.connected}
                   label={connector.connectedLabel}
+                  iconOnly
                 />
               </div>
               <div>
@@ -549,9 +528,8 @@ export function ConnectorsClient({
           installed, and installing more is the way out of the page rather than
           its main act.
 
-          It is a SIBLING of the list, outside the positioned block the fade
-          lives in, so the two can never overlap — and it carries the spec's
-          24px of clearance (`mt-6`) above it. */}
+          It is a SIBLING of the list and carries the spec's 24px of
+          clearance (`mt-6`) above it. */}
       {showInstallCta ? (
         <div className="mt-6 flex justify-center pb-4">
           <Button
