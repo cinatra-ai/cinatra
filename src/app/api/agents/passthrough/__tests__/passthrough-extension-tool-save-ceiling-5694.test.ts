@@ -58,6 +58,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   verifyRunExecutedSource: h.verifyRunExecutedSource,
   isRunExecutedSourceCurrent: async () => true,
   readRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
+  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   assertRunStepToolAllowed: () => ({ kind: "undeclared" }),
   RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,

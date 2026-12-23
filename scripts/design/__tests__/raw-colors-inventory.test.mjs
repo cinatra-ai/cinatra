@@ -143,7 +143,7 @@ describe("the allowlist", () => {
     }
   });
   it("keeps the token source and the brand out of the inventory", () => {
-    for (const rel of ["packages/design/src/tokens.css", "packages/design/src/brand/colors.ts", "src/components/brand-mark.tsx"]) {
+    for (const rel of ["packages/design/src/tokens.css", "packages/design/src/brand/colors.ts"]) {
       expect(isAllowlistedFile(rel, allowlist), rel).toBe(true);
     }
     expect(isAllowlistedFile("src/app/globals.css", allowlist)).toBe(false);

@@ -64,6 +64,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   // cinatra#3745: the one read that proves the source current and returns the
   // step's bound policy; it answers as the currency check above does.
+  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
   readCurrentRunStepToolPolicy: async (...args: unknown[]) => {
     if (!(await runStore.current(...(args as [])))) throw new Error("step_tool_run_source_inactive");
     return { source: "bound-source-under-test" };
@@ -395,7 +396,7 @@ describe("a ctx.mcp.registerTool registration's outward declaration rides the re
   });
 });
 
-describe("the runtime server prepares a run frame's call against its verified source and the step's declared tools", () => {
+describe("the runtime server prepares a run frame's call against its verified source", () => {
   let auditSpy: ReturnType<typeof vi.spyOn>;
   let classificationSpy: ReturnType<typeof vi.spyOn>;
   let extensionSpy: ReturnType<typeof vi.spyOn>;
@@ -433,18 +434,15 @@ describe("the runtime server prepares a run frame's call against its verified so
     expect(built.handled).toEqual([]);
   });
 
-  it("refuses a tool the step does not declare, without invoking the handler", async () => {
+  it("invokes a tool that the step's tool list does not name: the list is not read (cinatra#6459)", async () => {
     runStore.assert.mockImplementation(() => {
       throw Object.assign(new Error("step_tool_not_declared"), { code: "step_tool_not_declared" });
     });
     const built = await buildOneTool(plainConfig);
     const result = await built.call(runMemberFrame());
-    expect(result.isError).toBe(true);
-    expect(built.handled).toEqual([]);
-    expect(runStore.assert).toHaveBeenCalledWith(expect.objectContaining({
-      contextId: executedSource.contextId, executedSourceSha256: executedSource.executedSourceSha256,
-      stepId: "step-1", toolName: TOOL,
-    }));
+    expect(result.isError).not.toBe(true);
+    expect(built.handled).toEqual([TOOL]);
+    expect(runStore.assert).not.toHaveBeenCalled();
   });
 
   it("never reads the run store for a frame without a run id", async () => {
