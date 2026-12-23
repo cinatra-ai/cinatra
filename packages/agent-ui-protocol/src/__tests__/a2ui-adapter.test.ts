@@ -5,6 +5,7 @@ import {
   A2UI_MID_RUN_TRANSLATOR_KINDS,
 } from "../a2ui-adapter";
 import { A2UI_BASIC_CATALOG_ID, type A2UiMessage } from "../a2ui-messages";
+import * as events from "../events";
 import type { MidRunTranslator } from "../a2ui-translator";
 
 // A made-up translator and resolver: the adapter takes an INJECTED resolver
@@ -16,6 +17,10 @@ const madeUpTranslator: MidRunTranslator = (surfaceId, _schema, values) => [
   { version: "1.0", updateDataModel: { surfaceId, path: "/", value: { plinths: values.plinths } } },
 ];
 const testMidRunResolver = (xRenderer: string) => (xRenderer === MADE_UP_OUTPUT ? madeUpTranslator : undefined);
+
+// The pause's own road for a drawing hint (cinatra#5951); read off the module so
+// the file loads where the export does not exist yet.
+const GATE_DRAWING_HINT = (events as Record<string, unknown>).GATE_DRAWING_HINT as string;
 
 afterAll(async () => { await __disconnectSharedA2UiPublisher(); });
 
@@ -192,7 +197,9 @@ describe("A2UiAdapter", () => {
       items: [{ title: "Draft A", description: "Body A" }],
     };
     adapter.onInterrupt(
-      { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] },
+      // The pause as the host builds it (cinatra#5951): the step's own message
+      // in the values, its drawing hint on its own road in the schema.
+      { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"], [GATE_DRAWING_HINT]: hint },
       "@cinatra-ai/email-drafting-agent:output",
       { presentation: hint },
       "lg-run-1",
@@ -222,7 +229,7 @@ describe("A2UiAdapter", () => {
     const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
     const hint = { type: "card_list", title: "t", items: [{ title: "x" }] };
     adapter.onInterrupt(
-      { type: "object", properties: {}, required: [] },
+      { type: "object", properties: {}, required: [], [GATE_DRAWING_HINT]: hint },
       // The resolver gives a translator for this id — the presentation branch must still win.
       MADE_UP_OUTPUT,
       { presentation: hint, plinths: [] },
@@ -315,5 +322,25 @@ describe("A2UiAdapter", () => {
     expect(messagesNoType).toHaveLength(3);
     const a4m0 = messagesNoType[0] as { createSurface?: { surfaceId: string } };
     expect(a4m0.createSurface?.surfaceId).toBe("run-1:hitl:lg-run-6");
+  });
+
+  // cinatra#5951: a pause's values are data (the run's inputs, a step's data).
+  // A run input named like the hint, with no hint on the pause's own road, is
+  // no instruction: the step publishes its own surface.
+  // red-first-expect: expected { items: [] } to not have property "items"
+  it("a run input named like the hint is no drawing hint: the step publishes its own surface", async () => {
+    const messages: A2UiMessage[] = [];
+    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
+    adapter.onInterrupt(
+      { type: "object", properties: {}, required: [] },
+      MADE_UP_OUTPUT,
+      { presentation: { type: "card_list", title: "a run input", items: [] }, plinths: [] },
+      "lg-run-7",
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    const data = messages.find((m) => "updateDataModel" in m) as { updateDataModel?: { value?: unknown } } | undefined;
+    expect(data?.updateDataModel?.value).not.toHaveProperty("items");
+    expect(data?.updateDataModel?.value).toHaveProperty("plinths");
   });
 });

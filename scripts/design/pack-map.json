@@ -1,196 +1,15 @@
 {
-  "_doc": "The default pack (the theme name is `neutral`), written in the application's token names. Since cinatra#5902 it takes the values of the design source's pack `shadcn-neutral`: the shadcn neutral base colour, with the pack's values for the keys shadcn does not name, and one action colour (Steel on `primary` and `ring`, pack 0.3.0). No name holds a Cinatra brand colour, so no entry is 'kept' today. The pack's keys are the application's token names without the two dashes. Every colour, radius and shadow name of the application gets its value here: 'mapped' takes the pack key of the same name (contract.values), 'derived' is an alias the application keeps, 'kept' keeps one brand value in every pack. A 'kept' entry with inherit: true is not declared in the pack blocks and resolves to the :root value. The type scale is not here: it is one declaration for every pack (decided 2026-11-17). packages/design/src/tokens.css declares the two blocks; src/lib/theme/__tests__/neutral-pack-map.test.ts holds the two in step and resolves every name in both modes.",
+  "_doc": "The default pack (the theme name is `neutral`), written in the application's token names. Since cinatra#5902 it takes the values of the design system's pack `shadcn-neutral`: the shadcn neutral base colour, with the pack's values for the keys shadcn does not name, and one action colour (Steel on `primary` and `ring`). No name holds a Cinatra brand colour. The values come from contract.input, a copy of the pack's built theme file; this map holds the form only. Every colour, radius and shadow name of the application gets one entry: 'mapped' takes the input value of the pack key `from`, 'derived' is an alias (or a value) the application keeps, and it must resolve to the input value of its own key where the input holds one. `note` (an array of lines, or one array per mode), `blankLineBefore` and `trailing` carry the comments of the generated region. The type scale is not here: it is one declaration for every pack (decided 2026-11-17). scripts/design/generate-pack-tokens.mjs writes the two neutral blocks of packages/design/src/tokens.css from this map and the input; `--check` fails when the blocks are stale or a value is not the design system's. src/lib/theme/__tests__/neutral-pack-map.test.ts resolves every name in both modes.",
   "contract": {
     "pack": "shadcn-neutral",
     "version": "0.3.0",
-    "values": {
-      "background": {
-        "light": "oklch(1 0 0)",
-        "dark": "oklch(0.145 0 0)"
-      },
-      "foreground": {
-        "light": "oklch(0.145 0 0)",
-        "dark": "oklch(0.985 0 0)"
-      },
-      "muted-foreground": {
-        "light": "oklch(0.556 0 0)",
-        "dark": "oklch(0.708 0 0)"
-      },
-      "accent": {
-        "light": "oklch(0.97 0 0)",
-        "dark": "oklch(0.269 0 0)"
-      },
-      "line-strong": {
-        "light": "oklch(0.708 0 0)",
-        "dark": "oklch(0.371 0 0)"
-      },
-      "line-control": {
-        "light": "oklch(0.922 0 0)",
-        "dark": "oklch(1 0 0 / 15%)"
-      },
-      "primary": {
-        "light": "#44657f",
-        "dark": "#8fb0cc"
-      },
-      "primary-foreground": {
-        "light": "oklch(0.985 0 0)",
-        "dark": "#0b1620"
-      },
-      "ring": {
-        "light": "#44657f",
-        "dark": "#8fb0cc"
-      },
-      "info-foreground": {
-        "light": "oklch(0.985 0 0)",
-        "dark": "#0b1620"
-      },
-      "success": {
-        "light": "oklch(0.627 0.194 149.214)",
-        "dark": "oklch(0.792 0.209 151.711)"
-      },
-      "destructive": {
-        "light": "oklch(0.577 0.245 27.325)",
-        "dark": "oklch(0.704 0.191 22.216)"
-      },
-      "warning": {
-        "light": "oklch(0.666 0.179 58.318)",
-        "dark": "oklch(0.666 0.179 58.318)"
-      },
-      "warning-foreground": {
-        "light": "oklch(1 0 0)",
-        "dark": "oklch(1 0 0)"
-      },
-      "mustard-ink": {
-        "light": "oklch(0.555 0.163 48.998)",
-        "dark": "oklch(0.879 0.169 91.605)"
-      },
-      "sidebar": {
-        "light": "oklch(0.985 0 0)",
-        "dark": "oklch(0.205 0 0)"
-      },
-      "sidebar-primary-foreground": {
-        "light": "oklch(0.985 0 0)",
-        "dark": "#0b1620"
-      },
-      "sidebar-ring": {
-        "light": "#44657f",
-        "dark": "#8fb0cc"
-      },
-      "cinatra-shadow-soft": {
-        "light": "0 1px 2px 0 rgb(0 0 0 / 0.05)",
-        "dark": "0 1px 2px 0 rgb(0 0 0 / 0.05)"
-      },
-      "radius": {
-        "light": "0.625rem",
-        "dark": "0.625rem"
-      },
-      "r-card": {
-        "light": "0.875rem",
-        "dark": "0.875rem"
-      },
-      "r-panel": {
-        "light": "0.625rem",
-        "dark": "0.625rem"
-      },
-      "r-control": {
-        "light": "0.5rem",
-        "dark": "0.5rem"
-      },
-      "r-chip": {
-        "light": "0.5rem",
-        "dark": "0.5rem"
-      },
-      "card": {
-        "light": "oklch(1 0 0)",
-        "dark": "oklch(0.205 0 0)"
-      },
-      "popover": {
-        "light": "oklch(1 0 0)",
-        "dark": "oklch(0.205 0 0)"
-      },
-      "muted": {
-        "light": "oklch(0.97 0 0)",
-        "dark": "oklch(0.269 0 0)"
-      },
-      "border": {
-        "light": "oklch(0.922 0 0)",
-        "dark": "oklch(1 0 0 / 10%)"
-      },
-      "input-fill": {
-        "light": "oklch(0.922 0 0)",
-        "dark": "oklch(1 0 0 / 15%)"
-      },
-      "sidebar-accent": {
-        "light": "oklch(0.97 0 0)",
-        "dark": "oklch(0.269 0 0)"
-      },
-      "toolbar-l2": {
-        "light": "oklch(0.922 0 0)",
-        "dark": "oklch(0.371 0 0)"
-      },
-      "toolbar-l3": {
-        "light": "oklch(0.97 0 0)",
-        "dark": "oklch(0.269 0 0)"
-      },
-      "stripe-mid": {
-        "light": "oklch(0.708 0 0)",
-        "dark": "oklch(0.371 0 0)"
-      },
-      "destructive-foreground": {
-        "light": "oklch(1 0 0)",
-        "dark": "oklch(1 0 0)"
-      },
-      "cinatra-shadow-strong": {
-        "light": "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)",
-        "dark": "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)"
-      },
-      "control-highlight": {
-        "light": "none",
-        "dark": "none"
-      },
-      "selection": {
-        "light": "oklch(0 0 0 / 14%)",
-        "dark": "oklch(1 0 0 / 18%)"
-      },
-      "chart-1": {
-        "light": "oklch(0.87 0 0)",
-        "dark": "oklch(0.87 0 0)"
-      },
-      "chart-2": {
-        "light": "oklch(0.556 0 0)",
-        "dark": "oklch(0.556 0 0)"
-      },
-      "chart-3": {
-        "light": "oklch(0.439 0 0)",
-        "dark": "oklch(0.439 0 0)"
-      },
-      "chart-4": {
-        "light": "oklch(0.371 0 0)",
-        "dark": "oklch(0.371 0 0)"
-      },
-      "chart-5": {
-        "light": "oklch(0.269 0 0)",
-        "dark": "oklch(0.269 0 0)"
-      },
-      "logo-color": {
-        "light": "oklch(0.145 0 0)",
-        "dark": "oklch(0.985 0 0)"
-      },
-      "rating-star-muted": {
-        "light": "oklch(0.87 0 0)",
-        "dark": "oklch(0.371 0 0)"
-      },
-      "brand-navy": {
-        "light": "oklch(0.145 0 0)",
-        "dark": "oklch(0.145 0 0)"
-      },
-      "logo-tile": {
-        "light": "oklch(1 0 0)",
-        "dark": "oklch(1 0 0)"
-      }
-    },
+    "input": "scripts/design/design-tokens/shadcn-neutral.json",
     "notInTheApplication": {
-      "accent-text, destructive-soft, destructive-text, divider-style, faint, font-heading, font-mono, font-text, highlight, hover, kicker-display, logo-mark, success-soft, table-band, tint-agent-bg, tint-agent-fg, tint-artifact-bg, tint-artifact-fg, tint-connector-bg, tint-connector-fg, tint-skill-bg, tint-skill-fg, warning-soft": "keys of the pack that the application does not declare as tokens today. The contrast floors leave out the pairs that name them (cinatra#5874)."
+      "highlight, hover, logo-mark, tint-agent-bg, tint-agent-fg, tint-artifact-bg, tint-artifact-fg, tint-connector-bg, tint-connector-fg, tint-skill-bg, tint-skill-fg": "keys of the pack that the application does not declare as tokens today. No pair of the contrast floors names one of them (cinatra#5874)."
+    },
+    "structureAndFonts": {
+      "divider-style, kicker-display, table-band": "keywords, not colours: packages/design/src/tokens.css declares them in structure blocks of their own, per pack and mode, apart from the palette blocks this map writes (cinatra#5875). A rule reads them through a style query. generate-pack-tokens.mjs --check compares them with the input.",
+      "font-heading, font-mono, font-text": "the faces that packages/design/src/fonts.css sets per pack: --font-pack-display, --font-pack-mono, --font-pack-sans, from the variables of the self-hosted font files. The check compares their first family with the input."
     }
   },
   "tokens": {
@@ -285,6 +104,32 @@
       "kind": "mapped",
       "from": "mustard-ink"
     },
+    "--faint": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the faint ink; the pack aliases it to the muted ink (shadcn has one secondary ink)"
+    },
+    "--accent-text": {
+      "kind": "derived",
+      "value": "var(--primary)",
+      "rule": "the link ink; the pack aliases it to the action colour"
+    },
+    "--destructive-text": {
+      "kind": "mapped",
+      "from": "destructive-text"
+    },
+    "--destructive-soft": {
+      "kind": "mapped",
+      "from": "destructive-soft"
+    },
+    "--success-soft": {
+      "kind": "mapped",
+      "from": "success-soft"
+    },
+    "--warning-soft": {
+      "kind": "mapped",
+      "from": "warning-soft"
+    },
     "--sidebar": {
       "kind": "mapped",
       "from": "sidebar"
@@ -324,7 +169,8 @@
     },
     "--r-chip": {
       "kind": "mapped",
-      "from": "r-chip"
+      "from": "r-chip",
+      "trailing": "8px, written as the one --r-chip value the pill proof reads (cinatra#3062)"
     },
     "--card": {
       "kind": "mapped",
@@ -482,7 +328,21 @@
     "--indigo-ink": {
       "kind": "derived",
       "value": "var(--primary)",
-      "rule": "the chosen row shows the action colour in the default pack"
+      "rule": "the chosen row shows the action colour in the default pack",
+      "blankLineBefore": true,
+      "note": [
+        "THE NAMES THE RETRO PACK HOLDS AT A BRAND VALUE (cinatra#5613). The",
+        "default pack holds no Cinatra brand colour (cinatra#5902): each of these",
+        "names takes a shadcn value or reads a standard name. The chosen row",
+        "(`--indigo-ink`) and its ink read the action colour; the rating stars are",
+        "the foreground ink and a neutral stop; the attention digit reads the",
+        "raised ground, so it is white on the light destructive fill and dark on",
+        "the dark one; `--brand-navy` is the dark ink on the white logo tile in",
+        "BOTH modes, and `--logo-tile` stays white in both modes, so a connector",
+        "logo drawn in a fixed black stays visible on a dark page.",
+        "`src/lib/theme/__tests__/default-pack-no-brand-colour.test.ts` holds the",
+        "rule."
+      ]
     },
     "--rating-star": {
       "kind": "derived",
@@ -514,7 +374,20 @@
     "--extension-accent-red": {
       "kind": "derived",
       "value": "var(--muted)",
-      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback"
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback",
+      "note": {
+        "light": [
+          "The seven extension accents (cinatra#5613). The default pack holds one",
+          "action colour and no categorical colour, so all seven read one grey set:",
+          "the ground is `muted` and the ink on it is `muted-foreground`, the pair",
+          "of the stock avatar fallback (owner decision of 2026-12-18). The mark",
+          "on the white tile is `muted-foreground` too. A theme that wants seven",
+          "colours declares them, as the retro pack does."
+        ],
+        "dark": [
+          "The seven extension accents: the grey set, as in light mode."
+        ]
+      }
     },
     "--extension-accent-red-foreground": {
       "kind": "derived",

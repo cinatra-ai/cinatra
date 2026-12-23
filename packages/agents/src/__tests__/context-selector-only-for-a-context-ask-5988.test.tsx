@@ -400,9 +400,10 @@ describe("core's context step keeps the context selector (cinatra#5988)", () => 
 
 describe("a pause that is not a context ask is an ordinary question (cinatra#5988)", () => {
   it("a step that names the selector is drawn as a question on every surface and can be answered", async () => {
+    // A step pause carries the drawing hint key, null when the step has none (cinatra#5951).
     const a = await pause(await compiledSteps(rootFlow({ renderer: SELECTOR })), "Ready?", "ask_gate");
     expect(a.xRenderer).toBe(FALLBACK);
-    expect(a.schema).toEqual({ type: "object", "x-renderer": FALLBACK });
+    expect(a.schema).toEqual({ type: "object", "x-renderer": FALLBACK, "x-gate-drawing-hint": null });
     for (const surface of SURFACE_NAMES) await answerOn(surface, a);
   });
 
@@ -448,7 +449,7 @@ describe("a pause that is not a context ask is an ordinary question (cinatra#598
   it("a field inside a step's schema that names the selector is asked as the field it is", async () => {
     const schema = { type: "object", properties: { note: { type: "string", title: "Note", "x-renderer": SELECTOR } } };
     const a = await pause(await compiledSteps(rootFlow({ inputMessageSchema: schema })), "Say why.", "ask_gate");
-    expect(a.schema).toEqual(NOTE_SCHEMA);
+    expect(a.schema).toEqual({ ...NOTE_SCHEMA, "x-gate-drawing-hint": null });
     for (const surface of SURFACE_NAMES) {
       expect((await answerOn(surface, a, "because"))[1], surface).toMatchObject({ note: "because" });
     }
@@ -481,7 +482,7 @@ describe("a pause that is not a context ask is an ordinary question (cinatra#598
     bind([SELECTOR_BINDING, { id: other, kind: "send-confirmation", priority: 80, declaredBy: PACKAGE }]);
     const a = await pause(await compiledSteps(rootFlow({ renderer: other, inputMessageSchema: NOTE_SCHEMA })), "Ready?", "ask_gate");
     expect(a.xRenderer).toBe(other);
-    expect(a.schema).toEqual(NOTE_SCHEMA);
+    expect(a.schema).toEqual({ ...NOTE_SCHEMA, "x-gate-drawing-hint": null });
   });
 });
 

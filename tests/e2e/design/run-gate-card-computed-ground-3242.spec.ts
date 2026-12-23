@@ -4,6 +4,11 @@ import {
   LIFECYCLE_RESOLVE_PATH,
   lifecycleResolveAnswer,
 } from "../../../src/app/design-fixtures/conformance/lifecycle-resolve-fixture-data";
+import { openInPack } from "./pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const FIXTURE_PATH = "/design-fixtures/run-step-rail";
 const RUN_ID = "review-ground-3242";
