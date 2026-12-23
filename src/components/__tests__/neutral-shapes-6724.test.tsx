@@ -152,3 +152,19 @@ describe("cinatra#6724 follow-up: the lift, the chip name, the listing body and 
     expect(hostRule('[data-theme="retro"] [data-slot="installed-extension-card"]')).toContain("box-shadow: var(--tw-shadow);");
   });
 });
+
+describe("cinatra#6724 follow-up: the byline of the listing head", () => {
+  it("draws the neutral byline (5px gap, 1.2 line height, vendor 500), and retro.css keeps the retro byline", () => {
+    const market = read("packages/extensions/src/screens/marketplace-listing-card.tsx");
+    const installed = read("src/components/extensions/installed-extension-card.tsx");
+    for (const source of [market, installed]) {
+      expect(source).toContain("gap-[5px] overflow-hidden whitespace-nowrap text-xs leading-[1.2] text-current");
+    }
+    expect(market).not.toContain('className="font-semibold text-current');
+    expect(market.match(/className="font-medium text-current/g)?.length).toBe(2);
+    const byline = hostRule('[data-theme="retro"] [data-slot="extension-card-publisher"],\n[data-theme="retro"] [data-slot="installed-extension-byline"]');
+    expect(byline).toContain("gap: 6px;");
+    expect(byline).toContain("line-height: 1.25;");
+    expect(hostRule('[data-theme="retro"] [data-slot="extension-card-vendor-label"]')).toContain("font-weight: 600;");
+  });
+});

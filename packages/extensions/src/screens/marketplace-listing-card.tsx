@@ -148,7 +148,7 @@ function PublisherLine({ card }: { card: MarketplaceCardData }) {
       // and vendor label all inherit the banner's white (or archived-muted)
       // ground colour. `text-xs` is the app's sanctioned byline size
       // (named-token/standard-size gate).
-      className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs leading-tight text-current"
+      className="flex min-w-0 items-center gap-[5px] overflow-hidden whitespace-nowrap text-xs leading-[1.2] text-current"
     >
       <span className="shrink-0 text-current" aria-hidden="true">
         {extensionKindEmblem(card.kindSlug, "size-[13px]")}
@@ -162,7 +162,7 @@ function PublisherLine({ card }: { card: MarketplaceCardData }) {
             target="_blank"
             rel="noopener noreferrer"
             data-slot="extension-card-vendor-label"
-            className="font-semibold text-current hover:underline"
+            className="font-medium text-current hover:underline"
             title={vendorLabel}
           >
             {vendorLabel}
@@ -170,7 +170,7 @@ function PublisherLine({ card }: { card: MarketplaceCardData }) {
         ) : (
           <span
             data-slot="extension-card-vendor-label"
-            className="font-semibold text-current"
+            className="font-medium text-current"
             title={vendorLabel}
           >
             {vendorLabel}

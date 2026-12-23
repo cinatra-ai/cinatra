@@ -298,7 +298,7 @@ export function InstalledExtensionCard({
         byline={
           <div
             data-slot="installed-extension-byline"
-            className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs leading-tight text-current"
+            className="flex min-w-0 items-center gap-[5px] overflow-hidden whitespace-nowrap text-xs leading-[1.2] text-current"
           >
             {kindIcon && (
               <span aria-hidden className="inline-flex shrink-0 text-current">

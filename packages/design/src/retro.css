@@ -2560,3 +2560,16 @@
   border: 1px solid var(--line);
   box-shadow: var(--tw-shadow);
 }
+
+/* Listing byline: the retro byline has a 6px gap and a 1.25 line height, and
+   the retro vendor name has weight 600. The card files draw the neutral
+   byline (a 5px gap, a 1.2 line height, the vendor name at weight 500). */
+[data-theme="retro"] [data-slot="extension-card-publisher"],
+[data-theme="retro"] [data-slot="installed-extension-byline"] {
+  gap: 6px;
+  line-height: 1.25;
+}
+
+[data-theme="retro"] [data-slot="extension-card-vendor-label"] {
+  font-weight: 600;
+}
