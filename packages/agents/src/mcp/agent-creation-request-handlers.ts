@@ -1791,10 +1791,8 @@ async function untagProposalVersion(version: ProposalVersion): Promise<{ untagge
 
 export async function handleAgentCreationRequestWithdraw(req: PrimitiveReq): Promise<unknown> {
   const input = WithdrawInput.parse(req.input);
-  const userId = req.actor.userId;
-  if (!userId) throw new Error("authenticated user required");
-  const orgId = req.actor.orgId ?? req.actor.organizationId ?? null;
-  if (!orgId) throw new Error("active organization required");
+  const userId = actorUserIdOrThrow(req.actor);
+  const orgId = actorOrgIdOrThrow(req.actor as ActorEnvelope & { organizationId?: string });
 
   const cur = readAgentCreationRequestById(input.id, orgId);
   if (!cur) return { error: `agent_creation_request '${input.id}' not found`, code: "not_found" };

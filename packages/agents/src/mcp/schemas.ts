@@ -14,6 +14,26 @@ export type ToolMeta = {
   /** What the registration states about acting outward (cinatra#6423): `"none"`
    *  when the tool does not send, publish or write into an outside system. */
   outward?: "none";
+  /** The five markings of the MCP standard the registration declares as its
+   *  `annotations` (cinatra#6423). */
+  annotations?: {
+    title: string;
+    readOnlyHint: boolean;
+    destructiveHint: boolean;
+    idempotentHint: boolean;
+    openWorldHint: boolean;
+  };
+};
+
+/** The withdrawal ends the proposal for good (destructive); a repeated call
+ *  changes nothing. Named outside the table: the authz inventory reads every
+ *  object key inside it as a tool name. */
+const WITHDRAW_ANNOTATIONS = {
+  title: "Withdraw an agent proposal",
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: true,
+  openWorldHint: false,
 };
 
 export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
@@ -898,6 +918,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     inputSchema: z.object({ id: z.string().describe("agent_creation_request id.") }).strict(),
     // It writes only this instance's own request row and its own registry tag.
     outward: "none",
+    annotations: WITHDRAW_ANNOTATIONS,
   },
   "agent_creation_request_decide": {
     description:

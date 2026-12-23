@@ -136,6 +136,7 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
         description: meta.description,
         inputSchema: meta.inputSchema,
         ...(meta.outward !== undefined ? { outward: meta.outward } : {}),
+        ...(meta.annotations !== undefined ? { annotations: meta.annotations } : {}),
       },
       (async (input: unknown) => {
         // Bridge A2A actor context for authenticated actor threading.
