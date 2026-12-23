@@ -20,7 +20,7 @@
 // 1 when one was refused or did not become healthy. The others still start.
 
 import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -29,6 +29,11 @@ import { parseDocument } from "yaml";
 
 import { destDirForExtension, readDevExtensionsConfig } from "../packages/cli/src/cinatra-dev-extensions.mjs";
 import { parseDevServices } from "../packages/sdk-extensions/src/dev-services.ts";
+import {
+  COMPOSE_PROJECT_ENV_VAR,
+  composeDefaultProjectName,
+  readEnvFileValue,
+} from "./lib/dev-preflight.mjs";
 
 /** How long one file's services may take to become healthy, after their images are there. */
 export const WAIT_TIMEOUT_SECONDS = 600;
@@ -36,6 +41,10 @@ export const WAIT_TIMEOUT_SECONDS = 600;
 const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 /** A list, or a single value as a list of one; nothing as an empty list. */
 const asList = (v) => (v === undefined || v === null ? [] : Array.isArray(v) ? v : [v]);
+/**
+ * Whether a value holds a variable of Compose. The checked fields take none, not
+ * even one with a safe default: the environment decides what Docker reads.
+ */
 const hasVariable = (v) => typeof v === "string" && v.includes("$");
 
 /**
@@ -84,21 +93,25 @@ function hostPathIssue(folder, source, from = folder) {
 
 function volumeIssue(folder, entry) {
   if (typeof entry === "string") {
+    if (hasVariable(entry)) return `is written with a variable (${entry}); write it out`;
     if (/^[A-Za-z]:[\\/]/.test(entry)) return hostPathIssue(folder, entry);
     // `source:target[:mode]`; one part alone is an anonymous volume.
     const [source, target] = entry.split(":");
-    if (hasVariable(source)) return `takes its source from a variable (${entry}); write the source`;
     return target !== undefined && /^[.~]|[\\/]/.test(source) ? hostPathIssue(folder, source) : null;
   }
   if (!isObj(entry)) return "is neither a string nor a mapping";
-  if (hasVariable(entry.type)) return "takes its type from a variable";
+  if (Object.values(entry).some(hasVariable)) return `is written with a variable (${JSON.stringify(entry)}); write it out`;
   if (entry.type === "npipe") return "mounts a named pipe of the host";
-  if (entry.type === "bind" || (typeof entry.source === "string" && /^[.~]|[\\/$]/.test(entry.source))) {
+  if (entry.type === "bind" || (typeof entry.source === "string" && /^[.~]|[\\/]/.test(entry.source))) {
     return hostPathIssue(folder, entry.source);
   }
   return null;
 }
 
+/**
+ * The address must be written out. A variable after it is safe: Compose refuses
+ * a value that brings an address of its own ("invalid IP address").
+ */
 function portIssue(entry) {
   const loopback = isObj(entry)
     ? entry.host_ip === "127.0.0.1" || entry.host_ip === "::1"
@@ -108,38 +121,54 @@ function portIssue(entry) {
   return `publishes the port ${shown} beyond this machine; write it as "127.0.0.1:<host port>:<container port>"`;
 }
 
+/** A context Docker fetches itself: a URL, `git@host:path`, or its short form `github.com/owner/repo`. */
+const isRemoteContext = (v) => typeof v === "string" && (/[:@]/.test(v) || v.startsWith("github.com/"));
+
+function contextIssue(folder, source) {
+  if (isRemoteContext(source) && !hasVariable(source)) return `is not a folder beside the compose file (${source})`;
+  return hostPathIssue(folder, source);
+}
+
 function buildIssues(folder, build) {
   const spec = typeof build === "string" ? { context: build } : build;
   if (!isObj(spec)) return ["has a build section that is neither a string nor a mapping"];
   const issues = [];
-  const isRemote = (v) => typeof v === "string" && (/^[a-z][a-z0-9+.-]+:/i.test(v) || v.startsWith("git@"));
   const context = spec.context ?? ".";
-  const extra = isObj(spec.additional_contexts)
-    ? Object.values(spec.additional_contexts)
-    : asList(spec.additional_contexts).map((e) => String(e).slice(String(e).indexOf("=") + 1));
+  // `name: source` or `name=source`. An image or another service of the file is no folder.
+  const extra = (
+    isObj(spec.additional_contexts)
+      ? Object.values(spec.additional_contexts)
+      : asList(spec.additional_contexts).map((e) => String(e).slice(String(e).indexOf("=") + 1))
+  ).filter((source) => hasVariable(source) || !/^(docker-image:\/\/|service:)/.test(source));
   for (const source of [context, ...extra]) {
-    const issue = isRemote(source) ? null : hostPathIssue(folder, source);
+    const issue = contextIssue(folder, source);
     if (issue) issues.push(`has a build context that ${issue}`);
   }
-  if (spec.dockerfile !== undefined && !isRemote(context) && issues.length === 0) {
+  if (spec.dockerfile !== undefined && issues.length === 0) {
     const issue = hostPathIssue(folder, spec.dockerfile, path.resolve(folder, context));
     if (issue) issues.push(`has a Dockerfile path that ${issue}`);
   }
-  if (spec.network === "host") issues.push("builds on the network of the host");
+  if (joinsHost(spec.network)) issues.push(`builds on the network \`${spec.network}\``);
+  for (const key of ["entitlements", "ssh"]) {
+    if (isSet(spec[key])) issues.push(`asks for host access with \`build.${key}\``);
+  }
   return issues;
 }
 
-/**
- * An env file may be chosen by a variable, so that a developer can point it
- * elsewhere, but its default must lie inside the folder: an entry such as
- * `../../.env.local` would hand the application's own secrets to the service.
- */
-function envFileIssue(folder, entry) {
-  const raw = isObj(entry) ? entry.path : entry;
-  const chosen = typeof raw === "string" ? /^\$\{[A-Za-z_]\w*:?-([^${}]*)\}$/.exec(raw) : null;
-  const issue = hostPathIssue(folder, chosen ? chosen[1] : raw);
-  return issue ? `has an env file that ${issue}` : null;
+/** Whether a file whose content goes into the container comes from elsewhere. */
+function contentFileIssue(folder, entry) {
+  const issue = hostPathIssue(folder, isObj(entry) ? entry.path : entry);
+  return issue ? `that ${issue}` : null;
 }
+
+const isSet = (v) => v !== false && (isObj(v) ? Object.keys(v).length > 0 : asList(v).length > 0);
+
+/**
+ * Whether a network or namespace value reaches the host: `host` itself, a
+ * container that is not of this file (its namespaces and mounts are unknown),
+ * or a variable, which can say either.
+ */
+const joinsHost = (v) => hasVariable(v) || (typeof v === "string" && /^\s*(host\s*$|container:)/i.test(v));
 
 /** `privileged` anywhere in a service: the service itself, its build, its hooks. */
 function asksPrivileged(node) {
@@ -156,10 +185,10 @@ function serviceIssues(folder, service) {
   if ("extends" in service) issues.push("uses `extends`; write the service out, or share values with a YAML anchor");
   if (asksPrivileged(service)) issues.push("asks for `privileged`");
   for (const key of ["network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup"]) {
-    if (service[key] === "host" || hasVariable(service[key])) issues.push(`uses \`${key}: ${service[key]}\``);
+    if (joinsHost(service[key])) issues.push(`uses \`${key}: ${service[key]}\``);
   }
-  for (const key of ["cap_add", "devices"]) {
-    if (asList(service[key]).length > 0) issues.push(`asks for host access with \`${key}\``);
+  for (const key of ["cap_add", "devices", "device_cgroup_rules", "volumes_from"]) {
+    if (isSet(service[key])) issues.push(`asks for host access with \`${key}\``);
   }
   if (service.use_api_socket !== undefined && service.use_api_socket !== false) {
     issues.push("uses the Docker socket (`use_api_socket`)");
@@ -170,7 +199,12 @@ function serviceIssues(folder, service) {
     const issue = volumeIssue(folder, entry);
     if (issue) issues.push(`has a mount that ${issue}`);
   }
-  for (const entry of asList(service.env_file)) issues.push(envFileIssue(folder, entry));
+  for (const [key, label] of [["env_file", "an env file"], ["label_file", "a label file"]]) {
+    for (const entry of asList(service[key])) {
+      const issue = contentFileIssue(folder, entry);
+      if (issue) issues.push(`has ${label} ${issue}`);
+    }
+  }
   if (service.build !== undefined) issues.push(...buildIssues(folder, service.build));
   return issues.filter(Boolean);
 }
@@ -210,9 +244,16 @@ export function composeIssues(text, folder) {
     if (isObj(spec?.driver_opts) && "device" in spec.driver_opts) {
       issues.push(`volume "${volume}" names a device or folder of the host (\`driver_opts.device\`)`);
     }
+    if ((spec?.driver ?? "local") !== "local") issues.push(`volume "${volume}" uses the driver ${spec.driver}; only \`local\``);
+    if (isSet(spec?.external)) issues.push(`volume "${volume}" is \`external\`: what it mounts is unknown`);
+    if (hasVariable(spec?.name)) issues.push(`volume "${volume}" takes its name from a variable`);
   }
   for (const [network, spec] of entriesOf("networks")) {
-    if (spec?.driver === "host" || spec?.name === "host") issues.push(`network "${network}" is the network of the host`);
+    // `external: { name }` is the older spelling of a name.
+    if ([spec?.name, spec?.external?.name].some(joinsHost)) {
+      issues.push(`network "${network}" is the network of the host or takes its name from a variable`);
+    }
+    if ((spec?.driver ?? "bridge") !== "bridge") issues.push(`network "${network}" uses the driver ${spec.driver}; only \`bridge\``);
   }
   for (const section of ["secrets", "configs"]) {
     for (const [entry, spec] of entriesOf(section)) {
@@ -224,13 +265,32 @@ export function composeIssues(text, folder) {
 }
 
 /**
+ * Every project name the application's own stack can have, whether or not this
+ * shell exports one: the variable, the two files it is written in, the name
+ * Compose derives from the checkout's folder, and a `name:` in core's files.
+ */
+export function coreProjectNames(repoRoot, env = process.env) {
+  const names = [
+    env[COMPOSE_PROJECT_ENV_VAR],
+    ...[".env.local", ".env"].map((file) => readEnvFileValue(path.join(repoRoot, file), COMPOSE_PROJECT_ENV_VAR)),
+    composeDefaultProjectName(repoRoot),
+    composeDefaultProjectName(realpathSync(repoRoot)),
+  ];
+  for (const file of readdirSync(repoRoot)) {
+    if (!/^docker-compose.*\.ya?ml$/.test(file)) continue;
+    names.push(/^name:\s*["']?([a-z0-9_-]+)/m.exec(readFileSync(path.join(repoRoot, file), "utf8"))?.[1]);
+  }
+  return new Set(names.filter(Boolean));
+}
+
+/**
  * Read the declarations of every cloned extension: `{ packageName, file,
  * project }` for a file that may start, `{ packageName, problems }` for one
  * that is refused. An extension that declares nothing is not listed.
  */
-export function readDeclaredDevServices(repoRoot, coreProject = "") {
+export function readDeclaredDevServices(repoRoot, env = process.env) {
   const config = readDevExtensionsConfig(repoRoot) ?? {};
-  const projects = new Map(coreProject ? [[coreProject, "the application itself"]] : []);
+  const projects = new Map([...coreProjectNames(repoRoot, env)].map((name) => [name, "the application itself"]));
   const out = [];
   for (const packageName of Object.keys(config).sort()) {
     const refuse = (...problems) => out.push({ packageName, problems });
@@ -282,13 +342,13 @@ export function upArgs({ project, file }) {
 /** Start every accepted file, one after the other. Returns the exit code. */
 export function startDeclaredDevServices({
   repoRoot,
-  coreProject = process.env.COMPOSE_PROJECT_NAME ?? "",
+  env = process.env,
   // In the file's own folder, so that Compose never reads the application's `.env`.
   run = (args, cwd) => spawnSync("docker", args, { cwd, stdio: "inherit" }).status,
   log = console.log,
   logError = console.error,
 }) {
-  const declared = readDeclaredDevServices(repoRoot, coreProject);
+  const declared = readDeclaredDevServices(repoRoot, env);
   if (declared.length === 0) {
     log("[dev-services] No connector declares development services.");
     return 0;

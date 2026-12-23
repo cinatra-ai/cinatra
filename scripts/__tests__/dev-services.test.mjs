@@ -40,7 +40,7 @@ services:
       - "127.0.0.1:\${ACME_PORT:-3999}:80"
       - { target: 81, published: "3998", host_ip: 127.0.0.1 }
     env_file:
-      - path: \${ACME_ENV_FILE:-./.env.web}
+      - path: ./.env.web
         required: false
     extra_hosts: ["host.docker.internal:host-gateway"]
 volumes:
@@ -49,6 +49,12 @@ networks:
   demo:
     driver: bridge
 `;
+
+/** Write a file at the root of the checkout and return `result`. */
+function write(file, text, result) {
+  writeFileSync(path.join(root, file), text);
+  return result;
+}
 
 /** A checkout with one folder per extension: `{ slug: { cinatra, files } }`. */
 function checkout(extensions) {
@@ -69,7 +75,7 @@ function start(options = {}) {
   const lines = [];
   const code = startDeclaredDevServices({
     repoRoot: root,
-    coreProject: "core",
+    env: { COMPOSE_PROJECT_NAME: "core" },
     run: (args, cwd) => {
       runs.push({ args, cwd });
       return options.status ?? 0;
@@ -151,7 +157,18 @@ describe("starting what the cloned connectors declare", () => {
     const [first, second] = readDeclaredDevServices(root);
     expect(first.project).toBe("same");
     expect(second.problems.join("\n")).toMatch(/project name "same" is already used by @acme\/a-connector/);
-    expect(readDeclaredDevServices(root, "same")[0].problems.join("\n")).toMatch(/already used by the application/);
+  });
+
+  it.each([
+    ["the exported variable", { COMPOSE_PROJECT_NAME: "app-stack" }, () => "app-stack"],
+    ["the checkout's folder, when nothing is exported", {}, () => path.basename(root).toLowerCase()],
+    [".env.local", {}, () => write(".env.local", "COMPOSE_PROJECT_NAME=lane-stack\n", "lane-stack")],
+    [".env", {}, () => write(".env", "COMPOSE_PROJECT_NAME=dot-stack\n", "dot-stack")],
+    ["one of core's compose files", {}, () => write("docker-compose.extra.yml", "name: extra-stack\n", "extra-stack")],
+  ])("refuses the project name the application has from %s", (_label, env, nameOf) => {
+    const name = nameOf();
+    checkout({ "a-connector": { cinatra: { kind: "connector", devServices: FILE }, files: { [FILE]: compose(name) } } });
+    expect(readDeclaredDevServices(root, env)[0].problems?.join("\n")).toMatch(/already used by the application itself/);
   });
 });
 
@@ -176,6 +193,14 @@ describe("the check of a compose file", () => {
       /names a device or folder of the host/,
     ],
     ["the host's network by name", `${service([])}networks:\n  n: { external: true, name: host }\n`, /network of the host/],
+    ["the host's network by the older spelling", `${service([])}networks:\n  n: { external: { name: host } }\n`, /network of the host/],
+    ["a network name by variable", `${service([])}networks:\n  n: { external: true, name: "\${N:-demo}" }\n`, /name from a variable/],
+    ["a network driver by variable", `${service([])}networks:\n  n: { driver: "\${D:-bridge}" }\n`, /uses the driver/],
+    ["a network on the machine's own network", `${service([])}networks:\n  n: { driver: macvlan }\n`, /uses the driver macvlan/],
+    ["an external volume", `${service([])}volumes:\n  v: { external: true }\n`, /`external`/],
+    ["a volume name by variable", `${service([])}volumes:\n  v: { name: "\${V:-demo}" }\n`, /name from a variable/],
+    ["a volume driver", `${service([])}volumes:\n  v: { driver: "\${D:-local}" }\n`, /uses the driver/],
+    ["a config by variable", `${service([])}configs:\n  c: { file: "\${C:-./c.conf}" }\n`, /configs entry "c" takes its host path from a variable/],
     ["a secret from outside", `${service([])}secrets:\n  k: { file: ../../.env.local }\n`, /secrets entry "k" uses a host path outside/],
   ])("refuses %s", (_label, text, reason) => {
     expect(issuesOf(text)).toMatch(reason);
@@ -197,12 +222,32 @@ describe("the check of a compose file", () => {
     ["an absolute mount", ["volumes: [/etc:/x:ro]"], /outside the compose file's folder \(\/etc\)/],
     ["a mount of the parent folder", ["volumes: ['../:/x']"], /outside the compose file's folder/],
     ["a mount of the home folder", ["volumes: ['~/.ssh:/x']"], /outside the compose file's folder/],
-    ["a mount by variable", ['volumes: ["${HOME:-./x}:/x"]'], /from a variable/],
+    ["a mount by variable", ['volumes: ["${HOME:-./x}:/x"]'], /mount that is written with a variable/],
+    ["a mount target by variable", ['volumes: ["data:${T:-/x}"]'], /mount that is written with a variable/],
+    ["a long mount by variable", ['volumes: [{ type: "${T:-volume}", source: data, target: /x }]'], /mount that is written with a variable/],
+    ["the mounts of a container", ["volumes_from: ['container:other']"], /`volumes_from`/],
+    ["the mounts of a container through a merge key", ["<<: { volumes_from: [other] }"], /`volumes_from`/],
+    ["the network of a container", ["network_mode: container:other"], /uses `network_mode: container:other`/],
+    ["device rules", ["device_cgroup_rules: ['c 1:3 mr']"], /`device_cgroup_rules`/],
     ["a long mount from outside", ["volumes: [{ type: bind, source: /etc, target: /x }]"], /outside the compose file's folder/],
     ["a build context from outside", ["build: ../.."], /build context that uses a host path outside/],
+    ["a build context by variable", ['build: "${B:-./web}"'], /build context that takes its host path from a variable/],
+    ["a build context by URL", ["build: https://example.test/web.git"], /build context that is not a folder/],
+    ["a build context over ssh", ["build: { context: 'git@example.test:acme/web.git' }"], /build context that is not a folder/],
+    ["a build context in the short Git form", ["build: github.com/acme/web"], /build context that is not a folder/],
+    ["a further context by URL", ["build: { additional_contexts: { src: 'https://example.test/web.git' } }"], /build context that is not a folder/],
+    ["a further context from outside", ["build: { additional_contexts: ['src=../..'] }"], /build context that uses a host path outside/],
+    ["a build on the host's network", ["build: { context: ., network: host }"], /builds on the network `host`/],
+    ["a build on the host's network in capitals", ["build: { context: ., network: ' HOST ' }"], /builds on the network/],
+    ["a build network by variable", ['build: { context: ., network: "${N:-default}" }'], /builds on the network/],
+    ["a build with host entitlements", ["build: { context: ., entitlements: [network.host] }"], /`build.entitlements`/],
+    ["a build with the ssh agent", ["build: { context: ., ssh: [default] }"], /`build.ssh`/],
+    ["a Dockerfile by variable", ['build: { context: ., dockerfile: "${D:-Dockerfile}" }'], /Dockerfile path that takes its host path from a variable/],
     ["a Dockerfile from outside", ["build: { context: ., dockerfile: ../Dockerfile }"], /Dockerfile path that uses a host path outside/],
     ["an env file from outside", ["env_file: ../../../.env.local"], /env file that uses a host path outside/],
-    ["an env file with an outside default", ['env_file: "${F:-../../.env.local}"'], /env file that uses a host path outside/],
+    ["an env file by variable with a safe default", ['env_file: "${F:-./local.env}"'], /env file that takes its host path from a variable/],
+    ["a long env file by variable", ['env_file: [{ path: "${F:-./local.env}", required: false }]'], /env file that takes its host path from a variable/],
+    ["a label file from outside", ["label_file: ../labels"], /label file that uses a host path outside/],
   ])("refuses a service with %s", (_label, lines, reason) => {
     expect(issuesOf(service(lines))).toMatch(reason);
   });
@@ -218,6 +263,10 @@ describe("the check of a compose file", () => {
     ["{ target: 80, published: 8080, host_ip: 0.0.0.0 }"],
   ])("refuses the port %s", (port) => {
     expect(issuesOf(service([`ports: [${port}]`]))).toMatch(/service "s" publishes the port .* beyond this machine/);
+  });
+
+  it("accepts another image or service of the file as a further build context", () => {
+    expect(issuesOf(service(["build: { context: ., additional_contexts: { a: 'docker-image://demo:1', b: 'service:s' } }"]))).toBe("");
   });
 
   it("sees a port and a mount that arrive through a merge key", () => {
@@ -247,8 +296,11 @@ describe("scripts/setup.sh", () => {
   const at = setup.search(/^ *node .*scripts\/dev-services\.mjs/m);
 
   it("starts the declared services after the clone and the install, on a demo install only", () => {
-    expect(at).toBeGreaterThan(setup.indexOf("node scripts/ci/sync-dev-extensions.mjs --pinned"));
-    expect(at).toBeGreaterThan(setup.indexOf("\npnpm install\n"));
+    const clone = setup.indexOf("node scripts/ci/sync-dev-extensions.mjs --pinned");
+    const install = setup.indexOf("\npnpm install\n");
+    expect(clone).toBeGreaterThan(-1);
+    expect(install).toBeGreaterThan(clone);
+    expect(at).toBeGreaterThan(install);
     expect(at).toBeLessThan(setup.indexOf("pnpm setup:dev 2>&1"));
     const guard = setup.slice(setup.lastIndexOf("\nif ", at), at);
     expect(guard).toContain('if [ "$DEMO" = "1" ] && [ "$RESOLVED_MODE" != "production" ]; then');

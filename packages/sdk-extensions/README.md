@@ -309,12 +309,17 @@ The path is refused when it is not a string, is absolute, leaves the package or
 does not name a `.yml` or `.yaml` file ([`src/dev-services.ts`](src/dev-services.ts)).
 The compose file ([`scripts/dev-services.mjs`](../../scripts/dev-services.mjs)):
 
-- has a top-level `name:` that no other connector uses: its compose project;
-- publishes ports on the loopback interface only (`"127.0.0.1:3999:80"`);
-- takes mounts, build contexts, env files and secrets from its own folder only,
-  and never the Docker socket;
-- does not use `include`, `extends`, `privileged`, `network_mode: host` or
-  another host namespace, `cap_add`, `devices` or `provider`.
+- has a top-level `name:`, its compose project, that neither another connector
+  nor the application's own stack uses;
+- publishes ports on the loopback interface only (`"127.0.0.1:3999:80"`; the
+  address is written out, the port may be a variable);
+- takes mounts, build contexts, Dockerfiles, env files, label files, secrets and
+  configs from its own folder only, and never the Docker socket;
+- writes those paths, and the names and modes of networks and volumes, without a
+  variable, also not one with a safe default;
+- does not use `include`, `extends`, `volumes_from`, `privileged`, `provider`,
+  the network or another namespace of the host or of a foreign container,
+  `cap_add`, `devices`, or external volumes.
 
 A refused file is named with its reasons and not started; the setup goes on.
 Development only: no loader, install or production deployment reads the field.
