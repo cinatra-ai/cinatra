@@ -51,14 +51,45 @@ type JobSystemRuntimeSlot = {
   ) => T | Promise<T>;
 };
 
+// cinatra#6459: the agent run a job was queued from, as the jobs port recorded
+// it at enqueue (`__agentRun`, host-attached; a package cannot set the key):
+// the run, its organisation, and the person's decision of the run's visit that
+// was current when the job was queued (null: none). The MCP boundary reads it
+// from the worker frame: an outward call of such a job is admitted only on that
+// decision (`mcp-boundary.ts`).
+export type PackageJobAgentRun = Readonly<{ runId: string; orgId: string; publishDecisionId: string | null }>;
+type PackageJobWorkerStore = { jobName: string; agentRun?: PackageJobAgentRun };
+
 // Marks the run of a package job worker. A job queued from inside it is no
 // person's action (owner decision 1371 A); the jobs port
 // (`extension-host-context.ts`) reads this frame by its key and refuses. One
 // instance per process (globalThis), so every module copy reads the same frame.
 const PACKAGE_JOB_WORKER_FRAME_KEY = Symbol.for("@cinatra-ai/host:package-job-worker-frame");
-function packageJobWorkerFrame(): AsyncLocalStorage<{ jobName: string }> {
-  const holder = globalThis as unknown as Record<symbol, AsyncLocalStorage<{ jobName: string }> | undefined>;
-  return (holder[PACKAGE_JOB_WORKER_FRAME_KEY] ??= new AsyncLocalStorage<{ jobName: string }>());
+function packageJobWorkerFrame(): AsyncLocalStorage<PackageJobWorkerStore> {
+  const holder = globalThis as unknown as Record<symbol, AsyncLocalStorage<PackageJobWorkerStore> | undefined>;
+  return (holder[PACKAGE_JOB_WORKER_FRAME_KEY] ??= new AsyncLocalStorage<PackageJobWorkerStore>());
+}
+
+// The run store's reading of an id (`publish-decision-store.ts` requireText): a
+// string with a non-blank character, at most 256 characters long.
+const RECORDED_ID_MAX_LENGTH = 256;
+function isRecordedId(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= RECORDED_ID_MAX_LENGTH;
+}
+
+/** The job's recorded agent run, or undefined when it was not queued from a run;
+ * refuses a record that is present but not well formed, or not of the person's
+ * organisation (fail closed: never read as "not from a run"). */
+function readJobAgentRun(name: string, value: unknown, actor: ActorContext): PackageJobAgentRun | undefined {
+  if (value === undefined) return undefined;
+  const v = value as Record<string, unknown> | null;
+  const ok = v !== null && typeof v === "object" && !Array.isArray(v) &&
+    isRecordedId(v.runId) &&
+    typeof v.orgId === "string" && v.orgId.length > 0 && v.orgId === actor.organizationId &&
+    (v.publishDecisionId === null || isRecordedId(v.publishDecisionId));
+  if (!ok) refusePackageJob(name, "its record of the agent run it was queued from is not readable.");
+  return Object.freeze({ runId: v.runId as string, orgId: v.orgId as string,
+    publishDecisionId: v.publishDecisionId as string | null });
 }
 
 function refusePackageJob(name: string, reason: string): never {
@@ -66,13 +97,14 @@ function refusePackageJob(name: string, reason: string): never {
 }
 
 export async function dispatchPackageJob(job: Job, jobId: string): Promise<void> {
-  const { __actorContext: actor, ...payload } = (job.data ?? {}) as { __actorContext?: ActorContext } & Record<
-    string,
-    unknown
-  >;
+  const { __actorContext: actor, __agentRun: agentRunValue, ...payload } = (job.data ?? {}) as {
+    __actorContext?: ActorContext;
+    __agentRun?: unknown;
+  } & Record<string, unknown>;
   if (!actor || actor.principalType !== "HumanUser" || !actor.principalId) {
     refusePackageJob(job.name, "no person queued it (a package job runs only as the person who queued it).");
   }
+  const agentRun = readJobAgentRun(job.name, agentRunValue, actor);
   const workers = (globalThis as unknown as Record<symbol, PackageJobWorkerSlot | undefined>)[
     Symbol.for("@cinatra-ai/host:extension-job-workers")
   ];
@@ -95,7 +127,7 @@ export async function dispatchPackageJob(job: Job, jobId: string): Promise<void>
     .__cinatraJobSystemRuntime;
   const run = () => worker.handler(payload);
   return withActorContext(live, () =>
-    packageJobWorkerFrame().run({ jobName: job.name }, () =>
+    packageJobWorkerFrame().run({ jobName: job.name, ...(agentRun ? { agentRun } : {}) }, () =>
       rt ? rt.runWithJobFrame({ jobName: job.name, jobId, authority: PACKAGE_JOB_AUTHORITY, payload }, run) : run(),
     ),
   );

@@ -1281,6 +1281,13 @@ function extensionJobPayload(packageName: string, payload: unknown): Record<stri
         `the host attaches the job's actor.`,
     );
   }
+  // cinatra#6459: the agent run a job was queued from is recorded by the host only.
+  if (Object.prototype.hasOwnProperty.call(data, "__agentRun")) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue payload key "__agentRun" is not allowed — ` +
+        `the host records the agent run a job was queued from.`,
+    );
+  }
   return data as Record<string, unknown>;
 }
 
@@ -1358,6 +1365,19 @@ async function extensionJobFullName(
   return `${packageName}/${jobName}`;
 }
 
+/** cinatra#6459: the agent run of the current request frame, as a queued job
+ * records it, or null off a run frame. The decision is the one the run's
+ * runtime verified for the current visit (`verifiedPublishDecisionId`). */
+function packageJobAgentRunAtEnqueue(): { runId: string; orgId: string; publishDecisionId: string | null } | null {
+  const frame = mcpRequestContextStorage.getStore();
+  if (!frame || typeof frame !== "object") return null;
+  const runId = ownString(frame, "runId");
+  if (!runId) return null;
+  const orgId = ownString(frame, "orgId");
+  if (!orgId) throw new Error("[ExtensionHostContext] ctx.jobs.enqueue: the agent run's frame names no organisation.");
+  return { runId, orgId, publishDecisionId: ownString(frame, "verifiedPublishDecisionId") ?? null };
+}
+
 function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
   return {
     enqueue: async (jobName, payload, opts) => {
@@ -1380,9 +1400,15 @@ function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
       const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
       const { corePackageQueueRule } = await import("@/lib/background-jobs-registry");
       const fullName = await extensionJobFullName(packageName, jobName, data, corePackageQueueRule);
+      // cinatra#6459 (maintainer decision of 2026-12-22): a package job queued
+      // during an agent run runs later, outside the run. It carries the run and
+      // the person's decision of the run's visit (null: none), so the MCP
+      // boundary admits the job's outward calls only on that decision.
+      const agentRun = packageJobAgentRunAtEnqueue();
+      const queued = agentRun && fullName.startsWith(`${packageName}/`) ? { ...data, __agentRun: agentRun } : data;
       const id = await enqueueBackgroundJob(
         fullName as Parameters<typeof enqueueBackgroundJob>[0],
-        data,
+        queued,
         options as Parameters<typeof enqueueBackgroundJob>[2],
       );
       return { id };
@@ -1969,7 +1995,7 @@ import type { ActionJson } from "@cinatra-ai/sdk-extensions";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { assertPassthroughStepTool, assertRunStepToolAllowed, consumeRunActionDecision, readBoundRunActionValues,
-  readCurrentRunStepToolPolicy, readReviewedStepArguments,
+  readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments,
   RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, type PlannedOutwardDeclaration,
@@ -2445,6 +2471,28 @@ export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction):
   } catch (err) {
     if (runActionRefusalClassCode(err)) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
+  }
+}
+
+/**
+ * cinatra#6459: an outward call made by a package job that was queued from an agent run is admitted only on the
+ * person's decision the job carries: the decision of the run's visit when the job was queued, still of the run's
+ * current attempt, of the job's organisation, and released by a person. Throws `job_decision_missing` when the job
+ * carries none, `job_decision_not_released` when the decision is not such a decision, and
+ * `action_person_decision_unavailable` when it cannot be read.
+ */
+export async function assertJobCarriedDecision(agentRun: {
+  runId: string; orgId: string; publishDecisionId: string | null;
+}): Promise<void> {
+  if (!agentRun.publishDecisionId) throw new OutwardActionRefusal("job_decision_missing");
+  let row: Awaited<ReturnType<typeof readDecisionOfRun>>;
+  try {
+    row = await readDecisionOfRun(agentRun.runId, agentRun.publishDecisionId);
+  } catch {
+    throw new OutwardActionRefusal("action_person_decision_unavailable");
+  }
+  if (!row || row.status !== "released" || row.orgId !== agentRun.orgId || !row.decidedBy) {
+    throw new OutwardActionRefusal("job_decision_not_released");
   }
 }
 
