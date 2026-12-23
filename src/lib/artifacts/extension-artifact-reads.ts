@@ -48,6 +48,7 @@ import { withAttribution, type ExtensionToolAttribution } from "@/lib/extension-
 import {
   ArtifactContentRefusal,
   EXTENSION_ARTIFACT_CONTENT_MAX_BYTES,
+  isExtensionArtifactTextMime,
   readArtifactRepresentationText,
   type ExtensionArtifactContent,
 } from "./artifact-representation-text";
@@ -496,4 +497,197 @@ export async function extensionArtifactContentsRead(
     }
   }
   return { contents };
+}
+
+/** One template of an admitted artifact package, as the template read answers it. */
+export type ExtensionArtifactTemplateEntry = {
+  /** The artifact package that ships the template. */
+  package: string;
+  id: string;
+  mimeType: string;
+  default: boolean;
+  /** The template file's text; `null` with a `reason` when it is not read. */
+  text: string | null;
+  reason?:
+    | "not-accepted"
+    | "not-text"
+    | "outside-package"
+    | "too-large"
+    | "unreadable"
+    | "total-cap";
+};
+
+/** The reads the template list makes; injectable for tests. */
+export type ExtensionArtifactTemplateReads = {
+  readEntries?: (packageName: string) => Promise<{
+    packDir: string;
+    templates: { id: string; mimeType: string; path: string; default: boolean; accepted: boolean }[];
+  } | null>;
+  /** The canonical path (symbolic links resolved); throws when it does not exist. */
+  realpath?: (p: string) => Promise<string>;
+  stat?: (p: string) => Promise<{ size: number; isFile: boolean }>;
+  /** At most `maxBytes` bytes from the start of the file. */
+  readBounded?: (p: string, maxBytes: number) => Promise<Buffer>;
+};
+
+async function defaultReadBounded(p: string, maxBytes: number): Promise<Buffer> {
+  const { open } = await import("node:fs/promises");
+  const handle = await open(p, "r");
+  try {
+    const buffer = Buffer.alloc(maxBytes);
+    let filled = 0;
+    while (filled < maxBytes) {
+      const { bytesRead } = await handle.read(buffer, filled, maxBytes - filled, filled);
+      if (bytesRead === 0) break;
+      filled += bytesRead;
+    }
+    return buffer.subarray(0, filled);
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * THE TEMPLATES OF THE ADMITTED ARTIFACT PACKAGES (cinatra#6285): the
+ * `form: "file"` templates each artifact package the caller declares as a
+ * dependency ships and names in its manifest (`cinatra.artifact.templates`),
+ * with each file's text. Read-only: it reads the installed package's own files
+ * and writes nothing. The package set is the admission's; core names no
+ * package. A template's mime must be one the package accepts and a text form.
+ * Its path is written relative to the package (`./templates/x.json`); an
+ * absolute path or a `..` segment is refused, and the file's CANONICAL path
+ * (symbolic links resolved) must lie inside the package's canonical folder.
+ * The size is read before the file: a file over the content cap is not read,
+ * no file is read once the batch cap would be passed, and a read never takes
+ * more than the cap. A template that is not read is answered with its reason,
+ * never dropped.
+ */
+export async function extensionArtifactTemplatesList(
+  ctx: ExtensionArtifactReadContext,
+  reads: ExtensionArtifactTemplateReads = {},
+): Promise<{ templates: ExtensionArtifactTemplateEntry[] }> {
+  const audit = withAttribution(ctx.audit ?? defaultAudit, ctx.attribution);
+  const base = auditBase({ ...ctx, operation: "artifacts_list" });
+  const path = await import("node:path");
+  const fsp = await import("node:fs/promises");
+  const readEntries =
+    reads.readEntries ??
+    (async (packageName: string) =>
+      (await import("./resolve-bound-artifact-type")).readInstalledPackFileTemplateEntries(
+        packageName,
+      ));
+  const realpath = reads.realpath ?? ((p: string) => fsp.realpath(p));
+  const stat =
+    reads.stat ??
+    (async (p: string) => {
+      const s = await fsp.stat(p);
+      return { size: s.size, isFile: s.isFile() };
+    });
+  const readBounded = reads.readBounded ?? defaultReadBounded;
+  const inside = (root: string, target: string): boolean => {
+    const rel = path.relative(root, target);
+    return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  };
+  const templates: ExtensionArtifactTemplateEntry[] = [];
+  let spent = 0;
+  for (const packageName of ctx.admission.admittedPackages) {
+    const entries = await readEntries(packageName);
+    if (!entries) continue;
+    let realPackDir: string | null = null;
+    try {
+      realPackDir = await realpath(entries.packDir);
+    } catch {
+      realPackDir = null;
+    }
+    for (const t of entries.templates) {
+      const entry = { package: packageName, id: t.id, mimeType: t.mimeType, default: t.default };
+      const refuse = (reason: NonNullable<ExtensionArtifactTemplateEntry["reason"]>) =>
+        templates.push({ ...entry, text: null, reason });
+      if (!t.accepted) {
+        refuse("not-accepted");
+        continue;
+      }
+      // Written relative to the package: no absolute path, no backslash, no
+      // ".." segment, as written; resolved, it still lies inside the package.
+      const written = t.path;
+      const resolved = path.resolve(entries.packDir, written);
+      if (
+        path.isAbsolute(written) ||
+        written.includes("\\") ||
+        written.split("/").includes("..") ||
+        !inside(entries.packDir, resolved)
+      ) {
+        refuse("outside-package");
+        continue;
+      }
+      if (!isExtensionArtifactTextMime(t.mimeType)) {
+        refuse("not-text");
+        continue;
+      }
+      if (realPackDir === null) {
+        refuse("unreadable");
+        continue;
+      }
+      // The canonical file: a symbolic link out of the package is refused.
+      let realFile: string;
+      try {
+        realFile = await realpath(resolved);
+      } catch {
+        refuse("unreadable");
+        continue;
+      }
+      if (!inside(realPackDir, realFile)) {
+        refuse("outside-package");
+        continue;
+      }
+      let size: number;
+      try {
+        const s = await stat(realFile);
+        if (!s.isFile) {
+          refuse("unreadable");
+          continue;
+        }
+        size = s.size;
+      } catch {
+        refuse("unreadable");
+        continue;
+      }
+      if (size > EXTENSION_ARTIFACT_CONTENT_MAX_BYTES) {
+        refuse("too-large");
+        continue;
+      }
+      if (spent + size > EXTENSION_ARTIFACT_BATCH_MAX_TOTAL_BYTES) {
+        refuse("total-cap");
+        continue;
+      }
+      // Read one byte past the cap at most, so a file that grew since its size
+      // was read is still refused and never read whole.
+      let bytes: Buffer;
+      try {
+        bytes = await readBounded(realFile, EXTENSION_ARTIFACT_CONTENT_MAX_BYTES + 1);
+      } catch {
+        refuse("unreadable");
+        continue;
+      }
+      if (bytes.byteLength > EXTENSION_ARTIFACT_CONTENT_MAX_BYTES) {
+        refuse("too-large");
+        continue;
+      }
+      if (spent + bytes.byteLength > EXTENSION_ARTIFACT_BATCH_MAX_TOTAL_BYTES) {
+        refuse("total-cap");
+        continue;
+      }
+      spent += bytes.byteLength;
+      templates.push({ ...entry, text: bytes.toString("utf8") });
+    }
+  }
+  await audit({
+    ...base,
+    decision: "allowed",
+    metadata: {
+      ...admissionMetadata(ctx.admission),
+      templates: templates.map((t) => `${t.package}#${t.id}`),
+    },
+  }).catch(() => {});
+  return { templates };
 }
