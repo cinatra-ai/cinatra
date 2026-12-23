@@ -609,9 +609,11 @@ body {
 
 /* The kicker reads the structure key `--kicker-display` of the token source
    (cinatra#5875). Both packs hold `block` (owner decision of 2026-12-23), so
-   the kicker shows in each; a pack with `none` hides it. */
+   the kicker shows in each; a pack with `none` hides it. The SDK `Kicker`
+   (`data-slot="kicker"`, also the kicker of `SectionHeader`) reads the same key. */
 @container style(--kicker-display: none) {
-  .section-kicker {
+  .section-kicker,
+  [data-slot="kicker"] {
     display: none;
   }
 }
