@@ -236,7 +236,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     tokens: 3,
     sites: [
       {
-        anchor: 'id="terms-accepted"',
+        anchor: "id={`${idPrefix}terms-accepted`}",
         tag: "Checkbox",
         drawn: "checkbox",
         effect: "confirmed",
