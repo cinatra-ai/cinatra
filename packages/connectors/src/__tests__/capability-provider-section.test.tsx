@@ -41,6 +41,7 @@ vi.mock("@/components/search-param-toast", () => ({ SearchParamToast: () => null
 
 import {
   BLOG_SYSTEM_CAPABILITY,
+  CRM_LIST_READER_CAPABILITY_ID,
   CRM_PROVIDER_CAPABILITY,
   LLM_PROVIDER_SURFACE_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
@@ -48,6 +49,8 @@ import {
   __resetCapabilityRegistry,
   registerCapabilityProvider,
 } from "@/lib/extension-capabilities-registry";
+import { resolveBlogSystem } from "@/lib/blog-system-provider";
+import { resolveCrmListReader } from "@/lib/crm-integration-providers";
 import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import { setCapabilityProviderAction } from "../capability-provider-actions";
 import { listCapabilityProviderChoices } from "../capability-provider-choices";
@@ -60,10 +63,24 @@ const NAMES: Record<string, string> = { [ACME]: "Acme Journal", [ZETA]: "Zeta Ga
 const nameOf = (packageName: string) => NAMES[packageName] ?? packageName;
 const KEY = `capability_provider_choice:${BLOG_SYSTEM_CAPABILITY}`;
 
+// What a real provider of each capability registers: the method core calls.
+const IMPLS: Record<string, () => object> = {
+  [BLOG_SYSTEM_CAPABILITY]: () => ({ buildDraftPayload: async () => ({}) }),
+  [CRM_LIST_READER_CAPABILITY_ID]: () => ({ searchLists: async () => [] }),
+};
+
 function provide(capability: string, ...packageNames: string[]) {
   for (const packageName of packageNames) {
-    registerCapabilityProvider(capability, { packageName, impl: {} });
+    registerCapabilityProvider(capability, { packageName, impl: IMPLS[capability]?.() ?? {} });
   }
+}
+
+/** A connector that registers, but without the method core calls. */
+function provideUnusable(capability: string, packageName: string) {
+  registerCapabilityProvider(capability, {
+    packageName,
+    impl: { listConnections: async () => [] },
+  });
 }
 
 function draw() {
@@ -101,6 +118,7 @@ describe("which capabilities the section lists", () => {
       {
         capability: BLOG_SYSTEM_CAPABILITY,
         label: "Blog",
+        automatic: "Automatic uses none while more than one can be used.",
         stored: "",
         options: [
           { value: ACME, label: "Acme Journal" },
@@ -193,5 +211,58 @@ describe("saving", () => {
     expect(await submit(BLOG_SYSTEM_CAPABILITY, ZETA)).toBe("REDIRECT /not-authorized");
     expect(await submit(BLOG_SYSTEM_CAPABILITY, "")).toBe("REDIRECT /not-authorized");
     expect(state.store.get(KEY)).toBe(ACME);
+  });
+});
+
+const FACADES: { capability: string; label: string; resolve: () => unknown }[] = [
+  { capability: BLOG_SYSTEM_CAPABILITY, label: "Blog", resolve: resolveBlogSystem },
+  { capability: CRM_LIST_READER_CAPABILITY_ID, label: "CRM lists", resolve: resolveCrmListReader },
+];
+
+describe.each(FACADES)("a connector core cannot use for $capability", ({ capability, label, resolve }) => {
+  const key = `capability_provider_choice:${capability}`;
+
+  it("is not offered beside usable ones, and does not count as a second provider", () => {
+    provide(capability, ACME);
+    provideUnusable(capability, GONE);
+    expect(resolve()).not.toBeNull();
+    expect(draw()).toBeNull();
+
+    provide(capability, ZETA);
+    expect([...nativeSelect(draw()!).options].map((o) => o.value)).toEqual(["", ACME, ZETA]);
+  });
+
+  it("is refused on save, and the usable one stays in use", async () => {
+    provide(capability, ACME);
+    provideUnusable(capability, ZETA);
+    const inUse = resolve();
+    expect(await submit(capability, ZETA)).toBe("REDIRECT /connectors?error=provider-not-usable");
+    expect(state.store.size).toBe(0);
+    expect(resolve()).toBe(inUse);
+  });
+
+  it("is shown as not usable when stored, says what Automatic uses, and can be cleared", async () => {
+    provide(capability, ACME);
+    provideUnusable(capability, ZETA);
+    state.store.set(key, ZETA);
+    expect(resolve()).not.toBeNull();
+    const section = draw()!;
+    expect(within(section).getByText(label)).toBeTruthy();
+    expect(within(section).getByRole("combobox").textContent).toBe("Zeta Gazette (not usable)");
+    expect(
+      within(section).getByText("Automatic uses Acme Journal, the only one that can be used."),
+    ).toBeTruthy();
+    expect(await submit(capability, "")).toBe("REDIRECT /connectors?saved=provider");
+    expect(state.store.has(key)).toBe(false);
+  });
+
+  it("is said to leave none when no installed connector can be used", () => {
+    provideUnusable(capability, ACME);
+    provideUnusable(capability, ZETA);
+    state.store.set(key, ZETA);
+    expect(resolve()).toBeNull();
+    expect(
+      within(draw()!).getByText("None of the installed connectors can be used."),
+    ).toBeTruthy();
   });
 });

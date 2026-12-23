@@ -44,11 +44,13 @@ Where the code holds it today:
   can send system mail; with no assignment, the only such provider. An assignment that is not
   eligible gives no provider; it does not fall back. The choice is stored in the connector
   config store under `capability_provider_choice:<capability id>`, one key per capability.
+- `CHOSEN_PROVIDER_CAPABILITIES` (the SDK's host-only subpath) declares every capability a choice is
+  read for: its display name and the one check of a provider's implementation. The chooser takes
+  only a declared capability with a check, so a facade for another one does not compile.
 - An admin sets and clears the choice in the "Providers" section of the connectors page
-  (`packages/connectors/src/capability-provider-section.tsx`). It lists the capabilities the
-  chooser reads a choice for (`CHOSEN_PROVIDER_CAPABILITIES` in the SDK's host-only subpath, which
-  also holds their display names) when two or more connectors provide them. A test fails when
-  core's chooser serves a capability that list misses.
+  (`packages/connectors/src/capability-provider-section.tsx`). It offers the providers that check
+  accepts. For `crm-provider` and `social-post` an extension asks for the chosen provider's id and
+  checks the implementation itself, so the section offers every registered provider of them.
 - The blog publish step in `src/lib/blog/generation.ts` passes no connector id to the social media
   system, so the facade routes.
 - An extension asks the host for the choice with `ctx.capabilities.resolveChosenProvider(capability)`

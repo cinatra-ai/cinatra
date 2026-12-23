@@ -4,8 +4,11 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 
 import { requireAdminSession } from "@/lib/auth-session";
-import { setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
-import { isRegisteredProvider, takesProviderChoice } from "./capability-provider-choices";
+import {
+  listCapabilityProviderStates,
+  setCapabilityProviderChoice,
+} from "@/lib/pm-work-store-selection";
+import { takesProviderChoice } from "./capability-provider-choices";
 
 // Codes-only flash protocol: the redirect carries a stable code; the section
 // maps it to a static message, so no form value reaches a toast.
@@ -23,10 +26,14 @@ export async function setCapabilityProviderAction(formData: FormData): Promise<v
   if (!takesProviderChoice(capability)) {
     redirectBack({ error: "unknown-capability" });
   }
-  // Only an installed provider can be chosen. Clearing is always allowed, so a
-  // choice whose connector is gone can be removed.
-  if (packageName && !isRegisteredProvider(capability, packageName)) {
-    redirectBack({ error: "provider-not-installed" });
+  // Only an installed provider the chooser would use can be chosen. Clearing is
+  // always allowed, so a choice whose connector is gone can be removed.
+  if (packageName) {
+    const provider = listCapabilityProviderStates(capability).find(
+      (p) => p.packageName === packageName,
+    );
+    if (!provider) redirectBack({ error: "provider-not-installed" });
+    if (!provider.usable) redirectBack({ error: "provider-not-usable" });
   }
 
   setCapabilityProviderChoice(capability, packageName || null);

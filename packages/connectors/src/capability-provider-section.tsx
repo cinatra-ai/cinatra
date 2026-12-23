@@ -14,6 +14,7 @@ const PROVIDER_FLASH_TOASTS: SearchParamToastConfig[] = [
   { param: "saved", value: "provider", message: "Provider saved.", variant: "success" },
   { param: "error", value: "unknown-capability", message: "That setting isn't recognized.", variant: "error" },
   { param: "error", value: "provider-not-installed", message: "That provider isn't installed. Choose another one.", variant: "error" },
+  { param: "error", value: "provider-not-usable", message: "That provider can't be used for this, so nothing was saved. Choose another one.", variant: "error" },
 ];
 
 /**
@@ -32,8 +33,7 @@ export function CapabilityProviderSection({ choices }: { choices: CapabilityProv
         <section data-testid="capability-providers" className="soft-panel mt-6 rounded-panel p-5">
           <p className="text-base font-semibold text-foreground">Providers</p>
           <p className="mt-1 text-sm text-muted-foreground">
-            More than one installed connector can do each of these. Choose which one is used. With
-            Automatic, none is used while more than one is installed.
+            More than one installed connector offers each of these. Choose which one is used.
           </p>
 
           <div className="mt-4 flex flex-col gap-5">
@@ -46,6 +46,7 @@ export function CapabilityProviderSection({ choices }: { choices: CapabilityProv
                 <Input type="hidden" name="capability" value={choice.capability} />
                 <div>
                   <p className="text-sm font-semibold text-foreground">{choice.label}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">{choice.automatic}</p>
                   <Field className="mt-3">
                     <FieldLabel>Provider</FieldLabel>
                     {/* The key remounts the select on the saved value: the
