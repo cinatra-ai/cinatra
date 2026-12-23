@@ -50,7 +50,6 @@ export const SANCTIONED_VARIABLE_URL_IMPORT_FILES = Object.freeze([
   // Server-side runtime-store loaders (pre-existing sanctioned seam).
   "src/lib/extension-runtime-activate.ts",
   "src/lib/runtime-package-loader.ts",
-  "src/lib/widget-stream-agents.server.ts",
   // The main-realm dynamic renderer client loader (this slice).
   "src/app/artifacts/[id]/dynamic-renderer-loader.tsx",
 ]);

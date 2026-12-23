@@ -47,4 +47,9 @@ describe("repo ratchet", () => {
       "src/app/artifacts/[id]/dynamic-renderer-loader.tsx",
     );
   });
+
+  // red-first-expect: expected [ …(4) ] to not include 'src/lib/widget-stream-agents.server.ts'
+  it("the widget-stream host imports no widget-chat-tool module (cinatra#4530): its file is not on the allowlist", () => {
+    expect(SANCTIONED_VARIABLE_URL_IMPORT_FILES).not.toContain("src/lib/widget-stream-agents.server.ts");
+  });
 });

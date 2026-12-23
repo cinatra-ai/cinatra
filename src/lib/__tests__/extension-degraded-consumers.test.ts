@@ -137,28 +137,6 @@ describe("external MCP toolboxes (loadExternalMcpToolboxBySlug)", () => {
   });
 });
 
-describe("widget-stream agents (buildWidgetChatTool)", () => {
-  it("throws the TYPED absent error for an absent optional widget module (route degrades to 503, not 500)", async () => {
-    const { buildWidgetChatTool } = await import("@/lib/widget-stream-agents.server");
-    const { ExtensionModuleAbsentError } = await import("@/lib/extension-load-guard");
-    const entry = {
-      resolution: "guardedOptional" as const,
-      load: absentLoader(`${ABSENT_PKG}/widget-chat-tool`),
-      packageName: ABSENT_PKG,
-      factory: "createMediaFeedsWidgetChatTool",
-      label: "Media feeds",
-      subjectNoun: "post",
-      skillCapability: "cap",
-      contextFields: [],
-      auth: { tokenConfigKey: "t", instancesConfigKey: "i", requiredInstanceFields: [] },
-    };
-    await expect(
-      // Build-time-shaped resolution (grant: null) — no runtime grant re-assert.
-      buildWidgetChatTool({ agentSlug: "media-feeds", entry, grant: null }, {}),
-    ).rejects.toBeInstanceOf(ExtensionModuleAbsentError);
-  });
-});
-
 describe("chat-widget catalog (resolveChatWidgetManifests)", () => {
   it("skips an absent optional widget package per entry and keeps the present one", async () => {
     const manifest = { id: "healthy.widget", description: "healthy widget manifest" };
