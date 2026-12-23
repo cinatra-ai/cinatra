@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
@@ -30,6 +30,8 @@ const state = vi.hoisted(() => ({
   registryUrl: "",
   token: "fixture-token" as string | null,
   sourceRoot: "",
+  // cinatra#6400 — the address stored with the private destination's credential.
+  storedDestinationUrl: null as string | null,
 }));
 
 const storeMock = vi.hoisted(() => {
@@ -96,6 +98,10 @@ vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/database")>()),
   readConnectorConfigFromDatabase: vi.fn(() => state.config),
   readMetadataValueFromDatabase: vi.fn((k: string, d: unknown) => (state.metadata.has(k) ? state.metadata.get(k) : d)),
+  // cinatra#6315 — the access an approval states is kept with the request.
+  writeMetadataValueToDatabase: vi.fn((k: string, v: unknown) => {
+    state.metadata.set(k, v);
+  }),
   writeMetadataValueIfAbsentToDatabase: vi.fn((k: string, v: unknown) => {
     if (!state.metadata.has(k)) state.metadata.set(k, v);
   }),
@@ -144,6 +150,11 @@ vi.mock("@/lib/deployment-registry-config", () => ({
     publicRegistryUrl: "https://marketplace.fixture.test",
     privateDestinationConfigured: false,
   })),
+}));
+vi.mock("@/lib/extension-destinations-store", () => ({
+  readDestinationCredential: vi.fn(async (id: string) =>
+    id === "dest-lantern" && state.storedDestinationUrl ? { id, registryUrl: state.storedDestinationUrl } : null,
+  ),
 }));
 vi.mock("../agent-runtime-mount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agent-runtime-mount")>()),
@@ -195,7 +206,9 @@ import {
   handleAgentCreationRequestEdit,
   proposalBuildLimits,
 } from "../mcp/agent-creation-request-handlers";
-import { admitLocalRegistryPackage } from "@/lib/extension-trust-config";
+import { admitLocalRegistryPackage, instanceLocalRegistry } from "@/lib/extension-trust-config";
+import { loadDeploymentRegistryConfig } from "@/lib/deployment-registry-config";
+import { loadVerdaccioConfigForServer } from "@/lib/verdaccio-config";
 import {
   getPublishedExtensionSummary,
   listAgentPackages,
@@ -708,4 +721,216 @@ describe("agent creation: built in a private folder, published under `proposed`,
     await vi.waitFor(() => expect(rowOf(stuck).publishResult).toBeNull());
     await vi.waitFor(async () => expect(await proposalFolders()).toEqual(foldersBefore));
   }, 30_000);
+
+  // cinatra#6400 — an instance whose own registry is on the marketplace's host.
+  describe("the own registry on the marketplace's host (cinatra#6400)", () => {
+    const deployment = vi.mocked(loadDeploymentRegistryConfig);
+    const marketplaceAt = (url: () => string) =>
+      deployment.mockImplementation(() => ({ publicRegistryUrl: url(), privateDestinationConfigured: false }) as never);
+    const unreadable = () =>
+      deployment.mockImplementation(() => {
+        throw new Error("the deployment registry setting cannot be read");
+      });
+    afterEach(() => {
+      marketplaceAt(() => "https://marketplace.fixture.test");
+    });
+
+    const admit = (version: string) =>
+      admitLocalRegistryPackage({
+        registryUrl: state.registryUrl,
+        packageName: "@fixture-ns/pending-notes-agent",
+        version,
+        resolveIntegrity: async () =>
+          (packument("@fixture-ns/pending-notes-agent")!.versions[version].dist as { integrity: string }).integrity,
+      });
+    const listed = async () =>
+      (await listExtensionPackages({ limit: 500 }, registryConfig())).map((e) => [e.packageName, e.packageVersion]);
+
+    it("a proposal build refuses there with the reason and publishes nothing", async () => {
+      marketplaceAt(() => state.registryUrl);
+
+      const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+
+      expect(out.structuredContent?.buildError?.code).toBe("proposal_registry_shared_with_marketplace");
+      expect(out.structuredContent?.buildError?.error).toMatch(/marketplace/);
+      expect(out.structuredContent?.buildError?.error).not.toContain(state.registryUrl);
+      expect(rowOf(out).publishResult).toBeNull();
+      expect(registry.puts).toEqual([]);
+    });
+
+    it("the listing and the installers agree there: neither takes the record, so an unrecorded own-scope version is listed and not refused", async () => {
+      // An own-scope version without a record (an unapproved proposal published before the host was shared).
+      await propose(proposal("pending-notes-agent", "0.1.0"), author);
+      expect(await listed()).toEqual([]);
+      expect(await admit("0.1.0")).toHaveProperty("refusal");
+
+      marketplaceAt(() => state.registryUrl);
+
+      expect(await listed()).toEqual([["@fixture-ns/pending-notes-agent", "0.1.0"]]);
+      expect(await admit("0.1.0")).toEqual({ checkedIntegrity: null });
+    });
+
+    it("the marketplace setting cannot be read: the build refuses neutrally, the listing hides the own scope and the installer refuses", async () => {
+      await propose(proposal("pending-notes-agent", "0.1.0"), author);
+      registry.puts = [];
+      unreadable();
+
+      const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+
+      expect(out.structuredContent?.buildError).toEqual({
+        code: "publish_settings_unusable",
+        error: "The package registry of this instance is not available.",
+      });
+      expect(registry.puts).toEqual([]);
+      expect(await listed()).toEqual([]);
+      expect(await admit("0.1.0")).toHaveProperty("refusal");
+    });
+  });
+  // red-first-pin: a registry that is neither the own one nor the private destination is not filtered and not checked
+  // cinatra#6400 — a configured private destination: where the publish tools and
+  // a proposal build publish when one is configured. The approved-versions rule
+  // covers it as it covers the own registry, so the listing, the direct
+  // installer and the pipeline's trust check agree there.
+  describe("a configured private destination (cinatra#6400)", () => {
+    const deployment = vi.mocked(loadDeploymentRegistryConfig);
+    const ownRegistry = vi.mocked(loadVerdaccioConfigForServer);
+    // The same in-process registry, named by another host: the own registry is
+    // there, the private destination is at state.registryUrl.
+    const otherHostOfTheRegistry = () => state.registryUrl.replace("127.0.0.1", "localhost");
+    // The deployment names the destination; publish and install use the address
+    // stored with its credential (the same unless an administrator stored another).
+    const privateDestinationAt = (url: () => string, stored: () => string = url) => {
+      state.storedDestinationUrl = stored();
+      deployment.mockImplementation(
+        () =>
+          ({
+            publicRegistryUrl: "https://marketplace.fixture.test",
+            privateDestinationConfigured: true,
+            privateRegistryUrl: url(),
+            privateDestinationId: "dest-lantern",
+          }) as never,
+      );
+    };
+    afterEach(() => {
+      state.storedDestinationUrl = null;
+      deployment.mockImplementation(
+        () => ({ publicRegistryUrl: "https://marketplace.fixture.test", privateDestinationConfigured: false }) as never,
+      );
+      ownRegistry.mockImplementation(async () => registryConfig() as never);
+    });
+
+    const integrityOf = (name: string, version: string) =>
+      (packument(name)!.versions[version].dist as { integrity: string }).integrity;
+    const admit = (name: string, version: string) =>
+      admitLocalRegistryPackage({
+        registryUrl: state.registryUrl,
+        packageName: name,
+        version,
+        resolveIntegrity: async () => integrityOf(name, version),
+      });
+    const listed = async () =>
+      (await listExtensionPackages({ limit: 500 }, registryConfig())).map((e) => [e.packageName, e.packageVersion]);
+
+    it("on another host: a proposal built there is not listed and not installable until its approval; then all three take its bytes", async () => {
+      privateDestinationAt(() => state.registryUrl);
+      ownRegistry.mockImplementation(async () => ({ ...registryConfig(), registryUrl: otherHostOfTheRegistry() }) as never);
+
+      const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+      expect(out.structuredContent?.buildError).toBeUndefined();
+      expect(registry.puts).toEqual(["@fixture-ns/lantern-notes-agent"]);
+      const integrity = integrityOf("@fixture-ns/lantern-notes-agent", "0.1.0");
+      const trust = () =>
+        instanceLocalRegistry({
+          packageName: "@fixture-ns/lantern-notes-agent",
+          version: "0.1.0",
+          integrity,
+          registryUrl: state.registryUrl,
+        });
+
+      expect(await listed()).toEqual([]);
+      expect(await admit("@fixture-ns/lantern-notes-agent", "0.1.0")).toHaveProperty("refusal");
+      expect(await trust()).toMatchObject({ host: new URL(state.registryUrl).host, publishedByThisInstance: false });
+
+      expect((await decide(rowOf(out), "approve", admin)).error).toBeUndefined();
+
+      expect(await listed()).toEqual([["@fixture-ns/lantern-notes-agent", "0.1.0"]]);
+      expect(await admit("@fixture-ns/lantern-notes-agent", "0.1.0")).toEqual({ checkedIntegrity: integrity });
+      expect(await trust()).toEqual({ host: new URL(state.registryUrl).host, scope: "@fixture-ns", publishedByThisInstance: true });
+    });
+
+    it("the stored destination address decides, not the deployment's, when an administrator stored another", async () => {
+      privateDestinationAt(() => "https://private.deployment.test", () => state.registryUrl);
+      ownRegistry.mockImplementation(async () => ({ ...registryConfig(), registryUrl: otherHostOfTheRegistry() }) as never);
+
+      const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+      expect(out.structuredContent?.buildError).toBeUndefined();
+      const integrity = integrityOf("@fixture-ns/lantern-notes-agent", "0.1.0");
+
+      expect(await listed()).toEqual([]);
+      expect(await admit("@fixture-ns/lantern-notes-agent", "0.1.0")).toHaveProperty("refusal");
+
+      expect((await decide(rowOf(out), "approve", admin)).error).toBeUndefined();
+
+      expect(await listed()).toEqual([["@fixture-ns/lantern-notes-agent", "0.1.0"]]);
+      expect(await admit("@fixture-ns/lantern-notes-agent", "0.1.0")).toEqual({ checkedIntegrity: integrity });
+      expect(
+        await instanceLocalRegistry({
+          packageName: "@fixture-ns/lantern-notes-agent", version: "0.1.0", integrity, registryUrl: state.registryUrl,
+        }),
+      ).toEqual({ host: new URL(state.registryUrl).host, scope: "@fixture-ns", publishedByThisInstance: true });
+    });
+
+    it("on the own registry's host: the direct installer no longer skips the record, as the listing does not", async () => {
+      await propose(proposal("pending-notes-agent", "0.1.0"), author);
+      privateDestinationAt(() => state.registryUrl);
+
+      expect(await listed()).toEqual([]);
+      expect(await admit("@fixture-ns/pending-notes-agent", "0.1.0")).toHaveProperty("refusal");
+    });
+
+    it("a registry that is neither the own one nor the private destination is not filtered and not checked", async () => {
+      await propose(proposal("pending-notes-agent", "0.1.0"), author);
+      privateDestinationAt(() => "https://private.elsewhere.test");
+      ownRegistry.mockImplementation(async () => ({ ...registryConfig(), registryUrl: otherHostOfTheRegistry() }) as never);
+
+      expect(await listed()).toEqual([["@fixture-ns/pending-notes-agent", "0.1.0"]]);
+      expect(await admit("@fixture-ns/pending-notes-agent", "0.1.0")).toEqual({ checkedIntegrity: null });
+    });
+  });
+
+  // cinatra#6400 — publishAgentPackage (agent_registry_publish's publisher)
+  // answers the integrity of exactly the tarball the registry received.
+  it("the template publisher answers the sha512 of the tarball the registry received", async () => {
+    const { publishAgentPackage } = await import("../verdaccio/client");
+    const template = {
+      id: "tpl-lantern", orgId: "org-lantern", name: "Lantern courier", description: "Carries lantern notes.",
+      sourceNl: "n/a", taskSpec: "n/a", type: "leaf", status: "draft",
+      packageName: "@fixture-ns/lantern-courier-agent", packageVersion: null, inputSchema: {}, outputSchema: null,
+      approvalPolicy: { steps: [] }, hitlScreens: [], compiledPlan: [], executionProvider: "wayflow", triggerMode: "manual",
+      gatedSteps: [], ownerLevel: "organization", ownerId: "org-lantern", agentDependencies: null, origin: null,
+      createdAt: new Date(), updatedAt: new Date(),
+    };
+    const result = await publishAgentPackage(
+      {
+        template: template as never,
+        version: { id: "v1", templateId: "tpl-lantern", versionNumber: 1, contentHash: "abcdef0123456789", snapshot: {}, createdAt: new Date() } as never,
+        semver: "1.2.0",
+        packageName: "@fixture-ns/lantern-courier-agent",
+        title: "Lantern courier",
+        changelog: null,
+        riskLevel: "low",
+        toolAccess: [],
+        hasApprovalGates: false,
+      },
+      registryConfig() as never,
+      { checkPackageDir: (await import("../mcp/agent-source-review-checks")).ownRegistryRecordRefusal },
+    );
+
+    expect(result.published).toBe(true);
+    // The package a template publish builds names no license, so it is never recorded.
+    expect(result.checkRefusal).toMatchObject({ code: "license_refused" });
+    const { createHash } = await import("node:crypto");
+    const received = Buffer.from(registry.tarballs.get("@fixture-ns/lantern-courier-agent-1.2.0.tgz")!, "base64");
+    expect(result.integrity).toBe(`sha512-${createHash("sha512").update(received).digest("base64")}`);
+  });
 });

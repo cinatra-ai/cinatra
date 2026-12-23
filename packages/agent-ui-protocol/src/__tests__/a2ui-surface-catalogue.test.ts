@@ -2,7 +2,7 @@
 // default and custom parts, from which the surface reader takes its component
 // names and their property checks.
 //
-// red-first-expect: the catalogue names its components
+// red-first-expect: is not a binding to the data model
 // red-first-pin: the reader refuses a component that is not in the catalogue
 import { describe, expect, it, vi } from "vitest";
 import { A2UI_ENVELOPE_VERSION } from "../a2ui-messages";
@@ -39,9 +39,9 @@ const SMALLEST: Record<string, () => unknown[]> = {
   ChoicePicker: () => surfaceOf([{ id: "p", component: "ChoicePicker", options: [{ label: "Zorbel", value: "z" }], value: [] }]),
   Button: () =>
     surfaceOf([{ id: "b", component: "Button", child: "b-label", action: { event: { name: "go" } } }], [{ id: "b-label", component: "Text", text: "Go" }]),
-  CheckBox: () => surfaceOf([{ id: "k", component: "CheckBox", label: "Zorbel", value: { path: "/k" } }], [], { k: false }),
-  TextField: () => surfaceOf([{ id: "f", component: "TextField", label: "Zorbel", value: { path: "/f" } }], [], { f: "" }),
-  DateTimeInput: () => surfaceOf([{ id: "d", component: "DateTimeInput", label: "Zorbel", enableDate: true, value: { path: "/d" } }], [], { d: "" }),
+  CheckBox: () => surfaceOf([{ id: "k", component: "CheckBox", label: "Zorbel", value: { "@path": "/k" } }], [], { k: false }),
+  TextField: () => surfaceOf([{ id: "f", component: "TextField", label: "Zorbel", value: { "@path": "/f" } }], [], { f: "" }),
+  DateTimeInput: () => surfaceOf([{ id: "d", component: "DateTimeInput", label: "Zorbel", enableDate: true, value: { "@path": "/d" } }], [], { d: "" }),
 };
 
 /** The default part of the catalogue: the four of the choice surface, then the checkbox, the text field and the date input (cinatra#5649). */

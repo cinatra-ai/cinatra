@@ -74,6 +74,9 @@
  *       set replaces the computed assignment as the bridge's port reads it
  *       (src/app/api/llm-bridge/route.ts, `runSelectedSkills`); the real
  *       resolver and the real model orchestration then deliver it, as in (a).
+ *       Each chosen skill is revised after the choice, and each way must
+ *       deliver the body of the revision the choice pinned, not the later one;
+ *       a pinned revision that cannot be read fails the step (cinatra#6534).
  *   (d) The CONTEXT a person selects for a run reaches the run, whatever the
  *       slot declares. For each slot the run asks a person for (`selectionMode`
  *       "interactive"), the real resolve route (src/app/api/context-resolve)
@@ -97,23 +100,34 @@
  *       answers no gate, so the run neither parks nor holds an effect, for every
  *       type the agent declares it produces, every destination class, origin
  *       kind and continuation mode, under the agent's own compiled lifecycle
- *       declaration and a run elevation that asks for the review. It runs
- *       for every pinned agent, a config-only assistant (an agent pack without
- *       a flow) included: its produced types come from its package.json.
+ *       declaration and a run elevation that asks for the review. That
+ *       produced-output reading runs for every pinned agent, a config-only
+ *       assistant (an agent pack without a flow) included: its produced types
+ *       come from its package.json.
+ *       The same waiver also reads the review a flow ITSELF declares (an
+ *       InputMessageNode with the `artifactReview.targetsInput` marker, found
+ *       with the run's own step walk and marker reader), for every pinned agent
+ *       whose flow declares one and for a made-up agent: the production
+ *       declared-review decision (`proveReviewBinding`, `decideReviewPolicy`,
+ *       `decideDeclaredReview`, src/lib/lifecycle/lifecycle-review-core.ts)
+ *       over the same rule store passes the step with no human gate when the
+ *       review is waived (the answer `review: false, waived: true`, the one
+ *       answer on which the run executor passes a step, `passWaivedReview` in
+ *       packages/agents/src/execution.ts), and stops it for the review when it
+ *       is not waived (`review: true`, with the targets pinned).
  *
  * STAGE 2 LIMITS.
- *   - (c) does not assert that the PINNED REVISION's body is the text delivered:
- *       on main no delivery way reads the pinned revision. The resolved set's
- *       members carry the revision (asserted here), but the production delivery
- *       reduces them to skill ids (`injectedCatalogSkillIds`,
- *       packages/skills/src/injection/index.ts:851, used at
- *       packages/llm/src/index.ts:1192), and each way then reads the skill by id:
- *       the instruction text way reads the installed skill
- *       (`resolveSkillInlineSource`, packages/llm/src/tools/skills.ts:830, called
- *       at :1043), the hosted skill reader mounts the installed skill by id
- *       (`buildSkillTools`, packages/llm/src/tools/skill-delivery.ts:116), and
- *       the provider container resolves the id in the sync map
- *       (packages/llm/src/tools/skill-delivery.ts:176).
+ *   - (c) The revision store is a double: the lifecycle store's two reads
+ *       (`readSkillActiveRevisionFromDatabase` and
+ *       `readSkillRevisionContentForRollback`) over a table whose active head
+ *       moved past the revision the choice pinned. The pinned body is read on
+ *       each way: the instruction text carries it, the hosted skill reader's
+ *       SKILL.md read returns it, and the provider container references the
+ *       upload made from the pinned revision. The container's upload mirror is
+ *       a double that binds each upload to the revision it was made from, as
+ *       the byte-bound sync records it; the uploaded bytes themselves are not
+ *       read. A skill's reference files are read from the installed skill, not
+ *       from the pinned revision.
  *   - (c) The selection store and the bridge's port are doubles that apply the
  *     port's rule (a non-empty selected set replaces the computed assignment,
  *     each row with its pinned revision).
@@ -124,14 +138,18 @@
  *     bound context are not read here. A slot the agent declares "autonomous"
  *     asks no person and is not read.
  *   - (e) The rule store is a double that applies the production lookup (an
- *     exact type beats the wildcard). Only the produced road is read; a review
- *     step the flow itself declares (an InputMessageNode with the
- *     `artifactReview.targetsInput` marker) is not read in this stage.
+ *     exact type beats the wildcard). The declared review's decision is read
+ *     over that store; the facts the production store resolves from the
+ *     database are doubles: the artifact's type (each type the agent produces,
+ *     and one more) and the agent's compiled declaration. The executor's own
+ *     pass of the step (the resume with the waiver's approval marker, and the
+ *     fences for a stopped or restarted run) is driven in
+ *     src/lib/__tests__/declared-review-waiver-passes-the-step.test.ts, not here.
  *
  * NEXT STAGES (not read here): the schedule a person sets, the confirmation
  * card's consent ("do not ask me again"), the optional step, triggers,
- * permissions, limits, the pinned revision of a skill chosen at run start, and
- * the skill and context delivery of a config-only assistant (an agent pack
+ * permissions, limits, the reference files of a skill chosen at run start at
+ * its pinned revision, and the skill and context delivery of a config-only assistant (an agent pack
  * without a flow; only (e) reads it).
  *
  * Run `node scripts/ci/sync-dev-extensions.mjs --pinned` before this suite or
@@ -143,9 +161,11 @@ import * as path from "node:path";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { installedGetMock, generateMock } = vi.hoisted(() => ({
+const { installedGetMock, generateMock, revisionStore } = vi.hoisted(() => ({
   installedGetMock: vi.fn(),
   generateMock: vi.fn(),
+  /** (c) The revision table: the active head per skill and the content per skill revision. */
+  revisionStore: { active: new Map<string, string>(), content: new Map<string, string | null>(), mirror: new Map<string, string>() },
 }));
 
 vi.mock("server-only", () => ({}));
@@ -190,6 +210,16 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
 vi.mock("@/lib/database", () => ({
   readDefaultLlmProviderFromDatabase: vi.fn(() => "gemini"),
   readDefaultImageProviderFromDatabase: vi.fn(() => null),
+  // (c) The lifecycle store's revision reads, over the revision table.
+  readSkillActiveRevisionFromDatabase: (skillId: string) => {
+    const head = revisionStore.active.get(skillId);
+    if (!head) return null;
+    return { activeRevisionId: head, contentDigest: `digest-${head}`, content: revisionStore.content.get(`${skillId}@${head}`) ?? null };
+  },
+  readSkillRevisionContentForRollback: (skillId: string, revisionId: string) =>
+    revisionStore.content.has(`${skillId}@${revisionId}`)
+      ? { revisionId, contentDigest: `digest-${revisionId}`, content: revisionStore.content.get(`${skillId}@${revisionId}`) ?? null }
+      : null,
 }));
 vi.mock("@cinatra-ai/metric-usage-api", () => ({ emitUsageEvent: vi.fn() }));
 vi.mock("@cinatra-ai/skills", () => ({ readSkillFileContent: (p: string) => fsp.readFile(p, "utf8") }));
@@ -293,6 +323,7 @@ import { resetAnthropicSkillSyncMap, setAnthropicSkillSyncMap } from "../../../p
 import { withActorContext } from "../../../packages/llm/src/actor-context";
 import type { GenerateInput, LlmResponse, LlmTool } from "../../../packages/llm/src/types";
 import { forEachRunStep, isModelBridgeApiNode } from "../../../packages/agents/src/validate-oas-runtime-invariants";
+import { readArtifactReviewTargetsInput } from "../../../packages/agents/src/artifact-binding";
 import { readTrustedStepToolDeclaration } from "../../../packages/agents/src/agent-run-serde";
 import { resolveEffectiveAssignedSkills } from "../../../packages/agents/src/effective-assigned-skills";
 import { injectedSkillMembers, resolveInjectedSkillSet } from "@cinatra-ai/skills/injection";
@@ -307,6 +338,14 @@ import { deriveSelectionFromOfferedSet, type OfferedSkill } from "@cinatra-ai/sk
 import { POST as contextResolvePost } from "@/app/api/context-resolve/route";
 import { POST as contextFinalizePost } from "@/app/api/context-finalize/route";
 import { planReviewForEvent } from "@/lib/lifecycle/lifecycle-orchestration";
+import {
+  decideDeclaredReview,
+  decideReviewPolicy,
+  proveReviewBinding,
+  DECLARED_REVIEW_DESTINATION_CLASS,
+  DECLARED_REVIEW_ORIGIN_KIND,
+  type DeclaredReviewDecision,
+} from "@/lib/lifecycle/lifecycle-review-core";
 import { CONTINUATION_MODES } from "@/lib/lifecycle/lifecycle-produced-event";
 import {
   DESTINATION_CLASSES,
@@ -348,6 +387,13 @@ const CATALOG = [...Object.values(ASSIGNED), DEPENDENCY, ...CHOSEN];
 const OWN = "@example/made-up-agent-pack:own-skill";
 const slugOf = (id: string) => id.split(":")[1]!;
 const bodyOf = (id: string) => `BODY-OF-${slugOf(id)}`;
+/** (c) The revision the choice pinned, and the later revision the skill was revised to after the choice. */
+const pinnedRevOf = (id: string) => `${slugOf(id)}-rev-1`;
+const laterRevOf = (id: string) => `${slugOf(id)}-rev-2`;
+/** (c) The pinned revision's body; the installed (later) revision's body is `bodyOf`. */
+const pinnedBodyOf = (id: string) => `CHOSEN-REVISION-TEXT-${slugOf(id)}`;
+/** The provider container's upload made from a revision. */
+const uploadOf = (rev: string) => `upload-of-${rev}`;
 let skillRoot: string;
 const dirOf = (id: string) => path.join(skillRoot, slugOf(id));
 
@@ -363,6 +409,16 @@ afterAll(() => rmSync(skillRoot, { recursive: true, force: true }));
 let captured: GenerateInput | undefined;
 beforeEach(() => {
   captured = undefined;
+  // (c) Each chosen skill was offered at its pinned revision and revised after the choice.
+  revisionStore.active.clear();
+  revisionStore.content.clear();
+  revisionStore.mirror.clear();
+  for (const id of CHOSEN) {
+    revisionStore.content.set(`${id}@${pinnedRevOf(id)}`, `# ${slugOf(id)}\n${pinnedBodyOf(id)}\n`);
+    revisionStore.content.set(`${id}@${laterRevOf(id)}`, `# ${slugOf(id)}\n${bodyOf(id)}\n`);
+    revisionStore.active.set(id, laterRevOf(id));
+    revisionStore.mirror.set(id, pinnedRevOf(id));
+  }
   generateMock.mockImplementation(async (input: GenerateInput): Promise<LlmResponse> => {
     captured = input;
     return { text: "ok", status: null, incompleteReason: null, rawBody: "", usage: undefined, model: "m" } as LlmResponse;
@@ -381,7 +437,12 @@ beforeEach(() => {
       : null,
   );
   setAnthropicSkillSyncMap({
-    resolve: async (id: string) => (CATALOG.includes(id) ? { skillId: `skill_${slugOf(id)}`, version: "1", catalogSkillId: id } : null),
+    // The upload mirror: one upload per skill, bound to the revision it was made from.
+    resolve: async (id: string) => {
+      if (!CATALOG.includes(id)) return null;
+      const rev = revisionStore.mirror.get(id) ?? null;
+      return { skillId: `skill_${slugOf(id)}`, version: rev ? uploadOf(rev) : "1", catalogSkillId: id, revisionId: rev };
+    },
   } as never);
   return () => resetAnthropicSkillSyncMap();
 });
@@ -402,14 +463,21 @@ const mcpServer = (names: string[]) => ({
   allowedTools: names,
 });
 
-/** The skills a recorded provider call carries: as text, in a skill reader, in the container skills tool. */
-function skillReached(call: GenerateInput, id: string): boolean {
-  if ((call.system ?? "").includes(bodyOf(id))) return true;
+type SkillReader = { execute: (action: { commands: string[] }) => Promise<Array<{ stdout: string }>> };
+/**
+ * Whether a recorded provider call carries a skill with the given body: as text, in a skill reader
+ * (its SKILL.md read returns the body), or in the container skills tool (the upload named, when one is).
+ */
+async function skillReached(call: GenerateInput, id: string, body: string = bodyOf(id), upload?: string): Promise<boolean> {
+  if ((call.system ?? "").includes(body)) return true;
   for (const t of (call.tools ?? []) as LlmTool[]) {
-    const skills = (t as { skills?: Array<{ id?: string; name?: string; slug?: string; catalogSkillId?: string }> }).skills;
+    const skills = (t as { skills?: Array<{ id?: string; name?: string; slug?: string; catalogSkillId?: string; version?: string }> }).skills;
     if (!Array.isArray(skills)) continue;
-    if (t.type === "shell" && skills.some((s) => s.id === id || s.name === slugOf(id) || s.slug === slugOf(id))) return true;
-    if (t.type === "container_skills" && skills.some((s) => s.catalogSkillId === id)) return true;
+    if (t.type === "shell" && skills.some((s) => s.id === id || s.name === slugOf(id) || s.slug === slugOf(id))) {
+      const [read] = await (t as unknown as SkillReader).execute({ commands: [`cat /skills/${slugOf(id)}/SKILL.md`] });
+      if (read?.stdout.includes(body)) return true;
+    }
+    if (t.type === "container_skills" && skills.some((s) => s.catalogSkillId === id && (upload === undefined || s.version === upload))) return true;
   }
   return false;
 }
@@ -450,7 +518,7 @@ function modelStepIds(flow: unknown): string[] {
 function chosenSelectionRows() {
   const offered: OfferedSkill[] = CHOSEN.map((skillId, i) => ({
     skillId,
-    skillRevisionId: `${slugOf(skillId)}-rev-1`,
+    skillRevisionId: pinnedRevOf(skillId),
     recommended: i === 0,
     rank: i + 1,
   }));
@@ -483,10 +551,38 @@ async function chosenInjectedSet() {
 let chosenSetCache: ReturnType<typeof chosenInjectedSet> | undefined;
 const chosenSetPromise = () => (chosenSetCache ??= chosenInjectedSet());
 
-/** What a skill check delivers and expects: (a) the assigned skills, (c) the skills chosen at run start. */
-type SkillSetting = { label: string; expected: readonly string[]; injected: () => ReturnType<typeof injectedSet> };
-const ASSIGNED_SETTING: SkillSetting = { label: "assigned", expected: Object.values(ASSIGNED), injected: injectedSetPromise };
-const CHOSEN_SETTING: SkillSetting = { label: "chosen at run start", expected: CHOSEN, injected: chosenSetPromise };
+/**
+ * What a skill check delivers and expects: (a) the assigned skills with their installed body, (c) the skills
+ * chosen at run start with the body (and container upload) of the revision the choice pinned.
+ */
+type SkillSetting = {
+  label: string;
+  expected: readonly string[];
+  injected: () => ReturnType<typeof injectedSet>;
+  body: (id: string) => string;
+  upload?: (id: string) => string;
+};
+const ASSIGNED_SETTING: SkillSetting = { label: "assigned", expected: Object.values(ASSIGNED), injected: injectedSetPromise, body: bodyOf };
+const CHOSEN_SETTING: SkillSetting = {
+  label: "chosen at run start",
+  expected: CHOSEN,
+  injected: chosenSetPromise,
+  body: pinnedBodyOf,
+  upload: (id) => uploadOf(pinnedRevOf(id)),
+};
+
+/** (c) One model call of the chosen set (or the given set) on a provider, with no step tool list. */
+async function runChosen(
+  provider: (typeof WAYS)[number]["provider"],
+  set: () => ReturnType<typeof chosenInjectedSet> = chosenSetPromise,
+): Promise<GenerateInput | undefined> {
+  captured = undefined;
+  const injectedSkills = await set();
+  await withActorContext(actor, () =>
+    runSkillAwareDeterministicLlmTask({ provider, system: "BASE", user: "u", injectedSkills } as never),
+  );
+  return captured;
+}
 
 /** Findings of (a) or (c) for one agent: each model step and delivery way on which a skill of the setting does not arrive. */
 async function skillFindings(
@@ -524,7 +620,10 @@ async function skillFindings(
         } as never),
       );
       const call = captured as GenerateInput | undefined;
-      const lost = setting.expected.filter((id) => !call || !skillReached(call, id));
+      const lost: string[] = [];
+      for (const id of setting.expected) {
+        if (!call || !(await skillReached(call, id, setting.body(id), setting.upload?.(id)))) lost.push(id);
+      }
       if (lost.length > 0) {
         findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`);
       }
@@ -777,6 +876,61 @@ function reviewWaiverFindings(name: string, pkg: unknown): { findings: string[];
   return { findings, types: types.length, events };
 }
 
+// --- (e) the review a flow itself declares ------------------------------------
+/** The review steps a flow declares: an InputMessageNode with the `artifactReview.targetsInput` marker, as the run reads it. */
+function declaredReviewSteps(flow: unknown): Array<{ id: string; targetsInput: string }> {
+  const steps: Array<{ id: string; targetsInput: string }> = [];
+  forEachRunStep(flow, ({ node, id }) => {
+    const targetsInput = readArtifactReviewTargetsInput(node);
+    if (node.component_type === "InputMessageNode" && targetsInput !== undefined) steps.push({ id: id ?? "(no id)", targetsInput });
+  });
+  return steps;
+}
+/** The artifacts the declared step's flow input names, as the run pins them. */
+const DECLARED_TARGETS = [{ artifactId: "artifact-1", representationRevisionId: "revision-1" }];
+/**
+ * The declared review's decision as the review store answers it
+ * (packages/agents/src/lifecycle-declared-review-store.ts, `decideDeclaredReviewForGate`): the real
+ * core over the rule store's lookup. The artifact's type and the compiled declaration are the caller's.
+ */
+function declaredReviewDecision(artifactType: string, manifest: CompiledManifestLifecycle | undefined): DeclaredReviewDecision {
+  const binding = proveReviewBinding({ kind: "declared-targets", targets: DECLARED_TARGETS });
+  if (!binding.bound || binding.kind !== "declared-targets") throw new Error("the made-up targets are not a usable binding");
+  const key = { artifactType, destinationClass: DECLARED_REVIEW_DESTINATION_CLASS, originKind: DECLARED_REVIEW_ORIGIN_KIND };
+  return decideDeclaredReview({
+    binding,
+    perTarget: binding.targets.map(() =>
+      decideReviewPolicy({ ...key, humanPresent: false, orgRule: orgRuleFor(key), manifest }),
+    ),
+  });
+}
+/** The run executor passes a declared review step with no human gate on exactly this answer (`passWaivedReview`). */
+const passesWithNoHumanGate = (decision: DeclaredReviewDecision): boolean => !decision.review && decision.waived === true;
+/** A type the made-up agent does not produce: the artifact a declared review names is not tied to what the agent produces. */
+const OTHER_DECLARED_TYPE = "@example/made-up-other-artifact:other";
+
+/** Findings of (e) for one agent's flow: each declared review step that does not pass for a type of artifact once the review is waived. */
+function declaredReviewFindings(name: string, pkg: unknown, flow: unknown): { findings: string[]; steps: number; decisions: number } {
+  const findings: string[] = [];
+  const manifest = compiledLifecycle(pkg);
+  const types = [...new Set([...producedTypes(pkg, manifest), OTHER_DECLARED_TYPE])].sort();
+  const steps = declaredReviewSteps(flow);
+  let decisions = 0;
+  for (const step of steps)
+    for (const artifactType of types) {
+      decisions += 1;
+      const decision = declaredReviewDecision(artifactType, manifest);
+      if (!passesWithNoHumanGate(decision)) {
+        findings.push(
+          `${name}: ${FLOW_REL} ${step.id}: a ${artifactType} the step names (${step.targetsInput}) stops for a review the person waived (${
+            decision.review ? decision.reason : decision.why
+          })`,
+        );
+      }
+    }
+  return { findings, steps: steps.length, decisions };
+}
+
 // --- made-up agents ---------------------------------------------------------
 const MODEL_BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 const modelStep = (id: string, tools?: unknown) => ({
@@ -820,6 +974,14 @@ const slotOf = (slotId: string, extension: string | string[], resolutionMode: "o
   selectionMode: "autonomous",
   resolutionMode,
   ...(maxItems ? { maxItems } : {}),
+});
+/** A review step the flow itself declares over the flow input `notes`, as the compiler reads it. */
+const declaredReviewStep = (id: string, targetsInput: string) => ({
+  component_type: "InputMessageNode",
+  id,
+  name: id,
+  inputs: [{ title: targetsInput }],
+  metadata: { cinatra: { artifactReview: { targetsInput }, surfaceGateInputs: true } },
 });
 const MADE_UP = "@example/made-up-agent";
 /** The tools a made-up connector serves to the made-up agent. */
@@ -910,14 +1072,94 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const ids = JSON.stringify(set);
     for (const id of CHOSEN) expect(ids).toContain(id);
     for (const id of Object.values(ASSIGNED)) expect(ids).not.toContain(id);
-    // Each chosen member carries the revision the person's choice pinned (the delivery does not read it: see STAGE 2 LIMITS).
+    // Each chosen member carries the revision the person's choice pinned; every way delivers that revision's body.
     const members = injectedSkillMembers(set).filter((m) => CHOSEN.includes(m.skillId));
-    expect(members.map((m) => [m.skillId, m.revisionId])).toEqual(CHOSEN.map((id) => [id, `${slugOf(id)}-rev-1`]));
+    expect(members.map((m) => [m.skillId, m.revisionId])).toEqual(CHOSEN.map((id) => [id, pinnedRevOf(id)]));
     const r = await skillFindings(MADE_UP, flowOf([modelStep("refused-list", ["Made Up Tool"])]), () => true, CHOSEN_SETTING);
     expect(r.findings).toEqual([
       `${MADE_UP}: ${FLOW_REL} refused-list: the run refuses the step's tool list (step_tool_declaration_invalid), so no chosen at run start skill reaches it`,
     ]);
   }, 60_000);
+
+  it("(c) a chosen skill revised after the run-start choice reaches the step with its pinned revision's body, on every way", async () => {
+    // The choice pinned the revision offered then; the skill's head has since moved to a later revision.
+    expect(chosenSelectionRows().map((r) => [r.skillId, r.skillRevisionId])).toEqual(CHOSEN.map((id) => [id, pinnedRevOf(id)]));
+    for (const id of CHOSEN) expect(revisionStore.active.get(id)).toBe(laterRevOf(id));
+    for (const { provider, way } of WAYS) {
+      const call = await runChosen(provider);
+      expect(call, way).toBeDefined();
+      for (const id of CHOSEN) {
+        expect(await skillReached(call!, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the pinned revision`).toBe(true);
+        expect(await skillReached(call!, id, bodyOf(id), uploadOf(laterRevOf(id))), `${way}: ${slugOf(id)} at the later revision`).toBe(false);
+      }
+    }
+  });
+
+  it("(c) a pinned revision that cannot be read fails the step on every way instead of delivering the later revision", async () => {
+    const id = CHOSEN[0]!;
+    revisionStore.content.set(`${id}@${pinnedRevOf(id)}`, null);
+    for (const provider of ["gemini", "openai"] as const) {
+      await expect(runChosen(provider)).rejects.toThrow(`pinned to revision "${pinnedRevOf(id)}"`);
+      expect(captured, provider).toBeUndefined();
+    }
+    revisionStore.content.delete(`${id}@${pinnedRevOf(id)}`);
+    await expect(runChosen("gemini")).rejects.toThrow("holds no such revision");
+    // The container's mirror holds only the upload of the later revision.
+    revisionStore.mirror.set(id, laterRevOf(id));
+    await expect(runChosen("anthropic")).rejects.toThrow(`pinned to revision "${pinnedRevOf(id)}"`);
+    expect(captured).toBeUndefined();
+  });
+
+  it("(c) a chosen revision that is the active one (a rollback) is delivered from the revision store, not the disk projection, on every way", async () => {
+    // A rollback made the pinned revision active again; the installed skill on disk still holds the later text.
+    for (const id of CHOSEN) revisionStore.active.set(id, pinnedRevOf(id));
+    for (const { provider, way } of WAYS) {
+      const call = await runChosen(provider);
+      expect(call, way).toBeDefined();
+      for (const id of CHOSEN) {
+        expect(await skillReached(call!, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the active pinned revision`).toBe(true);
+        expect(await skillReached(call!, id, bodyOf(id), uploadOf(laterRevOf(id))), `${way}: ${slugOf(id)} from the disk`).toBe(false);
+      }
+    }
+  });
+
+  it("(c) the provider container refuses an upload of another revision, or one that records none, whether the pin is active or earlier", async () => {
+    const id = CHOSEN[0]!;
+    for (const active of [pinnedRevOf(id), laterRevOf(id)]) {
+      revisionStore.active.set(id, active);
+      revisionStore.mirror.set(id, laterRevOf(id));
+      await expect(runChosen("anthropic"), `active ${active}: upload of another revision`).rejects.toThrow(`pinned to revision "${pinnedRevOf(id)}"`);
+      expect(captured).toBeUndefined();
+      // A legacy mirror row that records no revision.
+      revisionStore.mirror.delete(id);
+      await expect(runChosen("anthropic"), `active ${active}: upload without a revision`).rejects.toThrow(`pinned to revision "${pinnedRevOf(id)}"`);
+      expect(captured).toBeUndefined();
+      revisionStore.mirror.set(id, pinnedRevOf(id));
+      expect(await runChosen("anthropic"), `active ${active}: upload of the pinned revision`).toBeDefined();
+    }
+  });
+
+  it("(c) a skill that is both a declared dependency and chosen at run start is delivered at the chosen revision, on every way", async () => {
+    const id = CHOSEN[0]!;
+    const both = () =>
+      resolveInjectedSkillSet(
+        { kind: "agent-run", agentId: "made-up-agent", runId: "run-2", userId: USER },
+        {
+          authorizeAgentRun: async () => ({ ok: true, runOwnerUserId: USER }),
+          resolveDeclaredDependencySkills: async () => [{ skillId: id }],
+          resolveRunRecommendedSkills: async () => [{ skillId: id, revisionId: pinnedRevOf(id) }],
+          resolvePersonalDelta: async () => null,
+        } as never,
+      );
+    const members = injectedSkillMembers(await both());
+    expect(members.map((m) => [m.skillId, m.rank, m.revisionId])).toEqual([[id, "declared_dependency", pinnedRevOf(id)]]);
+    for (const { provider, way } of WAYS) {
+      const call = await runChosen(provider, both);
+      expect(call, way).toBeDefined();
+      expect(await skillReached(call!, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: at the chosen revision`).toBe(true);
+      expect(await skillReached(call!, id, bodyOf(id), uploadOf(laterRevOf(id))), `${way}: at the later revision`).toBe(false);
+    }
+  });
 
   it("(d) a person's choice reaches the run on an override slot and an accumulating slot with limits", async () => {
     const flow = flowOf([], [
@@ -1009,6 +1251,69 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       `${MADE_UP}: a @example/made-up-notes-artifact:note output (none, agent_produced, checkpointed, no run elevation) opens a review the person waived (core default fires review)`,
     );
     savedRules = [];
+  });
+
+  // red-first-pin: (e) a review the flow itself declares: waived, the step passes with no human gate; not waived, it stops for the review
+  it("(e) a review the flow itself declares: waived, the step passes with no human gate; not waived, it stops for the review", () => {
+    const pkg = {
+      name: MADE_UP,
+      cinatra: {
+        kind: "agent",
+        produces: [{ extension: "@example/made-up-notes-artifact", objectTypeId: "@example/made-up-notes-artifact:note" }],
+        lifecycle: { producedTypes: ["@example/made-up-voice-artifact:voice"] },
+      },
+    };
+    // Two steps that are not review steps: a model step, and an input step with no marker.
+    const flow = flowOf([
+      modelStep("write"),
+      { component_type: "InputMessageNode", id: "ask", name: "ask", inputs: [{ title: "notes" }], metadata: { cinatra: {} } },
+      declaredReviewStep("review-notes", "notes"),
+    ]);
+    expect(declaredReviewSteps(flow)).toEqual([{ id: "review-notes", targetsInput: "notes" }]);
+
+    // Not waived: the same step stops for the review, with the targets it names pinned.
+    savedRules = [];
+    const notWaived = declaredReviewFindings(MADE_UP, pkg, flow);
+    expect(notWaived.steps).toBe(1);
+    expect(notWaived.decisions).toBe(3);
+    // Without the waiver the core default opens the review, so the check can fail.
+    expect(notWaived.findings).toHaveLength(notWaived.decisions);
+    const stopped = declaredReviewDecision("@example/made-up-notes-artifact:note", compiledLifecycle(pkg));
+    expect(stopped).toMatchObject({ review: true, targets: DECLARED_TARGETS });
+    expect(passesWithNoHumanGate(stopped)).toBe(false);
+
+    // Waived on the review policy screen: the step passes, for every type the agent produces and any other.
+    waiveReview();
+    const waived = declaredReviewFindings(MADE_UP, pkg, flow);
+    const passed = declaredReviewDecision("@example/made-up-notes-artifact:note", compiledLifecycle(pkg));
+    savedRules = [];
+    expect(waived.decisions).toBe(3);
+    expect(waived.findings).toEqual([]);
+    expect(passed).toMatchObject({ review: false, waived: true });
+    expect(passesWithNoHumanGate(passed)).toBe(true);
+  });
+
+  // red-first-pin: (e) a waiver for another artifact type leaves a declared review step stopping for the review
+  it("(e) a waiver for another artifact type leaves a declared review step stopping for the review", () => {
+    const pkg = { name: MADE_UP, cinatra: { kind: "agent", produces: [{ objectTypeId: "@example/made-up-notes-artifact:note" }] } };
+    const flow = flowOf([declaredReviewStep("review-notes", "notes")]);
+    savedRules = [];
+    const parsed = parsePolicyBoundInput({
+      checkpoint: "review",
+      artifactType: "@example/made-up-voice-artifact:voice",
+      destinationClass: "none",
+      originKind: "agent_produced",
+      bound: "forbidden",
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    savedRules.push(parsed.value);
+    const r = declaredReviewFindings(MADE_UP, pkg, flow);
+    const stopped = declaredReviewDecision("@example/made-up-notes-artifact:note", compiledLifecycle(pkg));
+    savedRules = [];
+    expect(stopped).toMatchObject({ review: true, targets: DECLARED_TARGETS });
+    expect(r.findings).toContain(
+      `${MADE_UP}: ${FLOW_REL} review-notes: a @example/made-up-notes-artifact:note the step names (notes) stops for a review the person waived (core default fires review)`,
+    );
   });
 });
 
@@ -1182,6 +1487,29 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     savedRules = [];
     console.info(`[lifecycle-settings] (e) ${fleet.agents.length} agents with a flow and ${fleet.configOnly.length} config-only, ${types} produced types, ${events} produced outputs`);
     if (fleet.notRead.length === 0) expect(events).toBeGreaterThan(0);
+    expect(findings).toEqual([]);
+  });
+
+  // red-first-pin: (e) a waived review passes every review step the flow of any pinned agent declares
+  it("(e) a waived review passes every review step the flow of any pinned agent declares", () => {
+    waiveReview();
+    const findings: string[] = [];
+    let steps = 0;
+    let decisions = 0;
+    for (const { name, pkg, flow } of fleet.agents) {
+      const r = declaredReviewFindings(name, pkg, flow);
+      findings.push(...r.findings);
+      steps += r.steps;
+      decisions += r.decisions;
+    }
+    savedRules = [];
+    console.info(`[lifecycle-settings] (e) ${steps} declared review steps, ${decisions} declared decisions`);
+    // Refuse to pass vacuously: with every pinned pack read, the fleet declares review steps (8 today), and each one is decided
+    // for at least one type, so an empty `findings` means the steps passed and not that none were read.
+    if (fleet.notRead.length === 0) {
+      expect(steps).toBeGreaterThan(0);
+      expect(decisions).toBeGreaterThanOrEqual(steps);
+    }
     expect(findings).toEqual([]);
   });
 });

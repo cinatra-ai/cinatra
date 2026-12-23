@@ -3,12 +3,13 @@ import { Redis } from "ioredis";
 import { xaddRunEvent } from "@cinatra-ai/a2a";
 import type { AgentUIAdapter } from "./adapter";
 import {
+  A2UI_ENVELOPE_VERSION,
   A2UI_FRAME_MAX_BYTES,
   a2uiGateSurfaceId,
   a2uiSerialisedBytes,
   type A2UiMessage,
 } from "./a2ui-messages";
-import type { MidRunTranslator } from "./a2ui-translator";
+import { A2UI_DEFAULT_CATALOG_ID, type MidRunTranslator } from "./a2ui-translator";
 import {
   translateChoiceStepToA2Ui,
   translateFormStepToA2Ui,
@@ -89,7 +90,7 @@ function isA2UiFrameAboveBound(message: A2UiMessage): boolean {
 }
 
 /**
- * Publish a single A2UI v0.9 message to the Redis channel for `runId`.
+ * Publish a single A2UI message to the Redis channel for `runId`.
  *
  * Dual-write: durably appends to the unified Redis Streams event log
  * (channel: "a2ui") AND publishes to the A2UI pub/sub channel for
@@ -128,11 +129,12 @@ export async function __disconnectSharedA2UiPublisher(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// A2UiAdapter — implements AgentUIAdapter for A2UI v0.9 protocol.
+// A2UiAdapter — implements AgentUIAdapter for the A2UI protocol (a2ui-messages.ts).
 //
-// Only onRunStarted, onRunFinished, and onStateSnapshot do real work.
-// All other lifecycle methods are no-ops — A2UI is declarative, not
-// execution-trace streaming. HITL (onInterrupt/onResume) stays in AG-UI.
+// onRunStarted, onRunFinished, onStateSnapshot, onInterrupt and onResume do
+// real work; the text and tool methods are no-ops — A2UI is declarative, not
+// execution-trace streaming. A surface is created once per stream; a step's
+// surface is deleted when the step resumes, the run's when it finishes.
 //
 // CRITICAL: every `void this.publish(...)` call MUST have `.catch(() => {})`
 // to prevent unhandled promise rejections when Redis is unavailable.
@@ -158,23 +160,78 @@ export class A2UiAdapter implements AgentUIAdapter {
     private readonly readFormStep?: FormStepReader,
   ) {}
 
+  /**
+   * The surfaces this stream created and has not deleted. Spec 1.0
+   * (createSurface): "It is an error to try to create a surface with an
+   * existing ID without first deleting it"; its processor refuses it.
+   */
+  private readonly createdSurfaces = new Set<string>();
+
+  /**
+   * The messages of `messages` this stream may publish, in order, booking the
+   * surfaces they create and delete: a `createSurface` for a surface the
+   * stream already created is left out (its updates still go out, as updates
+   * of the existing surface), and a `deleteSurface` frees its id. Called
+   * synchronously before the publish, so a resume or retry that comes in
+   * while an earlier publish is still on its way already sees the surface.
+   */
+  private surfaceLifecycle(messages: readonly A2UiMessage[]): A2UiMessage[] {
+    const kept: A2UiMessage[] = [];
+    for (const msg of messages) {
+      if ("createSurface" in msg) {
+        if (this.createdSurfaces.has(msg.createSurface.surfaceId)) continue;
+        this.createdSurfaces.add(msg.createSurface.surfaceId);
+      } else if ("deleteSurface" in msg) {
+        this.createdSurfaces.delete(msg.deleteSurface.surfaceId);
+      }
+      kept.push(msg);
+    }
+    return kept;
+  }
+
+  /**
+   * Builds the messages, passes them through surfaceLifecycle and publishes
+   * them in order (each after the one before), fire-and-forget. A build that
+   * throws is logged and publishes nothing.
+   */
+  private publishInOrder(build: () => readonly A2UiMessage[], what: string): void {
+    let messages: A2UiMessage[];
+    try {
+      messages = this.surfaceLifecycle(build());
+    } catch (err) {
+      console.error(`[a2ui-adapter] ${what} publish failed`, err instanceof Error ? err.message : String(err));
+      return;
+    }
+    if (messages.length === 0) return;
+    void (async () => {
+      for (const msg of messages) {
+        await this.publish(msg);
+      }
+    })().catch((err) => {
+      console.error(`[a2ui-adapter] ${what} publish failed`, err instanceof Error ? err.message : String(err));
+    });
+  }
+
   onRunStarted(): void {
-    void this.publish({
-      version: "v0.9",
+    for (const msg of this.surfaceLifecycle([{
+      version: A2UI_ENVELOPE_VERSION,
       createSurface: {
         surfaceId: this.runId,
-        // catalogId is required per A2UI v0.9 spec.
-        catalogId: "cinatra-default",
+        catalogId: A2UI_DEFAULT_CATALOG_ID,
         sendDataModel: true,
       },
-    }).catch(() => {});
+    }])) {
+      void this.publish(msg).catch(() => {});
+    }
   }
 
   onRunFinished(_status: "completed" | "failed" | "stopped", _error?: string): void {
-    void this.publish({
-      version: "v0.9",
+    for (const msg of this.surfaceLifecycle([{
+      version: A2UI_ENVELOPE_VERSION,
       deleteSurface: { surfaceId: this.runId },
-    }).catch(() => {});
+    }])) {
+      void this.publish(msg).catch(() => {});
+    }
   }
 
   onStateSnapshot(snapshot: unknown): void {
@@ -198,11 +255,11 @@ export class A2UiAdapter implements AgentUIAdapter {
     _fieldName?: string,
     choice?: ChoiceStepPause,
   ): void {
-    // The translator emits `createSurface` on every invocation. If this adapter
-    // is asked to emit for the same (runId, reviewTaskId) pair twice (resume
-    // paths, retries), downstream A2UI consumers MUST dedupe by surfaceId — see
-    // the idempotency contract in translateSetupGroupToA2UiMessages docstring.
-    // The adapter itself does not dedupe: fire-and-forget is intentional.
+    // The translators emit `createSurface` on every invocation. When this
+    // adapter is asked to emit for the same (runId, reviewTaskId) pair again
+    // (resume paths, retries), surfaceLifecycle leaves out the second
+    // `createSurface` (spec 1.0 refuses it) and the updates go to the surface
+    // the stream already created. onResume deletes the step's surface.
     const surfaceId = a2uiGateSurfaceId(this.runId, reviewTaskId);
 
     // cinatra#5666: a step that declares a choice gets the choice surface over
@@ -212,17 +269,12 @@ export class A2UiAdapter implements AgentUIAdapter {
     // on below. A surface with a frame above the byte bound (cinatra#5680) is
     // refused whole, and the step shows its error surface (a failed read).
     if (choice) {
-      void (async () => {
+      this.publishInOrder(() => {
         const surface = translateChoiceStepToA2Ui(surfaceId, choice);
-        const messages = surface.some(isA2UiFrameAboveBound)
+        return surface.some(isA2UiFrameAboveBound)
           ? translateChoiceStepToA2Ui(surfaceId, { declaration: choice.declaration, rows: null })
           : surface;
-        for (const msg of messages) {
-          await this.publish(msg);
-        }
-      })().catch((err) => {
-        console.error("[a2ui-adapter] choice surface publish failed", err instanceof Error ? err.message : String(err));
-      });
+      }, "choice surface");
       return;
     }
 
@@ -261,24 +313,20 @@ export class A2UiAdapter implements AgentUIAdapter {
       !Array.isArray(presentation) &&
       typeof (presentation as { type?: unknown }).type === "string"
     ) {
-      // Async IIFE: await createSurface, then publish the two translator
-      // messages. The outer .catch(() => {}) preserves the fire-and-forget
-      // discipline at the onInterrupt boundary; ordering is enforced inside.
-      void (async () => {
-        await this.publish({
-          version: "v0.9",
+      // createSurface first, then the two translator messages, each awaited
+      // before the next (publishInOrder); fire-and-forget at the onInterrupt
+      // boundary.
+      this.publishInOrder(() => [
+        {
+          version: A2UI_ENVELOPE_VERSION,
           createSurface: {
             surfaceId,
-            catalogId: "cinatra-default",
+            catalogId: A2UI_DEFAULT_CATALOG_ID,
             sendDataModel: true,
           },
-        });
-        for (const msg of translateHintToA2UiMessages(surfaceId, presentation)) {
-          await this.publish(msg);
-        }
-      })().catch((err) => {
-        console.error("[a2ui-adapter] presentation-hint publish failed", err instanceof Error ? err.message : String(err));
-      });
+        },
+        ...translateHintToA2UiMessages(surfaceId, presentation),
+      ], "presentation-hint");
       return;
     }
 
@@ -287,7 +335,7 @@ export class A2UiAdapter implements AgentUIAdapter {
     const midRunTranslator = this.resolveMidRunTranslator?.(xRenderer);
     if (midRunTranslator) {
       const messages = midRunTranslator(surfaceId, schema, values, reviewTaskId);
-      for (const msg of messages) {
+      for (const msg of this.surfaceLifecycle(messages)) {
         void this.publish(msg).catch(() => {});
       }
       return;
@@ -304,13 +352,7 @@ export class A2UiAdapter implements AgentUIAdapter {
     if (formStep !== null) {
       const form = translateFormStepToA2Ui(surfaceId, formStep);
       if (form === null || form.some(isA2UiFrameAboveBound)) return;
-      void (async () => {
-        for (const msg of form) {
-          await this.publish(msg);
-        }
-      })().catch((err) => {
-        console.error("[a2ui-adapter] form surface publish failed", err instanceof Error ? err.message : String(err));
-      });
+      this.publishInOrder(() => form, "form surface");
       return;
     }
 
@@ -326,9 +368,22 @@ export class A2UiAdapter implements AgentUIAdapter {
       values,
       reviewTaskId,
     );
-    for (const msg of messages) {
+    for (const msg of this.surfaceLifecycle(messages)) {
       void this.publish(msg).catch(() => {});
     }
   }
-  onResume(): void {}
+
+  /**
+   * The paused step was resumed: its surfaces are done. Spec 1.0
+   * (deleteSurface) removes a surface the stream created; every surface of a
+   * step this stream created and has not deleted (all but the run's own
+   * surface) gets one. A resume with no such surface publishes nothing.
+   */
+  onResume(): void {
+    const steps = [...this.createdSurfaces].filter((id) => id !== this.runId);
+    this.publishInOrder(
+      () => steps.map((surfaceId) => ({ version: A2UI_ENVELOPE_VERSION, deleteSurface: { surfaceId } })),
+      "step surface delete",
+    );
+  }
 }

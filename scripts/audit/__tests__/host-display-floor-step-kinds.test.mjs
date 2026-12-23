@@ -115,7 +115,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
 
   it("refuses a new renderer-id equality with a string literal", () => {
     reset();
-    edit(SUBMIT, "    xRenderer === GROUPED_SETUP_FORM_RENDERER_ID ||", `    xRenderer === ":${MADE_UP_KIND}" ||\n    xRenderer === GROUPED_SETUP_FORM_RENDERER_ID ||`);
+    edit(SUBMIT, "  return xRenderer === rendererId ||", `  return xRenderer === ":${MADE_UP_KIND}" ||\n    xRenderer === rendererId ||`);
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([`id-case :: ${SUBMIT} :: == ":${MADE_UP_KIND}"`]);
   });
 
@@ -155,7 +155,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
 
   it("does not see a second argument added to an existing renderer-id call (a stated limit)", () => {
     reset();
-    edit(SUBMIT, "xRenderer.startsWith(`${GROUPED_SETUP_FORM_RENDERER_ID}:`)", "xRenderer.startsWith(`${GROUPED_SETUP_FORM_RENDERER_ID}:`, 1)");
+    edit(SUBMIT, "xRenderer.startsWith(`${rendererId}:`)", "xRenderer.startsWith(`${rendererId}:`, 1)");
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
   });
 
