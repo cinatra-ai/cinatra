@@ -131,6 +131,10 @@ const storeMock = vi.hoisted(() => ({
   resolveRunCoOwnerUserIds: vi.fn(async () => []),
 }));
 vi.mock("../store", () => storeMock);
+// The starter run's raw ceiling column (cinatra#6285): read from the same
+// in-memory table below, so a stored value is seen exactly as it was written.
+const runRowMock = vi.hoisted(() => ({ readAgentRunRowForOrgWriteAuthority: vi.fn(async (_id: string): Promise<unknown> => null) }));
+vi.mock("../org-write-run-row", () => runRowMock);
 
 
 // ---------------------------------------------------------------------------
@@ -279,23 +283,34 @@ function installRunTable(): void {
     const hit = rows.find((r) => r.id === id);
     return hit ? { ...hit } : null;
   }) as never);
+  runRowMock.readAgentRunRowForOrgWriteAuthority.mockImplementation(async (id: string) => {
+    const hit = rows.find((r) => r.id === id) as (Row & { oboCeiling?: unknown }) | undefined;
+    return hit ? { orgId: hit.orgId, status: hit.status, oboCeiling: hit.oboCeiling ?? null } : null;
+  });
 }
 
-async function run(input: Record<string, unknown>, opts: { userId?: string; org?: string; chat?: boolean } = {}) {
+async function run(
+  input: Record<string, unknown>,
+  opts: { userId?: string; org?: string; chat?: boolean; frame?: Record<string, unknown>; oboCeiling?: unknown } = {},
+) {
   const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
   authSessionMock.getAuthSession.mockResolvedValue({
     ...SESSION_WITH_ORG,
     session: { ...SESSION_WITH_ORG.session, activeOrganizationId: opts.org ?? "org-1" },
   });
-  return (await createAgentBuilderPrimitiveHandlers().agent_run({
+  const start = () => createAgentBuilderPrimitiveHandlers().agent_run({
     primitiveName: "agent_run",
     input: { templateId: "tpl-1", ...input },
     actor: {
       actorType: opts.chat ? "human" : "model", source: opts.chat ? "mcp" : "agent",
       userId: opts.userId ?? "owner-1", ...(opts.chat ? { launchOrigin: "chat" } : {}),
+      ...(opts.oboCeiling ? { oboCeiling: opts.oboCeiling } : {}),
     } as never,
     mode: "deterministic",
-  })) as Record<string, unknown>;
+  });
+  if (!opts.frame) return (await start()) as Record<string, unknown>;
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+  return (await mcpRequestContextStorage.run(opts.frame as never, start)) as Record<string, unknown>;
 }
 
 describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
@@ -513,6 +528,131 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
     const denied = await run({ idempotencyKey: "task-1" });
     expect(denied).toHaveProperty("error");
     expect(denied).not.toHaveProperty("runId");
+  });
+});
+
+// cinatra#6285: a rule project dispatch enforced is kept on the generic road.
+// A run started by another run is never wider than that run: the starter's
+// PERSISTED ceiling is the compose operand, read server-side. The store mock
+// below composes with the real shared primitive, so the minted chain is the
+// one createAgentRun would persist.
+describe("a run started by another run is never wider than that run", () => {
+  type Chain = Array<{ tier: "user" | "team" | "organization" | "workspace" | "project"; id: string }>;
+  const ORG = { tier: "organization", id: "org-1" } as const;
+  const TEAM_A: Chain = [{ tier: "team", id: "team-a" }, ORG];
+  const STARTER = "starter-run";
+  const signedFrame = (oboCeiling: Chain = TEAM_A) => ({
+    delegatedActor: { delegation: "agent_run" as const, runId: STARTER, userId: "owner-1", orgId: "org-1", platformRole: "member" as const, oboCeiling },
+  });
+  let childAnchor: Chain = [ORG];
+  const minted = new Map<string, Chain>();
+  const createdWith = () =>
+    (storeMock.createAgentRun.mock.calls as unknown as Array<[{ parentOboCeiling?: Chain | null }]>).map(([input]) => input.parentOboCeiling);
+
+  beforeAll(async () => {
+    await import("../mcp/handlers");
+  }, 180_000);
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    authPolicyMock.enforceRunAccess.mockImplementation(async () => undefined);
+    seedOwnerSession();
+    storeMock.readAgentVersionsByTemplate.mockResolvedValue([{ id: "ver-1" }]);
+    installRunTable();
+    childAnchor = [ORG];
+    minted.clear();
+    const { composeOboCeilingChain, OboCeilingCompositionError } = await import("@cinatra-ai/mcp-server/obo-ceiling");
+    const insert = storeMock.createAgentRun.getMockImplementation()!;
+    storeMock.createAgentRun.mockImplementation((async (input: { id: string; templateId: string; parentOboCeiling?: Chain | null }) => {
+      let chain: Chain = childAnchor;
+      if (input.parentOboCeiling && input.parentOboCeiling.length > 0) {
+        const composed = composeOboCeilingChain(input.parentOboCeiling, childAnchor);
+        if (!composed.ok) throw new OboCeilingCompositionError(composed);
+        chain = composed.chain;
+      }
+      const row = await insert(input as never);
+      if (!minted.has(row.id)) minted.set(row.id, chain);
+      return row;
+    }) as never);
+    // The starting run: a team-anchored agent run, live in the same organization.
+    rows.push({ id: STARTER, templateId: "tpl-parent", orgId: "org-1", runBy: "owner-1", status: "running", idempotencyKey: null, oboCeiling: JSON.stringify(TEAM_A) } as never);
+  });
+
+  it("the child is narrowed by the starting run's persisted ceiling, not by the frame's", async () => {
+    // The frame claims a wider ceiling; the persisted chain of the starter decides.
+    const child = await run({}, { frame: signedFrame([ORG]), oboCeiling: [ORG] });
+    expect(child).toMatchObject({ status: "queued" });
+    expect(createdWith()).toEqual([TEAM_A]);
+    expect(minted.get(String(child.runId))).toEqual(expect.arrayContaining([{ tier: "team", id: "team-a" }, ORG]));
+  });
+
+  it("the verified run seam is narrowed the same way", async () => {
+    const child = await run({}, { frame: { verifiedRunScopeId: STARTER } });
+    expect(child).toMatchObject({ status: "queued" });
+    expect(createdWith()).toEqual([TEAM_A]);
+  });
+
+  it("a disjoint chain is refused and starts nothing", async () => {
+    childAnchor = [{ tier: "team", id: "team-b" }, ORG];
+    const refused = await run({}, { frame: signedFrame() });
+    expect(refused).toEqual({ error: "The starting run's scope does not cover this agent. Nothing was started.", code: "AGENT_OBO_CEILING_DISJOINT" });
+    expect(inserts).toBe(0);
+    expect(enqueueMock).not.toHaveBeenCalled();
+  });
+
+  it("a starting run that cannot be read in this organization starts nothing", async () => {
+    rows[0]!.orgId = "org-2";
+    const refused = await run({}, { frame: signedFrame() });
+    expect(refused).toHaveProperty("error");
+    expect(refused).not.toHaveProperty("runId");
+    expect(storeMock.createAgentRun).not.toHaveBeenCalled();
+    rows.length = 0;
+    expect(await run({}, { frame: { verifiedRunScopeId: STARTER } })).not.toHaveProperty("runId");
+    expect(storeMock.createAgentRun).not.toHaveBeenCalled();
+  });
+
+  it("a starting run with no ceiling recorded: nothing to compose, the child keeps its own agent's ceiling", async () => {
+    (rows[0] as { oboCeiling?: unknown }).oboCeiling = null;
+    const child = await run({}, { frame: { verifiedRunScopeId: STARTER } });
+    expect(child).toMatchObject({ status: "queued" });
+    expect(createdWith()).toEqual([null]);
+    expect(minted.get(String(child.runId))).toEqual([ORG]);
+    // A frame that carries its own ceiling still narrows the child.
+    const framed = await run({}, { frame: signedFrame(), oboCeiling: TEAM_A });
+    expect(framed).toMatchObject({ status: "queued" });
+    expect(createdWith()[1]).toEqual(TEAM_A);
+  });
+
+  it.each(["not json", "", "[]", "null", JSON.stringify({ tier: "team", id: "team-a" }), JSON.stringify([{ tier: "galaxy", id: "x" }])])(
+    "a starting run whose stored ceiling %j is not a valid chain starts nothing",
+    async (stored) => {
+      (rows[0] as { oboCeiling?: unknown }).oboCeiling = stored;
+      const refused = await run({}, { frame: signedFrame() });
+      expect(refused).toMatchObject({ error: expect.stringContaining("not a valid chain") });
+      expect(refused).not.toHaveProperty("runId");
+      expect(storeMock.createAgentRun).not.toHaveBeenCalled();
+      expect(enqueueMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a call outside a run frame is unchanged: no parent ceiling, the child's own anchor", async () => {
+    const child = await run({});
+    expect(child).toMatchObject({ status: "queued" });
+    expect(createdWith()).toEqual([null]);
+    expect(storeMock.readAgentRunById).not.toHaveBeenCalled();
+    expect(runRowMock.readAgentRunRowForOrgWriteAuthority).not.toHaveBeenCalled();
+    expect(minted.get(String(child.runId))).toEqual([ORG]);
+  });
+
+  it("the same start key from a run still answers with the first run", async () => {
+    const first = await run({ idempotencyKey: "child-1" }, { frame: signedFrame() });
+    const second = await run({ idempotencyKey: "child-1" }, { frame: signedFrame() });
+    expect(first).toMatchObject({ status: "queued" });
+    expect(second).toMatchObject({ runId: first.runId, alreadyStarted: true });
+    expect(inserts).toBe(1);
+    // Every start that reaches the store carries the starter ceiling.
+    expect(createdWith().length).toBeGreaterThan(0);
+    for (const ceiling of createdWith()) expect(ceiling).toEqual(TEAM_A);
   });
 });
 

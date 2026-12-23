@@ -436,7 +436,6 @@ describe("the idea step's former binding is retired", () => {
   const IDEA_BINDING_ID = "@cinatra-ai/blog-pipeline-agent:idea-selection";
 
   it("the pinned pipeline draws its idea pick as a declared choice, so its former binding id resolves to nothing", () => {
-    // red-first-expect: expected { …(7) } to be null
     expect(resolveWith(IDEA_BINDING_ID)).toBeNull();
   });
 });
@@ -468,8 +467,8 @@ describe("mid-run HITL classification parity", () => {
     expect(hasMidRunHitlBinding("@cinatra-ai/email-outreach-agent:setup-form")).toBe(false);
   });
 
-  it("suffix fallbacks are preserved (endsWith :output et al.)", () => {
-    expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(true);
+  it("neither :output nor :setup-form decides by the id's end (#5444, #5445)", () => {
+    expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(false);
     // The setup form step is found by its declared kind, not by the id's end (cinatra#5445).
     expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(false);
     noteFieldRendererBindingKinds([{ id: "@example-org/intake-agent:intake", kind: "wayflow-setup-form" }]);

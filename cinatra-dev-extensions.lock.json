@@ -85,7 +85,7 @@
     {
       "packageName": "@cinatra-ai/blog-pipeline-agent",
       "repo": "cinatra-ai/blog-pipeline-agent",
-      "resolvedSha": "3ac9961046b1a8fa166921b25a6a386c5f02bc44"
+      "resolvedSha": "873e48c07f35d4b2f9936c3c93deaa18ea35ec67"
     },
     {
       "packageName": "@cinatra-ai/blog-post-artifact",
@@ -420,7 +420,7 @@
     {
       "packageName": "@cinatra-ai/web-scrape-agent",
       "repo": "cinatra-ai/web-scrape-agent",
-      "resolvedSha": "6643b772afd545474ad930a7eed3bdac57aed870"
+      "resolvedSha": "bf4652187946f7fad9900982e51a9d83d167a745"
     },
     {
       "packageName": "@cinatra-ai/website-artifacts",
