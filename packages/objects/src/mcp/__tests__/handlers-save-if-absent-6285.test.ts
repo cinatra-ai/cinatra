@@ -132,8 +132,18 @@ vi.mock("@/lib/authz/enforce-resource-access", () => ({
   kernelActorForRead: vi.fn(() => ({})),
 }));
 
+/** Projects the caller may read but not write: the write tier refuses them. */
+const readOnlyProjects = new Set<string>(["prj-ro"]);
+const writeChecks: string[] = [];
 vi.mock("@/lib/project-writable", () => ({
-  assertProjectWritable: async () => {},
+  assertProjectWritable: async (_actor: unknown, projectId: string, mode: string) => {
+    writeChecks.push(`${projectId}:${mode}`);
+    if (mode === "write" && readOnlyProjects.has(projectId)) {
+      const err = new Error("Forbidden: read-only on this project");
+      (err as Error & { status: number }).status = 403;
+      throw err;
+    }
+  },
   assertProjectWritableSync: () => {},
 }));
 
@@ -165,6 +175,8 @@ beforeEach(() => {
   rowAppearsBeforeWrite = null;
   probes.length = 0;
   unreadable.clear();
+  writeChecks.length = 0;
+  delete process.env.A2A_DEV_BYPASS;
 });
 
 describe("objects_save ifAbsent (cinatra#6285)", () => {
@@ -266,5 +278,52 @@ describe("objectIdForIdentity (cinatra#6285)", () => {
     expect(objectIdForIdentity(TYPE, { key: "a" }, ORG)).toBe(saved.objectId);
     expect(objectIdForIdentity(TYPE, { key: "a" }, "org-2")).not.toBe(saved.objectId);
     expect(objectIdForIdentity(TYPE, { value: "no key" }, ORG)).toBeNull();
+  });
+});
+
+describe("objects_save ifAbsent authorization (cinatra#6285 review)", () => {
+  /** A caller holding READ on prj-ro and nothing more there. */
+  const READER = {
+    actorType: "user",
+    source: "a2a",
+    orgId: ORG,
+    userId: "usr-1",
+    runId: "run-1",
+    projectGrants: [{ projectId: "prj-ro", effectiveRole: "read" }],
+  } as never;
+
+  it("a sessionless development-bypass caller still meets the read gate on a found record", async () => {
+    const first = await save({ key: "a", value: "private" }, { ifAbsent: true });
+    unreadable.add(first.objectId as string);
+    process.env.A2A_DEV_BYPASS = "true";
+    const sessionless = { actorType: "system", source: "a2a", orgId: ORG, runId: "run-2" } as never;
+    await expect(save({ key: "a", value: "x" }, { ifAbsent: true }, sessionless)).rejects.toThrow(/Not found/);
+    expect(probes.some((p) => p.action === "object.read" && p.resourceId === first.objectId)).toBe(true);
+    expect(updates).toBe(0);
+  });
+
+  it("a read-only caller of the project gets the readable found record; no write authority is asked", async () => {
+    const id = `obj-cinatra-org-${ORG}-k-a`;
+    store.set(id, { id, orgId: ORG, type: TYPE, version: 2, deletedAt: null, projectId: "prj-ro", data: { key: "a", value: "stored" } });
+    const answer = await save({ key: "a", value: "mine" }, { ifAbsent: true, projectId: "prj-ro" }, READER);
+    expect(answer).toMatchObject({ objectId: id, isNew: false, version: 2 });
+    expect((answer.data as Record<string, unknown>).value).toBe("stored");
+    expect(writeChecks).toEqual([]);
+    expect(probes.some((p) => p.action === "object.create")).toBe(false);
+    expect(inserts + updates).toBe(0);
+  });
+
+  it("a read-only caller of the project is still refused when the save would insert", async () => {
+    await expect(save({ key: "b", value: "new" }, { ifAbsent: true, projectId: "prj-ro" }, READER)).rejects.toThrow(
+      /read-only/,
+    );
+    expect(writeChecks).toEqual(["prj-ro:write"]);
+    expect(inserts).toBe(0);
+  });
+
+  it("an insert still runs the create probe", async () => {
+    await save({ key: "c", value: "new" }, { ifAbsent: true });
+    expect(probes.some((p) => p.action === "object.create")).toBe(true);
+    expect(inserts).toBe(1);
   });
 });

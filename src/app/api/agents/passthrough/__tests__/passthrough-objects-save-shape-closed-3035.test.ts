@@ -282,3 +282,29 @@ describe("the campaigns context shape reads the fields the pinned flow sends", (
     });
   });
 });
+
+// cinatra#6285: a save only if absent stays one through the shaper; without the
+// flag the shaped save is the ordinary one, as before.
+describe("the campaigns context shape keeps `ifAbsent`", () => {
+  const SHAPED = {
+    _shape: "email_outreach_context_setup",
+    offeringCompanyWebsite: "https://www.acme.example",
+    callToAction: "Book a call",
+    senderName: "Ada",
+    cinatra_agent_run_id: RUN.id,
+  };
+
+  it("forwards `ifAbsent: true` to the save", async () => {
+    const res = await POST(req({ ...SHAPED, ifAbsent: true }));
+    expect(res.status).toBe(200);
+    const arg = h.objectsSave.mock.calls[0]![0] as { input: Record<string, unknown> };
+    expect(arg.input.ifAbsent).toBe(true);
+  });
+
+  it("adds no `ifAbsent` when the body sends none", async () => {
+    const res = await POST(req(SHAPED));
+    expect(res.status).toBe(200);
+    const arg = h.objectsSave.mock.calls[0]![0] as { input: Record<string, unknown> };
+    expect(arg.input).not.toHaveProperty("ifAbsent");
+  });
+});

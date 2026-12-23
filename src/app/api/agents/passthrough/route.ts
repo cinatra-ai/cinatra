@@ -361,6 +361,8 @@ const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
         offeringCompanyWebsite,
         website: offeringCompanyWebsite,
       },
+      // cinatra#6285: a save only if absent stays one through the shaper.
+      ...(raw.ifAbsent !== undefined ? { ifAbsent: raw.ifAbsent } : {}),
     };
   },
 };

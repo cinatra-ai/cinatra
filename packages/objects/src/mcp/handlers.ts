@@ -2078,13 +2078,12 @@ async function answerExistingIfAbsent(
   objectId: string,
   orgId: string | null,
   actor: PrimitiveActorContext,
-  skipAuthz: boolean,
   confidence: number,
 ) {
+  // The read gate runs for EVERY caller, the development bypass included: a
+  // save never answers a record `objects_get` would refuse the same caller.
   const row = getObjectById(objectId, { orgId }, readScopeActor(actor, orgId));
-  if (!skipAuthz) {
-    await enforceResourceAccess(row ? buildObjectResourceCheck(row) : null, actor, "object.read");
-  }
+  await enforceResourceAccess(row ? buildObjectResourceCheck(row) : null, actor, "object.read");
   if (!row) {
     throw new Error(`Object not found: ${objectId}`);
   }
@@ -2331,16 +2330,16 @@ export function createObjectsPrimitiveHandlers() {
       //      role tier.
       // An unresolved `projectGrants` axis means "no grants" in both helpers,
       // so a legacy caller that never resolved the axis is denied, not passed.
+      // An `ifAbsent` save (cinatra#6285) may answer an existing record without
+      // writing, so its WRITE authority (the project write tier below and the
+      // `object.create` probe) is checked only once it is known that it inserts;
+      // the read gate of the project still runs first, for every save.
+      const ifAbsent = input.ifAbsent === true;
       if (hasExplicitProjectBinding && explicitProjectId !== null) {
         const actorForProjectGate = request.actor as unknown as Parameters<
           typeof assertProjectReadAccess
         >[0];
         assertProjectReadAccess(actorForProjectGate, explicitProjectId);
-        await assertProjectWritable(
-          request.actor as Parameters<typeof assertProjectWritable>[0],
-          explicitProjectId,
-          "write",
-        );
       }
 
       // Project refinement the row will carry, threaded into the create probe
@@ -2368,21 +2367,31 @@ export function createObjectsPrimitiveHandlers() {
       // mirrors the existing pattern at the top of objects_save.
       const isTrustedDevModelCall =
         process.env.A2A_DEV_BYPASS === "true" && !getActorExt(request.actor).userId;
-      if (!isTrustedDevModelCall) {
-        await enforceResourceAccess(
-          {
-            resourceType: "object",
-            resourceId: "<new>",
-            organizationId: orgId,
-            ownerLevel: normalizeOwnerLevel(ownership.ownerLevel),
-            ownerId: ownership.ownerId,
-            visibility: ownership.visibility,
-            projectId: probeProjectId,
-          },
-          request.actor,
-          "object.create",
-        );
-      }
+      const authorizeCreate = async () => {
+        if (hasExplicitProjectBinding && explicitProjectId !== null) {
+          await assertProjectWritable(
+            request.actor as Parameters<typeof assertProjectWritable>[0],
+            explicitProjectId,
+            "write",
+          );
+        }
+        if (!isTrustedDevModelCall) {
+          await enforceResourceAccess(
+            {
+              resourceType: "object",
+              resourceId: "<new>",
+              organizationId: orgId,
+              ownerLevel: normalizeOwnerLevel(ownership.ownerLevel),
+              ownerId: ownership.ownerId,
+              visibility: ownership.visibility,
+              projectId: probeProjectId,
+            },
+            request.actor,
+            "object.create",
+          );
+        }
+      };
+      if (!ifAbsent) await authorizeCreate();
 
       // Canonical `rawData` + `typeHint` only; legacy `payload` / `type`
       // aliases are intentionally not supported here.
@@ -2485,7 +2494,6 @@ export function createObjectsPrimitiveHandlers() {
       // knowledge-graph-mcp 1.0.x rejects custom UUIDs for new episodes;
       // Graphiti assigns its own and we locate episodes by _cinatra.objectId.
       const identityHash = resolveIdentity(persistedType, persistedData);
-      const ifAbsent = input.ifAbsent === true;
       if (ifAbsent && !identityHash) {
         throw new PrimitiveInvocationError({
           code: OBJECTS_IF_ABSENT_NO_IDENTITY,
@@ -2559,11 +2567,13 @@ export function createObjectsPrimitiveHandlers() {
         : null;
       // An `ifAbsent` save never updates the row it finds, so it is authorized
       // as the READ its answer is (cinatra#6285), not as an update.
-      if (existingRow && !isTrustedDevModelCall) {
+      if (existingRow && ifAbsent) {
+        await enforceResourceAccess(buildObjectResourceCheck(existingRow), request.actor, "object.read");
+      } else if (existingRow && !isTrustedDevModelCall) {
         await enforceResourceAccess(
           buildObjectResourceCheck(existingRow),
           request.actor,
-          ifAbsent ? "object.read" : "object.update",
+          "object.update",
         );
       }
       if (existingRow) {
@@ -2585,13 +2595,7 @@ export function createObjectsPrimitiveHandlers() {
         // CREATE ONLY IF ABSENT (cinatra#6285): the record exists, so nothing
         // is written; the answer is the record as it is stored.
         if (ifAbsent) {
-          return answerExistingIfAbsent(
-            objectId,
-            orgId,
-            request.actor,
-            isTrustedDevModelCall,
-            confidence,
-          );
+          return answerExistingIfAbsent(objectId, orgId, request.actor, confidence);
         }
         // A collision that REQUESTS a different project than the row already
         // carries is a project MOVE, and a move needs the move path's source-
@@ -2670,6 +2674,9 @@ export function createObjectsPrimitiveHandlers() {
           });
         }
       }
+
+      // An `ifAbsent` save that found no record inserts: its write authority now.
+      if (ifAbsent && !existingRow) await authorizeCreate();
 
       // The tuple actually written. On a collision it is the EXISTING row's
       // tuple (the refusal above guarantees the caller asked for nothing else),
@@ -2799,13 +2806,7 @@ export function createObjectsPrimitiveHandlers() {
         ) {
           const raced = getObjectById(objectId, { orgId }, undefined, { allowDeleted: true });
           if (raced && !raced.deletedAt) {
-            return answerExistingIfAbsent(
-              objectId,
-              orgId,
-              request.actor,
-              isTrustedDevModelCall,
-              confidence,
-            );
+            return answerExistingIfAbsent(objectId, orgId, request.actor, confidence);
           }
         }
         throw err;
