@@ -44,6 +44,15 @@
   color: var(--muted-foreground);
 }
 
+/* The kicker reads the structure key `--kicker-display` of the token source
+   (cinatra#5875). Both packs hold `block` (owner decision of 2026-12-23), so
+   the kicker shows in each; a pack with `none` hides it. */
+@container style(--kicker-display: none) {
+  .section-kicker {
+    display: none;
+  }
+}
+
 /* Ink button — canonical desaturated indigo (--primary). */
 .ink-button {
   background: var(--primary);
@@ -64,8 +73,8 @@
 
    The rule names no pack: it reads `--divider-size`, `--divider-ground` and
    `--divider-image`. The fallbacks draw the stock hairline of the default
-   pack (`divider-style: hairline`). The retro pack sets the three tokens in
-   the PACK rule of `retro.css` (`divider-style: etched`). */
+   pack (`divider-style: hairline`). Under `divider-style: etched` (the
+   retro pack) the rule below sets the three tokens. */
 .divider-etched-after::after {
   content: "";
   display: block;
@@ -81,6 +90,26 @@
   background-color: var(--divider-ground, var(--line));
   background-image: var(--divider-image, none);
   background-repeat: no-repeat;
+}
+
+/* The etched divider (`--divider-style: etched`, the retro pack): two 1px
+   lines of the section ink with a 5px gap, 7px high, on no ground. A style
+   query reads the structure key of the token source, so the rule names no
+   pack; with `hairline` (the default pack) the fallbacks above draw the
+   stock hairline. */
+@container style(--divider-style: etched) {
+  .divider-etched,
+  .divider-etched-after::after {
+    --divider-size: 7px;
+    --divider-ground: transparent;
+    --divider-image: linear-gradient(to bottom,
+      var(--line-strong) 0,
+      var(--line-strong) 1px,
+      transparent 1px,
+      transparent 6px,
+      var(--line-strong) 6px,
+      var(--line-strong) 7px);
+  }
 }
 
 /* Radius utilities — semantic shorthands for the radius scale. */
