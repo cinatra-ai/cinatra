@@ -102,6 +102,7 @@ import {
   createGateValidityStore,
   gateAwaitsRendererValue,
   gateCarriesPresentationHint,
+  gateDrawingHint,
   gateSubmitFailureText,
   hasUsableListPick,
   hitlRendererFieldName,
@@ -1555,7 +1556,7 @@ export function AgenticRunPanel({
       const heldByTheRule =
         (ctx.xRenderer.endsWith(":output") || hasMidRunHitlBinding(ctx.xRenderer)) &&
         !isSetupGateTaskId(ctx.reviewTaskId) &&
-        !gateCarriesPresentationHint(ctx.currentValues);
+        !gateCarriesPresentationHint(ctx);
       if (heldByTheRule && gateAwaitsRendererValue(ctx.inputSchema, answer)) {
         throw new Error("This step is waiting for a choice on its card. Choose one there, then continue.");
       }
@@ -2184,25 +2185,14 @@ export function AgenticRunPanel({
     return { entry, fieldSchema: renderSchema, context };
   })();
 
-  // Mirror the presentation hint out of currentValues so
-  // the HITL render block can choose DispatchRenderer over the registry path.
-  // Guard also rejects arrays and shape-less objects — mirrors the A2UiAdapter
-  // guard.
-  const hitlPresentationHint: PresentationHint | null = (() => {
-    if (!effectiveHitlContext) return null;
-    const cv = effectiveHitlContext.currentValues;
-    if (typeof cv !== "object" || cv === null) return null;
-    const candidate = (cv as { presentation?: unknown }).presentation;
-    if (
-      candidate !== null &&
-      typeof candidate === "object" &&
-      !Array.isArray(candidate) &&
-      typeof (candidate as { type?: unknown }).type === "string"
-    ) {
-      return candidate as PresentationHint;
-    }
-    return null;
-  })();
+  // The pause's drawing hint, so the HITL render block can choose
+  // DispatchRenderer over the registry path. Read from the pause's own road
+  // (`gateDrawingHint`, cinatra#5951), never from its current values: a run
+  // input named like the hint is an answer, not an instruction, and a question
+  // about one of the outer agent's inputs has no hint at all.
+  const hitlPresentationHint: PresentationHint | null = effectiveHitlContext
+    ? (gateDrawingHint(effectiveHitlContext) as PresentationHint | null)
+    : null;
 
   // THE LIST STEP DRAWN AS A MID-RUN GATE (cinatra#3562): the gate's renderer
   // is drawn (no presentation hint) and the gate is a list step that is not a
@@ -3306,13 +3296,13 @@ export function AgenticRunPanel({
                 if (gateBlocked) {
                   return <ReviewGateBlocked reason={gateBlocked} />;
                 }
-                // Presentation-first branch. When the gate embedded a
-                // PresentationHint in currentValues.presentation, short-circuit
+                // Presentation-first branch. When the pause carries a drawing
+                // hint on its own road (`gateDrawingHint`), short-circuit
                 // through the generic DispatchRenderer instead of resolving a
                 // per-xRenderer renderer. Both branches render the same shared
                 // {approvalActionsRow} fragment.
                 if (hitlPresentationHint) {
-                  // PresentationHint is only injected by orchestrator mid-run gates,
+                  // A drawing hint is only written for a step during the run,
                   // so approvalActionsRow is always relevant here.
                   return (
                     <>

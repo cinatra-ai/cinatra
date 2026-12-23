@@ -574,6 +574,26 @@ import {
   DualAdapterDispatch,
   readLatestAgUiInterrupt,
 } from "@cinatra-ai/agent-ui-protocol/server";
+// cinatra#5951: a paused step's drawing hint travels in its schema, written here only.
+import { GATE_DRAWING_HINT, readDrawingHint, type GateDrawingHint } from "@cinatra-ai/agent-ui-protocol";
+
+/**
+ * A step pause's schema with the step's drawing hint under GATE_DRAWING_HINT
+ * (cinatra#5951): the hint, or null when the step has none. The key is always
+ * written, so a step pause without it is known to be one written before it
+ * existed. Only the host writes the key, and only for a step during the run.
+ */
+function withStepDrawingHint(
+  schema: Record<string, unknown>,
+  hint: GateDrawingHint | null,
+): Record<string, unknown> {
+  return { ...withoutKeys(schema, [GATE_DRAWING_HINT]), [GATE_DRAWING_HINT]: hint };
+}
+
+/** A setup question's schema without GATE_DRAWING_HINT: the outer agent's inputs carry no drawing hint. */
+function withoutDrawingHint(schema: Record<string, unknown>): Record<string, unknown> {
+  return withoutKeys(schema, [GATE_DRAWING_HINT]);
+}
 // The ONE seam that parks a run on a human approval gate. It materializes the
 // gate artifact, READS IT BACK through the same reader the approval surfaces
 // use, and only then transitions the run into `pending_approval`; an
@@ -3330,8 +3350,10 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         // paused run via the resume-delivery worker. What changed in S2 is only
         // WHERE the human may take it: the card renders in place instead of
         // sending them away. Core's review card, so no step surface (cinatra#5941).
+        // A step pause, so its schema carries the drawing hint key: null, this
+        // card has none (cinatra#5951).
         lifecyclePauseAdapter.onInterrupt(
-          { type: "object" },
+          withStepDrawingHint({ type: "object" }, null),
           ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
           {
             reviewSurfaceUrl,
@@ -3453,7 +3475,16 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // key (the gate's pendingApproval when the step has no schema, or a pack's
     // own step schema) loses it, so a gate cannot withhold run inputs itself.
     const gateSchemaSource = (wayflowSchema ?? interruptPayload) as Record<string, unknown>;
-    const gateSchemaBase = withoutGateKeysList(gateSchemaSource);
+    // cinatra#5951 — THE STEP'S DRAWING HINT RIDES ON A ROAD OF ITS OWN. It is
+    // read from the step's own message only (its pendingApproval and the output
+    // it handed over, in the order the values below lay them), never from the
+    // run's inputs, and handed on in the schema under GATE_DRAWING_HINT, which
+    // only the host writes: a schema source that already holds the key loses it.
+    const stepMessageHint = Object.prototype.hasOwnProperty.call(spreadSafe, "presentation")
+      ? spreadSafe.presentation
+      : gateInputValues.presentation;
+    const stepDrawingHint = readDrawingHint(stepMessageHint);
+    const gateSchemaBase = withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT]);
     const enrichedValues: Record<string, unknown> = {
       ...withoutKeys(gateRunInputs, keysWithheldFromRunInputs),
       ...gateInputValues,
@@ -3480,9 +3511,12 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       asksForContext: gateAsksForContext,
       alreadyParked: fromStatus === "pending_approval",
       buildArtifact: async () => ({
-        schema: gateKeysNotFromRunInputs.length > 0
-          ? { ...gateSchemaBase, [GATE_KEYS_NOT_FROM_RUN_INPUTS]: gateKeysNotFromRunInputs }
-          : gateSchemaBase,
+        schema: withStepDrawingHint(
+          gateKeysNotFromRunInputs.length > 0
+            ? { ...gateSchemaBase, [GATE_KEYS_NOT_FROM_RUN_INPUTS]: gateKeysNotFromRunInputs }
+            : gateSchemaBase,
+          stepDrawingHint,
+        ),
         xRenderer: wayflowXRenderer,
         values: enrichedValues,
         reviewTaskId: wayflowGateId,
@@ -4912,7 +4946,7 @@ async function runAgentBuilderExecutionJobInner(
           // not know the key ignores it — so no protocol argument, no new
           // column and no migration. Without it the screen is handed no
           // requiredness at all and draws a required field as "(optional)".
-          schema: { ...(fieldSchema as Record<string, unknown>), "x-required": true },
+          schema: { ...withoutDrawingHint(fieldSchema as Record<string, unknown>), "x-required": true },
           xRenderer,
           values: run.inputParams as Record<string, unknown>,
           reviewTaskId: syntheticId,
@@ -5039,7 +5073,8 @@ async function runAgentBuilderExecutionJobInner(
       alreadyParked: false,
       buildArtifact: async () => {
         return {
-          schema: groupedSchema as unknown as Record<string, unknown>,
+          // cinatra#5951: the outer agent's inputs carry no drawing hint.
+          schema: withoutDrawingHint(groupedSchema as unknown as Record<string, unknown>),
           xRenderer,
           values: run.inputParams as Record<string, unknown>,
           reviewTaskId: syntheticId,
