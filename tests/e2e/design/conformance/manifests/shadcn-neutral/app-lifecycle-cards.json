@@ -1,0 +1,1646 @@
+{
+  "schemaVersion": "1.1.0",
+  "pack": "shadcn-neutral",
+  "spec": "specs/shadcn-neutral/app-lifecycle-cards.html",
+  "contentHash": "sha256:a36c4fffa13d1da7ef413c4a58e8f16771e9e7aff27649d10477aafa2f5d3e3a",
+  "surfaces": [
+    {
+      "id": "chat-thread",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "chat-composer",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "review-composer-bound-card",
+      "fields": [],
+      "actions": [
+        {
+          "action": "comment-review",
+          "outcome": "annotated"
+        },
+        {
+          "action": "regenerate-review",
+          "outcome": "successor-gate-opened"
+        },
+        {
+          "action": "continue-review",
+          "outcome": "resolved"
+        }
+      ],
+      "states": [
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "review-composer-focus",
+      "fields": [],
+      "actions": [
+        {
+          "action": "release-review-composer",
+          "outcome": "unbound"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "review-composer-bound",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "review-note-field-subordinate",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "chat-composer-primary",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "review-composer-unbound-card",
+      "fields": [],
+      "actions": [
+        {
+          "action": "focus-review-composer",
+          "outcome": "bound"
+        },
+        {
+          "action": "focus-review-composer",
+          "outcome": "bound"
+        }
+      ],
+      "states": [
+        "empty",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "review-composer-ambiguous",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "review-composer-unbound",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "review-gate-card",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "review-target-in-thread",
+      "fields": [
+        {
+          "field": "name",
+          "source": "type.displayName"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "error",
+        "loading"
+      ]
+    },
+    {
+      "id": "review-decision-floor-in-thread",
+      "fields": [],
+      "actions": [
+        {
+          "action": "comment-review",
+          "outcome": "annotated"
+        },
+        {
+          "action": "regenerate-review",
+          "outcome": "successor-gate-opened"
+        },
+        {
+          "action": "continue-review",
+          "outcome": "resolved"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "run-progress-placeholder-in-thread",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "review-card-post-with-featured-image",
+      "fields": [
+        {
+          "field": "prompt",
+          "source": "picture.prompt"
+        }
+      ],
+      "actions": [
+        {
+          "action": "regenerate-review",
+          "outcome": "successor-gate-opened"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "post-continued-reading",
+      "fields": [
+        {
+          "field": "reading",
+          "source": "review.reading"
+        },
+        {
+          "field": "decision",
+          "source": "review.decidedAt"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "empty"
+      ]
+    },
+    {
+      "id": "regenerated-post-continued-reading",
+      "fields": [
+        {
+          "field": "reading",
+          "source": "review.reading"
+        },
+        {
+          "field": "decision",
+          "source": "review.decidedAt"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "empty"
+      ]
+    },
+    {
+      "id": "tier-build-time",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "tier-runtime",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "tier-metadata-floor",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "state-loading",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "state-restricted",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "state-no-longer-open",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "state-absent",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "empty"
+      ]
+    },
+    {
+      "id": "publish-state-matrix",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "publish-state-loading",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "publish-state-restricted",
+      "fields": [
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-value",
+          "source": "declaration.row.value"
+        },
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-value",
+          "source": "declaration.row.value"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "publish-state-no-longer-open",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "recommendation-row-paused",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "kind:skill",
+        "loading"
+      ]
+    },
+    {
+      "id": "recommendation-in-thread",
+      "fields": [],
+      "actions": [
+        {
+          "action": "continue",
+          "outcome": "selection-saved"
+        }
+      ],
+      "states": [
+        "empty",
+        "kind:skill",
+        "loading"
+      ]
+    },
+    {
+      "id": "recommendation-chip-enrich",
+      "fields": [],
+      "actions": [
+        {
+          "action": "toggle-skill",
+          "outcome": "selection-changed"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "recommendation-chip-draft",
+      "fields": [],
+      "actions": [
+        {
+          "action": "toggle-skill",
+          "outcome": "selection-changed"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "recommendation-chip-schedule",
+      "fields": [],
+      "actions": [
+        {
+          "action": "toggle-skill",
+          "outcome": "selection-changed"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "recommendation-row-readings",
+      "fields": [],
+      "actions": [
+        {
+          "action": "continue",
+          "outcome": "selection-saved"
+        }
+      ],
+      "states": [
+        "kind:skill",
+        "loading"
+      ]
+    },
+    {
+      "id": "recommendation-chip-before-start-enrich",
+      "fields": [],
+      "actions": [
+        {
+          "action": "toggle-skill",
+          "outcome": "selection-changed"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "recommendation-chip-before-start-draft",
+      "fields": [],
+      "actions": [
+        {
+          "action": "toggle-skill",
+          "outcome": "selection-changed"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "recommendation-chip-before-start-schedule",
+      "fields": [],
+      "actions": [
+        {
+          "action": "toggle-skill",
+          "outcome": "selection-changed"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "recommendation-chip-running-enrich",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "recommendation-chip-running-draft",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "recommendation-chip-running-schedule",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "recommendation-chip-restricted",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "agent-hitl-screen-card",
+      "fields": [],
+      "actions": [
+        {
+          "action": "submit-hitl-screen",
+          "outcome": "continued"
+        }
+      ],
+      "states": [
+        "empty"
+      ]
+    },
+    {
+      "id": "hitl-screen-fields",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "hitl-declared-facts",
+      "fields": [
+        {
+          "field": "fact-label",
+          "source": "schema.title"
+        },
+        {
+          "field": "fact-value",
+          "source": "values.fact"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "hitl-declared-rows",
+      "fields": [
+        {
+          "field": "rows-label",
+          "source": "schema.title"
+        },
+        {
+          "field": "column-title",
+          "source": "schema.items.properties.title"
+        },
+        {
+          "field": "row-value",
+          "source": "values.rows"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "hitl-declared-decision",
+      "fields": [
+        {
+          "field": "decision-label",
+          "source": "schema.title"
+        },
+        {
+          "field": "answer-value",
+          "source": "schema.enum"
+        },
+        {
+          "field": "answer-label",
+          "source": "schema.x-enum-titles"
+        }
+      ],
+      "actions": [
+        {
+          "action": "choose-answer",
+          "outcome": "answer-chosen"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "schedule-card-first-shown",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error",
+        "loading"
+      ]
+    },
+    {
+      "id": "schedule-card-confirm-floor",
+      "fields": [],
+      "actions": [
+        {
+          "action": "confirm-schedule",
+          "outcome": "scheduled"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "schedule-card-configured",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "schedule-card-save-floor",
+      "fields": [],
+      "actions": [
+        {
+          "action": "save-schedule",
+          "outcome": "rearmed"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "schedule-card-expired",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "schedule-card-expired-floor",
+      "fields": [],
+      "actions": [
+        {
+          "action": "confirm-schedule",
+          "outcome": "scheduled"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "schedule-card-fired",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "schedule-card-fired-recurring",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "schedule-card-fired-recurring-floor",
+      "fields": [],
+      "actions": [
+        {
+          "action": "save-schedule",
+          "outcome": "rearmed"
+        },
+        {
+          "action": "cancel-schedule",
+          "outcome": "stopped"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "schedule-cancel-confirm",
+      "fields": [],
+      "actions": [
+        {
+          "action": "keep-schedule",
+          "outcome": "dialog-dismissed"
+        },
+        {
+          "action": "cancel-schedule",
+          "outcome": "stopped"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "schedule-card-recurrence-first-shown",
+      "fields": [
+        {
+          "field": "recurring-quarter-anchor",
+          "source": "selection.quarterAnchor"
+        },
+        {
+          "field": "recurring-monthly-mode",
+          "source": "selection.monthlyMode"
+        },
+        {
+          "field": "recurring-day-of-month",
+          "source": "selection.dayOfMonth"
+        },
+        {
+          "field": "recurring-yearly-month",
+          "source": "selection.yearlyMonth"
+        },
+        {
+          "field": "recurring-nth-week",
+          "source": "selection.nthWeek"
+        },
+        {
+          "field": "recurring-monthly-weekday",
+          "source": "selection.monthlyWeekday"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "schedule-card-recurrence-configured",
+      "fields": [
+        {
+          "field": "recurring-quarter-anchor",
+          "source": "selection.quarterAnchor"
+        },
+        {
+          "field": "recurring-monthly-mode",
+          "source": "selection.monthlyMode"
+        },
+        {
+          "field": "recurring-nth-week",
+          "source": "selection.nthWeek"
+        },
+        {
+          "field": "recurring-monthly-weekday",
+          "source": "selection.monthlyWeekday"
+        },
+        {
+          "field": "recurring-day-of-month",
+          "source": "selection.dayOfMonth"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "schedule-card-recurrence-expired",
+      "fields": [
+        {
+          "field": "recurring-monthly-mode",
+          "source": "selection.monthlyMode"
+        },
+        {
+          "field": "recurring-nth-week",
+          "source": "selection.nthWeek"
+        },
+        {
+          "field": "recurring-monthly-weekday",
+          "source": "selection.monthlyWeekday"
+        },
+        {
+          "field": "recurring-yearly-month",
+          "source": "selection.yearlyMonth"
+        },
+        {
+          "field": "recurring-day-of-month",
+          "source": "selection.dayOfMonth"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "schedule-card-recurrence-fired-recurring",
+      "fields": [
+        {
+          "field": "recurring-quarter-anchor",
+          "source": "selection.quarterAnchor"
+        },
+        {
+          "field": "recurring-monthly-mode",
+          "source": "selection.monthlyMode"
+        },
+        {
+          "field": "recurring-day-of-month",
+          "source": "selection.dayOfMonth"
+        },
+        {
+          "field": "recurring-yearly-month",
+          "source": "selection.yearlyMonth"
+        },
+        {
+          "field": "recurring-nth-week",
+          "source": "selection.nthWeek"
+        },
+        {
+          "field": "recurring-monthly-weekday",
+          "source": "selection.monthlyWeekday"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "schedule-card-recurrence-restricted",
+      "fields": [
+        {
+          "field": "recurring-quarter-anchor",
+          "source": "selection.quarterAnchor"
+        },
+        {
+          "field": "recurring-monthly-mode",
+          "source": "selection.monthlyMode"
+        },
+        {
+          "field": "recurring-day-of-month",
+          "source": "selection.dayOfMonth"
+        },
+        {
+          "field": "recurring-yearly-month",
+          "source": "selection.yearlyMonth"
+        },
+        {
+          "field": "recurring-nth-week",
+          "source": "selection.nthWeek"
+        },
+        {
+          "field": "recurring-monthly-weekday",
+          "source": "selection.monthlyWeekday"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "schedule-card-recurrence-stopped",
+      "fields": [
+        {
+          "field": "recurring-quarter-anchor",
+          "source": "selection.quarterAnchor"
+        },
+        {
+          "field": "recurring-monthly-mode",
+          "source": "selection.monthlyMode"
+        },
+        {
+          "field": "recurring-day-of-month",
+          "source": "selection.dayOfMonth"
+        },
+        {
+          "field": "recurring-yearly-month",
+          "source": "selection.yearlyMonth"
+        },
+        {
+          "field": "recurring-nth-week",
+          "source": "selection.nthWeek"
+        },
+        {
+          "field": "recurring-monthly-weekday",
+          "source": "selection.monthlyWeekday"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "verification-verified",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "verification-drift",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "verification-findings-not-met",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "verification-in-thread",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "suggestion-accepted",
+      "fields": [],
+      "actions": [
+        {
+          "action": "dismiss-suggestion",
+          "outcome": "dismissed"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "suggestion-dismissed",
+      "fields": [],
+      "actions": [
+        {
+          "action": "accept-suggestion",
+          "outcome": "accepted"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "suggestion-floor",
+      "fields": [],
+      "actions": [
+        {
+          "action": "regenerate-review",
+          "outcome": "successor-gate-opened"
+        },
+        {
+          "action": "continue-review",
+          "outcome": "resolved"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "presence-matrix",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "reader-state-matrix",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "composer-bound-acting",
+      "fields": [],
+      "actions": [
+        {
+          "action": "release-review-composer",
+          "outcome": "unbound"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "bound-card-in-flight",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "relayed-refusal-ambiguous",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "relayed-refusal-restricted",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "composer-cannot-act",
+      "fields": [],
+      "actions": [
+        {
+          "action": "focus-review-composer",
+          "outcome": "bound"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "composer-cannot-act-reason",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "decision-floor-live-under-limit",
+      "fields": [],
+      "actions": [
+        {
+          "action": "comment-review",
+          "outcome": "annotated"
+        },
+        {
+          "action": "regenerate-review",
+          "outcome": "successor-gate-opened"
+        },
+        {
+          "action": "continue-review",
+          "outcome": "resolved"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "toolless-said-in-turn",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "review-card-email-body",
+      "fields": [
+        {
+          "field": "body",
+          "source": "representation.body-markdown"
+        }
+      ],
+      "actions": [
+        {
+          "action": "continue-review",
+          "outcome": "resolved"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "email-continued-reading-in-thread",
+      "fields": [
+        {
+          "field": "reading",
+          "source": "review.reading"
+        },
+        {
+          "field": "decision",
+          "source": "review.decidedAt"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "empty"
+      ]
+    },
+    {
+      "id": "review-states-outside-chat",
+      "fields": [],
+      "actions": [
+        {
+          "action": "continue-review",
+          "outcome": "resolved"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "email-continued-reading-outside-thread",
+      "fields": [
+        {
+          "field": "reading",
+          "source": "review.reading"
+        },
+        {
+          "field": "decision",
+          "source": "review.decidedAt"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "empty"
+      ]
+    },
+    {
+      "id": "review-card-mixed-kind",
+      "fields": [
+        {
+          "field": "form",
+          "source": "representation.content-form"
+        }
+      ],
+      "actions": [
+        {
+          "action": "continue-review",
+          "outcome": "resolved"
+        },
+        {
+          "action": "download-artifact",
+          "outcome": "file-downloaded"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "review-card-screenshot",
+      "fields": [
+        {
+          "field": "source",
+          "source": "representation.captured-url"
+        }
+      ],
+      "actions": [
+        {
+          "action": "continue-review",
+          "outcome": "resolved"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "review-card-slide-deck",
+      "fields": [],
+      "actions": [
+        {
+          "action": "continue-review",
+          "outcome": "resolved"
+        },
+        {
+          "action": "download-artifact",
+          "outcome": "file-downloaded"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "review-card-dashboard",
+      "fields": [
+        {
+          "field": "layout",
+          "source": "representation.pinned-configuration"
+        }
+      ],
+      "actions": [
+        {
+          "action": "continue-review",
+          "outcome": "resolved"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "review-card-portlet",
+      "fields": [
+        {
+          "field": "entry",
+          "source": "representation.portlet-instance-id"
+        }
+      ],
+      "actions": [
+        {
+          "action": "continue-review",
+          "outcome": "resolved"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "review-card-cms-page",
+      "fields": [
+        {
+          "field": "excerpts",
+          "source": "representation.changed-excerpts"
+        }
+      ],
+      "actions": [
+        {
+          "action": "open-in-cms",
+          "outcome": "cms-opened"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "drupal-pointer-never-a-review-target",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error",
+        "kind:artifact"
+      ]
+    },
+    {
+      "id": "embed-signin-first",
+      "fields": [],
+      "actions": [
+        {
+          "action": "start-sign-in",
+          "outcome": "sign-in-window-opened"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "embed-signin-again",
+      "fields": [],
+      "actions": [
+        {
+          "action": "start-sign-in",
+          "outcome": "sign-in-window-opened"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "publish-card",
+      "fields": [
+        {
+          "field": "agent",
+          "source": "manifest.displayName"
+        },
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-value",
+          "source": "declaration.row.value"
+        },
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-value",
+          "source": "declaration.row.value"
+        }
+      ],
+      "actions": [
+        {
+          "action": "decline-publish",
+          "outcome": "declined"
+        },
+        {
+          "action": "approve-publish",
+          "outcome": "released"
+        }
+      ],
+      "states": [
+        "error",
+        "loading"
+      ]
+    },
+    {
+      "id": "publish-card-readings",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "publish-card-approved",
+      "fields": [
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-value",
+          "source": "declaration.row.value"
+        },
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-value",
+          "source": "declaration.row.value"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "publish-card-declined",
+      "fields": [
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-value",
+          "source": "declaration.row.value"
+        },
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-value",
+          "source": "declaration.row.value"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "publish-card-expired",
+      "fields": [
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-value",
+          "source": "declaration.row.value"
+        },
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-value",
+          "source": "declaration.row.value"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "publish-card-allow-again",
+      "fields": [
+        {
+          "field": "agent",
+          "source": "manifest.displayName"
+        },
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-value",
+          "source": "declaration.row.value"
+        },
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-value",
+          "source": "declaration.row.value"
+        }
+      ],
+      "actions": [
+        {
+          "action": "approve-publish",
+          "outcome": "released"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "publish-card-rows",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error",
+        "loading"
+      ]
+    },
+    {
+      "id": "publish-row-text",
+      "fields": [
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-value",
+          "source": "declaration.row.value"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "publish-row-list",
+      "fields": [
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-column",
+          "source": "declaration.row.columns.label"
+        },
+        {
+          "field": "row-column",
+          "source": "declaration.row.columns.label"
+        },
+        {
+          "field": "row-column",
+          "source": "declaration.row.columns.label"
+        },
+        {
+          "field": "row-cell",
+          "source": "declaration.row.columns.field"
+        },
+        {
+          "field": "row-cell",
+          "source": "declaration.row.columns.field"
+        },
+        {
+          "field": "row-cell",
+          "source": "declaration.row.columns.field"
+        },
+        {
+          "field": "row-cell",
+          "source": "declaration.row.columns.field"
+        },
+        {
+          "field": "row-cell",
+          "source": "declaration.row.columns.field"
+        },
+        {
+          "field": "row-cell",
+          "source": "declaration.row.columns.field"
+        },
+        {
+          "field": "row-cell",
+          "source": "declaration.row.columns.field"
+        },
+        {
+          "field": "row-cell",
+          "source": "declaration.row.columns.field"
+        },
+        {
+          "field": "row-cell",
+          "source": "declaration.row.columns.field"
+        },
+        {
+          "field": "row-more",
+          "source": "declaration.row.total"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "publish-row-items",
+      "fields": [
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-items",
+          "source": "declaration.row.input"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "publish-card-items-shown",
+      "fields": [
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-items",
+          "source": "declaration.row.input"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "publish-card-items-failed",
+      "fields": [
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-items",
+          "source": "declaration.row.input"
+        }
+      ],
+      "actions": [
+        {
+          "action": "retry-review-target-island",
+          "outcome": "reload"
+        }
+      ],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "publish-allow-waits-failed",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "publish-row-items-refused",
+      "fields": [
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "publish-allow-waits-refused",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "publish-row-items-empty",
+      "fields": [
+        {
+          "field": "row-label",
+          "source": "declaration.row.label"
+        },
+        {
+          "field": "row-items",
+          "source": "declaration.row.input"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "empty"
+      ]
+    },
+    {
+      "id": "publish-allow-waits-empty",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "held-action-card",
+      "fields": [
+        {
+          "field": "call",
+          "source": "pendingCall.toolLabel"
+        },
+        {
+          "field": "connection",
+          "source": "pendingCall.instanceLabel"
+        },
+        {
+          "field": "expires",
+          "source": "pendingCall.expiresAt"
+        },
+        {
+          "field": "arguments",
+          "source": "pendingCall.argsPreview"
+        }
+      ],
+      "actions": [
+        {
+          "action": "confirm-held-action",
+          "outcome": "executing"
+        },
+        {
+          "action": "deny-held-action",
+          "outcome": "denied"
+        },
+        {
+          "action": "cancel-held-action",
+          "outcome": "cancelled"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "held-action-card-readings",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "held-action-card-executing",
+      "fields": [
+        {
+          "field": "status",
+          "source": "pendingCall.status"
+        },
+        {
+          "field": "outcome",
+          "source": "pendingCall.statusLine"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "held-action-card-executed",
+      "fields": [
+        {
+          "field": "status",
+          "source": "pendingCall.status"
+        },
+        {
+          "field": "outcome",
+          "source": "pendingCall.statusLine"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "held-action-card-not-executed",
+      "fields": [
+        {
+          "field": "status",
+          "source": "pendingCall.status"
+        },
+        {
+          "field": "outcome",
+          "source": "pendingCall.statusLine"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "held-action-card-outcome-unknown",
+      "fields": [
+        {
+          "field": "status",
+          "source": "pendingCall.status"
+        },
+        {
+          "field": "outcome",
+          "source": "pendingCall.statusLine"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "held-action-card-denied",
+      "fields": [
+        {
+          "field": "status",
+          "source": "pendingCall.status"
+        },
+        {
+          "field": "outcome",
+          "source": "pendingCall.statusLine"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "held-action-card-cancelled",
+      "fields": [
+        {
+          "field": "status",
+          "source": "pendingCall.status"
+        },
+        {
+          "field": "outcome",
+          "source": "pendingCall.statusLine"
+        }
+      ],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "held-action-card-expired",
+      "fields": [
+        {
+          "field": "status",
+          "source": "pendingCall.status"
+        },
+        {
+          "field": "outcome",
+          "source": "pendingCall.statusLine"
+        }
+      ],
+      "actions": [],
+      "states": []
+    }
+  ]
+}

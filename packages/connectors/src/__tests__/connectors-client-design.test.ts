@@ -36,8 +36,8 @@
  *         connected, red Unplug when not) instead of a text StatusPill, keeping
  *         the connectedLabel count alongside the green plug when one is
  *         provided. (The connected glyph was `PlugZap` until #2356 below.)
- *   #606  the Cinatra mark in connector cards renders in brand mustard
- *         (text-brand-mustard) rather than the default ink foreground.
+ *   #606  the Cinatra mark in connector cards renders. It is ink only: it
+ *         carries no brand colour class and takes the tile's text colour.
  *   #681  the toolbar carries a "+ Connector" button linking to the
  *         marketplace pre-filtered to connectors (?tab=connector).
  *   #682  the per-card connection-state indicator is a state-coloured BACKGROUND
@@ -218,9 +218,10 @@ describe("ConnectorsClient design-system contract", () => {
     });
   });
 
-  describe("#606 Cinatra mark renders in brand mustard", () => {
-    it("applies the text-brand-mustard token to CinatraLogo in the card", () => {
-      expect(SRC).toMatch(/<CinatraLogo[^>]*text-brand-mustard/);
+  describe("#606 Cinatra mark renders in the tile's ink", () => {
+    it("renders CinatraLogo in the card without a brand colour class", () => {
+      expect(SRC).toMatch(/<CinatraLogo\b/);
+      expect(SRC).not.toMatch(/<CinatraLogo[^>]*text-brand-mustard/);
     });
   });
 

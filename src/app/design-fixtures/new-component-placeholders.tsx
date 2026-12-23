@@ -61,11 +61,9 @@ export function NewComponentPlaceholders() {
       <PrimitiveRow
         name="BrandMark (§I)"
         spec="@/components/brand-mark"
-        conformance="Fedora + italic Archivo 800 wordmark; tones mustard (default) / ink / paper / black; variants animated (sparkles, prefers-reduced-motion compliant) / static."
+        conformance="Mark + outlined wordmark, ink only (currentColor); the mark is 1.37 C high, the gap is 0.328 of the mark height; tones ink (default) / paper."
       >
-        <BrandMark variant="static" tone="mustard" size={28} />
-        <BrandMark variant="static" tone="ink" size={28} />
-        <BrandMark variant="animated" tone="mustard" size={28} />
+        <BrandMark tone="ink" size={28} />
       </PrimitiveRow>
       <PrimitiveRow
         name="ExtensionCard (§V)"
