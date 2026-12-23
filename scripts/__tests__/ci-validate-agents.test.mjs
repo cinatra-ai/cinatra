@@ -68,7 +68,7 @@ describe("classifyAgentDefinition", () => {
   });
 });
 
-// red-first-expect: validateOasDefinition is not a function
+// red-first-expect: validateOasDefinition) is not a function
 describe("validateOasDefinition", () => {
   // A document that fits the old formatVersion 1 schema in every field, so only the OAS Flow requirement refuses it (#4920).
   const OLD_SCHEMA_DOCUMENT = {
