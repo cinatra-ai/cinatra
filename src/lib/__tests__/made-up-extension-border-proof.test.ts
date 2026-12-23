@@ -140,6 +140,18 @@
 //   but never carried as a bearer header through the real `/api/mcp` transport, and no test does that (the
 //   verifier is pinned in src/lib/__tests__/agent-run-mcp-actor-token.test.ts; the transport's tests use stand-in
 //   actors, e.g. packages/mcp-server/src/__tests__/meta-claims-cannot-override-authz.test.ts)
+//   THE STEP SCREENS OF A MADE-UP AGENT (cinatra#5576): one uploaded agent whose review step, choice step and form
+//   step name no renderer:
+//   agent.step-screens-drawn        each step carries one of core's generic declarations
+//                                   (`metadata.cinatra.artifactReview.targetsInput`, `.choice`, `.inputMessageSchema`).
+//                                   The run pauses at each through the real pause handler (`handleWayflowTaskState`).
+//                                   The review pause raises the review and hands on core's review card, with no step
+//                                   surface; the choice and form pauses publish the surfaces of the real A2UI adapter,
+//                                   which the surface reader (`readA2UiSurface`) reads. Core's components then draw
+//                                   each step in a DOM: the review card, the surface of the choice, and the generic
+//                                   form, which core keeps for a form step that asks no decision. Not run here: the
+//                                   flow runtime (each pause is its answer, written by hand), the card's resolve route
+//                                   (its answer is written by hand), and a person's answer
 //   THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057: each is read into a generated map by
 //   scripts/extensions/generate-extension-manifest.mjs, and its consumer reads only that map).
 //   Expected failures, all five until cinatra#5459 (the fields reach core for a package installed at run time):
@@ -272,6 +284,12 @@
 //     tool's answer (it reads the text of the result and answers with the value in it) is the script.
 //     The held tables above also answer a join of two tables (the run row and its bound policy), pairing
 //     their rows without reading the ON clause, as a WHERE is not read.
+//   - the run's event log (cinatra#5576): while the step screens point runs, the two publishers of
+//     `@cinatra-ai/agent-ui-protocol/server` keep what they are given in memory and `readLatestAgUiInterrupt` answers
+//     the newest interrupt kept (a Redis stream), and the two Redis records of a pause in `@cinatra-ai/a2a` store
+//     nothing. The adapters that build the frames are the real ones.
+//     The durable copy of a pause and the notice to the person need a database this file does not have: the handler
+//     logs that neither is stored and goes on.
 // NOT STUBS, SET UP: the made-up INCUMBENT of each family is registered in the
 // capability registry through the registry's own function before the made-up
 // connector arrives (as a provider already in force would be), so the made-up
@@ -287,7 +305,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
 import { readFileSync, readdirSync } from "node:fs";
-import { createHash, createPrivateKey, sign as cryptoSign } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, sign as cryptoSign } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1182,7 +1200,32 @@ vi.mock("@/lib/db/pooled", async (importOriginal) => {
 vi.mock("@cinatra-ai/a2a", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   expireRunStream: async () => undefined,
+  // The records of a pause (cinatra#5576).
+  rememberLatestWayflowGateTask: async () => undefined,
+  rememberWayflowGateNodeClaim: async () => undefined,
 }));
+// The run's event log (Redis), held while the step screens point runs (cinatra#5576).
+const stepLog = vi.hoisted(() => ({
+  armed: false,
+  interrupts: [] as Array<{ schema: Record<string, unknown>; xRenderer: string; values: Record<string, unknown>; reviewTaskId: string }>,
+  surfaces: [] as unknown[],
+}));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@cinatra-ai/agent-ui-protocol/server")>();
+  return {
+    ...actual,
+    publishAgUiEvent: async (...args: Parameters<typeof actual.publishAgUiEvent>) => {
+      if (!stepLog.armed) return actual.publishAgUiEvent(...args);
+      if (args[1].type === "INTERRUPT") stepLog.interrupts.push(args[1] as unknown as (typeof stepLog.interrupts)[number]);
+    },
+    publishA2UiEvent: async (...args: Parameters<typeof actual.publishA2UiEvent>) => {
+      if (!stepLog.armed) return actual.publishA2UiEvent(...args);
+      stepLog.surfaces.push(args[1]);
+    },
+    readLatestAgUiInterrupt: async (...args: Parameters<typeof actual.readLatestAgUiInterrupt>) =>
+      stepLog.armed ? (stepLog.interrupts.at(-1) ?? null) : actual.readLatestAgUiInterrupt(...args),
+  };
+});
 // The registry holds nothing of an uploaded, never-published package. The root suite points
 // the bare barrel at a narrow stub; the upload road needs the package's real functions.
 vi.mock("@cinatra-ai/registries", async () => {
@@ -1323,6 +1366,14 @@ import { createLocalSkillShellTool } from "../../../packages/llm/src/tools/skill
 import { resolveAgentRunCinatraMcpAllowedTools } from "../../../packages/mcp-server/src/in-admin-cms-tool-policy";
 import { setMcpPublicBaseUrl } from "../../../packages/mcp-server/src/llm-credentials";
 import { issueAgentRunMcpActorToken, verifyAgentRunMcpActorToken } from "@/lib/agent-run-mcp-actor-token";
+
+// The step screens of a made-up agent (cinatra#5576).
+import { readA2UiFrame, type A2UiMessage } from "@cinatra-ai/agent-ui-protocol";
+import { readA2UiSurface } from "@cinatra-ai/agent-ui-protocol/surface-reader";
+import { bindArtifactReviewGateSeam } from "../../../packages/agents/src/artifact-review-gate-seam";
+import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../../../packages/agents/src/agent-builder-ids";
+import { hitlRendererFieldName, readSchemaFieldGate, setupFieldRendererValue } from "../../../packages/agents/src/hitl-gate-submit";
+import { decodeLifecycleGateRef } from "@/lib/lifecycle/lifecycle-card-ref";
 
 // ---------------------------------------------------------------------------
 // The package builders. The shapes follow tests/e2e/extensions-upload/
@@ -2695,6 +2746,164 @@ async function runModelStep(input: {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The step screens of a made-up agent (cinatra#5576): a review step, a choice step and a form step, each with one of
+// core's generic declarations and no renderer.
+// ---------------------------------------------------------------------------
+const STEPS_AGENT = `${SCOPE}/${SLUG}-steps-agent`;
+const REVIEW_TARGET = { artifactId: `${SLUG}-reviewed`, representationRevisionId: `${SLUG}-reviewed-r1` };
+const CHOICE_ROWS = [
+  { id: "row-a", title: "Vellith one" },
+  { id: "row-b", title: "Vellith two" },
+];
+const CHOICE = {
+  rowsFrom: "candidates",
+  selection: "one",
+  minSelected: 1,
+  question: "Which vellith?",
+  submitLabel: "Use it",
+  emptyText: "No vellith.",
+  errorText: "The velliths cannot be read.",
+};
+const FORM_SCHEMA = {
+  type: "object",
+  title: "Vellith details",
+  properties: {
+    vellithNote: { type: "string", title: "Vellith note" },
+    vellithStory: { type: "string", title: "Vellith story", format: "multiline" },
+  },
+  required: ["vellithNote"],
+};
+
+function stepsAgentFiles(): PackageFiles {
+  const cinatra = packageFiles("agent").manifest.cinatra as Record<string, unknown>;
+  const list = (title: string) => ({ title, type: "array", items: { type: "object" } });
+  const given = [list("review_targets"), list("candidates")];
+  const gate = (local: string, declared: Record<string, unknown>, inputs: unknown[], output: string) => ({
+    component_type: "InputMessageNode", id: `${SLUG}-${local}`, name: local, inputs, outputs: [{ title: output, type: "string" }], branches: ["next"],
+    metadata: { cinatra: { requiresApproval: true, ...declared } },
+  });
+  const flow = {
+    agentspec_version: "26.1.0",
+    component_type: "Flow",
+    id: `${SLUG}-steps-flow`,
+    name: "Vellith Steps Agent",
+    description: "A made-up agent that asks for a review, a choice and a form.",
+    metadata: { cinatra: { type: "flow" } },
+    inputs: given,
+    outputs: [],
+    start_node: ref("start"),
+    nodes: ["start", "review", "pick", "details", "end"].map(ref),
+    control_flow_connections: [edge("start", "review"), edge("review", "pick"), edge("pick", "details"), edge("details", "end")],
+    data_flow_connections: [
+      {
+        component_type: "DataFlowEdge", name: "start.candidates->pick.candidates",
+        source_node: ref("start"), source_output: "candidates", destination_node: ref("pick"), destination_input: "candidates",
+      },
+    ],
+    $referenced_components: {
+      [`${SLUG}-start`]: {
+        component_type: "StartNode", id: `${SLUG}-start`, name: "start", inputs: given, outputs: given, branches: ["next"],
+        metadata: { cinatra: { required: ["review_targets", "candidates"], hidden: [] } },
+      },
+      [`${SLUG}-review`]: gate("review", { artifactReview: { targetsInput: "review_targets" } }, [], "decision"),
+      [`${SLUG}-pick`]: gate("pick", { surfaceGateInputs: true, choice: CHOICE }, [list("candidates")], "picked"),
+      [`${SLUG}-details`]: gate("details", { inputMessageSchema: FORM_SCHEMA }, [], "details"),
+      [`${SLUG}-end`]: { component_type: "EndNode", id: `${SLUG}-end`, name: "end", inputs: [], outputs: [], branches: [], branch_name: "next" },
+    },
+  };
+  return {
+    manifest: {
+      name: STEPS_AGENT,
+      version: VERSION,
+      cinatra: { ...cinatra, sourceTemplateId: `${STEPS_AGENT}-template`, fieldRenderers: undefined, tools: undefined, dependencies: [] },
+    },
+    files: [{ name: "cinatra/oas.json", content: JSON.stringify(flow) }],
+  };
+}
+
+type StepPause = (typeof stepLog.interrupts)[number] & { surface: A2UiMessage[] };
+
+// Draws the three pauses with core's own components in a DOM made for this call, and gives the text of each.
+async function drawStepScreens(runId: string, pauses: Record<"review" | "pick" | "details", StepPause>) {
+  const { builtinEnvironments } = await import("vitest/runtime");
+  const dom = await builtinEnvironments.jsdom.setup(globalThis, { jsdom: { url: `https://${SLUG}.invalid/` } });
+  const realFetch = globalThis.fetch;
+  try {
+    const { createElement: h } = await import("react");
+    const { render, cleanup, waitFor } = await import("@testing-library/react");
+    const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
+    const { GateSurfaceMount, selectGateSurface } = await import("../../../packages/agents/src/agent-hitl-screen-card");
+    const { SchemaOnlyFloorRenderer } = await import("../../../packages/agents/src/schema-field-renderer");
+    const { ReviewGateCard } = await import("../../../packages/agents/src/review-gate-card");
+    const { LifecycleCardSurfaceProvider } = await import("../../../packages/agents/src/lifecycle-card-runtime");
+    // The run's surfaces by surface id, as the run stream hands them to a screen.
+    const surfaces = Object.fromEntries(
+      Object.values(pauses).filter((p) => p.surface.length > 0).map((p) => [`${runId}:hitl:${p.reviewTaskId}`, p.surface.map((m) => readA2UiFrame(m, runId))]),
+    );
+    const gateOf = (p: StepPause) => ({ reviewTaskId: p.reviewTaskId, xRenderer: p.xRenderer, fieldName: null, schema: p.schema, values: p.values });
+    try {
+      // The review: the card asks the resolve route for its state by the reference the pause handed on.
+      const asked: string[] = [];
+      globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+        asked.push(String(init?.body ?? ""));
+        return Response.json({ kind: "artifact_review_gate", state: { state: "pending", canDecide: true, canComment: true }, body: null });
+      }) as typeof fetch;
+      const cardRef = String(pauses.review.values.lifecycleCardRef);
+      const review = render(
+        h(AppRouterContext.Provider, { value: { refresh() {}, push() {}, replace() {}, back() {}, forward() {}, prefetch() {} } as never },
+          h(LifecycleCardSurfaceProvider, { host: "run_card" } as never,
+            h(ReviewGateCard, { view: { viewType: "artifact_review_gate", schemaVersion: 1, ref: cardRef } as never }))),
+      ).container;
+      await waitFor(() => {
+        if (!review.querySelector('[data-conformance-id="review-decision-bar"]')) throw new Error("the review card draws no decision bar");
+      });
+      const reviewDrawn = { asked: asked.some((body) => body.includes(cardRef)), target: review.querySelector("iframe")?.getAttribute("src") ?? "", cardRef };
+      cleanup();
+
+      const pickGate = gateOf(pauses.pick);
+      const picked = selectGateSurface({ runId, gate: pickGate, surfaces });
+      if (!picked) throw new Error("the run card picks no surface for the choice step");
+      const choice = render(h(GateSurfaceMount, { surface: picked, gate: pickGate, submitting: false, onSend: () => undefined })).container;
+      const choiceDrawn = {
+        kind: picked.kind,
+        drawn: choice.querySelector('[data-a2ui-surface="drawn"]') !== null,
+        rows: choice.querySelectorAll('[role="radio"], [role="checkbox"]').length,
+        text: choice.textContent ?? "",
+      };
+      cleanup();
+
+      const formGate = gateOf(pauses.details);
+      const formSurface = selectGateSurface({ runId, gate: formGate, surfaces });
+      const reading = readSchemaFieldGate(formGate.schema);
+      if (reading.kind !== "fields") throw new Error(`the generic form reads the step as "${reading.kind}"`);
+      const form = render(
+        h(SchemaOnlyFloorRenderer, {
+          fieldName: hitlRendererFieldName(undefined),
+          schema: reading.renderSchema,
+          value: setupFieldRendererValue({ ...formGate.values }, undefined, reading.renderSchema),
+          onChange: () => undefined,
+          context: { connectedApps: [] } as never,
+        }),
+      ).container;
+      const formDrawn = {
+        takenOver: formSurface !== undefined,
+        text: form.textContent ?? "",
+        lines: form.querySelectorAll("input").length,
+        areas: form.querySelectorAll("textarea").length,
+      };
+      return { review: reviewDrawn, choice: choiceDrawn, form: formDrawn };
+    } finally {
+      cleanup();
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    // React runs what it still has scheduled on later turns and reads `window` there: let those turns pass first.
+    for (let turn = 0; turn < 50; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    await dom.teardown(globalThis);
+  }
+}
+
 const POINTS: Record<string, () => Promise<void>> = {
   // --- The kind-ending rules of the other roads (cinatra#5362) ---------------
   // (k1) The upload road runs the kind's own validator over the supplied
@@ -3650,6 +3859,130 @@ const POINTS: Record<string, () => Promise<void>> = {
       ]);
     } finally {
       uploadTables.armed = false;
+      for (const [name, value] of Object.entries(before)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  },
+
+  // --- The step screens of a made-up agent (cinatra#5576) ---------------------
+  // One uploaded agent declares a review step, a choice step and a form step and names no renderer. Its run pauses at
+  // each through the real pause handler, each pause placed by the signed node claim, and core draws each: the review
+  // card, the surface of the choice, the generic form. The pause a step declaration does not reach (a review drawn as
+  // a form, a choice with no surface, a form with no fields) turns this point red.
+  // red-first-pin: agent.step-screens-drawn — passes
+  "agent.step-screens-drawn": async () => {
+    const env: Record<string, string> = {
+      WAYFLOW_BASE_URL: "http://wayflow.invalid",
+      CINATRA_BRIDGE_TOKEN: "made-up-bridge-token",
+      BETTER_AUTH_SECRET: "made-up-auth-secret",
+      CINATRA_CONTEXT_ATTEST_KEY: "made-up-attest-key",
+    };
+    const before = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+    const slot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
+    const seamBefore = slot.__cinatraArtifactReviewGateSeam;
+    Object.assign(process.env, env);
+    uploadTables.rows.clear();
+    uploadTables.armed = true;
+    stepLog.armed = true;
+    try {
+      // Boot binds the review store to the run executor this way.
+      bindArtifactReviewGateSeam();
+      await upload(stepsAgentFiles());
+      const template = held("agent_templates").find((t) => t.packageName === STEPS_AGENT);
+      expect(template, "the upload registers the agent").toBeTruthy();
+      const inputs = { review_targets: [REVIEW_TARGET], candidates: CHOICE_ROWS };
+      const run = {
+        id: `${SLUG}-steps-run`,
+        orgId: MEMBER_ORG,
+        templateId: template!.id,
+        runBy: "user-made-up",
+        status: "running",
+        packageVersion: null,
+        sourceType: "agent_builder",
+        inputParams: JSON.stringify(inputs),
+        a2aContextId: `${SLUG}-context`,
+        a2aTaskId: `${SLUG}-task`,
+        executionAttemptId: `${SLUG}-attempt`,
+        resetGeneration: 0,
+      };
+      held("agent_runs").push(run);
+      const authority = { orgId: MEMBER_ORG, can: () => true };
+      const policy = await selectWayflowRunStepToolPolicy(
+        { agentUrl: `${env.WAYFLOW_BASE_URL}/agents/${STEPS_AGENT.slice(1)}/`, contextId: run.a2aContextId },
+        loaderAnswer as typeof fetch,
+      );
+      const pauseSteps = await compileMountedPauseSteps(policy.mountedSource, STEPS_AGENT, policy.mountedManifest);
+      await bindRunStepToolPolicy({ runId: run.id, orgId: run.orgId, executionAttemptId: run.executionAttemptId, policy, authority, pauseSteps });
+
+      // The flow runtime's answer at a pause: input required, with the step's message and the signed id of its node.
+      const pauseAt = async (local: string, message: string): Promise<StepPause> => {
+        const seen = { interrupts: stepLog.interrupts.length, surfaces: stepLog.surfaces.length };
+        const node = `${SLUG}-${local}`;
+        const taskId = `${SLUG}-task-${local}`;
+        const signature = createHmac("sha256", env.CINATRA_CONTEXT_ATTEST_KEY!).update(`g1\n${run.a2aContextId}\n${taskId}\n${node}`).digest("hex");
+        // The run is running again before each pause, as the answer to the pause before it leaves it.
+        const [row] = held("agent_runs");
+        Object.assign(row!, { status: "running" });
+        await handleWayflowTaskState({
+          runId: run.id,
+          run: { ...row, inputParams: inputs } as unknown as Parameters<typeof handleWayflowTaskState>[0]["run"],
+          fromStatus: "running",
+          authority,
+          task: {
+            id: taskId,
+            contextId: run.a2aContextId,
+            status: { state: "input-required", message: { parts: [] } },
+            history: [{ role: "agent", parts: [{ kind: "text", text: message }], metadata: { cinatra_gate_node: { node, attestation: `g1:${signature}` } } }],
+          } as unknown as Parameters<typeof handleWayflowTaskState>[0]["task"],
+        });
+        await vi.waitFor(() => expect(stepLog.interrupts.length, `the ${local} step hands on one interrupt`).toBe(seen.interrupts + 1));
+        // The adapter publishes its frames one after the other, each on its own turn.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const [parked] = held("agent_runs") as Array<{ status: string; error?: string | null }>;
+        expect([parked!.status, parked!.error ?? null], `the run waits at the ${local} step`).toEqual(["pending_approval", null]);
+        return { ...stepLog.interrupts.at(-1)!, surface: stepLog.surfaces.slice(seen.surfaces) as A2UiMessage[] };
+      };
+      const surfaceText = (pause: StepPause): string => {
+        const read = readA2UiSurface(pause.surface.map((m) => readA2UiFrame(m, run.id)));
+        expect(read.ok ? "read" : read.reason, "the surface reader reads the step's surface").toBe("read");
+        return JSON.stringify(read.ok ? read.model.root : null);
+      };
+
+      const review = await pauseAt("review", "Please review.");
+      expect(review.xRenderer, "the review step hands on core's review card").toBe(ARTIFACT_REVIEW_REDIRECT_RENDERER_ID);
+      expect(review.surface, "and publishes no step surface").toEqual([]);
+      expect(decodeLifecycleGateRef(String(review.values.lifecycleCardRef)), "the card's reference names this review").toMatchObject({
+        runId: run.id,
+        reviewTaskId: review.reviewTaskId,
+      });
+      expect(held("artifact_review_gates"), "one review, of exactly the revision the step names").toMatchObject([
+        { runId: run.id, orgId: MEMBER_ORG, status: "pending", pinnedTargets: [REVIEW_TARGET] },
+      ]);
+
+      const pick = await pauseAt("pick", JSON.stringify({ candidates: CHOICE_ROWS }));
+      expect(pick.xRenderer, "the choice step names no renderer").toBe(SCHEMA_FIELD_FALLBACK_RENDERER_ID);
+      for (const text of [CHOICE.question, ...CHOICE_ROWS.map((r) => r.title)]) expect(surfaceText(pick)).toContain(text);
+
+      const details = await pauseAt("details", "The details, please.");
+      expect(details.xRenderer, "the form step names no renderer").toBe(SCHEMA_FIELD_FALLBACK_RENDERER_ID);
+      for (const text of ["Vellith details", "Vellith note", "Vellith story"]) expect(surfaceText(details)).toContain(text);
+
+      const drawn = await drawStepScreens(run.id, { review, pick, details });
+      expect(drawn.review.asked, "the review card resolves the reference the pause handed on").toBe(true);
+      expect(drawn.review.target, "and draws the target of that reference").toContain(encodeURIComponent(drawn.review.cardRef));
+      expect(drawn.choice, "the choice is drawn from its surface, one control per row").toMatchObject({ kind: "choice", drawn: true, rows: 2 });
+      for (const text of [CHOICE.question, ...CHOICE_ROWS.map((r) => r.title)]) expect(drawn.choice.text).toContain(text);
+      expect(drawn.form, "a form that asks no decision is drawn by the generic form").toMatchObject({ takenOver: false, lines: 1, areas: 1 });
+      for (const text of ["Vellith note", "Vellith story"]) expect(drawn.form.text).toContain(text);
+    } finally {
+      stepLog.armed = false;
+      stepLog.interrupts.length = 0;
+      stepLog.surfaces.length = 0;
+      uploadTables.armed = false;
+      uploadTables.rows.clear();
+      slot.__cinatraArtifactReviewGateSeam = seamBefore;
       for (const [name, value] of Object.entries(before)) {
         if (value === undefined) delete process.env[name];
         else process.env[name] = value;
