@@ -1217,8 +1217,8 @@ export function artifactReviewWaiverSchemaQueries(schemaName: string): QueryInpu
 )`,
     },
     {
-      text: `CREATE UNIQUE INDEX IF NOT EXISTS artifact_review_waivers_live_uniq
-  ON "${q}"."artifact_review_waivers" (org_id, scope_kind, scope_id, COALESCE(agent_package_name, ''), COALESCE(artifact_type, ''))
+      text: `CREATE UNIQUE INDEX IF NOT EXISTS artifact_review_waivers_live_uniq ON "${q}"."artifact_review_waivers" (org_id,
+  scope_kind, scope_id, COALESCE(agent_package_name, ''), COALESCE(artifact_type, ''))
   WHERE taken_back_at IS NULL`,
     },
     {

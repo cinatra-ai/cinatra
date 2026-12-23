@@ -62,10 +62,10 @@ async function run(over: { agent?: string; anchor?: Anchor | null; owner?: strin
 }
 
 /** The run writes one artifact, and the sweep decides its review. */
-async function write(runId: string, type = NOTE, destinationClass: "none" | "external_publish" = "none") {
-  const artifactId = `art-${randomUUID()}`;
+async function write(runId: string, type = NOTE, destinationClass: "none" | "external_publish" = "none", of?: string) {
+  const artifactId = of ?? `art-${randomUUID()}`;
   const representationRevisionId = `rev-${randomUUID()}`;
-  await query(`INSERT INTO ${T("objects")} (id, type, data, org_id) VALUES ($1, $2, '{}'::jsonb, $3)`, [artifactId, type, ORG]);
+  await query(`INSERT INTO ${T("objects")} (id, type, data, org_id) VALUES ($1, $2, '{}'::jsonb, $3) ON CONFLICT DO NOTHING`, [artifactId, type, ORG]);
   const eventId = producedEventId(artifactId, representationRevisionId);
   await outbox.emitArtifactProduced(
     {
@@ -97,6 +97,20 @@ const approve = (gateId: string, by: string | null = "ann", disposition = "appro
     disposition,
     createHash("sha256").update(gateId).digest("hex"),
   ]);
+
+/** What a waiver did for this artifact, as recorded. */
+const recorded = async (of: { artifactId: string }) =>
+  (await query(`SELECT outcome FROM ${T("artifact_review_waiver_records")} WHERE artifact_id = $1 ORDER BY outcome`, [of.artifactId])).rows.map((r) => r.outcome);
+
+/** Refuse one write until the returned function is called, as a database that fails there would. */
+async function refuse(table: string, when: string) {
+  await query(`CREATE OR REPLACE FUNCTION ${T("refuse_write")}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused for the test'; END $$`);
+  await query(`CREATE TRIGGER refuse_write BEFORE INSERT OR UPDATE ON ${T(table)} FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION ${T("refuse_write")}()`);
+  return () => query(`DROP TRIGGER refuse_write ON ${T(table)}`);
+}
+
+const requireReview = () =>
+  policy.upsertLifecyclePolicyRule({ orgId: ORG, checkpoint: "review", artifactType: NOTE, destinationClass: "none", originKind: "agent_produced", bound: "required" });
 
 const person = (userId: string, roleHints: Record<string, unknown> = {}) => ({
   actor: { actorType: "human" as const, userId, source: "ui" as const },
@@ -292,6 +306,50 @@ describe.skipIf(!HAS_DB)("cinatra#6436: a waiver that does not hold", () => {
     expect((await write(await run({ source: flow("Something else.") }))).asked).toBe(true); // the next change
   });
 
+  it("only the review that was asked for the change counts, not an earlier approval in the same run", async () => {
+    await waived("agent-and-type");
+    const runId = await run({ source: CHANGED });
+    await requireReview();
+    const first = await write(runId);
+    await approve(first.gateId!); // asked by the organization's rule, not for the change
+    await query(`TRUNCATE ${T("lifecycle_policy_rules")}`);
+
+    const second = await write(runId, NOTE, "none", first.artifactId);
+    expect(second.asked).toBe(true);
+    expect((await write(await run({ source: CHANGED }))).asked).toBe(true); // nobody approved the second yet
+    await approve(second.gateId!);
+    expect((await write(await run({ source: CHANGED }))).asked).toBe(false);
+  });
+
+  it("the review asked for the change may be approved on the work that was corrected after it", async () => {
+    await waived("agent-and-type");
+    const again = await write(await run({ source: CHANGED }));
+    await approve(again.gateId!, "ann", "changes_requested");
+    const successor = `gate-${randomUUID()}`;
+    await query(
+      `INSERT INTO ${T("artifact_review_gates")} (id, run_id, org_id, review_task_id, pinned_targets) VALUES ($1, $2, $3, $1, $4::jsonb)`,
+      [successor, again.runId, ORG, JSON.stringify([{ artifactId: again.artifactId, representationRevisionId: "rev-corrected" }])],
+    );
+    await query(
+      `INSERT INTO ${T("lifecycle_repair")} (id, lineage_id, gate_id, org_id, base_artifact_id, base_representation_revision_id, expected_base_revision_id,
+         findings, continuation_mode, attempt, route, status, successor_gate_id, idempotency_key)
+       VALUES ($1, $1, $2, $3, $4, $5, $5, '[]', 'async_effects_gated', 1, 'producer_repair', 'repaired', $6, $1)`,
+      [`repair-${successor}`, again.gateId, ORG, again.artifactId, again.representationRevisionId, successor],
+    );
+    expect((await write(await run({ source: CHANGED }))).asked).toBe(true); // the corrected work is not approved yet
+    await approve(successor);
+    expect((await write(await run({ source: CHANGED }))).asked).toBe(false);
+  });
+
+  it("a changed agent whose type is waived as well is not asked, and only that is recorded", async () => {
+    await waived("agent");
+    const other = await write(await run({ agent: "@made-up/other-agent" }));
+    expect((await give(other, "type")).ok).toBe(true);
+    const next = await write(await run({ source: CHANGED }));
+    expect(next.asked).toBe(false);
+    expect(await recorded(next)).toEqual(["not_reviewed"]);
+  });
+
   it("a waiver for a type names no agent, so a changed agent is not asked", async () => {
     await waived("type");
     expect((await write(await run({ source: CHANGED }))).asked).toBe(false);
@@ -341,6 +399,70 @@ describe.skipIf(!HAS_DB)("cinatra#6436: a waiver that does not hold", () => {
     } finally {
       await query(`ALTER TABLE ${T("away")} RENAME TO artifact_review_waiver_records`);
     }
+  });
+});
+
+describe.skipIf(!HAS_DB)("cinatra#6436: the record says what happened, after a failure too", () => {
+  it.each([false, true])("settling the event fails: nothing says it was not reviewed (several artifacts: %s)", async (several) => {
+    const waiver = await waived("agent-and-type");
+    const runId = await run();
+    if (several) {
+      process.env[LIFECYCLE_REVIEW_ORCHESTRATION_ENV] = "off";
+      await write(runId, TABLE);
+      process.env[LIFECYCLE_REVIEW_ORCHESTRATION_ENV] = "on";
+    }
+    const accept = await refuse("artifact_produced_outbox", "NEW.status = 'processed'");
+    const next = await write(runId).finally(accept);
+    expect(await policy.readReviewsNotAskedForRun(runId)).toEqual([]);
+    expect(await recorded(next)).toEqual([]);
+
+    await waivers.takeBackReviewWaiver({ person: ANN, waiverId: waiver.id });
+    await orch.sweepReviewOrchestration();
+    const gates = await query(`SELECT 1 FROM ${T("artifact_review_gates")} WHERE run_id = $1 AND review_task_id = $2`, [runId, next.task]);
+    expect(gates.rows).toHaveLength(1);
+    expect(await policy.readReviewsNotAskedForRun(runId)).toEqual([]);
+  });
+
+  it("opening the review fails: nothing says it was asked, and a later pass opens it with its record", async () => {
+    await waived("agent-and-type");
+    const runId = await run({ source: flow("Write a longer note.") });
+    const accept = await refuse("artifact_review_gates", "NEW.status = 'pending'");
+    const next = await write(runId).finally(accept);
+    expect(next.asked).toBe(false);
+    expect(await recorded(next)).toEqual([]);
+    await orch.sweepReviewOrchestration();
+    expect(await recorded(next)).toEqual(["asked_agent_changed"]);
+  });
+
+  it("recording why it is asked fails: the review opens all the same", async () => {
+    await waived("agent-and-type");
+    const accept = await refuse("artifact_review_waiver_records", "true");
+    const next = await write(await run({ source: flow("Write a longer note.") })).finally(accept);
+    expect(next.asked).toBe(true);
+    expect(await recorded(next)).toEqual([]);
+  });
+
+  it("asked again for the same revision, the later decision is the one on record", async () => {
+    await waived("agent-and-type");
+    const runId = await run({ source: flow("Write a longer note.") });
+    const question = { orgId: ORG, runId, artifactId: "artifact-a", representationRevisionId: "revision-a", artifactType: NOTE };
+    expect(await waivers.takeReviewWaiverInForce(question)).toBeNull();
+    expect(await recorded(question)).toEqual(["asked_agent_changed"]);
+    const other = await write(await run({ agent: "@made-up/other-agent" }));
+    expect((await give(other, "type")).ok).toBe(true);
+    expect(await waivers.takeReviewWaiverInForce(question)).not.toBeNull();
+    expect(await recorded(question)).toEqual(["not_reviewed"]);
+  });
+
+  it("a revision a review opened for after all is not listed as not reviewed", async () => {
+    await waived("agent-and-type");
+    const skipped = await write(await run());
+    expect(await policy.readReviewsNotAskedForRun(skipped.runId)).toHaveLength(1);
+    await query(
+      `INSERT INTO ${T("artifact_review_gates")} (id, run_id, org_id, review_task_id, pinned_targets) VALUES ($1, $2, $3, 'wayflow-later', $4::jsonb)`,
+      [`gate-${randomUUID()}`, skipped.runId, ORG, JSON.stringify([{ artifactId: skipped.artifactId, representationRevisionId: skipped.representationRevisionId }])],
+    );
+    expect(await policy.readReviewsNotAskedForRun(skipped.runId)).toEqual([]);
   });
 });
 

@@ -47,8 +47,8 @@ export const reviewWaiversDdlSql = [
   CONSTRAINT artifact_review_waivers_digest_chk CHECK ((agent_package_name IS NULL) = (agent_flow_digest IS NULL)),
   CONSTRAINT artifact_review_waivers_taken_back_chk CHECK ((taken_back_by IS NULL) = (taken_back_at IS NULL))
 )`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS artifact_review_waivers_live_uniq
-  ON artifact_review_waivers (org_id, scope_kind, scope_id, COALESCE(agent_package_name, ''), COALESCE(artifact_type, ''))
+  `CREATE UNIQUE INDEX IF NOT EXISTS artifact_review_waivers_live_uniq ON artifact_review_waivers (org_id,
+  scope_kind, scope_id, COALESCE(agent_package_name, ''), COALESCE(artifact_type, ''))
   WHERE taken_back_at IS NULL`,
   `CREATE TABLE IF NOT EXISTS artifact_review_waiver_records (
   id                          text PRIMARY KEY,

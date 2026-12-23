@@ -31,7 +31,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, not, sql, type SQL } from "drizzle-orm";
 import { pgSchema, text, timestamp } from "drizzle-orm/pg-core";
 
 import { db } from "./db";
@@ -228,10 +228,23 @@ export interface ReviewNotAskedUnderWaiver {
 /**
  * Every artifact revision of `runId` that was not reviewed under a waiver, with the
  * waiver, its scope, who gave it and when, oldest first (cinatra#6436). It covers the
- * declared review step too, which records no produced-event decision of its own. As
+ * declared review step too, which records no produced-event decision of its own. A
+ * revision that a review of the run pins was reviewed after all (a declared step that
+ * could not pass, a waiver taken back between two roads), so it is not listed. As
  * for the decisions below, the caller owns access enforcement.
  */
 export async function readReviewsNotAskedForRun(runId: string): Promise<ReviewNotAskedUnderWaiver[]> {
+  const pinnedByAReview = sql`EXISTS (SELECT 1 FROM ${artifactReviewGates}
+    WHERE ${artifactReviewGates.runId} = ${artifactReviewWaiverRecords.runId}
+      AND ${artifactReviewGates.orgId} = ${artifactReviewWaiverRecords.orgId}
+      AND ${artifactReviewGates.pinnedTargets} @> jsonb_build_array(jsonb_build_object(
+        'artifactId', ${artifactReviewWaiverRecords.artifactId},
+        'representationRevisionId', ${artifactReviewWaiverRecords.representationRevisionId})))`;
+  return readWaiverRecords(runId, not(pinnedByAReview));
+}
+
+/** Every "not reviewed" record of the run, narrowed by `only`. */
+async function readWaiverRecords(runId: string, only?: SQL): Promise<ReviewNotAskedUnderWaiver[]> {
   return db
     .select({
       artifactId: artifactReviewWaiverRecords.artifactId,
@@ -244,7 +257,7 @@ export async function readReviewsNotAskedForRun(runId: string): Promise<ReviewNo
     })
     .from(artifactReviewWaiverRecords)
     .innerJoin(artifactReviewWaivers, eq(artifactReviewWaivers.id, artifactReviewWaiverRecords.waiverId))
-    .where(and(eq(artifactReviewWaiverRecords.runId, runId), eq(artifactReviewWaiverRecords.outcome, "not_reviewed")))
+    .where(and(eq(artifactReviewWaiverRecords.runId, runId), eq(artifactReviewWaiverRecords.outcome, "not_reviewed"), only))
     .orderBy(asc(artifactReviewWaiverRecords.createdAt), asc(artifactReviewWaiverRecords.id));
 }
 
@@ -354,7 +367,8 @@ export async function readLifecycleDecisionsForRun(
 
   // The producing run's compiled manifest is per-RUN, so it is resolved ONCE.
   const manifest = await resolveRunManifestLifecycle(runId);
-  const notAsked = await readReviewsNotAskedForRun(runId);
+  // Per event: why THIS event opened no review, whatever another road asked later.
+  const notAsked = await readWaiverRecords(runId);
 
   const out: LifecycleRunDecision[] = [];
   for (const row of rows) {

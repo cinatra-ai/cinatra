@@ -13,11 +13,13 @@ import "server-only";
 //
 // EVERY DOUBT ASKS THE REVIEW. A scope, an agent or a check that cannot be read, a
 // store that fails, a waiver taken back meanwhile: the review is asked as if no
-// waiver existed. A review is skipped only together with its record.
+// waiver existed. A review is skipped only together with its record, and the record
+// commits with what follows from it: the produced event it settles, or the review it
+// opens. One revision of a run has ONE decision on record, the latest.
 // ---------------------------------------------------------------------------
 
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { TransactionRollbackError, and, asc, eq, isNull, or, sql } from "drizzle-orm";
 import { pgSchema, text, timestamp } from "drizzle-orm/pg-core";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 
@@ -29,7 +31,7 @@ import type { ReviewWaiverInForce } from "@/lib/lifecycle/lifecycle-policy";
 import { buildGateSuggestions } from "@/lib/lifecycle/lifecycle-suggestion-producer";
 import { resolveSuggestionProjectorForKind } from "@/lib/lifecycle/suggestion-projector-registry";
 
-import { enforceReviewRunAccess, readReviewGate } from "./artifact-review-gate-store";
+import { enforceReviewRunAccess, listReviewLineageForRun, readReviewGate, type ReviewGateLineageRow } from "./artifact-review-gate-store";
 import { db } from "./db";
 import { personApproved } from "./declared-review-pause";
 import { readRunBoundGraph } from "./publish-decision-store";
@@ -172,26 +174,113 @@ export type ReviewWaiverQuestion = {
   readonly artifactType: string;
 };
 
+/** What the scope's waivers answer for one revision. Nothing is written by reading it. */
+export type ReviewWaiverDecision = {
+  readonly question: ReviewWaiverQuestion;
+  /** The waiver that takes the review away; null: the review is asked although a waiver fits. */
+  readonly waiver: ReviewWaiverInForce | null;
+  /** What to put on record together with the consequence. */
+  readonly records: ReadonlyArray<{ readonly waiverId: string; readonly outcome: RecordOutcome; readonly digest: string | null }>;
+};
+
+type RecordOutcome = "not_reviewed" | "asked_agent_changed" | "asked_check_found";
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+function logFailure(question: ReviewWaiverQuestion, err: unknown): void {
+  console.error(
+    `[review-waiver] run=${question.runId} artifact=${question.artifactId}: the waivers could not be read or recorded, the review is asked`,
+    err instanceof Error ? err.message.split("\n", 1)[0] : "unknown error",
+  );
+}
+
+/** Read what the waivers answer, or null when none fits or they cannot be read: the review is asked. */
+export async function readReviewWaiverDecision(question: ReviewWaiverQuestion): Promise<ReviewWaiverDecision | null> {
+  try {
+    return await decide(question);
+  } catch (err) {
+    logFailure(question, err);
+    return null;
+  }
+}
+
 /**
- * The waiver in force for this artifact revision, after recording that it was not
- * reviewed under it, or null: then the review is asked.
+ * Settle work a waiver takes the review off: the record and `settle` commit together
+ * or not at all. False when they did not (the waiver was taken back meanwhile,
+ * `settle` refused, or the store failed): the review is asked.
+ */
+export async function settleNotReviewed(
+  decision: ReviewWaiverDecision,
+  settle: (tx: Transaction) => Promise<boolean>,
+): Promise<boolean> {
+  const { waiver } = decision;
+  if (!waiver) return false;
+  try {
+    return await db.transaction(async (tx) => {
+      if (!(await settle(tx))) return tx.rollback();
+      // Held as given until the commit: a waiver taken back first skips nothing.
+      const [live] = await tx
+        .select({ id: artifactReviewWaivers.id })
+        .from(artifactReviewWaivers)
+        .where(and(eq(artifactReviewWaivers.id, waiver.waiverId), isNull(artifactReviewWaivers.takenBackAt)))
+        .for("share");
+      if (!live) return tx.rollback();
+      await replaceRecords(tx, decision);
+      return true;
+    });
+  } catch (err) {
+    if (!(err instanceof TransactionRollbackError)) logFailure(decision.question, err);
+    return false;
+  }
+}
+
+/** Record, in the transaction that opens the review, why it is asked although a waiver fits. A failure here opens it all the same. */
+export async function recordReviewAsked(decision: ReviewWaiverDecision, tx: Transaction): Promise<void> {
+  try {
+    await tx.transaction((inner) => replaceRecords(inner, decision));
+  } catch (err) {
+    logFailure(decision.question, err);
+  }
+}
+
+/** The latest decision on a revision replaces an earlier one that a retry or a second road overtook. */
+async function replaceRecords(tx: Transaction, { question, records }: ReviewWaiverDecision): Promise<void> {
+  const { orgId, runId, artifactId, representationRevisionId } = question;
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify(["review-waiver-record", runId, artifactId, representationRevisionId])}, 0))`);
+  await tx
+    .delete(artifactReviewWaiverRecords)
+    .where(
+      and(
+        eq(artifactReviewWaiverRecords.orgId, orgId),
+        eq(artifactReviewWaiverRecords.runId, runId),
+        eq(artifactReviewWaiverRecords.artifactId, artifactId),
+        eq(artifactReviewWaiverRecords.representationRevisionId, representationRevisionId),
+      ),
+    );
+  await tx.insert(artifactReviewWaiverRecords).values(
+    records.map(({ waiverId, outcome, digest }) => ({
+      id: randomUUID(), orgId, waiverId, runId, artifactId, representationRevisionId, outcome, agentFlowDigest: digest,
+    })),
+  );
+}
+
+/**
+ * The declared review step's answer: the waiver in force, on record, or null: then
+ * the review is asked. The step itself passes, or its review opens, on the caller's
+ * road after this commit. If that road opens a review of the revision after all, the
+ * run's list no longer names it (`readReviewsNotAskedForRun`).
  *
  * Ask only where the policy would let a waiver count (`reviewCanBeWaived`): the
  * answer here is recorded, so it must be the answer that is used.
  */
 export async function takeReviewWaiverInForce(question: ReviewWaiverQuestion): Promise<ReviewWaiverInForce | null> {
-  try {
-    return await findAndRecord(question);
-  } catch (err) {
-    console.error(
-      `[review-waiver] run=${question.runId} artifact=${question.artifactId}: the waivers could not be read or recorded, the review is asked`,
-      err instanceof Error ? err.message.split("\n", 1)[0] : "unknown error",
-    );
-    return null;
-  }
+  const decision = await readReviewWaiverDecision(question);
+  if (!decision) return null;
+  if (decision.waiver) return (await settleNotReviewed(decision, async () => true)) ? decision.waiver : null;
+  await db.transaction((tx) => recordReviewAsked(decision, tx)).catch((err) => logFailure(question, err));
+  return null;
 }
 
-async function findAndRecord(question: ReviewWaiverQuestion): Promise<ReviewWaiverInForce | null> {
+async function decide(question: ReviewWaiverQuestion): Promise<ReviewWaiverDecision | null> {
   const run = await readRunFacts(question.runId);
   if (!run?.scope || run.orgId !== question.orgId) return null;
 
@@ -225,40 +314,39 @@ async function findAndRecord(question: ReviewWaiverQuestion): Promise<ReviewWaiv
         sql`${artifactReviewGates.pinnedTargets} @> ${JSON.stringify([{ artifactId: question.artifactId }])}::jsonb`,
       ),
     );
-  if (
-    underReview.some(
-      (gate) =>
-        !personApproved(gate) ||
-        pinned(gate).some((t) => t.artifactId === question.artifactId && t.representationRevisionId === question.representationRevisionId),
-    )
-  ) {
-    return null;
-  }
+  if (underReview.some((gate) => !personApproved(gate) || pinsRevision(gate, question))) return null;
 
   if (await automaticCheckFindsAProblem(question)) {
-    await record(question, fitting[0]!.id, "asked_check_found", null);
-    return null;
+    return { question, waiver: null, records: [{ waiverId: fitting[0]!.id, outcome: "asked_check_found", digest: null }] };
   }
 
+  // A refusal counts only when every fitting waiver refuses.
+  const refused: Array<ReviewWaiverDecision["records"][number]> = [];
   let digest: string | null | undefined;
   for (const waiver of fitting) {
     if (waiver.agentPackageName !== null) {
       digest ??= await readAgentFlowDigest(question.runId);
       if (digest === null) continue;
       if (digest !== waiver.agentFlowDigest && !(await personAcceptedChangedAgent(waiver.id, digest))) {
-        await record(question, waiver.id, "asked_agent_changed", digest);
+        refused.push({ waiverId: waiver.id, outcome: "asked_agent_changed", digest });
         continue;
       }
     }
-    if (await recordNotReviewed(question, waiver.id, waiver.agentPackageName === null ? null : digest ?? null)) {
-      return { waiverId: waiver.id };
-    }
+    return {
+      question,
+      waiver: { waiverId: waiver.id },
+      records: [{ waiverId: waiver.id, outcome: "not_reviewed", digest: waiver.agentPackageName === null ? null : digest ?? null }],
+    };
   }
-  return null;
+  return refused.length > 0 ? { question, waiver: null, records: refused } : null;
 }
 
-const pinned = (gate: { pinnedTargets: unknown }) =>
-  gate.pinnedTargets as ReadonlyArray<{ artifactId?: string; representationRevisionId?: string }>;
+type Revision = { readonly artifactId: string; readonly representationRevisionId: string };
+
+const pinsRevision = (gate: { pinnedTargets: unknown }, revision: Revision) =>
+  (gate.pinnedTargets as ReadonlyArray<Partial<Revision>>).some(
+    (t) => t.artifactId === revision.artifactId && t.representationRevisionId === revision.representationRevisionId,
+  );
 
 /**
  * The automatic check, run before the review is skipped instead of when it opens:
@@ -282,12 +370,22 @@ async function automaticCheckFindsAProblem(question: ReviewWaiverQuestion): Prom
  * Did a person accept the changed agent? A waiver that names an agent asks the
  * review again when the agent's flow is another one than the waiver was given for.
  * Once a person APPROVED a review asked for that reason, under that same flow, the
- * waiver holds for that flow too. An open, rejected or changes-requested review
- * accepts nothing, so the next artifact is asked as well.
+ * waiver holds for that flow too. An open or rejected review accepts nothing, so the
+ * next artifact is asked as well.
+ *
+ * "A review asked for that reason" is the one that pins the exact revision it was
+ * asked for, or the review that continues it after a change request. Another
+ * approval in the same run, of an earlier revision of the same artifact too, says
+ * nothing about the change.
  */
 async function personAcceptedChangedAgent(waiverId: string, digest: string): Promise<boolean> {
   const askedFor = await db
-    .select({ orgId: artifactReviewWaiverRecords.orgId, runId: artifactReviewWaiverRecords.runId, artifactId: artifactReviewWaiverRecords.artifactId })
+    .select({
+      orgId: artifactReviewWaiverRecords.orgId,
+      runId: artifactReviewWaiverRecords.runId,
+      artifactId: artifactReviewWaiverRecords.artifactId,
+      representationRevisionId: artifactReviewWaiverRecords.representationRevisionId,
+    })
     .from(artifactReviewWaiverRecords)
     .where(
       and(
@@ -296,61 +394,26 @@ async function personAcceptedChangedAgent(waiverId: string, digest: string): Pro
         eq(artifactReviewWaiverRecords.agentFlowDigest, digest),
       ),
     );
-  if (askedFor.length === 0) return false;
-  const gates = await db
-    .select()
-    .from(artifactReviewGates)
-    .where(
-      and(
-        eq(artifactReviewGates.orgId, askedFor[0]!.orgId),
-        inArray(artifactReviewGates.runId, [...new Set(askedFor.map((r) => r.runId))]),
-        eq(artifactReviewGates.status, "resolved"),
-        eq(artifactReviewGates.disposition, "approve"),
-      ),
-    );
-  // The review may have ended on a repaired revision, so the artifact is compared.
-  return gates.some(
-    (gate) =>
-      personApproved(gate) &&
-      askedFor.some(
-        (r) =>
-          r.runId === gate.runId &&
-          pinned(gate).some((t) => t.artifactId === r.artifactId),
-      ),
-  );
+  const runs = new Map<string, ReviewGateLineageRow[]>();
+  for (const asked of askedFor) {
+    if (!runs.has(asked.runId)) runs.set(asked.runId, await listReviewLineageForRun(asked.runId));
+    const gates = runs.get(asked.runId)!.filter((gate) => gate.orgId === asked.orgId);
+    if (gates.some((gate) => pinsRevision(gate, asked) && approvedInLineage(gate, gates))) return true;
+  }
+  return false;
 }
 
-type RecordOutcome = "not_reviewed" | "asked_agent_changed" | "asked_check_found";
-
-function recordValues(question: ReviewWaiverQuestion, waiverId: string, outcome: RecordOutcome, digest: string | null) {
-  return {
-    id: randomUUID(),
-    orgId: question.orgId,
-    waiverId,
-    runId: question.runId,
-    artifactId: question.artifactId,
-    representationRevisionId: question.representationRevisionId,
-    outcome,
-    agentFlowDigest: digest,
-  };
-}
-
-async function record(question: ReviewWaiverQuestion, waiverId: string, outcome: RecordOutcome, digest: string | null) {
-  await db.insert(artifactReviewWaiverRecords).values(recordValues(question, waiverId, outcome, digest)).onConflictDoNothing();
-}
-
-/** Record the skip while the waiver is held as given: a waiver taken back first skips nothing. */
-async function recordNotReviewed(question: ReviewWaiverQuestion, waiverId: string, digest: string | null): Promise<boolean> {
-  return db.transaction(async (tx) => {
-    const [live] = await tx
-      .select({ id: artifactReviewWaivers.id })
-      .from(artifactReviewWaivers)
-      .where(and(eq(artifactReviewWaivers.id, waiverId), isNull(artifactReviewWaivers.takenBackAt)))
-      .for("share");
-    if (!live) return false;
-    await tx.insert(artifactReviewWaiverRecords).values(recordValues(question, waiverId, "not_reviewed", digest)).onConflictDoNothing();
-    return true;
-  });
+/** Did a person approve this review, or the one its change requests led to? */
+function approvedInLineage(gate: ReviewGateLineageRow, gates: readonly ReviewGateLineageRow[]): boolean {
+  const seen = new Set<string>();
+  for (let at: ReviewGateLineageRow | undefined = gate; at && !seen.has(at.id); ) {
+    if (personApproved(at)) return true;
+    if (at.status !== "resolved" || at.disposition !== "changes_requested") return false;
+    seen.add(at.id);
+    const next: string | null = at.successorGateId;
+    at = gates.find((other) => other.id === next);
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------

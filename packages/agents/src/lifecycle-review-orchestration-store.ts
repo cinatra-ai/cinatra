@@ -66,6 +66,7 @@ import { markProducedEventProcessed } from "./lifecycle-produced-outbox-store";
 import { findDeclaredGateForPair, lockProducedEventLink } from "./lifecycle-declared-review-gate";
 import { dispatchAutoGateOpen } from "./run-wait-notifier";
 import { resolveOrgPolicyRule } from "./lifecycle-policy-store";
+import type { ReviewWaiverDecision } from "./review-waiver-store";
 import { maybeParkCheckpoint, sweepParks } from "./lifecycle-continuation-park-store";
 
 import { isLifecycleReviewOrchestrationActive } from "@/lib/lifecycle/lifecycle-activation";
@@ -554,29 +555,53 @@ async function settleAlreadyLinkedEvent(row: ProducedEventRow): Promise<void> {
   await markProducedEventProcessed(row.eventId);
 }
 
+/** A plan, and what the scope's waivers have on record for it when the review is asked in spite of one. */
+type PlanUnderWaivers = { plan: ReviewOrchestrationPlan; asked: ReviewWaiverDecision | null };
+
 /**
  * Plan one unlinked event's review with a person's waiver of the run's scope
  * (cinatra#6436). The waiver is looked for only where the policy lets one count, so
- * a required review and work that leaves the instance never reach the store, and it
- * is recorded as "not reviewed" before the caller settles the event.
+ * a required review and work that leaves the instance never reach the store.
+ *
+ * A waived event is SETTLED HERE, in one transaction with its "not reviewed" record;
+ * the caller's own mark is then a no-op. When that transaction does not commit (the
+ * waiver was taken back, a gate pins the revision by now, the store failed) the
+ * review is planned as if no waiver existed. `asked` goes into the transaction that
+ * opens the gate (`recordAsked`).
  */
 async function planReviewUnderWaivers(
   row: ProducedEventRow,
   ctx: ReviewOrchestrationContext,
-): Promise<ReviewOrchestrationPlan> {
+): Promise<PlanUnderWaivers> {
   const axes = toAxes(row);
+  const asking = { plan: planReviewForEvent(axes, ctx), asked: null };
   if (!row.producerRunId || !reviewCanBeWaived({ ...ctx, destinationClass: axes.destinationClass, originKind: axes.originKind })) {
-    return planReviewForEvent(axes, ctx);
+    return asking;
   }
-  const { takeReviewWaiverInForce } = await import("./review-waiver-store");
-  const waiver = await takeReviewWaiverInForce({
+  const { readReviewWaiverDecision, settleNotReviewed } = await import("./review-waiver-store");
+  const decision = await readReviewWaiverDecision({
     orgId: row.orgId,
     runId: row.producerRunId,
     artifactId: row.artifactId,
     representationRevisionId: row.representationRevisionId,
     artifactType: ctx.artifactType,
   });
-  return planReviewForEvent(axes, waiver ? { ...ctx, waiver } : ctx);
+  if (!decision?.waiver) return { ...asking, asked: decision };
+  const plan = planReviewForEvent(axes, { ...ctx, waiver: decision.waiver });
+  if (plan.action !== "no-gate") return asking;
+  const settled = await settleNotReviewed(decision, async (tx) => {
+    const link = await lockProducedEventLink(tx, row.eventId);
+    if (link.kind !== "unlinked" || link.declaredGateId || link.otherGatePinsRevision) return false;
+    return markProducedEventProcessed(row.eventId, tx);
+  });
+  return settled ? { plan, asked: null } : asking;
+}
+
+/** Put on record, with the gate that opens, why each review is asked in spite of a waiver. */
+async function recordAsked(decisions: ReadonlyArray<ReviewWaiverDecision | null>, tx: EventLockTx): Promise<void> {
+  for (const decision of decisions) {
+    if (decision) await (await import("./review-waiver-store")).recordReviewAsked(decision, tx);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -881,7 +906,7 @@ export async function orchestrateProducedEvent(row: ProducedEventRow): Promise<O
     return "not-classifiable";
   }
 
-  const plan = await planReviewUnderWaivers(row, context.ctx);
+  const { plan, asked } = await planReviewUnderWaivers(row, context.ctx);
 
   if (plan.action === "no-gate") {
     await markProducedEventProcessed(row.eventId);
@@ -900,15 +925,17 @@ export async function orchestrateProducedEvent(row: ProducedEventRow): Promise<O
   const runId = row.producerRunId ?? orphanRunId(row.eventId);
   let gateId: string;
   try {
-    const decided = await emitUnderEventLocks([row], (tx) =>
-      emitArtifactReviewGate({
+    const decided = await emitUnderEventLocks([row], async (tx) => {
+      const emitted = await emitArtifactReviewGate({
         runId,
         orgId: row.orgId,
         reviewTaskId: plan.reviewTaskId,
         targets: [{ artifactId: row.artifactId, representationRevisionId: row.representationRevisionId }],
         runGeneration: producedGeneration([row]),
-      }, tx),
-    );
+      }, tx);
+      await recordAsked([asked], tx);
+      return emitted;
+    });
     if (decided.kind === "withheld") {
       const state = decided.states.get(row.eventId);
       if (state?.kind === "declared") {
@@ -1356,7 +1383,11 @@ function targetKey(t: { artifactId: string; representationRevisionId: string }):
   return `${t.artifactId.length}:${t.artifactId}:${t.representationRevisionId}`;
 }
 
-type FiredCreateGate = { row: ProducedEventRow; plan: Extract<ReviewOrchestrationPlan, { action: "create-gate" }> };
+type FiredCreateGate = {
+  row: ProducedEventRow;
+  plan: Extract<ReviewOrchestrationPlan, { action: "create-gate" }>;
+  asked: ReviewWaiverDecision | null;
+};
 
 /** Recover grandfathered partition slots without creating or rewriting reviews.
  * An old emit can have committed before even the first outbox link. Its remaining
@@ -1463,7 +1494,7 @@ async function orchestrateProducedBatch(
       summary.notClassifiable += 1;
       continue;
     }
-    const plan = await planReviewUnderWaivers(row, context.ctx);
+    const { plan, asked } = await planReviewUnderWaivers(row, context.ctx);
     if (plan.action === "no-gate") {
       await markProducedEventProcessed(row.eventId);
       summary.noGate += 1;
@@ -1479,7 +1510,7 @@ async function orchestrateProducedBatch(
       summary.noGate += 1;
       continue;
     }
-    fired.push({ row, plan });
+    fired.push({ row, plan, asked });
   }
   if (fired.length === 0) {
     // No firing members this pass, but a prior epoch may be fully processed yet
@@ -1550,9 +1581,11 @@ async function orchestrateProducedBatch(
         // that a declared gate took meanwhile is linked there, or settled, and no
         // gate pins it; a member still free waits for the next pass, and the
         // epoch stays open until it is gated.
-        const decided = await emitUnderEventLocks(members.map((m) => m.row), (tx) =>
-          emitArtifactReviewGate({ runId, orgId, reviewTaskId, targets: partition, runGeneration: producedGeneration(members.map((m) => m.row)) }, tx),
-        );
+        const decided = await emitUnderEventLocks(members.map((m) => m.row), async (tx) => {
+          const emitted = await emitArtifactReviewGate({ runId, orgId, reviewTaskId, targets: partition, runGeneration: producedGeneration(members.map((m) => m.row)) }, tx);
+          await recordAsked(members.map((m) => m.asked), tx);
+          return emitted;
+        });
         if (decided.kind === "withheld") {
           for (const m of members) {
             const state = decided.states.get(m.row.eventId);
