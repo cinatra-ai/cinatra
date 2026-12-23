@@ -48,6 +48,7 @@ import { PrimitiveWaveLeg2ConformanceFixtures } from "./primitive-wave-leg2-fixt
 import { ScopeAssignmentSkillsConformanceFixture } from "./scope-assignment-skills-fixture";
 import { ComponentSurfaceConformanceFixtures } from "./component-surface-fixtures";
 import { AgentCardAccentHoverFixture } from "./agent-card-accent-hover-fixture";
+import { VendorApplicationTraderFixture } from "./vendor-application-trader-fixture";
 import {
   CONFORMANCE_BUTTON_VARIANTS,
   CONFORMANCE_STATUS_PILL_STATUSES,
@@ -514,6 +515,14 @@ export default async function ConformanceHarnessPage({ searchParams }: {
           </CardHeader>
           <CardContent>
             <AgentCardAccentHoverFixture />
+          </CardContent>
+        </Card>
+        <Card className="border-line bg-surface backdrop-blur-none">
+          <CardHeader>
+            <CardTitle>Vendor application trader question (surface: vendor-application-trader-question)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <VendorApplicationTraderFixture />
           </CardContent>
         </Card>
       </PageContent>
