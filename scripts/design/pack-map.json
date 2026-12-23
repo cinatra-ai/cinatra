@@ -5,7 +5,11 @@
     "version": "0.3.0",
     "input": "scripts/design/design-tokens/shadcn-neutral.json",
     "notInTheApplication": {
-      "divider-style, font-heading, font-mono, font-text, highlight, hover, kicker-display, logo-mark, table-band, tint-agent-bg, tint-agent-fg, tint-artifact-bg, tint-artifact-fg, tint-connector-bg, tint-connector-fg, tint-skill-bg, tint-skill-fg": "keys of the pack that the application does not declare as tokens today. No pair of the contrast floors names one of them (cinatra#5874)."
+      "highlight, hover, logo-mark, tint-agent-bg, tint-agent-fg, tint-artifact-bg, tint-artifact-fg, tint-connector-bg, tint-connector-fg, tint-skill-bg, tint-skill-fg": "keys of the pack that the application does not declare as tokens today. No pair of the contrast floors names one of them (cinatra#5874)."
+    },
+    "structureAndFonts": {
+      "divider-style, kicker-display, table-band": "keywords, not colours: packages/design/src/tokens.css declares them in structure blocks of their own, per pack and mode, apart from the palette blocks this map writes (cinatra#5875). A rule reads them through a style query. generate-pack-tokens.mjs --check compares them with the input.",
+      "font-heading, font-mono, font-text": "the faces that packages/design/src/fonts.css sets per pack: --font-pack-display, --font-pack-mono, --font-pack-sans, from the variables of the self-hosted font files. The check compares their first family with the input."
     }
   },
   "tokens": {

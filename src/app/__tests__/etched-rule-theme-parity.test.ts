@@ -156,8 +156,8 @@ function ruleBody(css: string, selector: string): string {
 
 describe("the divider structure is a token that the pack sets (cinatra#5875)", () => {
   // The stock hairline of the default pack (`divider-style: hairline`) is the
-  // fallback of each token; the retro pack (`divider-style: etched`) sets the
-  // three tokens in the PACK rule of its stylesheet.
+  // fallback of each token; under `divider-style: etched` (the retro pack) a
+  // style query sets the three tokens on the divider.
   const READS = [
     "height: var(--divider-size, 1px)",
     "background-color: var(--divider-ground, var(--line))",
@@ -184,21 +184,55 @@ describe("the divider structure is a token that the pack sets (cinatra#5875)", (
     });
   }
 
-  it("the retro pack sets the drawing's paired 1px lines with a 5px gap, 7px high, on no ground", () => {
-    const pack = /\[data-theme="retro"\]\s*\{([^}]*)\}/.exec(RETRO_CSS)?.[1]?.replace(/\s+/g, " ") ?? "";
-    expect(pack, "the PACK rule of the retro stylesheet must exist").not.toBe("");
-    expect(pack).toContain("--divider-size: 7px;");
-    expect(pack).toContain("--divider-ground: transparent;");
-    const image = /--divider-image:\s*([^;]+);/.exec(pack)?.[1] ?? "";
-    expect(image.startsWith("linear-gradient(to bottom,"), "the retro divider is a gradient from the top").toBe(true);
-    for (const stop of ["var(--line-strong) 0", "var(--line-strong) 1px", "transparent 1px", "transparent 6px", "var(--line-strong) 6px", "var(--line-strong) 7px"]) {
-      expect(image, `the etched divider must paint ${stop}`).toContain(stop);
+  for (const [label, css] of [
+    ["src/app/globals.css", HOST_CSS],
+    ["packages/design/src/utilities.css", UTILITIES_CSS],
+  ] as const) {
+    it(`${label}: \`divider-style: etched\` sets the drawing's paired 1px lines with a 5px gap, 7px high, on no ground`, () => {
+      // The structure key of the token source (cinatra#5875), read through a
+      // style query: no selector names a pack.
+      const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+      const etched =
+        /@container style\(--divider-style: etched\)\s*\{\s*\.divider-etched,\s*\.divider-etched-after::after\s*\{([^}]*)\}/
+          .exec(stripped)?.[1]
+          ?.replace(/\s+/g, " ") ?? "";
+      expect(etched, `${label} must hold the etched divider under its style query`).not.toBe("");
+      expect(etched).toContain("--divider-size: 7px;");
+      expect(etched).toContain("--divider-ground: transparent;");
+      const image = /--divider-image:\s*([^;]+);/.exec(etched)?.[1] ?? "";
+      expect(image.startsWith("linear-gradient(to bottom,"), "the etched divider is a gradient from the top").toBe(true);
+      for (const stop of ["var(--line-strong) 0", "var(--line-strong) 1px", "transparent 1px", "transparent 6px", "var(--line-strong) 6px", "var(--line-strong) 7px"]) {
+        expect(image, `the etched divider must paint ${stop}`).toContain(stop);
+      }
+    });
+  }
+
+  it("the token source declares `divider-style` per pack and mode: etched in retro, hairline in the default pack", () => {
+    const tokens = SOURCES["packages/design/src/tokens.css"].replace(/\/\*[\s\S]*?\*\//g, "");
+    const structure = [...tokens.matchAll(/([^{}]+)\{([^{}]*--divider-style:[^{}]*)\}/g)].map((m) => ({
+      selector: m[1]!.trim().replace(/\s+/g, " "),
+      style: /--divider-style:\s*([a-z]+);/.exec(m[2]!)?.[1],
+    }));
+    const expected: Record<string, string> = {
+      ':root[data-theme="retro"]:not([data-mode="dark"])': "etched",
+      ':root[data-theme="retro"][data-mode="dark"]': "etched",
+      ':root:not([data-theme="retro"]):not([data-mode="dark"])': "hairline",
+      ':root:not([data-theme="retro"])[data-mode="dark"]': "hairline",
+    };
+    for (const [first, style] of Object.entries(expected)) {
+      const found = structure.filter((block) => block.selector.startsWith(`${first},`));
+      expect(found.map((block) => block.style), first).toEqual([style]);
     }
+    // The PACK rule of the retro stylesheet holds no divider value.
+    const pack = /\[data-theme="retro"\]\s*\{([^}]*)\}/.exec(RETRO_CSS)?.[1] ?? "";
+    expect(pack, "the PACK rule of the retro stylesheet must exist").not.toBe("");
+    expect(pack).not.toContain("--divider-");
   });
 
   it("no palette introduces a divider token beside the section rule", () => {
     // The divider tokens are structure, not colour: the palette blocks of the
     // token source do not declare them, so no operator override reaches them.
+    // `--divider-style` lives in the structure blocks (cinatra#5875).
     for (const [label, css] of Object.entries(SOURCES)) {
       for (const selector of [":root", ".cinatra", ".dark"]) {
         const names = [...declarations(block(css, selector)).keys()];
