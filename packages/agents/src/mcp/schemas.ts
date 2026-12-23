@@ -5,6 +5,8 @@
 import { z } from "zod";
 import { RUN_START_REPLY_RULE } from "../run-status";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "../wayflow-url";
+import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE } from "../run-status";
+import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
 
 export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny };
 
@@ -39,6 +41,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       packageName: z.string().optional().describe("Package name of the agent to run (canonical scoped form '@cinatra-ai/<slug>-agent'). Resolved against `agent_templates.package_name` with current-vendor → `@cinatra-ai/<slug>` alias fallback. Mutually exclusive with `templateId`."),
       inputParams: z.string().optional().describe("JSON string of input parameters for the workflow run."),
       timeoutSeconds: z.number().int().min(1).max(AGENT_RUN_TIMEOUT_MAX_SECONDS).optional().describe(`Optional server-side timeout in seconds. The run self-terminates with a 'timed_out' error state if execution exceeds this limit. Max ${AGENT_RUN_TIMEOUT_MAX_SECONDS}s (24h) — aligned with the WayFlow ApiNode + A2A batch-LLM SLA. Omit for no timeout (default behavior).`),
+      idempotencyKey: z.string().regex(AGENT_RUN_START_KEY_RE).optional().describe(`Optional key that makes this start happen at most once: a later agent_run with the same key from the same caller in the same organization starts nothing and returns the first run (with alreadyStarted: true). A first run still queued is put in the queue again; when that is not possible now, the answer says so with requeued: false and the reason. That holds when the first run failed or had other inputs too; pass a new key to start again. Use a stable key per piece of work, for example a task id. ${AGENT_RUN_START_KEY_GRAMMAR}. Omit to start a new run every time.`),
     }),
   },
   "agent_list": {
@@ -805,10 +808,13 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "limit); correct them and propose again. For a NON-ADMIN author " +
       "the proposal NEVER calls live agent_source_* tools or touches agent_templates and queues at " +
       "'proposed'; an admin then reviews + approves at /configuration/agents/approvals, where the gated " +
-      "publish runs (private-scoped, under the admin's actor frame). For a platform_admin author the " +
-      "documented 'instant grant' fires: the proposal is immediately auto-approved + published under the " +
-      "admin actor via that same gated pipeline (no manual approval step) — only platform_admin reaches " +
-      "the publish path here. " +
+      "publish runs (private-scoped, under the admin's actor frame). A platform_admin author outside " +
+      "the chat who gives accessTarget publishes at once through that same gated pipeline: the target is " +
+      "checked as an approval checks it before anything is saved, the approval is refused and the request " +
+      "stays 'proposed' while its review report holds a blocker or has no report, and that access is " +
+      "written to the published agent. Without accessTarget nothing is published: the request stays " +
+      "'proposed' (accessScopeRequired in the answer) for the approval screen, where the access is chosen. " +
+      "From the chat a proposal always waits at 'proposed'. " +
       "A new agent may use as a subflow only an agent installed on this instance at an approved version. " +
       "Declare each subflow agent as a dependency with kind \"agent\" in package.json cinatra.dependencies, " +
       "at the installed version (an exact version, or a range in which the installed version is the newest the registry has), " +
@@ -832,6 +838,13 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
               "appended to the system_prompt of the flow's single model step (Agent component); a flow with " +
               "no or several model steps refuses it. Prefer writing the instructions into the flow directly; " +
               "knowledge belongs in its own skill package.",
+          ),
+        accessTarget: AgentApprovalAccessTargetSchema
+          .optional()
+          .describe(
+            "Who can access the agent when a platform_admin outside the chat publishes it at once: the " +
+              "organization, a team or a project, with its id. Read only for that publish; a proposal that " +
+              "waits at 'proposed' gets its access on the approval screen.",
           ),
       })
       .strict(),
