@@ -36,7 +36,7 @@ function pinnedPackages() {
 
 describe("the hand-kept build configuration", () => {
   it("names no extension package in its tsconfig paths", () => {
-    // red-first-expect: ./extensions/
+    // red-first-expect: to deeply equal []
     const manifest = JSON.parse(read("config/build-config.manifest.json"));
     const pinned = pinnedPackages();
     const naming = manifest.tsconfigPaths
@@ -277,7 +277,7 @@ describe("a factory check reads the module the generated alias loads", () => {
   });
 
   it("primitive handlers: a loaded module without the factory is no entry of that map", () => {
-    // red-first-expect: mcp-handlers
+    // red-first-expect: expected [] to include '@example-org/made-up-connector/
     const surface = {
       subpath: "mcp-handlers",
       file: "src/mcp/handlers.ts",
@@ -397,13 +397,13 @@ describe("the build configuration merges extensionImportPaths into tsconfig path
   const pickLine = { alias: pick.alias, file: "src/renderers/pick.tsx" };
 
   it("adds them like the renderer aliases, without a hand-written line", () => {
-    // red-first-expect: @example-org/made-up-agent/src/renderers/pick
+    // red-first-expect: expected [ Array(1) ] to deeply equal
     const merged = withGeneratedTsconfigPaths(manifest, { tsconfigPaths: [], extensionImportPaths: [pickLine] });
     expect(merged.tsconfigPaths).toEqual([pick, manifest.tsconfigPaths[0]]);
   });
 
   it("refuses an alias both lists carry, and a list that is not an array", () => {
-    // red-first-expect: duplicate alias
+    // red-first-expect: to throw an error
     expect(() => withGeneratedTsconfigPaths(manifest, { tsconfigPaths: [pick], extensionImportPaths: [pickLine] })).toThrow(
       /duplicate alias/,
     );
@@ -413,7 +413,7 @@ describe("the build configuration merges extensionImportPaths into tsconfig path
   });
 
   it("refuses a line without a file or without a scoped alias", () => {
-    // red-first-expect: needs a scoped alias and a file
+    // red-first-expect: to throw an error
     for (const line of [{ alias: pick.alias }, { alias: "unscoped", file: "src/index.ts" }]) {
       expect(() => withGeneratedTsconfigPaths(manifest, { tsconfigPaths: [], extensionImportPaths: [line] })).toThrow(
         /needs a scoped alias and a file/,
