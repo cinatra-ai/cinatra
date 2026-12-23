@@ -169,10 +169,10 @@ import {
 
 // The new modules are read with a guarded import, so this file loads where they
 // do not exist yet and its tests fail by assertion there.
-type WithdrawModule = typeof import("../mcp/agent-creation-withdraw");
+type WithdrawModule = typeof import("../mcp/agent-creation-request-handlers");
 type LimitsModule = typeof import("../mcp/agent-creation-limits-settings");
 async function withdrawModule(): Promise<Partial<WithdrawModule>> {
-  return import("../mcp/agent-creation-withdraw").catch(() => ({}));
+  return import("../mcp/agent-creation-request-handlers").catch(() => ({}));
 }
 async function limitsModule(): Promise<Partial<LimitsModule>> {
   return import("../mcp/agent-creation-limits-settings").catch(() => ({}));
