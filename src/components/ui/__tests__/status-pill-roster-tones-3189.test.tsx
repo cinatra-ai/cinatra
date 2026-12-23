@@ -109,8 +109,8 @@ describe("the SDK's StatusPill: eight other states keep their colour families", 
     ["needs-review", ["text-warning", "bg-warning/15", "border-warning/40"]],
     ["idle", ["text-muted-foreground", "bg-transparent", "border-line"]],
     ["archived", ["text-muted-foreground", "bg-transparent", "border-line", "opacity-70"]],
-    ["failed", ["text-destructive", "bg-destructive/10", "border-destructive/30"]],
-    ["declined", ["text-destructive", "bg-destructive/10", "border-destructive/30"]],
+    ["failed", ["text-destructive", "bg-destructive-tint", "border-destructive/30"]],
+    ["declined", ["text-destructive", "bg-destructive-tint", "border-destructive/30"]],
   ];
   it.each(KEPT)("keeps '%s' in its family", (status, expected) => {
     expect(tokens(pill(SdkPill, status))).toEqual(expect.arrayContaining(expected));

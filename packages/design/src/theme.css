@@ -113,6 +113,11 @@
   --color-destructive-foreground: var(--destructive-foreground);
   --color-success: var(--success);
   --color-success-foreground: var(--success-foreground);
+  /* The stock badge tint of a status tone, without a `dark:` utility:
+     10% of the tone in light mode, 20% in dark mode (--status-tint-alpha,
+     tokens.css). */
+  --color-success-tint: color-mix(in oklab, var(--success) var(--status-tint-alpha), transparent);
+  --color-destructive-tint: color-mix(in oklab, var(--destructive) var(--status-tint-alpha), transparent);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
   --color-info: var(--info);

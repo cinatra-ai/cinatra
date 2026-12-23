@@ -35,8 +35,8 @@ const pillVariants = cva(
         idle:           "border-line bg-transparent text-muted-foreground",
         archived:       "border-line bg-transparent text-muted-foreground opacity-70",
         // Failed and Declined use the stock destructive badge tint.
-        failed:         "border-destructive/30 bg-destructive/10 text-destructive dark:bg-destructive/20",
-        declined:       "border-destructive/30 bg-destructive/10 text-destructive dark:bg-destructive/20",
+        failed:         "border-destructive/30 bg-destructive-tint text-destructive",
+        declined:       "border-destructive/30 bg-destructive-tint text-destructive",
       },
     },
     defaultVariants: { status: "idle" },

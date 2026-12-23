@@ -18,13 +18,11 @@ import { cn } from "./lib/utils";
 // so it cannot import that component; instead the two are kept in visual
 // lockstep by using the IDENTICAL design tokens:
 //   connected    → green tint, the JOINED plug (`PlugConnected` from
-//                  `./icons`, cinatra#2356). The classes copy the stock
-//                  `success` badge tint: `bg-success/10 text-success
-//                  dark:bg-success/20`. Matches ConnectorBadge.
-//   disconnected → red tint, Unplug. The classes copy the stock
-//                  `destructive` badge tint: `bg-destructive/10
-//                  text-destructive dark:bg-destructive/20`. Matches
-//                  ConnectorBadge.
+//                  `./icons`, cinatra#2356). `bg-success-tint` is the
+//                  stock `success` badge ground (10% light, 20% dark).
+//                  Matches ConnectorBadge.
+//   disconnected → red tint, Unplug. `bg-destructive-tint` is the stock
+//                  `destructive` badge ground. Matches ConnectorBadge.
 //   checking     → TRANSIENT indigo-tint chip with a spinning loader
 //                  (`border-primary/30 bg-primary/10 text-primary`), the state
 //                  the setup card's Check action swaps in until the probe
@@ -43,9 +41,9 @@ const badgeVariants = cva(
     variants: {
       status: {
         connected:
-          "border-transparent bg-success/10 text-success dark:bg-success/20",
+          "border-transparent bg-success-tint text-success",
         disconnected:
-          "border-transparent bg-destructive/10 text-destructive dark:bg-destructive/20",
+          "border-transparent bg-destructive-tint text-destructive",
         checking: "border-primary/30 bg-primary/10 text-primary",
       },
     },

@@ -60,7 +60,7 @@ describe("ConnectionStatusBadge — green/red stock tint + Checking transient (�
     // `ConnectorBadge` must draw the SAME glyph, which is only structurally
     // guaranteed because both import the ONE definition from ./icons.
     // The tint copies the stock success badge tone (replaces cinatra#1014).
-    expect(badgeSrc).toContain("bg-success/10 text-success dark:bg-success/20");
+    expect(badgeSrc).toContain("bg-success-tint text-success");
     expect(badgeSrc).not.toContain("text-success-foreground");
     expect(badgeSrc).toMatch(/import \{ PlugConnected \} from "\.\/icons"/);
     expect(badgeSrc).toContain("<PlugConnected ");
@@ -69,7 +69,7 @@ describe("ConnectionStatusBadge — green/red stock tint + Checking transient (�
   it("disconnected is a red tint chip with an unplug — byte-parity with ConnectorBadge", () => {
     // Untouched by #2356 — `Unplug` is the mark the connected glyph derives from.
     // The tint copies the stock destructive badge variant.
-    expect(badgeSrc).toContain("bg-destructive/10 text-destructive dark:bg-destructive/20");
+    expect(badgeSrc).toContain("bg-destructive-tint text-destructive");
     expect(badgeSrc).not.toContain("text-destructive-foreground");
     expect(badgeSrc).toContain("Unplug");
   });
