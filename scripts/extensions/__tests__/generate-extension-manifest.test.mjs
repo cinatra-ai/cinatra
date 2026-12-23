@@ -1469,9 +1469,12 @@ describe("the generated display map imports through package exports, never a hos
   });
 
   it("the blog-idea display's two renderer subpaths need no hand-written alias", () => {
-    // The resolution road of a renderer is the alias the generator emits
-    // (cinatra#5318, cinatra#5367), so `config/build-config.manifest.json`
-    // carries no alias for the detail and preview subpaths any more.
+    // The pinned pack declares no display today, so no generated map imports
+    // these two subpaths and no alias for them exists anywhere; this case shows
+    // only that core names neither. That a pack which declares them resolves is
+    // shown by a whole generator run on a made-up pack in
+    // extension-import-aliases.test.mjs ("an artifact pack that declares its
+    // displays needs no line in core").
     const aliases = buildConfigAliases();
     for (const which of ["detail", "preview"]) {
       const spec = `@cinatra-ai/blog-idea-artifact/src/renderers/${which}`;

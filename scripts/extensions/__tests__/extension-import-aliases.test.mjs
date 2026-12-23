@@ -6,7 +6,8 @@
 // package. The rule cases run on made-up packages, so no shipped one is named.
 
 import { describe, it, expect } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +17,7 @@ import {
   extensionImportAliasEntries,
   resolveExtensionImportTarget,
 } from "../generate-extension-manifest.mjs";
-import { withGeneratedTsconfigPaths } from "../../config/generate-build-config.mjs";
+import { keepGeneratedPlaces, renderTsconfig, withGeneratedTsconfigPaths } from "../../config/generate-build-config.mjs";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const read = (rel) => readFileSync(join(REPO_ROOT, rel), "utf8");
@@ -122,6 +123,205 @@ describe("the generator resolves an extension specifier to its file", () => {
   });
 });
 
+describe("a declaration file is never the target of a runtime import", () => {
+  const dir = join("extensions", "example-org", "typed-connector");
+  /** The resolver's answer for the package root, with `exports["."]` = entry and the listed files on disk. */
+  function rootTarget(entry, files) {
+    const root = mkdtempSync(join(tmpdir(), "extension-import-types-"));
+    try {
+      for (const rel of files) {
+        mkdirSync(dirname(join(root, dir, rel)), { recursive: true });
+        writeFileSync(join(root, dir, rel), "export {};\n");
+      }
+      writeFileSync(join(root, dir, "package.json"), JSON.stringify({ exports: { ".": entry } }));
+      return resolveExtensionImportTarget(root, dir, "")?.replace("./extensions/example-org/typed-connector/", "") ?? null;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it("skips a types-only exports entry and a declaration file, and takes the module beside them", () => {
+    // red-first-expect: is not a function
+    const files = ["dist/index.d.ts", "src/index.ts"];
+    expect(rootTarget({ types: "./dist/index.d.ts" }, files)).toBe("src/index.ts");
+    expect(rootTarget("./dist/index.d.ts", files)).toBe("src/index.ts");
+    expect(rootTarget({ default: "./dist/index.d.ts" }, files)).toBe("src/index.ts");
+  });
+
+  it("resolves to nothing when only declarations exist", () => {
+    // red-first-expect: is not a function
+    expect(rootTarget({ types: "./dist/index.d.ts" }, ["dist/index.d.ts"])).toBeNull();
+    expect(rootTarget("./dist/index.d.mts", ["dist/index.d.mts"])).toBeNull();
+  });
+
+  it("reads a nested condition: the module inside `import`, not its types", () => {
+    // red-first-expect: is not a function
+    const entry = { import: { types: "./dist/index.d.ts", default: "./dist/index.js" } };
+    expect(rootTarget(entry, ["dist/index.d.ts", "dist/index.js", "src/index.ts"])).toBe("dist/index.js");
+  });
+});
+
+/**
+ * Run the whole generator on made-up packages: a copy of the scripts it imports
+ * in a throwaway root (it finds its root from its own path), with the given
+ * packages as the only extensions. `packages` maps a package name to
+ * `{ manifest, files }`; the first package is the declared system set.
+ */
+function generateFor(packages) {
+  const root = mkdtempSync(join(tmpdir(), "extension-manifest-run-"));
+  try {
+    const noTests = { recursive: true, filter: (src) => !src.endsWith("__tests__") };
+    for (const rel of ["scripts/extensions", "scripts/audit", "packages/connectors-catalog/src"]) {
+      cpSync(join(REPO_ROOT, rel), join(root, rel), noTests);
+    }
+    symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
+    // No path alias in core stands behind any made-up package.
+    writeFileSync(join(root, "tsconfig.json"), '{\n  "compilerOptions": {\n    "paths": {\n    }\n  }\n}\n');
+    const names = Object.keys(packages);
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({ name: "made-up-host", cinatra: { extensions: names, systemExtensions: [names[0]] } }),
+    );
+    for (const [name, { manifest, files }] of Object.entries(packages)) {
+      const dir = join(root, "extensions", ...name.slice(1).split("/"));
+      const all = { "package.json": JSON.stringify({ name, version: "0.0.1", ...manifest }), ...files };
+      for (const [rel, text] of Object.entries(all)) {
+        mkdirSync(dirname(join(dir, rel)), { recursive: true });
+        writeFileSync(join(dir, rel), text);
+      }
+    }
+    const run = spawnSync("node", [join(root, "scripts/extensions/generate-extension-manifest.mjs")], {
+      cwd: root,
+      encoding: "utf8",
+    });
+    const output = `${run.stdout}${run.stderr}`;
+    const written =
+      run.status === 0
+        ? JSON.parse(readFileSync(join(root, "src/lib/generated/artifact-renderer-aliases.json"), "utf8"))
+        : null;
+    return { status: run.status, output, written };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+describe("a factory check reads the module the generated alias loads", () => {
+  const NAME = "@example-org/made-up-connector";
+  const ELSEWHERE = "src/elsewhere.ts";
+  // Each surface: the subpath the map imports, the declared or conventional
+  // file, the source with the factory, and the manifest fields that declare it.
+  const SURFACES = {
+    webhook: {
+      subpath: "src/webhooks/post",
+      file: "src/webhooks/post.ts",
+      source: "export function createPostHandler() {}\n",
+      cinatra: { webhooks: { hooks: [{ id: "post", handler: "./src/webhooks/post", factory: "createPostHandler" }] } },
+    },
+    stream: {
+      subpath: "src/streams/run",
+      file: "src/streams/run.ts",
+      source: "export function createRunHandler() {}\n",
+      cinatra: {
+        streams: { streams: [{ streamSlug: "run", label: "Run", handler: "./src/streams/run", factory: "createRunHandler" }] },
+      },
+    },
+    "widget tool": {
+      subpath: "widget-chat-tool",
+      file: "src/widget-chat-tool.ts",
+      source: "export function createMadeUpWidgetChatTool() {}\n",
+      cinatra: {
+        widgetStream: {
+          agentSlug: "made-up",
+          label: "Made up",
+          subjectNoun: "page",
+          skillCapability: "made-up",
+          contextFields: [{ key: "url", maxLength: 10 }],
+          auth: { tokenConfigKey: "token", instancesConfigKey: "instances", requiredInstanceFields: [] },
+        },
+      },
+    },
+    "MCP module": {
+      subpath: "mcp-module",
+      file: "src/mcp/module.ts",
+      source: "export function createMadeUpModule() {}\n",
+      cinatra: {},
+    },
+    toolbox: {
+      subpath: "mcp-toolbox",
+      file: "src/mcp/toolbox.ts",
+      source: "export function createMadeUpExternalMcpToolbox() {}\n",
+      cinatra: { providesExternalMcpToolbox: true },
+    },
+  };
+  /** One connector with the surface, whose exports map the subpath to `target`; `elsewhere` is that other module's source. */
+  const generateSurface = ({ subpath, file, source, cinatra }, target, elsewhere = "export {};\n") =>
+    generateFor({
+      [NAME]: {
+        manifest: { cinatra: { kind: "connector", ...cinatra }, exports: { [`./${subpath}`]: `./${target}` } },
+        files: { [file]: source, [ELSEWHERE]: elsewhere },
+      },
+    });
+
+  it.each(Object.keys(SURFACES))("%s: refuses an exports entry that names a module without the factory", (surface) => {
+    // red-first-expect: exports no
+    const { status, output } = generateSurface(SURFACES[surface], ELSEWHERE);
+    expect(output).toMatch(/src\/elsewhere\.ts"? (but )?exports no/);
+    expect(status).toBe(1);
+  });
+
+  it.each(Object.keys(SURFACES))("%s: accepts an exports entry that names a module with the factory", (surface) => {
+    // red-first-expect: [extension-manifest]
+    const { subpath, source } = SURFACES[surface];
+    const { written, output } = generateSurface(SURFACES[surface], ELSEWHERE, source);
+    expect(written?.extensionImportPaths ?? [], output).toContainEqual({ alias: `${NAME}/${subpath}`, file: ELSEWHERE });
+  });
+
+  it("primitive handlers: a loaded module without the factory is no entry of that map", () => {
+    // red-first-expect: mcp-handlers
+    const surface = {
+      subpath: "mcp-handlers",
+      file: "src/mcp/handlers.ts",
+      source: "export function createMadeUpPrimitiveHandlers() {}\n",
+      cinatra: {},
+    };
+    const aliases = (r) => (r.written?.extensionImportPaths ?? []).map((e) => e.alias);
+    expect(aliases(generateSurface(surface, surface.file))).toContain(`${NAME}/mcp-handlers`);
+    expect(aliases(generateSurface(surface, ELSEWHERE))).not.toContain(`${NAME}/mcp-handlers`);
+  });
+});
+
+describe("an artifact pack that declares its displays needs no line in core", () => {
+  // red-first-pin: the generator writes the alias of its detail and preview entries, and tsconfig.json gets both
+  it("the generator writes the alias of its detail and preview entries, and tsconfig.json gets both", () => {
+    const name = "@example-org/made-up-artifact";
+    const entry = (which) => `./src/renderers/${which}`;
+    const { written, output } = generateFor({
+      [name]: {
+        manifest: {
+          cinatra: {
+            kind: "artifact",
+            artifact: {
+              accepts: { mime: ["application/json"] },
+              ui: { abiVersion: 1, renderers: { detail: { entry: entry("detail") }, preview: { entry: entry("preview") } } },
+            },
+          },
+          exports: { [entry("detail")]: "./src/renderers/detail.tsx", [entry("preview")]: "./src/renderers/preview.tsx" },
+        },
+        files: { "src/renderers/detail.tsx": "export {};\n", "src/renderers/preview.tsx": "export {};\n" },
+      },
+    });
+    const wanted = ["detail", "preview"].map((which) => ({
+      alias: `${name}/src/renderers/${which}`,
+      target: `./extensions/example-org/made-up-artifact/src/renderers/${which}.tsx`,
+    }));
+    expect(written?.tsconfigPaths, output).toEqual(wanted);
+    const tsconfig = '{\n  "compilerOptions": {\n    "paths": {\n    }\n  }\n}\n';
+    const hand = { tsconfigPaths: [], nextServerExternalPackages: [], nextTranspilePackages: [] };
+    const paths = JSON.parse(renderTsconfig(tsconfig, withGeneratedTsconfigPaths(hand, written))).compilerOptions.paths;
+    for (const { alias, target } of wanted) expect(paths[alias], alias).toEqual([target]);
+  });
+});
+
 describe("the generator emits one alias per extension specifier its maps import", () => {
   const FILES = [
     [
@@ -179,7 +379,10 @@ describe("the generator emits one alias per extension specifier its maps import"
     const paths = [{ alias: "@example-org/made-up-agent/src/renderers/pick", target: "./extensions/example-org/made-up-agent/src/renderers/pick.tsx" }];
     const written = JSON.parse(emitArtifactRendererAliases([], paths));
     expect(written.tsconfigPaths).toEqual([]);
-    expect(written.extensionImportPaths).toEqual(paths);
+    // The alias names the package, so the line holds only the file inside it.
+    expect(written.extensionImportPaths).toEqual([{ alias: paths[0].alias, file: "src/renderers/pick.tsx" }]);
+    const elsewhere = [{ alias: paths[0].alias, target: "./extensions/example-org/other-agent/src/renderers/pick.tsx" }];
+    expect(() => emitArtifactRendererAliases([], elsewhere)).toThrow(/not a file in its package's directory/);
     expect(JSON.parse(emitArtifactRendererAliases([])).extensionImportPaths).toEqual([]);
   });
 });
@@ -191,20 +394,55 @@ describe("the build configuration merges extensionImportPaths into tsconfig path
     nextTranspilePackages: [],
   };
   const pick = { alias: "@example-org/made-up-agent/src/renderers/pick", target: "./extensions/example-org/made-up-agent/src/renderers/pick.tsx" };
+  const pickLine = { alias: pick.alias, file: "src/renderers/pick.tsx" };
 
   it("adds them like the renderer aliases, without a hand-written line", () => {
     // red-first-expect: @example-org/made-up-agent/src/renderers/pick
-    const merged = withGeneratedTsconfigPaths(manifest, { tsconfigPaths: [], extensionImportPaths: [pick] });
+    const merged = withGeneratedTsconfigPaths(manifest, { tsconfigPaths: [], extensionImportPaths: [pickLine] });
     expect(merged.tsconfigPaths).toEqual([pick, manifest.tsconfigPaths[0]]);
   });
 
   it("refuses an alias both lists carry, and a list that is not an array", () => {
     // red-first-expect: duplicate alias
-    expect(() => withGeneratedTsconfigPaths(manifest, { tsconfigPaths: [pick], extensionImportPaths: [pick] })).toThrow(
+    expect(() => withGeneratedTsconfigPaths(manifest, { tsconfigPaths: [pick], extensionImportPaths: [pickLine] })).toThrow(
       /duplicate alias/,
     );
     expect(() => withGeneratedTsconfigPaths(manifest, { tsconfigPaths: [], extensionImportPaths: {} })).toThrow(
       /extensionImportPaths must be an array/,
+    );
+  });
+
+  it("refuses a line without a file or without a scoped alias", () => {
+    // red-first-expect: needs a scoped alias and a file
+    for (const line of [{ alias: pick.alias }, { alias: "unscoped", file: "src/index.ts" }]) {
+      expect(() => withGeneratedTsconfigPaths(manifest, { tsconfigPaths: [], extensionImportPaths: [line] })).toThrow(
+        /needs a scoped alias and a file/,
+      );
+    }
+  });
+
+  it("keeps a generated alias where tsconfig.json lists it, puts a new one in, and drops a gone one", () => {
+    // red-first-expect: is not a function
+    const hand = ["@example-org/one", "@example-org/two", "@example-org/three"].map((alias) => ({ alias, target: "./x.ts" }));
+    const line = (alias) => ({ alias, file: "src/index.ts" });
+    const merged = withGeneratedTsconfigPaths(
+      { ...manifest, tsconfigPaths: hand },
+      { tsconfigPaths: [], extensionImportPaths: [line("@example-org/a"), line("@example-org/b"), line("@example-org/new")] },
+    );
+    const order = (current) => keepGeneratedPlaces(merged, current).map((e) => e.alias);
+    const written = order(["@example-org/one", "@example-org/b", "@example-org/gone", "@example-org/a", "@example-org/two", "@example-org/three"]);
+    expect(written).toEqual([
+      "@example-org/one",
+      "@example-org/b",
+      "@example-org/a",
+      "@example-org/two",
+      "@example-org/new",
+      "@example-org/three",
+    ]);
+    // Writing the file again changes nothing, and the hand-kept order is the manifest's.
+    expect(order(written)).toEqual(written);
+    expect(order(["@example-org/three", "@example-org/two", "@example-org/one"]).filter((a) => hand.some((h) => h.alias === a))).toEqual(
+      hand.map((h) => h.alias),
     );
   });
 });

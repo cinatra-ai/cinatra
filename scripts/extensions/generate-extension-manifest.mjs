@@ -1483,15 +1483,15 @@ export async function buildManifest() {
   const connectorMcpModules = records
     .filter((r) => r.kind === "connector" && r.hasMcpModule)
     .map((r) => {
-      const moduleSource = readFileSync(join(REPO_ROOT, r.sourceDir, "src/mcp/module.ts"), "utf8");
+      const loaded = importedModule(r.sourceDir, "mcp-module", "src/mcp/module.ts");
       const factory = extractFactoryExport(
-        moduleSource,
+        loaded.source,
         MCP_MODULE_FACTORY_RE,
-        `${r.packageName} src/mcp/module.ts`,
+        `${r.packageName} ${loaded.rel}`,
       );
       if (!factory) {
         throw new Error(
-          `[extension-manifest] ${r.packageName} ships src/mcp/module.ts but exports no create*Module() factory`,
+          `[extension-manifest] ${r.packageName} ships ${loaded.rel} but exports no create*Module() factory`,
         );
       }
       return { slug: r.packageName.split("/")[1], packageName: r.packageName, factory, resolution: r.resolution };
@@ -1507,14 +1507,11 @@ export async function buildManifest() {
       (r) => r.kind === "connector" && fileExists(join(r.sourceDir, "src/mcp/handlers.ts")),
     )
     .map((r) => {
-      const handlersSource = readFileSync(
-        join(REPO_ROOT, r.sourceDir, "src/mcp/handlers.ts"),
-        "utf8",
-      );
+      const loaded = importedModule(r.sourceDir, "mcp-handlers", "src/mcp/handlers.ts");
       const factory = extractFactoryExport(
-        handlersSource,
+        loaded.source,
         PRIMITIVE_HANDLERS_FACTORY_RE,
-        `${r.packageName} src/mcp/handlers.ts`,
+        `${r.packageName} ${loaded.rel}`,
       );
       return factory
         ? { slug: r.packageName.split("/")[1], packageName: r.packageName, factory, resolution: r.resolution }
@@ -1543,15 +1540,15 @@ export async function buildManifest() {
         return null;
       }
       if (!hasToolboxModule) return null; // registry-resolved external-MCP extension
-      const toolboxSource = readFileSync(join(REPO_ROOT, r.sourceDir, "src/mcp/toolbox.ts"), "utf8");
+      const loaded = importedModule(r.sourceDir, "mcp-toolbox", "src/mcp/toolbox.ts");
       const factory = extractFactoryExport(
-        toolboxSource,
+        loaded.source,
         EXTERNAL_MCP_TOOLBOX_FACTORY_RE,
-        `${r.packageName} src/mcp/toolbox.ts`,
+        `${r.packageName} ${loaded.rel}`,
       );
       if (!factory) {
         throw new Error(
-          `[extension-manifest] ${r.packageName} ships src/mcp/toolbox.ts but exports no create*ExternalMcpToolbox() factory`,
+          `[extension-manifest] ${r.packageName} ships ${loaded.rel} but exports no create*ExternalMcpToolbox() factory`,
         );
       }
       return { slug: r.packageName.split("/")[1], packageName: r.packageName, factory, resolution: r.resolution };
@@ -1592,15 +1589,15 @@ export async function buildManifest() {
             `the generated literal import would fail at runtime`,
         );
       }
-      const toolSource = readFileSync(join(REPO_ROOT, toolPath), "utf8");
+      const loaded = importedModule(r.sourceDir, "widget-chat-tool", "src/widget-chat-tool.ts");
       const factory = extractFactoryExport(
-        toolSource,
+        loaded.source,
         WIDGET_CHAT_TOOL_FACTORY_RE,
-        `${r.packageName} src/widget-chat-tool.ts`,
+        `${r.packageName} ${loaded.rel}`,
       );
       if (!factory) {
         throw new Error(
-          `[extension-manifest] ${r.packageName} src/widget-chat-tool.ts exports no create*WidgetChatTool() factory`,
+          `[extension-manifest] ${r.packageName} ${loaded.rel} exports no create*WidgetChatTool() factory`,
         );
       }
       return {
@@ -1749,11 +1746,12 @@ export async function buildManifest() {
               `the generated literal import would fail at runtime`,
           );
         }
-        // Assert the named factory is actually an exported function.
-        const handlerSource = readFileSync(join(REPO_ROOT, resolved), "utf8");
-        if (!webhookHandlerExportsFactory(handlerSource, h.factory)) {
+        // Assert the named factory is actually an exported function of the
+        // module the import loads.
+        const loaded = importedModule(r.sourceDir, importSubpath, handlerRel);
+        if (!webhookHandlerExportsFactory(loaded.source, h.factory)) {
           throw new Error(
-            `[extension-manifest] ${r.packageName} cinatra.webhooks hook "${h.id}": handler module "${resolved}" ` +
+            `[extension-manifest] ${r.packageName} cinatra.webhooks hook "${h.id}": handler module "${join(r.sourceDir, loaded.rel)}" ` +
               `exports no "${h.factory}" function (declared factory must be an exported function)`,
           );
         }
@@ -1825,10 +1823,10 @@ export async function buildManifest() {
               `the generated literal import would fail at runtime`,
           );
         }
-        const handlerSource = readFileSync(join(REPO_ROOT, resolved), "utf8");
-        if (!webhookHandlerExportsFactory(handlerSource, s.factory)) {
+        const loaded = importedModule(r.sourceDir, importSubpath, handlerRel);
+        if (!webhookHandlerExportsFactory(loaded.source, s.factory)) {
           throw new Error(
-            `[extension-manifest] ${r.packageName} cinatra.streams "${s.streamSlug}": handler module "${resolved}" ` +
+            `[extension-manifest] ${r.packageName} cinatra.streams "${s.streamSlug}": handler module "${join(r.sourceDir, loaded.rel)}" ` +
               `exports no "${s.factory}" function (declared factory must be an exported function)`,
           );
         }
@@ -3003,7 +3001,17 @@ export function artifactRendererAliasEntries(artifactRenderers) {
 // root without an `exports` entry is `src/index`. Returns the repo-relative
 // `./extensions/...` path, or null when nothing exists on disk. `repoRoot` is a
 // parameter so the rule is testable on a made-up tree.
+//
+// Only a file that loads at run time is a target: the `types` condition and a
+// declaration file (`.d.ts`, `.d.mts`, `.d.cts`) are never one.
 const IMPORT_FILE_SUFFIXES = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"];
+const DECLARATION_FILE_RE = /\.d\.[cm]?ts$/;
+/** The file an `exports` entry names for an import at run time (`import`, then `default`; conditions may nest). */
+function runtimeExportTarget(entry) {
+  if (typeof entry === "string") return entry;
+  if (!isObj(entry)) return undefined;
+  return runtimeExportTarget(entry.import) ?? runtimeExportTarget(entry.default);
+}
 export function resolveExtensionImportTarget(repoRoot, sourceDir, subpath) {
   if (subpath.startsWith("/") || subpath.split("/").includes("..")) return null;
   const isFile = (rel) => {
@@ -3022,14 +3030,27 @@ export function resolveExtensionImportTarget(repoRoot, sourceDir, subpath) {
   }
   const key = subpath === "" ? "." : `./${subpath}`;
   let entry = isObj(pkgJson.exports) ? pkgJson.exports[key] : key === "." ? pkgJson.exports : undefined;
-  if (isObj(entry)) entry = [entry.import, entry.default, entry.types].find((t) => typeof t === "string");
+  entry = runtimeExportTarget(entry);
   if (typeof entry === "string" && entry.startsWith("./") && !entry.split("/").includes("..")) {
     candidates.push(entry.slice(2));
   }
   const bases = subpath === "" ? ["src/index"] : [subpath, `src/${subpath}`];
   for (const base of bases) for (const suffix of IMPORT_FILE_SUFFIXES) candidates.push(`${base}${suffix}`);
-  const found = candidates.find(isFile);
+  const found = candidates.find((rel) => !DECLARATION_FILE_RE.test(rel) && isFile(rel));
   return found === undefined ? null : `./${[...sourceDir.split(sep), ...found.split("/")].filter(Boolean).join("/")}`;
+}
+
+/**
+ * The module a generated import of `<package>/<subpath>` loads: its path inside
+ * the package and its source. A factory check reads THIS file, not the
+ * conventional or declared one, because the package's `exports` may name another
+ * file for the subpath. Without a target it is `conventionalRel`; the alias
+ * emission then refuses the import if a map carries it.
+ */
+function importedModule(sourceDir, subpath, conventionalRel) {
+  const target = resolveExtensionImportTarget(REPO_ROOT, sourceDir, subpath);
+  const rel = target === null ? conventionalRel : relative(sourceDir, target.slice(2)).split(sep).join("/");
+  return { rel, source: readFileSync(join(REPO_ROOT, sourceDir, rel), "utf8") };
 }
 
 const GENERATED_IMPORT_RE = /(?:\bimport\(\s*|\bfrom\s+)"([^"]+)"/g;
@@ -3066,18 +3087,36 @@ export function extensionImportAliasEntries(files, records, { repoRoot = REPO_RO
     .map(([alias, target]) => ({ alias, target }));
 }
 
-const aliasLines = (entries) =>
+const aliasLines = (entries, field) =>
   entries.length > 0
-    ? `\n${entries.map((e) => `    { "alias": ${JSON.stringify(e.alias)}, "target": ${JSON.stringify(e.target)} }`).join(",\n")}\n  `
+    ? `\n${entries.map((e) => `    { "alias": ${JSON.stringify(e.alias)}, "${field}": ${JSON.stringify(e[field])} }`).join(",\n")}\n  `
     : ``;
+
+/**
+ * An extensionImportPaths line as written: the alias and the file inside its
+ * package. The alias already names the package, and a package `@scope/name`
+ * lives in `extensions/scope/name`, so the directory is not repeated;
+ * scripts/config/generate-build-config.mjs puts it back. A target anywhere else
+ * is refused.
+ */
+function extensionImportPathLine({ alias, target }) {
+  const [, scope, name] = /^@([^/]+)\/([^/]+)/.exec(alias) ?? [];
+  const dir = `./extensions/${scope}/${name}/`;
+  if (scope === undefined || !target.startsWith(dir)) {
+    throw new Error(
+      `[extension-manifest] the import alias "${alias}" targets ${target}, not a file in its package's directory ${dir}`,
+    );
+  }
+  return { alias, file: target.slice(dir.length) };
+}
 
 export function emitArtifactRendererAliases(artifactRenderers, extensionImportPaths = []) {
   const entries = artifactRendererAliasEntries(artifactRenderers);
   return (
     `{\n` +
-    `  "//": "@generated by scripts/extensions/generate-extension-manifest.mjs — DO NOT EDIT BY HAND. tsconfigPaths: the tsconfig path alias of every artifact renderer specifier in src/lib/generated/artifact-renderers.ts. extensionImportPaths: the alias of every other extension specifier the generated maps import. scripts/config/generate-build-config.mjs merges both into tsconfig.json.",\n` +
-    `  "tsconfigPaths": [${aliasLines(entries)}],\n` +
-    `  "extensionImportPaths": [${aliasLines(extensionImportPaths)}]\n` +
+    `  "//": "@generated by scripts/extensions/generate-extension-manifest.mjs — DO NOT EDIT BY HAND. tsconfigPaths: the tsconfig path alias of every artifact renderer specifier in src/lib/generated/artifact-renderers.ts. extensionImportPaths: the alias of every other extension specifier the generated maps import, with its file inside the package (@scope/name lives in extensions/scope/name). scripts/config/generate-build-config.mjs merges both into tsconfig.json.",\n` +
+    `  "tsconfigPaths": [${aliasLines(entries, "target")}],\n` +
+    `  "extensionImportPaths": [${aliasLines(extensionImportPaths.map(extensionImportPathLine), "file")}]\n` +
     `}\n`
   );
 }

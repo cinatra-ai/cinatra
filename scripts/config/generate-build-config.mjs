@@ -122,7 +122,8 @@ function aliasPackage(alias) {
  * result. No manifest entry moves or changes, and the last manifest entry keeps
  * its place (it renders without a trailing comma, so an alias written after it
  * would change its line): the diff of the rendered tsconfig.json against the
- * file before the generator emitted an alias is only added lines.
+ * file before the generator emitted an alias is only added lines. An alias the
+ * file already lists then keeps its place there (keepGeneratedPlaces).
  *
  * A generated entry the manifest already holds with the same target is kept
  * once, at the manifest's position; the same alias with another target is
@@ -141,7 +142,10 @@ export function withGeneratedTsconfigPaths(manifest, generated) {
   if (generated.extensionImportPaths !== undefined && !Array.isArray(generated.extensionImportPaths)) {
     throw new Error("the generated tsconfig paths file: extensionImportPaths must be an array");
   }
-  const generatedEntries = [...generated.tsconfigPaths, ...(generated.extensionImportPaths ?? [])];
+  const generatedEntries = [
+    ...generated.tsconfigPaths,
+    ...(generated.extensionImportPaths ?? []).map(extensionImportPathEntry),
+  ];
   const hand = manifest.tsconfigPaths;
   const handTargets = new Map(hand.map((e) => [e.alias, e.target]));
   const added = [];
@@ -173,7 +177,65 @@ export function withGeneratedTsconfigPaths(manifest, generated) {
     merged.push(...(before.get(i) ?? []));
     if (i < hand.length) merged.push(hand[i]);
   }
-  return validateManifest({ ...manifest, tsconfigPaths: merged });
+  return validateManifest({
+    ...manifest,
+    tsconfigPaths: merged,
+    generatedAliases: added.map((e) => e.alias),
+  });
+}
+
+/** An extensionImportPaths line (alias, file inside the package) as a tsconfig path entry. */
+function extensionImportPathEntry(entry) {
+  const [, scope, name] = /^@([^/]+)\/([^/]+)/.exec(entry?.alias) ?? [];
+  if (scope === undefined || typeof entry.file !== "string" || entry.file.length === 0) {
+    throw new Error(
+      `the generated tsconfig paths file: an extensionImportPaths entry needs a scoped alias and a file (${JSON.stringify(entry)})`,
+    );
+  }
+  return { alias: entry.alias, target: `./extensions/${scope}/${name}/${entry.file}` };
+}
+
+/**
+ * The merged paths in the order tsconfig.json is written: a generated alias the
+ * file already lists keeps its place there (behind the same hand-kept alias), so
+ * regeneration moves no line; a new one goes where the merge put it. Hand-kept
+ * aliases always follow the manifest's order. `currentAliases` are the aliases
+ * of the file as it stands. Pure; exported for unit testing.
+ */
+export function keepGeneratedPlaces(manifest, currentAliases) {
+  const generated = new Set(manifest.generatedAliases ?? []);
+  const entries = new Map(manifest.tsconfigPaths.map((e) => [e.alias, e]));
+  const kept = new Map(); // hand-kept alias (null = top of the file) -> generated entries behind it
+  const placed = new Set();
+  let behind = null;
+  for (const alias of currentAliases) {
+    if (!entries.has(alias)) continue;
+    if (!generated.has(alias)) {
+      behind = alias;
+    } else if (!placed.has(alias)) {
+      kept.set(behind, [...(kept.get(behind) ?? []), entries.get(alias)]);
+      placed.add(alias);
+    }
+  }
+  const out = [...(kept.get(null) ?? [])];
+  for (const entry of manifest.tsconfigPaths) {
+    if (placed.has(entry.alias)) continue;
+    out.push(entry);
+    if (!generated.has(entry.alias)) out.push(...(kept.get(entry.alias) ?? []));
+  }
+  return out;
+}
+
+/** The aliases the paths object of a tsconfig.json text lists, in file order. */
+function listedAliases(content) {
+  const lines = content.split("\n");
+  const open = lines.findIndex((l) => l.trim() === `"paths": {`);
+  const aliases = [];
+  for (let i = open + 1; open !== -1 && i < lines.length && lines[i].trim() !== "}"; i++) {
+    const m = /^\s*("(?:[^"\\]|\\.)*")\s*:/.exec(lines[i]);
+    if (m) aliases.push(JSON.parse(m[1]));
+  }
+  return aliases;
 }
 
 function readJson(path, label) {
@@ -279,7 +341,7 @@ export function renderTsconfig(currentContent, manifest) {
     currentContent,
     `"paths": {`,
     `}`,
-    renderTsconfigPathsBody(manifest.tsconfigPaths),
+    renderTsconfigPathsBody(keepGeneratedPlaces(manifest, listedAliases(currentContent))),
   );
 }
 
