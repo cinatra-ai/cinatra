@@ -17,6 +17,8 @@
  *   cd packages/agents && pnpm exec vitest run src/__tests__/run-step-failed-skipped-6415.test.tsx
  */
 import React from "react";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 
@@ -37,24 +39,30 @@ afterEach(cleanup);
 const SENTENCE = "The enrichment service did not answer, so the run went on without it.";
 const CODE = "ENRICH_TIMEOUT";
 
-const policy = {
-  source: JSON.stringify({
-    component_type: "Flow",
-    id: "made-up",
-    $referenced_components: {
-      enrich: { component_type: "ApiNode", id: "enrich", name: "Enriched contacts" },
-      child: {
-        component_type: "Flow",
-        id: "child",
-        $referenced_components: { read_page: { component_type: "ApiNode", id: "read_page", name: "Read the page" } },
-      },
-    },
-  }),
-};
+// The loader's own wrapped output of a made-up flow (docker/wayflow/tests/__fixtures__), the source a run's bound
+// policy holds: an outer step `read_site`, a child agent `use_child` whose flow holds the step `child_read`.
+type Doc = Record<string, unknown>;
+const WRAPPED = (
+  JSON.parse(
+    readFileSync(path.join(__dirname, "../../../../docker/wayflow/tests/__fixtures__/optional-step-wrapped-6415.json"), "utf8"),
+  ) as { wrapped: Doc }
+).wrapped;
+const refs = (doc: Doc) => doc.$referenced_components as Record<string, Doc>;
+
+/** The fixture with the step names a reader sees, and a second step of the key `child_read` in the OUTER flow. */
+function titledDocument(): Doc {
+  const doc = JSON.parse(JSON.stringify(WRAPPED)) as Doc;
+  refs(doc).read_site!.name = "Read the site";
+  refs(doc).use_child!.name = "Use the child agent";
+  refs(refs(doc)["child-6415"]!).child_read!.name = "Read the page";
+  refs(doc).child_read = { component_type: "ApiNode", id: "outer_child_read", name: "Outer step of the same key" };
+  return doc;
+}
+const policy = { source: JSON.stringify(titledDocument()) };
 
 describe("cinatra#6415 stage 3: the read of a run's skipped steps", () => {
-  const row = (id: string, attempt: string, stepId: string, at: string) => ({
-    id, executionAttemptId: attempt, stepId, errorCode: CODE, sentence: SENTENCE, createdAt: new Date(at),
+  const row = (id: string, attempt: string, stepId: string, nodeId: string, kind: string, at: string) => ({
+    id, executionAttemptId: attempt, stepId, nodeId, kind, errorCode: CODE, sentence: SENTENCE, createdAt: new Date(at),
   });
 
   it("keeps only the rows of the run's current attempt, titled by the step's name in the run's flow, in record order", () => {
@@ -62,23 +70,38 @@ describe("cinatra#6415 stage 3: the read of a run's skipped steps", () => {
       currentAttemptId: "a2",
       policy,
       rows: [
-        row("f3", "a2", "read_page", "2026-12-22T10:00:02Z"),
-        row("f1", "a1", "enrich", "2026-12-22T09:00:00Z"),
-        row("f2", "a2", "enrich", "2026-12-22T10:00:01Z"),
-        row("f4", "a2", "unnamed_step", "2026-12-22T10:00:03Z"),
+        row("f3", "a2", "use_child", "child_read", "reported_failure", "2026-12-22T10:00:02Z"),
+        row("f1", "a1", "read_site", "read_site", "could_not_run", "2026-12-22T09:00:00Z"),
+        row("f2", "a2", "read_site", "read_site", "could_not_run", "2026-12-22T10:00:01Z"),
+        row("f4", "a2", "unknown_step", "unknown_node", "could_not_run", "2026-12-22T10:00:03Z"),
       ],
     });
     expect(rows.map((r) => [r.id, r.title])).toEqual([
-      ["f2", "Enriched contacts"],
-      ["f3", "Read the page"],
-      ["f4", "unnamed_step"],
+      ["f2", "Read the site"],
+      // The step the recorder found for this node and kind: the parent's step, not the child's.
+      ["f3", "Use the child agent"],
+      // A step the document does not resolve keeps its name in its agent's flow.
+      ["f4", "unknown_step"],
     ]);
     expect(rows[0]).toMatchObject({ sentence: SENTENCE, errorCode: CODE });
   });
 
+  it("titles a nested step by its own flow's step, never by an outer step of the same key", () => {
+    const rows = optionalStepFailureRailRows({
+      currentAttemptId: "a1",
+      policy,
+      rows: [row("f1", "a1", "child_read", "child_read", "could_not_run", "2026-12-22T10:00:00Z")],
+    });
+    expect(rows.map((r) => r.title)).toEqual(["Read the page"]);
+  });
+
   it("reads nothing for a run with no attempt", () => {
     expect(
-      optionalStepFailureRailRows({ currentAttemptId: null, policy, rows: [row("f1", "a1", "enrich", "2026-12-22T09:00:00Z")] }),
+      optionalStepFailureRailRows({
+        currentAttemptId: null,
+        policy,
+        rows: [row("f1", "a1", "read_site", "read_site", "could_not_run", "2026-12-22T09:00:00Z")],
+      }),
     ).toEqual([]);
   });
 });

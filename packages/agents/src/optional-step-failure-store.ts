@@ -8,7 +8,9 @@ import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { readCurrentRunStepToolPolicy } from "./agent-run-serde";
 import { db } from "./db";
 import { agentRunOptionalStepFailures, agentRunOutwardActionPolicies, agentRuns } from "./schema";
-import { findOptionalStepOfFailure, type OptionalFailureKind } from "./validate-oas-runtime-invariants";
+import {
+  findOptionalStepOfFailure, findOptionalStepTitleOfFailure, OPTIONAL_FAILURE_KINDS, type OptionalFailureKind,
+} from "./validate-oas-runtime-invariants";
 
 /** Why a failure is not recorded: the run no longer runs under the proof's attempt and source, or the failing call is
  *  inside no step that its agent declared optional for this kind of failure. */
@@ -94,53 +96,42 @@ export type OptionalStepFailureRailRow = {
   createdAt: Date;
 };
 
-/** The name each referenced component of a flow document carries, by the key its flow refers to it with. */
-function flowStepNames(source: string): Map<string, string> {
-  const names = new Map<string, string>();
-  let document: unknown;
-  try {
-    document = JSON.parse(source);
-  } catch {
-    return names;
-  }
-  const visit = (value: unknown): void => {
-    if (Array.isArray(value)) return value.forEach(visit);
-    if (!value || typeof value !== "object") return;
-    const held = (value as Record<string, unknown>).$referenced_components;
-    if (held && typeof held === "object" && !Array.isArray(held)) {
-      for (const [key, component] of Object.entries(held as Record<string, unknown>)) {
-        const name = component && typeof component === "object" ? (component as Record<string, unknown>).name : null;
-        if (typeof name === "string" && name.trim() !== "" && !names.has(key)) names.set(key, name.trim());
-      }
-    }
-    Object.values(value as Record<string, unknown>).forEach(visit);
-  };
-  visit(document);
-  return names;
-}
-
 /**
  * The rail rows of a run's tolerated failures, PURE: only the rows of the run's current (or last) execution attempt,
  * since an earlier attempt's failures are not this run's state any more, each titled by its step's name in the run's
- * bound flow document (`policy`, the run's step-tool binding) and in the order they were recorded.
+ * bound flow document (`policy`, the run's step-tool binding) and in the order they were recorded. The title is read
+ * as the recorder found the step: from the failing call's node and the failure's kind, inside the wrapper's own scopes
+ * (`findOptionalStepTitleOfFailure`), so a nested flow's step is never titled by another step of the same key.
  */
 export function optionalStepFailureRailRows(input: {
   currentAttemptId: string | null;
   policy: unknown;
   rows: ReadonlyArray<{
-    id: string; executionAttemptId: string; stepId: string; errorCode: string; sentence: string; createdAt: Date;
+    id: string; executionAttemptId: string; stepId: string; nodeId: string; kind: string;
+    errorCode: string; sentence: string; createdAt: Date;
   }>;
 }): OptionalStepFailureRailRow[] {
   if (!input.currentAttemptId) return [];
   const current = input.rows.filter((row) => row.executionAttemptId === input.currentAttemptId);
   if (current.length === 0) return [];
   const source = input.policy && typeof input.policy === "object" ? (input.policy as { source?: unknown }).source : null;
-  const names = typeof source === "string" ? flowStepNames(source) : new Map<string, string>();
+  let document: unknown = null;
+  if (typeof source === "string") {
+    try {
+      document = JSON.parse(source);
+    } catch {
+      document = null;
+    }
+  }
+  const titleOf = (row: { stepId: string; nodeId: string; kind: string }): string => {
+    const kind = (OPTIONAL_FAILURE_KINDS as readonly string[]).includes(row.kind) ? (row.kind as OptionalFailureKind) : null;
+    return (kind && document !== null ? findOptionalStepTitleOfFailure(document, row.nodeId, kind) : null) ?? row.stepId;
+  };
   return [...current]
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     .map((row) => ({
       id: row.id,
-      title: names.get(row.stepId) ?? row.stepId,
+      title: titleOf(row),
       sentence: row.sentence,
       errorCode: row.errorCode,
       createdAt: row.createdAt,
@@ -154,6 +145,8 @@ export async function readOptionalStepFailuresForRun(runId: string): Promise<Opt
       id: agentRunOptionalStepFailures.id,
       executionAttemptId: agentRunOptionalStepFailures.executionAttemptId,
       stepId: agentRunOptionalStepFailures.stepId,
+      nodeId: agentRunOptionalStepFailures.nodeId,
+      kind: agentRunOptionalStepFailures.kind,
       errorCode: agentRunOptionalStepFailures.errorCode,
       sentence: agentRunOptionalStepFailures.sentence,
       createdAt: agentRunOptionalStepFailures.createdAt,

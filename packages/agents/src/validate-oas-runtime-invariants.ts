@@ -3175,8 +3175,30 @@ export function findOptionalStepOfFailure(
   stepId: string,
   kind: OptionalFailureKind,
 ): { step: string; wrapper: string } | null {
+  const found = innermostOptionalStepOfFailure(document, stepId, kind);
+  return found ? { step: found.step, wrapper: found.wrapper } : null;
+}
+
+/**
+ * cinatra#6415: the title of the declared step a tolerated failure belongs to, for the run page: the `name` of the
+ * step `findOptionalStepOfFailure` finds, as its wrapper's own scopes resolve it (a nested flow's step, not another
+ * of the same key elsewhere in the document). Null when there is no such step or it carries no name.
+ */
+export function findOptionalStepTitleOfFailure(
+  document: unknown,
+  stepId: string,
+  kind: OptionalFailureKind,
+): string | null {
+  return innermostOptionalStepOfFailure(document, stepId, kind)?.name ?? null;
+}
+
+function innermostOptionalStepOfFailure(
+  document: unknown,
+  stepId: string,
+  kind: OptionalFailureKind,
+): { step: string; wrapper: string; name: string | null } | null {
   if (!isObj(document)) return null;
-  const candidates: Array<{ wrapper: Obj; step: string; held: ReadonlySet<Obj> }> = [];
+  const candidates: Array<{ wrapper: Obj; step: string; name: string | null; held: ReadonlySet<Obj> }> = [];
   const visit = (value: unknown, scopes: readonly Obj[]): void => {
     if (Array.isArray(value)) return value.forEach((v) => visit(v, scopes));
     if (!isObj(value)) return;
@@ -3198,7 +3220,11 @@ export function findOptionalStepOfFailure(
       if (only && only.key !== null && declared?.ok && declared.value.tolerates.includes(kind)) {
         const held = subtreeOf(flow, inner);
         if (held.some(({ comp }) => comp.component_type === "ApiNode" && comp.id === stepId)) {
-          candidates.push({ wrapper: value, step: only.key, held: new Set(held.map(({ comp }) => comp)) });
+          const name = only.node?.name;
+          candidates.push({
+            wrapper: value, step: only.key, held: new Set(held.map(({ comp }) => comp)),
+            name: typeof name === "string" && name.trim() !== "" ? name.trim() : null,
+          });
         }
       }
     }
@@ -3212,5 +3238,5 @@ export function findOptionalStepOfFailure(
   // The innermost: the wrapper that holds no other candidate's wrapper.
   const innermost = candidates.filter((c) => !candidates.some((o) => o !== c && c.held.has(o.wrapper)));
   if (innermost.length !== 1) return null;
-  return { step: innermost[0]!.step, wrapper: innermost[0]!.wrapper.id as string };
+  return { step: innermost[0]!.step, wrapper: innermost[0]!.wrapper.id as string, name: innermost[0]!.name };
 }
