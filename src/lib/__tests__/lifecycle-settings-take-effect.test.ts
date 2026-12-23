@@ -176,11 +176,13 @@
  *     lists that the run serves, the read tool when the run serves it, and one
  *     action the list does not name.
  *   - KNOWN CANCELLATION: a pinned step that declares a list without the read
- *     tool (today the blog image generator's `generate`, an empty list) cancels
- *     the context a person assigns or chooses for its slot. It is listed in
- *     KNOWN_CONTEXT_CANCELLATIONS by step and slot (a core test names no pinned
- *     pack): the fleet case expects exactly those, so a new cancellation fails,
- *     and the fix of this one fails until the entry is removed.
+ *     tool (today the `generate` step of the blog image generator and of the blog
+ *     image prompt agent, each an empty list) cancels the context a person
+ *     assigns or chooses for its slot. Each is listed in
+ *     KNOWN_CONTEXT_CANCELLATIONS by agent, step and slot (the agent as the last
+ *     part of its package name; a core test names no pinned pack by its scoped
+ *     name): the fleet case expects exactly those, so a new cancellation fails,
+ *     and the fix of one fails until its entry is removed.
  *
  * NEXT STAGES (not read here): the schedule a person sets, the confirmation
  * card's consent ("do not ask me again"), the optional step, triggers,
@@ -1081,15 +1083,23 @@ async function contextStepFindings(name: string, flow: unknown, served: Served):
 }
 
 /**
- * KNOWN CANCELLATION (a defect, not a passing state): the pinned blog image generator's `generate` step declares
- * an empty tool list and consumes the slot `imagePromptContext`, so the context a person assigns or chooses for that
- * slot reaches the step as refs it cannot read (filed in that agent's own repository as issue 23). An entry names the
- * step and the slot, never the pack: a core test names no pinned pack (scripts/audit/core-pack-pin-gate.mjs). With
- * every pinned pack read, the fleet case (f) expects exactly these findings, on every way.
+ * KNOWN CANCELLATIONS (defects, not passing states): the `generate` step of two pinned agents declares an empty tool
+ * list and consumes the slot `imagePromptContext`, so the context a person assigns or chooses for that slot reaches
+ * the step as refs it cannot read: the blog image generator (filed in that agent's own repository as issue 23) and
+ * the blog image prompt agent, whose pin now declares the same empty list. An entry names the agent (the last part of
+ * its package name, never the scoped name: a core test names no pinned pack, scripts/audit/core-pack-pin-gate.mjs),
+ * the step and the slot. With every pinned pack read, the fleet case (f) expects exactly these findings, once per
+ * entry on every way.
  */
-const KNOWN_CONTEXT_CANCELLATIONS: ReadonlyArray<{ step: string; slot: string }> = [{ step: "generate", slot: "imagePromptContext" }];
-/** Whether a finding of (f) is the known cancellation `entry` on the given way, of whichever agent. */
-const isKnownCancellation = (finding: string, entry: { step: string; slot: string }, way: string): boolean =>
+const KNOWN_CONTEXT_CANCELLATIONS: ReadonlyArray<{ agent: string; step: string; slot: string }> = [
+  { agent: "blog-image-generator-agent", step: "generate", slot: "imagePromptContext" },
+  { agent: "blog-image-prompt-agent", step: "generate", slot: "imagePromptContext" },
+];
+/** The agent a finding of (f) names: the last part of the package name before the first `: `. */
+const findingAgent = (finding: string): string => finding.slice(0, finding.indexOf(": ")).split("/").pop() ?? "";
+/** Whether a finding of (f) is the known cancellation `entry` of that agent on the given way. */
+const isKnownCancellation = (finding: string, entry: { agent: string; step: string; slot: string }, way: string): boolean =>
+  findingAgent(finding) === entry.agent &&
   finding.endsWith(
     `: ${FLOW_REL} ${entry.step}: on the ${way} way the step's tool list leaves out ${CONTEXT_READ_TOOL}, so the context bound to ${entry.slot} does not reach the step`,
   );
@@ -1772,8 +1782,8 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     // is absent): its fix fails until its entry is removed.
     for (const entry of KNOWN_CONTEXT_CANCELLATIONS) {
       const counts = WAYS.map(({ way }) => findings.filter((f) => isKnownCancellation(f, entry, way)).length);
-      if (fleet.notRead.length === 0) expect(counts, `${entry.step} / ${entry.slot}`).toEqual(WAYS.map(() => 1));
-      else expect([WAYS.map(() => 0), WAYS.map(() => 1)], `${entry.step} / ${entry.slot}`).toContainEqual(counts);
+      if (fleet.notRead.length === 0) expect(counts, `${entry.agent} / ${entry.step} / ${entry.slot}`).toEqual(WAYS.map(() => 1));
+      else expect([WAYS.map(() => 0), WAYS.map(() => 1)], `${entry.agent} / ${entry.step} / ${entry.slot}`).toContainEqual(counts);
     }
   }, 600_000);
 });
