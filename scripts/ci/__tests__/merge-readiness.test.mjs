@@ -266,6 +266,7 @@ describe("strict engine report binding", () => {
     expect(readiness.validateQueueBinding(value, expected).headRepositoryId).toBe(11);
     expect(readiness.validateBoundaryBinding(boundaryBinding(), queueBinding())).toEqual(boundaryBinding());
   });
+  // red-first-expect: merge-readiness: queue binding does not match the event and exact candidate
   it("accepts a squash-shaped group whose only parent is the base, and no other parent list", () => {
     const value = report(); value.queueBinding.parents = [BASE];
     expect(readiness.validateQueueBinding(value, expected).parents).toEqual([BASE]);
