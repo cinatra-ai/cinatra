@@ -12,10 +12,8 @@
       "keyingKind": "object-key",
       "occurrence": 0,
       "line": 55,
-      "disposition": "MIGRATE",
-      "owner": "artifact-ui S9 (M4)",
-      "wave": "S9",
-      "rationale": "Chat renderable-view dispatch; migrates into the claimant extension in M4 (S9 #1626). content_change_proposal moves only at the atomic apply-capability cutover; mermaid is deferred to the sanitization family."
+      "disposition": "STAY",
+      "rationale": "Generic chat machinery, STAY (cinatra#4847): a file row (name, coarse kind, MIME, safe link, size) that every artifact uses alike. No extension claims it: none of the pinned extensions declares this viewType in cinatra.views or produces it, and its schema names no artifact type or outside system."
     },
     {
       "fingerprint": "2c4041e6beff1722",
@@ -26,10 +24,8 @@
       "keyingKind": "object-key",
       "occurrence": 0,
       "line": 57,
-      "disposition": "MIGRATE",
-      "owner": "artifact-ui S9 (M4)",
-      "wave": "S9",
-      "rationale": "Chat renderable-view dispatch; migrates into the claimant extension in M4 (S9 #1626). content_change_proposal moves only at the atomic apply-capability cutover; mermaid is deferred to the sanitization family."
+      "disposition": "STAY",
+      "rationale": "Generic chat machinery, STAY (cinatra#4847): a list of applied changes of a run (label, undoable flag, opaque changeset id) that every artifact uses alike. No extension claims it: none of the pinned extensions declares this viewType in cinatra.views or produces it, and its schema names no artifact type or outside system."
     },
     {
       "fingerprint": "513ad2adfc0c06b0",
@@ -40,10 +36,8 @@
       "keyingKind": "object-key",
       "occurrence": 0,
       "line": 56,
-      "disposition": "MIGRATE",
-      "owner": "artifact-ui S9 (M4)",
-      "wave": "S9",
-      "rationale": "Chat renderable-view dispatch; migrates into the claimant extension in M4 (S9 #1626). content_change_proposal moves only at the atomic apply-capability cutover; mermaid is deferred to the sanitization family."
+      "disposition": "STAY",
+      "rationale": "Generic chat machinery, STAY (cinatra#4847): a group of cited sources (title, safe link, snippet) that every answer uses alike. No extension claims it: none of the pinned extensions declares this viewType in cinatra.views or produces it, and its schema names no artifact type or outside system."
     },
     {
       "fingerprint": "653115ba79fe546f",
@@ -55,9 +49,9 @@
       "occurrence": 0,
       "line": 54,
       "disposition": "MIGRATE",
-      "owner": "artifact-ui S9 (M4)",
-      "wave": "S9",
-      "rationale": "Chat renderable-view dispatch; migrates into the claimant extension in M4 (S9 #1626). content_change_proposal moves only at the atomic apply-capability cutover; mermaid is deferred to the sanitization family."
+      "owner": "border cleanup cinatra#4847",
+      "wave": "cinatra#4847 next stage",
+      "rationale": "Shaped for two outside content systems (its schema names the wordpress/drupal surfaces and their postId/nodeId fields), so it is not generic machinery. No pinned extension claims it today. Its move or removal is the next stage of cinatra#4847."
     },
     {
       "fingerprint": "3ea04aaed57de317",

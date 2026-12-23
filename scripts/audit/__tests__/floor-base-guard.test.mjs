@@ -243,10 +243,19 @@ describe("the base fetched in a checkout of one commit", () => {
         '(fetched one commit deep from the remote "origin") ' +
         "(a floor only shrinks; no pull request raises it in its own change):",
     );
+    // The growth sends the guard to the merge base: the base branch and then
+    // HEAD's own history are deepened once each, and the merge base is the
+    // base itself, so the strict verdict stands. With git 2.54 and later a
+    // relative deepen of the base branch alone leaves HEAD's shallow boundary
+    // in place, and no merge base is found.
     const fetches = fetchCalls(calls);
-    expect(fetches).toHaveLength(1);
+    expect(fetches).toHaveLength(3);
     expect(fetches[0]).toMatch(/ fetch --depth=1 --no-tags /);
     expect(fetches[0]).toContain(`origin +refs/heads/main:${FETCHED_REF_PREFIX}main`);
+    expect(fetches[1]).toMatch(/ fetch --deepen=500 --no-tags /);
+    expect(fetches[2]).toMatch(new RegExp(` fetch --deepen=500 --no-tags --no-write-fetch-head --quiet origin ${fixtureGit(f.root, ["rev-parse", "HEAD"]).trim()}$`));
+    expect(r.mergeBaseUnreadable).toBeUndefined();
+    expect(r.lines).toHaveLength(2);
     // No branch of the checkout was written; only the guard's own reference.
     expect(refsOf(f.root)).toEqual(before);
     expect(fixtureGit(f.root, ["for-each-ref", "--format=%(refname)", FETCHED_REF_PREFIX]).trim()).toBe(

@@ -2,7 +2,7 @@ import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/pr
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { Octokit } from "octokit";
-import { unzipSync } from "fflate";
+import { canonicalSourceHost } from "@cinatra-ai/extension-types";
 // The GitHub connection client is CONNECTOR-owned since cinatra#975 Wave 3 —
 // the push/install token mints resolve the relocated client lazily and FAIL
 // LOUD when the owning connector is absent (`requireGitHubConnectionClient`),
@@ -270,6 +270,13 @@ export function parseGitHubRepositoryReference(value: string): GitHubRepositoryR
 // ---------------------------------------------------------------------------
 
 export type GitHubArchiveLink = {
+  /**
+   * The git host the link names, as the parser read it (cinatra#5070): the
+   * site's own name, so `www.` and the archive endpoint's `codeload.` prefix
+   * are dropped. A bare `owner/repo` names no host; it is read as this parser's
+   * own site, the first entry of `GITHUB_ARCHIVE_HOSTS`.
+   */
+  host: string;
   owner: string;
   repo: string;
   /** The branch, tag or commit the link names, or null when it names none. */
@@ -299,7 +306,13 @@ function isSafeArchiveRef(ref: string): boolean {
   return ref.split("/").every((segment) => segment.length > 0 && segment !== ".");
 }
 
+/** The site a link's host names: `www.` and `codeload.` are the same site's front doors. */
+function siteHostOf(hostname: string): string {
+  return hostname.toLowerCase().replace(/^(?:www|codeload)\./, "");
+}
+
 function archiveLink(
+  host: string,
   owner: string,
   repoRaw: string,
   ref: string | null,
@@ -308,7 +321,7 @@ function archiveLink(
   const repo = normalizeRepositoryName(repoRaw);
   if (!isSafeOwnerAndRepo(owner, repo)) return null;
   if (ref !== null && !isSafeArchiveRef(ref)) return null;
-  return { owner, repo, ref, archive };
+  return { host, owner, repo, ref, archive };
 }
 
 /**
@@ -360,15 +373,15 @@ export function parseGitHubArchiveLink(value: string): GitHubArchiveLink | null 
   const trimmed = value.trim();
   if (!trimmed) return null;
 
-  const scpLikeMatch = trimmed.match(/^git@github\.com:([^/]+)\/(.+?)(?:\.git)?$/i);
+  const scpLikeMatch = trimmed.match(/^git@(github\.com):([^/]+)\/(.+?)(?:\.git)?$/i);
   if (scpLikeMatch) {
-    return archiveLink(scpLikeMatch[1]!.trim(), scpLikeMatch[2]!, null, "repository");
+    return archiveLink(siteHostOf(scpLikeMatch[1]!), scpLikeMatch[2]!.trim(), scpLikeMatch[3]!, null, "repository");
   }
 
   if (/^[^/\s]+\/[^/\s]+$/.test(trimmed)) {
     const [ownerRaw, repoRaw] = trimmed.split("/");
     if (!ownerRaw || !repoRaw) return null;
-    return archiveLink(ownerRaw.trim(), repoRaw, null, "repository");
+    return archiveLink(GITHUB_ARCHIVE_HOSTS[0]!, ownerRaw.trim(), repoRaw, null, "repository");
   }
 
   let url: URL;
@@ -378,6 +391,9 @@ export function parseGitHubArchiveLink(value: string): GitHubArchiveLink | null 
     return null;
   }
   if (!GITHUB_ARCHIVE_HOSTS.includes(url.hostname)) return null;
+  // The host as the link wrote it, with an explicit non-default port kept: the
+  // URL parser has already dropped a default port and lower-cased the name.
+  const host = canonicalSourceHost(siteHostOf(url.hostname) + (url.port ? `:${url.port}` : ""));
   // An empty path segment ("owner/repo/tree/main//other") is not a shape the host
   // serves, and collapsing it would silently change which ref was asked for.
   if (url.pathname.includes("//")) return null;
@@ -387,7 +403,7 @@ export function parseGitHubArchiveLink(value: string): GitHubArchiveLink | null 
   if (!ownerRaw || !repoRaw) return null;
   const owner = ownerRaw.trim();
 
-  if (rest.length === 0) return archiveLink(owner, repoRaw, null, "repository");
+  if (rest.length === 0) return archiveLink(host, owner, repoRaw, null, "repository");
 
   const head = rest[0];
 
@@ -395,13 +411,13 @@ export function parseGitHubArchiveLink(value: string): GitHubArchiveLink | null 
     // A "/tree/" link SAYS it names a ref. If those segments do not read as one,
     // the link is refused - never quietly turned into the default branch.
     const ref = refFromSegments(rest.slice(1));
-    return ref === null ? null : archiveLink(owner, repoRaw, ref, "repository");
+    return ref === null ? null : archiveLink(host, owner, repoRaw, ref, "repository");
   }
 
   if (head === "releases") {
     if (rest[1] !== "tag") return null;
     const ref = refFromSegments(rest.slice(2));
-    return ref === null ? null : archiveLink(owner, repoRaw, ref, "release");
+    return ref === null ? null : archiveLink(host, owner, repoRaw, ref, "release");
   }
 
   if (head === "archive" || head === "zip") {
@@ -422,13 +438,13 @@ export function parseGitHubArchiveLink(value: string): GitHubArchiveLink | null 
       if (spec.length < 3) return null;
       const kind = spec[1] === "tags" ? "release" : "repository";
       const ref = refFromSegments(spec);
-      return ref === null ? null : archiveLink(owner, repoRaw, ref, kind);
+      return ref === null ? null : archiveLink(host, owner, repoRaw, ref, kind);
     }
     const ref = refFromSegments(spec);
     if (ref === null) return null;
     // "HEAD" is how the default branch is named in an archive URL - it is the
     // absence of a ref, not a ref.
-    return archiveLink(owner, repoRaw, ref === "HEAD" ? null : ref, "repository");
+    return archiveLink(host, owner, repoRaw, ref === "HEAD" ? null : ref, "repository");
   }
 
   return null;
@@ -619,7 +635,7 @@ async function cloneGitHubRepoToDirectory(input: {
     // sanitizer output makes the mkdir/writeFile/chmod sinks below tracked as
     // confined (js/path-injection).
     const destinationPath = path.join(targetDirectory, entry.path);
-    // Per-entry realpath containment (#300), mirroring the ZIP-install loop's
+    // Per-entry realpath containment (#300) for this tree-entry loop, through
     // `isEntryContainedInBase`. Git tree paths cannot contain `..`, but a tree
     // CAN carry a symlink blob (mode 120000) pointing outside; an earlier
     // symlink entry would then let a later `mkdir`/`writeFile` traverse OUT of
@@ -876,145 +892,6 @@ export async function installSkillPackageFromGitHub(
   }
 
   return { repository, repositoryPath: targetDirectory, packageId, ...result, agentSkills };
-}
-
-// ---------------------------------------------------------------------------
-// Repository metadata + release discovery for the
-// /configuration/extensions/upload GitHub-skill flow.
-// ---------------------------------------------------------------------------
-
-export type GitHubRepoReleaseSummary = {
-  tagName: string;
-  name: string | null;
-  draft: boolean;
-  prerelease: boolean;
-  publishedAt: string | null;
-  htmlUrl: string;
-};
-
-export type GitHubRepoMetadata = {
-  owner: string;
-  repo: string;
-  fullName: string;
-  description: string | null;
-  defaultBranch: string;
-  htmlUrl: string;
-  licenseSpdxId: string | null;
-  releases: GitHubRepoReleaseSummary[];
-};
-
-/**
- * Fetch repository metadata + non-draft releases for the upload form preview.
- * Returns null when the URL is not a github.com repo reference. The caller
- * decides whether the missing-ref case is user-fixable.
- */
-export async function fetchGitHubRepoMetadata(
-  repoRef: string,
-  options?: { connectionId?: string },
-): Promise<GitHubRepoMetadata | null> {
-  const repository = parseGitHubRepositoryReference(repoRef);
-  if (!repository) return null;
-
-  const { octokit } = await getGitHubOctokit({ connectionId: options?.connectionId });
-
-  const repoResponse = await octokit.rest.repos.get({ owner: repository.owner, repo: repository.repo });
-  const releases = await octokit.paginate(octokit.rest.repos.listReleases, {
-    owner: repository.owner,
-    repo: repository.repo,
-    per_page: 100,
-  });
-
-  const summaries: GitHubRepoReleaseSummary[] = releases
-    .filter((release) => !release.draft && typeof release.tag_name === "string" && release.tag_name.length > 0)
-    .map((release) => ({
-      tagName: release.tag_name,
-      name: release.name ?? null,
-      draft: Boolean(release.draft),
-      prerelease: Boolean(release.prerelease),
-      publishedAt: release.published_at ?? null,
-      htmlUrl: release.html_url,
-    }));
-
-  return {
-    owner: repository.owner,
-    repo: repository.repo,
-    fullName: `${repository.owner}/${repository.repo}`,
-    description: repoResponse.data.description ?? null,
-    defaultBranch: repoResponse.data.default_branch || "main",
-    htmlUrl: repoResponse.data.html_url,
-    licenseSpdxId:
-      repoResponse.data.license?.spdx_id && repoResponse.data.license.spdx_id !== "NOASSERTION"
-        ? repoResponse.data.license.spdx_id
-        : null,
-    releases: summaries,
-  };
-}
-
-export async function installSkillPackageFromZip(zipBuffer: Buffer, slug: string) {
-  const packageSlug = slugify(slug) || "zip-package";
-  const packageId = `zip:${packageSlug}`;
-  // Target the ownership-first layout. ZIP-uploaded packages are workspace-tier
-  // user-authored installs; they land at workspace/uploaded/<slug>/.
-  // Fail-closed base confinement (#300). Confine the install base to the
-  // skills data root BEFORE the destructive `rm`/`mkdir` and per-entry writes.
-  // The slug is slugified, so a legitimate upload never trips this; a symlinked
-  // ancestor under workspace/uploaded that resolves the base outside the root
-  // is rejected here. Reassign so the sanitizer output feeds the sinks below.
-  const targetDirectory = assertWithinSkillsRoot(
-    path.join(
-      getSkillsDataRootPath(),
-      "workspace",
-      "uploaded",
-      packageSlug,
-    ),
-    `Refusing to install ${packageId}: resolved target escapes the skills data root.`,
-  );
-
-  await rm(targetDirectory, { recursive: true, force: true });
-  await mkdir(targetDirectory, { recursive: true });
-
-  // Unzip using fflate
-  const unzipped = unzipSync(new Uint8Array(zipBuffer));
-
-  // Detect if there's a common root directory prefix (e.g., repo-main/) in the zip
-  const allPaths = Object.keys(unzipped);
-  const firstSlash = allPaths[0]?.indexOf("/") ?? -1;
-  const rootPrefix = firstSlash > 0 && allPaths.every((p) => p.startsWith(allPaths[0]!.slice(0, firstSlash + 1)))
-    ? allPaths[0]!.slice(0, firstSlash + 1)
-    : "";
-
-  // The extraction base for the per-entry zip-slip check is the confined target.
-  const resolvedTarget = path.resolve(targetDirectory);
-  for (const [zipPath, content] of Object.entries(unzipped)) {
-    const relativePath = rootPrefix ? zipPath.slice(rootPrefix.length) : zipPath;
-    if (!relativePath) continue; // root directory entry
-
-    // ZIP-SLIP / symlink-escape (#300). Resolve each entry against the confined
-    // base and SKIP any entry whose resolved real path escapes it — covers a
-    // `../` lexical traversal baked into the entry name AND a symlinked
-    // ancestor/leaf already materialized inside the base by an earlier entry.
-    const destinationPath = path.join(targetDirectory, relativePath);
-    if (!isEntryContainedInBase(resolvedTarget, path.resolve(destinationPath))) {
-      continue;
-    }
-    if (zipPath.endsWith("/")) {
-      await mkdir(destinationPath, { recursive: true });
-    } else {
-      await mkdir(path.dirname(destinationPath), { recursive: true });
-      await writeFile(destinationPath, content);
-    }
-  }
-
-  const result = await upsertRepositoryBackedSkillPackage({
-    packageId,
-    name: slug,
-    slug: packageSlug,
-    description: `Skills package installed from ZIP: ${slug}.`,
-    repositoryUrl: "",
-    repositoryPath: targetDirectory,
-  });
-
-  return { packageId, repositoryPath: targetDirectory, ...result };
 }
 
 // ---------------------------------------------------------------------------

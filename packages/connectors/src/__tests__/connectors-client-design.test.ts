@@ -36,8 +36,8 @@
  *         connected, red Unplug when not) instead of a text StatusPill, keeping
  *         the connectedLabel count alongside the green plug when one is
  *         provided. (The connected glyph was `PlugZap` until #2356 below.)
- *   #606  the Cinatra mark in connector cards renders in brand mustard
- *         (text-brand-mustard) rather than the default ink foreground.
+ *   #606  the Cinatra mark in connector cards renders. It is ink only: it
+ *         carries no brand colour class and takes the tile's text colour.
  *   #681  the toolbar carries a "+ Connector" button linking to the
  *         marketplace pre-filtered to connectors (?tab=connector).
  *   #682  the per-card connection-state indicator is a state-coloured BACKGROUND
@@ -149,7 +149,7 @@ describe("ConnectorsClient design-system contract", () => {
       // grey-accent-on-grey treatment the spec replaces). Scope the check to
       // the ToggleGroup element so the unrelated sort <Button variant="outline">
       // is not mistaken for it.
-      const openTag = SRC.match(/<ToggleGroup\b[\s\S]*?>/);
+      const openTag = SRC.match(/<SegmentedToggleGroup\b[\s\S]*?>/);
       expect(openTag).not.toBeNull();
       expect(openTag![0]).not.toMatch(/variant\s*=\s*"outline"/);
     });
@@ -162,8 +162,8 @@ describe("ConnectorsClient design-system contract", () => {
     });
 
     it("cinatra#1014: no longer renders rest (idle) segments in slate — each keeps its own status colour", () => {
-      const groupStart = SRC.indexOf("<ToggleGroup");
-      const groupEnd = SRC.indexOf("</ToggleGroup>") + "</ToggleGroup>".length;
+      const groupStart = SRC.indexOf("<SegmentedToggleGroup");
+      const groupEnd = SRC.indexOf("</SegmentedToggleGroup>") + "</SegmentedToggleGroup>".length;
       const toggleBlock = SRC.slice(groupStart, groupEnd);
       expect(toggleBlock).not.toContain("text-muted-foreground");
     });
@@ -218,9 +218,10 @@ describe("ConnectorsClient design-system contract", () => {
     });
   });
 
-  describe("#606 Cinatra mark renders in brand mustard", () => {
-    it("applies the text-brand-mustard token to CinatraLogo in the card", () => {
-      expect(SRC).toMatch(/<CinatraLogo[^>]*text-brand-mustard/);
+  describe("#606 Cinatra mark renders in the tile's ink", () => {
+    it("renders CinatraLogo in the card without a brand colour class", () => {
+      expect(SRC).toMatch(/<CinatraLogo\b/);
+      expect(SRC).not.toMatch(/<CinatraLogo[^>]*text-brand-mustard/);
     });
   });
 
@@ -251,7 +252,9 @@ describe("ConnectorsClient design-system contract", () => {
       // text-success-foreground — not the variant's default soft bg-success/10
       // tint (the shared badge.tsx primitive itself is untouched — it is
       // vendored into 5 extension repos).
-      expect(BADGE_SRC).toMatch(/<Badge[^>]*variant="success"[^>]*bg-success text-success-foreground/);
+      // The stock badge has no success variant (cinatra#5902): the status
+      // tone comes from the host component StatusBadge.
+      expect(BADGE_SRC).toMatch(/<StatusBadge[^>]*variant="success"[^>]*bg-success text-success-foreground/);
     });
 
     it("renders the disconnected state as a SOLID red/destructive-background badge (cinatra#1014)", () => {
@@ -355,7 +358,7 @@ describe("ConnectorsClient design-system contract", () => {
 
   describe("cinatra#1014 — toolbar reorder + search rename/clear + segmented-toggle colours (design system §VII)", () => {
     it("orders the toolbar: filter leads → search → scope → +Connector → spacer → sort (far right)", () => {
-      const toggleIdx = SRC.indexOf("<ToggleGroup");
+      const toggleIdx = SRC.indexOf("<SegmentedToggleGroup");
       const searchIdx = SRC.indexOf('placeholder="Search connectors"');
       const scopeIdx = SRC.indexOf("<ScopeFilterCombobox");
       const connectorIdx = SRC.indexOf('href="/configuration/marketplace?tab=connector"');
@@ -408,8 +411,8 @@ describe("ConnectorsClient design-system contract", () => {
     });
 
     it("gives each segmented-toggle item its own semantic status colour at idle (soft tint), never grey", () => {
-      const groupStart = SRC.indexOf("<ToggleGroup");
-      const groupEnd = SRC.indexOf("</ToggleGroup>") + "</ToggleGroup>".length;
+      const groupStart = SRC.indexOf("<SegmentedToggleGroup");
+      const groupEnd = SRC.indexOf("</SegmentedToggleGroup>") + "</SegmentedToggleGroup>".length;
       const toggleBlock = SRC.slice(groupStart, groupEnd);
       // `(?!-)` after the token guards against a regression that dropped the
       // idle `text-success`/`text-destructive` class and left only the
@@ -474,8 +477,8 @@ describe("ConnectorsClient design-system contract", () => {
       expect(connectedIdx).toBeLessThan(availableIdx);
       // …and all three live inside the ONE ToggleGroup (not a stray literal
       // elsewhere in the file).
-      const groupStart = SRC.indexOf("<ToggleGroup");
-      const groupEnd = SRC.indexOf("</ToggleGroup>");
+      const groupStart = SRC.indexOf("<SegmentedToggleGroup");
+      const groupEnd = SRC.indexOf("</SegmentedToggleGroup>");
       expect(allIdx).toBeGreaterThan(groupStart);
       expect(availableIdx).toBeLessThan(groupEnd);
     });

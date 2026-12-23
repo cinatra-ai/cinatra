@@ -61,7 +61,7 @@ import {
 export type SkillRegistration = { packageName: string; skillId: string };
 
 /**
- * The FIVE injectable successor packages of the retired
+ * The FOUR injectable chat successor packages of the retired
  * `@cinatra-ai/assistant-skills` pack (cinatra#2090 S3 fold). Their bundles
  * register under the `@cinatra-ai/chat:` namespace so they stay consistent
  * with the runner's chat skill-ids and the auth-policy carve-out (which
@@ -73,8 +73,11 @@ export type SkillRegistration = { packageName: string; skillId: string };
  * a foreign package mint privileged `@cinatra-ai/chat:chat-*` ids just by
  * sitting in a directory with the right name; membership therefore requires
  * BOTH the canonical dir basename AND the manifest `name` equal to that
- * basename under the first-party vendor scope — i.e. exactly the five
- * (`@cinatra-ai/<dir>`, `<dir>`) pairs, nothing wider. Expressed as
+ * basename under the first-party vendor scope — i.e. exactly the four
+ * (`@cinatra-ai/<dir>`, `<dir>`) pairs, nothing wider. The fifth fold
+ * successor, the extension-authoring skill, left this set with cinatra#6322:
+ * it is no longer a chat skill but the drafting knowledge the author agent
+ * declares as its dependency, so it registers under its own scoped name. Expressed as
  * dir-basename + scope-equality (not literal scoped names) per the
  * instance-coupling gate: core carries no extension package-name literal;
  * the semantics are the same exact-pair allowlist. The internal
@@ -84,7 +87,6 @@ export type SkillRegistration = { packageName: string; skillId: string };
  */
 const CHAT_NAMESPACE_DIR_BASENAMES: ReadonlySet<string> = new Set([
   "chat-assistant-core-skill",
-  "extension-authoring-skill",
   "automation-authoring-skill",
   "company-research-skill",
   "blog-content-skill",
@@ -92,7 +94,7 @@ const CHAT_NAMESPACE_DIR_BASENAMES: ReadonlySet<string> = new Set([
 const CHAT_NAMESPACE_VENDOR_SCOPE = "@cinatra-ai/";
 
 /**
- * Skill-ID derivation. The five injectable chat successor packages (exact
+ * Skill-ID derivation. The four injectable chat successor packages (exact
  * scoped-name allowlist above) register under the `@cinatra-ai/chat:`
  * namespace; every other skill package uses its own scoped name as the id
  * prefix.
@@ -354,6 +356,39 @@ export type SkillExtensionDescriptor = {
   slugs: string[];
 };
 
+/** The BUNDLED extension root: the packages shipped in the image. */
+function bundledExtensionsRoot(): string {
+  return path.join(process.cwd(), "extensions");
+}
+
+/**
+ * True when the package dir's REAL path lies under the bundled root's real
+ * path. A bundled entry that is a symlink to a folder elsewhere (the install
+ * mount, an upload) is not inside; an unreadable path is not inside.
+ */
+function isUnderBundledRoot(pkgDir: string): boolean {
+  let realRoot: string;
+  let realPkgDir: string;
+  try {
+    realRoot = realpathSync(bundledExtensionsRoot());
+    realPkgDir = realpathSync(pkgDir);
+  } catch {
+    return false;
+  }
+  const rel = path.relative(realRoot, realPkgDir);
+  return rel.length > 0 && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== "..";
+}
+
+/**
+ * Where a declared-edge CONSUMER may come from. `"bundled"`: only a package
+ * whose real dir lies under the bundled root counts as a consumer; a copy of
+ * the same name in the install mount (or reached through a symlink out of the
+ * bundled root) is not counted, so it neither resolves nor makes the bundled
+ * one ambiguous. Unset: every scanned root, as before. Providers are not
+ * restricted by this option.
+ */
+export type DeclaredEdgeConsumerOptions = { consumerRoot?: "bundled" };
+
 /**
  * Resolve the extension roots to scan. Bundled extensions ship in the image at
  * `cwd/extensions` (dev + prod); dynamically-installed (marketplace/git)
@@ -364,7 +399,7 @@ export type SkillExtensionDescriptor = {
  * realpath (the install-dir default IS `cwd/extensions`).
  */
 async function resolveExtensionRoots(strict = false): Promise<string[]> {
-  const candidates: string[] = [path.join(process.cwd(), "extensions")];
+  const candidates: string[] = [bundledExtensionsRoot()];
   try {
     const { resolveAgentRuntimeMountDir } = await import("@cinatra-ai/agents/agent-runtime-mount");
     candidates.push(resolveAgentRuntimeMountDir());
@@ -1311,11 +1346,20 @@ const edgeEmpty = (reason: DeclaredSkillEdgeEmptyReason): DeclaredSkillEdgeOutco
   reason,
 });
 
-async function resolveDeclaredSkillEdgeWithReason(
+/**
+ * The consumer half of a declared-edge resolution, shared by the single-edge
+ * reader and {@link resolveDeclaredSkillEdgesForPackage}: scan, find exactly
+ * one consumer, require a consumer kind. Returns the scan too, because the
+ * provider lookup walks the same snapshot.
+ */
+async function findDeclaredEdgeConsumer(
   matchConsumer: (ext: SkillExtensionDescriptor) => boolean,
-  role: string | null,
   onScanFailure: "null" | "throw",
-): Promise<DeclaredSkillEdgeOutcome> {
+  consumerOptions?: DeclaredEdgeConsumerOptions,
+): Promise<
+  | { ok: true; exts: SkillExtensionDescriptor[]; consumer: SkillExtensionDescriptor }
+  | { ok: false; reason: DeclaredSkillEdgeEmptyReason }
+> {
   let exts: SkillExtensionDescriptor[];
   try {
     exts = await filterRetiredSkillExtensions(await scanSkillExtensions());
@@ -1328,44 +1372,78 @@ async function resolveDeclaredSkillEdgeWithReason(
     // it asks for `"null"`; the surfaces whose fail-closed policy would be
     // user-visible ask for `"throw"` and fall back on it.
     if (onScanFailure === "throw") throw err;
-    return edgeEmpty("extension-scan-failed");
+    return { ok: false, reason: "extension-scan-failed" };
   }
 
-  const consumers = exts.filter(matchConsumer);
+  const consumers = exts.filter(
+    (ext) =>
+      matchConsumer(ext) &&
+      (consumerOptions?.consumerRoot !== "bundled" || isUnderBundledRoot(ext.pkgDir)),
+  );
   // A bare dir slug cannot disambiguate two vendors shipping the same slug —
   // the same fail-closed rule the bridge's own mount probe applies.
-  if (consumers.length !== 1) return edgeEmpty("consumer-not-found-or-ambiguous");
+  if (consumers.length !== 1) return { ok: false, reason: "consumer-not-found-or-ambiguous" };
   if (!DECLARED_EDGE_CONSUMER_KINDS.has(consumers[0]!.kind)) {
-    return edgeEmpty("consumer-kind-is-not-an-edge-consumer");
+    return { ok: false, reason: "consumer-kind-is-not-an-edge-consumer" };
   }
+  return { ok: true, exts, consumer: consumers[0]! };
+}
 
-  const edges = consumers[0]!.dependencies
+/**
+ * The provider half, shared with {@link resolveDeclaredSkillEdgesForPackage}:
+ * the one installed, live (tombstoned ones were already filtered out of the
+ * scan) `kind:"skill"` package of that name, or `null` when it is absent or
+ * ambiguous.
+ */
+function findDeclaredSkillProvider(
+  exts: readonly SkillExtensionDescriptor[],
+  providerName: string,
+): SkillExtensionDescriptor | null {
+  const providers = exts.filter((e) => e.kind === "skill" && e.pkgName === providerName);
+  return providers.length === 1 ? providers[0]! : null;
+}
+
+/**
+ * One provider bundle as a resolution, through the one derivation. `null` for
+ * a reserved-namespace impostor: never mount from it.
+ */
+function toDeclaredSkillBundle(
+  provider: SkillExtensionDescriptor,
+  slug: string,
+): DeclaredSkillEdgeResolution | null {
+  const reg = safeDeriveSkillRegistration(provider.pkgName, provider.pkgDirName, slug);
+  if (!reg) return null;
+  return {
+    packageName: reg.packageName,
+    slug,
+    skillId: reg.skillId,
+    sourcePath: path.join(provider.pkgDir, "skills", slug, "SKILL.md"),
+  };
+}
+
+async function resolveDeclaredSkillEdgeWithReason(
+  matchConsumer: (ext: SkillExtensionDescriptor) => boolean,
+  role: string | null,
+  onScanFailure: "null" | "throw",
+): Promise<DeclaredSkillEdgeOutcome> {
+  const found = await findDeclaredEdgeConsumer(matchConsumer, onScanFailure);
+  if (!found.ok) return edgeEmpty(found.reason);
+
+  const edges = found.consumer.dependencies
     .filter(isRuntimeSkillEdge)
     .filter((dep) => edgeMatchesRole(dep, role));
   if (edges.length !== 1) return edgeEmpty("no-single-declared-edge-for-role");
-  const providerName = edges[0]!.packageName;
 
-  const providers = exts.filter((e) => e.kind === "skill" && e.pkgName === providerName);
-  if (providers.length !== 1) return edgeEmpty("provider-not-found-or-ambiguous");
-  const provider = providers[0]!;
+  const provider = findDeclaredSkillProvider(found.exts, edges[0]!.packageName);
+  if (!provider) return edgeEmpty("provider-not-found-or-ambiguous");
   // The S2 packaging contract: one `kind:"skill"` extension ships exactly one
   // bundle. Anything else is not a package this projection can mount from.
   if (provider.slugs.length !== 1) return edgeEmpty("provider-is-not-a-one-bundle-skill-package");
-  const slug = provider.slugs[0]!;
 
-  const reg = safeDeriveSkillRegistration(provider.pkgName, provider.pkgDirName, slug);
+  const bundle = toDeclaredSkillBundle(provider, provider.slugs[0]!);
   // reserved-namespace impostor: never mount from it
-  if (!reg) return edgeEmpty("provider-reserved-namespace");
-  const { packageName, skillId } = reg;
-  return {
-    resolution: {
-      packageName,
-      slug,
-      skillId,
-      sourcePath: path.join(provider.pkgDir, "skills", slug, "SKILL.md"),
-    },
-    reason: null,
-  };
+  if (!bundle) return edgeEmpty("provider-reserved-namespace");
+  return { resolution: bundle, reason: null };
 }
 
 /**
@@ -1401,6 +1479,20 @@ export async function resolveDeclaredSkillEdgeForExtensionDir(
   // chat's authoring path (`authoring`) is delivered by those surfaces, not
   // here, and must never be mounted into a run as a fallback.
   return resolveDeclaredSkillEdge((e) => e.pkgDirName === consumerDirName, null, "null");
+}
+
+/**
+ * {@link resolveDeclaredSkillEdgeForExtensionDir} keyed by the consumer's full
+ * npm PACKAGE NAME instead of its bare directory slug (cinatra#5563): two
+ * vendors' agents with the same slug are each found by their own name, where
+ * the directory slug is ambiguous and resolves to nothing. Same role-less
+ * edge, same never-throw contract (a scan failure is a null).
+ */
+export async function resolveDeclaredSkillEdgeForExtensionPackage(
+  consumerPackageName: string,
+): Promise<DeclaredSkillEdgeResolution | null> {
+  if (typeof consumerPackageName !== "string" || consumerPackageName.length === 0) return null;
+  return resolveDeclaredSkillEdge((e) => e.pkgName === consumerPackageName, null, "null");
 }
 
 /**
@@ -1447,6 +1539,119 @@ export async function resolveDeclaredSkillEdgeForPackageWithReason(
     return edgeEmpty("consumer-name-missing");
   }
   return resolveDeclaredSkillEdgeWithReason((e) => e.pkgName === consumerPackageName, role, "throw");
+}
+
+/**
+ * One role-less skill dependency of a consumer, resolved (cinatra#1927).
+ * `packageName` is the provider as the consumer DECLARED it (each bundle's own
+ * `packageName` is the derived registration name, which can differ for the
+ * chat-successor packages). `bundles` holds EVERY skill the provider ships, sorted by slug (plain
+ * code-unit order, so the order does not depend on the file system's
+ * directory listing), never empty.
+ */
+export type DeclaredSkillEdgesEntry =
+  | { ok: true; packageName: string; bundles: DeclaredSkillEdgeResolution[] }
+  | {
+      ok: false;
+      /** The PROVIDER package the consumer declared. */
+      packageName: string;
+      reason: Extract<
+        DeclaredSkillEdgeEmptyReason,
+        | "provider-not-found-or-ambiguous"
+        | "provider-is-not-a-one-bundle-skill-package"
+        | "provider-reserved-namespace"
+      >;
+    };
+
+/**
+ * All role-less skill dependencies of one consumer, or the consumer-level
+ * emptiness (same tokens the single-edge reader uses for these steps).
+ */
+export type DeclaredSkillEdgesOutcome =
+  | { ok: true; edges: DeclaredSkillEdgesEntry[] }
+  | {
+      ok: false;
+      reason: Extract<
+        DeclaredSkillEdgeEmptyReason,
+        | "consumer-name-missing"
+        | "consumer-not-found-or-ambiguous"
+        | "consumer-kind-is-not-an-edge-consumer"
+      >;
+    };
+
+/**
+ * Resolve EVERY role-less, runtime, required skill dependency a consumer
+ * declares, by the consumer's npm PACKAGE NAME (cinatra#1927). The sibling of
+ * {@link resolveDeclaredSkillEdgeForPackage}, which refuses a consumer unless
+ * it declares exactly one such edge.
+ *
+ * Same consumer and provider checks as the single-edge reader (they share the
+ * helpers): the consumer is exactly one scanned package of a consumer kind;
+ * each edge is `kind:"skill"`, `edgeType:"runtime"`, `requirement:"required"`
+ * and carries NO `role` (a roled edge is delivered by its own surface); each
+ * provider is exactly one installed, non-tombstoned `kind:"skill"` package and
+ * not a reserved-namespace impostor. Like the single reader, the declared
+ * version constraint is not re-checked here.
+ *
+ * Differences, all on purpose:
+ *  - `edges` is in DECLARED order, one entry per distinct provider (a provider
+ *    declared twice is delivered once, at its first position).
+ *  - A failed edge is an entry with its reason token; the other edges still
+ *    resolve, so the caller decides per edge whether to refuse or degrade.
+ *  - A provider that ships several skills yields them all in `bundles`, sorted
+ *    by slug. (The single reader refuses that case and still does.) A provider
+ *    that ships none fails with `provider-is-not-a-one-bundle-skill-package`.
+ *  - A consumer with no such edge is `{ ok: true, edges: [] }`.
+ *
+ * Does not throw for a missing, ambiguous or malformed consumer or provider. A
+ * filesystem-SCAN failure throws, exactly as
+ * {@link resolveDeclaredSkillEdgeForPackage} does: an unanswerable question is
+ * not an empty answer.
+ *
+ * `options.consumerRoot: "bundled"` restricts the CONSUMER to a package under
+ * the bundled root (see {@link DeclaredEdgeConsumerOptions}); a consumer found
+ * only elsewhere gives `consumer-not-found-or-ambiguous`.
+ */
+export async function resolveDeclaredSkillEdgesForPackage(
+  consumerPackageName: string,
+  options?: DeclaredEdgeConsumerOptions,
+): Promise<DeclaredSkillEdgesOutcome> {
+  if (typeof consumerPackageName !== "string" || consumerPackageName.length === 0) {
+    return { ok: false, reason: "consumer-name-missing" };
+  }
+  const found = await findDeclaredEdgeConsumer(
+    (e) => e.pkgName === consumerPackageName,
+    "throw",
+    options,
+  );
+  if (!found.ok) {
+    return {
+      ok: false,
+      reason: found.reason as Extract<DeclaredSkillEdgesOutcome, { ok: false }>["reason"],
+    };
+  }
+
+  const providerNames: string[] = [];
+  for (const dep of found.consumer.dependencies) {
+    if (!isRuntimeSkillEdge(dep) || !edgeMatchesRole(dep, null)) continue;
+    if (!providerNames.includes(dep.packageName)) providerNames.push(dep.packageName);
+  }
+
+  const edges: DeclaredSkillEdgesEntry[] = providerNames.map((packageName) => {
+    const provider = findDeclaredSkillProvider(found.exts, packageName);
+    if (!provider) return { ok: false, packageName, reason: "provider-not-found-or-ambiguous" };
+    if (provider.slugs.length === 0) {
+      return { ok: false, packageName, reason: "provider-is-not-a-one-bundle-skill-package" };
+    }
+    const bundles: DeclaredSkillEdgeResolution[] = [];
+    for (const slug of [...provider.slugs].sort()) {
+      const bundle = toDeclaredSkillBundle(provider, slug);
+      if (!bundle) return { ok: false, packageName, reason: "provider-reserved-namespace" };
+      bundles.push(bundle);
+    }
+    return { ok: true, packageName, bundles };
+  });
+  return { ok: true, edges };
 }
 
 // ---------------------------------------------------------------------------
@@ -1563,6 +1768,9 @@ export const RETIRED_CHAT_NAMESPACE_SKILL_IDS = [
   "@cinatra-ai/chat:create-campaign",
   "@cinatra-ai/chat:create-trigger",
   "@cinatra-ai/chat:chat-hitl-prompt-drive",
+  // cinatra#6322: the extension-authoring router left the chat. Its package now
+  // registers under its own scoped name, so the old chat-namespace row retires.
+  "@cinatra-ai/chat:chat-extension-authoring",
 ] as const;
 
 let retiredSupersededChatSkills: Promise<void> | null = null;

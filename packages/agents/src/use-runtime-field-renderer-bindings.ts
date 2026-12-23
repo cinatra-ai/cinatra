@@ -25,6 +25,7 @@
 // falls back to the schema-field path.
 
 import { useEffect, useState } from "react";
+import { noteFieldRendererBindingKinds } from "./field-renderer-registry";
 
 export function useRuntimeFieldRendererBindings(): void {
   const [, setVersion] = useState(0);
@@ -39,6 +40,9 @@ export function useRuntimeFieldRendererBindings(): void {
         if (cancelled || !Array.isArray(bindings) || bindings.length === 0) {
           return;
         }
+        // The declared kinds, so a runtime agent's step is found by what it
+        // declares, not by the end of its id (cinatra#5445).
+        noteFieldRendererBindingKinds(bindings);
         const { registerFieldRendererBindings } = await import(
           "./register-default-renderers"
         );

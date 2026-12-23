@@ -9,9 +9,9 @@ import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 import { bindBridgeRunId } from "@/lib/authz/bridge-run-binding";
 import {
   verifyRunStepAttestation,
-  verifySourceBoundRunStep,
+  verifySourceBoundRunStep, verifyRunStepPublishDecision,
   RUN_RAW_SOURCE_HEADER, RUN_EXECUTED_SOURCE_HEADER, RUN_DECLARATION_SOURCE_HEADER, RUN_EXECUTION_ATTEMPT_HEADER,
-  RUN_STEP_NODE_HEADER,
+  RUN_STEP_NODE_HEADER, RUN_PUBLISH_DECISION_HEADER, RUN_PUBLISH_DECISION_ATTESTATION_HEADER,
   RUN_STEP_ATTESTATION_HEADER,
 } from "@/lib/agent-run-token";
 import {
@@ -20,12 +20,13 @@ import {
 } from "@/lib/authz/build-actor-context-from-run";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { usesPublishReleaseItself } from "@cinatra-ai/mcp-server/request-context";
 import { withActorContext } from "@cinatra-ai/llm/actor-context";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import { shapeArtifactMaterializeInput, type ShapedArtifactMaterializeInput } from "./artifact-materialize-shaper";
 import {
-  shapeArtifactMaterializeInput,
-  type ShapedArtifactMaterializeInput,
-} from "./artifact-materialize-shaper";
+  shapeArtifactMaterializeListInput, type ShapedArtifactMaterializeListInput,
+} from "@/lib/artifacts/artifact-materialize-list-shaper";
 import {
   shapeArtifactImageInput,
   type ShapedArtifactImageInput,
@@ -52,7 +53,7 @@ import {
   enforceAnsweredGateProvenance,
 } from "./answered-gate-provenance";
 import { shapeObjectsUpdateInput } from "./objects-update-seam";
-import { EXTENSION_SCOPED_TOOLS } from "@/lib/extension-scoped-tools";
+import { EXTENSION_SCOPED_TOOLS, shapeObjectsSaveManyInput } from "@/lib/extension-scoped-tools";
 import { EXTENSION_TOOL_REVIEW_TARGETS_KEY } from "@/lib/extension-tool-dispatch";
 import { EXTENSION_TOOL_STEP_UNPROVEN } from "@/lib/extension-scoped-tools-refusals";
 import { RUN_FOLDER_TOOLS } from "@/lib/run-folder-tools";
@@ -61,7 +62,7 @@ import {
   passthroughFailureText,
   passthroughFixedFailureText,
 } from "@/lib/passthrough-refusal";
-import { RUN_ACTION_REFUSED, runActionRefusalCode } from "@/lib/run-action-refusal";
+import { passthroughStepRefusalText, RUN_ACTION_REFUSED, runActionRefusalCode } from "@/lib/run-action-refusal";
 
 /**
  * Deterministic MCP-call passthrough for WayFlow.
@@ -161,6 +162,19 @@ const ALLOWED_TOOLS = new Set([
   // that run's id and the run org-write authority the MCP transport mints for
   // an agent-run frame. Update, publish and archive are not admitted.
   "dashboards_create",
+  // THE AUTHOR AGENT'S DRAFT, FILED AS A PROPOSAL (cinatra#6322). The chat
+  // does not draft a new agent: it starts the agent that holds the
+  // `agent-author` role as a run, and that run's last flow step posts its
+  // draft here. The tool is on the outward-effect list, so the step is a
+  // PUBLISHING step: it is served only under the person's released publish
+  // decision for it (the run's publish card), with arguments the host rebuilds
+  // from the card's released values (any other argument is refused), and the
+  // route uses the release up before any branch runs. Dispatched below to `fileAuthorRunProposal`, never to the
+  // generic handler: it files only for a run of the role's package, as the
+  // PROVEN run's owner, through the strict draft gate, and never takes the
+  // administrator's instant grant — the proposal waits at `proposed` and an
+  // administrator decides on the approvals screen.
+  "agent_creation_request_propose",
 ]);
 
 // Tools that must execute inside an mcpRequestContextStorage frame carrying the
@@ -298,14 +312,27 @@ const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
         // surface in the response.
       }
     }
+    // The pinned outreach agent sends the three values as separate fields; the
+    // older flow sent them inside `setupJson`. A separate string field wins,
+    // value by value, and the parsed `setupJson` supplies the rest.
     const offeringCompanyWebsite =
-      typeof parsedSetup.offeringCompanyWebsite === "string"
-        ? parsedSetup.offeringCompanyWebsite
-        : "";
+      typeof raw.offeringCompanyWebsite === "string"
+        ? raw.offeringCompanyWebsite
+        : typeof parsedSetup.offeringCompanyWebsite === "string"
+          ? parsedSetup.offeringCompanyWebsite
+          : "";
     const callToAction =
-      typeof parsedSetup.callToAction === "string" ? parsedSetup.callToAction : "";
+      typeof raw.callToAction === "string"
+        ? raw.callToAction
+        : typeof parsedSetup.callToAction === "string"
+          ? parsedSetup.callToAction
+          : "";
     const senderName =
-      typeof parsedSetup.senderName === "string" ? parsedSetup.senderName : "";
+      typeof raw.senderName === "string"
+        ? raw.senderName
+        : typeof parsedSetup.senderName === "string"
+          ? parsedSetup.senderName
+          : "";
     // Derive `name` from offeringCompanyWebsite — mirrors the prompt's
     // "Outreach — <company name derived from offeringCompanyWebsite>" pattern.
     // Heuristic: strip scheme/path, take the registrable domain root.
@@ -344,8 +371,10 @@ const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
 // straight to {extension, content, declaredMime, title, node_id}
 // (+ optional contentJsonField parse-then-project). A shaper throw
 // surfaces as a 400 via the existing shaper-throw contract.
+// THE LIST FORM (cinatra#5276): a list-form call is shaped into `members` by
+// its own shaper; every other call takes the single-form shaper, unchanged.
 TOOL_INPUT_SHAPERS.artifact_materialize = (raw) =>
-  shapeArtifactMaterializeInput(raw);
+  shapeArtifactMaterializeListInput(raw) ?? shapeArtifactMaterializeInput(raw);
 
 // The image tool's seam shaper (cinatra#3032) — pure module in
 // ./artifact-image-shaper, same generic posture: flow variables wire straight to
@@ -356,6 +385,10 @@ TOOL_INPUT_SHAPERS.artifact_image_generate = (raw) => shapeArtifactImageInput(ra
 // The page capture tool's seam shaper (cinatra#4223): pure module, flow
 // variables wire straight to {extension, title, url, node_id}.
 TOOL_INPUT_SHAPERS.artifact_page_capture = (raw) => shapeArtifactPageCaptureInput(raw);
+
+// cinatra#5668: a list of records a flow sends as JSON text is parsed before the
+// argument preparation below, which then holds it to that preparation's rules.
+TOOL_INPUT_SHAPERS.objects_save_many = (raw) => shapeObjectsSaveManyInput(raw);
 
 // email-test-delivery run_send input shaping (#1625) — the pure shaper
 // lives in ./test-delivery-seam (zero-dep, unit-tested). It JSON-parses the
@@ -406,6 +439,15 @@ export async function POST(req: Request): Promise<Response> {
   }
 }
 
+/** cinatra#4860: the one answer to a publish decision that does not verify (forged, malformed, expired, signed for
+ *  another run, step or attempt, sent without a source-bound pair, or not the decision the call claimed). */
+function publishDecisionInvalid(): Response {
+  return NextResponse.json(
+    { error: "The publish decision of this call could not be verified.", code: "publish_decision_invalid" },
+    { status: 403 },
+  );
+}
+
 async function handlePassthrough(req: Request, holdRelease: (release: () => Promise<void>) => void): Promise<Response> {
   if (!isAuthorizedBridgeRequest(req)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -422,7 +464,12 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
   if (!tool) {
     return NextResponse.json({ error: "`tool` is required" }, { status: 400 });
   }
-  if (!ALLOWED_TOOLS.has(tool)) {
+  // cinatra#3745: a tool outside the list is served only when its own registration declares that a flow step may call it
+  // without a model (`passthroughStep`). One that declares nothing, or cannot be read, gets the list's answer.
+  const declaredStep = ALLOWED_TOOLS.has(tool) ? null : await import("@/lib/extension-self-mcp")
+    .then(({ readDeclaredStepOf }) => readDeclaredStepOf(tool)).catch(() => null);
+  const stepRefused = (code: string) => NextResponse.json({ error: passthroughStepRefusalText(code), code }, { status: 403 });
+  if (!ALLOWED_TOOLS.has(tool) && declaredStep === null) {
     return NextResponse.json(
       {
         error: `Tool "${tool}" is not on the deterministic-passthrough allowlist. ` +
@@ -478,6 +525,13 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     }) ?? undefined;
 
   let verifiedExecutedSource: VerifiedExecutedRunSource | undefined;
+  // cinatra#4860: the publish decision the call was made under (`s3`), verified exactly as the model road verifies
+  // it: with the same helper, over the call's verified source-bound proof and its own `s2` value, so it is bound to
+  // this run's context, this step, this attempt and this source. A call that names one (either header) must carry a
+  // valid pair beside a source-bound pair; otherwise it is refused before any tool runs.
+  let verifiedPublishDecisionId: string | undefined;
+  const namesPublishDecision = req.headers.get(RUN_PUBLISH_DECISION_HEADER) !== null ||
+    req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER) !== null;
   if (req.headers.get(RUN_RAW_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTED_SOURCE_HEADER) !== null ||
       req.headers.get(RUN_DECLARATION_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTION_ATTEMPT_HEADER) !== null) {
     const attestation = verifySourceBoundRunStep({ key: attestKey && attestKey.trim() !== "" ? attestKey : null,
@@ -492,9 +546,23 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       verifiedExecutedSource = await verifyRunExecutedSource(agentRunId, sourceRun.orgId, attestation);
       verifiedStepId = verifiedExecutedSource.stepId;
     } catch { return NextResponse.json({ error: "Executing source could not be verified" }, { status: 403 }); }
+    if (namesPublishDecision) {
+      verifiedPublishDecisionId = verifyRunStepPublishDecision({
+        key: attestKey && attestKey.trim() !== "" ? attestKey : null, proof: attestation,
+        publishDecisionId: req.headers.get(RUN_PUBLISH_DECISION_HEADER),
+        attestation: req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER),
+        stepAttestation: req.headers.get(RUN_STEP_ATTESTATION_HEADER) }) ?? undefined;
+      if (verifiedPublishDecisionId === undefined) return publishDecisionInvalid();
+    }
+  } else if (namesPublishDecision) {
+    // A decision is signed only beside a source-bound pair; without one it cannot be proven.
+    return publishDecisionInvalid();
   }
 
-  const shaper = TOOL_INPUT_SHAPERS[tool];
+  // Such a tool needs the step and the flow it was dispatched with proven; a step id alone proves no flow.
+  if (declaredStep !== null && !verifiedExecutedSource) return stepRefused("passthrough_step_unverified");
+
+  const shaper = declaredStep === null ? TOOL_INPUT_SHAPERS[tool] : undefined;
   let input: Record<string, unknown>;
   try {
     input = shaper ? shaper(rawInput, agentRunId) : rawInput;
@@ -529,6 +597,20 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       { error: "This call waits for a publish decision.", code: "publish_not_released" },
       { status: 403 },
     );
+  }
+  // cinatra#4860: a call the check let through under a released decision is a publishing step's call. It must carry
+  // the verified decision of exactly that decision (fail closed); the claim taken above is released by POST.
+  if (publishCallClaim) {
+    if (verifiedPublishDecisionId === undefined) {
+      return NextResponse.json(
+        { error: "This publishing call carries no verified publish decision.", code: "publish_decision_missing" },
+        { status: 403 },
+      );
+    }
+    if (verifiedPublishDecisionId !== publishCallClaim.decisionId) return publishDecisionInvalid();
+  } else if (declaredStep === "publishing") {
+    // cinatra#3745: the publish check holds no release for this call, so no publishing step governs it.
+    return stepRefused("passthrough_step_not_publishing");
   }
   let actor: PrimitiveActorContext;
   let alsActorContext: ActorContext;
@@ -606,22 +688,89 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     if (verifiedExecutedSource && !orgWriteAuthority) {
       return NextResponse.json({ error: "Executing source could not be verified" }, { status: 403 });
     }
+    // cinatra#5196: a sending call under the released decision the check claimed uses that decision up once, with the
+    // model road's own consumption (consumePassthroughOutwardCall). A handler marked as using its release itself gets
+    // it as the frame's `spendPublishRelease` and uses it right before it sends, after its own replay and checks; the
+    // release of every other sending call is used up below, before any branch runs. A refusal of a handler's use is
+    // answered as the route's own, whatever the handler made of it; the one exception is a use refused as already
+    // made when the handler holds the record of this same submission (`answeredFromRecord`): an identical retry that
+    // lost the race to its twin is answered from that record, as a retry is, and sends nothing.
+    let releaseUsedByRoute = false;
+    let releaseRefusal: { error: unknown } | undefined;
+    let spendPublishRelease: ((options?: { answeredFromRecord?: () => Promise<boolean> }) => Promise<void>) | undefined;
+    if (publishCallClaim) {
+      const { OUTWARD_EFFECT_TOOL_NAMES } = await import("@/lib/authz/mcp-boundary");
+      if (OUTWARD_EFFECT_TOOL_NAMES.has(tool)) {
+        if (usesPublishReleaseItself((await collectAllPrimitiveHandlers())[tool])) {
+          spendPublishRelease = async (options) => {
+            const { consumePassthroughOutwardCall } = await import("@/lib/extension-host-context");
+            try {
+              await consumePassthroughOutwardCall(tool, input);
+            } catch (error) {
+              const alreadyUsed = (error as { code?: unknown } | null)?.code === "action_person_decision_already_consumed";
+              const answered = alreadyUsed && options?.answeredFromRecord !== undefined &&
+                await options.answeredFromRecord().catch(() => false);
+              if (!answered) releaseRefusal ??= { error };
+              throw error;
+            }
+          };
+        } else releaseUsedByRoute = true;
+      }
+    }
     return await mcpRequestContextStorage.run({ runId: binding.runId,
       userId: run.runBy ?? undefined, orgId: run.orgId,
       ...(run.oboCeiling ? { oboCeiling: run.oboCeiling } : {}),
       ...(verifiedStepId ? { verifiedStepId } : {}),
       ...(verifiedExecutedSource ? { verifiedExecutedSource } : {}),
+      // cinatra#4860: the call's verified publish decision, only beside its proof (the model road's `pdc` claim).
+      ...(verifiedExecutedSource && verifiedPublishDecisionId ? { verifiedPublishDecisionId } : {}),
       ...(orgWriteAuthority ? { orgWriteAuthority } : {}),
       ...(publishCallClaim ? { publishCallClaim } : {}),
+      ...(spendPublishRelease ? { spendPublishRelease } : {}),
     }, async () => {
     // Every deterministic branch shares the verified executing-source frame;
     // no materializer, extension-data branch or primitive gets a legacy bypass.
     // cinatra#3745: before any branch runs, the call must carry the run's
     // current verified executing source and name a tool the step declares, and
     // every branch gets the frozen copy of the input.
-    input = await prepareDeclaredRunToolArguments(tool, input) as Record<string, unknown>;
+    // cinatra#6322: the author agent's proposal is filed only from a publishing step under the person's released card,
+    // and with exactly the text the card showed: its arguments are rebuilt from the released values and any other
+    // argument is refused, the binding a connector's declared publishing step gets. The draft's own checks (the run's
+    // role, the typed draft, an agent, no skill) run before the release is used, so a refused draft leaves it unused.
+    const authorProposal = tool === "agent_creation_request_propose";
+    if (authorProposal && !publishCallClaim) {
+      return NextResponse.json(
+        { error: "A drafted agent is filed only after the person releases it on the run's publish card.",
+          code: "proposal_needs_a_released_decision" },
+        { status: 403 },
+      );
+    }
+    if (declaredStep === null) {
+      input = await prepareDeclaredRunToolArguments(tool, input,
+        authorProposal ? { passthroughStep: "publishing" } : undefined) as Record<string, unknown>;
+    }
+    if (authorProposal) {
+      const { checkAuthorRunProposal } = await import("@cinatra-ai/agents");
+      const checked = await checkAuthorRunProposal({
+        run: { id: run.id, templateId: run.templateId, runBy: run.runBy },
+        draft: input.draft,
+      });
+      if (!checked.ok) {
+        return NextResponse.json({ error: checked.error, code: checked.code }, { status: checked.status });
+      }
+    }
+    // cinatra#5196: the release of a sending call whose handler does not use it itself, used up before any branch
+    // runs; a tool that fails afterwards leaves it used, as on the model road.
+    if (releaseUsedByRoute) {
+      const { consumePassthroughOutwardCall } = await import("@/lib/extension-host-context");
+      await consumePassthroughOutwardCall(tool, input);
+    }
     let result: unknown;
-    if (tool === "artifact_materialize") {
+    if (declaredStep !== null) {
+      // cinatra#3745: the connector's tool, with its own checks of the step, the release and the arguments.
+      const { callDeclaredStepPrimitive } = await import("@/lib/extension-self-mcp");
+      result = await withActorContext(alsActorContext, () => callDeclaredStepPrimitive(tool, input));
+    } else if (tool === "artifact_materialize") {
       // Deterministic artifact materialization (cinatra#925) — NOT an MCP
       // primitive. Dispatches to the SAME materializer core + idempotency
       // ledger as the #923 run-completion path (`path:'materialize_tool'`,
@@ -634,14 +783,33 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       const { materializeToolArtifact } = await import(
         "@/lib/artifacts/run-artifact-materializer"
       );
-      const shaped = input as unknown as ShapedArtifactMaterializeInput;
+      const shaped = input as unknown as ShapedArtifactMaterializeInput &
+        Partial<Pick<ShapedArtifactMaterializeListInput, "members">>;
 
-      // THE SAME-ARTIFACT REVISION (cinatra#3030, item 0.30). A call that names
-      // an existing artifact AND the revision it read appends the next revision
-      // instead of creating a second artifact. A base another write has already
-      // built on is answered 409 — the caller re-reads and appends again; every
-      // other refusal keeps the 400 the create path uses.
-      if (
+      if (shaped.members !== undefined) {
+        // THE LIST FORM (cinatra#5276): the create below once per member, in
+        // order. A refused member answers with no targets, so no review opens.
+        const { materializeToolArtifactList } = await import("@/lib/artifacts/materialize-tool-artifact-list");
+        const listed = await materializeToolArtifactList({
+          runId: run.id, orgId: run.orgId, templateId: run.templateId, packageVersion: run.packageVersion,
+          createdBy: run.runBy, nodeId: shaped.nodeId, ...(verifiedStepId ? { verifiedStepId } : {}),
+          extension: shaped.extension, objectTypeId: shaped.objectTypeId, mime: shaped.declaredMime,
+          members: shaped.members,
+        });
+        if (!listed.ok) {
+          return NextResponse.json(
+            { error: listed.error, reason: listed.reason, ...(listed.memberIndex !== undefined ? { memberIndex: listed.memberIndex } : {}) },
+            { status: listed.reason === "publish_call_in_flight" ? 409 : 400 },
+          );
+        }
+        const targets = listed.artifacts.map(({ artifactId, representationRevisionId }) => ({ artifactId, representationRevisionId }));
+        result = { artifacts: listed.artifacts, reviewTargets: JSON.stringify(targets) };
+      } else if (
+        // THE SAME-ARTIFACT REVISION (cinatra#3030, item 0.30). A call that names
+        // an existing artifact AND the revision it read appends the next revision
+        // instead of creating a second artifact. A base another write has already
+        // built on is answered 409 — the caller re-reads and appends again; every
+        // other refusal keeps the 400 the create path uses.
         typeof shaped.artifactId === "string" &&
         typeof shaped.baseRepresentationRevisionId === "string"
       ) {
@@ -658,6 +826,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           "@/lib/artifacts/run-artifact-materializer"
         );
         const authorized = await authorizeToolMaterializeWrite({
+          runId: run.id,
           orgId: run.orgId,
           templateId: run.templateId,
           packageVersion: run.packageVersion,
@@ -840,6 +1009,21 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
         return NextResponse.json({ error: outcome.error }, { status: outcome.status });
       }
       result = outcome.result;
+    } else if (authorProposal) {
+      // cinatra#6322: the released text, rebuilt above, used up above. The role check, the draft gate and the filing
+      // live with the proposal store's handler in packages/agents.
+      const { fileAuthorRunProposal } = await import("@cinatra-ai/agents");
+      const outcome = await withActorContext(alsActorContext, () =>
+        fileAuthorRunProposal({
+          run: { id: run.id, templateId: run.templateId, runBy: run.runBy },
+          draft: input.draft,
+          actor: actor as unknown as Record<string, unknown>,
+        }),
+      );
+      if (!outcome.ok) {
+        return NextResponse.json({ error: outcome.error, code: outcome.code }, { status: outcome.status });
+      }
+      result = outcome.result;
     } else if (EXTENSION_SCOPED_TOOLS.has(tool)) {
       // cinatra#3031 (epic #3023 W7). The scope comes from the run PROVEN by
       // bindBridgeRunId above — its template package and the version the run is
@@ -871,6 +1055,9 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           verifiedStepId: verifiedStepId ?? null,
         },
         actor: alsActorContext,
+        // cinatra#5668, cinatra#5694: objects_save_many and a tool module's
+        // objects.save write under the actor objects_save gets.
+        ...(tool === "objects_save_many" || tool === "extension_tool" ? { saveActor: actor } : {}),
       });
       if (!outcome.ok) {
         return NextResponse.json(
@@ -979,6 +1166,8 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           )
         : await invokeHandler();
     }
+    // cinatra#5196: a handler's use of its release that was refused is the call's answer (the handler sent nothing).
+    if (releaseRefusal) throw releaseRefusal.error;
 
     // Optional response shaping for nodes whose OAS-declared
     // outputs include the input payload (e.g. a watcher orchestrator's
@@ -1110,6 +1299,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // cinatra#3745: a refused run tool call is answered 403 with one fixed
     // sentence and the refusal's code, never with exception text.
     const refusal = await runActionRefusalCode(err).catch(() => null);
+    if (refusal && declaredStep !== null) return stepRefused(refusal);
     if (refusal) return NextResponse.json({ error: RUN_ACTION_REFUSED, code: refusal }, { status: 403 });
     // cinatra#4762: a writer refused because a publishing call of the run is in
     // flight (lifecycle-emit PublishCallInFlightError, read by its code so the

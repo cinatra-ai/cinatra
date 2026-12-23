@@ -26,12 +26,8 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Check, LayoutGrid, Plus, Table2 } from "lucide-react";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { BoundedDropdownMenuContent } from "@/components/bounded-overlays";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import {
   Toolbar,
@@ -195,7 +191,7 @@ export function SkillsToolbar({
               <ViewIcon data-icon="inline-start" aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
+          <BoundedDropdownMenuContent align="end">
             <DropdownMenuItem onClick={() => selectView("table")}>
               <Table2 />
               <span className="flex-1">Table</span>
@@ -206,7 +202,7 @@ export function SkillsToolbar({
               <span className="flex-1">Cards</span>
               {view === "cards" && <Check />}
             </DropdownMenuItem>
-          </DropdownMenuContent>
+          </BoundedDropdownMenuContent>
         </DropdownMenu>
       </ToolbarGroup>
     </Toolbar>

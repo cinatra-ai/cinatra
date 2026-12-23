@@ -133,6 +133,9 @@ const storeMock = vi.hoisted(() => ({
   resolveRunCoOwnerUserIds: vi.fn(async () => []),
 }));
 vi.mock("../store", () => storeMock);
+// The verified starter's raw ceiling column (cinatra#6285).
+const runRowMock = vi.hoisted(() => ({ readAgentRunRowForOrgWriteAuthority: vi.fn(async (_id: string): Promise<unknown> => null) }));
+vi.mock("../org-write-run-row", () => runRowMock);
 
 
 // ---------------------------------------------------------------------------
@@ -199,6 +202,13 @@ vi.mock("@/lib/mcp-pagination", () => ({
   decodeCursor: vi.fn(() => 0),
   buildListPage: vi.fn(() => ({ items: [], nextCursor: null })),
 }));
+// The agent's install records: its installer and co-owners are trusted parties
+// for the start check.
+const permissionsStoreMock = vi.hoisted(() => ({
+  readExtensionInstalledBy: vi.fn(async (): Promise<string | null> => null),
+  readExtensionCoOwners: vi.fn(async (): Promise<{ userId: string }[]> => []),
+}));
+vi.mock("@cinatra-ai/extensions/permissions-store", () => permissionsStoreMock);
 vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn(async () => []),
   readProjectsForUser: vi.fn(async () => []),
@@ -296,8 +306,52 @@ describe("agent_run owner-only execute gate", () => {
       expect.objectContaining({ runBy: "owner-1" }),
       expect.objectContaining({ userId: "owner-1" }),
       "execute",
-      undefined,
+      // the actor's own standing, read from the store for its user id
+      expect.objectContaining({ actorOrganizationId: "org-1", platformRole: "member" }),
     );
+  });
+
+  // -------------------------------------------------------------------------
+  // Test 1b — the start check is a template-execute probe: it names the
+  // agent's own trusted parties, never the caller as an owner of the agent.
+  // -------------------------------------------------------------------------
+  it("Test 1b: the start check carries the agent's trusted parties (owner, creator, installer, co-owners)", async () => {
+    storeMock.readAgentTemplateById.mockResolvedValue({
+      id: "tpl-1",
+      name: "Test Template",
+      ownerLevel: "user",
+      ownerId: "agent-owner",
+      creatorId: "agent-creator",
+      agentAuthPolicy: {
+        runListVisibility: ["team:team-made-up"],
+        runDataVisibility: ["team:team-made-up"],
+        runExecuteVisibility: ["team:team-made-up"],
+        allowRunSharing: false,
+      },
+      status: "published",
+      sourceType: "internal",
+      packageName: null,
+      type: "leaf",
+    } as never);
+    permissionsStoreMock.readExtensionInstalledBy.mockResolvedValueOnce("agent-installer");
+    permissionsStoreMock.readExtensionCoOwners.mockResolvedValueOnce([{ userId: "agent-coowner" }]);
+
+    const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
+    await createAgentBuilderPrimitiveHandlers().agent_run({
+      primitiveName: "agent_run",
+      input: { templateId: "tpl-1" },
+      actor: { actorType: "model", source: "agent", userId: "same-org-member" },
+      mode: "deterministic",
+    });
+
+    const probe = authPolicyMock.enforceRunAccess.mock.calls[0]?.[0] as {
+      templateExecuteProbe?: { trustedUserIds: string[] };
+    };
+    expect(probe.templateExecuteProbe).toBeDefined();
+    expect([...(probe.templateExecuteProbe?.trustedUserIds ?? [])].sort()).toEqual(
+      ["agent-coowner", "agent-creator", "agent-installer", "agent-owner"],
+    );
+    expect(probe.templateExecuteProbe?.trustedUserIds).not.toContain("same-org-member");
   });
 
   // -------------------------------------------------------------------------
@@ -328,7 +382,7 @@ describe("agent_run owner-only execute gate", () => {
       expect.objectContaining({ runBy: "admin-user" }),
       expect.objectContaining({ userId: "admin-user" }),
       "execute",
-      undefined,
+      expect.objectContaining({ actorOrganizationId: "org-1", platformRole: "platform_admin" }),
     );
   });
 
@@ -384,7 +438,7 @@ describe("agent_run owner-only execute gate", () => {
       expect.objectContaining({ runBy: "owner-1" }),
       expect.objectContaining({ actorType: "a2a", tokenScopes: ["agent.execute"] }),
       "execute",
-      undefined,
+      expect.objectContaining({ actorOrganizationId: "org-1", platformRole: "member" }),
     );
   });
 
@@ -422,6 +476,10 @@ describe("agent_run records its verified starter independently of an orchestrato
     authPolicyMock.enforceRunAccess.mockResolvedValue(undefined);
     authSessionMock.getAuthSession.mockResolvedValue(SESSION_WITH_ORG);
     authSessionMock.isPlatformAdmin.mockReturnValue(false);
+    // The verified starter is read server-side for its ceiling (cinatra#6285).
+    // It has no ceiling recorded: nothing to compose, the launch goes ahead.
+    runRowMock.readAgentRunRowForOrgWriteAuthority.mockImplementation(async (id: string) =>
+      id === "curator-3749" ? { orgId: "org-1", status: "running", oboCeiling: null } : null);
   });
 
   it.each(["verified-seam", "signed-obo"] as const)("records each child for %s", async (source) => {

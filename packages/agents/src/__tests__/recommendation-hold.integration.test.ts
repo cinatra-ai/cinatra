@@ -347,38 +347,76 @@ describe.skipIf(!HAS_DB)("cinatra#2148 — recommendation-hold consistency (real
     }
   });
 
-  it("AC-d: a park from the new call sites carries a REAL TTL the sweeper fail-closes (never an indefinite strand)", async () => {
-    const runId = `run-2148-ttl-${randomUUID()}`;
-    const parked = await parkRecommendation(runId);
-    expect(parked.parked).toBe(true);
-    const park = await hold.readRecommendationParkForRun(runId);
-    expect(park).not.toBeNull();
-    // The hold passes NO ttl override, so the store's default TTL applies — the
-    // park is genuinely due-able, never open-ended.
-    expect(park!.ttlExpiresAt.getTime()).toBeGreaterThan(Date.now());
-
-    // A LIVE park can never be force-stranded — it must terminate through the
-    // sweeper (the S0 forced-strand guard, unchanged by the new call sites).
-    await expect(parkStore.strandPark(park!.id)).rejects.toMatchObject({
-      code: "forced-strand",
-    });
-
-    // Simulate the TTL elapsing, then run the sweeper: the park ALWAYS resumes
-    // into the terminal, ops-surfaced `policy_unresolved` state.
+  it("cinatra#6437: a held skill choice has no expiry; older than 24 hours it is still open after a sweep and can be answered", async () => {
+    const runId = `run-6437-${randomUUID()}`;
     const c = new Client({ connectionString: DB_URL });
     await c.connect();
-    await c.query(
-      `UPDATE "${q(TEST_SCHEMA)}"."lifecycle_continuation_park"
-         SET ttl_expires_at = now() - interval '1 minute' WHERE id = $1`,
-      [park!.id],
-    );
-    await c.end();
+    try {
+      await c.query(
+        `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, status, input_params, human_present)
+         VALUES ($1, $2, $3, 'pending_input', '{}', true)`,
+        [runId, `tpl-${randomUUID()}`, "org-6437"],
+      );
+      const parked = await parkRecommendation(runId);
+      expect(parked.parked).toBe(true);
+      const park = await hold.readRecommendationParkForRun(runId);
+      expect(park).not.toBeNull();
+      // Written with no expiry: stored as `infinity`, read as null.
+      expect(park!.ttlExpiresAt).toBeNull();
+      const { rows } = await c.query(
+        `SELECT ttl_expires_at = 'infinity'::timestamptz AS none FROM "${q(TEST_SCHEMA)}"."lifecycle_continuation_park" WHERE id = $1`,
+        [park!.id],
+      );
+      expect(rows[0].none).toBe(true);
 
-    const swept = await parkStore.sweepParks();
-    expect(swept.blocked).toBeGreaterThanOrEqual(1);
-    const after = await hold.readRecommendationParkForRun(runId);
-    expect(after?.status).toBe("policy_unresolved");
-    expect(after?.resolvedAt).not.toBeNull();
+      // A LIVE park can never be force-stranded (the S0 forced-strand guard, unchanged).
+      await expect(parkStore.strandPark(park!.id)).rejects.toMatchObject({ code: "forced-strand" });
+
+      // The wait began 25 hours ago, and the row carries a TTL an earlier version wrote that has passed.
+      await c.query(
+        `UPDATE "${q(TEST_SCHEMA)}"."lifecycle_continuation_park"
+            SET ttl_expires_at = now() - interval '1 hour', created_at = now() - interval '25 hours' WHERE id = $1`,
+        [park!.id],
+      );
+
+      await parkStore.sweepParks();
+      expect((await hold.readRecommendationParkForRun(runId))?.status).toBe("parked");
+
+      // The person still chooses: the choice releases the park.
+      expect(await hold.releaseRecommendationParkForRun(runId, park!.id)).toBe(true);
+      expect((await hold.readRecommendationParkForRun(runId))?.status).toBe("released");
+    } finally {
+      await c.end();
+    }
+  });
+
+  it("cinatra#6437: a held skill choice of a run that ended or is gone ends at the next sweep", async () => {
+    const stoppedRun = `run-6437-stopped-${randomUUID()}`;
+    const goneRun = `run-6437-gone-${randomUUID()}`;
+    const c = new Client({ connectionString: DB_URL });
+    await c.connect();
+    try {
+      await c.query(
+        `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, status, input_params, human_present)
+         VALUES ($1, $2, $3, 'pending_input', '{}', true)`,
+        [stoppedRun, `tpl-${randomUUID()}`, "org-6437"],
+      );
+      expect((await parkRecommendation(stoppedRun)).parked).toBe(true);
+      expect((await parkRecommendation(goneRun)).parked).toBe(true);
+
+      // The person cancels the waiting run.
+      await c.query(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET status = 'stopped' WHERE id = $1`, [stoppedRun]);
+
+      const swept = await parkStore.sweepParks();
+      expect(swept.blocked).toBeGreaterThanOrEqual(2);
+      for (const runId of [stoppedRun, goneRun]) {
+        const after = await hold.readRecommendationParkForRun(runId);
+        expect(after?.status).toBe("policy_unresolved");
+        expect(after?.resolvedAt).not.toBeNull();
+      }
+    } finally {
+      await c.end();
+    }
   });
 });
 
@@ -790,18 +828,30 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     expect(rows).toHaveLength(0);
   });
 
-  it("TTL FAIL-CLOSE clears too — the arm with no decision and no helper behind it", async () => {
+  it("the END OF A STOPPED RUN'S HOLD clears too — the arm with no decision and no helper behind it", async () => {
+    // cinatra#6437: the hold has no expiry; the sweeper ends it, with no decision, once its run has ended.
     const { runId, parkId } = await heldRun();
     await withClient((c) =>
-      c.query(
-        `UPDATE "${q(TEST_SCHEMA)}"."lifecycle_continuation_park"
-            SET ttl_expires_at = now() - interval '1 minute' WHERE id = $1`,
-        [parkId],
-      ),
+      c.query(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET status = 'stopped' WHERE id = $1`, [runId]),
     );
 
     const swept = await parkStore.sweepParks();
     expect(swept.blocked).toBeGreaterThanOrEqual(1);
+    expect(await parkState(parkId)).toMatchObject({
+      status: "policy_unresolved",
+      hold_notification: "cleared",
+    });
+    expect(await notificationRows(runId)).toHaveLength(0);
+  });
+
+  it("cinatra#6437: the wait of a DELETED run ends at the next sweep and its notification row is gone", async () => {
+    const { runId, parkId } = await heldRun();
+    expect(await notificationRows(runId)).toHaveLength(1);
+    await withClient((c) =>
+      c.query(`DELETE FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE id = $1`, [runId]),
+    );
+
+    await parkStore.sweepParks();
     expect(await parkState(parkId)).toMatchObject({
       status: "policy_unresolved",
       hold_notification: "cleared",
@@ -1317,12 +1367,10 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     const seen: string[] = [];
     await wedgedNotifier(new Set(runs.map((r) => r.parkId)), seen);
 
-    const startedAt = Date.now();
     const swept = await parkStore.sweepParks({
       releasedParkIds: runs.map((r) => r.parkId),
       limit: PAGE,
     });
-    const elapsed = Date.now() - startedAt;
 
     expect(swept.released).toBe(PAGE);
     expect(swept.holdNotificationsCleared).toBe(0);
@@ -1362,12 +1410,22 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
       else expect(await attemptedAt(r.parkId)).toBeNull();
     }
 
-    // The wall clock follows from the same property: the timeout contribution no
-    // longer scales with the page. This page pays ceil((E + WAVE - 1) / WAVE) = 2
-    // waves and would pay ceil(12 / 4) = 3 without the breaker — and the gap only
-    // widens with the page, which is the point: at the 500-row cap the breaker
-    // still pays 2 waves and the unbroken drain pays 125.
-    expect(elapsed).toBeLessThan(BOUND_MS * 3);
+    // The timeout contribution no longer scales with the page — COUNTED, not timed
+    // (cinatra#5001: a wall-clock bound here read 2666ms on a loaded runner,
+    // where the sweep's own database work is not bounded). Every launch calls the
+    // port synchronously, in the same tick the drain starts its bound, so `seen`
+    // is exact, and a wedged worker pulls again only after its bound expired. A
+    // fully wedged page therefore launches EXACTLY E + C - 1: C workers in the
+    // first wave, then one more from each of the first C - 1 workers whose expiry
+    // reads the shared count under E. That count is the wave shape itself — a
+    // drain with fewer workers launches fewer (one worker: E, in E sequential
+    // bounds), and one without the breaker launches the whole page. So this page
+    // pays ceil((E + WAVE - 1) / WAVE) = 2 waves and would pay ceil(12 / 4) = 3
+    // without the breaker — and the gap only widens with the page: at the
+    // 500-row cap the breaker still pays 2 waves and the unbroken drain pays 125.
+    expect(seen.length).toBe(BREAKER + WAVE - 1);
+    expect(Math.ceil(seen.length / WAVE)).toBe(2);
+    expect(Math.ceil(seen.length / WAVE)).toBeLessThan(Math.ceil(PAGE / WAVE));
 
     // AND THE SKIPPED ROWS ARE NOT LOST. With the notifier healthy again the very
     // next sweep discharges the entire page — including every obligation this pass

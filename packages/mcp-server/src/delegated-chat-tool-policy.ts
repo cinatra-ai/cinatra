@@ -220,7 +220,6 @@ const DENIED_VERB_TOKENS = new Set<string>([
 // These ARE prefix checks (privilege / system / job-control namespaces).
 const DENIED_FAMILY_PREFIXES = [
   "permissions_",
-  "apollo_jobs_",
 ] as const;
 
 const DENIED_FAMILY_SUBSTRINGS = [
@@ -363,6 +362,40 @@ const CHAT_ELIGIBLE_DECLARED_CLASSES: ReadonlySet<string> = new Set([
   "discovery",
   "dispatch",
 ]);
+
+/**
+ * The chat classes that only read (cinatra#5365). `dispatch` is the one class
+ * that acts; `read` and `discovery` claim the tool changes nothing.
+ */
+const NON_WRITING_DELEGATED_CHAT_CLASSES: ReadonlySet<string> = new Set(["read", "discovery"]);
+
+/** Whether a registration is marked read-only (`annotations.readOnlyHint === true`). Total: never throws. */
+function isMarkedReadOnly(registration: unknown): boolean {
+  try {
+    if (registration === null || typeof registration !== "object") return false;
+    const annotations = (registration as { annotations?: unknown }).annotations;
+    if (annotations === null || typeof annotations !== "object") return false;
+    return (annotations as { readOnlyHint?: unknown }).readOnlyHint === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The chat class of an extension tool, never looser than its MCP markings
+ * (cinatra#5365). A tool not marked read-only (`readOnlyHint` absent, false or
+ * unreadable) is a writing tool: a non-writing class it declares (`read`,
+ * `discovery`) is taken as `dispatch`, the class that acts. A read-only-marked
+ * tool keeps the class it declares; `dispatch`, `none` and undeclared are kept
+ * as they are. `declared` is the already normalized declaration.
+ */
+export function clampDelegatedChatClassToMarkings(
+  declared: DelegatedChatToolClass | undefined,
+  registration: unknown,
+): DelegatedChatToolClass | undefined {
+  if (declared === undefined || !NON_WRITING_DELEGATED_CHAT_CLASSES.has(declared)) return declared;
+  return isMarkedReadOnly(registration) ? declared : "dispatch";
+}
 
 /**
  * Structurally validate one declaration value.

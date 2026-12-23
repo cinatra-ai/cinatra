@@ -189,12 +189,12 @@ export type ModalCardCta =
   | { state: "incompatible"; blockedAction: "install" | "update" };
 
 export function resolveModalInstallState(
-  cta: ModalCardCta,
+  cardAction: ModalCardCta,
   compat: ExtensionCompatState,
 ): ModalInstallState {
   // The card CTA resolver (resolveMarketplaceCardCta) is now six-state and
   // already folds the ABI verdict in — pass its "incompatible" through.
-  if (cta.state === "incompatible") {
+  if (cardAction.state === "incompatible") {
     return { kind: "incompatible" };
   }
   // Defence in depth for a caller still passing a 4-state CTA: a not-installed
@@ -202,14 +202,14 @@ export function resolveModalInstallState(
   // activation, so surface the disabled "Incompatible" state instead of an
   // Install that cannot succeed. (This is a UX affordance; the authoritative
   // refusal remains the host activation gate.)
-  if (cta.state === "install" && compat === "incompatible") {
+  if (cardAction.state === "install" && compat === "incompatible") {
     return { kind: "incompatible" };
   }
-  switch (cta.state) {
+  switch (cardAction.state) {
     case "install":
-      return { kind: "install", disabled: cta.disabled };
+      return { kind: "install", disabled: cardAction.disabled };
     case "update":
-      return { kind: "update", disabled: cta.disabled };
+      return { kind: "update", disabled: cardAction.disabled };
     case "restore":
       return { kind: "restore" };
     case "installed":

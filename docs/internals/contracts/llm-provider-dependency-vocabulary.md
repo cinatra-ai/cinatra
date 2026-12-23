@@ -162,18 +162,20 @@ and a capability resolver must answer `false` for any provider whose declared
 
 Provider capabilities are **declaration-driven**. The epic's target state is
 extension-contributed: each LLM connector ships a top-level
-`cinatra.llmProvider` manifest block (abiVersion 1) declaring its own
-capability matrix and model catalog. Today (post-S1) the declarations live in
-core as the hardcoded build-known catalog
-(`BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS` in
-`packages/agents/src/llm-provider-policy.ts`) conforming to the same schema —
-no connector ships the block yet; a later slice of the epic swaps the catalog
-for declarations generated from the connector manifest blocks with no change
-to the resolvers. The model:
+`cinatra.llmProvider` manifest block declaring its own capability matrix and
+model catalog. The host records a connector's block when the connector
+registers its LLM provider adapter and clears it at teardown (cinatra#5115);
+the readers in `packages/agents/src/llm-provider-policy.ts`
+(`canProviderSatisfyCapability`, `providersForCapability`,
+`describeCapabilityRequirement`, `allowedModelIdsFor` / `ALLOWED_MODEL_IDS`,
+`defaultCapableProviders`, `wizardEligibleProviders`) answer from those
+ACTIVATED declarations. Core keeps no hand-written copy: a provider whose
+connector is not active satisfies nothing, and agent JSON validation skips its
+model check (OAS-LLM-002) for such a provider. The model:
 
 - Leaf schema (the single shared authority for connectors + the publish gate):
   `packages/sdk-extensions/src/llm-provider-contract.ts`. Host-side byte-mirror
-  (build-known catalog + resolvers + enforcement):
+  (schema + activated-declaration store + resolvers + enforcement):
   `packages/agents/src/llm-provider-policy.ts`.
 - `capabilities.native_mcp.status` ∈ `"native" | "unsupported" | "dormant"`.
   Only `"native"` satisfies `native_mcp`; `"dormant"` means the translator code
@@ -206,6 +208,5 @@ a connector release that declares `"native"` (or flips `"dormant"` →
 `"native"`) owns verifying the qualification rule above against the provider's
 documented API: server-side execution on the provider's standard endpoint, not
 a shim. A declaration that cannot be verified that way must stay `"dormant"`
-or `"unsupported"`. Until connectors ship the block, the build-known catalog
-is the declaration surface — a core PR that edits a provider's
-`native_mcp.status` carries the same reviewer duty.
+or `"unsupported"`. The connector's block is the only declaration surface;
+core keeps no copy of it.

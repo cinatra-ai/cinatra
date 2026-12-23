@@ -102,6 +102,7 @@ jobs:
               - 'scripts/apply-public-schema.mjs'
               - 'src/lib/better-auth-schema.ts'
               - '.github/workflows/dashboard-live-verify.yml'
+              - '.github/actions/compressed-swap/**'
               # High-signal shared-runtime files whose breakage reaches the
               # /agents DC render even though they sit outside the dashboard
               # dirs. Kept deliberately narrow so the smoke does NOT become
@@ -146,6 +147,9 @@ jobs:
       # stub path needs no Postgres/Redis, so they don't spin up.
       postgres:
         image: ${{ needs.detect.outputs.run_real == 'true' && 'postgres:18' || '' }}
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_USER: postgres
@@ -163,6 +167,9 @@ jobs:
           --health-retries 10
       redis:
         image: ${{ needs.detect.outputs.run_real == 'true' && 'redis:8' || '' }}
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
         ports:
           # Container port only: the runner publishes it on a RANDOM free
           # host port, read back from `job.services.redis.ports` in this
@@ -342,6 +349,11 @@ jobs:
             echo "::warning::CI build swap setup failed — proceeding without extra swap (today's behavior)"
           fi
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ needs.detect.outputs.run_real == 'true' && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       - name: Build app (production)
         if: ${{ needs.detect.outputs.run_real == 'true' }}
         # Run the smoke against a production build, NOT `pnpm dev`. Turbopack dev
@@ -399,6 +411,12 @@ jobs:
           bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
 
           kill "$SAMPLER_PID" 2>/dev/null || true
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && needs.detect.outputs.run_real == 'true' && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
       - name: Boot the app and run the dashboard live-verify smoke (memory sampled)
         if: ${{ needs.detect.outputs.run_real == 'true' }}

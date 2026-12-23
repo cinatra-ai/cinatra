@@ -135,15 +135,23 @@ export function RecreateLibrarySection() {
             </div>
             <AlertDialogFooter>
               <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
+              {/* The button holds the classes of this call site: a class on
+                  the action itself does not replace a class of the variant. */}
               <AlertDialogAction
+                asChild
+                variant="destructive"
                 onClick={(event) => {
                   event.preventDefault();
                   handleConfirm();
                 }}
                 disabled={!canSubmit || pending}
-                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               >
-                {pending ? "Recreating…" : "Yes, recreate library"}
+                <Button
+                  variant="destructive"
+                  className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                >
+                  {pending ? "Recreating…" : "Yes, recreate library"}
+                </Button>
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

@@ -19,16 +19,15 @@ import { expect, test } from "@playwright/test";
 /** design specs/app-notifications.html §III — `.n-toggle-group`. */
 const SPEC_TOGGLE_RADIUS_PX = "7px";
 /**
- * …and the same rule's `height: 34px` (cinatra#2432). Under the spec's
- * `box-sizing: border-box` that is the OUTER, bordered box; each segment is
- * drawn at `height:100%`, i.e. 32px inside the 1px hairline.
+ * The height of the group in the default pack, in which this page opens
+ * (cinatra#5902). The toggle group is the stock component: its `sm` step is
+ * 28px, and the group adds the 1px hairline at the top and at the bottom.
  *
- * This surface's spec draws the SAME 34px as /connectors', which is why the
- * height could be resolved once, in the shared primitive, without moving
- * either consumer away from its own drawing.
+ * The retro pack draws the 34px of the drawing (cinatra#2432) with its own
+ * rule on 32px segments (packages/design/src/retro.css).
  */
-const SPEC_TOGGLE_HEIGHT_PX = 34;
-const SPEC_TOGGLE_ITEM_HEIGHT_PX = 32;
+const SPEC_TOGGLE_HEIGHT_PX = 30;
+const SPEC_TOGGLE_ITEM_HEIGHT_PX = 28;
 
 test.describe("§III — toolbar filter geometry", () => {
   test("§III · the segmented filter renders the spec's 7px radius on all four corners", async ({
@@ -56,7 +55,7 @@ test.describe("§III — toolbar filter geometry", () => {
     }
   });
 
-  test("§III · the segmented filter renders the spec's 34px, on 32px segments", async ({
+  test("§III · the segmented filter renders the stock 30px, on 28px segments", async ({
     page,
   }) => {
     await page.goto("/notifications", { waitUntil: "domcontentloaded" });
@@ -65,11 +64,8 @@ test.describe("§III — toolbar filter geometry", () => {
     await expect(toggle).toBeVisible({ timeout: 30_000 });
     await expect(toggle).toHaveAttribute("data-size", "sm");
 
-    // The height fix lives in the shared primitive, so THIS surface is the
-    // proof that it reached the second consumer too — independently of the
-    // /connectors pin in
-    // tests/e2e/design/conformance/primitive-spec-geometry.spec.ts.
-    // A revert reads 30 here (28px segments + the 1px hairline top and bottom).
+    // The height is the height of the stock component: 28px segments and
+    // the 1px hairline at the top and at the bottom.
     expect(
       await toggle.evaluate((el) => el.getBoundingClientRect().height),
     ).toBe(SPEC_TOGGLE_HEIGHT_PX);

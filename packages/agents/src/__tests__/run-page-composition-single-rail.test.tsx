@@ -1370,7 +1370,11 @@ describe("the actual run page's independent started-runs list (#3749)", () => {
 
     // Resolve the rendered color utility through the actual host's token road.
     // This is a token-backed native regression, not computed browser paint.
-    const css = readFileSync(path.resolve(__dirname, "../../../../src/app/globals.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    // The one token source (the design package, cinatra#4726), then the host's own rules.
+    const css = ["packages/design/src/tokens.css", "packages/design/src/theme.css", "src/app/globals.css"]
+      .map((rel) => readFileSync(path.resolve(__dirname, "../../../..", rel), "utf8"))
+      .join("\n")
+      .replace(/\/\*[\s\S]*?\*\//g, "");
     const declarations = (selector: string) => {
       const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const body = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`))?.[1] ?? "";

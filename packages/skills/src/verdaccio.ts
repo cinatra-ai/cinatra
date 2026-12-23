@@ -71,6 +71,8 @@ export async function installSkillPackageFromVerdaccio(
 ): Promise<VerdaccioSkillInstallResult> {
   // Host read seam onto the unified store (dynamic: keeps this package's
   // static graph free of the host anchor/store modules).
+  // cinatra#3828: this reads a FINALIZED store payload; the install pipeline ran
+  // the role rules on it (extension-kind-role-install-gate.ts) before it finalized.
   const { resolveFinalizedStorePayload } = await import("@/lib/extension-store-payload");
   const payload = await resolveFinalizedStorePayload({
     packageName: input.packageName,

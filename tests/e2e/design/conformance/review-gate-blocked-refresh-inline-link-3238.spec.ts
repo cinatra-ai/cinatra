@@ -8,6 +8,11 @@
  * claimed by authoring these cases. Hosted execution and App proof remain owed.
  */
 import { expect, test } from "@playwright/test";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const PALETTES = [
   { name: "light", theme: "cinatra" },
@@ -22,8 +27,7 @@ for (const palette of PALETTES) {
       }, palette.theme);
       await page.goto("/design-fixtures/conformance", { waitUntil: "domcontentloaded" });
       await expect.poll(() => page.evaluate((theme) =>
-        document.documentElement.classList.contains(theme) &&
-        !document.documentElement.classList.contains(theme === "dark" ? "cinatra" : "dark"),
+        document.documentElement.getAttribute("data-mode") === (theme === "dark" ? "dark" : "light"),
       palette.theme)).toBe(true);
       await page.evaluate(async () => { await document.fonts.ready; });
 

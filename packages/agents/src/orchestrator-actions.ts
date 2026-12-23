@@ -44,6 +44,7 @@ import {
   publishHoldFault,
 } from "./publish-decision-actions";
 import { mintResumeRunTokenMetadata } from "./wayflow-run-token-carrier";
+import { refusedAnswerReasonOfTask } from "@/lib/agent-run-token";
 import {
   WAYFLOW_A2A_TIMEOUT_MS,
   createWayflowFetch,
@@ -198,6 +199,9 @@ export async function revalidateOrchestratorStatusAction(
  *   - "race condition — run status changed"
  *   - "resume failed"
  */
+/** The text a resume after a stop sends into the run's context. */
+const STOP_RESUME_TEXT = "[Resumed by operator after stop]";
+
 export async function resumeStoppedOrchestratorAction(
   runId: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -303,6 +307,40 @@ export async function resumeStoppedOrchestratorAction(
     return { ok: false, error: PUBLISH_REVIEW_NOT_APPROVED };
   }
 
+  // cinatra#5290: a run stopped while it waited at a step that declares a choice
+  // still sits at that step in its context, and the resume text below would
+  // answer it with no pick. It is checked as every answer of a paused step is
+  // (the same shared check, on the very text this road sends). A run whose last
+  // task never paused, or whose step was already answered, resumes as before.
+  // A step that still waits for a pick is refused, as the publish gate above:
+  // the run is put back to stopped and nothing is sent. The question cannot be
+  // asked again from here: no edge leads back to `pending_approval` but through
+  // the pause handler, and the step's surface left with the stopped run's
+  // stream. A check that cannot be made refuses the same way.
+  // cinatra#6455: a step that declares a decision is checked the same way, by
+  // the one decision check every other road calls, on the same fixed text,
+  // which answers no decision: a step that still waits for its decision, or
+  // whose decision cannot be read, is refused with its reason.
+  let choiceRefusal: string | null;
+  try {
+    const checks = await import("./run-resume-under-claim");
+    const paused = claimedRun.a2aTaskId
+      ? { run: claimedRun, taskId: claimedRun.a2aTaskId, resumeText: STOP_RESUME_TEXT, afterStop: true }
+      : null;
+    choiceRefusal = paused ? await checks.choiceAnswerRefusalForPause(paused) : null;
+    if (choiceRefusal === null && paused) {
+      const decisionRefused = await checks.decisionAnswerRefusalForPause(paused);
+      if (decisionRefused !== null) choiceRefusal = checks.decisionRefusalMessage(decisionRefused);
+    }
+  } catch (err) {
+    console.error("[resumeStoppedOrchestratorAction] the paused step's choice could not be checked for run", runId, err);
+    choiceRefusal = "The step this run was stopped at could not be checked, so nothing was resumed. Try the resume again.";
+  }
+  if (choiceRefusal !== null) {
+    await transitionRunStatus(runId, "queued", "stopped", undefined, authority).catch(() => undefined);
+    return { ok: false, error: choiceRefusal };
+  }
+
   // Split try/catch so post-sendTask errors never revert to "stopped"
   // when WayFlow has already accepted the resume message.
   const { createExternalA2AClient } = await import("@cinatra-ai/a2a");
@@ -346,6 +384,9 @@ export async function resumeStoppedOrchestratorAction(
     return { ok: false, error: "resume failed" };
   }
 
+  // cinatra#5989: what the runtime answered. This road does not hand its answer to the handler, so it reads the one
+  // answer it must act on itself: a refusal of a conversation the runtime no longer has.
+  let answered: unknown;
   try {
     // #1193 resume carrier: mint this leg's per-run credential and persist its
     // hash BEFORE the blocking sendTask (dispatch's race-free ordering), then
@@ -359,13 +400,13 @@ export async function resumeStoppedOrchestratorAction(
     // Send into the existing context so fasta2a routes to the paused conversation.
     // Resume MUST reuse run.a2aContextId; a fresh contextId
     // would start a new conversation and the flow would retry from the beginning.
-    await client.sendTask({
+    answered = await client.sendTask({
       message: {
         role: "user",
         kind: "message",
         messageId: randomUUID(),
         contextId: run.a2aContextId,
-        parts: [{ kind: "text", text: "[Resumed by operator after stop]" }],
+        parts: [{ kind: "text", text: STOP_RESUME_TEXT }],
         metadata: resumeMetadata,
       },
       configuration: { acceptedOutputModes: ["text"] },
@@ -382,6 +423,31 @@ export async function resumeStoppedOrchestratorAction(
     });
     console.error("[resumeStoppedOrchestratorAction] WayFlow A2A resume failed for run", runId, err);
     return { ok: false, error: "resume failed" };
+  }
+
+  // cinatra#5989: the runtime refused this resume because it has no conversation for the run's context (it restarted,
+  // or the agent was installed again, while the run was stopped): nothing ran. The run ends failed with the plain
+  // reason a person reads on its failed card, from the state this road put it in (running, under the attempt it
+  // claimed: running -> failed is a legal edge), and no start is announced. Failed, not stopped: a stopped run's
+  // Resume would only send into the forgotten conversation again.
+  const refused = refusedAnswerReasonOfTask(answered);
+  if (refused !== null) {
+    let ended = true;
+    await transitionRunStatus(runId, "running", "failed", { error: refused, runningAttempt: attemptId }, authority).catch((endErr) => {
+      ended = false;
+      if (endErr instanceof RunTransitionError && endErr.code === "stale_from_status") {
+        console.warn(`[resumeStoppedOrchestratorAction] refusal not recorded for ${runId}: status or attempt already advanced`);
+        return;
+      }
+      console.error("[resumeStoppedOrchestratorAction] refusal could not be recorded for run", runId, endErr);
+    });
+    if (ended) {
+      await Promise.resolve(
+        publishAgUiEvent(runId, { type: "RUN_ERROR", threadId: runId, runId, message: refused, timestamp: Date.now() } as never),
+      ).catch(() => undefined);
+      revalidatePath(`/agents/[agentId]/[instanceId]/run`, "page");
+    }
+    return { ok: false, error: refused };
   }
 
   // Publish RUN_STARTED so SSE-bound UI (useAgUiRunStream) flips status from

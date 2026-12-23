@@ -10,7 +10,7 @@
     "uiSurface": "schema-config",
     "configSchema": {
       "title": "Connector Canary",
-      "fields": [{ "kind": "text", "name": "apiKey", "label": "API key", "required": true }]
+      "fields": [{ "kind": "text", "key": "apiKey", "label": "API key", "required": true }]
     }
   }
 }

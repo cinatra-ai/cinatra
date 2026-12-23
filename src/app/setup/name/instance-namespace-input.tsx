@@ -32,6 +32,7 @@ import { ArrowRight } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { FieldError } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import {
   validateInstanceNamespace,
@@ -305,22 +306,22 @@ export function InstanceNamespaceInput({ defaultValue: _ }: { defaultValue: stri
 function NamespaceErrorMessage({ error }: { error: NamespaceValidationError }) {
   if (error.code === "required") {
     return (
-      <span role="alert" className="mt-1 text-xs font-normal text-destructive">
+      <FieldError>
         Instance namespace is required.
-      </span>
+      </FieldError>
     );
   }
   if (error.code === "format") {
     return (
-      <span role="alert" className="mt-1 text-xs font-normal text-destructive">
+      <FieldError>
         Use only lowercase letters (a–z), digits (0–9), and hyphens. Must start with a letter or
         digit and be 2–39 characters long.
-      </span>
+      </FieldError>
     );
   }
   // error.code === "reserved" — use the canonical restricted-namespace copy.
   return (
-    <span role="alert" className="mt-1 text-xs font-normal text-destructive">
+    <FieldError>
       Instance namespace &quot;{error.canonical}&quot; contains the reserved substring &quot;
       {error.reservedSubstring}&quot; and is restricted. Names containing &quot;
       {error.reservedSubstring}&quot; are reserved for Cinatra.ai-affiliated instances and require
@@ -338,7 +339,7 @@ function NamespaceErrorMessage({ error }: { error: NamespaceValidationError }) {
         <span className="underline">{error.contact.channel}</span>
       )}
       .
-    </span>
+    </FieldError>
   );
 }
 

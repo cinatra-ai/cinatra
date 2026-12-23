@@ -29,7 +29,15 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const ROOT = process.cwd();
-const GLOBALS_CSS = readFileSync(join(ROOT, "src/app/globals.css"), "utf8");
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const GLOBALS_CSS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(join(ROOT, rel), "utf8"))
+  .join("\n");
 
 const REVIEW_GATE_SOURCES = [
   "packages/agents/src/review-gate-card.tsx",
@@ -87,11 +95,13 @@ function block(selector: string): Map<string, string> {
   const out = new Map<string, string>();
   let seen = 0;
   for (const rule of RULES) {
-    if (rule.selector !== selector) continue;
+    // A pack block lists its selectors (cinatra#4728): the retro blocks keep
+    // `.cinatra` and `.dark` as one part of the list.
+    if (!rule.selector.split(",").map((part) => part.trim()).includes(selector)) continue;
     seen += 1;
     for (const [k, v] of declarations(rule.body)) out.set(k, v);
   }
-  if (seen === 0) throw new Error(`no \`${selector}\` block in globals.css`);
+  if (seen === 0) throw new Error(`no \`${selector}\` block in the stylesheet`);
   return out;
 }
 
@@ -189,22 +199,22 @@ describe("#3141 items 2-4 — the drawing's colours are REGISTERED colours", () 
     // The drawing's chip: `color: #364e81`, over `rgba(54,78,129,0.10)`, inside
     // `rgba(54,78,129,0.30)` — one hue at three alphas, which is what an
     // `info/10` + `info/30` pair emits.
-    expect(resolve(ROOT_TOKENS, "--info").toLowerCase()).toBe("#364e81");
     expect(resolve(CINATRA_TOKENS, "--info").toLowerCase()).toBe("#364e81");
-    expect(resolve(ROOT_TOKENS, THEME.get("--color-info")!.replace(/^var\(|\)$/g, "")).toLowerCase()).toBe("#364e81");
+    expect(resolve(CINATRA_TOKENS, "--info").toLowerCase()).toBe("#364e81");
+    expect(resolve(CINATRA_TOKENS, THEME.get("--color-info")!.replace(/^var\(|\)$/g, "")).toLowerCase()).toBe("#364e81");
   });
 
   it("the pinned marker's mustard ink is #7a5a1f, and is NOT the muted grey beside it on the line", () => {
-    const ink = resolve(ROOT_TOKENS, "--mustard-ink").toLowerCase();
+    const ink = resolve(CINATRA_TOKENS, "--mustard-ink").toLowerCase();
     expect(ink).toBe("#7a5a1f");
     expect(resolve(CINATRA_TOKENS, "--mustard-ink").toLowerCase()).toBe("#7a5a1f");
-    expect(ink).not.toBe(resolve(ROOT_TOKENS, "--muted").toLowerCase());
+    expect(ink).not.toBe(resolve(CINATRA_TOKENS, "--muted").toLowerCase());
   });
 
   it("carries a mustard ink in the dark palette too, distinct from the light one", () => {
     const dark = resolve(DARK_TOKENS, "--mustard-ink");
     expect(DARK_TOKENS.has("--mustard-ink")).toBe(true);
-    expect(dark).not.toBe(resolve(ROOT_TOKENS, "--mustard-ink"));
+    expect(dark).not.toBe(resolve(CINATRA_TOKENS, "--mustard-ink"));
   });
 
   it("the gate glyph sits in a rounded mustard-tinted tile at the drawing's 28px, not 30px", () => {

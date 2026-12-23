@@ -80,8 +80,10 @@ export type FieldRendererBindingInput = {
 // A repo test pins set-equality between these keys and
 // KNOWN_FIELD_RENDERER_KINDS (scripts/extensions/agent-binding-kinds.mjs) so
 // the validator vocabulary and this table cannot drift.
+// Readonly (cinatra#4852): no entry is added after this declaration (tsc
+// refuses one), so the border gate judges every kind from this literal.
 // ---------------------------------------------------------------------------
-const RENDERER_KIND_TABLE: Record<
+const RENDERER_KIND_TABLE: Readonly<Record<
   string,
   {
     renderer: ComponentType<FieldRendererProps>;
@@ -105,13 +107,13 @@ const RENDERER_KIND_TABLE: Record<
     holdsContinueUntilPicked?: true;
     /**
      * Optional custom condition factory for kinds whose match logic goes
-     * beyond strict ID equality (e.g. gmail-sender's context gating +
-     * field-name whitelist heuristic). Receives the full match-ID set
+     * beyond strict ID equality (e.g. gmail-sender's context gating).
+     * Receives the full match-ID set
      * (binding ID + bare aliases); the factory owns everything else.
      */
     makeCondition?: (matchIds: readonly string[]) => FieldRendererCondition;
   }
-> = {
+>> = {
   // MIGRATED (cinatra#3380): blog-pipeline's `idea_selection_gate` chooser is
   // shipped by @cinatra-ai/blog-pipeline-agent itself, activated by the binding
   // id `@cinatra-ai/blog-pipeline-agent:idea-selection`. The host's former
@@ -175,8 +177,8 @@ const RENDERER_KIND_TABLE: Record<
   // @cinatra-ai/email-artifacts (src/renderers/gmail-sender.tsx). The host still
   // OWNS the activation — the bareAlias + the makeGmailSenderCondition factory
   // (now in ./gmail-sender-condition) — so the migrated binding registers as the
-  // extension wrapper yet keeps its context gating + field-name whitelist
-  // heuristic. A not-in-build binding of this kind degrades to the floor here.
+  // extension wrapper yet keeps its context gating. A not-in-build binding of
+  // this kind degrades to the floor here.
   "gmail-sender": {
     renderer: SchemaOnlyFloorRenderer,
     credentialSafe: true,
@@ -184,14 +186,6 @@ const RENDERER_KIND_TABLE: Record<
     bareAliases: ["gmail-sender"],
     makeCondition: makeGmailSenderCondition,
   },
-  // MIGRATED (cinatra#1625 S8/M3): the blog-linkedin draft-review component
-  // moved into @cinatra-ai/blog-linkedin-publish-agent. The KIND stays (the
-  // manifest still declares it — kind-vocabulary set-equality; conditionFor()
-  // reads its bare aliases), but the host ships no component: a bundled binding
-  // resolves map-first to the extension wrapper, and a not-in-build binding of
-  // this kind degrades to the SchemaFieldRenderer floor here (AC4 never-blank).
-  // Same shape as final-list-review / scrape-schema-review above.
-  "linkedin-draft-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
   "list-picker": { renderer: ListPickerRenderer, bareAliases: ["list-picker"] },
   // See the final-list-review note above — the component migrated; the kind + its
   // floor stay host so the vocabulary holds and a not-in-build binding never blanks.
@@ -229,19 +223,18 @@ const RENDERER_KIND_TABLE: Record<
   // as final-list-review above.
   "test-delivery-input": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
   "wayflow-setup-form": { renderer: GroupedSetupFormRenderer, drawsOwnSubmit: true },
-  // MIGRATED (cinatra#1625 S8/M3): the blog-wordpress draft-confirm component
-  // moved into @cinatra-ai/blog-wordpress-publish-agent. The KIND stays (the
-  // manifest still declares it — kind-vocabulary set-equality; conditionFor()
-  // reads its bare aliases), but the host ships no component: a bundled binding
-  // resolves map-first to the extension wrapper, and a not-in-build binding of
-  // this kind degrades to the SchemaFieldRenderer floor here (AC4 never-blank).
-  // Same shape as final-list-review / scrape-schema-review / linkedin-draft-review above.
-  "wordpress-draft-confirm": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
 };
 
 /** Pinned by the kind-vocabulary set-equality test. */
 export function knownFieldRendererKinds(): readonly string[] {
   return Object.keys(RENDERER_KIND_TABLE).sort();
+}
+
+// A kind's table entry, by OWN key only (cinatra#5849): an installed package's
+// kind is any string, and one named like an inherited property ("constructor",
+// "__proto__", "toString") must read as unknown, not as Object's member.
+function kindEntryOf(kind: string): (typeof RENDERER_KIND_TABLE)[string] | undefined {
+  return Object.prototype.hasOwnProperty.call(RENDERER_KIND_TABLE, kind) ? RENDERER_KIND_TABLE[kind] : undefined;
 }
 
 function xRendererOf(schema: Record<string, unknown>): string {
@@ -254,7 +247,7 @@ function xRendererOf(schema: Record<string, unknown>): string {
 // posture of the retired hand map is preserved. Kinds with a custom factory
 // (gmail-sender) own their extra logic; the ID set is still injected.
 function conditionFor(id: string, kind: string): FieldRendererCondition {
-  const kindEntry = RENDERER_KIND_TABLE[kind];
+  const kindEntry = kindEntryOf(kind);
   const matchIds = [id, ...(kindEntry?.bareAliases ?? [])];
   if (kindEntry?.makeCondition) return kindEntry.makeCondition(matchIds);
   return (_fieldName, schema) => matchIds.includes(xRendererOf(schema));
@@ -276,10 +269,10 @@ function withBindingParams(
 
 /**
  * Register normalized manifest bindings into the client registry.
- * Idempotent (registry replace-by-id). Unknown kinds are SKIPPED with a
- * warning — runtime data can never break the host; build-time data cannot
- * contain unknown kinds (generation is fail-closed against the shared
- * validator vocabulary).
+ * Idempotent (registry replace-by-id). An unknown kind is drawn by the plain
+ * schema form with a warning — runtime data can never break the host;
+ * build-time data cannot contain unknown kinds (generation is fail-closed
+ * against the shared validator vocabulary).
  */
 export function registerFieldRendererBindings(
   bindings: ReadonlyArray<FieldRendererBindingInput>,
@@ -326,18 +319,29 @@ export function registerFieldRendererBindings(
         drawsOwnSubmit: true,
         // The kind's hold travels with the binding whoever draws the step (cinatra#3035).
         // A wrapper instance that settles on the floor tells its own host (RendererFloorReportContext).
-        holdsContinueUntilPicked: RENDERER_KIND_TABLE[b.kind]?.holdsContinueUntilPicked === true,
+        holdsContinueUntilPicked: kindEntryOf(b.kind)?.holdsContinueUntilPicked === true,
         midRunHitl: b.midRunHitl === true,
       });
       continue;
     }
-    const kindEntry = RENDERER_KIND_TABLE[b.kind];
-    if (!kindEntry) {
+    // A kind core does not know (an installed package's binding, cinatra#5849)
+    // is drawn like a step with no renderer of its own: the plain schema form,
+    // which draws its own Continue, so the step stays answerable. An id with no
+    // binding at all is not registered here.
+    // WHERE THIS HOLDS: a runtime binding reaches this function only through
+    // the run panels' useRuntimeFieldRendererBindings, whose server action
+    // returns [] without a session cookie. So in a widget session without a
+    // session cookie no runtime binding is loaded, of any kind, and such a step
+    // is as before. `credentialSafe` below says only what the plain form needs
+    // to draw (no session of its own); it does not load the binding there.
+    const knownEntry = kindEntryOf(b.kind);
+    if (!knownEntry) {
       console.warn(
-        `[field-renderers] unknown renderer kind "${b.kind}" for ${b.id} — skipped (host has no component for it)`,
+        `[field-renderers] unknown renderer kind ${JSON.stringify(b.kind)} for ${b.id} — drawn by the plain schema form`,
       );
-      continue;
     }
+    const kindEntry: (typeof RENDERER_KIND_TABLE)[string] =
+      knownEntry ?? { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true };
     fieldRendererRegistry.register({
       id: b.id,
       priority: b.priority,

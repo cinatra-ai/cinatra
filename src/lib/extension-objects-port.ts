@@ -105,6 +105,12 @@ export type ExtensionObjectsPortInput = {
   actor?: ActorContext | undefined;
   /** Whose code holds this port, on the `extension_tool` road (cinatra#4154). */
   attribution?: ExtensionToolAttribution;
+  /**
+   * The run's primitive actor exactly as the passthrough built it for
+   * `objects_save` (cinatra#5668): when given, the save writes under it, with
+   * the bound run, instead of an actor derived from `actor`.
+   */
+  saveActor?: PrimitiveActorContext;
 };
 
 async function defaultReadObject(
@@ -246,14 +252,19 @@ function refuseDataKey(key: string): void {
   }
 }
 
-/**
- * Create the objects port for one call of a declared module, bound to the run.
- * Creating it reads nothing; each call reads what it needs.
- */
-export function createExtensionObjectsPort(
-  input: ExtensionObjectsPortInput,
-  deps: ExtensionObjectsPortDeps = {},
-): ExtensionToolObjectsPort {
+/** One record that passed the single save's checks, as its write takes it. */
+type PreparedSave = {
+  type: string;
+  actor: ActorContext;
+  admission: ArtifactDependencyAdmission | undefined;
+  rawData: Record<string, unknown>;
+};
+
+/** What the single save answers for one record. */
+export type SavedObject = { objectId: unknown; type: unknown; isNew: unknown };
+
+/** The port's calls, bound to the run; the module is handed `read` and `save`. */
+function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: ExtensionObjectsPortDeps) {
   const resolveType = deps.resolveType ?? ((typeId: string) => objectTypeRegistry.resolve(typeId));
   const readObject = deps.readObject ?? defaultReadObject;
   const readRun = deps.readRun ?? defaultReadRun;
@@ -371,7 +382,8 @@ export function createExtensionObjectsPort(
     return { objectId: row.id, type: row.type, data: row.data };
   }
 
-  async function save(request: Record<string, unknown>): Promise<unknown> {
+  /** The single save's checks of one record: (a) to (e) below. Throws the refusal, audited, or returns what (f) writes. */
+  async function prepareSave(request: Record<string, unknown>): Promise<PreparedSave> {
     let type = "";
     let actor: ActorContext;
     let admission: ArtifactDependencyAdmission | undefined;
@@ -458,7 +470,12 @@ export function createExtensionObjectsPort(
       );
       throw e;
     }
+    return { type, actor, admission, rawData };
+  }
 
+  /** The single save's write of one checked record: (f) below. */
+  async function commitSave(prepared: PreparedSave): Promise<SavedObject> {
+    const { type, actor, admission, rawData } = prepared;
     // (f) THE SAVE — the generic branch's own handler, under the run's actor
     // with the bound run; whatever it throws reaches the module unchanged.
     const handlers = await collectHandlers();
@@ -466,14 +483,18 @@ export function createExtensionObjectsPort(
     if (typeof handler !== "function") {
       throw new Error("extension_tool: objects.save: the host's objects save is not registered");
     }
-    const handlerActor: PrimitiveActorContext & { runId: string } = {
-      actorType: actor.principalType === "HumanUser" ? "human" : "system",
-      userId: actor.principalType === "HumanUser" ? actor.principalId : undefined,
-      source: "a2a",
-      orgId: actor.organizationId,
-      platformRole: actor.platformRole,
-      runId: run.id,
-    };
+    // With `saveActor`, the handler gets the actor the passthrough built for
+    // `objects_save` (its org role and OBO ceiling included), with the bound run.
+    const handlerActor: PrimitiveActorContext & { runId: string } = input.saveActor
+      ? { ...input.saveActor, runId: run.id }
+      : {
+          actorType: actor.principalType === "HumanUser" ? "human" : "system",
+          userId: actor.principalType === "HumanUser" ? actor.principalId : undefined,
+          source: "a2a",
+          orgId: actor.organizationId,
+          platformRole: actor.platformRole,
+          runId: run.id,
+        };
     await auditRow("objects_save", "allowed", type, {}, admission);
     const result = await withActorContext(actor, () =>
       (handler as SaveHandler)({
@@ -487,5 +508,86 @@ export function createExtensionObjectsPort(
     return { objectId: saved.objectId, type: saved.type, isNew: saved.isNew };
   }
 
+  async function save(request: Record<string, unknown>): Promise<unknown> {
+    return commitSave(await prepareSave(request));
+  }
+
+  return { read, save, prepareSave, commitSave };
+}
+
+/**
+ * Create the objects port for one call of a declared module, bound to the run.
+ * Creating it reads nothing; each call reads what it needs.
+ */
+export function createExtensionObjectsPort(
+  input: ExtensionObjectsPortInput,
+  deps: ExtensionObjectsPortDeps = {},
+): ExtensionToolObjectsPort {
+  const { read, save } = buildExtensionObjectsPort(input, deps);
   return { read, save };
+}
+
+/** The most records one `objects_save_many` call takes. */
+export const EXTENSION_OBJECTS_SAVE_MANY_MAX_ITEMS = 100;
+
+/** A write of `objects_save_many` failed after every record passed the checks. */
+export class ExtensionObjectsSaveManyWriteFailure extends Error {
+  constructor(
+    /** The record whose write failed. */
+    readonly index: number,
+    /** The records written before it, in order: they stay written. */
+    readonly saved: readonly SavedObject[],
+    /** What the single save's write threw. */
+    readonly failure: unknown,
+  ) {
+    super(`objects_save_many: the write of item ${index} failed`);
+    this.name = "ExtensionObjectsSaveManyWriteFailure";
+  }
+}
+
+/**
+ * MANY RECORDS OF ONE TYPE FOR A FLOW STEP (cinatra#5668): the single save,
+ * once per record, with nothing of its own. Every record first passes the
+ * single save's checks (`prepareSave`), in order; the first refusal refuses
+ * the call, naming the item, and nothing is written. Then each record is
+ * written by the single save's write (`commitSave`), in order, under
+ * `saveActor`, the actor the passthrough built for `objects_save`.
+ *
+ * There is no transaction across records: each write is the host save's own.
+ * A write that fails leaves the records before it written, and the failure
+ * names them. A later record with the identity of an earlier one updates it,
+ * exactly as two single saves would.
+ */
+export function createExtensionObjectsSaveMany(
+  input: ExtensionObjectsPortInput & { saveActor: PrimitiveActorContext },
+  deps: ExtensionObjectsPortDeps = {},
+): (request: { type: unknown; items: unknown }) => Promise<{ type: string; saved: SavedObject[] }> {
+  const port = buildExtensionObjectsPort(input, deps);
+  return async ({ type, items }) => {
+    if (!Array.isArray(items) || items.length < 1 || items.length > EXTENSION_OBJECTS_SAVE_MANY_MAX_ITEMS) {
+      throw new ExtensionToolRefusal(
+        `objects_save_many: \`items\` must be a list of 1 to ${EXTENSION_OBJECTS_SAVE_MANY_MAX_ITEMS} records`,
+      );
+    }
+    const prepared: PreparedSave[] = [];
+    for (let i = 0; i < items.length; i++) {
+      try {
+        prepared.push(await port.prepareSave({ type, data: items[i] }));
+      } catch (e) {
+        if (e instanceof ExtensionToolRefusal) {
+          throw new ExtensionToolRefusal(`objects_save_many: item ${i}: ${e.message}`);
+        }
+        throw e;
+      }
+    }
+    const saved: SavedObject[] = [];
+    for (let i = 0; i < prepared.length; i++) {
+      try {
+        saved.push(await port.commitSave(prepared[i]!));
+      } catch (e) {
+        throw new ExtensionObjectsSaveManyWriteFailure(i, [...saved], e);
+      }
+    }
+    return { type: prepared[0]!.type, saved };
+  };
 }

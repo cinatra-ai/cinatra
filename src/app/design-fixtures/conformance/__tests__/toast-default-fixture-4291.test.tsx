@@ -21,7 +21,7 @@ describe("the conformance harness's default toast", () => {
   it("raises an untyped toast with the default glyph and a Close", async () => {
     render(
       <>
-        <Toaster />
+        <Toaster theme="light" />
         <ToastConformanceFixture />
       </>,
     );
@@ -31,7 +31,8 @@ describe("the conformance harness's default toast", () => {
     // The library sets no data-type on an untyped toast.
     expect(root.getAttribute("data-type")).toBeNull();
     await waitFor(() => expect(root.querySelector(":scope > [data-icon]")).not.toBeNull());
-    expect(root.querySelector(":scope > [data-icon] svg")?.getAttribute("class")).toBe("text-muted-foreground");
+    expect(root.querySelector(":scope > [data-icon] svg")?.getAttribute("class")?.split(/\s+/)).toContain("text-muted-foreground");
+    expect(root.querySelector(":scope > [data-icon] svg")?.hasAttribute("data-toast-glyph")).toBe(true);
     expect(root.querySelector('button[aria-label="Close toast"]')).not.toBeNull();
   });
 

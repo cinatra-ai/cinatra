@@ -62,15 +62,6 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
   listLlmProviderSurfaces: vi.fn(() => []),
 }));
 
-const openaiConnectionMock = vi.fn(async () => null as { apiKey: string } | null);
-vi.mock("@/lib/connector-modules.server", () => ({
-  loadConnectorModule: vi.fn(async (slug: string) =>
-    slug === "openai-connector"
-      ? { getConfiguredOpenAIConnection: openaiConnectionMock }
-      : null,
-  ),
-}));
-
 vi.mock("@/lib/database", () => ({
   readDefaultLlmProviderFromDatabase: vi.fn(() => "openai"),
   readDefaultImageProviderFromDatabase: vi.fn(() => null),
@@ -144,7 +135,6 @@ beforeEach(() => {
   availability.openai = false;
   availability.gemini = false;
   availability.anthropic = false;
-  openaiConnectionMock.mockResolvedValue(null);
   delete process.env.CINATRA_TEST_LLM_PROVIDER;
   process.env.CINATRA_RUNTIME_MODE = "development";
 });
@@ -172,13 +162,12 @@ describe("resolveConfiguredLlmRuntime — the scripted bridge runtime (cinatra#2
     expect(await resolveConfiguredLlmRuntime()).toBeNull();
   });
 
+  // red-first-expect: Cannot find package '@cinatra-ai/openai-connector'
   it("LAST RESORT: a configured provider still wins over the scripted runtime", async () => {
     enableScriptedDevelopmentRuntime();
     availability.openai = true;
-    openaiConnectionMock.mockResolvedValue({ apiKey: "sk-openai" });
     expect(await resolveConfiguredLlmRuntime()).toEqual({
       provider: "openai",
-      connection: { apiKey: "sk-openai" },
       model: "openai-configured-default",
     });
   });
@@ -201,9 +190,10 @@ describe("resolveConfiguredLlmRuntime — the scripted bridge runtime (cinatra#2
     });
   });
 
+  // red-first-pin: the DEFAULT resolution (no pin) is the only arm the scripted runtime serves
   it("the DEFAULT resolution (no pin) is the only arm the scripted runtime serves", async () => {
     enableScriptedDevelopmentRuntime();
-    expect(await resolveConfiguredLlmRuntime({ openaiConnection: null })).toEqual({
+    expect(await resolveConfiguredLlmRuntime({})).toEqual({
       provider: "scripted",
       model: SCRIPTED_TEST_MODEL,
     });

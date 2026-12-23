@@ -9,6 +9,7 @@
  * Uses a REAL Ed25519 keypair + the REAL signer payload + a REAL on-disk store
  * fixture — the security-critical verification runs for real, not mocked.
  */
+// red-first-expect: listActiveRepresentationDeclarations is not a function
 import { createHash, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +17,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { ARTIFACT_UI_SDK_ABI_RANGE } from "@cinatra-ai/sdk-extensions/artifact-contract";
 import {
   buildClientBundleSignaturePayload,
   type AdmittedClientBundleTuple,
@@ -225,5 +227,75 @@ describe("admitRuntimeArtifactRenderersForStoreDir — the full admission chain"
     const outcomes = await admitRuntimeArtifactRenderersForStoreDir({ packageName: PKG, storeDir });
     expect(outcomes[0]?.ok).toBe(false);
     expect(outcomes[0]?.reason).toBe("invalid-manifest");
+  });
+
+  /** Write a package.json whose `cinatra.artifact.ui` block is `ui`. */
+  function writeUi(ui: unknown): void {
+    writeFileSync(
+      path.join(storeDir, "package.json"),
+      JSON.stringify({ name: PKG, cinatra: { kind: "artifact", artifact: { ui } } }),
+    );
+  }
+  const UI_HEAD = { abiVersion: 1, sdkAbiRange: ARTIFACT_UI_SDK_ABI_RANGE };
+
+  it("records the slot's manifest-declared representations on the activation (cinatra#5076)", async () => {
+    const t = tuple();
+    const integrity = sha512Sri(BUNDLE_BYTES);
+    writeManifest({ tuple: t, integrity, signature: signBundle(t, integrity) });
+    writeUi({
+      ...UI_HEAD,
+      renderers: {
+        detail: { entry: "./detail.tsx", propsApiVersion: 1, representations: ["application/vnd.zz-made-up+json"] },
+        preview: { entry: "./preview.tsx", propsApiVersion: 1, representations: ["application/vnd.zz-other"] },
+      },
+    });
+
+    const outcomes = await admitRuntimeArtifactRenderersForStoreDir({ packageName: PKG, storeDir });
+    expect(outcomes[0]?.ok).toBe(true);
+    // Only the ADMITTED slot's declaration is recorded.
+    expect(runtimeAssetRegistry.listActiveRepresentationDeclarations()).toEqual([
+      { packageName: PKG, slot: "detail", representations: ["application/vnd.zz-made-up+json"] },
+    ]);
+
+    runtimeAssetRegistry.retireByPackage(PKG);
+    expect(runtimeAssetRegistry.listActiveRepresentationDeclarations()).toEqual([]);
+  });
+
+  it("a malformed declaration binds NOTHING (the canonical parser drops the whole ui block, never partial)", async () => {
+    const t = tuple();
+    const integrity = sha512Sri(BUNDLE_BYTES);
+    writeManifest({ tuple: t, integrity, signature: signBundle(t, integrity) });
+    // `[validMime, 7, ""]` is invalid for parseArtifactUi; so is the sibling slot.
+    writeUi({
+      ...UI_HEAD,
+      renderers: {
+        detail: { entry: "./detail.tsx", propsApiVersion: 1, representations: ["application/vnd.zz-made-up+json", 7, ""] },
+        preview: { entry: "./preview.tsx", propsApiVersion: 1, representations: ["application/vnd.zz-other"] },
+      },
+    });
+
+    const outcomes = await admitRuntimeArtifactRenderersForStoreDir({ packageName: PKG, storeDir });
+    // The bundle itself still admits; only its representation declaration is dropped.
+    expect(outcomes[0]?.ok).toBe(true);
+    expect(runtimeAssetRegistry.listActiveRepresentationDeclarations()).toEqual([]);
+  });
+
+  it("a ui block without the canonical head (abiVersion/sdkAbiRange) binds nothing", async () => {
+    const t = tuple();
+    const integrity = sha512Sri(BUNDLE_BYTES);
+    writeManifest({ tuple: t, integrity, signature: signBundle(t, integrity) });
+    writeUi({
+      renderers: { detail: { entry: "./detail.tsx", propsApiVersion: 1, representations: ["application/vnd.zz-made-up+json"] } },
+    });
+    await admitRuntimeArtifactRenderersForStoreDir({ packageName: PKG, storeDir });
+    expect(runtimeAssetRegistry.listActiveRepresentationDeclarations()).toEqual([]);
+  });
+
+  it("a package.json without declarations records none", async () => {
+    const t = tuple();
+    const integrity = sha512Sri(BUNDLE_BYTES);
+    writeManifest({ tuple: t, integrity, signature: signBundle(t, integrity) });
+    await admitRuntimeArtifactRenderersForStoreDir({ packageName: PKG, storeDir });
+    expect(runtimeAssetRegistry.listActiveRepresentationDeclarations()).toEqual([]);
   });
 });

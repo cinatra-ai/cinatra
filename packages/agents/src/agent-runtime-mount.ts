@@ -45,3 +45,10 @@ export function resolveAgentRuntimeMountDir(): string {
 export function resolveDevExtensionSourceRoot(): string {
   return path.join(process.cwd(), "extensions");
 }
+
+// cinatra#5586 — has the flow runtime mounted an agent after a reload? The one
+// reading every install road uses lives in wayflow-preflight.ts; it is named
+// here so server code outside the package reaches it through this existing
+// entry rather than the package barrel. This adds no second copy: it is the
+// same module.
+export { agentRuntimeNotLoaded } from "./wayflow-preflight";

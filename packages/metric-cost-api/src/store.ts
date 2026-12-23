@@ -141,8 +141,6 @@ function sanitizeDays(days: number): number {
   return ALLOWED_DAYS.includes(days) ? days : 30;
 }
 
-const ALLOWED_PROVIDERS = ["openai", "anthropic", "gemini", "apollo"];
-
 /**
  * The CURRENT calendar month, stated ONCE (cinatra#2669).
  *
@@ -460,7 +458,9 @@ export async function readCostTimeseriesForChart({
 }
 
 export async function readRecentEvents({ limit, provider }: { limit: number; provider?: string }) {
-  const safeProvider = provider && ALLOWED_PROVIDERS.includes(provider) ? provider : undefined;
+  // Any provider id filters: usage rows come from every installed connector, so
+  // core keeps no list of provider ids. The value is a bound query parameter.
+  const safeProvider = provider ? provider : undefined;
   const rows = await db.execute(
     safeProvider
       ? sql`

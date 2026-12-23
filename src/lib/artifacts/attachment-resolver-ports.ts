@@ -3,8 +3,8 @@ import type {
   LlmAttachmentRef,
 } from "@cinatra-ai/llm";
 import { uploadFile } from "@cinatra-ai/llm";
-// Dependency-free capability leaf (real in tests, no mock) — the same
-// ingestible-mime → extension authority the matcher uses (cinatra#1891
+// The attachment decision module (real in tests, no mock) — the same
+// mime → file-name extension helpers the matcher uses (cinatra#1891
 // DEFECT-3 boundary defense).
 import {
   extensionForIngestibleMime,
@@ -79,7 +79,7 @@ export function buildAttachmentResolverPorts(input: {
       }
       // 2) Enforce the AUTHORITATIVE maxBytes BEFORE opening the blob
       // (caller-supplied ref.size is decorative and not trusted on its own).
-      // The capability.maxBytes is per-provider (32 MB / 100 MB).
+      // capability.maxBytes is per provider (the limit its adapter states).
       if (resolved.sizeBytes > capability.maxBytes) {
         throw new Error(
           `artifact ${resolved.sizeBytes} bytes exceeds the ${capability.maxBytes}-byte limit for ${provider}`,
@@ -123,9 +123,8 @@ export function buildAttachmentResolverPorts(input: {
       // proven equal above, but using `resolved.mime` makes the data flow
       // explicit and survives future relaxations).
       //
-      // cinatra#1891 DEFECT-3 boundary defense: providers (OpenAI's `input_file`
-      // path especially) derive the file FORMAT from the filename's TRAILING
-      // extension — an extensionless name is rejected, and an extension for a
+      // cinatra#1891 DEFECT-3 boundary defense: a provider may derive the file
+      // FORMAT from the filename's TRAILING extension — an extensionless name is rejected, and an extension for a
       // DIFFERENT mime makes the file parsed under the wrong format (a `.pdf`
       // name on text/markdown bytes → PDF parsing of markdown). The caller
       // SHOULD pass a well-formed `ref.filename`, but the fallbacks
@@ -133,8 +132,9 @@ export function buildAttachmentResolverPorts(input: {
       // pass a filename whose extension disagrees with the AUTHORITATIVE mime.
       // When the authoritative mime IS ingestible yet the chosen name's
       // extension does not MATCH it, append the mime-derived extension so the
-      // trailing extension always matches the bytes. Unknown/non-ingestible
-      // mimes are left untouched (the capability decision already gates them).
+      // trailing extension always matches the bytes. Mimes the extension table
+      // does not know are left untouched (the attachment decision, by the
+      // rules the provider's adapter states, already gates what is uploaded).
       const baseFilename = ref.filename ?? ref.title ?? ref.artifactId;
       const mimeExt = extensionForIngestibleMime(resolved.mime);
       const uploadFilename =

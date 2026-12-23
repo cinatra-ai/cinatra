@@ -128,12 +128,13 @@ export function connectorBrandIcon(slug: string): ReactNode | null {
  * The `/connectors` grid icon for a slug: the mapped brand mark, else a neutral
  * connector plug so a newly-added connector still reads AS a connector until its
  * mark is mapped. (The marketplace card uses `connectorBrandIcon` instead — it
- * has its own emblem tail.)
+ * has its own emblem tail.) The plug carries no colour of its own: it inks
+ * the tile's navy, which stays legible on the white logo tile in both palettes.
  */
 export function iconForSlug(slug: string): ReactNode {
   return (
     connectorBrandIcon(slug) ?? (
-      <PlugZap className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
+      <PlugZap className="h-5 w-5" aria-hidden="true" />
     )
   );
 }

@@ -5,6 +5,9 @@
 //   - registryUrl in priority: env > identity.registryUrl > default
 //   - throws InstanceNamespaceNotConfiguredError when readIdentity()→null AND no env override
 
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   loadVerdaccioConfigAsync,
@@ -98,6 +101,101 @@ describe("loadVerdaccioConfigAsync registryUrl resolution", () => {
     const readIdentity = () => ({ ...SAMPLE_IDENTITY, registryUrl: "https://example.invalid" });
     const config = await loadVerdaccioConfigAsync(readIdentity, decryptTokenStub);
     expect(config.registryUrl).toBe("http://127.0.0.1:4873");
+  });
+});
+
+// cinatra#6177 — the registry address is set in the environment, and setup stored
+// a credential together with the address it was made on.
+describe("loadVerdaccioConfigAsync with the address in the environment", () => {
+  const ADDRESS = "http://127.0.0.1:4873";
+  const stored = (registryUrl?: string) => () => ({ ...SAMPLE_IDENTITY, registryUrl });
+  const originalHome = process.env.HOME;
+  let home: string;
+
+  beforeEach(() => {
+    // The loader reads ~/.npmrc; the developer's own file must not decide this.
+    home = mkdtempSync(join(tmpdir(), "verdaccio-config-"));
+    process.env.HOME = home;
+    process.env.CINATRA_AGENT_REGISTRY_URL = ADDRESS;
+  });
+
+  afterEach(() => {
+    if (originalHome === undefined) delete process.env.HOME;
+    else process.env.HOME = originalHome;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  // red-first-expect: expected null to be 'decrypted-token'
+  it("uses the stored credential when the environment has none, under the instance's namespace", async () => {
+    const config = await loadVerdaccioConfigAsync(stored(ADDRESS), decryptTokenStub);
+    expect(config.token).toBe("decrypted-token");
+    expect(config.registryUrl).toBe(ADDRESS);
+    expect(config.packageScope).toBe("@example-namespace");
+  });
+
+  // The stored credential belongs to the instance's namespace; a scope in the
+  // environment describes the credential in the environment.
+  it("takes the scope from where the credential comes from", async () => {
+    for (const scope of ["@example-namespace", "@chosen"]) {
+      process.env.CINATRA_AGENT_REGISTRY_SCOPE = scope;
+      delete process.env.CINATRA_AGENT_REGISTRY_TOKEN;
+      expect(await loadVerdaccioConfigAsync(stored(ADDRESS), decryptTokenStub)).toMatchObject({
+        token: "decrypted-token",
+        packageScope: "@example-namespace",
+      });
+      process.env.CINATRA_AGENT_REGISTRY_TOKEN = "env-token";
+      expect(await loadVerdaccioConfigAsync(stored(ADDRESS), decryptTokenStub)).toMatchObject({
+        token: "env-token",
+        packageScope: scope,
+      });
+    }
+  });
+
+  it("gives a malformed value in the environment a code of its own", async () => {
+    process.env.CINATRA_AGENT_REGISTRY_URL = "not an address";
+    await expect(loadVerdaccioConfigAsync(stored(ADDRESS), decryptTokenStub)).rejects.toMatchObject({
+      code: "REGISTRY_SETTINGS_UNUSABLE",
+      message: expect.stringContaining("CINATRA_AGENT_REGISTRY_URL must be an absolute"),
+    });
+  });
+
+  // red-first-expect: expected null to be 'decrypted-token'
+  it("compares addresses after normalisation and decrypts for no other address", async () => {
+    for (const same of [`${ADDRESS}/`, "HTTP://127.0.0.1:4873//", ` ${ADDRESS} `]) {
+      const config = await loadVerdaccioConfigAsync(stored(same), decryptTokenStub);
+      expect(config.token).toBe("decrypted-token");
+    }
+    for (const other of [
+      "http://127.0.0.1:4874",
+      "https://127.0.0.1:4873",
+      "http://localhost:4873",
+      "http://127.0.0.1:4873/other",
+      "https://registry.cinatra.ai",
+      "not an address",
+      "",
+      undefined,
+    ]) {
+      const decrypt = vi.fn(decryptTokenStub);
+      const config = await loadVerdaccioConfigAsync(stored(other), decrypt);
+      expect(config).toMatchObject({ token: null, registryUrl: ADDRESS, packageScope: "@cinatra-ai" });
+      expect(decrypt).not.toHaveBeenCalled();
+    }
+  });
+
+  // red-first-expect: expected null to be 'decrypted-token'
+  it("prefers the environment token, then ~/.npmrc, then the stored credential", async () => {
+    const decrypt = vi.fn(decryptTokenStub);
+    expect((await loadVerdaccioConfigAsync(stored(ADDRESS), decrypt)).token).toBe("decrypted-token");
+    decrypt.mockClear();
+
+    writeFileSync(join(home, ".npmrc"), "//127.0.0.1:4873/:_authToken=npmrc-token\n");
+    const fromNpmrc = await loadVerdaccioConfigAsync(stored(ADDRESS), decrypt);
+    expect(fromNpmrc).toMatchObject({ token: "npmrc-token", packageScope: "@cinatra-ai" });
+
+    process.env.CINATRA_AGENT_REGISTRY_TOKEN = "env-token";
+    const fromEnv = await loadVerdaccioConfigAsync(stored(ADDRESS), decrypt);
+    expect(fromEnv).toMatchObject({ token: "env-token", packageScope: "@cinatra-ai" });
+    expect(decrypt).not.toHaveBeenCalled();
   });
 });
 

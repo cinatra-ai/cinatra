@@ -31,6 +31,10 @@ import {
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import {
+  findSkillDeliveryTransportDeclaration,
+  type SkillDeliveryTransportDeclaration,
+} from "@cinatra-ai/agents/llm-provider-policy";
 
 // Structural guard: a capability impl is `unknown` by contract. Members are
 // all-optional by design — consumers optional-chain what they use.
@@ -279,4 +283,17 @@ export function getLlmSkillDeliveryAdapterSurface(
     );
   }
   return claimants[0].impl as LlmSkillDeliveryAdapterSurface;
+}
+
+/**
+ * What the provider's ACTIVE connectors declare as its skill delivery transport
+ * (`skillDeliveryTransport` in the `cinatra.llmProvider` block, cinatra#5112),
+ * three ways: `declared` (exactly one active package declares the provider and
+ * a transport), `none` (no transport declared: core's map decides, as before
+ * the key existed), or `refused` (a block carrying the key was refused, or
+ * several active packages declare the provider and one declares a transport).
+ * A refused declaration is never reported as `none`, so delivery fails closed.
+ */
+export function declaredSkillDeliveryTransport(providerId: string): SkillDeliveryTransportDeclaration {
+  return findSkillDeliveryTransportDeclaration(providerId);
 }

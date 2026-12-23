@@ -192,6 +192,10 @@ function emptyIsland(scheme: IslandColorScheme | null) {
       className={islandEmptyClassName(scheme)}
       data-conformance-id="review-target-island-empty"
       data-island-color-scheme={scheme ?? undefined}
+      // The pack blocks of the design package match a nested frame by its
+      // own `data-mode` (cinatra#4728), so the island paints the document's
+      // pack in the host's mode; the palette class stays for the `dark:` variant.
+      data-mode={scheme ?? undefined}
       style={scheme ? { colorScheme: scheme } : undefined}
     >
     </div>
@@ -448,6 +452,10 @@ export default async function ReviewTargetIslandPage({ searchParams }: PageProps
       data-review-reading={decided ? "decided" : "pending"}
       data-target-count={drawn.length}
       data-island-color-scheme={scheme ?? undefined}
+      // The pack blocks of the design package match a nested frame by its
+      // own `data-mode` (cinatra#4728), so the island paints the document's
+      // pack in the host's mode; the palette class stays for the `dark:` variant.
+      data-mode={scheme ?? undefined}
       style={scheme ? { colorScheme: scheme } : undefined}
     >
       {/* The document's own ground, which a wrapper cannot reach: the frame's

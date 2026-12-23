@@ -23,7 +23,7 @@ afterEach(() => {
 });
 
 function mountToast() {
-  render(<><Toaster richColors /><ToastConformanceFixture /></>);
+  render(<><Toaster theme="light" /><ToastConformanceFixture /></>);
   fireEvent.click(screen.getByRole("button", { name: "Show conformance toast" }));
 }
 

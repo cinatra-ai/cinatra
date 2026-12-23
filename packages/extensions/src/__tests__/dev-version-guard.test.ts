@@ -57,7 +57,7 @@ const uploadedLocal: ExtensionSource = {
   contentDigest: DIGEST,
 };
 const uploadedGithub: ExtensionSource = {
-  type: "github",
+  type: "git", host: "git.example.test",
   repo: "owner/repo",
   ref: "v1",
   resolvedSha: "deadbee",
@@ -124,7 +124,7 @@ describe("recordDevExtensionVersion provenance guard (cinatra#3788)", () => {
     expect(out.updated).toBe(0);
     expect(out.skipped[0]).toMatchObject({
       id: "ext-gh",
-      sourceType: "github",
+      sourceType: "git",
       hasContentDigest: true,
     });
   });
@@ -161,7 +161,7 @@ describe("recordDevExtensionVersion provenance guard (cinatra#3788)", () => {
     setRows([
       row({
         id: "ext-gh-tree",
-        source: { type: "github", repo: "owner/repo", ref: "main", resolvedSha: "0ldsha0" },
+        source: { type: "git", host: "git.example.test", repo: "owner/repo", ref: "main", resolvedSha: "0ldsha0" },
       }),
     ]);
     const out = await record();

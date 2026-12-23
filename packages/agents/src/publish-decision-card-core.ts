@@ -133,7 +133,7 @@ async function cardStateForRun(
   switch (decision.status) {
     case "parked": {
       // Only a HELD run is parked at this gate: pending_approval, or running when a hold wrote its row but not its move
-      // (the statuses the expiry sweep holds). An ended run, and a retried run back in pending_input or queued, is parked
+      // (the statuses the publish-decision sweep treats as held). An ended run, and a retried run back in pending_input or queued, is parked
       // at no gate: its row closes as run_ended (at the retry's reset, or the sweep), and until then the read already
       // answers what that close will: no card. Nothing is written by this read.
       if (run.status !== "pending_approval" && run.status !== "running") return PUBLISH_DECISION_CARD_NONE;

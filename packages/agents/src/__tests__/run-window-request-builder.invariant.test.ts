@@ -12,9 +12,10 @@
  * WHAT THE THREE MODULES ARE.
  *   - `src/lib/assistant-runtime/cinatra-assistant-config.ts` —
  *     `buildCinatraAssistantRuntimeConfig()` is the builder at the network
- *     boundary: it is what fixes the turn's tool surface and capability set,
- *     and BOTH roads call it. It takes no parameters, so no caller can hand it
- *     a narrower world.
+ *     boundary: it is what fixes the turn's tool surface and capability set.
+ *     BOTH roads reach it through its one seam,
+ *     `getCinatraAssistantRuntimeConfig()` (cinatra#1927). Neither takes a
+ *     parameter, so no caller can hand them a narrower world.
  *   - `src/lib/lifecycle/run-window-turn.ts` — the one server road a prompt
  *     window's turn takes, which calls that builder and `runAssistantTurn`
  *     exactly as the chat road does.
@@ -36,6 +37,8 @@ const REPO_ROOT = path.resolve(__dirname, "../../../..");
 /** THE ONE BUILDER at the network boundary, named once. */
 const BUILDER_NAME = "buildCinatraAssistantRuntimeConfig";
 const BUILDER_MODULE = "src/lib/assistant-runtime/cinatra-assistant-config.ts";
+/** The one seam every road obtains the builder's result through (cinatra#1927). */
+const SEAM_NAME = "getCinatraAssistantRuntimeConfig";
 /** THE ONE SERVER ROAD a prompt window's turn takes. */
 const WINDOW_TURN_MODULE = "src/lib/lifecycle/run-window-turn.ts";
 /** THE ONE CLIENT BRIDGE the windows reach it through. */
@@ -153,24 +156,28 @@ function productFiles(roots: string[]): string[] {
 
 describe("E2 — one request builder, carrying no narrowing parameter", () => {
   it("the builder takes no parameters at all", () => {
-    const params = parameterListOf(read(BUILDER_MODULE), BUILDER_NAME).trim();
-    expect(
-      params,
-      `${BUILDER_NAME} must take no parameter — a parameter here is how one ` +
-        `caller gets a smaller world than another (cinatra#3487).`,
-    ).toBe("");
+    for (const fn of [BUILDER_NAME, SEAM_NAME]) {
+      const params = parameterListOf(read(BUILDER_MODULE), fn).trim();
+      expect(
+        params,
+        `${fn} must take no parameter — a parameter here is how one ` +
+          `caller gets a smaller world than another (cinatra#3487).`,
+      ).toBe("");
+    }
   });
 
   it("every call site calls it with no argument", () => {
     const offenders: string[] = [];
     for (const file of productFiles(["src", "packages"])) {
       const text = readFileSync(file, "utf8");
-      if (!text.includes(`${BUILDER_NAME}(`)) continue;
-      const rel = path.relative(REPO_ROOT, file).split(path.sep).join("/");
-      const calls = text.match(new RegExp(`${BUILDER_NAME}\\(([^)]*)\\)`, "g")) ?? [];
-      for (const call of calls) {
-        const arg = call.slice(BUILDER_NAME.length + 1, -1).trim();
-        if (arg !== "") offenders.push(`${rel}: ${call}`);
+      for (const fn of [BUILDER_NAME, SEAM_NAME]) {
+        if (!text.includes(`${fn}(`)) continue;
+        const rel = path.relative(REPO_ROOT, file).split(path.sep).join("/");
+        const calls = text.match(new RegExp(`${fn}\\(([^)]*)\\)`, "g")) ?? [];
+        for (const call of calls) {
+          const arg = call.slice(fn.length + 1, -1).trim();
+          if (arg !== "") offenders.push(`${rel}: ${call}`);
+        }
       }
     }
     expect(offenders, offenders.join("\n")).toEqual([]);
@@ -179,8 +186,8 @@ describe("E2 — one request builder, carrying no narrowing parameter", () => {
   it("the chat composer's road and the window's road call the same builder", () => {
     const chat = read(CHAT_RUNNER_MODULE);
     const window_ = read(WINDOW_TURN_MODULE);
-    expect(chat).toContain(`runAssistantTurn(${BUILDER_NAME}()`);
-    expect(window_).toContain(`runAssistantTurn(${BUILDER_NAME}()`);
+    expect(chat).toContain(`runAssistantTurn(await ${SEAM_NAME}()`);
+    expect(window_).toContain(`runAssistantTurn(await ${SEAM_NAME}()`);
   });
 
   it("the window turn's input carries no allowlist, filter or mode field", () => {

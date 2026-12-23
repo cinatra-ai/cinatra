@@ -59,7 +59,9 @@ export const isGroupedSetupFormField: FieldRendererCondition = (_fieldName, sche
 // ---------------------------------------------------------------------------
 
 export function GroupedSetupFormRenderer(props: FieldRendererProps) {
-  const { schema, value, onChange, disabled, context, aiSuggestions } = props;
+  const { schema, value, onChange, disabled, context, aiSuggestions, mode } = props;
+  // An answered form is read, not sent (cinatra#5988).
+  const reading = mode === "view";
 
   const properties = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
   const required = ((schema.required ?? []) as string[]);
@@ -224,7 +226,7 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps) {
                           (fieldState.error?.message as string | undefined) ??
                           null
                         }
-                        mode="edit"
+                        mode={reading ? "view" : "edit"}
                         hideSubmit={true}
                         registerFlush={makeRegisterFlush(fieldName)}
                       />
@@ -237,13 +239,17 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps) {
             {submitError && (
               <p className="text-xs text-destructive">{submitError}</p>
             )}
-            <Separator />
-            <div className="flex justify-end">
-              <Button type="submit" disabled={disabled || submitting} className="gap-1.5">
-                {submitting ? "Starting…" : "Save & start run"}
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Button>
-            </div>
+            {reading ? null : (
+              <>
+                <Separator />
+                <div className="flex justify-end">
+                  <Button type="submit" disabled={disabled || submitting} className="gap-1.5">
+                    {submitting ? "Starting…" : "Save & start run"}
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </>
+            )}
         </div>
       </form>
     </Form>

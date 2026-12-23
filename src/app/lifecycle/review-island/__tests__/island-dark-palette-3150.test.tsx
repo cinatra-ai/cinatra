@@ -41,7 +41,15 @@ const loadedJsonDetail = await loadArtifactRenderer({
 if (!loadedJsonDetail.ok) throw new Error(`the JSON display did not load: ${loadedJsonDetail.failureClass}`);
 const JsonArtifactDetail = loadedJsonDetail.Component as FunctionComponent<ArtifactRendererProps>;
 
-const GLOBALS_CSS = readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const GLOBALS_CSS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(join(process.cwd(), rel), "utf8"))
+  .join("\n");
 
 type Decls = Map<string, string>;
 
@@ -77,7 +85,9 @@ const RULES = topLevelRules(GLOBALS_CSS);
 function paletteBlock(selector: string): Decls {
   const out: Decls = new Map();
   for (const rule of RULES) {
-    if (rule.selector !== selector) continue;
+    // A pack block lists its selectors (cinatra#4728): the retro blocks keep
+    // `.cinatra` and `.dark` as one part of the list.
+    if (!rule.selector.split(",").map((part) => part.trim()).includes(selector)) continue;
     for (const part of rule.body.split(";")) {
       const m = /^\s*(--[A-Za-z0-9-]+)\s*:\s*([\s\S]+)$/.exec(part);
       if (m) out.set(m[1]!, m[2]!.replace(/\s+/g, " ").trim());

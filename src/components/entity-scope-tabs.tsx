@@ -20,7 +20,8 @@
  * tablist rule does not stack with the header rule (design-system §Dividers).
  */
 import Link from "next/link";
-import { Tabs, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsTrigger } from "@/components/ui/tabs";
 
 export type EntityScopeTab =
   | "dashboards"

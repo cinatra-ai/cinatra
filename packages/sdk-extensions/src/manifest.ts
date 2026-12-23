@@ -226,6 +226,31 @@ export type CinatraManifest = {
   providesExternalMcpToolbox?: boolean;
 
   /**
+   * CONNECTOR ONLY, with the three fields below (cinatra#5317): what the host needs
+   * to know about this connector's tools and its connection. A value of the wrong
+   * form is refused at install; a package of another kind is not read for them.
+   *
+   * The starts of the names of the tools this connector owns, such as
+   * `["example_"]`: lower case, with a trailing underscore, because the host
+   * compares with "starts with". `[]` says the connector has no tools of its own;
+   * leaving the field out says nothing.
+   */
+  mcpPrimitivePrefixes?: string[];
+  /**
+   * The FULL PACKAGE NAME of the connector whose connection this one uses, for a
+   * connector that holds no connection of its own. It names another package.
+   */
+  consumesConnectionFrom?: string;
+  /** `true`: the setup configures an OAuth client and connects no account. */
+  connectionConfigurationOnly?: boolean;
+  /**
+   * The keys under which the host stores this connector's connections, such as
+   * `["exampleMail"]`: unique non-empty strings (ABI 2.12.0, cinatra#5317). A host
+   * of this ABI checks the value at install; it does not read it yet.
+   */
+  connectionKeys?: string[];
+
+  /**
    * Manifest-declared env-override layer (cinatra#982): a map from a
    * process-environment variable NAME the host process reads to the
    * settings/secrets KEY it overrides — e.g.

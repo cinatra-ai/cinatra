@@ -392,25 +392,38 @@ export type LlmUsageData = {
 };
 
 /**
- * The transport a skill's instructions reached the model through. Each mode
- * differs in whether a per-skill INVOCATION signal is observable at our
- * boundary (S10 efficacy loop, cinatra#1368):
+ * The transport a skill's instructions reached the model through. Members are
+ * named by TRANSPORT, not by vendor, so any provider adapter (in core or in an
+ * extension) can report the transport it actually used. Each mode differs in
+ * whether a per-skill INVOCATION signal is observable at our boundary (S10
+ * efficacy loop, cinatra#1368):
  *
- * - `"openai_shell"`      — native `type:"shell"` tool; the model reads a named
- *   `/skills/<slug>/SKILL.md`, so a read IS an attributable invocation signal.
- * - `"gemini_inline"`     — skill body inlined into the system prompt; no
+ * - `"hosted_shell"`         — a hosted shell tool; the model reads a named
+ *   mounted `/skills/<slug>/SKILL.md`, so a read IS an attributable invocation
+ *   signal.
+ * - `"system_prompt_inline"` — skill body inlined into the system prompt; no
  *   per-skill signal → NON-attributable.
- * - `"anthropic_container"` — pre-synced Custom Skills applied automatically
- *   inside the code-execution container; no per-skill read at our boundary →
- *   NON-attributable.
- * - `"personal_inline"`   — a personal-delta SKILL.md injected as
+ * - `"provider_container"`   — pre-synced skills applied automatically inside
+ *   the provider's code-execution container; no per-skill read at our
+ *   boundary → NON-attributable.
+ * - `"personal_inline"`      — a personal-delta SKILL.md injected as
  *   system-prompt content (all providers); no per-skill signal → NON-attributable.
+ *
+ * The three vendor-named members below are the legacy names of the first three
+ * transports (SDK ABI 2.7.0, cinatra#5111). The host still accepts them and
+ * reads them as their transport name; new adapters report the transport names.
  */
 export type SkillDeliveryMode =
+  | "hosted_shell"
+  | "system_prompt_inline"
+  | "provider_container"
+  | "personal_inline"
+  /** @deprecated legacy name; use `"hosted_shell"`; removed with the next major version (cinatra#5128) */
   | "openai_shell"
+  /** @deprecated legacy name; use `"system_prompt_inline"`; removed with the next major version (cinatra#5128) */
   | "gemini_inline"
-  | "anthropic_container"
-  | "personal_inline";
+  /** @deprecated legacy name; use `"provider_container"`; removed with the next major version (cinatra#5128) */
+  | "anthropic_container";
 
 /**
  * One skill made available to the model on a single LLM call, carrying its
@@ -999,6 +1012,93 @@ export type LlmImageResponse = {
   usage?: LlmImageUsage;
 };
 
+/**
+ * The media input a provider accepts, stated by the provider's own adapter
+ * (cinatra#5113). Plain data: a provider author fills it from the provider's
+ * documentation, with no knowledge of the host's internals.
+ *
+ * The host's media input road reads this member and holds no list of its own:
+ * an adapter that states nothing accepts no media type and reads no URL itself.
+ * The statement is valid as a whole or refused as a whole: an entry that is not
+ * of the form below refuses the whole member, and the host then treats it as
+ * stating nothing.
+ *
+ * Two ways a media item can reach the provider, one field each. What each field
+ * says is what the host does:
+ *
+ * - `mimeTypes` — BY FILE. The media types the provider accepts as a file: the
+ *   host fetches the bytes, uploads them with `uploadFile` and asks
+ *   `generateFromMediaFile` with one of these types. Each entry is a bare media
+ *   type (`type/subtype`, lowercase, no parameters), for example `"audio/mpeg"`
+ *   or `"video/mp4"`. A media item of any other type is refused before upload.
+ * - `urlHosts` — BY URL. The host names whose URLs the provider reads itself:
+ *   the host does not fetch such a URL and hands it to `generate` as is. Each
+ *   entry is one EXACT host name, lowercase, without scheme, port, path or
+ *   wildcard (`"media.example.com"`); list every spelling the provider reads
+ *   (`"www.media.example.com"` is a separate entry). The host compares a URL's
+ *   host name with these entries exactly; a sub-domain that is not listed does
+ *   not match. Absent or empty ⇒ the provider reads no URL itself.
+ */
+export type LlmMediaInputSurface = {
+  readonly mimeTypes: readonly string[];
+  readonly urlHosts?: readonly string[];
+};
+
+/**
+ * One rule of a provider's attachment input (cinatra#5113): for the models it
+ * names, which files a chat or agent attachment may hand to the provider as
+ * the provider's own file reference, how large one may be, and what the host
+ * passes on. Plain data: a provider author fills it from the provider's
+ * documentation, with no knowledge of the host's internals.
+ *
+ * - `modelPrefixes` — the model ids the rule covers: a model id matches when it
+ *   starts with one of these entries, ignoring the case of the letters A-Z.
+ *   Each entry is non-empty and written in lowercase (`"gpt-5"`, `"claude"`).
+ * - `mimeTypes` — the media types accepted. An entry is either one exact
+ *   media type (`type/subtype`, lowercase, no parameters, for example
+ *   `"application/pdf"`) or a whole family, written as the type with its
+ *   slash and nothing after it (`"image/"` accepts every `image/...` type).
+ *   The host compares an attachment's type, lowercased, with these entries.
+ * - `maxBytes` — the largest size of one attachment, in bytes (a positive
+ *   whole number). A larger attachment is not handed to the provider.
+ * - `nativeKind` — the name the host hands back to this adapter on each
+ *   resolved attachment (`AdapterAttachmentPart.nativeKind`), so the adapter
+ *   knows how to put the file into its request. The host does not interpret
+ *   it; it is the adapter's own label (non-empty).
+ * - `cacheTtlMs` — how long, in milliseconds, the host may reuse an uploaded
+ *   file's reference before it uploads the file again (a whole number, 0 or
+ *   more).
+ * - `providerFileIdIsUrl` — `true` when the provider's file reference is a
+ *   URL (`scheme://...`); the host then treats a stored reference that is not
+ *   a URL as stale and uploads the file again. Absent ⇒ `false`.
+ *
+ * The rules are tried in order; the first rule whose `modelPrefixes` match the
+ * model decides. A model no rule matches takes no attachment as a file.
+ */
+export type LlmAttachmentRule = {
+  readonly modelPrefixes: readonly string[];
+  readonly mimeTypes: readonly string[];
+  readonly maxBytes: number;
+  readonly nativeKind: string;
+  readonly cacheTtlMs: number;
+  readonly providerFileIdIsUrl?: boolean;
+};
+
+/**
+ * The attachment input a provider accepts, stated by the provider's own
+ * adapter (cinatra#5113): its {@link LlmAttachmentRule}s. An empty list states
+ * that no model of this provider takes an attachment as a file.
+ */
+export type LlmAttachmentInputSurface = {
+  readonly rules: readonly LlmAttachmentRule[];
+};
+
+// The check lives in `./llm-provider-contract`, the SDK module the host's
+// provider registry already loads, so reading a statement adds no module to the
+// host's routes; it is re-exported here beside the types it checks.
+export { validateLlmAttachmentInput } from "./llm-provider-contract";
+export type { LlmAttachmentInputValidation } from "./llm-provider-contract";
+
 // ---------------------------------------------------------------------------
 // Provider adapter interface
 // ---------------------------------------------------------------------------
@@ -1033,6 +1133,25 @@ export interface LlmProviderAdapter {
     mimeType: string;
     logLabel?: string;
   }): Promise<LlmResponse>;
+
+  /**
+   * The media types and URL hosts this provider accepts as media input
+   * ({@link LlmMediaInputSurface}; cinatra#5113). Optional and additive: an
+   * adapter without it keeps working unchanged. Absent ⇒ media input by file is
+   * not offered through this member, and no URL is read by the provider itself.
+   * The host reads it on its media input road and holds no list of its own.
+   */
+  readonly mediaInput?: LlmMediaInputSurface;
+
+  /**
+   * The files this provider takes as chat or agent attachments, per model
+   * ({@link LlmAttachmentInputSurface}; cinatra#5113). Optional: the host holds
+   * no attachment rule of its own, so an adapter without it takes no
+   * attachment as a file. When set, the host reads it through
+   * {@link validateLlmAttachmentInput} and decides by these rules alone; a
+   * value that fails the check hands no attachment to this provider as a file.
+   */
+  readonly attachmentInput?: LlmAttachmentInputSurface;
 
   /**
    * Generate an image from a text prompt.
