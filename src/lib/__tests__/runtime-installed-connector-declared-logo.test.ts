@@ -19,17 +19,18 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   ]),
 }));
 
-// The real reader, wrapped so a test can see whether it was called.
+// The real reader, wrapped so a test can see whether it was called. This file
+// never imports it directly: it loads without the reader too, and then fails by assertion.
+const { resolveDeclaredLogoInPackage } = vi.hoisted(() => ({
+  resolveDeclaredLogoInPackage: vi.fn(),
+}));
 vi.mock("../../../scripts/extensions/lib/declared-logo.mjs", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../../scripts/extensions/lib/declared-logo.mjs")>();
-  return {
-    ...actual,
-    resolveDeclaredLogoInPackage: vi.fn(actual.resolveDeclaredLogoInPackage),
-  };
+  resolveDeclaredLogoInPackage.mockImplementation(actual.resolveDeclaredLogoInPackage);
+  return { ...actual, resolveDeclaredLogoInPackage };
 });
 
-import { resolveDeclaredLogoInPackage } from "../../../scripts/extensions/lib/declared-logo.mjs";
 import { resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import type { InstallTrustAnchor } from "@/lib/extension-package-store";
