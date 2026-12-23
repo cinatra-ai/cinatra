@@ -321,9 +321,9 @@ function PreviewPanel({ set, mode }: { set: OperatorThemeSet; mode: Mode }) {
           </span>
         </div>
         <div className="flex flex-wrap gap-2 text-xs">
-          <span className="rounded-chip bg-success px-2 py-0.5 text-success-foreground">Done</span>
+          <span className="rounded-chip bg-success/10 px-2 py-0.5 text-success dark:bg-success/20">Done</span>
           <span className="rounded-chip bg-warning px-2 py-0.5 text-warning-foreground">Needs you</span>
-          <span className="rounded-chip bg-destructive px-2 py-0.5 text-destructive-foreground">Failed</span>
+          <span className="rounded-chip bg-destructive/10 px-2 py-0.5 text-destructive dark:bg-destructive/20">Failed</span>
           <span className="rounded-chip bg-info px-2 py-0.5 text-info-foreground">Info</span>
         </div>
         <div className="rounded-control border border-line-control bg-surface-strong px-2 py-1.5 text-xs text-muted-foreground ring-2 ring-ring ring-offset-2 ring-offset-background">

@@ -54,19 +54,12 @@ describe("ConnectorBadge shared component", () => {
     expect(SRC).not.toContain("<PlugZap");
   });
 
-  it("renders the connected state as a SOLID success-variant badge wrapping PlugConnected (cinatra#1014, glyph #2356)", () => {
-    // Still `variant="success"` (the shared ui/badge.tsx primitive is
-    // vendored verbatim into 5 extension repos and stays untouched — see the
-    // #1014 describe block below), but with a `className` override that
-    // replaces the variant's default soft bg-success/10 tint with a SOLID
-    // bg-success + white text-success-foreground chip. #2356 changed the GLYPH
-    // inside the chip only; the #1014 solid treatment is unchanged.
+  it("renders the connected state as a success-variant badge wrapping PlugConnected (glyph cinatra#2356)", () => {
     expect(SRC).toMatch(/variant="success"[\s\S]*?<PlugConnected\b/);
   });
 
-  it("renders the disconnected state as a SOLID destructive-variant badge wrapping Unplug (cinatra#1014)", () => {
-    // Untouched by #2356: `Unplug` IS the disconnected mark, and the new
-    // connected glyph is derived from it.
+  it("renders the disconnected state as a destructive-variant badge wrapping Unplug", () => {
+    // `Unplug` IS the disconnected mark; the connected glyph is derived from it.
     expect(SRC).toMatch(/variant="destructive"[\s\S]*?<Unplug\b/);
   });
 
@@ -86,30 +79,27 @@ describe("ConnectorBadge shared component", () => {
     expect(SRC).toContain('aria-label="Not connected"');
   });
 
-  describe("cinatra#1014 — the badge is SOLID via a className override, not a shared-primitive edit", () => {
-    it("overrides the connected badge to a filled bg-success + white text-success-foreground chip", () => {
-      // The success tone is a tone of the application: `StatusBadge` holds it
-      // (cinatra#5902 made ui/badge.tsx the stock shadcn file).
+  describe("the badge uses the stock variant tint, with no class override (replaces cinatra#1014)", () => {
+    it("gives the connected StatusBadge no className, so the success tone renders unchanged", () => {
       const openTag = SRC.match(/<StatusBadge\s+variant="success"[\s\S]*?>/);
       expect(openTag).not.toBeNull();
-      expect(openTag![0]).toMatch(/className="[^"]*\bbg-success\b[^"]*"/);
-      expect(openTag![0]).toMatch(/className="[^"]*\btext-success-foreground\b[^"]*"/);
-      expect(openTag![0]).toMatch(/className="[^"]*\bdark:bg-success\b[^"]*"/);
+      expect(openTag![0]).not.toContain("className");
     });
 
-    it("overrides the disconnected badge to a filled bg-destructive + white text-destructive-foreground chip", () => {
+    it("gives the disconnected Badge no className, so the destructive variant renders unchanged", () => {
       const openTag = SRC.match(/<Badge\s+variant="destructive"[\s\S]*?>/);
       expect(openTag).not.toBeNull();
-      expect(openTag![0]).toMatch(/className="[^"]*\bbg-destructive\b[^"]*"/);
-      expect(openTag![0]).toMatch(/className="[^"]*\btext-destructive-foreground\b[^"]*"/);
-      expect(openTag![0]).toMatch(/className="[^"]*\bdark:bg-destructive\b[^"]*"/);
+      expect(openTag![0]).not.toContain("className");
     });
 
-    it("adds no solid variant to the badge files: the solid look is a class of this call site", () => {
-      // ui/badge.tsx is the stock shadcn file (cinatra#5902). The soft success
-      // tone is a tone of the application and lives in status-badge.tsx. #1014
-      // makes the solid look with a `className` at the connector-badge.tsx
-      // call site, so no badge file has a solid variant.
+    it("draws no solid chip at the call site", () => {
+      expect(SRC).not.toContain("text-success-foreground");
+      expect(SRC).not.toContain("text-destructive-foreground");
+    });
+
+    it("keeps the stock tint strings in the badge files, with no solid variant", () => {
+      // ui/badge.tsx is the stock shadcn file (cinatra#5902). The success
+      // tone is a tone of the application and lives in status-badge.tsx.
       expect(STATUS_BADGE_SRC).toContain(
         "bg-success/10 text-success focus-visible:ring-success/20 dark:bg-success/20 dark:focus-visible:ring-success/40 [a]:hover:bg-success/20",
       );
