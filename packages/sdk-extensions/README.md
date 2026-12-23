@@ -296,6 +296,29 @@ Key properties, per the contract module:
   separate, host-owned, dev-only shape; changing it is a dev-DX concern, not an
   SDK ABI break.
 
+## `cinatra.devServices` — the connector's development services (NOT part of the ABI)
+
+A connector MAY declare `cinatra.devServices`: the package-relative path of one
+compose file (recommended `./dev-services/compose.yml`) that starts the demo copy
+of the outside system it talks to (cinatra#5374). The demo setup
+(`make setup-demo`) reads the field from the cloned connectors, checks the file
+and runs `docker compose up -d --wait` on it, so give each service that others
+wait for a `healthcheck`. `devSetup` then connects to the running service.
+
+The path is refused when it is not a string, is absolute, leaves the package or
+does not name a `.yml` or `.yaml` file ([`src/dev-services.ts`](src/dev-services.ts)).
+The compose file ([`scripts/dev-services.mjs`](../../scripts/dev-services.mjs)):
+
+- has a top-level `name:` that no other connector uses: its compose project;
+- publishes ports on the loopback interface only (`"127.0.0.1:3999:80"`);
+- takes mounts, build contexts, env files and secrets from its own folder only,
+  and never the Docker socket;
+- does not use `include`, `extends`, `privileged`, `network_mode: host` or
+  another host namespace, `cap_add`, `devices` or `provider`.
+
+A refused file is named with its reasons and not started; the setup goes on.
+Development only: no loader, install or production deployment reads the field.
+
 ## `cinatra.envOverrides` — manifest-declared env-first settings/secrets keys
 
 An extension may declare `cinatra.envOverrides` (cinatra#982): a map from a
