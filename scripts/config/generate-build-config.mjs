@@ -20,7 +20,9 @@
 // One input is generated, not hand-kept (cinatra#5318): the committed
 // src/lib/generated/artifact-renderer-aliases.json, which
 // scripts/extensions/generate-extension-manifest.mjs writes from the extension
-// manifests (one alias per artifact renderer specifier it imports). Its entries
+// manifests: one alias per artifact renderer specifier it imports
+// (tsconfigPaths) and, since cinatra#5367, one per other extension specifier
+// its generated maps import (extensionImportPaths). Its entries
 // are merged into the manifest's tsconfigPaths without moving or changing a
 // line the manifest already holds (see withGeneratedTsconfigPaths). It is a
 // committed file, so this generator still reads no extension tree.
@@ -128,16 +130,22 @@ function aliasPackage(alias) {
  * directly before the first manifest alias that sorts after it among the
  * manifest aliases of a package the generator also writes, else directly after
  * the last such manifest alias, else directly before the last manifest entry.
+ * The file's two lists (tsconfigPaths, and the optional extensionImportPaths)
+ * are merged as one; an alias in both is refused as a duplicate.
  * Pure; exported for unit testing.
  */
 export function withGeneratedTsconfigPaths(manifest, generated) {
   if (generated === null || typeof generated !== "object" || !Array.isArray(generated.tsconfigPaths)) {
     throw new Error("the generated tsconfig paths file must be an object with a tsconfigPaths array");
   }
+  if (generated.extensionImportPaths !== undefined && !Array.isArray(generated.extensionImportPaths)) {
+    throw new Error("the generated tsconfig paths file: extensionImportPaths must be an array");
+  }
+  const generatedEntries = [...generated.tsconfigPaths, ...(generated.extensionImportPaths ?? [])];
   const hand = manifest.tsconfigPaths;
   const handTargets = new Map(hand.map((e) => [e.alias, e.target]));
   const added = [];
-  for (const entry of generated.tsconfigPaths) {
+  for (const entry of generatedEntries) {
     const handTarget = handTargets.get(entry?.alias);
     if (handTarget === undefined) {
       added.push(entry);
@@ -147,7 +155,7 @@ export function withGeneratedTsconfigPaths(manifest, generated) {
       );
     }
   }
-  const generatedPackages = new Set(generated.tsconfigPaths.map((e) => aliasPackage(e.alias)));
+  const generatedPackages = new Set(generatedEntries.map((e) => aliasPackage(e.alias)));
   const anchors = hand.flatMap((e, i) => (generatedPackages.has(aliasPackage(e.alias)) ? [i] : []));
   const before = new Map(); // manifest index -> generated entries written directly before it
   const slotOf = (alias) => {
