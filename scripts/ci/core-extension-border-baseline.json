@@ -1024,7 +1024,7 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "src/app/plugins-registry.tsx::apollo, drupal, github, gmail, youtube (switch cases)",
+      "key": "src/app/plugins-registry.tsx::github, gmail, youtube (switch cases)",
       "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
     },
     {
@@ -1526,16 +1526,6 @@
       "rule": "pack-slug-in-core",
       "key": "src/app/connectors/wordpress/page.tsx::wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector)",
       "reason": "The legacy WordPress connector page redirects by the connector's unscoped package name. It stood in core when this rule landed. cinatra#4520 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "src/app/plugins-registry.tsx::apollo-connector (@cinatra-ai/apollo-connector)",
-      "reason": "The plugins registry redirects to connector setup pages by the connectors' unscoped package names. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "src/app/plugins-registry.tsx::drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector)",
-      "reason": "The plugins registry redirects to connector setup pages by the connectors' unscoped package names. It stood in core when this rule landed. cinatra#4519 removes it."
     },
     {
       "rule": "pack-slug-in-core",
@@ -3686,11 +3676,6 @@
       "rule": "vendor-short-name-decision-in-core",
       "key": "src/app/configuration/mcp/llm-access/test/route.ts::anthropic vs provider (comparison)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
-      "key": "src/app/plugins-registry.tsx::apollo vs slug (switch case)",
-      "reason": "The plugin settings registry branches on one connector by its short name to load its settings page. cinatra#4519 removes it."
     },
     {
       "rule": "vendor-short-name-decision-in-core",
