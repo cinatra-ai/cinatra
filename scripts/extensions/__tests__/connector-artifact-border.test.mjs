@@ -425,7 +425,6 @@ describe("class 4 — a connector that requests a host port whose calls write ar
   it("U-h: loadLiveRules derives the writing ports from the SDK declaration", () => {
     const rules = loadLiveRules(REPO_ROOT);
     expect(rules.ok).toBe(true);
-    // red-first-expect: expected undefined to deeply equal [ 'objects' ]
     expect(rules.artifactWritingHostPorts).toEqual(["objects"]);
   });
 
@@ -434,7 +433,6 @@ describe("class 4 — a connector that requests a host port whose calls write ar
     for (const rel of RULE_FILES) files[rel] = readFileSync(join(REPO_ROOT, rel), "utf8");
     const contract = files["packages/sdk-extensions/src/artifact-contract.ts"];
     const without = contract.replace(/export const ARTIFACT_WRITING_HOST_PORTS\b[\s\S]*?\]\s*(?:as const)?\s*;/, "");
-    // red-first-expect: not to be
     expect(without).not.toBe(contract);
     files["packages/sdk-extensions/src/artifact-contract.ts"] = without;
     const sdkRoot = writeTree("connector-artifact-border-sdk-", files);
