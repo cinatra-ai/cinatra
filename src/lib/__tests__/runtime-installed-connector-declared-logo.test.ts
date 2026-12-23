@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,6 +19,17 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   ]),
 }));
 
+// The real reader, wrapped so a test can see whether it was called.
+vi.mock("../../../scripts/extensions/lib/declared-logo.mjs", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../../scripts/extensions/lib/declared-logo.mjs")>();
+  return {
+    ...actual,
+    resolveDeclaredLogoInPackage: vi.fn(actual.resolveDeclaredLogoInPackage),
+  };
+});
+
+import { resolveDeclaredLogoInPackage } from "../../../scripts/extensions/lib/declared-logo.mjs";
 import { resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import type { InstallTrustAnchor } from "@/lib/extension-package-store";
@@ -39,13 +50,20 @@ let root: string;
 let storeDir: string;
 
 beforeEach(() => {
+  vi.mocked(resolveDeclaredLogoInPackage).mockClear();
   root = mkdtempSync(path.join(tmpdir(), "declared-logo-"));
   storeDir = path.join(root, "package");
   mkdirSync(path.join(storeDir, "cinatra"), { recursive: true });
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+const readManifest = vi.fn(
+  async (dir: string) =>
+    JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8")) as Record<string, unknown>,
+);
+
 async function card(logo: unknown, integrityVerified = true) {
+  readManifest.mockClear();
   writeFileSync(
     path.join(storeDir, "package.json"),
     JSON.stringify({ name: PACKAGE, cinatra: { displayName: "Made Up", logo } }),
@@ -72,6 +90,7 @@ async function card(logo: unknown, integrityVerified = true) {
       } as unknown as PackageStoreRecord,
     ],
     verifyIntegrity: async () => integrityVerified,
+    readManifest,
   });
 }
 
@@ -118,5 +137,12 @@ describe("the declared logo of a connector installed at run time", () => {
 
   it("reads nothing from a package that fails the trust gate", async () => {
     expect(await card(shipLogo(CLEAN), false)).toBeNull();
+    expect(readManifest).not.toHaveBeenCalled();
+    expect(resolveDeclaredLogoInPackage).not.toHaveBeenCalled();
+
+    // The same package behind a passing gate is read, so the spies do see a read.
+    expect(await card(shipLogo(CLEAN))).not.toBeNull();
+    expect(readManifest).toHaveBeenCalledTimes(1);
+    expect(resolveDeclaredLogoInPackage).toHaveBeenCalledTimes(1);
   });
 });
