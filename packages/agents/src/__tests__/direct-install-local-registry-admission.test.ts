@@ -13,7 +13,6 @@
 // cinatra#6362 — the cases #6316 left untested; each holds before and after:
 // red-first-pin: the server actions' road checks a root that has no store payload
 // red-first-pin: an instance with no registry of its own checks nothing
-// red-first-pin: a configured private destination on that host keeps its rules
 // red-first-pin: a dependency already installed at its pin is not fetched, so not checked
 // red-first-pin: a first-party package from the instance's own registry is refused
 // red-first-pin: an integrity that cannot be read refuses
@@ -51,7 +50,11 @@ vi.mock("@/lib/deployment-registry-config", () => ({
     publicRegistryUrl: MARKETPLACE,
     privateRegistryUrl: m.privateDestination ? LOCAL : null,
     privateDestinationConfigured: m.privateDestination,
+    privateDestinationId: m.privateDestination ? "dest-acme" : null,
   }),
+}));
+vi.mock("@/lib/extension-destinations-store", () => ({
+  readDestinationCredential: async (id: string) => (id === "dest-acme" ? { id, registryUrl: LOCAL } : null),
 }));
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => ({ instanceNamespace: "acme-instance" }) }));
 vi.mock("@/lib/database", () => ({
@@ -192,9 +195,14 @@ describe("the direct agent installer and the instance's own registry (cinatra#63
     expect(m.installAgentFromPackage).not.toHaveBeenCalled();
   });
 
-  it("a configured private destination on that host keeps its rules", async () => {
+  // cinatra#6400 — the listing and the pipeline take only recorded own-scope
+  // versions from a configured private destination; the direct installer agrees.
+  it("a configured private destination on that host is checked as the own registry is", async () => {
     plan();
     m.privateDestination = true;
+    await expect(install()).rejects.toThrow(/helper-agent@1\.0\.0 from the instance's own registry .* is refused/);
+    expect(m.installAgentFromPackage).not.toHaveBeenCalled();
+    m.records.set(`${DEP}@1.0.0`, "sha512-helper-1-0-0");
     await install();
     expect(m.installAgentFromPackage).toHaveBeenCalledTimes(2);
   });
