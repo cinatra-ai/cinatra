@@ -74,6 +74,7 @@ const runStore = vi.hoisted(() => ({
 vi.mock("@cinatra-ai/agents/store", () => ({
   isRunExecutedSourceCurrent: (...args: unknown[]) => runStore.current(...(args as [])),
   readRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
+  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
   readCurrentRunStepToolPolicy: async (...args: unknown[]) => {
     if (!(await runStore.current(...(args as [])))) throw new Error("step_tool_run_source_inactive");
     return { source: "bound-source-under-test" };
@@ -245,7 +246,7 @@ describe("appointment_schedules_list — served to an agent run step through the
     expect(order.indexOf("appointment_schedules_list")).toBe(order.indexOf("connector_inventory_list") + 1);
   });
 
-  it("answers a step that declares it with the capability's rows for the run's user", async () => {
+  it("answers a run's step with the capability's rows for the run's user", async () => {
     registerCapabilityProvider(CAPABILITY, { packageName: PROVIDER_A, impl: { getSchedules } });
     runStore.assert.mockReturnValue({ kind: "declared", tools: ["appointment_schedules_list"] });
     const built = await buildRunServer();
@@ -259,9 +260,8 @@ describe("appointment_schedules_list — served to an agent run step through the
       ],
       total: 2,
     });
-    expect(runStore.assert).toHaveBeenCalledWith(
-      expect.objectContaining({ stepId: "step-1", toolName: "appointment_schedules_list" }),
-    );
+    // cinatra#6459: the step's tool list is not read when the call is prepared.
+    expect(runStore.assert).not.toHaveBeenCalled();
   });
 
   it("answers another user of a run with that user's rows only", async () => {
@@ -281,15 +281,16 @@ describe("appointment_schedules_list — served to an agent run step through the
     expect(result.structuredContent).toEqual({ items: [], total: 0 });
   });
 
-  it("refuses a step that does not declare it, without reading a provider", async () => {
+  it("serves a step whose tool list does not name it: the list is not read (cinatra#6459)", async () => {
     registerCapabilityProvider(CAPABILITY, { packageName: PROVIDER_B, impl: { getSchedules } });
     runStore.assert.mockImplementation(() => {
       throw Object.assign(new Error("step_tool_not_declared"), { code: "step_tool_not_declared" });
     });
     const built = await buildRunServer();
     const result = await built.call(runFrame("user-1"));
-    expect(result.isError).toBe(true);
-    expect(getSchedules).not.toHaveBeenCalled();
+    expect(result.isError).not.toBe(true);
+    expect(getSchedules).toHaveBeenCalledWith({ userId: "user-1" });
+    expect(runStore.assert).not.toHaveBeenCalled();
   });
 });
 

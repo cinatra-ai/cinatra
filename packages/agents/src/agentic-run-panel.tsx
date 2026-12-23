@@ -27,7 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { StartNewRunButton, RunCompletionCard } from "./run-completion-affordances";
 import { resetAgentRun } from "./run-actions";
-import { useRunWindowScreen } from "./run-window-screen-context";
+import { useRunWindowScreen, useRunWindowShown } from "./run-window-screen-context";
 import { useRunWindowConversation } from "./use-run-window-conversation";
 // THE ONE renderer of `agent_hitl_screen` (cinatra#2930, lifecycle-b W3).
 // This panel's pause screen is the drawing; the card is its identity root,
@@ -41,6 +41,7 @@ import {
   hitlFieldPresentationFor,
   selectGateSurface,
   type GateSurfaceSend,
+  type HitlFieldPresentation,
 } from "./agent-hitl-screen-card";
 import type { AgentRunMessageBody } from "./store";
 import {
@@ -101,6 +102,7 @@ import {
   createGateValidityStore,
   gateAwaitsRendererValue,
   gateCarriesPresentationHint,
+  gateDrawingHint,
   gateSubmitFailureText,
   hasUsableListPick,
   hitlRendererFieldName,
@@ -1554,7 +1556,7 @@ export function AgenticRunPanel({
       const heldByTheRule =
         (ctx.xRenderer.endsWith(":output") || hasMidRunHitlBinding(ctx.xRenderer)) &&
         !isSetupGateTaskId(ctx.reviewTaskId) &&
-        !gateCarriesPresentationHint(ctx.currentValues);
+        !gateCarriesPresentationHint(ctx);
       if (heldByTheRule && gateAwaitsRendererValue(ctx.inputSchema, answer)) {
         throw new Error("This step is waiting for a choice on its card. Choose one there, then continue.");
       }
@@ -2183,25 +2185,14 @@ export function AgenticRunPanel({
     return { entry, fieldSchema: renderSchema, context };
   })();
 
-  // Mirror the presentation hint out of currentValues so
-  // the HITL render block can choose DispatchRenderer over the registry path.
-  // Guard also rejects arrays and shape-less objects — mirrors the A2UiAdapter
-  // guard.
-  const hitlPresentationHint: PresentationHint | null = (() => {
-    if (!effectiveHitlContext) return null;
-    const cv = effectiveHitlContext.currentValues;
-    if (typeof cv !== "object" || cv === null) return null;
-    const candidate = (cv as { presentation?: unknown }).presentation;
-    if (
-      candidate !== null &&
-      typeof candidate === "object" &&
-      !Array.isArray(candidate) &&
-      typeof (candidate as { type?: unknown }).type === "string"
-    ) {
-      return candidate as PresentationHint;
-    }
-    return null;
-  })();
+  // The pause's drawing hint, so the HITL render block can choose
+  // DispatchRenderer over the registry path. Read from the pause's own road
+  // (`gateDrawingHint`, cinatra#5951), never from its current values: a run
+  // input named like the hint is an answer, not an instruction, and a question
+  // about one of the outer agent's inputs has no hint at all.
+  const hitlPresentationHint: PresentationHint | null = effectiveHitlContext
+    ? (gateDrawingHint(effectiveHitlContext) as PresentationHint | null)
+    : null;
 
   // THE LIST STEP DRAWN AS A MID-RUN GATE (cinatra#3562): the gate's renderer
   // is drawn (no presentation hint) and the gate is a list step that is not a
@@ -2575,6 +2566,21 @@ export function AgenticRunPanel({
     onSubmit: handlePromptSubmit,
     resetSignal: currentXRenderer,
   });
+
+  // §I INPUT HIERARCHY ON THE RUN PAGE (cinatra#6583). specs/app-lifecycle-cards.html
+  // §I: "Exactly one primary input is drawn per conversation, and it is the chat
+  // box. Any field a card carries is drawn subordinate to it. Where there is no
+  // chat box to be subordinate to — the run page and the review page — the
+  // card's field is the only input there is and takes the primary treatment
+  // instead. The hierarchy is between the two inputs, not a fixed look for
+  // either one." The run page now draws its chat box under this screen whenever
+  // the screen has something to manipulate, so the treatment follows the
+  // page's window, not the host: subordinate while the page draws the chat box
+  // under the card, the run card's primary treatment while it draws none.
+  const runPageChatBoxShown = useRunWindowShown();
+  const runPageFieldPresentation: HitlFieldPresentation = runPageChatBoxShown
+    ? "subordinate"
+    : hitlFieldPresentationFor("run_card");
 
   // -------------------------------------------------------------------------
   // THE SLOT (cinatra#2997) — the maintainer's reading of this card, verbatim:
@@ -3268,17 +3274,17 @@ export function AgenticRunPanel({
               blocked={gateBlocked}
               readPendingAttachments={() => pendingAttachmentsRef.current}
               onSend={sendGateSurfaceAnswer}
+              presentation={runPageFieldPresentation}
             />
           ) : hitlRendererEntry?.entry || hitlPresentationHint ? (
             <div
-              className={HITL_FIELDS_REGION_CLASS[hitlFieldPresentationFor("run_card")]}
+              className={HITL_FIELDS_REGION_CLASS[runPageFieldPresentation]}
               data-conformance-id="hitl-screen-fields"
-              // §I: the run page has no chat box for a field to be subordinate
-              // to, so this screen's field IS the primary input and keeps the
-              // treatment it already has. Declared through the card's own map
-              // rather than restated here, so the two surfaces cannot hold a
-              // different opinion about the same host.
-              data-field-presentation={hitlFieldPresentationFor("run_card")}
+              // §I: subordinate while the page draws its chat box under this
+              // screen; with no chat box the field IS the primary input and
+              // takes the run card's treatment, read off the card's own map so
+              // the two surfaces cannot hold a different opinion about it.
+              data-field-presentation={runPageFieldPresentation}
             >
               {(() => {
                 // The gate is gone (cinatra#3219). Draw the state the surface
@@ -3290,13 +3296,13 @@ export function AgenticRunPanel({
                 if (gateBlocked) {
                   return <ReviewGateBlocked reason={gateBlocked} />;
                 }
-                // Presentation-first branch. When the gate embedded a
-                // PresentationHint in currentValues.presentation, short-circuit
+                // Presentation-first branch. When the pause carries a drawing
+                // hint on its own road (`gateDrawingHint`), short-circuit
                 // through the generic DispatchRenderer instead of resolving a
                 // per-xRenderer renderer. Both branches render the same shared
                 // {approvalActionsRow} fragment.
                 if (hitlPresentationHint) {
-                  // PresentationHint is only injected by orchestrator mid-run gates,
+                  // A drawing hint is only written for a step during the run,
                   // so approvalActionsRow is always relevant here.
                   return (
                     <>
@@ -3610,8 +3616,9 @@ export function AgenticRunPanel({
           ) : (
             // Fallback: renderer not found in registry.
             <div
-              className={HITL_FIELDS_REGION_CLASS[hitlFieldPresentationFor("run_card")]}
+              className={HITL_FIELDS_REGION_CLASS[runPageFieldPresentation]}
               data-conformance-id="hitl-screen-fields"
+              data-field-presentation={runPageFieldPresentation}
             >
               <p className="text-sm text-muted-foreground">
                 Waiting for input — no renderer configured for this step.

@@ -19,6 +19,8 @@
  * coverage ratchet (allowlist.json, shrink-only) is the only escape hatch.
  */
 import { expect, request as playwrightRequest, test, type Locator, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { RUN_ELIGIBILITY_AGENT, RUN_ELIGIBILITY_CONNECTOR, RUN_ELIGIBILITY_MISSING } from "../../../../src/app/design-fixtures/conformance/agent-run-eligibility-fixture-data";
 import { HYDRATION_TIMEOUT_MS } from "../../config/hydration";
 import { TOAST_DRIVER } from "./toast-driver";
@@ -1118,9 +1120,33 @@ export function scheduleCardDriver(fixture: LifecycleScheduleCardFixture): Surfa
                 buttons: [...element.querySelectorAll('button')].map((button) => button.textContent),
               };
             });
+            // The retro pack draws the modal of the retro stylesheet. The default
+            // pack draws the stock component, so its expectation is what the stock
+            // classes of src/components/ui/alert-dialog.tsx compute to on this page.
+            const pack = await page.evaluate(() => document.documentElement.dataset.theme ?? null);
+            const expectedDrawing = pack === "retro"
+              ? { radius: "8px", padding: "24px", gap: "16px", border: "1px", titleSize: "18px", titleWeight: "600", descriptionSize: "14px" }
+              : await page.evaluate((classes) => {
+                const probe = document.createElement("div");
+                probe.className = classes.content;
+                probe.style.visibility = "hidden";
+                const probeTitle = document.createElement("div");
+                probeTitle.className = classes.title;
+                const probeDescription = document.createElement("p");
+                probeDescription.className = classes.description;
+                probe.append(probeTitle, probeDescription);
+                document.body.append(probe);
+                const style = getComputedStyle(probe);
+                const reading = {
+                  radius: style.borderRadius, padding: style.padding, gap: style.gap, border: style.borderTopWidth,
+                  titleSize: getComputedStyle(probeTitle).fontSize, titleWeight: getComputedStyle(probeTitle).fontWeight,
+                  descriptionSize: getComputedStyle(probeDescription).fontSize,
+                };
+                probe.remove();
+                return reading;
+              }, stockAlertDialogClasses());
             expect(modalDrawing).toMatchObject({
-              radius: "8px", padding: "24px", gap: "16px", border: "1px",
-              titleSize: "18px", titleWeight: "600", descriptionSize: "14px",
+              ...expectedDrawing,
               title: "Stop this recurring schedule?",
               description: "No further runs will start from it. The runs it has already started are not affected, and this run is not changed. The schedule stays here, and you will not be able to change it afterwards.",
               buttons: ["Keep schedule", "Cancel schedule"],
@@ -1136,7 +1162,24 @@ export function scheduleCardDriver(fixture: LifecycleScheduleCardFixture): Surfa
               context.fillRect(0, 0, 1, 1);
               return { top: style.top, background: Array.from(context.getImageData(0, 0, 1, 1).data) };
             });
-            expect(overlayDrawing).toEqual({ top: "64px", background: [0, 0, 0, 128] });
+            // The retro stylesheet sets the 50% dim; the default pack keeps the
+            // stock overlay's own ground, read from its class list.
+            const expectedOverlay = pack === "retro"
+              ? [0, 0, 0, 128]
+              : await page.evaluate((overlayClasses) => {
+                const probe = document.createElement("div");
+                probe.className = overlayClasses;
+                probe.style.visibility = "hidden";
+                document.body.append(probe);
+                const canvas = document.createElement("canvas");
+                canvas.width = canvas.height = 1;
+                const context = canvas.getContext("2d")!;
+                context.fillStyle = getComputedStyle(probe).backgroundColor;
+                probe.remove();
+                context.fillRect(0, 0, 1, 1);
+                return Array.from(context.getImageData(0, 0, 1, 1).data);
+              }, stockAlertDialogClasses().overlay);
+            expect(overlayDrawing).toEqual({ top: "64px", background: expectedOverlay });
             await expect(card.locator('[data-conformance-id="schedule-cancel-confirm"]')).toHaveCount(0);
             await expect(page.locator('[data-slot="alert-dialog-overlay"]')).toBeVisible();
             await dialog.getByRole("button", { name: "Keep schedule" }).click();
@@ -4564,6 +4607,26 @@ function boundSelect(
   };
 }
 
+/**
+ * The class lists of the stock AlertDialog (overlay, content, title, description), read
+ * from the component source, so the default pack's expectation follows the
+ * stock component and is never a restated number.
+ */
+function stockAlertDialogClasses(): { overlay: string; content: string; title: string; description: string } {
+  const source = readFileSync(path.join(__dirname, "../../../../src/components/ui/alert-dialog.tsx"), "utf8");
+  const classesOf = (slot: string) => {
+    const match = source.match(new RegExp(`data-slot="${slot}"[\\s\\S]*?cn\\(\\s*"([^"]+)"`));
+    if (!match) throw new Error(`src/components/ui/alert-dialog.tsx: no class list for ${slot}`);
+    return match[1];
+  };
+  return {
+    overlay: classesOf("alert-dialog-overlay"),
+    content: classesOf("alert-dialog-content"),
+    title: classesOf("alert-dialog-title"),
+    description: classesOf("alert-dialog-description"),
+  };
+}
+
 const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
   path: HARNESS_PATH,
   root: (page) =>
@@ -4608,13 +4671,18 @@ const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
         node.style[property] = value; document.body.append(node);
         const result = getComputedStyle(node)[property]; node.remove(); return result;
       };
+      // The faces belong to the pack the page opens in (packages/design/src/fonts.css):
+      // the default pack draws Geist for headings and text, the retro pack draws
+      // Archivo headings over Inter text. The expectation names the face of the
+      // page's own pack, so the default pack never expects a retro face.
+      const retro = document.documentElement.dataset.theme === "retro";
       const sections = [...body.querySelectorAll('[data-testid="help-section"]')].map((section) => {
         const heading = section.querySelector("h3")!;
         const paragraph = section.querySelector("p")!;
         const h = getComputedStyle(heading), p = getComputedStyle(paragraph);
         return { heading: { size: h.fontSize, line: h.lineHeight, weight: h.fontWeight, family: h.fontFamily.split(",")[0], color: h.color }, paragraph: { size: p.fontSize, line: p.lineHeight, family: p.fontFamily.split(",")[0], color: p.color, margin: p.margin }, gap: paragraph.getBoundingClientRect().top - heading.getBoundingClientRect().bottom };
       });
-      return { maxWidth: css.maxWidth, gap: css.rowGap, display: css.display, direction: css.flexDirection, background: css.backgroundColor, shadow: css.boxShadow, border: [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth, css.borderLeftWidth], padding: css.padding, leftDelta: rect.left - rowRect.left, belowTabs: rect.top - rowRect.bottom, width: rect.width, rowWidth: rowRect.width, sections, ink: resolve("color", "var(--ink)"), muted: resolve("color", "var(--muted-foreground)"), headingFamily: resolve("fontFamily", "var(--font-archivo)").split(",")[0], bodyFamily: resolve("fontFamily", "var(--font-inter)").split(",")[0] };
+      return { maxWidth: css.maxWidth, gap: css.rowGap, display: css.display, direction: css.flexDirection, background: css.backgroundColor, shadow: css.boxShadow, border: [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth, css.borderLeftWidth], padding: css.padding, leftDelta: rect.left - rowRect.left, belowTabs: rect.top - rowRect.bottom, width: rect.width, rowWidth: rowRect.width, sections, ink: resolve("color", "var(--ink)"), muted: resolve("color", "var(--muted-foreground)"), headingFamily: resolve("fontFamily", retro ? "var(--font-archivo)" : "var(--font-geist)").split(",")[0], bodyFamily: resolve("fontFamily", retro ? "var(--font-inter)" : "var(--font-geist)").split(",")[0] };
     });
     expect(readings.maxWidth).toBe("576px");
     expect(readings.width).toBeCloseTo(Math.min(576, readings.rowWidth), 0);

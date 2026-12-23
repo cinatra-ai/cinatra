@@ -3,6 +3,11 @@ import {
   RUN_WINDOW_OWNERSHIP_HOSTS, OWNERSHIP_INPUT, OWNERSHIP_REVIEW_ANSWER,
 } from "../../../../src/app/design-fixtures/conformance/run-window-ownership-fixture-data";
 import { assertRunWindowOwnership, readRunWindowOwnership } from "./run-window-ownership";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 // Required design-conformance-functional already discovers this spec. The
 // existing allowlisted static harness query is used, not authenticated pages.
