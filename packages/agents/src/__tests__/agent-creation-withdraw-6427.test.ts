@@ -94,6 +94,7 @@ const dbMock = vi.hoisted(() => ({
     if (key === "agent_creation") h.config = value;
   }),
   readMetadataValueFromDatabase: vi.fn((k: string, d: unknown) => h.blocked[k] ?? d),
+  writeMetadataValueToDatabase: vi.fn(),
 }));
 vi.mock("@/lib/database", () => dbMock);
 vi.mock("@/lib/better-auth-db", () => ({
