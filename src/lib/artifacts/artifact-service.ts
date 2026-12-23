@@ -280,7 +280,9 @@ function toSummary(
     // authorized frozen revision ledger (`readReviewGateRecordedPrompt`).
   };
   // The row's version (cinatra#6392), only when the one-row read hands it and
-  // it is a whole number; before the published fields, so none replaces it.
+  // it is a whole number. `version` is reserved in EVERY summary, with or
+  // without it, so a published field never supplies or replaces it: a listing
+  // never carries a `version` key, and a get carries only the row's own.
   if (typeof rowVersion === "number" && Number.isSafeInteger(rowVersion)) {
     summary.version = rowVersion;
   }
@@ -288,7 +290,7 @@ function toSummary(
   // key above and never in place of one of them.
   return Object.assign(
     summary,
-    declaredPublishedFieldsOf(rec.type, rec.data, new Set(Object.keys(summary))),
+    declaredPublishedFieldsOf(rec.type, rec.data, new Set([...Object.keys(summary), "version"])),
   );
 }
 
