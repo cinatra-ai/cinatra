@@ -734,6 +734,7 @@ export function ensureAnthropicSkillSyncMapRegistered(): void {
         anthropicSkillId: row.anthropicSkillId,
         anthropicVersion: row.anthropicVersion,
         stale: row.stale,
+        revisionId: row.revisionId,
       };
     },
   };

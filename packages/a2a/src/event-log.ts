@@ -437,20 +437,48 @@ export async function rememberWayflowGateTask(
  * gates interleave. Mirrors `getOrAddWayflowGateIndex` but on a separate list
  * (`cinatra:wayflow:renderer-gates:<runId>`); also keeps the all-gate list +
  * reverse-map current via `rememberWayflowGateTask`.
+ *
+ * cinatra#6050: a gate may be visited again, and each visit is a new task. With
+ * `gateNode` (the node the runtime signed for this pause, when it names one step
+ * of the flow) every visit keeps the place of the first one, so the gates after
+ * it keep theirs. A task already placed keeps its place in any case.
+ *
+ * A place is told by its task or by its node, whichever the host knows when it
+ * is asked, so the same task gets the same place with the node and without it,
+ * in either order (a host that checks the node's claim may answer after one
+ * that did not, or the other way round, after a restart). Each place is the
+ * first task that opened it in the list; the later tasks of a place and the
+ * node of a place are kept beside the list, for the same time as the list.
  */
 export async function getOrAddWayflowRendererGateIndex(
   runId: string,
   taskId: string,
+  gateNode?: string,
 ): Promise<number> {
   await rememberWayflowGateTask(runId, taskId);
   const key = `cinatra:wayflow:renderer-gates:${runId}`;
+  const taskKey = `cinatra:wayflow:renderer-place-of-task:${runId}:${taskId}`;
+  const nodeKey = gateNode === undefined ? null : `cinatra:wayflow:renderer-place-of-node:${runId}:${gateNode}`;
   const r = getPublisher();
   const list = (await r.lrange(key, 0, -1)) as string[];
-  const existing = list.indexOf(taskId);
-  if (existing !== -1) return existing;
-  await r.rpush(key, taskId);
+  const kept = async (at: string | null): Promise<number | null> => {
+    if (at === null) return null;
+    const read = Number.parseInt((await r.get(at)) ?? "", 10);
+    return Number.isInteger(read) && read >= 0 && read < list.length ? read : null;
+  };
+  const listed = list.indexOf(taskId);
+  const known = listed !== -1 ? listed : ((await kept(taskKey)) ?? (await kept(nodeKey)));
+  let place = known;
+  if (place === null) {
+    await r.rpush(key, taskId);
+    place = list.length; // new renderer-gate index = old list length
+  }
+  // The task and the node of this place are kept from now on: a node is kept for the place of
+  // its first task only, so a task asked for with a node that holds another place keeps its own.
+  await r.set(taskKey, String(place), "EX", GATE_SEQUENCE_TTL_S);
+  if (nodeKey !== null && (await kept(nodeKey)) === null) await r.set(nodeKey, String(place), "EX", GATE_SEQUENCE_TTL_S);
   await r.expire(key, GATE_SEQUENCE_TTL_S);
-  return list.length; // new renderer-gate index = old list length
+  return place;
 }
 
 /**

@@ -5,7 +5,7 @@
 // answers, is no answer. The surface reader reads every surface built.
 // Made-up fields.
 //
-// red-first-expect: a form with facts and a decision is drawn
+// red-first-expect: the model has no such button
 import { describe, expect, it } from "vitest";
 import { readA2UiFrame } from "../a2ui-messages";
 import { readA2UiSurface, resolveA2UiAction, type A2UiSurfaceModel, type A2UiSurfaceNode } from "../a2ui-surface-reader";
@@ -49,7 +49,7 @@ describe("read-only facts and a decision in a step's form", () => {
   // The submit as the surface reader resolves it, with the person's pick and remark.
   function press(model: A2UiSurfaceModel, picks: string[], remark: string): Action {
     const picker = nodes(model.root).find((n) => n.component === "ChoicePicker") as Any;
-    const resolved = resolveA2UiAction(model, "submit-btn", [{ path: picker.valuePath, selected: picks }], [{ path: "/values/2", value: remark }]);
+    const resolved = resolveA2UiAction(model, "submit_btn", [{ path: picker.valuePath, selected: picks }], [{ path: "/values/2", value: remark }]);
     if (!resolved.ok) throw new Error(resolved.reason);
     return resolved;
   }

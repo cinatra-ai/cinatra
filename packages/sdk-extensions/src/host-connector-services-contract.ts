@@ -1351,15 +1351,6 @@ export type ObjectTypeRegistrarProvider = {
   registerObjectTypes(): void;
 };
 
-/**
- * Idempotent object-sync registration (CRM sync adapters today) the host's
- * background repair cycles invoke before processing the projection outbox.
- */
-export const CRM_SYNC_BOOTSTRAP_CAPABILITY = "crm-sync-bootstrap";
-export type CrmSyncBootstrapProvider = {
-  ensureSyncRegistrations(): void;
-};
-
 /** Payload of a durable CRM pointer write (the twenty-pointer-repair job). */
 export type CrmPointerWritePayload = {
   type: "account" | "contact";
@@ -1612,6 +1603,15 @@ export type LlmProviderSurface = {
     /** Optional bound so a hung provider cannot stall the setup saga. */
     timeoutMs?: number;
   }): Promise<LlmNativeSkillsProbeResult>;
+  /**
+   * PRICES (ABI 2.13.0, cinatra#5329 S6). OPTIONAL: the provider's price per
+   * model, in US dollars, as of `asOf`. A model without a price shows an
+   * unknown cost. A host of this ABI does not read it yet.
+   */
+  readPricing?(): Array<{
+    model: string; inputPerMillion?: number; outputPerMillion?: number;
+    cachedInputPerMillion?: number; perImageUsd?: number; batchMultiplier?: number; asOf: string;
+  }>;
 };
 
 /**
@@ -1768,3 +1768,21 @@ export type EmailSystemProvider = {
     },
   ): Promise<EmailSendReceipt>;
 };
+
+/**
+ * The capability id a connection provider registers its setup step under
+ * (cinatra#5329 S2, cinatra#5500). The provider shape,
+ * `ConnectionServiceSetupProvider`, is declared in
+ * connection-service-setup-contract.ts; the id is defined here, beside the
+ * other host capability ids, so the host's `./internal` subpath reaches no
+ * module of its own for it.
+ */
+export const CONNECTION_SERVICE_SETUP_CAPABILITY = "connection-service-setup";
+
+/**
+ * The capability id an OAuth connector registers its sign-in client under
+ * (cinatra#5329 S3). The provider shape, `SignInClientProvider`, is declared
+ * in sign-in-client-contract.ts; the id is defined here, beside the other
+ * host capability ids.
+ */
+export const SIGN_IN_CLIENT_CAPABILITY = "sign-in-client";

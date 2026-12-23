@@ -267,6 +267,13 @@
 // entry, and every rule the base ratchets must still be known at the head (the
 // rule set is append-only, so a rename cannot reset a floor). A base ledger without the list ratchets every rule its base copy of
 // this script knows (zero-entry rules too); that copy unread fails closed.
+// A SET THAT LOST A MEMBER (cinatra#6513): an entry of a set rule (SET_ENTRY_RULES) records the names
+// of one closed set, `FILE::NAME, NAME (POSITION)`. When a member leaves the set its key changes.
+// Such a key is a shrink, not a new entry, when a base entry of the same rule, file and position is
+// gone at the head and its names are a strict superset of the new key's names. Each base entry
+// covers at most one new key, so a set split in two still grows. A set that gains a name, or a new
+// set beside one that stays, is a new entry as before. Stated limit: the key holds no line, so the
+// set read as the shrink may be another set of the same file and position (as for every key here).
 //
 // Usage:
 //   node scripts/ci/core-extension-border-gate.mjs                  # check (exit 1 on any finding outside the baseline, a stale entry or a grown ledger)
@@ -278,7 +285,12 @@ import { readFileSync, writeFileSync, readdirSync, existsSync, statSync, realpat
 import { dirname, join, relative, sep, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
-import ts from "typescript";
+import typescript from "typescript";
+// The parser is bound ONCE to a plain const. Under vitest the module runner rewrites each read of an imported
+// binding into an accessor read on its module object; read as `ts.<name>` at each of the scan's millions of node visits,
+// it more than doubled a full scan of the tree (about 22 s on node, about 49 s in vitest) and pushed the
+// test file's ledger cases past their limit. The same object is read either way; on node nothing changes.
+const ts = typescript;
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
 import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
 import { Modules } from "../audit/connector-artifact-road-gate.mjs";
@@ -5455,7 +5467,72 @@ function parseBaseLedger(text, { ref, repoRoot }) {
   return doc;
 }
 
+/** The rules whose entries record one closed set of names (cinatra#6513): the detail of an entry is
+ *  `NAME, NAME, ... (POSITION)`, with ` (occurrence N)` after it for the second same set of a file on. */
+export const SET_ENTRY_RULES = new Set([PACK_SHORT_NAME_SET_RULE, PACK_SKILL_NAME_SET_RULE]);
+
+/** The positions closedSets reads a set at. */
+const SET_POSITIONS = ["array literal", "object keys", "union type", "switch cases", "one condition"];
+const SET_DETAIL_RE = new RegExp(`^(.+) \\((${SET_POSITIONS.join("|")})\\)(?: \\(occurrence \\d+\\))?$`);
+
+/** The parts of a set entry's key `FILE::NAME, NAME (POSITION)[ (occurrence N)]`, or null for a key
+ *  of another form. */
+export function setEntryParts(key) {
+  const text = String(key);
+  const at = text.indexOf("::");
+  if (at < 0) return null;
+  const m = SET_DETAIL_RE.exec(text.slice(at + 2));
+  if (!m) return null;
+  return { file: text.slice(0, at), position: m[2], names: new Set(m[1].split(", ")) };
+}
+
+/** The set entries of `currentEntries` that are a shrink of an entry of `previousEntries`
+ *  (cinatra#6513): a current entry of a set rule whose key the previous entries lack, matched to a
+ *  previous entry of the same rule, file and position whose key the current entries lack and whose
+ *  names are a strict superset of its names. The match is one to one (a bipartite matching, so the
+ *  order of the entries does not decide it). Returns a Map from the current entry's `rule::key` to
+ *  the previous entry it shrinks. */
+export function shrunkSetEntries(previousEntries, currentEntries) {
+  const idOf = (e) => `${e.rule}::${e.key}`;
+  const setsOf = (entries, others) => {
+    const otherIds = new Set((others ?? []).map(idOf));
+    return (entries ?? [])
+      .filter((e) => SET_ENTRY_RULES.has(e.rule) && !otherIds.has(idOf(e)))
+      .map((e) => ({ entry: e, parts: setEntryParts(e.key) }))
+      .filter((s) => s.parts)
+      .sort((a, b) => idOf(a.entry).localeCompare(idOf(b.entry)));
+  };
+  const left = setsOf(previousEntries, currentEntries);
+  const fresh = setsOf(currentEntries, previousEntries);
+  const shrinks = (small, big) =>
+    small.entry.rule === big.entry.rule &&
+    small.parts.file === big.parts.file &&
+    small.parts.position === big.parts.position &&
+    small.parts.names.size < big.parts.names.size &&
+    [...small.parts.names].every((n) => big.parts.names.has(n));
+  const candidates = fresh.map((f) => left.flatMap((l, j) => (shrinks(f, l) ? [j] : [])));
+  const owner = new Array(left.length).fill(-1);
+  const assign = (i, seen) => {
+    for (const j of candidates[i]) {
+      if (seen.has(j)) continue;
+      seen.add(j);
+      if (owner[j] === -1 || assign(owner[j], seen)) {
+        owner[j] = i;
+        return true;
+      }
+    }
+    return false;
+  };
+  for (let i = 0; i < fresh.length; i += 1) assign(i, new Set());
+  const out = new Map();
+  owner.forEach((i, j) => {
+    if (i !== -1) out.set(idOf(fresh[i].entry), left[j].entry);
+  });
+  return out;
+}
+
 export function baselineGrowth(previousDoc, currentDoc) {
+  const shrunk = shrunkSetEntries(previousDoc?.entries, currentDoc?.entries);
   const previous = new Map();
   for (const e of previousDoc?.entries ?? []) previous.set(`${e.rule}::${e.key}`, e);
   // A rule the base ledger does not list yet is SEEDED in the pull request
@@ -5481,6 +5558,7 @@ export function baselineGrowth(previousDoc, currentDoc) {
     const was = previous.get(id);
     if (!was) {
       if (!ratcheted.has(e.rule)) continue;
+      if (shrunk.has(id)) continue; // a recorded set that lost a member (cinatra#6513)
       grown.push(`new entry: ${id}`);
       continue;
     }
@@ -5772,10 +5850,17 @@ function writeBaseline(repoRoot, baselinePath) {
   const { entries: domainEntries, refused } = shrinkPackShapedEntries(repoRoot, previous.entries);
   entries.push(...domainEntries);
   entries.sort((a, b) => a.rule.localeCompare(b.rule) || a.key.localeCompare(b.key));
+  // A recorded set that lost a member keeps the reason of the set it shrinks (cinatra#6513).
+  const shrunk = shrunkSetEntries(previous.entries, entries);
+  for (const e of entries) {
+    const was = shrunk.get(`${e.rule}::${e.key}`);
+    if (was && !e.reason) e.reason = was.reason;
+  }
   const doc = JSON.parse(readFileSync(baselinePath, "utf8"));
   doc.entries = entries;
   writeFileSync(baselinePath, JSON.stringify(doc, null, 2) + "\n");
-  const added = entries.filter((e) => !previous.keys.has(`${e.rule}::${e.key}`));
+  for (const [id, was] of shrunk) console.log(`[core-extension-border] a recorded set shrank: ${was.rule}::${was.key} -> ${id}`);
+  const added = entries.filter((e) => !previous.keys.has(`${e.rule}::${e.key}`) && !shrunk.has(`${e.rule}::${e.key}`));
   console.log(`[core-extension-border] baseline written (${entries.length} entries).`);
   if (refused.length) {
     console.log(`[core-extension-border] ${refused.length} growth(s) NOT written into the ledger — the ratchet only shrinks:`);

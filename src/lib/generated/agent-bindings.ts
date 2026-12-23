@@ -27,7 +27,6 @@ export type GeneratedFieldRendererBinding = {
 };
 
 export const GENERATED_FIELD_RENDERER_BINDINGS: ReadonlyArray<GeneratedFieldRendererBinding> = [
-  { id: "@cinatra-ai/blog-pipeline-agent:idea-selection", kind: "blog-idea-selection", priority: 80, midRunHitl: true, params: {"question":"Which stored blog idea should this run draft?","emptyStateMessage":"There is no blog idea left to draft: every stored idea already has a draft or is reserved by another run. This list was read when the run reached this step, and it does not change while the run waits here. Generate new ideas; the next run of this pipeline offers them."}, declaredBy: "@cinatra-ai/blog-pipeline-agent" },
   { id: "@cinatra-ai/context-selection-agent:context-selector", kind: "context-selector", priority: 90, midRunHitl: true, declaredBy: "@cinatra-ai/context-selection-agent" },
   { id: "@cinatra-ai/email-delivery-agent:output", kind: "send-confirmation", priority: 80, a2uiTranslator: "send-output", declaredBy: "@cinatra-ai/email-artifacts" },
   { id: "@cinatra-ai/email-delivery-agent:send-confirmation", kind: "send-confirmation", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
@@ -56,10 +55,7 @@ export const GENERATED_FIELD_RENDERER_BINDINGS: ReadonlyArray<GeneratedFieldRend
 // state in reduced universes).
 export const GENERATED_AGENT_ROLE_BINDINGS: Readonly<Record<string, string>> = {
   "agent-author": "@cinatra-ai/author-agent",
-  "agent-code-reviewer": "@cinatra-ai/code-reviewer-agent",
   "agent-lint-policy": "@cinatra-ai/lint-policy-agent",
-  "agent-planner": "@cinatra-ai/planner-agent",
-  "agent-security-reviewer": "@cinatra-ai/security-reviewer-agent",
   "artifact-blog-idea-summary": "@cinatra-ai/blog-idea-artifact",
   "artifact-blog-image": "@cinatra-ai/blog-image-artifact",
   "artifact-blog-post-body": "@cinatra-ai/blog-post-artifact",

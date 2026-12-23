@@ -879,10 +879,19 @@ _HOST_ROUTE_WRITTEN_URLS: Dict[str, str] = {
     "{{CINATRA_BASE_URL}}/api/auditor/apply": "auditor",
 }
 
+#: cinatra#6415: the host route with which this service records the tolerated
+#: failure of a step its agent declared optional (`_patch_api_call_step_bridge_token`).
+#: The service's own call, never a flow's: no flow step gets a bridge token on
+#: it. MUST equal the route src/app/api/agents/optional-step-failure/route.ts.
+OPTIONAL_STEP_FAILURE_PATH = "/api/agents/optional-step-failure"
+
 #: The paths of those routes, lower case, for `_resolved_path`.
 _HOST_ROUTE_PATHS = frozenset(
     url.replace("{{CINATRA_BASE_URL}}", "").lower() for url in _HOST_ROUTE_WRITTEN_URLS
-) | {_waiting_conversation.HOST_PATH}  # cinatra#5989: the service's own call, never a flow's
+) | {
+    _waiting_conversation.HOST_PATH,  # cinatra#5989: the service's own call, never a flow's
+    OPTIONAL_STEP_FAILURE_PATH,  # cinatra#6415: the service's own call, never a flow's
+}
 
 #: The written `url` of each ApiNode id of the flow text being loaded (set by
 #: `_load_flow_text` around the load only). An id whose nodes write different
@@ -1412,6 +1421,80 @@ def _install_step_declared_failure_stop(request: Dict[str, Any]) -> None:
         request["auth"] = _step_declared_failure_auth(request.get("auth"))
 
 
+def _step_proof(
+    attest_key: Optional[str],
+    ctx_id: str,
+    step_id: str,
+    attempt: str,
+    loaded: Optional[Mapping[str, str]],
+) -> Optional[Tuple[Dict[str, str], str, int]]:
+    """cinatra#3745: the signed identity of the executing step (`s2`): its
+    headers, its signature and its expiry. The material
+    `s2\n<ctx>\n<node>\n<attempt>\n<raw>\n<executed>\n<declaration>\n<expiry>`
+    carries a prefix of its own, distinct from the context pair's. None when the
+    runtime has no key, context id, step id, attempt or mount binding, or the
+    context id, the step id or the attempt holds a line break or is longer than
+    the application's verifier accepts."""
+    signed_ids = ctx_id + step_id + attempt
+    if not (
+        attest_key
+        and ctx_id
+        and step_id
+        and attempt
+        and loaded
+        and "\n" not in signed_ids
+        and "\r" not in signed_ids
+        and len(ctx_id) <= _RUN_SOURCE_PROOF_FIELD_MAX_CHARS
+        and len(step_id) <= _RUN_SOURCE_PROOF_FIELD_MAX_CHARS
+        and len(attempt) <= _RUN_SOURCE_PROOF_FIELD_MAX_CHARS
+    ):
+        return None
+    expiry = int(time.time()) + _CONTEXT_ATTESTATION_TTL_SECONDS
+    sig = hmac.new(
+        attest_key.encode("utf-8"),
+        f"s2\n{ctx_id}\n{step_id}\n{attempt}\n{loaded['sourceSha256']}\n{loaded['executedSourceSha256']}\n{loaded['declarationSourceSha256']}\n{expiry}".encode(
+            "utf-8"
+        ),
+        hashlib.sha256,
+    ).hexdigest()
+    headers = {
+        "X-Cinatra-Execution-Attempt": attempt,
+        "X-Cinatra-Raw-Source": loaded["sourceSha256"],
+        "X-Cinatra-Executed-Source": loaded["executedSourceSha256"],
+        "X-Cinatra-Declaration-Source": loaded["declarationSourceSha256"],
+        "X-Cinatra-Step-Node": step_id,
+        "X-Cinatra-Step-Attestation": f"s2:{expiry}:{sig}",
+    }
+    return headers, sig, expiry
+
+
+#: cinatra#6415: the sentence of a failure of an optional step that could not
+#: be recorded. The run stops with it (a plain RuntimeError, which no catch node names).
+_OPTIONAL_FAILURE_NOT_RECORDED = (
+    "A step that may fail without stopping the run failed, and its failure could "
+    "not be recorded; the run stops."
+)
+
+
+def _could_not_run_reason(exc: BaseException) -> Optional[Tuple[str, str]]:
+    """cinatra#6415: (code, sentence) of a call that could not run because the
+    network or the service did not answer, or None for any other error."""
+    try:
+        import httpx
+    except Exception:  # pragma: no cover
+        return None
+    if isinstance(exc, httpx.TimeoutException):
+        return ("service_timeout", "The step could not run: the service did not answer in time.")
+    if isinstance(exc, httpx.TransportError):
+        return ("network_unavailable", "The step could not run: the network or the service could not be reached.")
+    return None
+
+
+def _could_not_run_status(status: Any) -> bool:
+    """cinatra#6415: an answer that means the service could not do the call: 5xx, 408 or 429."""
+    return isinstance(status, int) and (status >= 500 or status in (408, 429))
+
+
 def _patch_api_call_step_bridge_token() -> None:
     """Inject X-Cinatra-Bridge-Token on every outbound ApiNode HTTP call.
 
@@ -1502,6 +1585,53 @@ def _patch_api_call_step_bridge_token() -> None:
         _original = _current.__wrapped__  # type: ignore[attr-defined]
     else:
         _original = _current
+
+    def _optional_scopes_of_step(step: Any) -> Optional[bool]:
+        """cinatra#6415: None when `step` is inside no wrapped optional step of the
+        executing declaration source; else whether a wrapper around it also
+        tolerates a reported failure."""
+        loaded = _WAYFLOW_EXECUTED_SOURCE.get()
+        source = loaded.get("declarationSource") if loaded is not None else None
+        step_id = getattr(step, "id", "") or ""
+        if not isinstance(source, str) or not isinstance(step_id, str) or not step_id:
+            return None
+        return _optional_scopes_in(source).get(step_id)
+
+    async def _optional_failed(step: Any, kind: str, code: str, sentence: str) -> None:
+        """cinatra#6415: a call of `step` failed with a failure of `kind`.
+
+        When the step is inside a step its agent declared optional and a wrapper
+        around it tolerates `kind` (read from the executing declaration source,
+        `_optional_scopes_in`), the failure is recorded with the host first, and
+        a call that could not run raises OPTIONAL_COULD_NOT_RUN_CLASS (a
+        reported failure is raised by the caller, as before). A failure that
+        cannot be recorded raises a plain RuntimeError, which no catch node
+        names, so the run stops. Any other step returns at once, unchanged."""
+        loaded = _WAYFLOW_EXECUTED_SOURCE.get()
+        scopes = _optional_scopes_of_step(step)
+        step_id = getattr(step, "id", "")
+        if scopes is None or (kind == "reported_failure" and not scopes):
+            return
+        ctx_id = _WAYFLOW_CONTEXT_ID.get()
+        proof = _step_proof(attest_key, ctx_id, step_id, _WAYFLOW_EXECUTION_ATTEMPT.get(), loaded)
+        if token is None or proof is None or proxy_host is None:
+            raise RuntimeError(_OPTIONAL_FAILURE_NOT_RECORDED)
+        headers = {"X-Cinatra-Bridge-Token": token, "X-Cinatra-A2A-Context-Id": ctx_id, **proof[0]}
+        try:
+            import httpx
+
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                answer = await client.post(
+                    base_url.rstrip("/") + OPTIONAL_STEP_FAILURE_PATH,
+                    json={"kind": kind, "code": code, "sentence": sentence},
+                    headers=headers,
+                )
+        except Exception:  # noqa: BLE001 — any failure to record stops the run
+            raise RuntimeError(_OPTIONAL_FAILURE_NOT_RECORDED) from None
+        if answer.status_code != 204:
+            raise RuntimeError(_OPTIONAL_FAILURE_NOT_RECORDED)
+        if kind == "could_not_run":
+            raise OptionalStepCouldNotRun(code, sentence)
 
     async def _patched(self: Any, request: Dict[str, Any]) -> Any:
         # request["headers"] may be absent when the ApiNode declares no
@@ -1622,37 +1752,10 @@ def _patch_api_call_step_bridge_token() -> None:
                 _step_id = getattr(self, "id", "") or ""
                 _loaded = _WAYFLOW_EXECUTED_SOURCE.get()
                 _attempt = _WAYFLOW_EXECUTION_ATTEMPT.get()
-                _signed_ids = _ctx_id + _step_id + _attempt
-                if (
-                    attest_key
-                    and _ctx_id
-                    and _step_id
-                    and _attempt
-                    and _loaded
-                    and "\n" not in _signed_ids
-                    and "\r" not in _signed_ids
-                    and len(_ctx_id) <= _RUN_SOURCE_PROOF_FIELD_MAX_CHARS
-                    and len(_step_id) <= _RUN_SOURCE_PROOF_FIELD_MAX_CHARS
-                    and len(_attempt) <= _RUN_SOURCE_PROOF_FIELD_MAX_CHARS
-                ):
-                    _step_expiry = (
-                        int(time.time()) + _CONTEXT_ATTESTATION_TTL_SECONDS
-                    )
-                    _step_sig = hmac.new(
-                        attest_key.encode("utf-8"),
-                        f"s2\n{_ctx_id}\n{_step_id}\n{_attempt}\n{_loaded['sourceSha256']}\n{_loaded['executedSourceSha256']}\n{_loaded['declarationSourceSha256']}\n{_step_expiry}".encode(
-                            "utf-8"
-                        ),
-                        hashlib.sha256,
-                    ).hexdigest()
-                    request["headers"]["X-Cinatra-Execution-Attempt"] = _attempt
-                    request["headers"]["X-Cinatra-Raw-Source"] = _loaded["sourceSha256"]
-                    request["headers"]["X-Cinatra-Executed-Source"] = _loaded["executedSourceSha256"]
-                    request["headers"]["X-Cinatra-Declaration-Source"] = _loaded["declarationSourceSha256"]
-                    request["headers"]["X-Cinatra-Step-Node"] = _step_id
-                    request["headers"]["X-Cinatra-Step-Attestation"] = (
-                        f"s2:{_step_expiry}:{_step_sig}"
-                    )
+                _proof = _step_proof(attest_key, _ctx_id, _step_id, _attempt, _loaded)
+                if _proof is not None:
+                    _proof_headers, _step_sig, _step_expiry = _proof
+                    request["headers"].update(_proof_headers)
                     # cinatra#3745: the publish decision of this task's visit,
                     # signed over the same values plus the decision id and this
                     # call's s2 signature (`s3`), with the s2 expiry, in headers
@@ -1716,12 +1819,40 @@ def _patch_api_call_step_bridge_token() -> None:
         # The httpx.AsyncClient.send patch reads this, so a call this patch
         # gave no bridge token gets none there either (cinatra#5686).
         _withheld_mark = _WAYFLOW_BRIDGE_TOKEN_WITHHELD.set(not _is_internal)
+        # cinatra#6415: a failure of a call inside a step its agent declared
+        # optional is handled after the token mark is reset (`_optional_failed`).
+        _declared_failure: Optional[StepDeclaredFailureError] = None
+        _not_run: Optional[Tuple[BaseException, Tuple[str, str]]] = None
         try:
             resp = await _original(self, request)
         except _StepDeclaredFailureAnswer as stop:
-            raise stop.failure from None
+            _declared_failure = stop.failure
+        except Exception as exc:  # noqa: BLE001 — only a call that could not run is read
+            reason = _could_not_run_reason(exc)
+            if reason is None:
+                raise
+            _not_run = (exc, reason)
         finally:
             _WAYFLOW_BRIDGE_TOKEN_WITHHELD.reset(_withheld_mark)
+        if _declared_failure is not None:
+            if _route == "llm-bridge":
+                await _optional_failed(
+                    self,
+                    "reported_failure",
+                    _declared_failure.step_error_code or "step_failed",
+                    _declared_failure.sentence,
+                )
+            elif _optional_scopes_of_step(self) is not None:
+                # cinatra#6415: only the bridge route in its exact form (the
+                # flow's written url, `_step_host_route`) reports a step's
+                # failure. Another call inside an optional step whose url merely
+                # ends with the bridge path is never tolerated as one: it stops
+                # with an error no catch node names.
+                raise RuntimeError(str(_declared_failure)) from None
+            raise _declared_failure from None
+        if _not_run is not None:
+            await _optional_failed(self, "could_not_run", *_not_run[1])
+            raise _not_run[0]
 
         # Actionable capability errors (engineering#417).
         #
@@ -1754,6 +1885,14 @@ def _patch_api_call_step_bridge_token() -> None:
                 isinstance(_body, dict)
                 and _body.get("code") == "CAPABILITY_UNSATISFIABLE"
             ):
+                # cinatra#6415: no model service can do the step; inside a step
+                # declared optional that is a call that could not run.
+                await _optional_failed(
+                    self,
+                    "could_not_run",
+                    "capability_unsatisfiable",
+                    "The step could not run: no connected model service can do it.",
+                )
                 _msg = _body.get("message")
                 raise RuntimeError(
                     _msg
@@ -1764,6 +1903,19 @@ def _patch_api_call_step_bridge_token() -> None:
                         "the required LLM connector, then re-run."
                     )
                 )
+
+        # cinatra#6415: an answer that means the service could not do the call,
+        # inside a step its agent declared optional. Any other step, and any
+        # other answer, keeps WayFlow's own handling.
+        if not getattr(self, "ignore_bad_http_requests", False) and _could_not_run_status(
+            getattr(resp, "status_code", None)
+        ):
+            await _optional_failed(
+                self,
+                "could_not_run",
+                f"http_{resp.status_code}",
+                "The step could not run: the service answered with an error.",
+            )
 
         return resp
 
@@ -5066,33 +5218,183 @@ class PublishGateError(ValueError):
 
 
 # cinatra#6415 — a step its agent declared optional (`metadata.cinatra.optional`).
-# The compiler checks the declaration (checkOptionalSteps in packages/agents/src/validate-oas-runtime-invariants.ts);
-# the loader will wrap such a step in the runtime library's catch node (stage
-# 2), using ids and keys with this prefix. Until then it refuses to mount a
-# flow that declares one, so no agent can declare it and silently keep the
-# stop-the-run behaviour.
+#
+# The agent in charge of a step declares, in its own flow, that the step may
+# fail without stopping the run (the compiler checks the declaration:
+# checkOptionalSteps in packages/agents/src/validate-oas-runtime-invariants.ts):
+#
+#   metadata.cinatra.optional = { tolerates: ["could_not_run"(, "reported_failure")],
+#                                 defaults: { <output title>: <value> }, reason?: <text> }
+#
+# At mount the loader WRAPS each declared step in the runtime library's catch
+# node (`_wrap_optional_steps`), as it puts the publish stop in front of a
+# publishing step. An author never writes the catch construct: a catch node, or
+# an id or key with the reserved prefix, refuses the mount
+# (`_refuse_reserved_optional_constructs`, the compiler's OAS-RUNTIME-018).
+#
+# The catch node names exception CLASSES (`except_on`), never catch-all: a
+# person's stop reaches a running step as a refused host call (a plain
+# RuntimeError), and a catch-all node would swallow it
+# (docker/wayflow/tests/test_catch_node_runtime_behaviour.py). It names
+#   - OPTIONAL_COULD_NOT_RUN_CLASS, raised by the patched ApiCallStep for a
+#     call inside a wrapped step that could not run: the network or the
+#     service did not answer, or it answered 5xx, 408 or 429;
+#   - OPTIONAL_REPORTED_FAILURE_CLASS, the bridge's declared failure (the step
+#     ran and reported that it could not do its work), only when the step
+#     declares `reported_failure`.
+# Before raising either one the patched step records the failure with the host
+# (OPTIONAL_STEP_FAILURE_PATH); the host refuses a run that no longer
+# runs. A failure that cannot be recorded raises a plain RuntimeError, which no
+# catch node names, so the run stops. Both branches of the catch node lead to
+# the step's one normal next step, which receives the declared defaults.
 OPTIONAL_STEP_ID_PREFIX = "cinatra_optional_"
 _CATCH_NODE_KINDS = ("PluginCatchExceptionNode", "CatchExceptionNode")
+#: The exception class names the catch node of a wrapped step names. MUST equal
+#: OPTIONAL_COULD_NOT_RUN_EXCEPTION and OPTIONAL_REPORTED_FAILURE_EXCEPTION in
+#: packages/agents/src/validate-oas-runtime-invariants.ts.
+OPTIONAL_COULD_NOT_RUN_CLASS = "OptionalStepCouldNotRun"
+OPTIONAL_REPORTED_FAILURE_CLASS = "StepDeclaredFailureError"
+#: The branch a caught failure takes; it leads where the normal branch leads.
+OPTIONAL_TOLERATED_BRANCH = "cinatra_optional_tolerated"
+#: The plugin version the pinned runtime library writes on its catch node.
+_CATCH_NODE_PLUGIN_VERSION = "26.1.2"
+_OPTIONAL_KINDS = ("could_not_run", "reported_failure")
+_OPTIONAL_REASON_MAX = 200
+_OPTIONAL_STEP_KINDS = frozenset({"ApiNode", "FlowNode"})
+_INPUT_MESSAGE_KINDS = frozenset({"InputMessageNode", "PluginInputMessageNode"})
+_UNREADABLE_KINDS = frozenset({"AgentNode", "ToolNode", "ManagerWorkers", "Swarm"})
+#: The component kinds an optional step may hold (cinatra#6415 S3): anything
+#: else is refused, never judged by a deny list. A template node only renders
+#: text from its inputs and writes nothing. The compiler's
+#: OPTIONAL_STEP_INNER_KINDS holds the same set.
+_OPTIONAL_INNER_KINDS = frozenset(
+    {
+        "Flow",
+        "StartNode",
+        "EndNode",
+        "ApiNode",
+        "FlowNode",
+        "MapNode",
+        "ParallelFlowNode",
+        "BranchingNode",
+        "ControlFlowEdge",
+        "DataFlowEdge",
+        "PluginCatchExceptionNode",
+        "PluginTemplateNode",
+    }
+)
+#: The written url of a model step (the compiler's exact bridge route, S1).
+_LLM_BRIDGE_WRITTEN_URL = "{{CINATRA_BASE_URL}}/api/llm-bridge"
+#: Context-step markers (CONTEXT_MARKER_PREFIXES in packages/agents/src/artifact-binding.ts).
+_CONTEXT_MARKER_PREFIXES = (
+    "author-placed-context-resolution-for-",
+    "loader-injected-context-resolution-for-",
+)
 
 
 class OptionalStepError(ValueError):
     """An optional-step declaration, or a catch construct, the loader refuses to mount."""
 
 
-def _refuse_optional_steps(doc: Any, label: str) -> None:
-    """cinatra#6415 stage 1 — refuse what only the loader's wrapping may write,
-    and every optional-step declaration, before anything else reads the flow.
+class OptionalStepCouldNotRun(RuntimeError):
+    """A call inside a step its agent declared optional could not run.
 
-    Reached only through `_NESTING_KEYS` (a step's payload is never read). Raises
-    `OptionalStepError` with
-      - OPTIONAL_RESERVED: a catch node of the runtime library
-        (PluginCatchExceptionNode, CatchExceptionNode) or an id or a
-        `$referenced_components` key with the reserved prefix (the compiler's
-        OAS-RUNTIME-018);
-      - OPTIONAL_NOT_YET_SUPPORTED: a component that carries
-        `metadata.cinatra.optional` (stage 2 wraps it; until then the flow
-        does not mount).
-    The text names node ids only. Changes nothing.
+    Raised by the patched ApiCallStep only for a call inside a wrapped step, and
+    only after the failure was recorded with the host; the catch node of the
+    wrapped step names this class. Its text names the short code only, never an
+    answer's body.
+    """
+
+    def __init__(self, code: str, sentence: str) -> None:
+        self.code = code
+        self.sentence = sentence
+        super().__init__(f"The step could not run ({code}).")
+
+
+def _component_ref_or_id(value: Any) -> Optional[str]:
+    """The id a reference names: a bare id or `{"$component_ref": id}`."""
+    if isinstance(value, str):
+        return value
+    return _component_ref_of(value)
+
+
+def _resolve_held(value: Any, scopes: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The component a held value is: the entry a reference names in the first
+    scope (innermost first) that holds it, or a component written in place.
+    None for a reference that no scope resolves."""
+    ref = _component_ref_or_id(value)
+    if ref is not None:
+        for scope in scopes:
+            if ref in scope:
+                held = scope[ref]
+                return held if isinstance(held, dict) else None
+        return None
+    if isinstance(value, dict) and "$component_ref" not in value:
+        return value
+    return None
+
+
+def _cinatra_of(component: Any) -> Optional[Dict[str, Any]]:
+    meta = component.get("metadata") if isinstance(component, dict) else None
+    cinatra = meta.get("cinatra") if isinstance(meta, dict) else None
+    return cinatra if isinstance(cinatra, dict) else None
+
+
+def _held_flows(node: Dict[str, Any]) -> List[Any]:
+    """The flows a node holds: a `subflow`, a ParallelFlowNode's `subflows`, a catch node's `flow`."""
+    held: List[Any] = [node.get("subflow")]
+    if isinstance(node.get("subflows"), list):
+        held.extend(node["subflows"])
+    if node.get("component_type") in _CATCH_NODE_KINDS:
+        held.append(node.get("flow"))
+    return held
+
+
+def _subtree_of(
+    node: Dict[str, Any], scopes: List[Dict[str, Any]]
+) -> Tuple[List[Tuple[Dict[str, Any], List[Dict[str, Any]]]], bool]:
+    """The node and every component it holds through `_NESTING_KEYS` (a
+    reference resolved in the scopes), each with the scopes its own references
+    resolve in; and whether a held reference resolves nowhere."""
+    out: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
+    seen: set = set()
+    unresolved = [False]
+
+    def visit(value: Any, in_scopes: List[Dict[str, Any]]) -> None:
+        if isinstance(value, list):
+            for item in value:
+                visit(item, in_scopes)
+            return
+        if isinstance(value, str) or (
+            isinstance(value, dict) and isinstance(value.get("$component_ref"), str)
+        ):
+            target = _resolve_held(value, in_scopes)
+            if target is None:
+                unresolved[0] = True
+            else:
+                visit(target, in_scopes)
+            return
+        if not isinstance(value, dict) or id(value) in seen:
+            return
+        seen.add(id(value))
+        own = value.get("$referenced_components")
+        inner = [own] + in_scopes if isinstance(own, dict) else in_scopes
+        out.append((value, inner))
+        for key in _NESTING_KEYS:
+            if key != "$referenced_components" and key in value:
+                visit(value[key], inner)
+
+    visit(node, scopes)
+    return out, unresolved[0]
+
+
+def _refuse_reserved_optional_constructs(doc: Any, label: str) -> None:
+    """cinatra#6415 — refuse what only the loader's wrapping may write, before
+    anything else reads the flow: a catch node of the runtime library
+    (PluginCatchExceptionNode, CatchExceptionNode), or an id or a
+    `$referenced_components` key with the reserved prefix (OPTIONAL_RESERVED,
+    the compiler's OAS-RUNTIME-018). Reached only through `_NESTING_KEYS` (a
+    step's payload is never read); the text names node ids only. Changes nothing.
     """
 
     def walk(node: Any, name: Optional[str]) -> None:
@@ -5115,14 +5417,6 @@ def _refuse_optional_steps(doc: Any, label: str) -> None:
                     f"{label}: OPTIONAL_RESERVED: node {_quote_node_id(candidate)} uses the "
                     f"reserved prefix {OPTIONAL_STEP_ID_PREFIX!r}"
                 )
-        meta = node.get("metadata")
-        cinatra = meta.get("cinatra") if isinstance(meta, dict) else None
-        if isinstance(cinatra, dict) and "optional" in cinatra:
-            raise OptionalStepError(
-                f"{label}: OPTIONAL_NOT_YET_SUPPORTED: node {who} declares "
-                f"metadata.cinatra.optional; this runtime does not run optional steps yet, "
-                f"so the flow does not mount"
-            )
         for key in _NESTING_KEYS:
             child = node.get(key)
             if key == "$referenced_components":
@@ -5133,6 +5427,560 @@ def _refuse_optional_steps(doc: Any, label: str) -> None:
                 walk(child, None)
 
     walk(doc, None)
+
+
+def _read_optional_shape(value: Any) -> Tuple[Optional[Dict[str, Any]], str]:
+    """(the declaration, "") or (None, why it is not the exact shape); the compiler's readShape."""
+    if not isinstance(value, dict):
+        return None, "is not an object"
+    if any(key not in ("tolerates", "defaults", "reason") for key in value):
+        return None, "holds a key other than tolerates, defaults and reason"
+    tolerates = value.get("tolerates")
+    if not isinstance(tolerates, list) or not tolerates:
+        return None, "has no list tolerates"
+    kinds: List[str] = []
+    for kind in tolerates:
+        if not isinstance(kind, str) or kind not in _OPTIONAL_KINDS:
+            return None, "lists in tolerates a value other than could_not_run and reported_failure"
+        if kind in kinds:
+            return None, "lists a kind in tolerates twice"
+        kinds.append(kind)
+    if "could_not_run" not in kinds:
+        return None, "does not list could_not_run in tolerates"
+    if not isinstance(value.get("defaults"), dict):
+        return None, "has no object defaults"
+    if "reason" in value:
+        reason = value["reason"]
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > _OPTIONAL_REASON_MAX:
+            return None, f"has a reason that is not a text of 1 to {_OPTIONAL_REASON_MAX} characters"
+    return {"tolerates": [k for k in _OPTIONAL_KINDS if k in kinds], "defaults": dict(value["defaults"])}, ""
+
+
+def _declared_optional_nodes(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every component (through `_NESTING_KEYS`, the root excluded) that carries `metadata.cinatra.optional`."""
+    found: List[Dict[str, Any]] = []
+    seen: set = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, list):
+            for value in node:
+                walk(value)
+            return
+        if not isinstance(node, dict):
+            return
+        cinatra = _cinatra_of(node)
+        if node is not doc and cinatra is not None and "optional" in cinatra and id(node) not in seen:
+            seen.add(id(node))
+            found.append(node)
+        for key in _NESTING_KEYS:
+            child = node.get(key)
+            if key == "$referenced_components":
+                if isinstance(child, dict):
+                    for entry in child.values():
+                        walk(entry)
+            else:
+                walk(child)
+
+    walk(doc)
+    return found
+
+
+def _optional_placements(doc: Dict[str, Any]) -> Dict[int, List[Dict[str, Any]]]:
+    """Where each component is listed as a node of a flow (by `id()` of the
+    component): the flow, the name it is listed by, the entry, and the scopes there."""
+    placed: Dict[int, List[Dict[str, Any]]] = {}
+    seen_flows: set = set()
+
+    def visit_flow(flow: Dict[str, Any], outer: List[Dict[str, Any]]) -> None:
+        if id(flow) in seen_flows:
+            return
+        seen_flows.add(id(flow))
+        own = flow.get("$referenced_components")
+        scopes = [own] + outer if isinstance(own, dict) else outer
+        for entry in flow.get("nodes") if isinstance(flow.get("nodes"), list) else []:
+            node = _resolve_held(entry, scopes)
+            if node is None:
+                continue
+            ref = _component_ref_or_id(entry)
+            key = ref if ref is not None else (node.get("id") if isinstance(node.get("id"), str) else "")
+            placed.setdefault(id(node), []).append(
+                {"flow": flow, "key": key, "scopes": scopes, "entry": entry, "node": node}
+            )
+            for held in _held_flows(node):
+                child = _resolve_held(held, scopes)
+                if isinstance(child, dict) and child.get("component_type") == "Flow":
+                    visit_flow(child, scopes)
+
+    visit_flow(doc, [])
+    return placed
+
+
+def _used_api_nodes_outside(doc: Dict[str, Any], declared: set) -> Tuple[set, set]:
+    """(`id()` of each ApiNode, the ids of those ApiNodes) that the flow USES
+    outside every declared optional step: reached from the root through the
+    nesting keys and references, never into a declared node, and never through
+    a `$referenced_components` entry (a definition is no use)."""
+    objects: set = set()
+    names: set = set()
+    seen: set = set()
+
+    def visit(value: Any, scopes: List[Dict[str, Any]]) -> None:
+        if isinstance(value, list):
+            for item in value:
+                visit(item, scopes)
+            return
+        if isinstance(value, str) or (
+            isinstance(value, dict) and isinstance(value.get("$component_ref"), str)
+        ):
+            target = _resolve_held(value, scopes)
+            if target is not None:
+                visit(target, scopes)
+            return
+        if not isinstance(value, dict) or id(value) in seen or id(value) in declared:
+            return
+        seen.add(id(value))
+        own = value.get("$referenced_components")
+        inner = [own] + scopes if isinstance(own, dict) else scopes
+        if value.get("component_type") == "ApiNode":
+            objects.add(id(value))
+            if isinstance(value.get("id"), str):
+                names.add(value["id"])
+        for key in _NESTING_KEYS:
+            if key != "$referenced_components" and key in value:
+                visit(value[key], inner)
+
+    visit(doc, [])
+    return objects, names
+
+
+def _judge_optional_step(
+    node: Dict[str, Any], at: Dict[str, Any], decl: Dict[str, Any]
+) -> Optional[str]:
+    """Why one placed declaration is refused (the compiler's judge, as far as the
+    loader can read it), or None. The loader cannot read core's tool
+    classifications; the compile refuses a tool that does not only read."""
+    who = f"node {_quote_node_id(at['key'])}"
+    subtree, unresolved = _subtree_of(node, at["scopes"])
+
+    def inside(comp: Dict[str, Any]) -> str:
+        return who if comp is node else f"node {_quote_node_id(comp.get('id'))} inside {who}"
+
+    for comp, _ in subtree:
+        if (_cinatra_of(comp) or {}).get("publishes") is True:
+            return f"OPTIONAL_PUBLISHES: {inside(comp)} declares publishes: true; a step that publishes or sends cannot be optional"
+    if (_cinatra_of(node) or {}).get("riskClass") != "read_only":
+        return f'OPTIONAL_NOT_READ_ONLY: {who} declares metadata.cinatra.optional but not metadata.cinatra.riskClass "read_only"'
+    for comp, _ in subtree:
+        kind = comp.get("component_type")
+        cinatra = _cinatra_of(comp) or {}
+        if kind in _INPUT_MESSAGE_KINDS:
+            return f"OPTIONAL_WAITS: {inside(comp)} asks a person a question; an optional step never waits for a person"
+        if kind == "FlowNode" and (
+            cinatra.get("requiresApproval") is True
+            or (isinstance(cinatra.get("gateSteps"), list) and cinatra["gateSteps"])
+        ):
+            return f"OPTIONAL_WAITS: {inside(comp)} asks a person for approval (requiresApproval or gateSteps)"
+        if kind == "TriggerWaitNode":
+            return f"OPTIONAL_WAITS: {inside(comp)} waits for a trigger"
+        purpose = cinatra.get("purpose")
+        if isinstance(purpose, str) and any(
+            purpose.startswith(p) and len(purpose) > len(p) for p in _CONTEXT_MARKER_PREFIXES
+        ):
+            return f"OPTIONAL_WAITS: {inside(comp)} is a context step"
+    if unresolved:
+        return f"OPTIONAL_NOT_READ_ONLY: {who} holds a reference that resolves nowhere, so its work cannot be read"
+    for comp, _ in subtree:
+        kind = comp.get("component_type")
+        cinatra = _cinatra_of(comp) or {}
+        if "riskClass" in cinatra and cinatra["riskClass"] != "read_only":
+            return f'OPTIONAL_NOT_READ_ONLY: {inside(comp)} declares a risk class other than "read_only"'
+        if isinstance(kind, str) and (
+            kind in _UNREADABLE_KINDS
+            or kind.endswith("Agent")
+            or (kind != "ApiNode" and ("tools" in comp or "toolboxes" in comp))
+        ):
+            return f"OPTIONAL_NOT_READ_ONLY: {inside(comp)} is an agent or a tool step whose work this flow does not show"
+        if "component_type" in comp and kind not in _OPTIONAL_INNER_KINDS:
+            return f"OPTIONAL_NOT_READ_ONLY: {inside(comp)} is a component of a kind an optional step cannot hold"
+        if kind != "ApiNode":
+            continue
+        url = comp.get("url")
+        if url == _LLM_BRIDGE_WRITTEN_URL:
+            tools = cinatra.get("tools")
+            if not (isinstance(tools, list) and all(isinstance(t, str) for t in tools)):
+                return f"OPTIONAL_NOT_READ_ONLY: {inside(comp)} is a model step that declares no valid tool list (metadata.cinatra.tools)"
+            continue
+        if url == HOST_PASSTHROUGH_URL:
+            data = comp.get("data")
+            if not (isinstance(data, dict) and isinstance(data.get("tool"), str)):
+                return f"OPTIONAL_NOT_READ_ONLY: {inside(comp)} is a passthrough step whose tool cannot be read"
+            continue
+        method = comp.get("http_method")
+        if not (isinstance(method, str) and method.upper() == "GET"):
+            return f"OPTIONAL_NOT_READ_ONLY: {inside(comp)} is a call with a method other than GET"
+    flow = at["flow"]
+    control = flow.get("control_flow_connections") if isinstance(flow.get("control_flow_connections"), list) else []
+    outgoing = [e for e in control if isinstance(e, dict) and _component_ref_or_id(e.get("from_node")) == at["key"]]
+    if len(outgoing) != 1:
+        return f"OPTIONAL_NEXT_STEP: {who} has {len(outgoing)} outgoing control edges; it needs exactly one"
+    titles = {p.get("title") for p in _step_properties(node, at["scopes"], "outputs")}
+    for title in decl["defaults"]:
+        if title not in titles:
+            return f"OPTIONAL_DEFAULTS: {who} declares a default for an output the step does not have"
+    data = flow.get("data_flow_connections") if isinstance(flow.get("data_flow_connections"), list) else []
+    for edge in data:
+        if isinstance(edge, dict) and _component_ref_or_id(edge.get("source_node")) == at["key"]:
+            if edge.get("source_output") not in decl["defaults"]:
+                return f"OPTIONAL_DEFAULTS: {who} has an output that a data edge reads and that has no declared default"
+    return None
+
+
+def _step_properties(node: Dict[str, Any], scopes: List[Dict[str, Any]], which: str) -> List[Dict[str, Any]]:
+    """A step's `inputs` or `outputs`: its own list, or for a FlowNode without one, its subflow's."""
+    props = node.get(which)
+    if not isinstance(props, list) and node.get("component_type") == "FlowNode":
+        sub = _resolve_held(node.get("subflow"), scopes)
+        props = sub.get(which) if isinstance(sub, dict) else None
+    return [p for p in (props if isinstance(props, list) else []) if isinstance(p, dict) and isinstance(p.get("title"), str)]
+
+
+def _wrap_optional_steps(doc: Any, label: str) -> List[Dict[str, Any]]:
+    """cinatra#6415 — wrap each step its agent declared optional in a catch node.
+
+    For each component that declares `metadata.cinatra.optional` and is listed
+    as a node of exactly one flow (the root flow or a nested one: a child
+    agent's declarations travel with its flow), in that flow:
+      1. a PluginCatchExceptionNode `cinatra_optional_<node>` takes the node's
+         place in the flow's `nodes`; its `flow` (written in place) runs
+         start -> the node -> end, with the node's inputs and the outputs the
+         flow reads, each output carrying its declared default;
+      2. every control edge into the node and data edge to or from it now
+         names the catch node (same branch, input and output names); the node's
+         one outgoing control edge leaves the catch node's normal branch, and a
+         second edge leaves OPTIONAL_TOLERATED_BRANCH for the same next step;
+      3. the catch node names OPTIONAL_COULD_NOT_RUN_CLASS, and
+         OPTIONAL_REPORTED_FAILURE_CLASS only when the declaration tolerates
+         `reported_failure`; nothing else is caught.
+
+    Refuses (OptionalStepError, before changing anything) what the compile
+    refuses, as far as the loader can read it (`_judge_optional_step`), and
+    what the wrapping cannot do with certainty (OPTIONAL_UNSUPPORTED): a node
+    listed by no flow, in more than one place, written in place in `nodes`, or
+    referenced anywhere but its flow's nodes and edges; an edge list that is not
+    a list of inline edges between references; a call inside it that the flow
+    also uses outside it. Error texts name node ids only.
+
+    Mutates `doc` in place; returns one report entry per wrapped step (empty,
+    and `doc` untouched, when nothing is declared).
+    """
+    if not isinstance(doc, dict):
+        return []
+    root_cinatra = _cinatra_of(doc)
+    if root_cinatra is not None and "optional" in root_cinatra:
+        raise OptionalStepError(
+            f"{label}: OPTIONAL_MISPLACED: the flow root declares metadata.cinatra.optional; "
+            f"declare it on the step that may fail"
+        )
+    declared = _declared_optional_nodes(doc)
+    if not declared:
+        return []
+    placements = _optional_placements(doc)
+    declared_ids = {id(node) for node in declared}
+    used_objects, used_names = _used_api_nodes_outside(doc, declared_ids)
+
+    plans: List[Dict[str, Any]] = []
+    for node in declared:
+        who = f"node {_quote_node_id(node.get('id'))}"
+        decl, why = _read_optional_shape((_cinatra_of(node) or {}).get("optional"))
+        if decl is None:
+            raise OptionalStepError(f"{label}: OPTIONAL_MALFORMED: {who} declares metadata.cinatra.optional that {why}")
+        places = placements.get(id(node), [])
+        if not places:
+            raise OptionalStepError(f"{label}: OPTIONAL_MISPLACED: {who} declares metadata.cinatra.optional but no flow lists it as a node")
+        if node.get("component_type") not in _OPTIONAL_STEP_KINDS:
+            raise OptionalStepError(
+                f"{label}: OPTIONAL_MISPLACED: {who} declares metadata.cinatra.optional, but only an "
+                f"ApiNode or a FlowNode can be an optional step"
+            )
+        if len(places) != 1:
+            raise OptionalStepError(f"{label}: OPTIONAL_UNSUPPORTED: {who} is listed as a node in more than one place")
+        at = places[0]
+        refusal = _judge_optional_step(node, at, decl)
+        if refusal is not None:
+            raise OptionalStepError(f"{label}: {refusal}")
+        who = f"node {_quote_node_id(at['key'])}"
+        if _component_ref_of(at["entry"]) is None:
+            raise OptionalStepError(f"{label}: OPTIONAL_UNSUPPORTED: {who} is written in place in its flow's nodes; list it by reference")
+        flow = at["flow"]
+        cf = flow.get("control_flow_connections")
+        df = flow.get("data_flow_connections")
+        if not isinstance(cf, list) or not isinstance(df, list):
+            raise OptionalStepError(f"{label}: OPTIONAL_UNSUPPORTED: the flow of {who} has no list of control and data edges")
+        for edge in cf:
+            if not (isinstance(edge, dict) and _component_ref_of(edge.get("from_node")) and _component_ref_of(edge.get("to_node"))):
+                raise OptionalStepError(f"{label}: OPTIONAL_UNSUPPORTED: a control edge of the flow of {who} is not an inline edge between node references")
+        for edge in df:
+            if not (
+                isinstance(edge, dict)
+                and _component_ref_of(edge.get("source_node"))
+                and _component_ref_of(edge.get("destination_node"))
+                and isinstance(edge.get("source_output"), str)
+                and isinstance(edge.get("destination_input"), str)
+            ):
+                raise OptionalStepError(f"{label}: OPTIONAL_UNSUPPORTED: a data edge of the flow of {who} is not an inline edge between node references")
+        allowed = {id(at["entry"])}
+        for edge in cf:
+            allowed.update((id(edge["from_node"]), id(edge["to_node"])))
+        for edge in df:
+            allowed.update((id(edge["source_node"]), id(edge["destination_node"])))
+        if _referenced_elsewhere(doc, node, allowed):
+            raise OptionalStepError(f"{label}: OPTIONAL_UNSUPPORTED: {who} is referenced outside its flow's nodes and edges")
+        subtree, _ = _subtree_of(node, at["scopes"])
+        for comp, _ in subtree:
+            if comp.get("component_type") == "ApiNode" and (id(comp) in used_objects or comp.get("id") in used_names):
+                raise OptionalStepError(
+                    f"{label}: OPTIONAL_UNSUPPORTED: node {_quote_node_id(comp.get('id'))} inside {who} "
+                    f"is also used outside it"
+                )
+        plans.append({"node": node, "at": at, "decl": decl})
+
+    taken = _all_component_names(doc)
+    report: List[Dict[str, Any]] = []
+    for plan in plans:
+        report.append(_wrap_one(plan, taken))
+    return report
+
+
+def _referenced_elsewhere(doc: Any, node: Dict[str, Any], allowed: set) -> bool:
+    """Whether a reference anywhere under the nesting keys that resolves to
+    `node` (in the scopes where it is written) is not one of `allowed` (by `id()`)."""
+    found = [False]
+
+    def walk(value: Any, scopes: List[Dict[str, Any]]) -> None:
+        if found[0]:
+            return
+        if isinstance(value, list):
+            for item in value:
+                walk(item, scopes)
+            return
+        if isinstance(value, str):
+            if _resolve_held(value, scopes) is node:
+                found[0] = True
+            return
+        if not isinstance(value, dict):
+            return
+        if isinstance(value.get("$component_ref"), str):
+            if id(value) not in allowed and _resolve_held(value, scopes) is node:
+                found[0] = True
+            return
+        own = value.get("$referenced_components")
+        inner = [own] + scopes if isinstance(own, dict) else scopes
+        for nest in _NESTING_KEYS:
+            child = value.get(nest)
+            if nest == "$referenced_components":
+                if isinstance(child, dict):
+                    for entry in child.values():
+                        walk(entry, inner)
+            else:
+                walk(child, inner)
+
+    walk(doc, [])
+    return found[0]
+
+
+def _all_component_names(doc: Any) -> set:
+    """Every component id and `$referenced_components` key, so a new id is new."""
+    names: set = set()
+
+    def walk(value: Any) -> None:
+        if isinstance(value, list):
+            for item in value:
+                walk(item)
+            return
+        if not isinstance(value, dict):
+            return
+        if isinstance(value.get("id"), str):
+            names.add(value["id"])
+        refs = value.get("$referenced_components")
+        if isinstance(refs, dict):
+            names.update(k for k in refs if isinstance(k, str))
+        for nest in _NESTING_KEYS:
+            child = value.get(nest)
+            if nest == "$referenced_components":
+                if isinstance(child, dict):
+                    for entry in child.values():
+                        walk(entry)
+            else:
+                walk(child)
+
+    walk(doc)
+    return names
+
+
+def _wrap_one(plan: Dict[str, Any], taken: set) -> Dict[str, Any]:
+    """Change the document for one checked declaration (see `_wrap_optional_steps`)."""
+    node, at, decl = plan["node"], plan["at"], plan["decl"]
+    key, flow, scopes = at["key"], at["flow"], at["scopes"]
+    wrap = OPTIONAL_STEP_ID_PREFIX + key
+    n = 2
+    while any(name in taken for name in (wrap, wrap + "__flow", wrap + "__start", wrap + "__end")):
+        wrap = f"{OPTIONAL_STEP_ID_PREFIX}{key}__{n}"
+        n += 1
+    taken.update((wrap, wrap + "__flow", wrap + "__start", wrap + "__end"))
+    start, end = wrap + "__start", wrap + "__end"
+    cf, df = flow["control_flow_connections"], flow["data_flow_connections"]
+    read = []
+    for edge in df:
+        if _component_ref_of(edge["source_node"]) == key and edge["source_output"] not in read:
+            read.append(edge["source_output"])
+    inputs = [copy.deepcopy(p) for p in _step_properties(node, scopes, "inputs")]
+    outputs = []
+    for prop in _step_properties(node, scopes, "outputs"):
+        if prop["title"] in read:
+            out = copy.deepcopy(prop)
+            out["default"] = copy.deepcopy(decl["defaults"][prop["title"]])
+            outputs.append(out)
+    next_edge = next(e for e in cf if _component_ref_of(e["from_node"]) == key)
+    inner = {
+        "component_type": "Flow",
+        "id": wrap + "__flow",
+        "name": wrap + "__flow",
+        "description": "Host-owned run of a step its agent declared optional (cinatra#6415).",
+        "inputs": copy.deepcopy(inputs),
+        "outputs": copy.deepcopy(outputs),
+        "start_node": {"$component_ref": start},
+        "nodes": [{"$component_ref": start}, {"$component_ref": key}, {"$component_ref": end}],
+        "control_flow_connections": [
+            {"component_type": "ControlFlowEdge", "name": f"{start}__to__{key}",
+             "from_node": {"$component_ref": start}, "from_branch": None, "to_node": {"$component_ref": key}},
+            {"component_type": "ControlFlowEdge", "name": f"{key}__to__{end}",
+             "from_node": {"$component_ref": key}, "from_branch": next_edge.get("from_branch"),
+             "to_node": {"$component_ref": end}},
+        ],
+        "data_flow_connections": [
+            {"component_type": "DataFlowEdge", "name": f"{start}__{p['title']}",
+             "source_node": {"$component_ref": start}, "source_output": p["title"],
+             "destination_node": {"$component_ref": key}, "destination_input": p["title"]}
+            for p in inputs
+        ] + [
+            {"component_type": "DataFlowEdge", "name": f"{end}__{p['title']}",
+             "source_node": {"$component_ref": key}, "source_output": p["title"],
+             "destination_node": {"$component_ref": end}, "destination_input": p["title"]}
+            for p in outputs
+        ],
+        "$referenced_components": {
+            start: {"component_type": "StartNode", "id": start, "name": start,
+                    "inputs": copy.deepcopy(inputs), "outputs": copy.deepcopy(inputs)},
+            end: {"component_type": "EndNode", "id": end, "name": end, "branch_name": "next",
+                  "inputs": copy.deepcopy(outputs), "outputs": copy.deepcopy(outputs)},
+        },
+    }
+    except_on = {OPTIONAL_COULD_NOT_RUN_CLASS: OPTIONAL_TOLERATED_BRANCH}
+    if "reported_failure" in decl["tolerates"]:
+        except_on[OPTIONAL_REPORTED_FAILURE_CLASS] = OPTIONAL_TOLERATED_BRANCH
+    catch = {
+        "component_type": "PluginCatchExceptionNode",
+        "id": wrap,
+        "name": wrap,
+        "description": "Host-owned catch of a step its agent declared optional (cinatra#6415).",
+        "inputs": copy.deepcopy(inputs),
+        "outputs": copy.deepcopy(outputs) + [
+            {"title": "exception_name", "default": ""},
+            {"title": "exception_payload_name", "default": ""},
+        ],
+        "branches": ["next", OPTIONAL_TOLERATED_BRANCH],
+        "input_mapping": {},
+        "output_mapping": {},
+        "flow": inner,
+        "except_on": except_on,
+        "catch_all_exceptions": False,
+        "component_plugin_name": "NodesPlugin",
+        "component_plugin_version": _CATCH_NODE_PLUGIN_VERSION,
+    }
+    refs = flow.get("$referenced_components")
+    if not isinstance(refs, dict):
+        refs = flow["$referenced_components"] = {}
+    refs[wrap] = catch
+    nodes = flow["nodes"]
+    nodes[next(i for i, e in enumerate(nodes) if e is at["entry"])] = {"$component_ref": wrap}
+    for edge in cf:
+        if _component_ref_of(edge["to_node"]) == key:
+            edge["to_node"] = {"$component_ref": wrap}
+    next_edge["from_node"] = {"$component_ref": wrap}
+    next_edge["from_branch"] = None
+    cf.append(
+        {
+            "component_type": "ControlFlowEdge",
+            "name": f"{wrap}__tolerated",
+            "from_node": {"$component_ref": wrap},
+            "from_branch": OPTIONAL_TOLERATED_BRANCH,
+            "to_node": copy.deepcopy(next_edge["to_node"]),
+        }
+    )
+    for edge in df:
+        if _component_ref_of(edge["source_node"]) == key:
+            edge["source_node"] = {"$component_ref": wrap}
+        if _component_ref_of(edge["destination_node"]) == key:
+            edge["destination_node"] = {"$component_ref": wrap}
+    return {"node": key, "wrapper": wrap, "tolerates": list(decl["tolerates"]), "outputs": [p["title"] for p in outputs]}
+
+
+#: The optional scopes of a declaration source, by its sha256 (a few mounts at most).
+_OPTIONAL_SCOPES_CACHE: Dict[str, Mapping[str, bool]] = {}
+
+
+def _optional_scopes_in(source: str) -> Mapping[str, bool]:
+    """For a declaration source (the loader's own output): each ApiNode id inside
+    a wrapped optional step, and whether a wrapper around it catches the
+    reported failure too. Read from the catch nodes the loader wrote (an
+    authored catch construct never mounts), exactly as the host reads them
+    (findOptionalStepOfFailure)."""
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    cached = _OPTIONAL_SCOPES_CACHE.get(digest)
+    if cached is not None:
+        return cached
+    scopes_by_id: Dict[str, bool] = {}
+    try:
+        doc = json.loads(source)
+    except ValueError:
+        doc = None
+
+    def walk(value: Any, scopes: List[Dict[str, Any]]) -> None:
+        if isinstance(value, list):
+            for item in value:
+                walk(item, scopes)
+            return
+        if not isinstance(value, dict):
+            return
+        own = value.get("$referenced_components")
+        inner = [own] + scopes if isinstance(own, dict) else scopes
+        wid = value.get("id")
+        if (
+            value.get("component_type") == "PluginCatchExceptionNode"
+            and isinstance(wid, str)
+            and wid.startswith(OPTIONAL_STEP_ID_PREFIX)
+            and isinstance(value.get("except_on"), dict)
+        ):
+            reported = OPTIONAL_REPORTED_FAILURE_CLASS in value["except_on"]
+            held, _ = _subtree_of(value["flow"], inner) if isinstance(value.get("flow"), dict) else ([], False)
+            for comp, _ in held:
+                if comp.get("component_type") == "ApiNode" and isinstance(comp.get("id"), str):
+                    scopes_by_id[comp["id"]] = scopes_by_id.get(comp["id"], False) or reported
+        for key in _NESTING_KEYS:
+            child = value.get(key)
+            if key == "$referenced_components":
+                if isinstance(child, dict):
+                    for entry in child.values():
+                        walk(entry, inner)
+            else:
+                walk(child, inner)
+
+    walk(doc, [])
+    frozen = MappingProxyType(scopes_by_id)
+    if len(_OPTIONAL_SCOPES_CACHE) >= 32:
+        _OPTIONAL_SCOPES_CACHE.clear()
+    _OPTIONAL_SCOPES_CACHE[digest] = frozen
+    return frozen
 
 
 def _quote_node_id(value: Any) -> str:
@@ -5503,9 +6351,9 @@ def _mount_one_sync(
     composed_sha256: Optional[str] = None
     injection_report: List[Dict[str, Any]] = []
     parsed_doc = json.loads(raw_text)
-    # cinatra#6415 — refuse an optional-step declaration (stage 1) and any catch
-    # construct the flow wrote itself, before any pass reads the document.
-    _refuse_optional_steps(parsed_doc, label)
+    # cinatra#6415 — refuse any catch construct the flow wrote itself, before
+    # any pass reads the document (the loader's wrapping below writes them).
+    _refuse_reserved_optional_constructs(parsed_doc, label)
     if isinstance(parsed_doc, dict):
         composed_doc, injection_report = inject_context_subflows(parsed_doc, label)
         if injection_report:
@@ -5545,6 +6393,31 @@ def _mount_one_sync(
                     f"{_quote_node_id(r['gate'])}(control edges {r['controlEdges']}, "
                     f"inputs {len(r['inputs'])})"
                     for r in publish_report
+                )
+            )
+
+    # cinatra#6415 — wrap each step its agent declared optional in a catch node
+    # that names only the failures the declaration tolerates, AFTER the publish
+    # gates (a gate in front of the step's next step stays on its only way on).
+    # A declaration the pass refuses raises OptionalStepError and this version
+    # does not mount. See _wrap_optional_steps for the full contract.
+    optional_working_doc: Optional[Dict[str, Any]] = (
+        composed_oas if composed_oas is not None else parsed_doc
+    )
+    if isinstance(optional_working_doc, dict):
+        optional_report = _wrap_optional_steps(optional_working_doc, label)
+        if optional_report:
+            raw_text = json.dumps(optional_working_doc)
+            if composed_oas is not None:
+                composed_sha256 = hashlib.sha256(
+                    raw_text.encode("utf-8")
+                ).hexdigest()
+            print(
+                f"[agent_loader] optional steps {label}: "
+                + ", ".join(
+                    f"{_quote_node_id(r['wrapper'])}(tolerates {'/'.join(r['tolerates'])}, "
+                    f"defaults {len(r['outputs'])})"
+                    for r in optional_report
                 )
             )
 

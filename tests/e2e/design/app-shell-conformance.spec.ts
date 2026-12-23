@@ -37,6 +37,11 @@
  * on the otherwise-static `/design-fixtures` route.
  */
 import { test, expect, type Locator, type Page } from "@playwright/test";
+import { openInPack } from "./pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const FIXTURE_PATH = "/design-fixtures";
 

@@ -537,6 +537,10 @@ async function holdOutwardChatCall(req: McpBoundaryRequest): Promise<McpBoundary
 }
 
 async function enforceMcpBoundaryRules(req: McpBoundaryRequest): Promise<McpBoundaryDecision> {
+  // cinatra#6459: a package job queued from an agent run runs later, on no run
+  // frame; its outward call is decided on the decision the job carries.
+  const jobRun = req.ctx?.runId ? undefined : packageJobAgentRun();
+  if (jobRun !== undefined) return decideJobCarriedDecision(req, jobRun);
   if (req.outwardOwner === undefined || NEVER_ADMITTED_ON_RUN_FRAME.has(req.primitiveName) ||
       !needsRecordedDecision(req.primitiveName, req.ctx, req.declaresOutward === true)) {
     return decideMcpBoundary(req, false);
@@ -570,6 +574,70 @@ async function enforceMcpBoundaryRules(req: McpBoundaryRequest): Promise<McpBoun
   } catch (err) {
     return refused(err);
   }
+}
+
+type PackageJobAgentRun = Readonly<{ runId: string; orgId: string; publishDecisionId: string | null }>;
+
+/**
+ * cinatra#6459: the agent run the running package job was queued from, read
+ * from the package-job worker frame (`extension-job-dispatch.ts`) by its
+ * globalThis key, with no import edge; undefined when no package job runs or
+ * the job was not queued from a run.
+ */
+function packageJobAgentRun(): PackageJobAgentRun | undefined {
+  const frame = (globalThis as unknown as Record<symbol, { getStore(): unknown } | undefined>)[
+    Symbol.for("@cinatra-ai/host:package-job-worker-frame")
+  ]?.getStore() as { agentRun?: PackageJobAgentRun } | undefined;
+  return frame?.agentRun;
+}
+
+/**
+ * cinatra#6459 (maintainer decision of 2026-12-22): a call of a package job
+ * queued from an agent run. A call that is not outward keeps today's decision.
+ * An outward call is admitted only on the person's decision the
+ * job carries (`assertJobCarriedDecision`: of the run's visit when the job was
+ * queued, released, of the run's current attempt and organisation), and then
+ * takes the boundary's other rules. Without such a decision, and for a tool that
+ * a run never gets (`NEVER_ADMITTED_ON_RUN_FRAME`), it is refused with
+ * `outward_effect_requires_recorded_decision:<code>` and the refusal is audited
+ * with the run. The decision is not used up: the run's own calls keep it.
+ */
+async function decideJobCarriedDecision(req: McpBoundaryRequest, jobRun: PackageJobAgentRun): Promise<McpBoundaryDecision> {
+  const auditReq: McpBoundaryRequest = { ...req, ctx: { ...req.ctx, runId: jobRun.runId } };
+  // A call that the job's run would not need a decision for keeps today's decision.
+  if (!needsRecordedDecision(req.primitiveName, auditReq.ctx, req.declaresOutward === true)) {
+    return decideMcpBoundary(req, false);
+  }
+  const refuse = async (code: string): Promise<McpBoundaryDecision> => {
+    const reason = `${RECORDED_DECISION_REQUIRED_REASON}:${code}`;
+    await audit(auditReq, "agent_run", "denied", { mode: "enforced", boundary: "package_job", reason });
+    return { allowed: false, reason, shouldBlock: true };
+  };
+  if (NEVER_ADMITTED_ON_RUN_FRAME.has(req.primitiveName)) return refuse("job_tool_never_admitted");
+  if (!jobRun.publishDecisionId) return refuse("job_decision_missing");
+  const code = await (async (): Promise<string | null> => {
+    let host: typeof import("@/lib/extension-host-context");
+    try {
+      host = await import("@/lib/extension-host-context");
+    } catch {
+      return "action_admission_unavailable";
+    }
+    try {
+      await host.assertJobCarriedDecision(jobRun);
+      return null;
+    } catch (err) {
+      return host.runActionRefusalClassCode(err) ?? "action_admission_unavailable";
+    }
+  })();
+  if (code !== null) return refuse(code);
+  const decision = await decideMcpBoundary(req, false);
+  if (decision.allowed) {
+    await audit(auditReq, "agent_run", "allowed", {
+      mode: "enforced", boundary: "package_job", via: "job_carried_decision",
+      publishDecisionId: jobRun.publishDecisionId,
+    });
+  }
+  return decision;
 }
 
 /**

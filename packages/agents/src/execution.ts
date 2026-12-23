@@ -116,7 +116,7 @@ type ArtifactReviewGateSeam = {
         targets: ReadonlyArray<{ artifactId: string; representationRevisionId: string }>;
         reason: string;
       }
-    | { review: false; why: string }
+    | { review: false; why: string; /** cinatra#6532: the organization's policy forbids it for every target. */ waived?: boolean }
   >;
   emit(input: {
     runId: string;
@@ -574,6 +574,26 @@ import {
   DualAdapterDispatch,
   readLatestAgUiInterrupt,
 } from "@cinatra-ai/agent-ui-protocol/server";
+// cinatra#5951: a paused step's drawing hint travels in its schema, written here only.
+import { GATE_DRAWING_HINT, readDrawingHint, type GateDrawingHint } from "@cinatra-ai/agent-ui-protocol";
+
+/**
+ * A step pause's schema with the step's drawing hint under GATE_DRAWING_HINT
+ * (cinatra#5951): the hint, or null when the step has none. The key is always
+ * written, so a step pause without it is known to be one written before it
+ * existed. Only the host writes the key, and only for a step during the run.
+ */
+function withStepDrawingHint(
+  schema: Record<string, unknown>,
+  hint: GateDrawingHint | null,
+): Record<string, unknown> {
+  return { ...withoutKeys(schema, [GATE_DRAWING_HINT]), [GATE_DRAWING_HINT]: hint };
+}
+
+/** A setup question's schema without GATE_DRAWING_HINT: the outer agent's inputs carry no drawing hint. */
+function withoutDrawingHint(schema: Record<string, unknown>): Record<string, unknown> {
+  return withoutKeys(schema, [GATE_DRAWING_HINT]);
+}
 // The ONE seam that parks a run on a human approval gate. It materializes the
 // gate artifact, READS IT BACK through the same reader the approval surfaces
 // use, and only then transitions the run into `pending_approval`; an
@@ -607,7 +627,7 @@ import {
   refusedAnswerReason,
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
-import { holdRunAtPublishGate } from "./publish-decision-actions";
+import { assertNoOpenPublishDecision, holdRunAtPublishGate } from "./publish-decision-actions";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
 // the review-gate + verification store graph into the run executor to mint one
@@ -617,8 +637,11 @@ import {
   encodeScheduleRunRef,
 } from "@/lib/lifecycle/lifecycle-card-ref";
 import { buildWayflowInitialMessagePayload } from "./wayflow-dispatch-payload";
+import { isSendFenceLost, sendFenceTx2Guard, writeFencedContextId, writeFencedHitlGateArtifact } from "./run-send-fence";
+import type { SendFence } from "./run-status";
 import {
   persistStepSnapshots,
+  writeStepSnapshotRow,
   scrubWayflowHistoryCredentials,
   snapshotNodesMetadata,
   stripStepSnapshotClaims,
@@ -705,6 +728,8 @@ export type DefaultRoadPickupRunner = {
     createdBy: string | null;
     endNodeOutputs: Record<string, unknown>;
     boundOutputIds: string[];
+    /** cinatra#5983: the guard of every artifact write and of the pickup receipt (sendFenceTx2Guard). */
+    writeGuard?: { text: string; values: unknown[] };
   }) => Promise<ReadonlyArray<Record<string, unknown>>>;
 };
 
@@ -1115,6 +1140,8 @@ async function producedReviewHoldsRun(args: {
   where: string;
   /** cinatra#3745: the claimed resume leg the park belongs to (its CAS carries it). */
   resumeLeg?: ResumeGateIdentity;
+  /** cinatra#5983: the park handles a sender's reply; its CAS carries the sender's token. */
+  sendFence?: SendFence;
   /** How many recovery deliveries this run's withheld write has already taken.
    *  Only a recovery leg carries one; a first raise leaves it at zero. */
   holdPark?: number;
@@ -1134,6 +1161,7 @@ async function producedReviewHoldsRun(args: {
         stepResults: args.stepResults,
         withheld: args.withheld,
         ...(args.resumeLeg ? { resumeLeg: args.resumeLeg } : {}),
+        ...(args.sendFence ? { sendFence: args.sendFence } : {}),
       },
       args.authority,
     );
@@ -1845,6 +1873,7 @@ async function resolveWayflowXRenderer(
   runId: string,
   taskId: string,
   approvalPolicySteps: Array<{ stepNumber?: number; requiresApproval?: boolean; hitlOwnedBy?: string; xRenderer?: string; gateCount?: number; schema?: Record<string, unknown>; inputMessageSchema?: Record<string, unknown>; skipLlm?: boolean; firesRendererGate?: boolean; artifactReviewTargetsInput?: string; surfaceGateInputKeys?: unknown }>,
+  gateNode: string | null,
 ): Promise<{ xRenderer: string; stepNumber: number | null; schema: Record<string, unknown> | null; artifactReviewTargetsInput: string | null; surfaceGateInputKeys: string[] | null }> {
   const fallback = SCHEMA_FIELD_FALLBACK_RENDERER_ID;
   // cinatra#4457 — a gate the walk below cannot pin to one step withholds every
@@ -1905,9 +1934,8 @@ async function resolveWayflowXRenderer(
   //     is not consulted at all;
   //   • a Redis fault: the reverse-map write below is best-effort, so the sole
   //     renderer resolves even when Redis is unavailable (never `fallback`).
-  // Soundness for MULTI-gate flows is preserved by the compile-time reachability
-  // invariant (validate-oas-runtime-invariants.ts): a re-entrant gate MUST be the
-  // sole renderer gate, so every re-entrant gate that reaches runtime lands here.
+  // In a MULTI-gate flow a repeat visit keeps its place through the node the
+  // runtime signed for the pause (`gateNode`, cinatra#6050).
   if (childSteps.length === 1) {
     const step = childSteps[0]!;
     // Keep the task→run reverse-map current so the resume lookup still resolves
@@ -1933,7 +1961,7 @@ async function resolveWayflowXRenderer(
   // #824: index into the RENDERER-gate sequence (excludes context-selection
   // gates, which are resolved by payload shape and never consume a policy slot),
   // so this stays aligned with `childSteps` even when context gates interleave.
-  const idx = await getOrAddWayflowRendererGateIndex(runId, taskId);
+  const idx = await getOrAddWayflowRendererGateIndex(runId, taskId, gateNode ?? undefined);
 
   // gateCount tells the resolver how many orchestrator-level input-required events
   // a single approval step spans.
@@ -2072,6 +2100,15 @@ export type HandleWayflowTaskStateArgs = {
    * every other road.
    */
   claimedGate?: ResumeGateIdentity;
+  /**
+   * cinatra#6532: present ONLY on the worker's first dispatch (and the waiver's
+   * own resume from it): the execution attempt that dispatch bound. A declared
+   * review step the organization's policy waives passes on this road alone,
+   * resumed under this attempt. Every other road (a resumed leg, the review-gate
+   * resume delivery and its replays, any recovery) leaves it absent, so a waived
+   * step there stops at the ordinary human gate as before.
+   */
+  reviewWaiver?: { executionAttemptId: string };
 };
 
 /** The anchor version this build vouches for. Copy of
@@ -2354,12 +2391,21 @@ export type ResumedLeg = { leg: number | undefined; previousLegEnded: boolean };
 export async function handleResumedLegTaskState(args: HandleWayflowTaskStateArgs & { resumed: ResumedLeg }): Promise<void> {
   const { resumed, ...handlerArgs } = args;
   let notApplied = false;
-  await handleFirstDispatchTaskState({
-    ...handlerArgs,
-    onAnswerNotApplied: () => { notApplied = true; },
-    leg: resumed.previousLegEnded ? resumed.leg : undefined,
-    mayRecordEnd: () => !notApplied,
-  });
+  try {
+    await handleFirstDispatchTaskState({
+      ...handlerArgs,
+      // cinatra#5983: the caller learns it too (the resume tool answers with the run's real outcome).
+      onAnswerNotApplied: () => { notApplied = true; args.onAnswerNotApplied?.(); },
+      leg: resumed.previousLegEnded ? resumed.leg : undefined,
+      mayRecordEnd: () => !notApplied,
+    });
+  } catch (err) {
+    // cinatra#5983: a fenced write of this answer found the run no longer holding this sender's token (it logged what
+    // it skipped). Every later write of the answer would be refused the same way, so the answer is not applied and the
+    // handling ends here, as when the token check of the resync fails; no end of the leg is recorded.
+    if (!isSendFenceLost(err)) throw err;
+    args.onAnswerNotApplied?.();
+  }
 }
 
 export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): Promise<void> {
@@ -2373,7 +2419,17 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   // gate's id, where a stale claim of that gate would win: the caller's catch
   // decides what the run becomes. From `pending_approval` the write stays best
   // effort; see the unclaimed resync below.
-  let legFence: { resumeLeg: ResumeGateIdentity } | undefined;
+  // cinatra#5983: the answer to a sender that holds a pause claim (the publish card's Allow, the ordinary approve, the
+  // resume tool, the resume delivery) is handled only while the run still holds that sender's token in phase
+  // `sending`: every durable write below carries the token (run-send-fence.ts), in its own statement or under the run
+  // row's lock in its own transaction. A run that was stopped, ended, taken over by the dead-sender sweep or fenced
+  // again by a newer claim in the meantime gets nothing from this answer. A claimed resume leg (claimedGate) is bound
+  // by its leg as well, and its binding requires the token too.
+  // A skipped write marks the answer as not applied (onLost), so no end of the leg is recorded for it.
+  const sendFence: SendFence | undefined =
+    pauseClaimToken !== undefined ? { token: pauseClaimToken, onLost: () => args.onAnswerNotApplied?.() } : undefined;
+  const sendFenceArg = sendFence ? { sendFence } : {};
+  let legFence: { resumeLeg?: ResumeGateIdentity; sendFence?: SendFence } | undefined = sendFence ? { sendFence } : undefined;
   if (claimedGate) {
     // A claimed resume leg: the answer is applied only while the run is still
     // `running` at the claimed gate in the claimed attempt. An answer that comes
@@ -2385,6 +2441,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       claimed: claimedGate,
       taskId: task.id,
       contextId: task.contextId ?? null,
+      ...sendFenceArg,
     });
     if (!bound) {
       console.warn(
@@ -2394,7 +2451,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       args.onAnswerNotApplied?.();
       return;
     }
-    legFence = { resumeLeg: { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId } };
+    legFence = { resumeLeg: { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId }, ...sendFenceArg };
   }
 
   // The handler's failure path (the `failed` branch below, and a pause that cannot be
@@ -2412,6 +2469,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         withheld: { status: "failed", error },
         authority,
         resumeLeg: legFence?.resumeLeg,
+        ...sendFenceArg,
         where,
       })
     ) {
@@ -2447,6 +2505,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     runId,
     orgId: run.orgId,
     history: (task as { history?: ReadonlyArray<{ role?: unknown; metadata?: unknown }> }).history,
+    ...(sendFence ? { write: (row) => writeStepSnapshotRow(row, { sendFence }) } : {}),
   });
   // cinatra#4264 B1b — a Regenerate segment's signed receipt, verified against
   // the same runId and stored before the resync; the completer refiles the
@@ -2455,6 +2514,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     runId,
     orgId: run.orgId,
     history: (task as { history?: ReadonlyArray<{ role?: unknown; metadata?: unknown }> }).history,
+    ...(sendFence ? { write: (row) => writeStepSnapshotRow(row, { sendFence }) } : {}),
   });
   if (receipt === "not-stored") args.onSegmentReceiptNotStored?.();
 
@@ -2479,7 +2539,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       return;
     }
     if (!claimedGate && task.contextId && task.contextId !== run.a2aContextId) {
-      await updateAgentRunA2AContextId(runId, task.contextId).catch(() => undefined);
+      await (sendFence ? writeFencedContextId(runId, task.contextId, sendFence) : updateAgentRunA2AContextId(runId, task.contextId))
+        .catch(() => undefined);
     }
   } else if (!claimedGate) {
     // Without a claim, updateAgentRunA2ATaskId is an unconditional overwrite and
@@ -2547,7 +2608,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // cinatra#4150: a publish gate is classified first. It parks on its decision record
     // only: no renderer, no generic review task. A missing or unverified claim on a
     // publishing template ends the run failed.
-    if (await holdRunAtPublishGate({ run, fromStatus, task, claim: gateNodeClaim, authority })) return;
+    if (await holdRunAtPublishGate({ run, fromStatus, task, claim: gateNodeClaim, authority, ...sendFenceArg })) return;
     // cinatra#3089: ONE read of the steps for this pause (readPausePolicyTemplate:
     // those bound from the source that runs), used for every decision below (the
     // renderer's too). A step that names its gate's node is the step of a pause
@@ -2699,6 +2760,12 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // the renderer resolved. The predicate is the same shape test the renderer
     // branch already runs, asked once and kept.
     const gateAsksForContext = isContextSelectorInterruptPayload(spreadFromOutput);
+    const signedPauseNode = verifyGateNodeClaim({
+      key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
+      contextId: task.contextId ?? run.a2aContextId,
+      taskId: task.id,
+      claim: gateNodeClaim,
+    });
     try {
       if (gateAsksForContext) {
         // cinatra#4457 — a context ask names no step, and a flagged gate can
@@ -2737,7 +2804,10 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             surfaceGateInputKeys: readStoredKeyList(s.surfaceGateInputKeys),
           };
         }
-        const resolved = await resolveWayflowXRenderer(runId, task.id, policySteps);
+        // cinatra#6050: a pause signed with the node of one step is that step's
+        // gate, so a repeat visit (Try again) keeps its place in the count.
+        const isStampedGate = placePauseByNode({ steps: policySteps, verifiedNode: signedPauseNode, positionalStepNumber: null }).kind === "matched";
+        const resolved = await resolveWayflowXRenderer(runId, task.id, policySteps, isStampedGate ? signedPauseNode : null);
         ({ xRenderer: wayflowXRenderer, stepNumber: wayflowStepNumber, schema: wayflowSchema, artifactReviewTargetsInput: wayflowArtifactReviewTargetsInput } =
           resolved);
         // An absent template has no compiled step to say which keys are the
@@ -2780,12 +2850,6 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       wayflowArtifactReviewTargetsInput = null;
       wayflowSurfaceGateInputKeys = templateGateKeys;
     }
-    const signedPauseNode = verifyGateNodeClaim({
-      key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
-      contextId: task.contextId ?? run.a2aContextId,
-      taskId: task.id,
-      claim: gateNodeClaim,
-    });
     // cinatra#5291: a step stamped with the node that paused is this pause's
     // step, whatever its position (a branch may have skipped an earlier gate).
     // A pause or a snapshot without a stamp keeps the position's pick.
@@ -2892,6 +2956,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       // and is replaced by a successful core's decided set when there is one.
       let pinnedTargets: unknown = rawTargets;
       let routeToReviewSurface = false;
+      // cinatra#6532: the review core declined because the person's policy
+      // waives this review, and no usable gate of this run stands in the way.
+      let passWaivedReview = false;
       // Inventory the original caller set BEFORE the approved policy filters
       // it. Keep its exact pairs and every uncertain entry separately; a
       // filtered-out ambiguity must remain observable without overruling the
@@ -3027,14 +3094,14 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           // pending/resolved gate and its decision/outbox untouched. Never mint
           // scalar legs or replace the caller's set with the stored set to make
           // a mismatched request pass. The route describes the actual old gate.
-          emitResult = await gateSeam.emit({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration });
+          emitResult = await gateSeam.emit({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, ...sendFenceArg });
           pinnedTargets = originalPins.targets;
         } else if (legs.length > 1) {
           // Freeze the whole original pause through the existing store transaction.
           // A later refusal leaves no newly-visible actionable partial family.
           // Older bundles without this binding fail before any singleton mint.
           if (!gateSeam.emitFamily) throw new TypeError("declared review atomic family seam unavailable");
-          emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration });
+          emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, ...sendFenceArg });
           if (!emitResult.ok) {
             // An old combined review may commit after the preflight. The atomic
             // attempt inserted nothing; only the same complete original pins
@@ -3044,7 +3111,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             if (!racedPins?.ok || racedPins.targets.length < 2) {
               throw new Error(`Declared review family could not be pinned: ${emitResult.message}`);
             }
-            emitResult = await gateSeam.emit({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration });
+            emitResult = await gateSeam.emit({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, ...sendFenceArg });
             if (!emitResult.ok) throw new Error(`Declared review family could not be pinned: ${emitResult.message}`);
             pinnedTargets = racedPins.targets;
           } else {
@@ -3056,7 +3123,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           if (legs.length === 1) pinnedTargets = legs[0].targets;
           if (legs.length === 1 && !original) {
             if (!gateSeam.emitFamily) throw new TypeError("declared review atomic family seam unavailable");
-            emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration });
+            emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, ...sendFenceArg });
           } else emitResult = coreDecision.review
             ? await gateSeam.emit({
                 runId,
@@ -3064,6 +3131,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
                 reviewTaskId,
                 targets: pinnedTargets,
                 runGeneration,
+                ...sendFenceArg,
               })
             : ({
                 ok: false as const,
@@ -3103,6 +3171,15 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
                 `routing to it (no legacy gate)`,
             );
             routeToReviewSurface = true;
+          } else if (!coreDecision.review && coreDecision.waived === true && fromStatus === "running" && args.reviewWaiver) {
+            // WHAT A PERSON SETS ON A LIFECYCLE SCREEN TAKES EFFECT (cinatra#6532).
+            // The organization's policy, as a person set it, forbids this review
+            // for every target the step names, and no gate of this run waits: the
+            // step passes as the waiver says, with no human gate. Every other
+            // decline keeps the ordinary human gate below. Only a run this
+            // handler still drives (`running`) on the first dispatch's road is
+            // passed on; every other road keeps the human gate.
+            passWaivedReview = true;
           } else {
             console.warn(
               `[artifact-review-gate] run=${runId} task=${task.id} emit ${emitResult.code} ` +
@@ -3110,6 +3187,117 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             );
           }
         }
+      }
+      if (passWaivedReview) {
+        // The flow's review step receives the approval marker every resume
+        // carries (`approved: true`, so the step goes on) and the typed review
+        // block with `decision: "waived"`, so a review-aware flow can tell that
+        // no person decided. The shape is the approve envelope's
+        // (src/lib/artifacts/artifact-review-rejection.ts, version 1), copied
+        // here because this file takes no import edge to it.
+        const waiverTemplate = await readAgentTemplateById(run.templateId).catch(() => null);
+        const waiverPackageName =
+          typeof waiverTemplate?.packageName === "string" && waiverTemplate.packageName.trim().length > 0
+            ? waiverTemplate.packageName.trim()
+            : null;
+        const waiverContextId = task.contextId ?? run.a2aContextId ?? null;
+        // The attempt this leg runs under: the waiver's own resumed leg's, else the
+        // one the first dispatch bound.
+        const waiverAttemptId = claimedGate?.executionAttemptId ?? args.reviewWaiver?.executionAttemptId ?? null;
+        if (waiverPackageName && waiverContextId && waiverAttemptId) {
+          const waivedTargets = rawPinInventory.validPairs.map((target) => ({
+            artifactId: target.artifactId,
+            representationRevisionId: target.representationRevisionId,
+          }));
+          const waiverText = JSON.stringify({
+            approved: true,
+            review: {
+              envelopeVersion: 1,
+              decision: "waived",
+              reviewTaskId,
+              comment: null,
+              targets: waivedTargets,
+            },
+          });
+          // THE FENCE (cinatra#6532). The caller's `fromStatus` is what it
+          // knew when it called, not where the run is now: a stop, or a stop and a
+          // new attempt, may have come since. The waiver resumes only the attempt
+          // this leg runs under, and only while the run is still `running` at
+          // this step in that attempt: read before any credential is minted, and
+          // read again right before the send. The credential is the claimed mint
+          // (`confirmClaimedExecutionAttemptForRun`), which refuses an attempt that
+          // is no longer the running one. A run that moved on is not resumed.
+          const waiverGate: ResumeGateIdentity = legFence?.resumeLeg ?? {
+            a2aTaskId: task.id,
+            executionAttemptId: waiverAttemptId,
+          };
+          const stillAtThisStep = async (): Promise<boolean> => {
+            const now = await readAgentRunById(runId).catch(() => null);
+            return (
+              now?.status === "running" &&
+              now.executionAttemptId === waiverAttemptId &&
+              now.a2aTaskId === task.id
+            );
+          };
+          const notResumed = (): void => {
+            console.warn(
+              `[artifact-review-gate] run=${runId} task=${task.id} the policy waives this review, but the run ` +
+                `no longer runs at this step in this attempt — not resumed`,
+            );
+            args.onAnswerNotApplied?.();
+          };
+          if (!(await stillAtThisStep())) {
+            notResumed();
+            return;
+          }
+          // THE PUBLISH HOLD (cinatra#4150): no road sends into a run's context
+          // while a publish decision of the run is open. A hold that is open, or
+          // that cannot be read, waives nothing: the step keeps the ordinary
+          // human gate below.
+          const holdClear = await assertNoOpenPublishDecision(runId).then(() => true, () => false);
+          if (holdClear) {
+            // The SAME resume road as Continue and the publish card's Allow
+            // (review-task-actions.ts): its client, this leg's credential under the
+            // claimed attempt, then its one send, whose non-terminal answer is
+            // awaited until it is terminal (`sendPreparedWayflowAnswer`).
+            const { prepareWayflowResume, sendPreparedWayflowAnswer } = await import("./review-task-actions");
+            let prepared: Awaited<ReturnType<typeof prepareWayflowResume>>;
+            try {
+              prepared = await prepareWayflowResume(runId, resolveWayflowUrl(waiverPackageName), {
+                claimed: { executionAttemptId: waiverAttemptId },
+              });
+            } catch (err) {
+              if (err instanceof Error && err.message === "resume_attempt_not_current") {
+                notResumed();
+                return;
+              }
+              throw err;
+            }
+            if (!(await stillAtThisStep())) {
+              notResumed();
+              return;
+            }
+            console.log(
+              `[artifact-review-gate] run=${runId} task=${task.id} the organization's policy waives this review ` +
+                `— the step passes with no human gate`,
+            );
+            const nextTask = await sendPreparedWayflowAnswer({ prepared, contextId: waiverContextId, text: waiverText });
+            // The flow goes on from the step in this same leg, bound to this step
+            // and attempt: an answer that comes back after the run was stopped or
+            // moved on writes nothing (bindResumeLegToTask).
+            await handleWayflowTaskState({
+              ...args,
+              task: nextTask,
+              claimedGate: waiverGate,
+            });
+            return;
+          }
+        }
+        console.warn(
+          `[artifact-review-gate] run=${runId} task=${task.id} the policy waives this review, but the flow ` +
+            `cannot be resumed here (no package name, context or attempt, or a publish decision is open or ` +
+            `unreadable) — falling back to the legacy HITL gate`,
+        );
       }
       if (routeToReviewSurface) {
         // THE REVIEW IS READ IN THE RUN (owner ruling 2026-07-25 (3),
@@ -3162,8 +3350,10 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         // paused run via the resume-delivery worker. What changed in S2 is only
         // WHERE the human may take it: the card renders in place instead of
         // sending them away. Core's review card, so no step surface (cinatra#5941).
+        // A step pause, so its schema carries the drawing hint key: null, this
+        // card has none (cinatra#5951).
         lifecyclePauseAdapter.onInterrupt(
-          { type: "object" },
+          withStepDrawingHint({ type: "object" }, null),
           ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
           {
             reviewSurfaceUrl,
@@ -3285,7 +3475,16 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // key (the gate's pendingApproval when the step has no schema, or a pack's
     // own step schema) loses it, so a gate cannot withhold run inputs itself.
     const gateSchemaSource = (wayflowSchema ?? interruptPayload) as Record<string, unknown>;
-    const gateSchemaBase = withoutGateKeysList(gateSchemaSource);
+    // cinatra#5951 — THE STEP'S DRAWING HINT RIDES ON A ROAD OF ITS OWN. It is
+    // read from the step's own message only (its pendingApproval and the output
+    // it handed over, in the order the values below lay them), never from the
+    // run's inputs, and handed on in the schema under GATE_DRAWING_HINT, which
+    // only the host writes: a schema source that already holds the key loses it.
+    const stepMessageHint = Object.prototype.hasOwnProperty.call(spreadSafe, "presentation")
+      ? spreadSafe.presentation
+      : gateInputValues.presentation;
+    const stepDrawingHint = readDrawingHint(stepMessageHint);
+    const gateSchemaBase = withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT]);
     const enrichedValues: Record<string, unknown> = {
       ...withoutKeys(gateRunInputs, keysWithheldFromRunInputs),
       ...gateInputValues,
@@ -3312,9 +3511,12 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       asksForContext: gateAsksForContext,
       alreadyParked: fromStatus === "pending_approval",
       buildArtifact: async () => ({
-        schema: gateKeysNotFromRunInputs.length > 0
-          ? { ...gateSchemaBase, [GATE_KEYS_NOT_FROM_RUN_INPUTS]: gateKeysNotFromRunInputs }
-          : gateSchemaBase,
+        schema: withStepDrawingHint(
+          gateKeysNotFromRunInputs.length > 0
+            ? { ...gateSchemaBase, [GATE_KEYS_NOT_FROM_RUN_INPUTS]: gateKeysNotFromRunInputs }
+            : gateSchemaBase,
+          stepDrawingHint,
+        ),
         xRenderer: wayflowXRenderer,
         values: enrichedValues,
         reviewTaskId: wayflowGateId,
@@ -3343,15 +3545,18 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       // The durable fallback for this gate (cinatra#2748). The seam calls it only
       // after the read-back verified the frame, so the row mirrors a gate a human
       // really was shown. The event log expires; this row does not.
-      persistArtifact: (artifact) =>
-        writeDurableHitlGateArtifact({
+      persistArtifact: (artifact) => {
+        const row = {
           runId,
           reviewTaskId: artifact.reviewTaskId,
           xRenderer: artifact.xRenderer,
           inputSchema: artifact.schema,
           values: artifact.values,
           ...(artifact.fieldName ? { fieldName: artifact.fieldName } : {}),
-        }),
+        };
+        // cinatra#5983: the row of a sender's reply lands only while the run still holds that sender's token.
+        return sendFence ? writeFencedHitlGateArtifact(row, sendFence) : writeDurableHitlGateArtifact(row);
+      },
       parkRun: async () => {
         try {
           await transitionRunStatus(runId, fromStatus, "pending_approval", { pauseTaskId: task.id, ...legFence }, authority);
@@ -3399,6 +3604,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             withheld: { status: "failed", error },
             authority,
             resumeLeg: legFence?.resumeLeg,
+            ...sendFenceArg,
             where: "human gate",
           })
         ) {
@@ -3546,6 +3752,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         packageVersion: run.packageVersion,
         createdBy: run.runBy,
         endNodeOutputs,
+        ...(sendFence ? { writeGuard: sendFenceTx2Guard(runId, sendFence) } : {}),
       })) as unknown as Array<Record<string, unknown>>;
       for (const outcome of artifactMaterializations) {
         if (outcome.ok !== true) {
@@ -3659,6 +3866,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         boundOutputIds: artifactMaterializations
           .map((outcome) => outcome.outputId)
           .filter((id): id is string => typeof id === "string"),
+        ...(sendFence ? { writeGuard: sendFenceTx2Guard(runId, sendFence) } : {}),
       })) as unknown as Array<Record<string, unknown>>;
       for (const outcome of defaultRoadPickups) {
         if (outcome.ok !== true && typeof outcome.error === "string") {
@@ -3739,6 +3947,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           : { status: "completed" },
       authority,
       resumeLeg: legFence?.resumeLeg,
+      ...sendFenceArg,
       where: "wayflow completed",
     })
   ) {
@@ -3844,7 +4053,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       : declaredOutputsResponseText(endNodeOutputs) || lastAgentResponseText(history);
   if (finalResponseText.length > 0) {
     try {
-      await recordRunFinalResponseMessage({ runId, text: finalResponseText });
+      await recordRunFinalResponseMessage({ runId, text: finalResponseText, ...sendFenceArg });
     } catch (err) {
       console.warn(
         `[run-final-response-receipt] run=${runId} could not persist the run's final response as a transcript message:`,
@@ -4737,7 +4946,7 @@ async function runAgentBuilderExecutionJobInner(
           // not know the key ignores it — so no protocol argument, no new
           // column and no migration. Without it the screen is handed no
           // requiredness at all and draws a required field as "(optional)".
-          schema: { ...(fieldSchema as Record<string, unknown>), "x-required": true },
+          schema: { ...withoutDrawingHint(fieldSchema as Record<string, unknown>), "x-required": true },
           xRenderer,
           values: run.inputParams as Record<string, unknown>,
           reviewTaskId: syntheticId,
@@ -4864,7 +5073,8 @@ async function runAgentBuilderExecutionJobInner(
       alreadyParked: false,
       buildArtifact: async () => {
         return {
-          schema: groupedSchema as unknown as Record<string, unknown>,
+          // cinatra#5951: the outer agent's inputs carry no drawing hint.
+          schema: withoutDrawingHint(groupedSchema as unknown as Record<string, unknown>),
           xRenderer,
           values: run.inputParams as Record<string, unknown>,
           reviewTaskId: syntheticId,
@@ -5538,7 +5748,8 @@ async function runAgentBuilderExecutionJobInner(
       // fromStatus is the literal "running" — NOT run.status — because the
       // in-memory run object loaded at line 137 still has the stale "queued"
       // status (the DB row was just moved to "running" by the CAS at line 760).
-      await handleFirstDispatchTaskState({ runId, run, fromStatus: "running", task, authority: executionAuthority, leg: dispatchLeg });
+      await handleFirstDispatchTaskState({ runId, run, fromStatus: "running", task, authority: executionAuthority, leg: dispatchLeg,
+        reviewWaiver: { executionAttemptId: currentDispatchRun.executionAttemptId } });
     } catch (err) {
       // #562: a bare `TypeError: fetch failed` from the sendTask transport
       // (WayFlow runtime unreachable) was being recorded verbatim — no target

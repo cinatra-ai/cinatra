@@ -4,18 +4,23 @@ import {
   __disconnectSharedA2UiPublisher,
   A2UI_MID_RUN_TRANSLATOR_KINDS,
 } from "../a2ui-adapter";
-import type { A2UiMessage } from "../a2ui-messages";
+import { A2UI_BASIC_CATALOG_ID, type A2UiMessage } from "../a2ui-messages";
+import * as events from "../events";
 import type { MidRunTranslator } from "../a2ui-translator";
 
 // A made-up translator and resolver: the adapter takes an INJECTED resolver
 // (cinatra#151 Stage 5), and core's own table holds no translator (cinatra#5849).
 const MADE_UP_OUTPUT = "@example-org/plinth-agent:output";
 const madeUpTranslator: MidRunTranslator = (surfaceId, _schema, values) => [
-  { version: "v0.9", createSurface: { surfaceId, catalogId: "cinatra-default", sendDataModel: true } },
-  { version: "v0.9", updateComponents: { surfaceId, components: [{ id: "root", component: "Text", text: "Plinths" }] } },
-  { version: "v0.9", updateDataModel: { surfaceId, path: "/", value: { plinths: values.plinths } } },
+  { version: "1.0", createSurface: { surfaceId, catalogId: A2UI_BASIC_CATALOG_ID, sendDataModel: true } },
+  { version: "1.0", updateComponents: { surfaceId, components: [{ id: "root", component: "Text", text: "Plinths" }] } },
+  { version: "1.0", updateDataModel: { surfaceId, path: "/", value: { plinths: values.plinths } } },
 ];
 const testMidRunResolver = (xRenderer: string) => (xRenderer === MADE_UP_OUTPUT ? madeUpTranslator : undefined);
+
+// The pause's own road for a drawing hint (cinatra#5951); read off the module so
+// the file loads where the export does not exist yet.
+const GATE_DRAWING_HINT = (events as Record<string, unknown>).GATE_DRAWING_HINT as string;
 
 afterAll(async () => { await __disconnectSharedA2UiPublisher(); });
 
@@ -25,16 +30,16 @@ describe("A2UiAdapter", () => {
     return new A2UiAdapter("run-123", "thread-456", publish);
   }
 
-  it("onRunStarted emits createSurface with surfaceId === runId and catalogId === 'cinatra-default'", async () => {
+  it("onRunStarted emits createSurface with surfaceId === runId and catalogId === the spec's basic catalog", async () => {
     const messages: A2UiMessage[] = [];
     makeAdapter(messages).onRunStarted();
     await Promise.resolve(); // drain microtasks
     expect(messages).toHaveLength(1);
     const msg = messages[0] as { version: string; createSurface: { surfaceId: string; catalogId: string; sendDataModel?: boolean } };
-    expect(msg.version).toBe("v0.9");
+    expect(msg.version).toBe("1.0");
     expect(msg.createSurface).toBeDefined();
     expect(msg.createSurface.surfaceId).toBe("run-123");
-    expect(msg.createSurface.catalogId).toBe("cinatra-default");
+    expect(msg.createSurface.catalogId).toBe(A2UI_BASIC_CATALOG_ID);
   });
 
   it("text/tool/resume methods do not call publish", async () => {
@@ -68,9 +73,9 @@ describe("A2UiAdapter", () => {
     await new Promise((r) => setTimeout(r, 0)); // flush the void-catch promises
 
     expect(messages).toHaveLength(3);
-    expect(messages[0]).toMatchObject({ version: "v0.9", createSurface: { surfaceId: "run-1:hitl:rt-1", catalogId: "cinatra-default" } });
-    expect(messages[1]).toMatchObject({ version: "v0.9", updateComponents: { surfaceId: "run-1:hitl:rt-1" } });
-    expect(messages[2]).toMatchObject({ version: "v0.9", updateDataModel: { surfaceId: "run-1:hitl:rt-1", path: "/" } });
+    expect(messages[0]).toMatchObject({ version: "1.0", createSurface: { surfaceId: "run-1:hitl:rt-1", catalogId: A2UI_BASIC_CATALOG_ID } });
+    expect(messages[1]).toMatchObject({ version: "1.0", updateComponents: { surfaceId: "run-1:hitl:rt-1" } });
+    expect(messages[2]).toMatchObject({ version: "1.0", updateDataModel: { surfaceId: "run-1:hitl:rt-1", path: "/" } });
   });
 
   it("HITL surfaceId is ${runId}:hitl:${reviewTaskId} (distinct from the root run surface)", async () => {
@@ -96,7 +101,7 @@ describe("A2UiAdapter", () => {
     await Promise.resolve();
     expect(messages).toHaveLength(1);
     const msg = messages[0] as { version: string; deleteSurface: { surfaceId: string } };
-    expect(msg.version).toBe("v0.9");
+    expect(msg.version).toBe("1.0");
     expect(msg.deleteSurface).toBeDefined();
     expect(msg.deleteSurface.surfaceId).toBe("run-123");
   });
@@ -173,9 +178,9 @@ describe("A2UiAdapter", () => {
     adapter.onInterrupt(schema, "@cinatra-ai/agent-builder:grouped-setup-form", {}, "rt-1");
     await new Promise((r) => setTimeout(r, 0));
     expect(messages).toHaveLength(3);
-    expect(messages[0]).toMatchObject({ version: "v0.9", createSurface: { surfaceId: "run-1:hitl:rt-1", catalogId: "cinatra-default" } });
-    expect(messages[1]).toMatchObject({ version: "v0.9", updateComponents: { surfaceId: "run-1:hitl:rt-1" } });
-    expect(messages[2]).toMatchObject({ version: "v0.9", updateDataModel: { surfaceId: "run-1:hitl:rt-1", path: "/" } });
+    expect(messages[0]).toMatchObject({ version: "1.0", createSurface: { surfaceId: "run-1:hitl:rt-1", catalogId: A2UI_BASIC_CATALOG_ID } });
+    expect(messages[1]).toMatchObject({ version: "1.0", updateComponents: { surfaceId: "run-1:hitl:rt-1" } });
+    expect(messages[2]).toMatchObject({ version: "1.0", updateDataModel: { surfaceId: "run-1:hitl:rt-1", path: "/" } });
   });
 
   // ---------------------------------------------------------------------------
@@ -192,7 +197,9 @@ describe("A2UiAdapter", () => {
       items: [{ title: "Draft A", description: "Body A" }],
     };
     adapter.onInterrupt(
-      { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] },
+      // The pause as the host builds it (cinatra#5951): the step's own message
+      // in the values, its drawing hint on its own road in the schema.
+      { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"], [GATE_DRAWING_HINT]: hint },
       "@cinatra-ai/email-drafting-agent:output",
       { presentation: hint },
       "lg-run-1",
@@ -206,8 +213,8 @@ describe("A2UiAdapter", () => {
     expect(messages).toHaveLength(3);
     // ORDER IS LOAD-BEARING: createSurface MUST be index 0, not "somewhere".
     expect(messages[0]).toMatchObject({
-      version: "v0.9",
-      createSurface: { surfaceId: "run-1:hitl:lg-run-1", catalogId: "cinatra-default" },
+      version: "1.0",
+      createSurface: { surfaceId: "run-1:hitl:lg-run-1", catalogId: A2UI_BASIC_CATALOG_ID },
     });
     const m1 = messages[1] as { updateComponents?: { surfaceId: string } };
     const m2 = messages[2] as { updateDataModel?: { surfaceId: string; path?: string } };
@@ -222,7 +229,7 @@ describe("A2UiAdapter", () => {
     const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
     const hint = { type: "card_list", title: "t", items: [{ title: "x" }] };
     adapter.onInterrupt(
-      { type: "object", properties: {}, required: [] },
+      { type: "object", properties: {}, required: [], [GATE_DRAWING_HINT]: hint },
       // The resolver gives a translator for this id — the presentation branch must still win.
       MADE_UP_OUTPUT,
       { presentation: hint, plinths: [] },
@@ -315,5 +322,25 @@ describe("A2UiAdapter", () => {
     expect(messagesNoType).toHaveLength(3);
     const a4m0 = messagesNoType[0] as { createSurface?: { surfaceId: string } };
     expect(a4m0.createSurface?.surfaceId).toBe("run-1:hitl:lg-run-6");
+  });
+
+  // cinatra#5951: a pause's values are data (the run's inputs, a step's data).
+  // A run input named like the hint, with no hint on the pause's own road, is
+  // no instruction: the step publishes its own surface.
+  // red-first-expect: expected { items: [] } to not have property "items"
+  it("a run input named like the hint is no drawing hint: the step publishes its own surface", async () => {
+    const messages: A2UiMessage[] = [];
+    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
+    adapter.onInterrupt(
+      { type: "object", properties: {}, required: [] },
+      MADE_UP_OUTPUT,
+      { presentation: { type: "card_list", title: "a run input", items: [] }, plinths: [] },
+      "lg-run-7",
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    const data = messages.find((m) => "updateDataModel" in m) as { updateDataModel?: { value?: unknown } } | undefined;
+    expect(data?.updateDataModel?.value).not.toHaveProperty("items");
+    expect(data?.updateDataModel?.value).toHaveProperty("plinths");
   });
 });

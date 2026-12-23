@@ -38,10 +38,8 @@ export type InterruptContext = {
   schema: Record<string, unknown>;
   xRenderer: string;
   /**
-   * May optionally include a ``presentation`` key whose
-   * value is a ``PresentationHint``. Consumers (AgenticRunPanel, HitlApprovalPanel)
-   * narrow locally via ``(values as { presentation?: PresentationHint }).presentation``
-   * and short-circuit to ``<DispatchRenderer hint={...} mode="edit" />`` when set.
+   * Data only: no key of it is read as an instruction. A drawing hint rides in
+   * ``schema`` under GATE_DRAWING_HINT (``gateDrawingHint``, cinatra#5951).
    * The hook forwards ``values`` by reference (see INTERRUPT case below) —
    * no restructuring, no key stripping.
    */

@@ -1,5 +1,5 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
-import { verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedStepToolDeclaration } from "@cinatra-ai/agents/store";
+import { verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
 import type { StepToolReading } from "@cinatra-ai/agents/store";
 import "server-only";
 
@@ -76,7 +76,10 @@ import { resolveAgentRunCinatraMcpAllowedTools } from "@cinatra-ai/mcp-server/in
 // #1214 — WHICH agent packages are in-admin CMS content editors is resolved by
 // the host from the generated `relayAgentPackage` bindings (no extension
 // instance named in the mcp-server policy module — core→extension coupling ban).
-import { isInAdminCmsContentEditorPackage } from "@/lib/widget-stream-agents.server";
+import {
+  inAdminCmsContentEditorDeclaredTools,
+  isInAdminCmsContentEditorPackage,
+} from "@/lib/widget-stream-agents.server";
 // Bridge resolver ports support the WayFlow text-only user envelope.
 // resolveEntryAttachments() in the orchestration layer consumes the
 // ports; without the run.orgId we cannot scope cache/blob reads so
@@ -1037,15 +1040,19 @@ function toPersonalDelta(
 
 
 /**
- * cinatra#3745: the source and step-tool policy read that comes before EVERY
- * provider call of a run (the text road and each media road). A run-bound
- * call with a verified executing source gets its step's declared policy, read
- * in the same statement that proves that source still current: a run
- * re-dispatched since the entry check is refused, and any failure of that read
- * (a refusal, a malformed declaration, a store error) answers the entry
- * check's fixed 403 `run_source_mismatch`, never its text. A run-bound call
- * without a verified executing source is offered no tool; a call with no
- * resolved run is not restricted.
+ * cinatra#3745: the source read that comes before EVERY provider call of a run
+ * (the text road and each media road). It proves that a run-bound call's
+ * verified executing source is still current: a run re-dispatched since the
+ * entry check is refused, and any failure of that read (a refusal, a store
+ * error) answers the entry check's fixed 403 `run_source_mismatch`, never its
+ * text. Such a call keeps the default offer: a step's tool list in the flow
+ * (`metadata.cinatra.tools`) is not read, the agent decides which tools it
+ * uses (cinatra#6459). The one exception is a model step inside an optional
+ * step: the optional-step check admitted it as read-only on its list, so it is
+ * offered only the listed tools (readTrustedOptionalStepToolLimit, read in the
+ * same statement; a failed read is the same 403). A run-bound call without a
+ * verified executing source is offered no tool; a call with no resolved run is
+ * not restricted.
  */
 async function readRunPolicyBeforeProvider(
   run: { id: string; orgId?: string | null } | null,
@@ -1054,7 +1061,7 @@ async function readRunPolicyBeforeProvider(
   if (!run) return { refused: null, stepToolPolicy: undefined };
   if (!verifiedExecutedSource) return { refused: null, stepToolPolicy: { kind: "declared", tools: [] } };
   try {
-    return { refused: null, stepToolPolicy: readTrustedStepToolDeclaration((await readCurrentRunStepToolPolicy(run.id,
+    return { refused: null, stepToolPolicy: readTrustedOptionalStepToolLimit((await readCurrentRunStepToolPolicy(run.id,
       run.orgId!, verifiedExecutedSource)).source, verifiedExecutedSource.stepId) };
   } catch {
     return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
@@ -2003,10 +2010,11 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // preferredProvider. When kind === "passthrough", we pass NO
     // preferredProvider / preferredModel so the orchestration helper takes
     // the backward-compatible path.
-    // cinatra#3745: a run-bound model call is offered only the tools its step
-    // declares in the run's bound source, read here, just before the provider
-    // is reached (readRunPolicyBeforeProvider; the media roads above read it
-    // the same way before each of their provider calls).
+    // cinatra#3745: a run-bound model call's source is proven current here,
+    // just before the provider is reached (readRunPolicyBeforeProvider; the
+    // media roads above read it the same way before each of their provider
+    // calls). A verified call keeps the default offer, except a model step
+    // inside an optional step, which keeps its list (cinatra#6459).
     const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource);
     if (policyRead.refused) return policyRead.refused;
     const stepToolPolicy = policyRead.stepToolPolicy;
@@ -2244,34 +2252,46 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               // editor cannot reach the neighbouring WordPress primitives that
               // remain direct-REST-backed (status/list/delete/media/draft/meta).
               // Any other agent run resolves to `null` (unrestricted, unchanged).
+              // cinatra#4530: the run selection below is unchanged; only the
+              // pinned list's source moved, from a list kept in core to the
+              // declared `consumes` of the active content-editor agents, the
+              // build-time ones and the ones installed and approved at run
+              // time (an agent whose declaration cannot be read adds no tool;
+              // none readable gives no tool, never all tools).
+              const isInAdminCmsContentEditorRun =
+                // RUN-LEVEL STICKY PIN first (widget-stream runtime trust,
+                // slice 2): a `public_site_widget` carrier run IS an
+                // in-admin CMS content-editor relay by construction, so it
+                // stays CMS-pinned for its whole lifetime — a runtime grant
+                // revoked/drifted AFTER run creation (or a transient
+                // runtime-arm lookup failure) can never widen a live
+                // widget-carrier run to unrestricted self-MCP access. The
+                // async package-membership check (the widget-stream UNION:
+                // build map ∪ approved runtime grants) covers the
+                // non-widget dispatch surfaces of the same relay agents.
+                runForPorts.sourceType === "public_site_widget" ||
+                  // ...same construction argument for the headless/legacy
+                  // content-editor carrier discriminator.
+                  runForPorts.sourceType === "content_editor_dispatch" ||
+                  (await isInAdminCmsContentEditorPackage(
+                    template?.packageName,
+                  ));
               const cinatraMcpAllowedTools =
                 resolveAgentRunCinatraMcpAllowedTools(
-                  // RUN-LEVEL STICKY PIN first (widget-stream runtime trust,
-                  // slice 2): a `public_site_widget` carrier run IS an
-                  // in-admin CMS content-editor relay by construction, so it
-                  // stays CMS-pinned for its whole lifetime — a runtime grant
-                  // revoked/drifted AFTER run creation (or a transient
-                  // runtime-arm lookup failure) can never widen a live
-                  // widget-carrier run to unrestricted self-MCP access. The
-                  // async package-membership check (the widget-stream UNION:
-                  // build map ∪ approved runtime grants) covers the
-                  // non-widget dispatch surfaces of the same relay agents.
-                  runForPorts.sourceType === "public_site_widget" ||
-                    // ...same construction argument for the headless/legacy
-                    // content-editor carrier discriminator.
-                    runForPorts.sourceType === "content_editor_dispatch" ||
-                    (await isInAdminCmsContentEditorPackage(
-                      template?.packageName,
-                    )),
-                  // cinatra#4150: a step that declares tools gets the tool list
-                  // the server serves this run, so the offer filter keeps the
-                  // server with the declared names it serves. A failed read is
-                  // no tool (fail closed); an undeclared step keeps null.
+                  isInAdminCmsContentEditorRun,
+                  // cinatra#4150: a step that keeps a tool list (only a model step
+                  // inside an optional step, cinatra#6459) gets the tool list the
+                  // server serves this run, so the offer filter keeps the server
+                  // with the listed names it serves. A failed read is no tool (fail
+                  // closed); every other step keeps null.
                   stepToolPolicy?.kind === "declared" && stepToolPolicy.tools.length > 0
                     ? await import("@/lib/mcp-server")
                         .then((m) => m.listAgentRunServedToolNames(runForPorts.id))
                         .catch(() => [])
                     : null,
+                  isInAdminCmsContentEditorRun
+                    ? await inAdminCmsContentEditorDeclaredTools()
+                    : [],
                 );
               const oboTool = await buildLlmMcpServerToolForAgentRun(
                 mcpEffectiveProvider as "openai" | "anthropic",
