@@ -4,7 +4,8 @@
 // Pure function. No side effects. No server-only constraint.
 // Builds one surface that asks a question over a list of rows and lets the
 // user pick one or several of them, with the A2UI ChoicePicker.
-// Every text on the choice surface comes from the input; this file adds none.
+// Every text on the choice surface comes from the input; this file adds none but
+// the host's label of a step's Try again (CHOICE_RETRY_LABEL).
 // It also builds the form surface of a plain input step from the step's fields
 // as the host decided them (cinatra#5649, below); its only texts of its own are
 // the host's submit and required messages.
@@ -14,25 +15,20 @@
 // grow).
 // ---------------------------------------------------------------------------
 
-import type {
-  A2UiCheckRule,
-  A2UiMessage,
-  CheckBoxComponent,
-  ChoicePickerComponent,
-  ComponentDefinition,
-  TextFieldComponent,
+import {
+  A2UI_ENVELOPE_VERSION,
+  type A2UiCheckRule,
+  type A2UiDataBinding,
+  type A2UiMessage,
+  type CheckBoxComponent,
+  type ChoicePickerComponent,
+  type ComponentDefinition,
+  type TextFieldComponent,
 } from "./a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "./a2ui-translator";
 
-/** The A2UI protocol version this package mirrors, bare (no leading "v").
- *
- * The envelope value is composed rather than written out inline: a bare
- * `v<major>.<minor>` literal on a net-new line trips the source-leak gate's
- * SLG_MILESTONE_VERSION rule, which cannot tell the protocol's envelope version
- * from a product milestone tag (same form as
- * tests/e2e/wp-settings-catalog/settings-catalog.spec.ts). */
-const A2UI_PROTOCOL_VERSION = "0.9";
-const VERSION: A2UiMessage["version"] = `v${A2UI_PROTOCOL_VERSION}` as const;
+/** The envelope version of every message: the one the copy of the spec states (a2ui-messages.ts). */
+const VERSION: A2UiMessage["version"] = A2UI_ENVELOPE_VERSION;
 
 /** Data-model path of the selected row ids (a string array). */
 export const CHOICE_SELECTED_PATH = "/selected";
@@ -43,6 +39,9 @@ export const CHOICE_SELECTED_PATH = "/selected";
  * place is a later, separate change.
  */
 export const CHOICE_ROWS_PATH = "/rows";
+
+/** Data-model path of the value a failed read's retry is answered with (cinatra#6050). */
+export const CHOICE_RETRY_PATH = "/retry";
 
 // Keys typed `?: never` are fenced: a caller's object that carries one does not
 // compile, also through an intermediate variable. They are keys an earlier
@@ -81,6 +80,8 @@ export type ChoiceGateInput = {
   read: "ok" | "failed";
   errorText?: string;
   retryAction?: ChoiceAction;
+  /** The value the retry is answered with (cinatra#6050); read only with a retry action. */
+  retryValue?: string | undefined;
   submitAction: ChoiceAction;
 };
 
@@ -122,14 +123,14 @@ function actionButton(
   id: string,
   action: ChoiceAction,
   variant: "primary" | "default",
-  context: Record<string, { path: string }>,
+  context: Record<string, A2UiDataBinding>,
 ): ComponentDefinition[] {
   return [
-    { id: `${id}-label`, component: "Text", text: action.label },
+    { id: `${id}_label`, component: "Text", text: action.label },
     {
       id,
       component: "Button",
-      child: `${id}-label`,
+      child: `${id}_label`,
       variant,
       action: { event: { name: action.name, context } },
     },
@@ -149,12 +150,15 @@ function actionButton(
  *
  * The submit Button's event context carries only `selected` (path `/selected`)
  * and `rows` (path `/rows`), so a consumer can answer `{selected:[{id,title}]}`;
- * the retry Button's context is empty. Both are the spec's DataBinding form.
+ * the retry Button's context carries only `retry` (path `/retry`), the value the
+ * retry is answered with, and is empty when none is given. All are the spec's
+ * DataBinding form.
  * With a picker the minimum is data (`/minSelected`); the consumer enforces it.
  * Data model: with a picker `{ selection, minSelected, read, selected: [], rows }`;
  * with no picker (no rows, or a failed read) only `{ selection, read, rows: [] }`:
  * the step's selection stays so the host words its waiting pill for one pick or
- * several, and it is not a requirement (cinatra#5785).
+ * several, and it is not a requirement (cinatra#5785). A failed read whose retry
+ * has a value also holds it, under `retry` (cinatra#6050).
  */
 export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[] {
   checkChoice(input);
@@ -163,6 +167,7 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
     { id: "question", component: "Text", text: input.question },
   ];
   const rootChildren = ["question"];
+  const retryValue = input.read === "failed" && input.retryAction ? input.retryValue : undefined;
 
   if (input.read === "failed") {
     if (input.errorText !== undefined) {
@@ -170,8 +175,8 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
       rootChildren.push("error");
     }
     if (input.retryAction) {
-      components.push(...actionButton("retry-btn", input.retryAction, "default", {}));
-      rootChildren.push("retry-btn");
+      components.push(...actionButton("retry_btn", input.retryAction, "default", retryValue === undefined ? {} : { retry: { "@path": CHOICE_RETRY_PATH } }));
+      rootChildren.push("retry_btn");
     }
   } else if (!drawsPicker) {
     components.push({ id: "empty", component: "Text", text: input.emptyText });
@@ -182,19 +187,19 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
       component: "ChoicePicker",
       variant: input.selection === "several" ? "multipleSelection" : "mutuallyExclusive",
       options: input.rows.map((row, i) => ({
-        label: { path: `${CHOICE_ROWS_PATH}/${i}/title` },
+        label: { "@path": `${CHOICE_ROWS_PATH}/${i}/title` },
         value: row.id,
       })),
-      value: { path: CHOICE_SELECTED_PATH },
+      value: { "@path": CHOICE_SELECTED_PATH },
     };
     components.push(
       picker,
-      ...actionButton("submit-btn", input.submitAction, "primary", {
-        selected: { path: CHOICE_SELECTED_PATH },
-        rows: { path: CHOICE_ROWS_PATH },
+      ...actionButton("submit_btn", input.submitAction, "primary", {
+        selected: { "@path": CHOICE_SELECTED_PATH },
+        rows: { "@path": CHOICE_ROWS_PATH },
       }),
     );
-    rootChildren.push("choice", "submit-btn");
+    rootChildren.push("choice", "submit_btn");
   }
 
   // The translator builds each row object itself from the checked values, so
@@ -211,7 +216,7 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
           row.detail === undefined ? { id: row.id, title: row.title } : { id: row.id, title: row.title, detail: row.detail },
         ),
       }
-    : { selection: input.selection, read: input.read, rows: [] };
+    : { selection: input.selection, read: input.read, rows: [], ...(retryValue === undefined ? {} : { retry: retryValue }) };
 
   return [
     {
@@ -242,6 +247,8 @@ export type ChoiceStepDeclaration = {
   submitLabel: string;
   emptyText: string;
   errorText: string;
+  /** The answer that asks for the list again (cinatra#6050); without it a failed read offers no Try again. */
+  retryValue?: string | undefined;
 };
 
 /** A paused choice step: its declaration and the value of the input it names. */
@@ -252,6 +259,10 @@ export type ChoiceStepPause = {
 
 /** Event name of the submit button on a step's choice surface. */
 export const CHOICE_SUBMIT_EVENT = "submit";
+/** Event name of the retry button on a step's choice surface (cinatra#6050). */
+export const CHOICE_RETRY_EVENT = "retry";
+/** The retry button's text: the host's own word, as the step's error state is specified. */
+export const CHOICE_RETRY_LABEL = "Try again";
 
 /** The rows of a step input, or null (a failed read) for anything but a list of rows with distinct ids. */
 function readStepRows(value: unknown): ChoiceRow[] | null {
@@ -274,7 +285,9 @@ function readStepRows(value: unknown): ChoiceRow[] | null {
  * value of the input its declaration names. A value that is no list of rows
  * (an absent input included) is a failed read. So is a list with fewer rows
  * than the minimum: checkChoice refuses a picker that can never be submitted,
- * and the step then shows its error text instead of nothing.
+ * and the step then shows its error text instead of nothing. A failed read of a
+ * declaration with a retry value also offers Try again, which carries that value
+ * (cinatra#6050); the flow reads the list again, nothing here does.
  */
 export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPause): A2UiMessage[] {
   const { declaration } = pause;
@@ -290,6 +303,9 @@ export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPa
     errorText: declaration.errorText,
     read: rows === null ? "failed" : "ok",
     submitAction: { name: CHOICE_SUBMIT_EVENT, label: declaration.submitLabel },
+    ...(declaration.retryValue === undefined
+      ? {}
+      : { retryAction: { name: CHOICE_RETRY_EVENT, label: CHOICE_RETRY_LABEL }, retryValue: declaration.retryValue }),
   });
 }
 
@@ -490,7 +506,7 @@ function formStartValues(step: FormStep): (string | boolean | string[])[] | null
 /** The checks of an input: `required` on a required text field, none otherwise. */
 function formChecks(field: FormStepEntry, path: string): A2UiCheckRule[] {
   if ((field.kind !== "shortText" && field.kind !== "longText") || !field.required) return [];
-  return [{ condition: { call: "required", args: { value: { path } } }, message: FORM_REQUIRED_TEXT }];
+  return [{ condition: { "@call": "required", args: { value: { "@path": path } } }, message: FORM_REQUIRED_TEXT }];
 }
 
 /**
@@ -516,61 +532,62 @@ export function translateFormStepToA2Ui(surfaceId: string, step: FormStep): A2Ui
   const components: ComponentDefinition[] = [];
   const rootChildren: string[] = [];
   if (step.heading !== null) {
-    components.push({ id: "form-title", component: "Text", text: step.heading, variant: "h4" });
-    rootChildren.push("form-title");
+    // The spec's Text has no heading variant (only caption and body): the heading is a body text.
+    components.push({ id: "form_title", component: "Text", text: step.heading, variant: "body" });
+    rootChildren.push("form_title");
   }
   if (step.description !== null) {
-    components.push({ id: "form-description", component: "Text", text: step.description, variant: "body" });
-    rootChildren.push("form-description");
+    components.push({ id: "form_description", component: "Text", text: step.description, variant: "body" });
+    rootChildren.push("form_description");
   }
-  const picks: Record<string, { path: string }> = {};
+  const picks: Record<string, A2UiDataBinding> = {};
   fields.forEach((field, i) => {
-    const id = `field-${i}`;
+    const id = `field_${i}`;
     const path = formValuePath(i);
     if (field.kind === "fact") {
       // Its label over its text, with no input (the read-only facts of the lifecycle cards).
       if (field.seed.trim() === "") return;
       components.push({ id, component: "Text", text: field.label, variant: "caption" });
-      components.push({ id: `${id}-value`, component: "Text", text: field.seed, variant: "body" });
-      rootChildren.push(id, `${id}-value`);
+      components.push({ id: `${id}_value`, component: "Text", text: field.seed, variant: "body" });
+      rootChildren.push(id, `${id}_value`);
       return;
     }
     if (field.kind === "decision") {
       // Its label above one row per answer, nothing chosen: the picker's own
       // label names the group for assistive technology only.
-      components.push({ id: `${id}-label`, component: "Text", text: field.label, variant: "body" });
-      rootChildren.push(`${id}-label`);
+      components.push({ id: `${id}_label`, component: "Text", text: field.label, variant: "body" });
+      rootChildren.push(`${id}_label`);
       const picker: ChoicePickerComponent = {
         id,
         component: "ChoicePicker",
         variant: "mutuallyExclusive",
         label: field.label,
         options: field.options.map((o) => ({ label: o.label, value: o.value })),
-        value: { path },
+        value: { "@path": path },
       };
       components.push(picker);
-      picks[formPickKey(i)] = { path };
+      picks[formPickKey(i)] = { "@path": path };
     } else if (field.kind === "boolean") {
-      const box: CheckBoxComponent = { id, component: "CheckBox", label: field.label, value: { path } };
+      const box: CheckBoxComponent = { id, component: "CheckBox", label: field.label, value: { "@path": path } };
       components.push(box);
     } else {
-      const input: TextFieldComponent = { id, component: "TextField", label: field.label, value: { path }, variant: field.kind };
+      const input: TextFieldComponent = { id, component: "TextField", label: field.label, value: { "@path": path }, variant: field.kind };
       const checks = formChecks(field, path);
-      components.push(checks.length > 0 ? { ...input, checks } : input);
+      components.push(checks.length > 0 ? { ...input, "@checks": checks } : input);
     }
     rootChildren.push(id);
     if (field.description !== null) {
-      components.push({ id: `${id}-help`, component: "Text", text: field.description, variant: "caption" });
-      rootChildren.push(`${id}-help`);
+      components.push({ id: `${id}_help`, component: "Text", text: field.description, variant: "caption" });
+      rootChildren.push(`${id}_help`);
     }
   });
   components.push(
-    ...actionButton("submit-btn", { name: FORM_SUBMIT_EVENT, label: FORM_SUBMIT_LABEL }, "primary", {
-      [FORM_NAMES_KEY]: { path: FORM_NAMES_PATH },
+    ...actionButton("submit_btn", { name: FORM_SUBMIT_EVENT, label: FORM_SUBMIT_LABEL }, "primary", {
+      [FORM_NAMES_KEY]: { "@path": FORM_NAMES_PATH },
       ...picks,
     }),
   );
-  rootChildren.push("submit-btn");
+  rootChildren.push("submit_btn");
   // The decision takes exactly one answer: the submit holds until it has its pick.
   const decides = Object.keys(picks).length > 0;
   const dataModel = { names: fields.map((f) => f.name), values, ...(decides ? { [FORM_MIN_SELECTED_PATH.slice(1)]: 1 } : {}) };

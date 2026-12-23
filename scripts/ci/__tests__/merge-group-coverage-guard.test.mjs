@@ -142,6 +142,45 @@ describe("checkMergeGroupCoverage — failure modes (all fail closed)", () => {
     expect(dup.problems.join("\n")).toMatch(/ambiguous across a\.yml, b\.yml/);
   });
 
+  it("a reusable (workflow_call-only) workflow with the same job name is no candidate", () => {
+    const REUSABLE = `name: some-gate (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+
+jobs:
+  some-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - run: true
+`;
+    const r = checkMergeGroupCoverage({
+      requiredContexts: ["some-gate / some-gate"],
+      workflows: [
+        { file: "some-gate.yml", text: COVERED },
+        { file: "some-gate-reusable.yml", text: REUSABLE },
+      ],
+      gateSuite: null,
+    });
+    expect(r.problems).toEqual([]);
+    expect(r.ok).toBe(true);
+
+    const uncovered = checkMergeGroupCoverage({
+      requiredContexts: ["some-gate / some-gate"],
+      workflows: [
+        { file: "some-gate.yml", text: UNCOVERED },
+        { file: "some-gate-reusable.yml", text: REUSABLE },
+      ],
+      gateSuite: null,
+    });
+    expect(uncovered.ok).toBe(false);
+    expect(uncovered.problems.join("\n")).toMatch(/some-gate\.yml does not trigger on 'merge_group'/);
+  });
+
   it("flags a workflow with an unparseable on: block", () => {
     const r = checkMergeGroupCoverage({
       requiredContexts: ["some-gate / some-gate"],
@@ -215,5 +254,24 @@ describe("LIVE enforcement (the guard itself, engineering#484)", () => {
     expect(REQUIRED_CONTEXTS).toContain("proof");
     expect(REQUIRED_CONTEXTS).toContain("design-pin-drift");
     expect(REQUIRED_CONTEXTS).toContain("design-anchor-resolution");
+  });
+
+  it("the mirror lists every context the merge-queue ruleset and the live branch protection require (read 2026-12-21)", () => {
+    // The main-merge-queue ruleset: once it is active, every one of these
+    // must report on a merge_group candidate or the queue entry waits forever.
+    for (const context of [
+      "actions-pinned-gate / actions-pinned-gate",
+      "gitignore-gate / gitignore-gate",
+      "secret-scan-gate / secret-scan-gate",
+      "source-leak-gate / source-leak-gate",
+      "toast-banner-gate / toast-banner-gate",
+      "merge-readiness / merge-readiness",
+    ]) {
+      expect(REQUIRED_CONTEXTS).toContain(context);
+    }
+    // Branch-protection contexts the 2026-07-06 mirror did not carry yet.
+    for (const context of ["gates", "gates-pnpm", "org-write-boundary-gate", "design suite verdict"]) {
+      expect(REQUIRED_CONTEXTS).toContain(context);
+    }
   });
 });

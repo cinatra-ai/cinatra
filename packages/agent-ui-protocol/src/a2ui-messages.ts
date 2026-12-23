@@ -1,32 +1,44 @@
 // ---------------------------------------------------------------------------
-// A2UI v0.9 message types for @cinatra-ai/agent-ui-protocol
+// A2UI spec 1.0 message types for @cinatra-ai/agent-ui-protocol
 // Plain TypeScript types — no zod import, no server-only constraint.
-// Hand-mirrored from A2UI v0.9 spec to avoid @a2ui/web_core runtime dep
+// Hand-mirrored from the spec 1.0 schemas the upstream package ships
+// (@a2ui/web_core src/v1_0/schemas) to avoid an @a2ui/web_core runtime dep
 // (which pulls in zod ^3.x — incompatible with workspace zod ^4.x).
 // ---------------------------------------------------------------------------
 
 // The spec version this copy mirrors (bare number) and the upstream package
 // version it was taken from. Tests compare both with the declared development
-// dependency and the installed package. The envelope version is composed, not
-// written out: the source-leak gate refuses a milestone-style token on an
-// added line (precedent: tests/e2e/wp-settings-catalog/settings-catalog.spec.ts).
-export const A2UI_SPEC_VERSION = "0.9";
-export const A2UI_UPSTREAM_PACKAGE_VERSION = "0.17.0";
-export const A2UI_ENVELOPE_VERSION = `v${A2UI_SPEC_VERSION}` as const;
+// dependency and the installed package: the spec is the newest the package
+// ships, and the copy's names are the spec schema's.
+export const A2UI_SPEC_VERSION = "1.0";
+export const A2UI_UPSTREAM_PACKAGE_VERSION = "0.18.0";
+// Spec 1.0 writes the envelope version as the bare spec version (its message
+// schema: `"version": { "const": "1.0" }`); a test reads that constant.
+export const A2UI_ENVELOPE_VERSION = A2UI_SPEC_VERSION;
 // The one type of every message's `version`, derived from the constant above.
 export type A2UiEnvelopeVersion = typeof A2UI_ENVELOPE_VERSION;
 
+/**
+ * The id of the spec's basic catalog (its catalog.json `catalogId`): the
+ * catalog that holds every component core's translators emit. Composed from
+ * the spec version; a test compares it with the installed catalog.
+ */
+export const A2UI_BASIC_CATALOG_ID = `https://a2ui.org/specification/v${A2UI_SPEC_VERSION.replace(".", "_")}/catalogs/basic/catalog.json`;
+
+/** The message kinds of the spec's agent-to-renderer schema, in its order. */
 export const A2UI_MESSAGE_TYPES = [
   "createSurface",
   "updateComponents",
   "updateDataModel",
   "deleteSurface",
+  "callRendererFunction",
+  "agentFunctionResponse",
 ] as const;
 
 export type A2UiMessageType = (typeof A2UI_MESSAGE_TYPES)[number];
 
 // ---------------------------------------------------------------------------
-// Component definition — flat adjacency list format (v0.9 spec).
+// Component definition — flat adjacency list format.
 // children: string[] (sibling list) | { componentId: string; path: string } (list template)
 // child: string (single child shorthand)
 // All additional props are component-specific (text, variant, direction, etc.)
@@ -40,20 +52,23 @@ export type ComponentDefinition = {
   [prop: string]: unknown;
 };
 
+/** A binding to a value of the data model (the spec's DataBinding): a JSON pointer under `@path`. */
+export type A2UiDataBinding = { "@path": string };
+
 // ---------------------------------------------------------------------------
-// ChoicePicker — mirrored from the spec 0.9 basic catalog, "ChoicePicker"
-// (@a2ui/web_core src/v0_9/schemas/catalogs/basic/catalog.json). Its properties
-// there: id (ComponentCommon), weight (the catalog's CatalogComponentCommon,
-// so `weight` IS part of spec 0.9), component, label, variant, options, value,
-// displayStyle, filterable; required: id, component, options, value. A test
-// compares this type's property names with the installed schema.
-// Deliberately not modelled: `accessibility` (ComponentCommon) and `checks`
-// (Checkable), and the function-call form of the dynamic values; they need the
-// FunctionCall / DynamicBoolean types this package does not mirror, and no
-// translator emits them. Bindings are the spec's DataBinding `{ path }`.
+// ChoicePicker — mirrored from the spec 1.0 basic catalog, "ChoicePicker"
+// (@a2ui/web_core src/v1_0/schemas/catalogs/basic/catalog.json). Its properties
+// there: Checkable's `@checks`, and its own component, label, variant,
+// options, value, displayStyle, filterable and weight; required: component,
+// options, value. The envelope's `id` (ComponentCommon) is required on every
+// component. A test compares this type's property names with the installed
+// schema.
+// Deliberately not modelled: the envelope's `@catalogId`, `@accessibility` and
+// `@metadata` (ComponentCommon), and the function-call form of the dynamic
+// values; no translator emits them. Bindings are the spec's DataBinding.
 // ---------------------------------------------------------------------------
 
-export type A2UiDynamicString = string | { path: string };
+export type A2UiDynamicString = string | A2UiDataBinding;
 
 export type ChoicePickerOption = { label: A2UiDynamicString; value: string };
 
@@ -66,34 +81,35 @@ export type ChoicePickerComponent = {
   label?: A2UiDynamicString;
   variant?: "multipleSelection" | "mutuallyExclusive";
   options: ChoicePickerOption[];
-  value: string[] | { path: string };
+  value: string[] | A2UiDataBinding;
   displayStyle?: "checkbox" | "chips";
   filterable?: boolean;
-  /** Relative weight inside a Row or Column (CatalogComponentCommon). */
+  "@checks"?: A2UiCheckRule[];
+  /** Relative weight inside a Row or Column (the catalog's Weight). */
   weight?: number;
 };
 
 // ---------------------------------------------------------------------------
 // CheckBox (cinatra#5649), mirrored from the same basic catalog in the same
-// way: a closed type alias with the properties the catalog declares
-// (ComponentCommon's `id`, the catalog's `weight`, Checkable's `checks`, and
-// its own), optional where the catalog does not require them. A test compares
-// its key list with the installed schema. Not modelled: `accessibility`
-// (ComponentCommon), and the function calls of a check other than the five
+// way: a closed type alias with the properties the catalog declares (the
+// envelope's `id`, Checkable's `@checks`, and its own), optional where the
+// catalog does not require them. A test compares its key list with the
+// installed schema. The function calls of a check are mirrored for the five
 // validation functions of the catalog (required, regex, length, numeric,
-// email), which are mirrored below by their argument names. The mirror is the
-// message shape only: the surface reader reads no check on a checkbox.
+// email), by their argument names. The mirror is the message shape only: the
+// surface reader reads no check on a checkbox.
 //
 // TextField is mirrored the same way. The mirror holds what the catalog
-// declares (its `validationRegexp` and the `regex` check included); the
-// surface reader refuses a publisher's pattern and the `obscured` variant.
+// declares (its `placeholder` and the `regex` check included); the surface
+// reader refuses a publisher's pattern, a placeholder and the `obscured`
+// variant.
 //
 // DateTimeInput is mirrored the same way. The mirror holds what the catalog
 // declares (a time, and a label that may be absent); the surface reader reads
 // a date only (`enableDate` true, no time) and requires the label.
 // ---------------------------------------------------------------------------
 
-export type A2UiDynamicBoolean = boolean | { path: string };
+export type A2UiDynamicBoolean = boolean | A2UiDataBinding;
 
 /**
  * The bounds of a length or numeric check: at least one of `min` and `max`, as
@@ -106,22 +122,22 @@ export type A2UiCheckBounds = { min: number; max?: number } | { min?: number; ma
 
 /** A validation function call of the basic catalog, by its name and arguments. */
 export type A2UiCheckCall =
-  | { call: "required"; args: { value: unknown }; returnType?: "boolean" }
-  | { call: "regex"; args: { value: A2UiDynamicString; pattern: string }; returnType?: "boolean" }
-  | { call: "length"; args: { value: A2UiDynamicString } & A2UiCheckBounds; returnType?: "boolean" }
-  | { call: "numeric"; args: { value: number | { path: string } } & A2UiCheckBounds; returnType?: "boolean" }
-  | { call: "email"; args: { value: A2UiDynamicString }; returnType?: "boolean" };
+  | { "@call": "required"; args: { value: unknown } }
+  | { "@call": "regex"; args: { value: A2UiDynamicString; pattern: string } }
+  | { "@call": "length"; args: { value: A2UiDynamicString } & A2UiCheckBounds }
+  | { "@call": "numeric"; args: { value: number | A2UiDataBinding } & A2UiCheckBounds }
+  | { "@call": "email"; args: { value: A2UiDynamicString } };
 
-/** One rule of Checkable's `checks` (the spec's CheckRule): a condition and the message shown when it fails. */
-export type A2UiCheckRule = { condition: A2UiDynamicBoolean | A2UiCheckCall; message: string };
+/** One rule of Checkable's `@checks` (the spec's CheckRule): a condition and the message shown when it fails. */
+export type A2UiCheckRule = { condition: A2UiDataBinding | A2UiCheckCall; message?: string };
 
 export type CheckBoxComponent = {
   id: string;
   component: "CheckBox";
   label: A2UiDynamicString;
   value: A2UiDynamicBoolean;
-  checks?: A2UiCheckRule[];
-  /** Relative weight inside a Row or Column (CatalogComponentCommon). */
+  "@checks"?: A2UiCheckRule[];
+  /** Relative weight inside a Row or Column (the catalog's Weight). */
   weight?: number;
 };
 
@@ -129,11 +145,11 @@ export type TextFieldComponent = {
   id: string;
   component: "TextField";
   label: A2UiDynamicString;
-  value?: A2UiDynamicString;
+  value: A2UiDynamicString;
+  placeholder?: A2UiDynamicString;
   variant?: "longText" | "number" | "shortText" | "obscured";
-  validationRegexp?: string;
-  checks?: A2UiCheckRule[];
-  /** Relative weight inside a Row or Column (CatalogComponentCommon). */
+  "@checks"?: A2UiCheckRule[];
+  /** Relative weight inside a Row or Column (the catalog's Weight). */
   weight?: number;
 };
 
@@ -147,22 +163,27 @@ export type DateTimeInputComponent = {
   min?: A2UiDynamicString;
   max?: A2UiDynamicString;
   label?: A2UiDynamicString;
-  checks?: A2UiCheckRule[];
-  /** Relative weight inside a Row or Column (CatalogComponentCommon). */
+  "@checks"?: A2UiCheckRule[];
+  /** Relative weight inside a Row or Column (the catalog's Weight). */
   weight?: number;
 };
 
 // ---------------------------------------------------------------------------
-// Message variants
+// Message variants (the spec's agent-to-renderer schema)
 // ---------------------------------------------------------------------------
 
 export type CreateSurfaceMessage = {
   version: A2UiEnvelopeVersion;
   createSurface: {
     surfaceId: string;
-    /** REQUIRED per A2UI v0.9 spec — identifies which component catalog to use. */
-    catalogId: string;
+    /** The surface's default catalog; core's translators always name the basic catalog. */
+    catalogId?: string;
     sendDataModel?: boolean;
+    /** The component tree, given inline in place of a later updateComponents. */
+    components?: ComponentDefinition[];
+    /** The initial data model, given inline in place of a later updateDataModel. */
+    dataModel?: Record<string, unknown>;
+    metadata?: { extensions?: Record<string, unknown> };
   };
 };
 
@@ -178,7 +199,8 @@ export type UpdateDataModelMessage = {
   version: A2UiEnvelopeVersion;
   updateDataModel: {
     surfaceId: string;
-    path: string;
+    /** Absent or "/" is the whole data model. */
+    path?: string;
     value: unknown;
   };
 };
@@ -190,18 +212,38 @@ export type DeleteSurfaceMessage = {
   };
 };
 
+export type CallRendererFunctionMessage = {
+  version: A2UiEnvelopeVersion;
+  callRendererFunction: {
+    /** The surface whose data model the call reads; absent, an empty one. */
+    surfaceId?: string;
+    functionCallId: string;
+    callFunction: { "@call": string; catalogId: string; args?: Record<string, unknown> };
+  };
+};
+
+export type AgentFunctionResponseMessage = {
+  version: A2UiEnvelopeVersion;
+  agentFunctionResponse:
+    | { functionCallId: string; value: unknown }
+    | { functionCallId: string; error: { code: string; message: string } };
+};
+
 export type A2UiMessage =
   | CreateSurfaceMessage
   | UpdateComponentsMessage
   | UpdateDataModelMessage
-  | DeleteSurfaceMessage;
+  | DeleteSurfaceMessage
+  | CallRendererFunctionMessage
+  | AgentFunctionResponseMessage;
 
 // ---------------------------------------------------------------------------
 // A frame off a run's stream (cinatra#5650). The transport checks only what it
 // uses itself: that the frame is an object, which ONE message kind it carries,
 // and that the kind's `surfaceId` is a string naming a surface of the run (the
 // run id itself or `<runId>:<suffix>`, a2ui-adapter.ts). Anything else is
-// refused (null), never thrown: a reader drops it and goes on.
+// refused (null), never thrown: a reader drops it and goes on. A function call
+// or response that names no surface is such a frame.
 //
 // The message itself is NOT checked and stays `unknown`: the renderer that will
 // draw a surface validates it against the component types before use (a later

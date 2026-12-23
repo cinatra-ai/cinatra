@@ -343,10 +343,13 @@ jobs:
           # - tests/test_waiting_run_survives_restart.py (cinatra#5989): starts
           # its own runtime process on a free port, stops it while a run waits,
           # starts it again and answers.
-          # - tests/test_optional_step_refusal.py and
+          # - tests/test_optional_step_refusal.py,
+          # tests/test_optional_step_runtime.py and
           # tests/test_catch_node_runtime_behaviour.py (cinatra#6415): the mount
-          # refuses a flow that declares an optional step, and the pinned
-          # runtime library's catch node behaviours the next stage builds on.
+          # wraps a step its agent declared optional and refuses every misuse,
+          # made-up flows run on past a tolerated failure with the declared
+          # defaults (and stop when it is not tolerated or not recorded), and
+          # the pinned runtime library's catch node behaviours this builds on.
           docker exec -w /app wayflow-mount-guard python -c 'import wayflowcore'
           docker exec -e CINATRA_AGENTS_DIR=/agents wayflow-mount-guard \
             python -m pytest -q \
@@ -359,6 +362,7 @@ jobs:
             tests/test_answer_without_conversation_refused.py \
             tests/test_close_out_of_order_keeps_other_agents.py \
             tests/test_optional_step_refusal.py \
+            tests/test_optional_step_runtime.py \
             tests/test_catch_node_runtime_behaviour.py
 
       - name: Runtime logs

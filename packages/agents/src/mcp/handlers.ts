@@ -44,8 +44,10 @@ import {
   readRunCoOwners,
   resolveRunCoOwnerUserIds,
   readAgentRunsByTemplateRaw,
+  readAgentRunByIdempotencyKey,
   type AgentRunRecord,
 } from "../store";
+import { startKeyFlow, startKeyInputRefusal } from "../run-start-creation-preflight";
 import { resumeMessageFromInput } from "./resume-message";
 // Run-scoped test-delivery send + parse primitives (#1625): the two handlers
 // live in ./test-delivery-handlers (extracted to keep this primitive hub under
@@ -134,7 +136,7 @@ import {
 // are not synced. No-ops when the pin is inactive.
 import { preflightAgentCreation, type AgentCreationPreflightResult } from "../preflight-agent-creation";
 import { refuseIfCreationPreflightFails } from "../run-start-creation-preflight";
-import { roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
+import { resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
 // packageName alias resolver for agent_run.
 import { aliasPackageNameToCanonicalScope } from "../package-name-alias";
@@ -241,7 +243,7 @@ import {
   cleanupForAgent,
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
-import { approveReviewTaskInternal, resumeToolDecisionRefusal } from "../review-task-actions";
+import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
 import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
 import { describeStartedRun } from "../run-status";
@@ -755,15 +757,45 @@ async function handleAgentBuilderSave(
 // agent_run
 // ---------------------------------------------------------------------------
 
+/**
+ * The agent's own trusted parties for the start check: the user owner of a
+ * user-level agent, its creator, its installer and its co-owners. Mirrors the
+ * owner / installer / co-owner parties of the agent's published access. A
+ * failed read of the install records admits nobody extra (fail closed): those
+ * callers still pass when the agent's execute policy admits them.
+ */
+async function readAgentTemplateTrustedUserIds(
+  template: Pick<AgentTemplateRecord, "id" | "ownerLevel" | "ownerId" | "creatorId">,
+): Promise<string[]> {
+  const ids = new Set<string>();
+  if (template.ownerLevel === "user" && template.ownerId) ids.add(template.ownerId);
+  if (template.creatorId) ids.add(template.creatorId);
+  try {
+    const { readExtensionInstalledBy, readExtensionCoOwners } = await import(
+      "@cinatra-ai/extensions/permissions-store"
+    );
+    const [installedBy, coOwners] = await Promise.all([
+      readExtensionInstalledBy("agent_template", template.id),
+      readExtensionCoOwners("agent_template", template.id),
+    ]);
+    if (installedBy) ids.add(installedBy);
+    for (const row of coOwners) if (row.userId) ids.add(row.userId);
+  } catch {
+    // Fail closed: no extra trusted parties.
+  }
+  return [...ids];
+}
+
 async function handleAgentBuilderRun(
   request: PrimitiveRequest<{
     templateId?: string;
     packageName?: string;
     inputParams?: string;
     timeoutSeconds?: number;
+    idempotencyKey?: string;
   }>,
 ): Promise<unknown> {
-  const { templateId, packageName, inputParams, timeoutSeconds } = request.input;
+  const { templateId, packageName, inputParams, timeoutSeconds, idempotencyKey } = request.input;
 
   // XOR templateId/packageName. Either identifies the
   // same template, but accepting both silently risks running the wrong agent
@@ -776,6 +808,8 @@ async function handleAgentBuilderRun(
   if (!hasTemplateId && !hasPackageName) {
     return { error: "Pass exactly one of templateId or packageName to agent_run." };
   }
+  // The optional start key (../run-start-creation-preflight), checked before any store read.
+  const badKey = startKeyInputRefusal(idempotencyKey); if (badKey) return badKey;
 
   let inputParamsParsed: Record<string, unknown> = {};
   if (inputParams && typeof inputParams === "string") {
@@ -858,18 +892,24 @@ async function handleAgentBuilderRun(
   const resolvedTemplateId = template.id;
 
   // RUNTIME-LIFECYCLE + PROVISIONING GATE (cinatra#659, cinatra#2605): fail-CLOSED on a runtime-archived package, on a bundled opt-in package that was never installed, and on an unmet required-dependency closure (refusal texts + CG-1/fail-open semantics live in the shared gate). The version fences the catalog's dependency edges against an upgraded install.
-  const notRunnable = await assertAgentPackageRunnable(template.packageName, identifierForError, {
-    packageVersion: template.packageVersion ?? null,
-  });
-  if (notRunnable) return notRunnable;
-  // #1057(b) config-needs run gate: fail-closed until required connectors are configured (src/lib/agent-run-readiness).
   const actor = request.actor as PrimitiveActorContext;
-  const notConfigured = await (await import("@/lib/agent-run-readiness")).assertAgentRunReadyByPackage(template.packageName, identifierForError, { userId: actor.userId ?? null });
-  if (notConfigured) return notConfigured;
-  // cinatra#2935 (lifecycle-b W5d): the agent-creation preflight used to run ONLY on the removed chat sentence-matcher; it now guards EVERY start, and the role hints are the FRAME's own standing when it has one (never a cookie that may belong to somebody else).
-  const creationRefusal = await refuseIfCreationPreflightFails(template.packageName, identifierForError);
-  if (creationRefusal) return creationRefusal;
-  const roles = await resolveRoleHintsFromSession(actor);
+  const startRefusal = await (async () => {
+    const notRunnable = await assertAgentPackageRunnable(template.packageName, identifierForError, { packageVersion: template.packageVersion ?? null });
+    if (notRunnable) return notRunnable;
+    // #1057(b) config-needs run gate: fail-closed until required connectors are configured (src/lib/agent-run-readiness).
+    const notConfigured = await (await import("@/lib/agent-run-readiness")).assertAgentRunReadyByPackage(template.packageName, identifierForError, { userId: actor.userId ?? null });
+    if (notConfigured) return notConfigured;
+    // cinatra#2935 (lifecycle-b W5d): the agent-creation preflight used to run ONLY on the removed chat sentence-matcher; it now guards EVERY start, and the role hints are the FRAME's own standing when it has one (never a cookie that may belong to somebody else).
+    return await refuseIfCreationPreflightFails(template.packageName, identifierForError);
+  })();
+  // A start with a key holds a refusal of these gates until the key is looked up: a repeated start must still learn its first run.
+  if (startRefusal && idempotencyKey === undefined) return startRefusal;
+  // The standing of the actor's OWN user, read from the store (never a cookie).
+  const roles = await resolveStartProbeRoleHints(actor, organizationId);
+  // The probe stands for a run that does not exist yet, so the caller is not
+  // its owner for this check: `templateExecuteProbe` makes enforceRunAccess
+  // apply the agent's own execute policy and admit directly only the agent's
+  // trusted parties (owner, installer, creator, co-owners).
   const probeRun = {
     id: "probe",
     runBy: actor.userId ?? null,
@@ -877,6 +917,7 @@ async function handleAgentBuilderRun(
     authPolicy: template.agentAuthPolicy ?? null,
     effectivePolicy: template.agentAuthPolicy ?? null,
     coOwnerUserIds: [] as string[],
+    templateExecuteProbe: { trustedUserIds: await readAgentTemplateTrustedUserIds(template) },
   };
   try {
     await enforceRunAccess(probeRun, actor, "execute", roles);
@@ -978,6 +1019,24 @@ async function handleAgentBuilderRun(
     }
   }
 
+  // THE START KEY, after the access gates above (the rules: ../run-start-creation-preflight).
+  const startFlow = startKeyFlow({
+    orgId: organizationId, runId, templateId: resolvedTemplateId, packageName: template.packageName ?? identifierForError,
+    findByKey: (key, org) => readAgentRunByIdempotencyKey(key, org),
+    readRun: (id) => readAgentRunById(id, { ...actor, oboCeiling: undefined }, roles),
+    denial: (err, id) => (err instanceof AuthzError ? (emitReadDenialAudit(actor, id), authzErrorToResponse(err, "Run access denied.")) : null),
+  });
+  if (idempotencyKey !== undefined) {
+    let startedByRunId: string | null = null;
+    try {
+      const { runStartedByFromFrame } = await import("../agent-run-serde");
+      if (!actor.userId) startedByRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
+    } catch (err) {
+      return startFailureAnswer(err, identifierForError);
+    }
+    const early = await startFlow.begin({ key: idempotencyKey, userId: actor.userId, startedByRunId, oboCeiling: actor.oboCeiling, startRefusal }); if (early) return early;
+  }
+
   // Preflight WayFlow agent-card registration before enqueueing. If the
   // runtime hasn't loaded this freshly published package, return the
   // structured error immediately so the chat assistant can surface it
@@ -994,7 +1053,7 @@ async function handleAgentBuilderRun(
       preflight.code === "WAYFLOW_AGENT_NOT_REGISTERED" ||
       preflight.code === "WAYFLOW_NOT_CONFIGURED"
 ) {
-      return preflight;
+      return startFlow.refuse(preflight);
     }
     // OK | PREFLIGHT_UNAVAILABLE → proceed; the BullMQ worker handles
     // transient runtime issues via its own error path.
@@ -1073,6 +1132,7 @@ async function handleAgentBuilderRun(
         orgId: organizationId,
         projectId: projectIdForRun,
         delegatedActorSnapshot: delegatedActorSnapshotJson,
+        idempotencyKey: startFlow.key,
         // cinatra#2485 C — install-scope run gate (see scopeActorFromFrame).
         scopeActor: request.actor?.userId ? (scopeActorFromFrame as unknown as ActorContext) : null,
       },
@@ -1081,6 +1141,7 @@ async function handleAgentBuilderRun(
       enqueueOptions: enqueueDepsForTemplate(template),
     });
     const run = launched.run;
+    const firstRun = await startFlow.afterLaunch(run, launched.status); if (firstRun) return firstRun;
 
     void logAuditEvent({
       actorPrincipalId: request.actor?.userId,
@@ -1096,7 +1157,8 @@ async function handleAgentBuilderRun(
 
     return { runId: run.id, status: launched.status, message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) };
   } catch (err) {
-    return startFailureAnswer(err, identifierForError);
+    const failure = startFailureAnswer(err, identifierForError);
+    return startFlow.refuse(failure).catch(() => failure);
   }
 }
 
@@ -2123,7 +2185,10 @@ async function handleAgentBuilderRunResume(
         fetchImpl: createWayflowFetch(),
       });
       // The resume message and its submitted values (precedence: ./resume-message, as the UI approve).
-      const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(userResponse, approvalNote);
+      // cinatra#5649: a question that has fields is not resumed without its answer.
+      let answer: { userResponse?: unknown; approvalNote?: unknown };
+      try { answer = await requireAnswerToPausedGate(run.id, `wayflow-${run.a2aTaskId}`, { userResponse, approvalNote }); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+      const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(answer.userResponse, answer.approvalNote);
 
       // cinatra#6390: a declared decision is checked first, before the claim.
       // cinatra#4245: claim, token and message, fence, prompt, send, answer, settle.
@@ -5324,6 +5389,17 @@ async function publishDeclarativePackage(
         alreadyPublished: true,
       };
     }
+    // cinatra#6400 — an administrator's publish to the private destination is
+    // recorded (with a read-back), as agent_source_publish records its own.
+    if (destination === "private" && result.integrity) {
+      const { recordOwnRegistryPublish } = await import("./agent-source-review-checks");
+      const recordFailure = await recordOwnRegistryPublish({
+        packageName: result.packageName,
+        packageVersion: result.packageVersion,
+        integrity: result.integrity,
+      });
+      if (recordFailure) return recordFailure;
+    }
     return {
       packageName: result.packageName,
       packageVersion: result.packageVersion,
@@ -5933,6 +6009,8 @@ async function handleAgentBuilderRegistryPublish(
       agentDependencies: buildPublishAgentDependencies(template.agentDependencies),
     },
     registryPublishConfig,
+    // cinatra#6400 — the checks a version must pass before it is recorded.
+    { checkPackageDir: (await import("./agent-source-review-checks")).ownRegistryRecordRefusal },
 );
 
   // persist origin coordinates after successful publish.
@@ -5976,6 +6054,28 @@ async function handleAgentBuilderRegistryPublish(
   // is a required field; `publishAgentPackage` either throws or returns it.
   const detailPath = buildAgentWorkspacePath(result.packageName);
 
+  // cinatra#6400 — a new version this administrator's publish sent to the
+  // private destination is recorded with the integrity of the bytes sent (with
+  // a read-back), as agent_source_publish records its own, only when those
+  // files passed the same review, credential scan and license check. A version
+  // the registry already held is not recorded: its bytes may be someone else's.
+  const notRecorded = result.published && result.checkRefusal !== null
+    ? {
+        code: result.checkRefusal?.code ?? "package_check_failed",
+        error: `${result.packageName}@${result.packageVersion} was published but not recorded, so this instance does not ` +
+          `list or install it: ${result.checkRefusal?.error ?? "the package was not checked"}`,
+      }
+    : null;
+  if (result.published && result.integrity && !notRecorded) {
+    const { recordOwnRegistryPublish } = await import("./agent-source-review-checks");
+    const recordFailure = await recordOwnRegistryPublish({
+      packageName: result.packageName,
+      packageVersion: result.packageVersion,
+      integrity: result.integrity,
+    });
+    if (recordFailure) return { templateId, ...recordFailure, registryUrl: result.registryUrl, detailPath };
+  }
+
   return {
     templateId,
     packageName: result.packageName,
@@ -5984,6 +6084,7 @@ async function handleAgentBuilderRegistryPublish(
     published: result.published,
     alreadyPublished: result.alreadyPublished,
     detailPath,
+    ...(notRecorded ? { notRecorded } : {}),
     ...(namespaceFreezeWarning ? { namespaceFreezeWarning } : {}),
   };
 }

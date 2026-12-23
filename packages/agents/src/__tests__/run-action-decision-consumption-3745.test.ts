@@ -695,6 +695,44 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
     }
     expect(consumptions()).toEqual([]);
   });
+
+  // cinatra#6415: an agent's declaration that a step may fail and the run go on never covers a step that acts outward.
+  // The compile refuses such a flow; the call refuses a bound graph that still holds one, with a released decision.
+  // red-first-expect: instead of rejecting
+  it("refuses a step that declares optional, or sits in a node that does, though its publishing node released", async () => {
+    await loadModule();
+    h.tables.set(agentRunPublishDecisions, [decision({ nodeId: OUTREACH_NODE })]);
+    const optional = { tolerates: ["could_not_run"], defaults: {} };
+    const cases: Array<[string, (doc: Doc) => void]> = [
+      ["the step itself", (doc) => {
+        const refs = doc.$referenced_components["email-delivery-subflow"]!.$referenced_components as Record<string, Record<string, unknown>>;
+        (refs[OUTREACH_STEP]!.metadata as { cinatra: Record<string, unknown> }).cinatra.optional = optional;
+      }],
+      ["a flow between the publishing node and the step", (doc) => {
+        doc.$referenced_components["email-delivery-subflow"]!.metadata = { cinatra: { optional } };
+      }],
+      ["the publishing node itself", (doc) => {
+        doc.$referenced_components[OUTREACH_NODE]!.metadata = { cinatra: { publishes: true, optional } };
+      }],
+      // The compile and the loader read a subflow and a nodes entry written as a bare id.
+      ["a nested node that runs the step's flow by a bare id", (doc) => {
+        const delivery = doc.$referenced_components["email-delivery-subflow"]!;
+        const refs = delivery.$referenced_components as Record<string, Record<string, unknown>>;
+        refs["send-flow"] = { component_type: "Flow", id: "send-flow", name: "send-flow", nodes: [{ $component_ref: OUTREACH_STEP }] };
+        refs["optional-send"] = { component_type: "FlowNode", id: "optional-send", name: "optional-send", subflow: "send-flow",
+          metadata: { cinatra: { optional } } };
+        delivery.nodes = [{ $component_ref: "sender-start" }, "optional-send"];
+      }],
+    ];
+    for (const [where, declare] of cases) {
+      const doc = outreachGraph();
+      declare(doc);
+      await expect(consume(bindOutreach(doc)), where).rejects.toMatchObject({ code: "action_decision_node_not_publishing" });
+    }
+    expect(consumptions()).toEqual([]);
+    // The same graph without the declaration is admitted (the first test of this block).
+    await expect(consume(bindOutreach(outreachGraph()))).resolves.toMatchObject({ decisionNodeId: OUTREACH_NODE });
+  });
 });
 
 describe("the reader of a tool step's top-level publishing node (findPublishingAncestor)", () => {
