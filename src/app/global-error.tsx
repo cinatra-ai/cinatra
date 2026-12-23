@@ -3,6 +3,8 @@
 import { useEffect } from "react";
 import * as Sentry from "@sentry/nextjs";
 
+import { DEFAULT_PACK_DARK } from "../../packages/design/src/brand/colors";
+
 import { Button } from "@/components/ui/button";
 import { shouldExposeErrorDetails } from "@/lib/client-trust";
 
@@ -14,7 +16,13 @@ import { shouldExposeErrorDetails } from "@/lib/client-trust";
  *
  * This boundary catches such exceptions and displays the error details so the
  * developer can identify the actual root cause instead of seeing a blank page.
+ *
+ * The page replaces the root layout, so the app style sheet and the theme
+ * provider are not there. It paints the default pack's dark values inline,
+ * from the one constant that packages/design/scripts/generate-brand-colors.mjs
+ * writes from tokens.css (cinatra#4729). It holds no colour literal.
  */
+const C = DEFAULT_PACK_DARK;
 export default function GlobalError({
   error,
   reset,
@@ -45,8 +53,8 @@ export default function GlobalError({
           margin: 0,
           padding: "2rem",
           fontFamily: "system-ui, sans-serif",
-          background: "#0f0f0f",
-          color: "#e5e5e5",
+          background: C.background,
+          color: C.foreground,
           minHeight: "100vh",
         }}
       >
@@ -57,17 +65,17 @@ export default function GlobalError({
             paddingTop: "4rem",
           }}
         >
-          <h1 style={{ color: "#ef4444", fontSize: "1.5rem", marginBottom: "1rem" }}>
+          <h1 style={{ color: C.destructive, fontSize: "1.5rem", marginBottom: "1rem" }}>
             Application Error
           </h1>
-          <p style={{ color: "#a3a3a3", marginBottom: "1.5rem" }}>
+          <p style={{ color: C.mutedForeground, marginBottom: "1.5rem" }}>
             An unexpected error occurred while rendering the application.
           </p>
           {(showErrorDetails || error?.digest) && (
             <div
               style={{
-                background: "#1a1a1a",
-                border: "1px solid #333",
+                background: C.card,
+                border: `1px solid ${C.border}`,
                 borderRadius: "8px",
                 padding: "1rem",
                 marginBottom: "1.5rem",
@@ -76,19 +84,19 @@ export default function GlobalError({
               }}
             >
               {showErrorDetails && (
-                <div style={{ color: "#ef4444", marginBottom: "0.5rem" }}>
+                <div style={{ color: C.destructive, marginBottom: "0.5rem" }}>
                   {error?.name ?? "Error"}: {error?.message ?? "Unknown error"}
                 </div>
               )}
               {error?.digest && (
-                <div style={{ color: "#737373" }}>
+                <div style={{ color: C.mutedForeground }}>
                   Digest: {error.digest}
                 </div>
               )}
               {showErrorDetails && error?.stack && (
                 <pre
                   style={{
-                    color: "#a3a3a3",
+                    color: C.mutedForeground,
                     marginTop: "0.75rem",
                     whiteSpace: "pre-wrap",
                     wordBreak: "break-word",
@@ -104,8 +112,8 @@ export default function GlobalError({
             type="button"
             onClick={reset}
             style={{
-              background: "#3b82f6",
-              color: "#fff",
+              background: C.primary,
+              color: C.primaryForeground,
               border: "none",
               borderRadius: "6px",
               padding: "0.5rem 1rem",

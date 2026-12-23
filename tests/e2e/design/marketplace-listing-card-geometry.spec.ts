@@ -42,6 +42,11 @@ import {
   marketplaceGridCardWidth,
   marketplaceGridColumns,
 } from "../../../packages/extensions/src/screens/marketplace-grid-columns";
+import { openInPack } from "./pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 /**
  * Card root + its CTA/details slots for one conformance card fixture.

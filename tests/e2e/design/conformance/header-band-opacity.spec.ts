@@ -27,6 +27,11 @@
 import { test, expect, type Page } from "@playwright/test";
 
 import { parseCssColor as parseLegacyCssColor } from "../../../../src/lib/color-contrast";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 /** Read computed modern colors without rounding a nearly opaque alpha to 1. */
 function parseCssColor(input: string) {

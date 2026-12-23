@@ -285,7 +285,12 @@ import { readFileSync, writeFileSync, readdirSync, existsSync, statSync, realpat
 import { dirname, join, relative, sep, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
-import ts from "typescript";
+import typescript from "typescript";
+// The parser is bound ONCE to a plain const. Under vitest the module runner rewrites each read of an imported
+// binding into an accessor read on its module object; read as `ts.<name>` at each of the scan's millions of node visits,
+// it more than doubled a full scan of the tree (about 22 s on node, about 49 s in vitest) and pushed the
+// test file's ledger cases past their limit. The same object is read either way; on node nothing changes.
+const ts = typescript;
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
 import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
 import { Modules } from "../audit/connector-artifact-road-gate.mjs";
