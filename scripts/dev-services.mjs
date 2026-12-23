@@ -4,7 +4,8 @@
 // A connector names one compose file in `cinatra.devServices`. The demo setup
 // (`scripts/setup.sh`, after the clone and the install) runs this script, which
 //   1. reads the field from every extension of `cinatra.devExtensions`,
-//   2. checks each file (`composeIssues` below) and refuses an unsafe one,
+//   2. checks each file (`composeIssues` below) against a fixed list of permitted
+//      keys and refuses a file with any other key or an unsafe value,
 //   3. runs `docker compose up -d --wait` for each accepted file, so the file's
 //      own health checks decide when its services are ready.
 // Core names no connector and no outside system here.
@@ -38,9 +39,13 @@ import {
 /** How long one file's services may take to become healthy, after their images are there. */
 export const WAIT_TIMEOUT_SECONDS = 600;
 
-const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
-/** A list, or a single value as a list of one; nothing as an empty list. */
-const asList = (v) => (v === undefined || v === null ? [] : Array.isArray(v) ? v : [v]);
+/** A plain mapping. What a YAML tag makes of a value (bytes, a set, an ordered map) is none. */
+const isObj = (v) => typeof v === "object" && v !== null && Object.getPrototypeOf(v) === Object.prototype;
+const isScalar = (v) => ["string", "number", "boolean"].includes(typeof v);
+const isSet = (v) => v !== undefined && v !== null;
+/** A list, or a single value as a list of one. */
+const asList = (v) => (Array.isArray(v) ? v : [v]);
+const shown = (v) => (isScalar(v) ? String(v) : JSON.stringify(v));
 /**
  * Whether a value holds a variable of Compose. The checked fields take none, not
  * even one with a safe default: the environment decides what Docker reads.
@@ -91,127 +96,158 @@ function hostPathIssue(folder, source, from = folder) {
   return null;
 }
 
-function volumeIssue(folder, entry) {
-  if (typeof entry === "string") {
-    if (hasVariable(entry)) return `is written with a variable (${entry}); write it out`;
-    if (/^[A-Za-z]:[\\/]/.test(entry)) return hostPathIssue(folder, entry);
-    // `source:target[:mode]`; one part alone is an anonymous volume.
-    const [source, target] = entry.split(":");
-    return target !== undefined && /^[.~]|[\\/]/.test(source) ? hostPathIssue(folder, source) : null;
-  }
-  if (!isObj(entry)) return "is neither a string nor a mapping";
-  if (Object.values(entry).some(hasVariable)) return `is written with a variable (${JSON.stringify(entry)}); write it out`;
-  if (entry.type === "npipe") return "mounts a named pipe of the host";
-  if (entry.type === "bind" || (typeof entry.source === "string" && /^[.~]|[\\/]/.test(entry.source))) {
-    return hostPathIssue(folder, entry.source);
-  }
-  return null;
+// The permitted keys.
+//
+// This is an ALLOW list. Each table names the keys one level may use, each with
+// the rule for its value; any other key refuses the file. So a Compose option
+// that nobody judged here (many of them reach the host) is refused and not
+// missed. The keys are the ones the connectors' files use. A table grows only by
+// a reviewed change, together with the value rule, a test and the SDK's README.
+//
+// A rule gets the value, the file (`{ folder, networks, volumes }`) and the full
+// name of the key, and returns what is wrong.
+
+const single = (value, _file, key) => (isScalar(value) ? [] : [`needs one plain value in \`${key}\``]);
+const texts = (value, _file, key) =>
+  asList(value).every(isScalar) ? [] : [`needs a plain value or a list of plain values in \`${key}\``];
+/** A name without a value would pass on the variable of this shell. */
+const variables = (value, _file, key) =>
+  isObj(value) && Object.values(value).every(isScalar)
+    ? []
+    : [`needs a mapping in \`${key}\` that gives every name a value`];
+
+const notPermitted = (key) => `key \`${key}\` is not permitted in a connector's development services file`;
+
+/** What is wrong with one mapping, judged by one table. `parent` is the key it is the value of. */
+function mappingIssues(table, value, file, parent) {
+  if (!isObj(value)) return [parent ? `needs a mapping in \`${parent}\`` : "is not a mapping"];
+  return Object.entries(value).flatMap(([name, entry]) => {
+    const key = parent ? `${parent}.${name}` : name;
+    if (!Object.hasOwn(table, name)) return [notPermitted(key)];
+    return isSet(entry) ? table[name](entry, file, key) : [];
+  });
 }
+const mapping = (table) => (value, file, key) => mappingIssues(table, value, file, key);
+
+/** A mapping whose keys are names of the file (services, networks) and whose entries follow `table`. */
+const entriesOf = (table) => (value, file, key) =>
+  isObj(value)
+    ? Object.values(value).filter(isSet).flatMap((entry) => mappingIssues(table, entry, file, key))
+    : [`needs a mapping in \`${key}\``];
 
 /**
  * The address must be written out. A variable after it is safe: Compose refuses
  * a value that brings an address of its own ("invalid IP address").
  */
-function portIssue(entry) {
-  const loopback = isObj(entry)
-    ? entry.host_ip === "127.0.0.1" || entry.host_ip === "::1"
-    : typeof entry === "string" && /^(127\.0\.0\.1|\[::1\]):/.test(entry);
-  if (loopback) return null;
-  const shown = isObj(entry) ? JSON.stringify(entry) : String(entry);
-  return `publishes the port ${shown} beyond this machine; write it as "127.0.0.1:<host port>:<container port>"`;
+const ports = (value) =>
+  asList(value)
+    .filter((entry) => typeof entry !== "string" || !/^(127\.0\.0\.1|\[::1\]):/.test(entry))
+    .map(
+      (entry) =>
+        `publishes the port ${shown(entry)} beyond this machine or in another form; ` +
+        'write it as "127.0.0.1:<host port>:<container port>"',
+    );
+
+function mountIssue(entry, { folder, volumes }) {
+  if (hasVariable(entry)) return `is written with a variable (${entry}); write it out`;
+  const source = typeof entry === "string" ? /^([^:]+):\/[^:]*(:ro)?$/.exec(entry)?.[1] : undefined;
+  if (source === undefined) return `is not written as "<source>:/<target>", with or without ":ro" (${shown(entry)})`;
+  // The path first: Compose reads such a source as a folder, also when a volume has the same name.
+  if (/^[.~]|[\\/]/.test(source)) return hostPathIssue(folder, source);
+  return Object.hasOwn(volumes, source) ? null : `uses the volume "${source}", which this file does not declare`;
 }
+const mounts = (value, file) =>
+  asList(value)
+    .map((entry) => mountIssue(entry, file))
+    .filter(Boolean)
+    .map((issue) => `has a mount that ${issue}`);
+
+/** `[name]`, or `name: { aliases }`; only networks this file declares. */
+function memberships(value, file, key) {
+  const names = isObj(value) ? Object.keys(value) : asList(value);
+  const foreign = names.filter((name) => typeof name !== "string" || !Object.hasOwn(file.networks, name));
+  return [
+    ...foreign.map((name) => `joins the network ${shown(name)}, which this file does not declare`),
+    ...(isObj(value) ? entriesOf({ aliases: texts })(value, file, key) : []),
+  ];
+}
+
+function envFilePath(value, { folder }) {
+  const issue = hostPathIssue(folder, value);
+  return issue ? [`has an env file that ${issue}`] : [];
+}
+const envFiles = (value, file, key) =>
+  asList(value).flatMap((entry) =>
+    isObj(entry) ? mappingIssues({ path: envFilePath, required: single }, entry, file, key) : envFilePath(entry, file),
+  );
 
 /** A context Docker fetches itself: a URL, `git@host:path`, or its short form `github.com/owner/repo`. */
 const isRemoteContext = (v) => typeof v === "string" && (/[:@]/.test(v) || v.startsWith("github.com/"));
 
-function contextIssue(folder, source) {
-  if (isRemoteContext(source) && !hasVariable(source)) return `is not a folder beside the compose file (${source})`;
-  return hostPathIssue(folder, source);
+function buildContext(value, { folder }) {
+  const issue =
+    isRemoteContext(value) && !hasVariable(value)
+      ? `is not a folder beside the compose file (${value})`
+      : hostPathIssue(folder, value);
+  if (issue) return [`has a build context that ${issue}`];
+  const dockerfile = hostPathIssue(folder, "Dockerfile", path.resolve(folder, value));
+  return dockerfile ? [`has a Dockerfile that ${dockerfile}`] : [];
 }
 
-function buildIssues(folder, build) {
-  const spec = typeof build === "string" ? { context: build } : build;
-  if (!isObj(spec)) return ["has a build section that is neither a string nor a mapping"];
-  const issues = [];
-  const context = spec.context ?? ".";
-  // `name: source` or `name=source`. An image or another service of the file is no folder.
-  const extra = (
-    isObj(spec.additional_contexts)
-      ? Object.values(spec.additional_contexts)
-      : asList(spec.additional_contexts).map((e) => String(e).slice(String(e).indexOf("=") + 1))
-  ).filter((source) => hasVariable(source) || !/^(docker-image:\/\/|service:)/.test(source));
-  for (const source of [context, ...extra]) {
-    const issue = contextIssue(folder, source);
-    if (issue) issues.push(`has a build context that ${issue}`);
-  }
-  if (spec.dockerfile !== undefined && issues.length === 0) {
-    const issue = hostPathIssue(folder, spec.dockerfile, path.resolve(folder, context));
-    if (issue) issues.push(`has a Dockerfile path that ${issue}`);
-  }
-  if (joinsHost(spec.network)) issues.push(`builds on the network \`${spec.network}\``);
-  for (const key of ["entitlements", "ssh"]) {
-    if (isSet(spec[key])) issues.push(`asks for host access with \`build.${key}\``);
-  }
-  return issues;
-}
+const BUILD_KEYS = { context: buildContext, args: variables };
 
-/** Whether a file whose content goes into the container comes from elsewhere. */
-function contentFileIssue(folder, entry) {
-  const issue = hostPathIssue(folder, isObj(entry) ? entry.path : entry);
-  return issue ? `that ${issue}` : null;
-}
+const SERVICE_KEYS = {
+  image: single,
+  build: (value, file, key) =>
+    typeof value === "string" ? buildContext(value, file) : mappingIssues(BUILD_KEYS, value, file, key),
+  pull_policy: single,
+  container_name: single,
+  command: texts,
+  entrypoint: texts,
+  environment: variables,
+  env_file: envFiles,
+  volumes: mounts,
+  ports,
+  networks: memberships,
+  extra_hosts: texts,
+  depends_on: entriesOf({ condition: single }),
+  healthcheck: mapping({ test: texts, interval: single, timeout: single, retries: single }),
+  restart: single,
+  profiles: texts,
+};
 
-const isSet = (v) => v !== false && (isObj(v) ? Object.keys(v).length > 0 : asList(v).length > 0);
+const NETWORK_KEYS = {
+  driver: (value) => (value === "bridge" ? [] : [`uses the driver ${shown(value)}; only \`bridge\``]),
+};
+
+/** None. A name, a driver or `external` can reach another project's data or a folder of the host. */
+const VOLUME_KEYS = {};
+
+const TOP_LEVEL_KEYS = ["name", "services", "volumes", "networks"];
+
+/** The permitted keys of each level. */
+export const PERMITTED_KEYS = {
+  "top level": TOP_LEVEL_KEYS,
+  service: Object.keys(SERVICE_KEYS),
+  build: Object.keys(BUILD_KEYS),
+  network: Object.keys(NETWORK_KEYS),
+  volume: Object.keys(VOLUME_KEYS),
+};
+
+/** Network names with a meaning of their own in Docker. */
+const RESERVED_NETWORKS = ["host", "none", "bridge", "default"];
 
 /**
- * Whether a network or namespace value reaches the host: `host` itself, a
- * container that is not of this file (its namespaces and mounts are unknown),
- * or a variable, which can say either.
+ * The form of a project, volume or network name. Docker joins them as
+ * `<project>_<name>`; without `_` in either part, no other project's volume or
+ * network can have that name. One letter before a colon is a Windows drive.
  */
-const joinsHost = (v) => hasVariable(v) || (typeof v === "string" && /^\s*(host\s*$|container:)/i.test(v));
-
-/** `privileged` anywhere in a service: the service itself, its build, its hooks. */
-function asksPrivileged(node) {
-  if (Array.isArray(node)) return node.some(asksPrivileged);
-  if (!isObj(node)) return false;
-  return Object.entries(node).some(([key, value]) =>
-    key === "privileged" ? value !== false : key !== "environment" && key !== "labels" && asksPrivileged(value),
-  );
-}
-
-function serviceIssues(folder, service) {
-  if (!isObj(service)) return ["is not a mapping"];
-  const issues = [];
-  if ("extends" in service) issues.push("uses `extends`; write the service out, or share values with a YAML anchor");
-  if (asksPrivileged(service)) issues.push("asks for `privileged`");
-  for (const key of ["network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup"]) {
-    if (joinsHost(service[key])) issues.push(`uses \`${key}: ${service[key]}\``);
-  }
-  for (const key of ["cap_add", "devices", "device_cgroup_rules", "volumes_from"]) {
-    if (isSet(service[key])) issues.push(`asks for host access with \`${key}\``);
-  }
-  if (service.use_api_socket !== undefined && service.use_api_socket !== false) {
-    issues.push("uses the Docker socket (`use_api_socket`)");
-  }
-  if (service.provider !== undefined) issues.push("runs a program on the host (`provider`)");
-  for (const entry of asList(service.ports)) issues.push(portIssue(entry));
-  for (const entry of asList(service.volumes)) {
-    const issue = volumeIssue(folder, entry);
-    if (issue) issues.push(`has a mount that ${issue}`);
-  }
-  for (const [key, label] of [["env_file", "an env file"], ["label_file", "a label file"]]) {
-    for (const entry of asList(service[key])) {
-      const issue = contentFileIssue(folder, entry);
-      if (issue) issues.push(`has ${label} ${issue}`);
-    }
-  }
-  if (service.build !== undefined) issues.push(...buildIssues(folder, service.build));
-  return issues.filter(Boolean);
-}
+const isOwnName = (name) => /^[a-z0-9][a-z0-9-]+$/.test(name);
+const NAME_FORM = "two or more lower case letters, digits and `-`";
 
 /**
  * Read one compose file's text, with merge keys (`<<`) resolved, and list what
- * makes it unsafe to start. `folder` is the folder the file lies in. Anything
+ * is not permitted in it. `folder` is the folder the file lies in. Anything
  * this reading cannot judge (a second YAML document, an unknown tag) is an
  * issue too, because Docker would act on it. The check catches what an ordinary
  * edit gets wrong. It is no sandbox: the pin of a connector is what makes its
@@ -231,34 +267,30 @@ export function composeIssues(text, folder) {
   }
   if (!isObj(doc)) return { name: null, issues: ["is not a compose file"] };
 
-  const issues = [];
-  const entriesOf = (section) => Object.entries(isObj(doc[section]) ? doc[section] : {});
-  const name = typeof doc.name === "string" && /^[a-z0-9][a-z0-9_-]*$/.test(doc.name) ? doc.name : null;
-  if (name === null) issues.push("needs a top-level `name:` of its own (lower case letters, digits, `-` and `_`)");
-  if ("include" in doc) issues.push("uses `include`; put every service into this one file");
-  if (entriesOf("services").length === 0) issues.push("declares no services");
-  for (const [service, spec] of entriesOf("services")) {
-    for (const issue of serviceIssues(folder, spec)) issues.push(`service "${service}" ${issue}`);
+  const issues = Object.keys(doc).filter((key) => !TOP_LEVEL_KEYS.includes(key)).map(notPermitted);
+  const name = typeof doc.name === "string" && isOwnName(doc.name) ? doc.name : null;
+  if (name === null) issues.push(`needs a top-level \`name:\` of its own (${NAME_FORM})`);
+
+  const section = (key) => {
+    if (!isSet(doc[key]) || isObj(doc[key])) return doc[key] ?? {};
+    issues.push(`needs a mapping in \`${key}\``);
+    return {};
+  };
+  const services = section("services");
+  const file = { folder, networks: section("networks"), volumes: section("volumes") };
+  if (Object.keys(services).length === 0) issues.push("declares no services");
+  for (const [service, spec] of Object.entries(services)) {
+    issues.push(...mappingIssues(SERVICE_KEYS, spec, file).map((issue) => `service "${service}" ${issue}`));
   }
-  for (const [volume, spec] of entriesOf("volumes")) {
-    if (isObj(spec?.driver_opts) && "device" in spec.driver_opts) {
-      issues.push(`volume "${volume}" names a device or folder of the host (\`driver_opts.device\`)`);
-    }
-    if ((spec?.driver ?? "local") !== "local") issues.push(`volume "${volume}" uses the driver ${spec.driver}; only \`local\``);
-    if (isSet(spec?.external)) issues.push(`volume "${volume}" is \`external\`: what it mounts is unknown`);
-    if (hasVariable(spec?.name)) issues.push(`volume "${volume}" takes its name from a variable`);
-  }
-  for (const [network, spec] of entriesOf("networks")) {
-    // `external: { name }` is the older spelling of a name.
-    if ([spec?.name, spec?.external?.name].some(joinsHost)) {
-      issues.push(`network "${network}" is the network of the host or takes its name from a variable`);
-    }
-    if ((spec?.driver ?? "bridge") !== "bridge") issues.push(`network "${network}" uses the driver ${spec.driver}; only \`bridge\``);
-  }
-  for (const section of ["secrets", "configs"]) {
-    for (const [entry, spec] of entriesOf(section)) {
-      const issue = spec?.file === undefined ? null : hostPathIssue(folder, spec.file);
-      if (issue) issues.push(`the ${section} entry "${entry}" ${issue}`);
+  for (const [kind, entries, table] of [
+    ["volume", file.volumes, VOLUME_KEYS],
+    ["network", file.networks, NETWORK_KEYS],
+  ]) {
+    for (const [entry, spec] of Object.entries(entries)) {
+      const found = isSet(spec) ? mappingIssues(table, spec, file) : [];
+      if (!isOwnName(entry)) found.push(`needs another name (${NAME_FORM})`);
+      if (kind === "network" && RESERVED_NETWORKS.includes(entry)) found.push("has a name with a special meaning in Docker");
+      issues.push(...found.map((issue) => `${kind} "${entry}" ${issue}`));
     }
   }
   return { name, issues };

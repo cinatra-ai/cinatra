@@ -307,19 +307,39 @@ wait for a `healthcheck`. `devSetup` then connects to the running service.
 
 The path is refused when it is not a string, is absolute, leaves the package or
 does not name a `.yml` or `.yaml` file ([`src/dev-services.ts`](src/dev-services.ts)).
-The compose file ([`scripts/dev-services.mjs`](../../scripts/dev-services.mjs)):
 
-- has a top-level `name:`, its compose project, that neither another connector
-  nor the application's own stack uses;
-- publishes ports on the loopback interface only (`"127.0.0.1:3999:80"`; the
-  address is written out, the port may be a variable);
-- takes mounts, build contexts, Dockerfiles, env files, label files, secrets and
-  configs from its own folder only, and never the Docker socket;
-- writes those paths, and the names and modes of networks and volumes, without a
-  variable, also not one with a safe default;
-- does not use `include`, `extends`, `volumes_from`, `privileged`, `provider`,
-  the network or another namespace of the host or of a foreign container,
-  `cap_add`, `devices`, or external volumes.
+The compose file is checked against a fixed list of permitted keys
+([`scripts/dev-services.mjs`](../../scripts/dev-services.mjs)), after YAML merge
+keys are resolved. Any other key refuses the file by name:
+
+- top level: `name`, `services`, `volumes`, `networks`;
+- service: `image`, `build`, `pull_policy`, `container_name`, `command`,
+  `entrypoint`, `environment`, `env_file`, `volumes`, `ports`, `networks`,
+  `extra_hosts`, `depends_on`, `healthcheck`, `restart`, `profiles`;
+- build: `context`, `args`;
+- network: `driver`;
+- volume: none.
+
+Inside a service, `healthcheck` takes `test`, `interval`, `timeout` and
+`retries`, a dependency takes `condition`, a joined network takes `aliases`, and
+an env file takes `path` and `required`. The list has what the connectors' files
+use. It grows only by a reviewed change that also adds the rule for the value.
+
+The values:
+
+- `name:` is the compose project. Neither another connector nor the
+  application's own stack uses it. It and the names of volumes and networks have
+  lower case letters, digits and `-`; a network is not named `host`, `none`,
+  `bridge` or `default`;
+- a port is on the loopback interface: `"127.0.0.1:3999:80"`. The address is
+  written out, the port may be a variable;
+- a mount is `"<source>:/<target>"`, with or without `:ro`. The source is a
+  volume this file declares, or a path in the file's own folder, never the Docker
+  socket;
+- build contexts and env files come from that folder too. All these paths are
+  written without a variable, also not one with a safe default;
+- a service joins only networks this file declares, with the driver `bridge`;
+- `environment` and `args` are mappings that give every name a value.
 
 A refused file is named with its reasons and not started; the setup goes on.
 Development only: no loader, install or production deployment reads the field.

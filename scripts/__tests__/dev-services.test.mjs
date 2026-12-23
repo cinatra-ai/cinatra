@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { composeIssues, readDeclaredDevServices, startDeclaredDevServices } from "../dev-services.mjs";
+import { PERMITTED_KEYS, composeIssues, readDeclaredDevServices, startDeclaredDevServices } from "../dev-services.mjs";
 
 let root;
 beforeEach(() => {
@@ -19,30 +19,42 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 const FILE = "./dev-services/compose.yml";
 
-/** What a real file needs: anchors, merge keys, variables in ports, an optional env file, named volumes. */
+/** Every permitted key, with what a real file needs: anchors, merge keys, variables in ports, an optional env file. */
 const compose = (name = "acme-demo") => `
 name: ${name}
-x-shared: &shared
-  restart: "no"
-  networks: ["demo"]
 services:
-  db:
-    <<: *shared
-    image: postgres:17
+  db: &shared
+    image: postgres:\${ACME_TAG:-17}
+    container_name: \${ACME_PREFIX:-acme}-db-1
+    restart: "no"
+    networks: ["demo"]
+    environment: &env
+      ACME_PASSWORD: \${ACME_PASSWORD:-demo}
+      ACME_PORT: 80
+      ACME_REGION: ""
     volumes:
       - db-data:/var/lib/postgresql/data
       - ./init:/docker-entrypoint-initdb.d:ro
-    healthcheck: { test: ["CMD", "true"] }
+    healthcheck: { test: ["CMD", "true"], interval: 5s, timeout: 5s, retries: 20 }
   web:
     <<: *shared
-    build: { context: ./web, dockerfile: Dockerfile }
+    build: { context: ./web, args: { ACME_VERSION: "1.0" } }
+    image: acme-web:dev
+    pull_policy: build
+    container_name: acme-web-1
+    environment: { <<: *env, ACME_ROLE: web }
+    entrypoint: ["/entry.sh"]
+    command: serve --all
+    networks: { demo: { aliases: ["web"] } }
     ports:
       - "127.0.0.1:\${ACME_PORT:-3999}:80"
-      - { target: 81, published: "3998", host_ip: 127.0.0.1 }
+      - "[::1]:3998:81"
     env_file:
       - path: ./.env.web
         required: false
     extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on: { db: { condition: service_healthy } }
+    profiles: ["web"]
 volumes:
   db-data:
 networks:
@@ -182,7 +194,7 @@ describe("the check of a compose file", () => {
   });
 
   it.each([
-    ["include", `include: [other.yml]\n${service([])}`, /uses `include`/],
+    ["include", `include: [other.yml]\n${service([])}`, /key `include` is not permitted/],
     ["a file without a project name", "services:\n  s: { image: demo:1 }\n", /top-level `name:`/],
     ["a file without services", "name: demo\n", /declares no services/],
     ["a second document", `${service([])}---\n${service(["privileged: true"])}`, /cannot be read/],
@@ -190,64 +202,64 @@ describe("the check of a compose file", () => {
     [
       "a named volume that is a host folder",
       `${service([])}volumes:\n  v: { driver_opts: { type: none, o: bind, device: /etc } }\n`,
-      /names a device or folder of the host/,
+      /volume "v" key `driver_opts` is not permitted/,
     ],
-    ["the host's network by name", `${service([])}networks:\n  n: { external: true, name: host }\n`, /network of the host/],
-    ["the host's network by the older spelling", `${service([])}networks:\n  n: { external: { name: host } }\n`, /network of the host/],
-    ["a network name by variable", `${service([])}networks:\n  n: { external: true, name: "\${N:-demo}" }\n`, /name from a variable/],
+    ["the host's network by name", `${service([])}networks:\n  n: { external: true, name: host }\n`, /network "n" key `external` is not permitted/],
+    ["the host's network by the older spelling", `${service([])}networks:\n  n: { external: { name: host } }\n`, /network "n" key `external` is not permitted/],
+    ["a network name by variable", `${service([])}networks:\n  n: { external: true, name: "\${N:-demo}" }\n`, /network "n" key `name` is not permitted/],
     ["a network driver by variable", `${service([])}networks:\n  n: { driver: "\${D:-bridge}" }\n`, /uses the driver/],
     ["a network on the machine's own network", `${service([])}networks:\n  n: { driver: macvlan }\n`, /uses the driver macvlan/],
-    ["an external volume", `${service([])}volumes:\n  v: { external: true }\n`, /`external`/],
-    ["a volume name by variable", `${service([])}volumes:\n  v: { name: "\${V:-demo}" }\n`, /name from a variable/],
-    ["a volume driver", `${service([])}volumes:\n  v: { driver: "\${D:-local}" }\n`, /uses the driver/],
-    ["a config by variable", `${service([])}configs:\n  c: { file: "\${C:-./c.conf}" }\n`, /configs entry "c" takes its host path from a variable/],
-    ["a secret from outside", `${service([])}secrets:\n  k: { file: ../../.env.local }\n`, /secrets entry "k" uses a host path outside/],
+    ["an external volume", `${service([])}volumes:\n  v: { external: true }\n`, /volume "v" key `external` is not permitted/],
+    ["a volume name by variable", `${service([])}volumes:\n  v: { name: "\${V:-demo}" }\n`, /volume "v" key `name` is not permitted/],
+    ["a volume driver", `${service([])}volumes:\n  v: { driver: "\${D:-local}" }\n`, /volume "v" key `driver` is not permitted/],
+    ["a config by variable", `${service([])}configs:\n  c: { file: "\${C:-./c.conf}" }\n`, /key `configs` is not permitted/],
+    ["a secret from outside", `${service([])}secrets:\n  k: { file: ../../.env.local }\n`, /key `secrets` is not permitted/],
   ])("refuses %s", (_label, text, reason) => {
     expect(issuesOf(text)).toMatch(reason);
   });
 
   it.each([
-    ["extends", ["extends: { file: other.yml, service: s }"], /uses `extends`/],
-    ["privileged", ["privileged: true"], /asks for `privileged`/],
-    ["privileged by a variable", ['privileged: "${P:-true}"'], /asks for `privileged`/],
-    ["a privileged hook", ["post_start: [{ command: x, privileged: true }]"], /asks for `privileged`/],
-    ["the host's network", ["network_mode: host"], /uses `network_mode: host`/],
-    ["a network mode by variable", ['network_mode: "${M:-host}"'], /uses `network_mode:/],
-    ["the host's processes", ["pid: host"], /uses `pid: host`/],
-    ["an added capability", ["cap_add: [SYS_ADMIN]"], /`cap_add`/],
-    ["a device", ['devices: ["/dev/kvm:/dev/kvm"]'], /`devices`/],
-    ["a provider program", ["provider: { type: tool }"], /`provider`/],
+    ["extends", ["extends: { file: other.yml, service: s }"], /key `extends` is not permitted/],
+    ["privileged", ["privileged: true"], /key `privileged` is not permitted/],
+    ["privileged by a variable", ['privileged: "${P:-true}"'], /key `privileged` is not permitted/],
+    ["a privileged hook", ["post_start: [{ command: x, privileged: true }]"], /key `post_start` is not permitted/],
+    ["the host's network", ["network_mode: host"], /key `network_mode` is not permitted/],
+    ["a network mode by variable", ['network_mode: "${M:-host}"'], /key `network_mode` is not permitted/],
+    ["the host's processes", ["pid: host"], /key `pid` is not permitted/],
+    ["an added capability", ["cap_add: [SYS_ADMIN]"], /key `cap_add` is not permitted/],
+    ["a device", ['devices: ["/dev/kvm:/dev/kvm"]'], /key `devices` is not permitted/],
+    ["a provider program", ["provider: { type: tool }"], /key `provider` is not permitted/],
     ["the Docker socket", ["volumes: [/var/run/docker.sock:/var/run/docker.sock]"], /uses the Docker socket/],
-    ["the Docker socket by option", ["use_api_socket: true"], /uses the Docker socket/],
+    ["the Docker socket by option", ["use_api_socket: true"], /key `use_api_socket` is not permitted/],
     ["an absolute mount", ["volumes: [/etc:/x:ro]"], /outside the compose file's folder \(\/etc\)/],
     ["a mount of the parent folder", ["volumes: ['../:/x']"], /outside the compose file's folder/],
     ["a mount of the home folder", ["volumes: ['~/.ssh:/x']"], /outside the compose file's folder/],
     ["a mount by variable", ['volumes: ["${HOME:-./x}:/x"]'], /mount that is written with a variable/],
     ["a mount target by variable", ['volumes: ["data:${T:-/x}"]'], /mount that is written with a variable/],
-    ["a long mount by variable", ['volumes: [{ type: "${T:-volume}", source: data, target: /x }]'], /mount that is written with a variable/],
-    ["the mounts of a container", ["volumes_from: ['container:other']"], /`volumes_from`/],
-    ["the mounts of a container through a merge key", ["<<: { volumes_from: [other] }"], /`volumes_from`/],
-    ["the network of a container", ["network_mode: container:other"], /uses `network_mode: container:other`/],
-    ["device rules", ["device_cgroup_rules: ['c 1:3 mr']"], /`device_cgroup_rules`/],
-    ["a long mount from outside", ["volumes: [{ type: bind, source: /etc, target: /x }]"], /outside the compose file's folder/],
+    ["a long mount by variable", ['volumes: [{ type: "${T:-volume}", source: data, target: /x }]'], /mount that is not written as/],
+    ["the mounts of a container", ["volumes_from: ['container:other']"], /key `volumes_from` is not permitted/],
+    ["the mounts of a container through a merge key", ["<<: { volumes_from: [other] }"], /key `volumes_from` is not permitted/],
+    ["the network of a container", ["network_mode: container:other"], /key `network_mode` is not permitted/],
+    ["device rules", ["device_cgroup_rules: ['c 1:3 mr']"], /key `device_cgroup_rules` is not permitted/],
+    ["a long mount from outside", ["volumes: [{ type: bind, source: /etc, target: /x }]"], /mount that is not written as/],
     ["a build context from outside", ["build: ../.."], /build context that uses a host path outside/],
     ["a build context by variable", ['build: "${B:-./web}"'], /build context that takes its host path from a variable/],
     ["a build context by URL", ["build: https://example.test/web.git"], /build context that is not a folder/],
     ["a build context over ssh", ["build: { context: 'git@example.test:acme/web.git' }"], /build context that is not a folder/],
     ["a build context in the short Git form", ["build: github.com/acme/web"], /build context that is not a folder/],
-    ["a further context by URL", ["build: { additional_contexts: { src: 'https://example.test/web.git' } }"], /build context that is not a folder/],
-    ["a further context from outside", ["build: { additional_contexts: ['src=../..'] }"], /build context that uses a host path outside/],
-    ["a build on the host's network", ["build: { context: ., network: host }"], /builds on the network `host`/],
-    ["a build on the host's network in capitals", ["build: { context: ., network: ' HOST ' }"], /builds on the network/],
-    ["a build network by variable", ['build: { context: ., network: "${N:-default}" }'], /builds on the network/],
-    ["a build with host entitlements", ["build: { context: ., entitlements: [network.host] }"], /`build.entitlements`/],
-    ["a build with the ssh agent", ["build: { context: ., ssh: [default] }"], /`build.ssh`/],
-    ["a Dockerfile by variable", ['build: { context: ., dockerfile: "${D:-Dockerfile}" }'], /Dockerfile path that takes its host path from a variable/],
-    ["a Dockerfile from outside", ["build: { context: ., dockerfile: ../Dockerfile }"], /Dockerfile path that uses a host path outside/],
+    ["a further context by URL", ["build: { additional_contexts: { src: 'https://example.test/web.git' } }"], /key `build.additional_contexts` is not permitted/],
+    ["a further context from outside", ["build: { additional_contexts: ['src=../..'] }"], /key `build.additional_contexts` is not permitted/],
+    ["a build on the host's network", ["build: { context: ., network: host }"], /key `build.network` is not permitted/],
+    ["a build on the host's network in capitals", ["build: { context: ., network: ' HOST ' }"], /key `build.network` is not permitted/],
+    ["a build network by variable", ['build: { context: ., network: "${N:-default}" }'], /key `build.network` is not permitted/],
+    ["a build with host entitlements", ["build: { context: ., entitlements: [network.host] }"], /key `build.entitlements` is not permitted/],
+    ["a build with the ssh agent", ["build: { context: ., ssh: [default] }"], /key `build.ssh` is not permitted/],
+    ["a Dockerfile by variable", ['build: { context: ., dockerfile: "${D:-Dockerfile}" }'], /key `build.dockerfile` is not permitted/],
+    ["a Dockerfile from outside", ["build: { context: ., dockerfile: ../Dockerfile }"], /key `build.dockerfile` is not permitted/],
     ["an env file from outside", ["env_file: ../../../.env.local"], /env file that uses a host path outside/],
     ["an env file by variable with a safe default", ['env_file: "${F:-./local.env}"'], /env file that takes its host path from a variable/],
     ["a long env file by variable", ['env_file: [{ path: "${F:-./local.env}", required: false }]'], /env file that takes its host path from a variable/],
-    ["a label file from outside", ["label_file: ../labels"], /label file that uses a host path outside/],
+    ["a label file from outside", ["label_file: ../labels"], /key `label_file` is not permitted/],
   ])("refuses a service with %s", (_label, lines, reason) => {
     expect(issuesOf(service(lines))).toMatch(reason);
   });
@@ -265,8 +277,9 @@ describe("the check of a compose file", () => {
     expect(issuesOf(service([`ports: [${port}]`]))).toMatch(/service "s" publishes the port .* beyond this machine/);
   });
 
-  it("accepts another image or service of the file as a further build context", () => {
-    expect(issuesOf(service(["build: { context: ., additional_contexts: { a: 'docker-image://demo:1', b: 'service:s' } }"]))).toBe("");
+  it("refuses a further build context, also one that is an image or a service of the file", () => {
+    const text = service(["build: { context: ., additional_contexts: { a: 'docker-image://demo:1', b: 'service:s' } }"]);
+    expect(issuesOf(text)).toMatch(/key `build.additional_contexts` is not permitted/);
   });
 
   it("sees a port and a mount that arrive through a merge key", () => {
@@ -281,6 +294,97 @@ services:
 `;
     expect(issuesOf(text)).toMatch(/publishes the port 8080:80/);
     expect(issuesOf(text)).toMatch(/outside the compose file's folder/);
+  });
+
+  // One unknown key per level: this is an allow list, so nobody has to have thought of the key.
+  it.each([
+    ["top-level key", `${service([])}x-new: 1\n`, "key `x-new`"],
+    ["service key", service(["brand_new: 1"]), 'service "s" key `brand_new`'],
+    ["empty service key", service(["brand_new:"]), 'service "s" key `brand_new`'],
+    ["build key", service(["build: { context: ., brand_new: 1 }"]), 'service "s" key `build.brand_new`'],
+    ["health check key", service(["healthcheck: { brand_new: 1 }"]), 'service "s" key `healthcheck.brand_new`'],
+    ["dependency key", service(["depends_on: { t: { brand_new: 1 } }"]), 'service "s" key `depends_on.brand_new`'],
+    ["key of a joined network", service(["networks: { own: { brand_new: 1 } }"]), 'service "s" key `networks.brand_new`'],
+    ["env file key", service(["env_file: [{ path: ./a.env, brand_new: 1 }]"]), 'service "s" key `env_file.brand_new`'],
+    ["network key", `${service([])}networks:\n  own: { brand_new: 1 }\n`, 'network "own" key `brand_new`'],
+    ["volume key", `${service([])}volumes:\n  own: { brand_new: 1 }\n`, 'volume "own" key `brand_new`'],
+  ])("refuses an unknown %s by name", (_label, text, issue) => {
+    expect(issuesOf(text)).toContain(`${issue} is not permitted in a connector's development services file`);
+  });
+
+  // The second review: what the former list of refusals let through.
+  it.each([
+    ["security options", service(['security_opt: ["seccomp:unconfined"]']), /key `security_opt` is not permitted/],
+    ["the host's network as an external network's key", `${service(["networks: [host]"])}networks:\n  host: { external: true }\n`, /network "host" key `external` is not permitted/],
+    ["core's network by name", `${service(["networks: [core]"])}networks:\n  core: { external: true, name: cinatra_default }\n`, /network "core" key `name` is not permitted/],
+    ["core's network by mode", service(["network_mode: cinatra_default"]), /key `network_mode` is not permitted/],
+    ["core's database volume by name", `${service(["volumes: ['data:/x']"])}volumes:\n  data: { name: cinatra_cinatra-postgres }\n`, /volume "data" key `name` is not permitted/],
+    ["the graphics cards", service(["gpus: all"]), /key `gpus` is not permitted/],
+    ["reserved devices", service(["deploy: { resources: { reservations: { devices: [{ driver: cdi }] } } }"]), /key `deploy` is not permitted/],
+  ])("refuses %s", (_label, text, reason) => {
+    expect(issuesOf(text)).toMatch(reason);
+  });
+
+  it.each(["ipc", "uts", "userns_mode", "cgroup", "cgroup_parent", "runtime", "external_links", "sysctls", "develop"])(
+    "refuses a service with `%s`",
+    (key) => expect(issuesOf(service([`${key}: host`]))).toContain(`key \`${key}\` is not permitted`),
+  );
+
+  it.each(["host", "none", "bridge", "default"])("refuses a network with the key `%s`", (key) => {
+    expect(issuesOf(`${service([])}networks:\n  ${key}:\n`)).toMatch(/special meaning in Docker/);
+  });
+
+  it("refuses a network and a volume that the file does not declare", () => {
+    expect(issuesOf(service(["networks: [other]"]))).toMatch(/joins the network other, which this file does not declare/);
+    expect(issuesOf(service(["networks: { other: }"]))).toMatch(/joins the network other, which this file does not declare/);
+    expect(issuesOf(service(["volumes: ['other:/x']"]))).toMatch(/uses the volume "other", which this file does not declare/);
+  });
+
+  it("refuses names that could meet a name of another project", () => {
+    // Docker's name is `<project>_<key>`: project `my` with `stack_db` is the volume `db` of project `my_stack`.
+    expect(issuesOf(`${service([])}volumes:\n  stack_db:\n`)).toMatch(/volume "stack_db" needs another name/);
+    expect(issuesOf(`${service([])}networks:\n  stack_net:\n`)).toMatch(/network "stack_net" needs another name/);
+    expect(issuesOf(service([]).replace("name: demo", "name: my_stack"))).toMatch(/top-level `name:`/);
+  });
+
+  it.each([
+    ["a volume whose name is a folder", `${service(["volumes: ['/etc:/x']"])}volumes:\n  /etc:\n`, /outside the compose file's folder \(\/etc\)/],
+    ["a named pipe", service(["volumes: ['//./pipe/docker_engine://./pipe/docker_engine']"]), /has a mount that/],
+    ["a long named pipe", service(["volumes: [{ type: npipe, source: x, target: y }]"]), /mount that is not written as/],
+    ["a drive", service(["volumes: ['C:/data:/x']"]), /mount that is not written as/],
+    ["a drive with a backslash", service(["volumes: ['C:\\data:/x']"]), /mount that is not written as/],
+    ["a mount mode", service(["volumes: ['./data:/x:rshared']"]), /mount that is not written as/],
+    ["a mount without a source", service(["volumes: ['/x']"]), /mount that is not written as/],
+    ["a build argument taken from the shell", service(["build: { context: ., args: [SECRET] }"]), /mapping in `build.args`/],
+    ["a variable taken from the shell", service(["environment: [SECRET]"]), /mapping in `environment`/],
+    ["a variable name without a value", service(["environment: { SECRET: }"]), /mapping in `environment`/],
+    ["a mapping as a command", service(["command: { a: b }"]), /plain value or a list of plain values in `command`/],
+    ["a list as an image", service([]).replace("image: demo:1", "image: [demo]"), /one plain value in `image`/],
+    ["a service that is a list", "name: demo\nservices:\n  s: [a]\n", /service "s" is not a mapping/],
+    ["services as a list", "name: demo\nservices: [a]\n", /needs a mapping in `services`/],
+    ["networks as a list", `${service([])}networks: [host]\n`, /needs a mapping in `networks`/],
+    ["bytes as a value", service(["restart: !!binary aG9zdA=="]), /one plain value in `restart`/],
+    ["bytes as a mount", service(["volumes: [!!binary L2V0Yzoveg==]"]), /mount that is not written as/],
+    ["bytes as a network driver", `${service([])}networks:\n  own: { driver: !!binary aG9zdA== }\n`, /uses the driver/],
+    ["a set as a mapping", service(["networks: !!set { host }"]), /joins the network/],
+  ])("refuses %s", (_label, text, reason) => {
+    expect(issuesOf(text)).toMatch(reason);
+  });
+
+  it("refuses a default Dockerfile that is a link to the outside", () => {
+    mkdirSync(path.join(root, "services", "web"), { recursive: true });
+    writeFileSync(path.join(root, "outside"), "FROM scratch\n");
+    symlinkSync(path.join(root, "outside"), path.join(root, "services", "web", "Dockerfile"));
+    const { issues } = composeIssues(service(["build: ./web"]), path.join(root, "services"));
+    expect(issues.join("\n")).toMatch(/Dockerfile that uses a host path outside/);
+  });
+
+  it("has its permitted keys in the README of the SDK", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const readme = readFileSync(path.join(here, "../../packages/sdk-extensions/README.md"), "utf8").replace(/\s+/g, " ");
+    for (const [level, keys] of Object.entries(PERMITTED_KEYS)) {
+      expect(readme).toContain(`- ${level}: ${keys.map((key) => `\`${key}\``).join(", ") || "none"}${level === "volume" ? "." : ";"}`);
+    }
   });
 
   it("refuses a mount inside the folder that is a link to the outside", () => {
