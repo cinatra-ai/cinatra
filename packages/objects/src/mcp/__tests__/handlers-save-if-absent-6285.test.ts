@@ -9,6 +9,9 @@
  * real statement does with the guard armed for "no row": the INSERT arm lands
  * on a free id, and a taken id blocks the update arm, which the writer reports
  * as OBJECTS_WRITE_PRECONDITION_FAILED. Every name here is a fixture.
+ *
+ * Before the change the schema refuses the new field:
+ * red-first-expect: Unrecognized key
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 

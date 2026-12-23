@@ -12,6 +12,9 @@
  * Every package and type is under a fixture scope.
  *
  *   pnpm exec vitest run src/lib/__tests__/extension-objects-port-read-by-identity-6285.test.ts
+ *
+ * Before the change the read is not exported yet:
+ * red-first-expect: is not a function
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
