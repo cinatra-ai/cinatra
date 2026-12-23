@@ -53,6 +53,11 @@ export const GENERATED_MANIFEST_FILES = Object.freeze([
   // to a key here; a runtime-installed claimant whose key is absent is the
   // "requires rebuild" degrade. Empty until an artifact declares `ui` (S3+/M1).
   "src/lib/generated/artifact-renderers.ts",
+  // The resolution road of that table (cinatra#5318): one tsconfig path alias
+  // per renderer specifier, merged into tsconfig.json by
+  // scripts/config/generate-build-config.mjs, so no root dependency edge and
+  // no hand-written alias names an artifact pack. Import-free data.
+  "src/lib/generated/artifact-renderer-aliases.json",
   // Declared artifact-kind labels (cinatra#2926 / #3023 — the core/extension
   // border): the import-free map from a kind:"artifact" package to the label
   // the PACK declares for its own kind (`cinatra.displayName`). Carried
