@@ -89,7 +89,7 @@ export function PrimitiveWaveConformanceFixtures() {
       </div>
 
       {/* Alert — "tinted bg + border", "12–14px text", "icon-led",
-          "destructive = red", and the mustard/indigo roles. */}
+          "destructive = red", and the warning/info roles. */}
       <div className="flex flex-col gap-2" data-wave-seam="alert">
         {STATUS_VARIANTS.map((variant) => (
           <StatusAlert key={variant} tone={variant} data-wave-variant={variant}>
