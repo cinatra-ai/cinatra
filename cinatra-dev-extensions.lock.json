@@ -340,7 +340,7 @@
     {
       "packageName": "@cinatra-ai/plane-connector",
       "repo": "cinatra-ai/plane-connector",
-      "resolvedSha": "bad96c35012c4e0ee70cf4390ac118ce57ebf21c"
+      "resolvedSha": "bf680d27a66fcfd4bd43f9939787b54b9ac1b405"
     },
     {
       "packageName": "@cinatra-ai/podcast-artifacts",
