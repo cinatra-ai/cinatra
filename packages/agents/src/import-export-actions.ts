@@ -259,7 +259,7 @@ export async function importAgentTemplate(
   options?: {
     redirect?: boolean;
     status?: "draft" | "published";
-    /** Destination chosen via PublishDestinationPicker; importAgentTemplateCore
+    /** Publish destination; importAgentTemplateCore
      *  resolves the publish destination. */
     destination?: "private" | "public";
     /** Set true after user acknowledges LicenseWarningDialog for copyleft.

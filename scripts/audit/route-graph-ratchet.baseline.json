@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1350,
-    "/chat": 1459,
+    "/chat": 1460,
     "/api/a2a": 1358,
     "/api/llm-bridge": 1368
   },
@@ -27,8 +27,8 @@
       "pr": 6383
     },
     "/chat": {
-      "from": 1455,
-      "to": 1459,
+      "from": 1456,
+      "to": 1460,
       "reason": "Issue 6304 (a member proposes an artifact type or a skill package, with every file of the package, from the chat). The agents tool server, which these routes reach, registers the eight proposal tools: their handler module (packages/agents/src/mcp/extension-creation-request-handlers.ts), the proposal store (src/lib/extension-creation-request-store.ts) and the propose-time file check (src/lib/extension-creation-request-files.ts) that the handlers load on call, and the bootstrap DDL leaf of the new table (src/lib/extension-creation-request-schema.ts) that src/lib/drizzle-store.ts spreads in. The install gate modules the file check runs were on these routes before. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on this change over origin/main at bd092a5df (its merge base): +4 over the main ceiling.",
       "pr": 6383
     },
