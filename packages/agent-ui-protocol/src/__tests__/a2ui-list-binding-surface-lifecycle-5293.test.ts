@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { A2UiAdapter, __disconnectSharedA2UiPublisher } from "../a2ui-adapter";
 import { A2UI_BASIC_CATALOG_ID, A2UI_ENVELOPE_VERSION, type A2UiMessage } from "../a2ui-messages";
 import { translateHintToA2UiMessages } from "../a2ui-translator";
+import { GATE_DRAWING_HINT } from "../events";
 import { installedUpstreamFolder } from "./upstream-spec-support";
 
 afterAll(async () => { await __disconnectSharedA2UiPublisher(); });
@@ -80,6 +81,9 @@ describe("a list template binds the fields of its item", () => {
 
 describe("the adapter creates a surface once per stream", () => {
   const presentation = { type: "card_list", items: [{ title: "Zorbel one", description: "A plinth" }] };
+  // The pause as the host builds it (cinatra#5951): the step's drawing hint on
+  // its own road in the schema, the step's own message in the values.
+  const schema = { [GATE_DRAWING_HINT]: presentation };
   const tick = () => new Promise((r) => setTimeout(r, 0));
   const creations = (messages: A2UiMessage[], surfaceId: string) =>
     messages.filter((m) => "createSurface" in m && m.createSurface.surfaceId === surfaceId).length;
@@ -89,9 +93,9 @@ describe("the adapter creates a surface once per stream", () => {
     const messages: A2UiMessage[] = [];
     const adapter = new A2UiAdapter("run-7", "thread-1", async (m) => { messages.push(m); });
     adapter.onRunStarted();
-    adapter.onInterrupt({}, "@example-org/plinth-agent:output", { presentation }, "task-1");
+    adapter.onInterrupt(schema, "@example-org/plinth-agent:output", { presentation }, "task-1");
     await tick();
-    adapter.onInterrupt({}, "@example-org/plinth-agent:output", { presentation }, "task-1");
+    adapter.onInterrupt(schema, "@example-org/plinth-agent:output", { presentation }, "task-1");
     await tick();
     expect(creations(messages, SID), "one createSurface for the step's surface").toBe(1);
     expect(messages.filter((m) => "updateComponents" in m && m.updateComponents.surfaceId === SID)).toHaveLength(2);
@@ -104,7 +108,7 @@ describe("the adapter creates a surface once per stream", () => {
     const messages: A2UiMessage[] = [];
     const adapter = new A2UiAdapter("run-7", "thread-1", async (m) => { messages.push(m); });
     adapter.onRunStarted();
-    adapter.onInterrupt({}, "@example-org/plinth-agent:output", { presentation }, "task-1");
+    adapter.onInterrupt(schema, "@example-org/plinth-agent:output", { presentation }, "task-1");
     await tick();
     adapter.onResume();
     adapter.onResume();

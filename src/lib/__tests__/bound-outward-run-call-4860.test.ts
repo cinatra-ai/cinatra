@@ -37,6 +37,7 @@ const store = vi.hoisted(() => {
   return { RunStepToolPolicyRefusal, consume: vi.fn(), readBound: vi.fn(), used: new Set<string>() };
 });
 vi.mock("@cinatra-ai/agents/store", () => ({
+  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   assertRunStepToolAllowed: () => ({ kind: "declared" }),
   RunStepToolPolicyRefusal: store.RunStepToolPolicyRefusal,

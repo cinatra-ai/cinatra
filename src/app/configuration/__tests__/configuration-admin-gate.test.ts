@@ -79,6 +79,11 @@ const PAGE_ROUTES: Record<string, RouteEntry> = {
     gateFile: "src/app/configuration/appearance/page.tsx",
     gate: "requireAdminSession",
   },
+  // cinatra#4731: the document the appearance screen frames as its preview.
+  "appearance/preview/page.tsx": {
+    gateFile: "src/app/configuration/appearance/preview/page.tsx",
+    gate: "requireAdminSession",
+  },
   "access-control/page.tsx": {
     gateFile: "src/app/configuration/access-control/page.tsx",
     gate: "requireAdminSession",

@@ -10,6 +10,7 @@ import {
   type A2UiMessage,
 } from "./a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID, type MidRunTranslator } from "./a2ui-translator";
+import { readGateDrawingHint } from "./events";
 import {
   translateChoiceStepToA2Ui,
   translateFormStepToA2Ui,
@@ -280,12 +281,13 @@ export class A2UiAdapter implements AgentUIAdapter {
 
     // ---------------------------------------------------------------------------
     // Presentation-first dispatch.
-    // When the gate embedded a PresentationHint in values.presentation (see
-    // packages/langgraph-agents/graphs/orchestrator_v1.py hitl_gate), use the
-    // generic translateHintToA2UiMessages and skip the per-xRenderer
-    // injected mid-run translator entirely. Fallback to the injected resolver when
-    // presentation is absent or malformed (defensive: null/non-object/array/
-    // object-without-type all fall through).
+    // When the pause carries a drawing hint, use the generic
+    // translateHintToA2UiMessages and skip the per-xRenderer injected mid-run
+    // translator entirely. The hint is read from the pause's own road, its
+    // schema under GATE_DRAWING_HINT (cinatra#5951), never from `values`: those
+    // carry the run's inputs and a step's data, keys an agent's author named.
+    // Fallback to the injected resolver when the hint is absent or malformed
+    // (defensive: null/non-object/array/object-without-type all fall through).
     //
     // translateHintToA2UiMessages emits 2 messages (updateComponents +
     // updateDataModel). We prepend createSurface here so downstream consumers
@@ -306,13 +308,8 @@ export class A2UiAdapter implements AgentUIAdapter {
     // arrays and shape-less objects fall through to the injected resolver instead
     // of entering the generic dispatcher with invalid input.
     // ---------------------------------------------------------------------------
-    const presentation = (values as { presentation?: unknown }).presentation;
-    if (
-      presentation !== null &&
-      typeof presentation === "object" &&
-      !Array.isArray(presentation) &&
-      typeof (presentation as { type?: unknown }).type === "string"
-    ) {
+    const presentation = readGateDrawingHint(schema);
+    if (presentation !== null) {
       // createSurface first, then the two translator messages, each awaited
       // before the next (publishInOrder); fire-and-forget at the onInterrupt
       // boundary.
