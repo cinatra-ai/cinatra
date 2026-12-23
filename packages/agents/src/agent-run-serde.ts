@@ -771,8 +771,10 @@ export function readTrustedStepToolDeclaration(
       typeof trustedReaders.findStepToolDeclaration !== "function") {
     throw new RunStepToolPolicyRefusal("step_tool_reader_unavailable");
   }
-  const document = parseDocument(source);
-  const value: unknown = trustedReaders.findStepToolDeclaration(document, stepId);
+  return trustedStepToolReading(trustedReaders.findStepToolDeclaration(parseDocument(source), stepId));
+}
+
+function trustedStepToolReading(value: unknown): StepToolReading {
   if (!value || typeof value !== "object") throw new RunStepToolPolicyRefusal("step_tool_reader_incompatible");
   const r = value as { kind?: unknown; tools?: unknown };
   if (r.kind === "undeclared") return Object.freeze({ kind: "undeclared" });
@@ -782,6 +784,24 @@ export function readTrustedStepToolDeclaration(
     throw new RunStepToolPolicyRefusal("step_tool_declaration_invalid");
   }
   return Object.freeze({ kind: "declared", tools: Object.freeze([...r.tools]) });
+}
+
+/**
+ * cinatra#6459: the tool list a run still enforces for its step. Only a model
+ * step inside an optional step (`metadata.cinatra.optional`) keeps one: the
+ * optional-step check admitted it as read-only on exactly that list, so the
+ * model bridge offers and the call preparation admits only the listed tools
+ * (an empty list: none). Every other step reads `undeclared`. Any failure to
+ * read is a refusal, never `undeclared`.
+ */
+export function readTrustedOptionalStepToolLimit(
+  source: string, stepId: string,
+  trustedReaders: { findOptionalStepToolLimit?: unknown } = invariantReaders as { findOptionalStepToolLimit?: unknown },
+): StepToolReading {
+  if (!text(stepId) || typeof trustedReaders.findOptionalStepToolLimit !== "function") {
+    throw new RunStepToolPolicyRefusal("step_tool_reader_unavailable");
+  }
+  return trustedStepToolReading(trustedReaders.findOptionalStepToolLimit(parseDocument(source), stepId));
 }
 
 /** Bind the selected graph before dispatch, not from callback body/header data. */
@@ -1088,14 +1108,13 @@ async function readBoundRunSource(runId: string, orgId: string,
       policy.declarationSourceSha256 !== attestation.declarationSourceSha256) {
     throw new RunStepToolPolicyRefusal("step_tool_executed_source_mismatch");
   }
-  // Proves the selected compiled step exists and its declaration remains valid.
-  // The step exists: an ApiNode of the bound graph carries that id (cinatra#3745).
+  // Proves the selected compiled step exists: an ApiNode of the bound graph carries that id (cinatra#3745).
+  // The step's tool list (`metadata.cinatra.tools`) is not read here (cinatra#6459).
   const readers = invariantReaders as { hasApiNodeStep?: unknown };
   if (typeof readers.hasApiNodeStep !== "function") throw new RunStepToolPolicyRefusal("step_tool_reader_unavailable");
   if (!text(attestation.stepId) || readers.hasApiNodeStep(parseDocument(policy.source), attestation.stepId) !== true) {
     throw new RunStepToolPolicyRefusal("step_tool_step_unknown");
   }
-  readTrustedStepToolDeclaration(policy.source, attestation.stepId);
   const proof = parseVerifiedExecutedRunSource({ ...attestation, executionAttemptId: row.run.executionAttemptId });
   if (!proof) throw new RunStepToolPolicyRefusal("step_tool_source_proof_invalid");
   return { proof, policy };
