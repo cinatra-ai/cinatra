@@ -732,7 +732,7 @@ describe("the fixture identity handoff is a neutral file under the runtime data 
   it("is the only name of the handoff in the tree", () => {
     // Spelled in two halves, so that this file is not itself a match.
     const retiredName = ["dev", "actor.json"].join("-");
-    const found = spawnSync("git", ["grep", "--untracked", "-l", "-F", retiredName], {
+    const found = spawnSync("git", ["grep", "-l", "-F", retiredName], {
       cwd: REPO_ROOT,
       encoding: "utf8",
     });

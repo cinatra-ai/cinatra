@@ -18,7 +18,18 @@
 //
 // SECRET BOUNDARY: assertions read ids, statuses and call counts only.
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -272,6 +283,29 @@ describe("the owner of the install-made connections (cinatra#4112)", () => {
       orgId: FIXTURE.organizationId,
       email: "cinatra-uat@example.com",
     });
+  });
+
+  // A link left at the identity path must be REFUSED, not followed: following it
+  // would truncate and chmod a file of somebody else's choosing.
+  it("a symbolic link at the fixture identity path is refused and its target is left as it was", async () => {
+    const identityFile = path.join(root, "data", "dev-fixture-account", "identity.json");
+    const elsewhere = path.join(root, "elsewhere");
+    rmSync(path.join(root, "data"), { recursive: true, force: true });
+    mkdirSync(path.dirname(identityFile), { recursive: true });
+    writeFileSync(elsewhere, "untouched");
+    chmodSync(elsewhere, 0o644);
+    symlinkSync(elsewhere, identityFile);
+    state.fixtureUserId = FIXTURE.userId;
+    state.orgByUser[FIXTURE.userId] = FIXTURE.organizationId;
+
+    await mod.runDevAutoSetup();
+
+    expect(readFileSync(elsewhere, "utf8")).toBe("untouched");
+    expect(statSync(elsewhere).mode & 0o777).toBe(0o644);
+    expect(lstatSync(identityFile).isSymbolicLink()).toBe(true);
+    // The refusal is not fatal: the boot still wires the fixture account.
+    expect(state.ownerAtHook).toEqual(FIXTURE);
+    rmSync(path.join(root, "data"), { recursive: true, force: true });
   });
 
   it("a second boot in the same module pushes the cached fixture owner again before the hook runs", async () => {
