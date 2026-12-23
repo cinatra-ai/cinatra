@@ -90,6 +90,40 @@ const {
 }));
 
 vi.mock("server-only", () => ({}));
+// The content-editor agents are optional extensions, so the generated maps of an
+// installation with only the required ones hold none, and the content-editor pin
+// then gives no tool (fail closed, by design). The sticky-pin case below needs a
+// pinned tool: a made-up content-editor agent and its made-up declared
+// `consumes` are added to the generated maps, which the pin's own reader
+// (`extension-declared-consumes`) reads like any other declaration.
+const MADE_UP_EDITOR_PACKAGE = "@example/made-up-content-editor-agent";
+const MADE_UP_EDITOR_TOOL = "made_up_content_editor_tool";
+vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/generated/extensions.server")>();
+  return {
+    ...actual,
+    GENERATED_WIDGET_STREAM_AGENTS: {
+      ...actual.GENERATED_WIDGET_STREAM_AGENTS,
+      "made-up-content-editor": {
+        load: async () => ({}),
+        packageName: "@example/made-up-cms-connector",
+        factory: "createWidgetChatTool",
+        label: "CMS",
+        subjectNoun: "page",
+        skillCapability: "widget-chat.made-up",
+        relayAgentPackage: MADE_UP_EDITOR_PACKAGE,
+        contextFields: [],
+        auth: {},
+      },
+    },
+    GENERATED_EXTENSION_CONSUMES_DECLARATIONS: {
+      ...actual.GENERATED_EXTENSION_CONSUMES_DECLARATIONS,
+      [MADE_UP_EDITOR_PACKAGE]: {
+        consumes: [{ primitive: MADE_UP_EDITOR_TOOL, requirement: "required" }],
+      },
+    },
+  };
+});
 vi.mock("@cinatra-ai/llm", () => ({
   runResolvedSkillAwareDeterministicLlmTask:
     runResolvedSkillAwareDeterministicLlmTaskMock,
@@ -523,6 +557,7 @@ describe("bridge run-token selection for MCP OBO minting", () => {
     )[3];
     expect(Array.isArray(allowlistArg)).toBe(true);
     expect((allowlistArg as string[]).length).toBeGreaterThan(0);
+    expect(allowlistArg as string[]).toContain(MADE_UP_EDITOR_TOOL);
   });
 
   // --- #1193 RETIREMENT: the context-id serving channel is GONE --------------
