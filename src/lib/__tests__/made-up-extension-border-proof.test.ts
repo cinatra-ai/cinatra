@@ -146,7 +146,7 @@
 //                                   (`resolveWebhook`, src/lib/webhook-registry.server.ts) resolves it
 //                                   and `buildWebhookHandler` builds the made-up handler; for a connector
 //                                   installed at run time the hook is read from the install
-//                                   (cinatra#5459, src/lib/runtime-installed-webhooks.ts); uninstall removes it
+//                                   (cinatra#5459, src/lib/runtime-package-loader.ts); uninstall removes it
 //   Expected failures, the four below until cinatra#5459 (the fields reach core for a package installed at
 //   run time; a stream slug and a role are global names that need an ownership rule across run-time installs,
 //   chat views and field renderer components are client components):

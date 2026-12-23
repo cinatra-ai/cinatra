@@ -70,7 +70,7 @@ import {
 } from "@/lib/extension-object-types-teardown";
 import { invalidateArtifactRenderersForPackage } from "@/lib/extension-artifact-renderers-teardown";
 // The inbound webhooks a run-time install declared (cinatra#5459). Cleared through
-// the function src/lib/runtime-installed-webhooks.ts publishes on this key when it
+// the function src/lib/runtime-package-loader.ts publishes on this key when it
 // loads (the pattern of the version-keyed serving teardown above): before it
 // loads, nothing was recorded, so this is a safe no-op.
 const RUNTIME_INSTALLED_WEBHOOKS_TEARDOWN_KEY = Symbol.for(

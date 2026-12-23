@@ -3,7 +3,7 @@
 //
 // Read by the manifest generator (scripts/extensions/generate-extension-manifest.mjs,
 // for the packages present at build) and by the host for a connector installed at
-// run time (src/lib/runtime-installed-webhooks.ts, cinatra#5459), so both judge a
+// run time (src/lib/runtime-package-loader.ts, cinatra#5459), so both judge a
 // declaration with the same rule and the same sentence.
 //
 // Plain JavaScript with no imports: the generator runs before any install.

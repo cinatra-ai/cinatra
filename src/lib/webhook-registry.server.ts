@@ -10,7 +10,7 @@ import "server-only";
 // importing a connector package or branching on vendor/slug.
 //
 // A connector installed at RUN TIME (cinatra#5459) is not in the generated map:
-// its hooks are read from the install (src/lib/runtime-installed-webhooks.ts) and
+// its hooks are read from the install (src/lib/runtime-package-loader.ts) and
 // resolve beside the map; their loader imports the installed handler module. An
 // undeclared hook is a clean miss (the route 404s).
 //
@@ -33,7 +33,7 @@ import {
 } from "@/lib/extension-load-guard";
 
 // The hooks of connectors installed at RUN TIME (cinatra#5459), kept by
-// src/lib/runtime-installed-webhooks.ts under this key. Read here by the key, not
+// src/lib/runtime-package-loader.ts under this key. Read here by the key, not
 // by importing that module, so this module's graph does not grow by it.
 const RUNTIME_INSTALLED_WEBHOOKS_KEY = Symbol.for("@cinatra-ai/host:runtime-installed-webhooks/v1");
 function runtimeInstalledWebhook(scope: string): GeneratedWebhookHandlerEntry | undefined {

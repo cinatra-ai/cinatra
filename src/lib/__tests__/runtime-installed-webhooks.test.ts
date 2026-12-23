@@ -12,10 +12,11 @@ import path from "node:path";
 
 vi.mock("server-only", () => ({}));
 
-// The module under test is loaded inside each case (not by a static import), so a
-// tree without it fails each case with its name rather than failing to load.
-// red-first-expect: runtime-installed-webhooks
-const load = () => import("../runtime-installed-webhooks");
+// The module under test (the runtime package loader, which holds the run-time
+// webhooks) is loaded inside each case (not by a static import), so a tree without
+// the section fails each case with the missing function's name.
+// red-first-expect: recordRuntimeInstalledWebhooks is not a function
+const load = () => import("../runtime-package-loader");
 import { resolveWebhook, buildWebhookHandler } from "@/lib/webhook-registry.server";
 
 const CONNECTOR = "@ornavel/tessik-connector";
