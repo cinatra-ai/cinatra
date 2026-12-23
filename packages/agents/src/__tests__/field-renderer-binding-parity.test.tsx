@@ -416,7 +416,6 @@ describe("the idea step's former binding is retired", () => {
   const IDEA_BINDING_ID = "@cinatra-ai/blog-pipeline-agent:idea-selection";
 
   it("the pinned pipeline draws its idea pick as a declared choice, so its former binding id resolves to nothing", () => {
-    // red-first-expect: expected { …(7) } to be null
     expect(resolveWith(IDEA_BINDING_ID)).toBeNull();
   });
 });
