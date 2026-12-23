@@ -12,7 +12,8 @@ import { getPooledDb } from "@/lib/db/pooled";
 // proposal lives ONLY here: nothing is written to the live source tree or the
 // registry until an approval (the approval and install issues of the epic).
 // Async pooled access, the default for request-time persistence. The table is
-// created by the bootstrap DDL (`extension-creation-request-schema.ts`).
+// created by the bootstrap DDL (`extensionCreationRequestSchemaQueries` in
+// `extension-grant-schema.ts`).
 // ---------------------------------------------------------------------------
 
 const schemaName = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";

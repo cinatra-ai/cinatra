@@ -539,9 +539,9 @@ describe("cinatra#6304 — the proposal tools through the live tool registry (fi
   it("are registered with their outward statement, reach the Postgres store, and wrap their answer once", async () => {
     const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
     const { registerAgentBuilderPrimitives } = await import("../../../packages/agents/src/mcp/registry");
-    const tools = new Map<string, { meta: { outward?: unknown }; cb: (input: unknown) => Promise<unknown> }>();
+    const tools = new Map<string, { meta: { outward?: unknown; annotations?: unknown }; cb: (input: unknown) => Promise<unknown> }>();
     const server = {
-      registerTool: (name: string, meta: { outward?: unknown }, cb: (input: unknown) => Promise<unknown>) => {
+      registerTool: (name: string, meta: { outward?: unknown; annotations?: unknown }, cb: (input: unknown) => Promise<unknown>) => {
         tools.set(name, { meta, cb });
       },
       registerResource: () => undefined,
@@ -550,6 +550,18 @@ describe("cinatra#6304 — the proposal tools through the live tool registry (fi
     };
     await registerAgentBuilderPrimitives(server as never);
     for (const name of NAMES) expect(tools.get(name)?.meta.outward, name).toBe("none");
+    // The five markings of the MCP standard (cinatra#6423): list and get only read, propose
+    // adds a row, edit replaces the files of a rejected one, and none leaves the instance.
+    for (const name of NAMES) {
+      const reads = /_(list|get)$/.test(name);
+      expect(tools.get(name)?.meta.annotations, name).toEqual({
+        title: expect.stringMatching(/\S/),
+        readOnlyHint: reads,
+        destructiveHint: name.endsWith("_edit"),
+        idempotentHint: reads,
+        openWorldHint: false,
+      });
+    }
 
     sql.calls = [];
     sql.respond = (text, values) => {

@@ -9,8 +9,20 @@ import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE } from "../run-stat
 import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
 
 // `outward`: the tool states that it does not act outward (cinatra#6423); copied
-// into its registration as it stands.
-export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: "none" };
+// into its registration as it stands. `annotations`: the five tool markings of the
+// MCP standard (revision 2026-07-28), copied the same way.
+export type ToolMeta = {
+  description: string;
+  inputSchema: z.ZodTypeAny;
+  outward?: "none";
+  annotations?: {
+    title: string;
+    readOnlyHint: boolean;
+    destructiveHint: boolean;
+    idempotentHint: boolean;
+    openWorldHint: boolean;
+  };
+};
 
 export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_compile": {

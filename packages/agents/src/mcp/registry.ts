@@ -147,6 +147,8 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
         // The tool's own outward statement (cinatra#6423), written only when its
         // meta states one; the choke point's reader decides what it means.
         ...(meta.outward !== undefined ? { outward: meta.outward } : {}),
+        // The tool's own five markings of the MCP standard, when its meta has them.
+        ...(meta.annotations !== undefined ? { annotations: meta.annotations } : {}),
       },
       (async (input: unknown) => {
         // Bridge A2A actor context for authenticated actor threading.

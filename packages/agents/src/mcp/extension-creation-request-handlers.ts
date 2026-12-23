@@ -97,23 +97,66 @@ const get = (what: string) => `Read one ${what} proposal with its files (its aut
 // in core's own table and nothing else (no instant grant, no publish, no message);
 // list and get only read. The SDK contract's second state ("it changes only the
 // instance's own records").
+//
+// Each also declares the five markings of the MCP standard: list and get only
+// read; propose adds a row; edit replaces the files of the author's rejected row,
+// which overwrites them. All stay inside this instance (`openWorldHint: false`).
+const reads = (title: string) =>
+  ({ title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+const adds = (title: string) =>
+  ({ title, readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+const replaces = (title: string) =>
+  ({ title, readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false });
+
 export const EXTENSION_CREATION_REQUEST_TOOL_META: Record<string, ToolMeta> = {
   "artifact_creation_request_propose": {
     description: propose("an artifact type (package.json with `cinatra.kind: \"artifact\"`, its display component and other files)"),
     inputSchema: ProposeInputSchema,
     outward: "none",
+    annotations: adds("Propose an artifact type"),
   },
-  "artifact_creation_request_edit": { description: edit("artifact type"), inputSchema: EditInputSchema, outward: "none" },
-  "artifact_creation_request_list": { description: list("artifact type"), inputSchema: ListInputSchema, outward: "none" },
-  "artifact_creation_request_get": { description: get("artifact type"), inputSchema: GetInputSchema, outward: "none" },
+  "artifact_creation_request_edit": {
+    description: edit("artifact type"),
+    inputSchema: EditInputSchema,
+    outward: "none",
+    annotations: replaces("Edit a rejected artifact type proposal"),
+  },
+  "artifact_creation_request_list": {
+    description: list("artifact type"),
+    inputSchema: ListInputSchema,
+    outward: "none",
+    annotations: reads("List artifact type proposals"),
+  },
+  "artifact_creation_request_get": {
+    description: get("artifact type"),
+    inputSchema: GetInputSchema,
+    outward: "none",
+    annotations: reads("Read one artifact type proposal"),
+  },
   "skill_creation_request_propose": {
     description: propose("a skill package (package.json with `cinatra.kind: \"skill\"`, its skills/<name>/SKILL.md, its scripts and other files)"),
     inputSchema: ProposeInputSchema,
     outward: "none",
+    annotations: adds("Propose a skill package"),
   },
-  "skill_creation_request_edit": { description: edit("skill package"), inputSchema: EditInputSchema, outward: "none" },
-  "skill_creation_request_list": { description: list("skill package"), inputSchema: ListInputSchema, outward: "none" },
-  "skill_creation_request_get": { description: get("skill package"), inputSchema: GetInputSchema, outward: "none" },
+  "skill_creation_request_edit": {
+    description: edit("skill package"),
+    inputSchema: EditInputSchema,
+    outward: "none",
+    annotations: replaces("Edit a rejected skill package proposal"),
+  },
+  "skill_creation_request_list": {
+    description: list("skill package"),
+    inputSchema: ListInputSchema,
+    outward: "none",
+    annotations: reads("List skill package proposals"),
+  },
+  "skill_creation_request_get": {
+    description: get("skill package"),
+    inputSchema: GetInputSchema,
+    outward: "none",
+    annotations: reads("Read one skill package proposal"),
+  },
 };
 
 type ActorEnvelope = {
