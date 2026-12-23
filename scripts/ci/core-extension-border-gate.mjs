@@ -3991,6 +3991,16 @@ export function scanHandCatalogReaders({ file, text, workspaceDirs = new Map(), 
  *  brand icon package. */
 export const BRAND_ICON_IMPORT_RULE = "brand-icon-import-in-core";
 
+/** Whether an import or export declaration reads nothing but empty braces and is not type-only:
+ *  `import {} from "…"`, `export {} from "…"`. */
+function hasEmptyValueBraces(n) {
+  if (ts.isImportDeclaration(n)) {
+    const c = n.importClause;
+    return Boolean(c && !c.isTypeOnly && !c.name && c.namedBindings && ts.isNamedImports(c.namedBindings) && c.namedBindings.elements.length === 0);
+  }
+  return ts.isExportDeclaration(n) && !n.isTypeOnly && Boolean(n.exportClause && ts.isNamedExports(n.exportClause)) && n.exportClause.elements.length === 0;
+}
+
 /** The vendor marks one core product file imports from a brand icon package (brandIconSource), in the
  *  files the leaf rule reads. Read with the TypeScript parser: an import or export declaration, an
  *  `import x = require("…")`, a dynamic `import("…")` (moduleValueReads: a type-only import or export
@@ -3998,7 +4008,7 @@ export const BRAND_ICON_IMPORT_RULE = "brand-icon-import-in-core";
  *  template without a substitution. The detail is `<icon> (<package or entry>)`, one per imported
  *  name, so another mark in a recorded file is a new key; a per-icon path names the same icon as the
  *  package's root does. A read that names no icon (a namespace, `export *`, a side-effect or dynamic
- *  import, `require`) is `whole set (<package or entry>)`. In a set that also holds generic icons
+ *  import, `require`, empty braces: `import {} from`, `export {} from`, which load the module) is `whole set (<package or entry>)`. In a set that also holds generic icons
  *  (the Font Awesome entries of react-icons) a named import counts only when the installed package
  *  has the icon among its brands (installedFontAwesomeBrands). */
 export function scanBrandIconImports({ file, text }) {
@@ -4015,6 +4025,8 @@ export function scanBrandIconImports({ file, text }) {
     }
     const source = read && brandIconSource(read.specifier);
     if (!source) return;
+    // moduleValueReads lists the names read, so it gives none for empty braces; the module still loads.
+    if (hasEmptyValueBraces(n)) read.reads.push({ kind: "side-effect", name: null, node: n });
     for (const { kind, name, node } of read.reads) {
       const icon = source.mark ?? (kind === "named" ? name : null);
       if (source.mixed && icon && !installedFontAwesomeBrands(source.set).has(icon)) continue;

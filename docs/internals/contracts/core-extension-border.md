@@ -1548,15 +1548,17 @@ How a Font Awesome brand is told from a generic icon: react-icons marks no icon 
 each entry folder by folder, Font Awesome's `brands` first. The check reads that first block from the
 installed package, without a network call, so an update of react-icons brings its new brands along and
 no list is kept by hand. The order is not a documented property, so the block is verified whenever it
-is read (no icon in it but Font Awesome's own logo may exist in the regular style, and well-known
-brands and generic icons must stand on their own side); a block that does not hold, or a missing
+is read (no icon in it but Font Awesome's own logo may exist in the regular style, well-known brands
+and generic icons must stand on their own side, and a name that both Font Awesome entries have must
+stand on the same side in both); a block that does not hold, or a missing
 package, fails the gate closed. The block is Font Awesome's own brands set, so it also holds marks such as `FaBluetooth` and
 `FaMarkdown`.
 
 Each finding is keyed `<path>::<icon> (<package or entry>)`, with no line number. So another mark in a
 file that already imports one is a new key and fails, and the same mark imported by its per-icon path
 or from the package's root keeps its key. An import that names no icon (`import * as x`, `export *`, a
-side-effect or dynamic import, `require`) is `whole set (<package or entry>)`. That holds for the Font
+side-effect or dynamic import, `require`, and empty braces, `import {} from` and `export {} from`,
+which load the module) is `whole set (<package or entry>)`; `import type {} from` passes. That holds for the Font
 Awesome entries too: the whole set brings every brand with it, so a generic icon is imported by name in
 a static import.
 
@@ -1565,10 +1567,13 @@ The rule landed with the 15 imports core held in three files, each recorded with
 `packages/chat/src/chat-messages-view.tsx` (2). The list only shrinks: a removed import leaves a stale
 entry, which fails until `--write-baseline` drops it.
 
-Stated limits, each of which takes a disguise: a package name built at run time, `require` under
+Stated limits, each of which takes a disguise: a package name built at run time or written with an
+escape (the file's raw text is searched for the name first), `require` under
 another name (`createRequire`, `module.require`), a brand package installed under an alias, a mark
 re-exported by another dependency or read from `node_modules` by path, and a mark copied into core as
-an image or an SVG file.
+an image or an SVG file. One limit is no disguise: an update of react-icons that moves a brand out of
+the first block passes unseen when the brand is none of the well-known ones and either stands in one
+entry only or moves in both.
 
 Next stage:
 

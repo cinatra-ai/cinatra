@@ -29,21 +29,30 @@ export function brandIconSource(specifier) {
   return { set, mark: icon ? icon[1] : null, mixed: false };
 }
 
+/** The names up to the end of the first run of names that start with a digit. */
+function leadingBlock(names) {
+  const digit = (n) => /^Fa\d/.test(n);
+  let end = names.findIndex(digit);
+  while (end >= 0 && end < names.length && digit(names[end])) end += 1;
+  return new Set(names.slice(0, Math.max(end, 0)));
+}
+
 /** The brand icons among `names`, the exports of a Font Awesome entry of react-icons in file order.
  *  react-icons writes the entry folder by folder: Font Awesome's `brands`, then `solid`, then
  *  `regular` (`FaReg...`), each from Z to A with the names that start with a digit last. So the
  *  brands are the names up to the end of the first run of names that start with a digit. The order is
  *  not a documented property of the package, so the result is checked against what the styles say of
  *  themselves, and a list that does not hold fails closed: Font Awesome draws no brand but its own
- *  logo in the regular style, so no other brand `FaX` has a `FaRegX`; and well-known brands and
- *  generic icons stand on their own side. */
-export function fontAwesomeBrands(names, entry) {
-  const digit = (n) => /^Fa\d/.test(n);
-  let end = names.findIndex(digit);
-  while (end >= 0 && end < names.length && digit(names[end])) end += 1;
-  const brands = new Set(names.slice(0, Math.max(end, 0)));
+ *  logo in the regular style, so no other brand `FaX` has a `FaRegX`; well-known brands and generic
+ *  icons stand on their own side; and a name that `otherNames`, the exports of the other Font Awesome
+ *  entry, also has stands on the same side there. */
+export function fontAwesomeBrands(names, entry, otherNames) {
+  const brands = leadingBlock(names);
   const all = new Set(names);
+  const others = new Set(otherNames);
+  const otherBrands = leadingBlock(otherNames);
   const sound =
+    names.every((n) => !others.has(n) || brands.has(n) === otherBrands.has(n)) &&
     [...brands].every((n) => n.startsWith("FaFontAwesome") || !all.has(n.replace(/^Fa/, "FaReg"))) &&
     ["FaAws", "FaGithub", "FaLinkedin", "FaWordpress", "FaYoutube"].every((n) => brands.has(n)) &&
     ["FaArrowRight", "FaUser", "FaCircle", "FaXRay"].every((n) => all.has(n) && !brands.has(n));
@@ -56,20 +65,26 @@ export function fontAwesomeBrands(names, entry) {
   return brands;
 }
 
+/** The names a Font Awesome entry exports, in file order, from the type declarations of the installed
+ *  react-icons, a dependency of the root package (no network). A package that is not installed fails
+ *  closed. */
+function installedNames(entry) {
+  let text;
+  try {
+    text = readFileSync(join(REPO_ROOT, "node_modules", entry, "index.d.ts"), "utf8");
+  } catch (e) {
+    throw new Error(`[core-extension-border] ${entry} is not installed, so its brand icons cannot be read — failing closed (${e.message})`);
+  }
+  return [...text.matchAll(/^export declare const (\w+): IconType;/gm)].map((m) => m[1]);
+}
+
 const brandsByEntry = new Map();
 
-/** The brand icons of one Font Awesome entry, read from the type declarations of the installed
- *  react-icons, a dependency of the root package (no network). A package that is not installed fails closed. */
+/** The brand icons of one Font Awesome entry of the installed react-icons, checked against the other. */
 export function installedFontAwesomeBrands(entry) {
   if (!brandsByEntry.has(entry)) {
-    let text;
-    try {
-      text = readFileSync(join(REPO_ROOT, "node_modules", entry, "index.d.ts"), "utf8");
-    } catch (e) {
-      throw new Error(`[core-extension-border] ${entry} is not installed, so its brand icons cannot be read — failing closed (${e.message})`);
-    }
-    const names = [...text.matchAll(/^export declare const (\w+): IconType;/gm)].map((m) => m[1]);
-    brandsByEntry.set(entry, fontAwesomeBrands(names, entry));
+    const [other] = [...MIXED_ENTRIES].filter((e) => e !== entry);
+    brandsByEntry.set(entry, fontAwesomeBrands(installedNames(entry), entry, installedNames(other)));
   }
   return brandsByEntry.get(entry);
 }

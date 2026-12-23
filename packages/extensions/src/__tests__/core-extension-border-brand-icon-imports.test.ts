@@ -22,7 +22,7 @@ type Gate = {
   staleVerdict: (stale: string[]) => { ok: boolean };
   checkFloorAgainstBase: (input: { repoRoot: string; env: Record<string, string> }) => { ok: boolean; growth: string[] };
 };
-type Packages = { fontAwesomeBrands: (names: string[], entry: string) => Set<string> };
+type Packages = { fontAwesomeBrands: (names: string[], entry: string, otherNames: string[]) => Set<string> };
 type FloorFixture = {
   makeFloorRepo: (input: { base: Record<string, unknown>; head: Record<string, unknown> }) => { root: string; cleanup: () => void };
   PULL_REQUEST_RUN: Record<string, string>;
@@ -84,6 +84,14 @@ describe("core/extension border — a brand icon package imported in core", () =
     ]);
   });
 
+  it("reads empty braces, which load the module, as the whole set, and passes the type-only forms", () => {
+    const text = ['import {} from "react-icons/fa6";', 'export {} from "react-icons/si";', `import {} from "${SI}/icons/SiGithub.mjs";`].join("\n");
+    const found = ["1 whole set (react-icons/fa6)", "2 whole set (react-icons/si)", `3 SiGithub (${SI})`];
+    expect(details(text)).toEqual(found);
+    expect(details(text, "src/lib/marks.mjs")).toEqual(found);
+    expect(details('import type {} from "react-icons/fa6";\nexport type {} from "react-icons/si";\nexport {};')).toEqual([]);
+  });
+
   it("tells a Font Awesome brand from a generic icon", () => {
     expect(details('import { FaArrowRight, FaLinkedin, FaRegUser, FaXRay } from "react-icons/fa6";')).toEqual(["1 FaLinkedin (react-icons/fa6)"]);
     expect(details('import { FaUser, FaAws, Fa500Px, FaYinYang } from "react-icons/fa";')).toEqual([
@@ -126,9 +134,12 @@ describe("core/extension border — a brand icon package imported in core", () =
     const brands = ["FaYoutube", "FaWordpress", "FaLinkedin", "FaGithub", "FaAws", "Fa500Px"];
     const solid = ["FaXRay", "FaUser", "FaCircle", "FaArrowRight", "Fa0"];
     const regular = ["FaRegUser", "FaRegCircle"];
-    expect([...fontAwesomeBrands([...brands, ...solid, ...regular], "x")]).toEqual(brands);
-    for (const names of [[...solid, ...brands, ...regular], [...brands, ...solid, ...regular].sort(), brands, []]) {
-      expect(() => fontAwesomeBrands(names, "x")).toThrow(/fails closed/);
+    const names = [...brands, ...solid, ...regular];
+    expect([...fontAwesomeBrands(names, "x", names)]).toEqual(brands);
+    // A brand that is none of the well-known ones and moved behind the block: the other entry has it as a brand.
+    expect(() => fontAwesomeBrands([...brands, "FaSlack", ...solid, ...regular], "x", ["FaSlack", ...names])).toThrow(/fails closed/);
+    for (const other of [[...solid, ...brands, ...regular], [...names].sort(), brands, []]) {
+      expect(() => fontAwesomeBrands(other, "x", [])).toThrow(/fails closed/);
     }
   });
 });
