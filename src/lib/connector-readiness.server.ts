@@ -143,8 +143,7 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
   // connection signal is the generated credential pair. `resolveWordPressWidgetAuth`
   // returns null when the owning connector isn't installed/active or no unique
   // trusted owner resolves (fail-closed → not connected); `read()` returns null
-  // until credentials are generated. Feeds both the /connectors grid badge and
-  // the host Connection status card on this connector's Setup tab (ask-6).
+  // until credentials are generated. Feeds the /connectors grid badge.
   "wordpress-assistant-connector": async () => {
     const svc = await resolveWordPressWidgetAuth();
     return connectedWhen(Boolean(svc?.read()));

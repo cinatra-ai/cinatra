@@ -985,8 +985,7 @@ with the TypeScript compiler API and refuses a new occurrence of:
    second ordinary use raises the count; the file of the use holds the
    crossing, not the file of the SDK element). For a surface id: one for each
    element.
-   The floor holds the status card the setup route puts into one connector's
-   status column (cinatra#5637) and the generic schema setup form
+   The floor holds the generic schema setup form
    (cinatra#5468): its page shell, its columns, its custom tab, the route that
    gives the page shell its content, and the two design fixtures that give the
    form a status card. A design fixture is

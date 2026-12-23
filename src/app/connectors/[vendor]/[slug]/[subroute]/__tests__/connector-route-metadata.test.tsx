@@ -6,6 +6,7 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 
 const ports = vi.hoisted(() => ({
   catalog: vi.fn(), policy: vi.fn(), card: vi.fn(), redirect: vi.fn(), actor: vi.fn(),
+  render: vi.fn(), installId: vi.fn(),
 }));
 vi.mock("@/lib/auth-session", () => ({ getActorContext: ports.actor }));
 vi.mock("@/lib/connectors-registry.server", () => ({
@@ -18,7 +19,7 @@ vi.mock("@/lib/extension-install-resolution", () => ({
   resolveRuntimeConnectorCardRecord: ports.card,
   resolveRuntimeConnectorUiRecord: async () => null,
   resolveActiveInstallForActor: async () => null,
-  resolveActiveInstallIdForActor: async () => null,
+  resolveActiveInstallIdForActor: ports.installId,
 }));
 vi.mock("@/lib/connector-setup-redirect", () => ({ resolveConnectorSetupRedirect: ports.redirect }));
 vi.mock("@/lib/connector-readiness.server", () => ({}));
@@ -33,7 +34,7 @@ vi.mock("@/lib/extension-version-keyed-serving", () => ({ resolveVersionKeyedUiA
 vi.mock("@/lib/extension-schema-config", () => ({ requiresRebuildState: () => ({ message: "Rebuild" }) }));
 // Keep page identity, policy decisions, metadata and crumb publication real;
 // use its existing error surface so rendering unrelated setup forms is unnecessary.
-vi.mock("@/lib/connector-ui-render", () => ({ chooseConnectorUiRender: () => ({ kind: "invalid-schema-config" }) }));
+vi.mock("@/lib/connector-ui-render", () => ({ chooseConnectorUiRender: ports.render }));
 vi.mock("@/lib/connector-readiness-action", () => ({ recheckConnectorReadiness: vi.fn() }));
 vi.mock("@/components/extensions/schema-config-connector-setup", () => ({ SchemaConfigConnectorSetup: () => null }));
 vi.mock("@/components/extensions/connector-status-probe-card", () => ({ ConnectorStatusProbeCard: () => null }));
@@ -49,6 +50,7 @@ vi.mock("next/navigation", () => ({
 
 import Page, { generateMetadata } from "../page";
 import { CrumbContributions } from "@/components/crumb-contributions";
+import { ConnectionSharingSection } from "@/components/extensions/connection-sharing-section";
 
 const actor: ActorContext = { principalType: "HumanUser", principalId: "reader", authSource: "ui", policyVersion: "v2" };
 const catalog = { packageId: "@cinatra-ai/openai-connector", vendor: "cinatra-ai", slug: "openai-connector", displayName: "OpenAI", setupSubroute: "setup" };
@@ -74,6 +76,8 @@ beforeEach(() => {
   ports.policy.mockReturnValue({ allowed: true });
   ports.card.mockResolvedValue(null);
   ports.redirect.mockResolvedValue({ kind: "not-found" });
+  ports.render.mockReturnValue({ kind: "invalid-schema-config" });
+  ports.installId.mockResolvedValue(null);
 });
 
 describe("connector metadata and page share an authorized identity", () => {
@@ -136,5 +140,26 @@ describe("connector metadata and page share an authorized identity", () => {
     expect(await titleFor(params)).toBe("Not found | Cinatra");
     await expect(Page({ params: Promise.resolve(params) })).rejects.toThrow("NOT_FOUND");
     expect(ports.redirect).not.toHaveBeenCalled();
+  });
+});
+
+describe("a connector draws its own setup page", () => {
+  it("adds only the crumbs and Sharing around the page of a connector with an active install", async () => {
+    // red-first-expect: the application draws nothing inside a connector's setup page
+    const SetupPage = () => null;
+    ports.catalog.mockReturnValue({
+      ...catalog,
+      slug: "wordpress-assistant-connector",
+      loadSetupPage: async () => ({ default: SetupPage }),
+    });
+    ports.render.mockReturnValue({ kind: "bundled-react" });
+    ports.installId.mockResolvedValue("install-1");
+    const page = await Page({ params: Promise.resolve(paramsFor(catalog, { slug: "wordpress-assistant-connector" })) });
+    expect(isValidElement<{ children: ReactNode }>(page)).toBe(true);
+    const children = [(page as { props: { children: ReactNode } }).props.children].flat();
+    expect(
+      children.map((child) => (isValidElement(child) ? child.type : child)),
+      "the application draws nothing inside a connector's setup page",
+    ).toEqual([CrumbContributions, SetupPage, ConnectionSharingSection]);
   });
 });
