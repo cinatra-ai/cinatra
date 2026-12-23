@@ -74,6 +74,30 @@ describe("renderOperatorThemeCss", () => {
     expect(css).not.toContain("}<");
   });
 
+  it("writes a font choice on the pack face the role reads (cinatra#6708)", () => {
+    const set: OperatorThemeSet = {
+      pack: "neutral",
+      overrides: {
+        shared: { "--font-sans": "var(--font-inter)", "--font-mono": "var(--font-jetbrains-mono)", "--radius": "4px" },
+        light: {},
+        dark: {},
+      },
+      branding: {},
+    };
+    expect(renderOperatorThemeCss(set)).toBe(
+      'html:root[data-theme="neutral"][data-theme]{--font-pack-mono:var(--font-jetbrains-mono);--font-pack-sans:var(--font-inter);--radius:4px}',
+    );
+  });
+
+  it("writes no font that is off the allowlist, even from a hand-edited row", () => {
+    const set: OperatorThemeSet = {
+      pack: "neutral",
+      overrides: { shared: { "--font-sans": "Comic Sans MS", "--font-display": "var(--font-jetbrains-mono)" }, light: {}, dark: {} },
+      branding: {},
+    };
+    expect(renderOperatorThemeCss(set)).toBeNull();
+  });
+
   it("names the style element the layout and the tests look for", () => {
     expect(OPERATOR_THEME_STYLE_ID).toBe("cinatra-operator-theme");
   });

@@ -29,6 +29,12 @@
 // instance path; that path goes into the field like a typed URL, and the save
 // road checks and stores it.
 //
+// The fonts (#6708, new): a card with one family picker per font role (text,
+// display, code). Each picker offers "Pack default" and the families the
+// application bundles (src/lib/theme/operator-fonts.ts). A choice goes into the
+// draft's `shared` overrides like any other token, so the preview, the save
+// road and its validator handle it as they handle a colour.
+//
 // The preview (#4731): a sixth card frames the design fixtures page and paints
 // the draft into it as the draft changes (./preview-frame.tsx), so the operator
 // sees the draft on real components before a save.
@@ -43,6 +49,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
+import { Select, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/lib/cinatra-toast";
 import { THEME_PACK_COOKIE, resolveThemePack, themePackCookie } from "@/lib/mode";
@@ -62,6 +70,13 @@ import {
   type OperatorThemeSet,
   type OverrideScope,
 } from "@/lib/theme/operator-theme";
+import {
+  FONT_ROLE_LABEL,
+  FONT_ROLE_TOKENS,
+  fontFamiliesFor,
+  fontFamilyOf,
+  type FontRoleToken,
+} from "@/lib/theme/operator-fonts";
 import {
   THEME_FILE_ACCEPT,
   THEME_FILE_MAX_BYTES,
@@ -106,6 +121,15 @@ function writePersonPack(pack: (typeof THEME_PACKS)[number] | null, instancePack
   document.cookie = themePackCookie(pack);
   document.documentElement.setAttribute("data-theme", resolveThemePack(pack, instancePack));
 }
+
+/** The picker value for "no choice": the role keeps the face of the pack. */
+const PACK_DEFAULT_FONT = "pack-default";
+
+const FONT_ROLE_HINT: Record<FontRoleToken, string> = {
+  "--font-sans": "Body text, labels and controls.",
+  "--font-display": "Headlines and the wordmark.",
+  "--font-mono": "Code, IDs and table headers.",
+};
 
 const SCOPE_LABEL: Record<OverrideScope, string> = { shared: "both modes", light: "light", dark: "dark" };
 const LIVE_CHECK_DEBOUNCE_MS = 250;
@@ -197,6 +221,22 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
     });
     setNewToken("");
     setNewValue("");
+  }
+
+  /** Set one font role in the draft (`shared`: a font holds in both modes), or remove it for the pack default. */
+  function chooseFont(token: FontRoleToken, familyId: string) {
+    const family = fontFamiliesFor(token).find((candidate) => candidate.id === familyId);
+    setDraft((current) => {
+      const next = cloneSet(current);
+      for (const scope of OVERRIDE_SCOPES) {
+        const rest = { ...next.overrides[scope] };
+        delete rest[token];
+        next.overrides[scope] = rest;
+      }
+      if (family) next.overrides.shared = { ...next.overrides.shared, [token]: family.value };
+      return next;
+    });
+    setRefusals((current) => current.filter((r) => r.token !== token));
   }
 
   function removeOverride(token: string) {
@@ -386,6 +426,43 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
             </Button>
           ))}
           <span className="ml-2 text-sm text-muted-foreground">Applies at once, in this browser.</span>
+        </CardContent>
+      </Card>
+
+      <Card data-testid="operator-fonts">
+        <CardHeader>
+          <CardTitle>Fonts</CardTitle>
+          <CardDescription>
+            The family of each font role, for everyone on this instance. Only the families this instance serves itself are
+            offered, so no page loads a font from another site. Saved with the overrides.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup className="grid gap-4 md:grid-cols-3">
+            {FONT_ROLE_TOKENS.map((token) => {
+              const chosen = fontFamilyOf(token, draft.overrides.shared[token]);
+              const id = `appearance-font-${token.slice("--font-".length)}`;
+              return (
+                <Field key={token}>
+                  <FieldLabel htmlFor={id}>{FONT_ROLE_LABEL[token]}</FieldLabel>
+                  <Select value={chosen?.id ?? PACK_DEFAULT_FONT} onValueChange={(value) => chooseFont(token, value)}>
+                    <SelectTrigger id={id} className="w-full" data-testid={id}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <BoundedSelectContent>
+                      <SelectItem value={PACK_DEFAULT_FONT}>Pack default</SelectItem>
+                      {fontFamiliesFor(token).map((family) => (
+                        <SelectItem key={family.id} value={family.id}>
+                          {family.label}
+                        </SelectItem>
+                      ))}
+                    </BoundedSelectContent>
+                  </Select>
+                  <FieldDescription>{FONT_ROLE_HINT[token]}</FieldDescription>
+                </Field>
+              );
+            })}
+          </FieldGroup>
         </CardContent>
       </Card>
 

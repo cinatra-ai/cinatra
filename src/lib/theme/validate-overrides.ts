@@ -9,6 +9,9 @@
 //   - a colour token takes a parsed colour (hex, rgb(a), oklch); a radius token
 //     takes a length; the type scale is never settable; a Tailwind binding
 //     name is never settable (the raw token it binds is);
+//   - the three font roles (`--font-sans`, `--font-display`, `--font-mono`)
+//     take only a family the application bundles (operator-fonts.ts,
+//     cinatra#6708), and only in `shared`: a font holds in both modes;
 //   - the roles, the pairs and the floors come from ONE file, a copy of the
 //     design source's contrast floors (scripts/design/baselines/contrast-floors.json,
 //     cinatra#5874); this file writes no floor of its own;
@@ -45,6 +48,7 @@ import {
   type OverrideScope,
   type ThemePack,
 } from "./operator-theme";
+import { fontValueProblem } from "./operator-fonts";
 import {
   PINNED_TOKEN_NAMES,
   RAW_TOKEN_NAMES,
@@ -230,15 +234,18 @@ const MAX_SHADOW_LENGTH = 240;
 const RADIUS_RE = /^(0|(\d+|\d*\.\d+)(px|rem|em))$/;
 const SHADOW_RE = /^[0-9a-z#.,%()\s-]+$/i;
 
-const STANDARD_KINDS: ReadonlySet<TokenKind> = new Set(["colour", "radius"]);
-const EXPERT_KINDS: ReadonlySet<TokenKind> = new Set(["colour", "radius", "shadow"]);
+const STANDARD_KINDS: ReadonlySet<TokenKind> = new Set(["colour", "radius", "font"]);
+const EXPERT_KINDS: ReadonlySet<TokenKind> = new Set(["colour", "radius", "font", "shadow"]);
 
 export function isSafeCssValue(value: string): boolean {
   return value.length > 0 && value.length <= MAX_SHADOW_LENGTH && SAFE_CSS_VALUE_RE.test(value);
 }
 
-/** Why a value is not acceptable for a token of this kind, or null when it is. */
-export function valueProblem(kind: TokenKind, value: string): string | null {
+/**
+ * Why a value is not acceptable for a token of this kind, or null when it is.
+ * A font role needs its `token`: each role has its own allowlist.
+ */
+export function valueProblem(kind: TokenKind, value: string, token = ""): string | null {
   if (!isSafeCssValue(value)) {
     return "the value carries a character outside the colour and length notations";
   }
@@ -251,6 +258,8 @@ export function valueProblem(kind: TokenKind, value: string): string | null {
     case "shadow":
       if (/url/i.test(value)) return "a shadow cannot reference a resource";
       return SHADOW_RE.test(value) ? null : "not a box-shadow list";
+    case "font":
+      return fontValueProblem(token, value);
     default:
       return "this token cannot be set";
   }
@@ -526,7 +535,11 @@ export function validateOperatorTheme(input: unknown, options: ValidateOptions =
         refusals.push({ rule: "expert-only", token, scope, message: `${token} is a ${kind} token; it needs expert mode` });
         continue;
       }
-      const problem = valueProblem(kind, value);
+      if (kind === "font" && scope !== "shared") {
+        refusals.push({ rule: "not-settable", token, scope, message: `${token} is a font role; a font holds in both modes, so set it in shared` });
+        continue;
+      }
+      const problem = valueProblem(kind, value, token);
       if (problem) {
         refusals.push({ rule: "bad-value", token, scope, message: `${token}: ${problem} (${value})` });
       }
