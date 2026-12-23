@@ -788,10 +788,21 @@ export function RailExtraEntry({
  * destructive token, with the cross. It is drawn here rather than through
  * `StepperIndicator`, because that primitive puts the stepper's completed tick
  * in place of its children on every row above the active one, and a skipped
- * step is never ticked.
+ * step is never ticked. The cross is the destructive foreground token, white in
+ * both palettes, as the drawing's glyph ink is (`oklch(1 0 0)`).
  */
 export const RUN_PAGE_RAIL_FAILED_INDICATOR_CLASS =
-  "relative flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-destructive text-xs text-background";
+  "relative flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-destructive text-xs text-destructive-foreground";
+
+/**
+ * The title's ink, by the drawing's two rail rules: ".rail .step { color: var(--muted-foreground) }" and
+ * ".rail .step.active { color: var(--foreground) }". The drawn row is the step whose detail is open, so it reads the
+ * foreground while selected and the rail's muted ink otherwise. Stated on the row's own selection, not the stepper's
+ * state: a settled row sits before the stepper's active step and would read muted even while its detail is open.
+ */
+export function optionalStepFailureTitleColour(selected: boolean): string {
+  return selected ? "text-foreground" : "text-muted-foreground";
+}
 
 /** The word on the failed pill of a step that failed and was skipped. */
 export const OPTIONAL_STEP_SKIPPED_WORD = "Skipped";
@@ -814,7 +825,7 @@ function OptionalStepFailureRailRow({
         <X className="h-3 w-3" aria-hidden="true" />
       </span>
       <span className="grid min-w-0 gap-1 pt-1">
-        <StepperTitle className={cn(RUN_PAGE_RAIL_TITLE_CLASS, RUN_PAGE_RAIL_TITLE_COLOUR_CLASS)}>
+        <StepperTitle className={cn(RUN_PAGE_RAIL_TITLE_CLASS, optionalStepFailureTitleColour(selected))}>
           {entry.label}
         </StepperTitle>
         <StatusPill status="failed" glyph="dot" className="justify-self-start">

@@ -163,7 +163,14 @@ describe("cinatra#6415 stage 3: the rail keeps a skipped step as a terminal row"
     // The glyph is the cross on the failed colour, never the passed step's tick.
     const glyph = row.querySelector('[data-slot="stepper-indicator"]')!;
     expect(glyph.className).toContain("bg-destructive");
+    // The drawing's glyph ink is white (".rail .step .glyph { color: oklch(1 0 0) }"): the destructive foreground token, white in both palettes.
+    expect(glyph.className.split(/\s+/)).toContain("text-destructive-foreground");
+    expect(glyph.className.split(/\s+/)).not.toContain("text-background");
     expect(glyph.querySelector("svg.lucide-x")).not.toBeNull();
+    // Not the open step: the title reads the rail's muted ink (".rail .step").
+    const title = row.querySelector('[data-slot="stepper-title"]')!;
+    expect(title.className.split(/\s+/)).toContain("text-muted-foreground");
+    expect(title.className.split(/\s+/)).not.toContain("text-foreground");
     expect(row.querySelector("svg.lucide-check")).toBeNull();
     expect(row.textContent).toContain("Enriched contacts");
     const pill = row.querySelector('[data-slot="status-pill"]')!;
@@ -192,6 +199,10 @@ describe("cinatra#6415 stage 3: the rail keeps a skipped step as a terminal row"
     const { container } = drawn({ selected: "skipped:f1", select: vi.fn() });
     const button = container.querySelector('[data-conformance-id="run-step-failed-skipped"] button')!;
     expect(button.getAttribute("aria-current")).toBe("step");
+    // The open step's title reads the foreground (".rail .step.active"), though the stepper counts the row as passed.
+    const title = button.querySelector('[data-slot="stepper-title"]')!;
+    expect(title.className.split(/\s+/)).toContain("text-foreground");
+    expect(title.className.split(/\s+/)).not.toContain("text-muted-foreground");
   });
 });
 
