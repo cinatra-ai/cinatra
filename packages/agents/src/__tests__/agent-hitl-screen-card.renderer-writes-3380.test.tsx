@@ -52,6 +52,11 @@ import { Button } from "@/components/ui/button";
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { AgentHitlScreenCard, type AgentHitlScreenCarry } from "../agent-hitl-screen-card";
+import * as protocol from "@cinatra-ai/agent-ui-protocol";
+
+// The pause's own road for a drawing hint (cinatra#5951); read off the module so
+// the file loads where the export does not exist yet.
+const GATE_DRAWING_HINT = (protocol as Record<string, unknown>).GATE_DRAWING_HINT as string;
 
 const RUN_ID = "run-3380";
 // A mid-run output step by its binding's declared translator (cinatra#5444).
@@ -117,6 +122,15 @@ type Box = { current: AgentHitlScreenCarry | null };
 /** A gate drawn through the generic dispatch renderer (a presentation hint). */
 function hintAsking(reviewTaskId: string) {
   const screen = asking(reviewTaskId, []);
+  // The step's own message carries the hint, so the host also hands it on on its
+  // own road, in the schema under GATE_DRAWING_HINT (cinatra#5951).
+  Object.assign(screen.gate.inputSchema, {
+    [GATE_DRAWING_HINT]: {
+      type: "card_list",
+      title: "Review ideas",
+      items: [{ title: "Idea one", description: "First" }],
+    },
+  });
   return {
     ...screen,
     gate: {
