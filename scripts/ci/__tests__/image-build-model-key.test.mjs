@@ -26,8 +26,12 @@ describe("the image build and a model provider's key", () => {
     for (const name of Object.keys(process.env).filter((key) => key.endsWith("_API_KEY"))) {
       vi.stubEnv(name, undefined);
     }
+    // Both Dockerfile stages set production mode; the test runner's own mode
+    // would let a production-only requirement through.
+    vi.stubEnv("NODE_ENV", "production");
     vi.resetModules();
     const { default: nextConfigForPhase } = await import("../../../next.config");
+    expect(process.env.NODE_ENV).toBe("production");
     for (const phase of [PHASE_PRODUCTION_BUILD, PHASE_PRODUCTION_SERVER]) {
       expect(nextConfigForPhase(phase)).toBeTypeOf("object");
     }
