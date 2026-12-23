@@ -336,22 +336,25 @@ export function VendorApplicationForm({
               required
             />
             <FieldLabel htmlFor={`${idPrefix}terms-accepted`}>
-              I accept the{" "}
-              {termsUrl ? (
-                <Link
-                  href={termsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="underline underline-offset-4 hover:text-primary"
-                >
-                  Cinatra Marketplace Vendor Terms ({termsVersion})
-                </Link>
-              ) : (
-                <span>
-                  Cinatra Marketplace Vendor Terms ({termsVersion})
-                </span>
-              )}
-              .
+              {/* One child, so the sentence wraps as text in the flex label. */}
+              <span>
+                I accept the{" "}
+                {termsUrl ? (
+                  <Link
+                    href={termsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline underline-offset-4 hover:text-primary"
+                  >
+                    Cinatra Marketplace Vendor Terms ({termsVersion})
+                  </Link>
+                ) : (
+                  <span>
+                    Cinatra Marketplace Vendor Terms ({termsVersion})
+                  </span>
+                )}
+                .
+              </span>
             </FieldLabel>
           </Field>
         </FieldGroup>

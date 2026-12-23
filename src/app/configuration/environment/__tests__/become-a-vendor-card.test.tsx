@@ -182,6 +182,22 @@ describe("BecomeAVendorCard trader question (marketplace#354)", () => {
     ).toBeTruthy();
   });
 
+  it("draws the terms label as one inline sentence beside the checkbox", () => {
+    const container = renderCard(makeIdentity());
+    openApplyDialog(container);
+
+    // The label is a flex row: sentence, link and full stop must share one
+    // child, or each becomes its own column and wraps alone on a narrow screen.
+    const label = document.body.querySelector('label[for="terms-accepted"]');
+    expect(label).not.toBeNull();
+    expect(label!.childNodes).toHaveLength(1);
+    const sentence = label!.firstElementChild;
+    expect(sentence?.textContent).toBe(
+      "I accept the Cinatra Marketplace Vendor Terms (1.0.0).",
+    );
+    expect(sentence?.querySelector('a[href="https://example.test/terms"]')).not.toBeNull();
+  });
+
   it("refuses to submit without an answer and shows an inline field error", () => {
     const container = renderCard(makeIdentity());
     openApplyDialog(container);
