@@ -33,6 +33,11 @@
 import { test, expect, type Locator } from "@playwright/test";
 
 import { ensureSeeded, SEEDED_HARNESS_PATH } from "./contract";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 /**
  * The pinned app-connectors spec §I — the toolbar's segmented filter. The exact

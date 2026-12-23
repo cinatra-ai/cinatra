@@ -172,10 +172,7 @@ function IconCheck() {
 
 function IconAgent() {
   return (
-    <svg viewBox={CINATRA_LOGO.fullViewBox} fill="none" aria-hidden="true" style={{ height: "0.75rem", width: "auto", flexShrink: 0 }}>
-      <path d={CINATRA_LOGO.brim} fill="currentColor" />
-      <path d={CINATRA_LOGO.crown} fill="currentColor" />
-    </svg>
+    <CinatraMark decorative className="size-3 shrink-0" />
   );
 }
 
@@ -2052,15 +2049,25 @@ function OpenAIChatIcon({ size = 12 }: { size?: number }) {
 }
 
 function CinatraAvatarIcon() {
-  // The Cinatra mark is wide (fullViewBox 512×320, ~1.6:1). Forcing it into a
-  // square (h-3 w-3) made preserveAspectRatio shrink it to ~7.5px tall, so it
-  // looked shrunken next to the square 12px provider glyphs (#502). Keep the
-  // 12px height and let width follow the aspect ratio (matching the same logo's
-  // other render at the response-header), so it reads at the sibling icons' size.
+  // The Cinatra mark is square, so it sits at the 12px size of the sibling
+  // provider glyphs (#502).
+  return <CinatraMark ariaLabel="Cinatra" className="size-3" />;
+}
+
+// The square mark, drawn here from the shared logo data rather than through
+// src/app/cinatra-logo.tsx: importing that component adds one core module to
+// the /chat route graph, which the route-graph ratchet refuses. Same markup.
+function CinatraMark({ className, ariaLabel, decorative = false }: { className?: string; ariaLabel?: string; decorative?: boolean }) {
   return (
-    <svg viewBox={CINATRA_LOGO.fullViewBox} xmlns="http://www.w3.org/2000/svg" fill="none" aria-label="Cinatra" className="h-3 w-auto">
-      <path d={CINATRA_LOGO.brim} fill="currentColor" />
-      <path d={CINATRA_LOGO.crown} fill="currentColor" />
+    <svg
+      viewBox={CINATRA_LOGO.viewBox}
+      xmlns="http://www.w3.org/2000/svg"
+      fill="currentColor"
+      fillRule={CINATRA_LOGO.fillRule}
+      {...(decorative ? { "aria-hidden": true } : { "aria-label": ariaLabel })}
+      className={className}
+    >
+      <path d={CINATRA_LOGO.mark} />
     </svg>
   );
 }

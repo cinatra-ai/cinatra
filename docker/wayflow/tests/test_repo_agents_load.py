@@ -34,6 +34,7 @@ Runs only where wayflowcore + pyagentspec are installed. Skipped otherwise.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -585,3 +586,125 @@ def test_a_declared_publishing_step_loads_behind_its_gate(prefix: str, case: dic
     assert gates == sorted(prefix + step for step in case["publishingSteps"])
     for gate in gates:
         assert type(flow.steps[gate]).__name__ == "InputMessageStep"
+
+
+# ---------------------------------------------------------------------------
+# cinatra#6415 stage 5 — an agent that reads the sending addresses to offer them
+# declares that read optional (`metadata.cinatra.optional`, could_not_run, no
+# items list as the default). The loader wraps that step in a catch node at
+# mount. This pins it on every real agent of the tree the guard mounts that
+# makes the call (the tool the email connector registers as a read step): the
+# call is declared, the loader wraps exactly it, the catch names only a call
+# that could not run, and the wrapped flow still mounts.
+# ---------------------------------------------------------------------------
+
+_SENDER_READ_TOOL = "email_sender_addresses_list"
+
+
+def _sender_read_params() -> list["pytest.ParameterSet"]:
+    # A plain walk of `<vendor>/<slug>/cinatra/oas.json`, not `discover_agents`: that
+    # one also asks for each agent's published marker, which this test does not need.
+    if agent_loader is None or not AGENTS_DIR.is_dir():
+        return []
+    out: list["pytest.ParameterSet"] = []
+    for oas_path in sorted(AGENTS_DIR.glob("*/*/cinatra/oas.json")):
+        if _SENDER_READ_TOOL in oas_path.read_text(encoding="utf-8"):
+            out.append(pytest.param(oas_path, id="/".join(oas_path.parts[-4:-2])))
+    return out
+
+
+def _sender_read_nodes(doc: object) -> list[dict]:
+    """Every ApiNode of the document that calls the sender read, through any nesting."""
+    found: list[dict] = []
+    stack: list[object] = [doc]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            data = node.get("data")
+            if node.get("component_type") == "ApiNode" and isinstance(data, dict) and data.get("tool") == _SENDER_READ_TOOL:
+                found.append(node)
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return found
+
+
+#: The step ids of the sender reads the pinned tree holds: one in each of three agents, written as the
+#: ids themselves (no pack name). A tree that holds the anchor agent below is the pinned tree; renaming
+#: or removing the read in any one agent would otherwise leave it out of the parametrization unseen.
+_EXPECTED_SENDER_READ_STEPS = ["from_list", "from_list", "sender_list"]
+
+
+def test_the_pinned_tree_holds_exactly_the_three_expected_sender_reads() -> None:
+    if not (AGENTS_DIR / _ANCHOR_DISK_LABEL / "cinatra" / "oas.json").is_file():
+        pytest.skip("not the pinned tree (the anchor agent is absent); the mount guard's tree holds it")
+    steps = sorted(
+        node["id"]
+        for oas_path in AGENTS_DIR.glob("*/*/cinatra/oas.json")
+        for node in _sender_read_nodes(json.loads(oas_path.read_text(encoding="utf-8")))
+    )
+    assert steps == _EXPECTED_SENDER_READ_STEPS, (
+        "the pinned tree must hold the three sender reads (a renamed or removed one drops its agent "
+        f"from the wrapping test): found {steps}"
+    )
+
+
+@pytest.mark.skipif(agent_loader is None, reason="the runtime deps are not installed (run inside the wayflow image)")
+@pytest.mark.parametrize("oas_path", _sender_read_params())
+def test_the_sender_read_of_an_agent_is_wrapped_as_optional(oas_path: Path) -> None:
+    label = oas_path.parent.parent.name
+    parsed = json.loads(oas_path.read_text(encoding="utf-8"))
+    reads = _sender_read_nodes(parsed)
+    assert reads, "the agent names the sender read tool but holds no step that calls it"
+    for node in reads:
+        declared = ((node.get("metadata") or {}).get("cinatra") or {}).get("optional")
+        assert declared is not None, f"the sender read {node.get('id')!r} is not declared optional"
+        assert declared["tolerates"] == ["could_not_run"]
+        # A read that could not run leaves no list: the default is none, not an empty list.
+        assert declared["defaults"] == {"items": None}
+
+    # The mount's own order: the reserved-construct refusal, context-subflow
+    # injection, the publish gates, the optional-step wrapping, then the HITL
+    # gate reconcile.
+    agent_loader._refuse_reserved_optional_constructs(parsed, label)
+    if inject_context_subflows is not None:
+        composed, report = inject_context_subflows(parsed, label)
+        if report:
+            parsed = composed
+    agent_loader._insert_publish_gates(parsed, label)
+    wrapped = agent_loader._wrap_optional_steps(parsed, label)
+    wrapped_nodes = {entry["node"]: entry for entry in wrapped}
+    for node in reads:
+        entry = wrapped_nodes.get(node["id"])
+        assert entry is not None, f"the loader did not wrap the sender read {node['id']!r}"
+        assert entry["wrapper"] == agent_loader.OPTIONAL_STEP_ID_PREFIX + node["id"]
+        assert entry["tolerates"] == ["could_not_run"] and entry["outputs"] == ["items"]
+        catch = _find_component(parsed, entry["wrapper"])
+        assert catch["component_type"] == "PluginCatchExceptionNode"
+        assert catch["except_on"] == {agent_loader.OPTIONAL_COULD_NOT_RUN_CLASS: agent_loader.OPTIONAL_TOLERATED_BRANCH}
+        assert catch["catch_all_exceptions"] is False
+        items = [o for o in catch["outputs"] if o["title"] == "items"]
+        assert len(items) == 1 and "default" in items[0] and items[0]["default"] is None
+        # The read runs inside the catch node, by reference.
+        assert {"$component_ref": node["id"]} in catch["flow"]["nodes"]
+
+    if AgentSpecLoader is not None:
+        reconciled = copy.deepcopy(parsed)
+        agent_loader._reconcile_input_message_gates(reconciled, label)
+        flow, _ = agent_loader._load_flow_text(AgentSpecLoader(), json.dumps(reconciled))
+        assert flow is not None
+
+
+def _find_component(doc: object, component_id: str) -> dict:
+    """The component of that key under any `$referenced_components` of the document."""
+    stack: list[object] = [doc]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            refs = node.get("$referenced_components")
+            if isinstance(refs, dict) and isinstance(refs.get(component_id), dict):
+                return refs[component_id]
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    raise AssertionError(f"no component {component_id!r}")

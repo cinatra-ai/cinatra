@@ -81,6 +81,7 @@ vi.mock("@cinatra-ai/agents", () => ({
 vi.mock("@cinatra-ai/agents/store", () => ({
   RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,
   verifyRunExecutedSource: h.verifyRunExecutedSource,
+  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
   readCurrentRunStepToolPolicy: async () => h.policy,
   assertRunStepToolAllowed: () => ({ kind: "declared" }),
   // The store's consumption as the guarded action calls it: one use of a decision, a refusal that uses nothing.
