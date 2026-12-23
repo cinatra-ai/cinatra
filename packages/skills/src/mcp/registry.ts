@@ -28,6 +28,8 @@ import {
 // `annotations`: `readSkillsCatalog()` is a sync, not a read. It upserts and deletes
 // catalog rows, queues a job and can clone the configured repository, so a tool that
 // reaches it declares a write; the tools on `readSkillsCatalogSnapshot()` only read.
+// It is not idempotent either: the job's id names the skills that still have no prefill
+// text, so a repeat after a partial success queues another job.
 const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny; annotations: McpToolMarkings }> = {
   "skills_catalog_list": {
     description: "List all skills available in the catalog (installable skills).",
@@ -57,12 +59,12 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
   "skills_personal_delete": {
     description: "Delete a personal skill by its ID.",
     inputSchema: deleteSkillSchema,
-    annotations: { title: "Delete a personal skill", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    annotations: { title: "Delete a personal skill", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "skills_packages_list": {
     description: "List all installed skill packages (monorepo and third-party) with their level and skill count.",
     inputSchema: z.object({}),
-    annotations: { title: "List skill packages", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    annotations: { title: "List skill packages", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "skills_packages_install_from_github": {
     description: "Install a skill package from a GitHub repository. Pass owner/repo (e.g. 'acme/my-skills'). The repository is cloned into data/skills/third-party/ and its skills become available immediately.",
@@ -72,7 +74,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
   "skills_packages_uninstall": {
     description: "Uninstall a third-party skill package by its packageId. Removes the package from disk and from the catalog.",
     inputSchema: uninstallPackageSchema,
-    annotations: { title: "Uninstall a skill package", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    annotations: { title: "Uninstall a skill package", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "skills_library_list": {
     description: "List skills in the catalog, optionally filtered by level (personal, team, organization, third-party) or a search query.",
@@ -82,22 +84,22 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
   "skills_installed_get": {
     description: "Get a single installed skill by its ID. Returns the full manifest including a `body` field with frontmatter stripped, ready for use as a system prompt in LLM API calls.",
     inputSchema: installedSkillIdSchema,
-    annotations: { title: "Read an installed skill", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    annotations: { title: "Read an installed skill", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "skills_installed_list": {
     description: "List all installed skills (monorepo system skills and third-party) — metadata only (id, name, slug, description, packageId, packageName, packageSlug, sourceUrl, usedBy, level, scope). Call skills_installed_get to retrieve the full skill content (SKILL.md body). Uses cursor-based pagination: if nextCursor is present, call again with cursor=<nextCursor> to retrieve the next page.",
     inputSchema: listInstalledSkillsInputSchema,
-    annotations: { title: "List installed skills", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    annotations: { title: "List installed skills", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "skills_matches_refresh": {
     description: "Re-run the agent-to-skill matching algorithm and persist the results. Call this after installing new skill packages or renaming agents to ensure skill chips reflect the current catalog.",
     inputSchema: z.object({}),
-    annotations: { title: "Refresh skill matches", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    annotations: { title: "Refresh skill matches", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "skills_installed_resolve_for_agent": {
     description: "Resolve the assigned skill IDs and optional personal skill content for a given agent.",
     inputSchema: resolveForAgentSchema,
-    annotations: { title: "Resolve an agent's skills", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    annotations: { title: "Resolve an agent's skills", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "skills_personal_skill_create_or_update": {
     description: "Create or update a personal skill for an agent by distilling saved draft update prompts into a reusable skill via LLM.",
@@ -133,12 +135,12 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
   "skills_match_batch_cancel": {
     description: "Cancel an in-flight skill-match run — a provider batch or a synchronous fan-out run (admin only).",
     inputSchema: skillMatchBatchCancelSchema,
-    annotations: { title: "Cancel a skill match run", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    annotations: { title: "Cancel a skill match run", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "skills_recommend_for_task": {
     description: "Request-aware skill recommendation: rank an agent's skills by how well they fit THIS task (prompt / declared produced types / target artifact kind). Returns ranked skill ids + names + deterministic scores + the run-intent features each was scored on — the same core scoring the run-start recommendation uses.",
     inputSchema: recommendForTaskSchema,
-    annotations: { title: "Recommend skills for a task", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    annotations: { title: "Recommend skills for a task", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
 };
 

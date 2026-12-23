@@ -49,8 +49,6 @@ const writes = (title: string, { destructive, idempotent, openWorld }: Hints) =>
   idempotentHint: idempotent,
   openWorldHint: openWorld,
 });
-/** A repeat leaves nothing more behind. */
-const REPEATABLE: Hints = { destructive: true, idempotent: true, openWorld: true };
 /** A repeat can leave something more or something else behind: a revision, a job, an audit row, a new result. */
 const NOT_REPEATABLE: Hints = { destructive: true, idempotent: false, openWorld: true };
 
@@ -64,24 +62,24 @@ describe("the markings of core's skill and extension tools", () => {
       skills_personal_list_for_agent: reads("List an agent's personal skills"),
       skills_personal_get: reads("Read a personal skill"),
       skills_match_schedule_get: reads("Read the skill match schedule"),
-      // These answer a question, but reach the catalog sync, which writes.
-      skills_packages_list: writes("List skill packages", REPEATABLE),
-      skills_installed_list: writes("List installed skills", REPEATABLE),
-      skills_installed_get: writes("Read an installed skill", REPEATABLE),
-      skills_installed_resolve_for_agent: writes("Resolve an agent's skills", REPEATABLE),
-      skills_recommend_for_task: writes("Recommend skills for a task", REPEATABLE),
-      skills_matches_refresh: writes("Refresh skill matches", REPEATABLE),
+      // These answer a question, but reach the catalog sync, which writes and can queue another job on a repeat.
+      skills_packages_list: writes("List skill packages", NOT_REPEATABLE),
+      skills_installed_list: writes("List installed skills", NOT_REPEATABLE),
+      skills_installed_get: writes("Read an installed skill", NOT_REPEATABLE),
+      skills_installed_resolve_for_agent: writes("Resolve an agent's skills", NOT_REPEATABLE),
+      skills_recommend_for_task: writes("Recommend skills for a task", NOT_REPEATABLE),
+      skills_matches_refresh: writes("Refresh skill matches", NOT_REPEATABLE),
       // These change something on purpose.
       skills_personal_upsert: writes("Save a personal skill", NOT_REPEATABLE),
-      skills_personal_delete: writes("Delete a personal skill", REPEATABLE),
+      skills_personal_delete: writes("Delete a personal skill", NOT_REPEATABLE),
       skills_personal_skill_create_or_update: writes("Write a personal skill from prompts", NOT_REPEATABLE),
       skills_installed_upsert: writes("Update an installed skill", NOT_REPEATABLE),
       skills_packages_install_from_github: writes("Install a skill package", NOT_REPEATABLE),
-      skills_packages_uninstall: writes("Uninstall a skill package", REPEATABLE),
-      skills_match_schedule_set: writes("Set the skill match schedule", { ...REPEATABLE, openWorld: false }),
+      skills_packages_uninstall: writes("Uninstall a skill package", NOT_REPEATABLE),
+      skills_match_schedule_set: writes("Set the skill match schedule", { destructive: true, idempotent: true, openWorld: false }),
       skills_match_batch_run_now: writes("Start a skill match run", NOT_REPEATABLE),
       skills_match_evaluate_pair: writes("Evaluate a skill match", NOT_REPEATABLE),
-      skills_match_batch_cancel: writes("Cancel a skill match run", REPEATABLE),
+      skills_match_batch_cancel: writes("Cancel a skill match run", NOT_REPEATABLE),
     });
   });
 
