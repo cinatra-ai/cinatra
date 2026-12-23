@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { parse as parseYaml } from "yaml";
 
 import {
   DEADLINE_MINUTES,
@@ -264,6 +265,14 @@ describe("strict engine report binding", () => {
     value.queueBinding.authority = "review"; value.queueBinding.headRepositoryId = 11;
     expect(readiness.validateQueueBinding(value, expected).headRepositoryId).toBe(11);
     expect(readiness.validateBoundaryBinding(boundaryBinding(), queueBinding())).toEqual(boundaryBinding());
+  });
+  // red-first-expect: merge-readiness: queue binding does not match the event and exact candidate
+  it("accepts a squash-shaped group whose only parent is the base, and no other parent list", () => {
+    const value = report(); value.queueBinding.parents = [BASE];
+    expect(readiness.validateQueueBinding(value, expected).parents).toEqual([BASE]);
+    for (const parents of [[], [HEAD], [GROUP], [HEAD, BASE], [BASE, GROUP], [BASE, HEAD, HEAD], "BASE"]) {
+      const bad = report(); bad.queueBinding.parents = parents; expect(() => readiness.validateQueueBinding(bad, expected)).toThrow();
+    }
   });
   it("refuses warn, offline, failed, malformed and mismatched engine reports", () => {
     for (const change of [r => { r.mode = "warn"; }, r => { r.apiSkippedReason = "offline"; }, r => { r.findings = [{}]; },
@@ -748,7 +757,23 @@ describe("fixed engine source and subprocess boundary", () => {
   });
 });
 
+// The engine pins are read as YAML values, so a quoted and an unquoted SHA are the same pin.
+const ENGINE_CALLER = "cinatra-ai/ci/.github/workflows/truthful-attribution-gate.yml@";
+const engineSteps = text => Object.values(parseYaml(text)?.jobs ?? {})
+  .flatMap(job => (Array.isArray(job?.steps) ? job.steps : [])).filter(step => step?.with?.repository === "cinatra-ai/ci");
+const engineCallers = text => Object.values(parseYaml(text)?.jobs ?? {})
+  .filter(job => typeof job?.uses === "string" && job.uses.startsWith(ENGINE_CALLER));
+
 describe("coordinated immutable queue engine pins", () => {
+  it("reads a quoted and an unquoted engine SHA as the same pin", () => {
+    const pin = readiness.QUEUE_ENGINE_PIN;
+    for (const q of ["", '"', "'"]) {
+      const steps = `jobs:\n  m:\n    steps:\n      - uses: actions/checkout@v1\n        with:\n          repository: cinatra-ai/ci\n          ref: ${q}${pin}${q}\n          path: ${readiness.QUEUE_ENGINE_DIRECTORY}\n`;
+      expect(engineSteps(steps).map(step => [step.with.ref, step.with.path])).toEqual([[pin, readiness.QUEUE_ENGINE_DIRECTORY]]);
+      const caller = `jobs:\n  g:\n    uses: ${q}${ENGINE_CALLER}${pin}${q}\n    with:\n      ref: ${q}${pin}${q}\n`;
+      expect(engineCallers(caller).map(job => [job.uses.slice(ENGINE_CALLER.length), job.with?.ref])).toEqual([[pin, pin]]);
+    }
+  });
   it("binds all consumer selections to the same full source SHA without widening events or grants", () => {
     const root = path.resolve(import.meta.dirname, "../../..");
     const read = name => fs.readFileSync(path.join(root, name), "utf8");
@@ -758,13 +783,11 @@ describe("coordinated immutable queue engine pins", () => {
     const attribution = suite.requiredContexts.filter(c => c.context === "truthful-attribution-gate / truthful-attribution-gate");
     expect(attribution).toHaveLength(1); expect(attribution[0].pinned).toBe(pin);
     expect(attribution[0].allowedEvents).toEqual(["pull_request", "push", "merge_group"]);
-    const caller = read(".github/workflows/truthful-attribution-gate.yml");
-    expect(caller).toContain(`truthful-attribution-gate.yml@${pin}`);
-    expect(caller).toMatch(new RegExp(`ref: ${pin}(?:\\s|$)`));
-    expect(read(".github/workflows/attribution-record-reverify.yml")).toMatch(new RegExp(`ref: ${pin}(?:\\s|$)`));
+    const callers = engineCallers(read(".github/workflows/truthful-attribution-gate.yml"));
+    expect(callers.map(job => [job.uses.slice(ENGINE_CALLER.length), job.with?.ref])).toEqual([[pin, pin]]);
+    expect(engineSteps(read(".github/workflows/attribution-record-reverify.yml")).map(step => step.with.ref)).toEqual([pin]);
     const workflow = read(".github/workflows/merge-readiness-reusable.yml");
-    expect(workflow).toContain(`ref: ${pin}`);
-    expect(workflow).toContain(`path: ${readiness.QUEUE_ENGINE_DIRECTORY}`);
+    expect(engineSteps(workflow).map(step => [step.with.ref, step.with.path])).toEqual([[pin, readiness.QUEUE_ENGINE_DIRECTORY]]);
     expect(workflow).toContain("fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '1' }}");
     expect(workflow).not.toMatch(/(?:contents|checks|actions|pull-requests): write/);
     expect(workflow).toContain("timeout-minutes: 115");
