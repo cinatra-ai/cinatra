@@ -10,13 +10,21 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { GATE_REL, LIST_REL, REPO_ROOT, loadProduct, runCheck } from "../input-step-surface-gate.mjs";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../lib/assert-extensions-cloned.mjs";
 import { envWithoutBase, makeFloorRepo, PULL_REQUEST_RUN } from "./floor-base-fixture.mjs";
 import { KNOWN_FIELD_RENDERER_KINDS } from "../../extensions/agent-binding-kinds.mjs";
 import { A2UI_DEFAULT_CATALOG_ID } from "../../../packages/agent-ui-protocol/src/a2ui-translator.ts";
+
+// cinatra#6415: three pinned agents read the sending addresses in an optional step. The compile
+// accepts that around a connector's tool only when the host sees the connector register the
+// tool as a read step, and this process registers no connector: the host's reader is answered
+// for that one tool, as the connector's registration does.
+vi.mock("@/lib/extension-self-mcp", () => ({
+  readDeclaredStepOf: async (tool) => (tool === "email_sender_addresses_list" ? "read" : null),
+}));
 
 const MODEL_BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 const choice = { rowsFrom: "candidates", selection: "one", minSelected: 1, question: "Which one?", submitLabel: "Use it", emptyText: "None.", errorText: "Unreadable." };
