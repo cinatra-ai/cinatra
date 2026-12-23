@@ -66,10 +66,16 @@ const REPO_MTIMES_AT_LOAD = {
 };
 
 /**
- * Copy the five files the generator reads into a throwaway root. The
+ * Copy the files the generator reads into a throwaway root. The
  * generator resolves its own REPO_ROOT from import.meta.url and imports nothing
  * repo-local, so the copy is a self-contained generator tree that drift tests
  * can mutate freely without any parallel worker observing it.
+ *
+ * The two generated inputs list what the extensions present in THIS tree
+ * declare; with only the required extensions present they omit entries the
+ * committed tsconfig.json and next.config.ts keep. So the copy is regenerated
+ * from its own inputs first: every drift a test then sees is the one it
+ * injects, never a difference between the two universes.
  */
 function makeIsolatedRoot() {
   const root = mkdtempSync(join(tmpdir(), "build-config-drift-"));
@@ -82,11 +88,27 @@ function makeIsolatedRoot() {
   mkdirSync(join(root, "src", "lib", "generated"), { recursive: true });
   copyFileSync(join(REPO_ROOT, GENERATED_PATHS_REL), join(root, GENERATED_PATHS_REL));
   copyFileSync(join(REPO_ROOT, GENERATED_SERVER_EXTERNALS_REL), join(root, GENERATED_SERVER_EXTERNALS_REL));
+  execFileSync("node", [isolatedGenerator(root)], { cwd: root, stdio: "pipe" });
   return root;
 }
 
-const isolatedGenerator = (root) =>
-  join(root, "scripts", "config", "generate-build-config.mjs");
+function isolatedGenerator(root) {
+  return join(root, "scripts", "config", "generate-build-config.mjs");
+}
+
+/** Run `--check` in an isolated root: its exit status and the files it names as drifted. */
+function checkIsolated(root) {
+  try {
+    execFileSync("node", [isolatedGenerator(root), "--check"], { cwd: root, stdio: "pipe" });
+    return { status: 0, drifted: [] };
+  } catch (err) {
+    const drifted = String(err.stderr)
+      .split("\n")
+      .map((line) => /^\s+- (.+)$/.exec(line)?.[1])
+      .filter(Boolean);
+    return { status: err.status, drifted, stderr: String(err.stderr) };
+  }
+}
 
 function loadManifest() {
   return JSON.parse(readFileSync(MANIFEST_PATH, "utf8"));
@@ -180,9 +202,19 @@ describe("generate == committed (byte-exact)", () => {
 });
 
 describe("--check fails on drift", () => {
+  it("starts from a clean regenerated copy", () => {
+    const root = makeIsolatedRoot();
+    try {
+      expect(checkIsolated(root)).toEqual({ status: 0, drifted: [] });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("detects a hand-edited tsconfig paths region", () => {
     const root = makeIsolatedRoot();
     try {
+      expect(checkIsolated(root).status).toBe(0);
       const tsconfigPath = join(root, "tsconfig.json");
       const original = readFileSync(tsconfigPath, "utf8");
       // Introduce drift by mangling the first generated entry's whitespace
@@ -193,19 +225,10 @@ describe("--check fails on drift", () => {
       );
       expect(drifted).not.toBe(original);
       writeFileSync(tsconfigPath, drifted);
-      let failed = false;
-      try {
-        execFileSync("node", [isolatedGenerator(root), "--check"], {
-          cwd: root,
-          stdio: "pipe",
-        });
-      } catch (err) {
-        failed = true;
-        expect(err.status).toBe(1);
-        expect(String(err.stderr)).toContain("DRIFT");
-        expect(String(err.stderr)).toContain("tsconfig.json");
-      }
-      expect(failed).toBe(true);
+      const result = checkIsolated(root);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("DRIFT");
+      expect(result.drifted).toEqual(["tsconfig.json"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -214,23 +237,15 @@ describe("--check fails on drift", () => {
   it("detects a drifted next.config.ts package list", () => {
     const root = makeIsolatedRoot();
     try {
+      expect(checkIsolated(root).status).toBe(0);
       const nextConfigPath = join(root, "next.config.ts");
       const original = readFileSync(nextConfigPath, "utf8");
       const drifted = original.replace('"bullmq",', '"bullmq",\n    "drifted-extra-pkg",');
       expect(drifted).not.toBe(original);
       writeFileSync(nextConfigPath, drifted);
-      let failed = false;
-      try {
-        execFileSync("node", [isolatedGenerator(root), "--check"], {
-          cwd: root,
-          stdio: "pipe",
-        });
-      } catch (err) {
-        failed = true;
-        expect(err.status).toBe(1);
-        expect(String(err.stderr)).toContain("next.config.ts");
-      }
-      expect(failed).toBe(true);
+      const result = checkIsolated(root);
+      expect(result.status).toBe(1);
+      expect(result.drifted).toEqual(["next.config.ts"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
