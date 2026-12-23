@@ -20,7 +20,8 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     inputSchema: schemas.objectsGetSchema,
   },
   "objects_update": {
-    description: "Update an object's data by id.",
+    description:
+      "Update an object's data by id. Optional expectedVersion: the update writes only if the object is still at that version (the version objects_get returns); otherwise it is refused with OBJECTS_VERSION_CONFLICT and nothing is written.",
     inputSchema: schemas.objectsUpdateSchema,
   },
   "objects_delete": {
