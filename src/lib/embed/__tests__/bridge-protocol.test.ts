@@ -6,7 +6,6 @@ import {
   embedReadySchema,
   embedContextSchema,
   embedResizeSchema,
-  embedApplyIntentSchema,
   embedUplinkSchema,
   originMatchesExpected,
   sourceMatchesExpected,
@@ -253,40 +252,6 @@ describe("bridge-protocol uplinks (§5 / B9)", () => {
   it("B9: accepts a valid height (parent clamps to its panel max separately)", () => {
     const r = embedResizeSchema.safeParse({ type: EMBED_MESSAGE_TYPES.resize, ...up, height: 800 });
     expect(r.success).toBe(true);
-  });
-
-  it("B14: apply_intent requires exactly one of proposalId/changeSetId", () => {
-    const both = embedApplyIntentSchema.safeParse({
-      type: EMBED_MESSAGE_TYPES.applyIntent,
-      ...up,
-      proposalId: "p1",
-      changeSetId: "c1",
-      viewType: "content_change_proposal",
-    });
-    expect(both.success).toBe(false);
-    const neither = embedApplyIntentSchema.safeParse({
-      type: EMBED_MESSAGE_TYPES.applyIntent,
-      ...up,
-      viewType: "content_change_proposal",
-    });
-    expect(neither.success).toBe(false);
-    const one = embedApplyIntentSchema.safeParse({
-      type: EMBED_MESSAGE_TYPES.applyIntent,
-      ...up,
-      proposalId: "p1",
-      viewType: "content_change_proposal",
-    });
-    expect(one.success).toBe(true);
-  });
-
-  it("B14: apply_intent rejects an arbitrary viewType (closed enum)", () => {
-    const r = embedApplyIntentSchema.safeParse({
-      type: EMBED_MESSAGE_TYPES.applyIntent,
-      ...up,
-      proposalId: "p1",
-      viewType: "artifact_preview",
-    });
-    expect(r.success).toBe(false);
   });
 
   it("B6/B13: the uplink union rejects a context-shaped message (closed allowlist)", () => {

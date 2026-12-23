@@ -739,11 +739,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "packages/agent-ui-protocol/src/renderable-views/content-change-proposal.ts::drupal, wordpress (array literal)",
-      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "packages/agents/src/build-agent-template-seed.ts::anthropic, gemini, openai (union type)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
     },

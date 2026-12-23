@@ -12,17 +12,13 @@
 //
 // Each concrete view module declaration-merges its type into
 // `RenderableViewRegistry` (see the per-view files); importing this index pulls
-// those augmentations in, so `isRenderableViewOfType(data, "content_change_proposal")`
+// those augmentations in, so `isRenderableViewOfType(data, "change_history")`
 // narrows correctly at every call site that also imports the package.
 // ---------------------------------------------------------------------------
 
 import type { z } from "zod";
 
 import { renderableViewType } from "../renderable-views";
-import {
-  contentChangeProposalViewSchema,
-  CONTENT_CHANGE_PROPOSAL_SCHEMA_VERSION,
-} from "./content-change-proposal";
 import {
   artifactPreviewViewSchema,
   ARTIFACT_PREVIEW_SCHEMA_VERSION,
@@ -53,7 +49,6 @@ export * from "./safe-url";
 // (epic AC2) but is deliberately absent from `RENDERABLE_VIEW_SCHEMAS` below
 // (the host-CARD registry). See ./chart.
 export * from "./chart";
-export * from "./content-change-proposal";
 export * from "./artifact-preview";
 export * from "./citation-group";
 export * from "./change-history";
@@ -71,10 +66,6 @@ export * from "./trigger-schedule-proposal-view";
  * entry pairs the zod schema with its current schema version for negotiation.
  */
 export const RENDERABLE_VIEW_SCHEMAS = {
-  content_change_proposal: {
-    schema: contentChangeProposalViewSchema,
-    version: CONTENT_CHANGE_PROPOSAL_SCHEMA_VERSION,
-  },
   artifact_preview: {
     schema: artifactPreviewViewSchema,
     version: ARTIFACT_PREVIEW_SCHEMA_VERSION,

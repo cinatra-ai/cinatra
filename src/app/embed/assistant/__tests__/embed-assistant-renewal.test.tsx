@@ -60,7 +60,6 @@ vi.mock("@/lib/embed/embed-bridge.client", () => ({
       sendResize: () => true,
       sendFocus: () => true,
       sendA11y: () => true,
-      sendApplyIntent: () => true,
       dispose: () => undefined,
     };
   },

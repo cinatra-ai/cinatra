@@ -12,7 +12,7 @@ import {
 // S4-seam proof: a later stage registers a renderable-view payload type by
 // declaration-merging into `RenderableViewRegistry` — no contract fork, no new
 // top-level event. This is exactly the mechanism S4 uses for
-// `content_change_proposal`; here we use a demo name so the proof does not
+// `change_history`; here we use a demo name so the proof does not
 // pre-empt S4's registration.
 // ---------------------------------------------------------------------------
 type ExampleSeamView = RenderableViewBase & {
@@ -30,8 +30,8 @@ declare module "../renderable-views" {
 describe("renderableViewType", () => {
   it("reads a non-empty string `viewType` off an object payload", () => {
     expect(renderableViewType({ viewType: "x" })).toBe("x");
-    expect(renderableViewType({ viewType: "content_change_proposal", a: 1 })).toBe(
-      "content_change_proposal",
+    expect(renderableViewType({ viewType: "change_history", a: 1 })).toBe(
+      "change_history",
     );
   });
 

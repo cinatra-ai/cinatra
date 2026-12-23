@@ -147,9 +147,9 @@ describe("agUiReduce — citations via DATA_PART", () => {
   it("carries an unrecognized DATA_PART through to dataParts (S4 renderable view seam)", () => {
     const s = reduceAgUiEvents([
       runStarted(),
-      { type: "DATA_PART", data: { kind: "content_change_proposal", id: "v1" }, partIndex: 0 } as AgUiEvent,
+      { type: "DATA_PART", data: { kind: "telemetry", id: "v1" }, partIndex: 0 } as AgUiEvent,
     ]);
-    expect(s.dataParts).toEqual([{ kind: "content_change_proposal", id: "v1" }]);
+    expect(s.dataParts).toEqual([{ kind: "telemetry", id: "v1" }]);
   });
 });
 

@@ -22,11 +22,11 @@ describe("buildAssistantStreamCapabilities", () => {
   it("carries the surface's auth modes + emittable renderable views", () => {
     const caps = buildAssistantStreamCapabilities({
       auth: ["token-broker"],
-      renderableViews: ["content_change_proposal", "artifact_preview"],
+      renderableViews: ["change_history", "artifact_preview"],
     });
     expect([...caps.auth]).toEqual(["token-broker"]);
     expect([...caps.renderableViews]).toEqual([
-      "content_change_proposal",
+      "change_history",
       "artifact_preview",
     ]);
   });
@@ -38,7 +38,7 @@ describe("buildAssistantStreamCapabilities", () => {
   it("carries NONE of the retired `/capabilities` field names", () => {
     const caps = buildAssistantStreamCapabilities({
       auth: ["session", "token-broker"],
-      renderableViews: ["content_change_proposal"],
+      renderableViews: ["change_history"],
     });
     const keys = Object.keys(caps);
     for (const retired of [
@@ -98,7 +98,7 @@ describe("negotiateContract", () => {
 describe("negotiateStreamContract (version + auth + required views)", () => {
   const server = buildAssistantStreamCapabilities({
     auth: ["token-broker"],
-    renderableViews: ["content_change_proposal", "artifact_preview"],
+    renderableViews: ["change_history", "artifact_preview"],
   });
 
   it("succeeds when version, auth, and required views all agree", () => {
@@ -106,7 +106,7 @@ describe("negotiateStreamContract (version + auth + required views)", () => {
       {
         supportedContracts: [ASSISTANT_STREAM_CONTRACT_VERSION],
         authMode: "token-broker",
-        requiredViews: ["content_change_proposal"],
+        requiredViews: ["change_history"],
         requiresResumable: true,
       },
       server,
@@ -115,7 +115,7 @@ describe("negotiateStreamContract (version + auth + required views)", () => {
       ok: true,
       contract: ASSISTANT_STREAM_CONTRACT_VERSION,
       authMode: "token-broker",
-      requiredViews: ["content_change_proposal"],
+      requiredViews: ["change_history"],
     });
   });
 
@@ -156,7 +156,7 @@ describe("negotiateStreamContract (version + auth + required views)", () => {
       {
         supportedContracts: [ASSISTANT_STREAM_CONTRACT_VERSION],
         authMode: "token-broker",
-        requiredViews: ["content_change_proposal", "not_a_view"],
+        requiredViews: ["change_history", "not_a_view"],
       },
       server,
     );

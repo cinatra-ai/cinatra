@@ -1,8 +1,7 @@
 // S5 (cinatra#1221) Lane B — the IFRAME-SIDE bridge wiring negative-test matrix.
 // Proves the window wiring enforces the SAME trust boundary the pure validators
 // define: origin (§6a/B1), source-window (§6a-2/B10), nonce+single-bootstrap
-// (§6b/§6c-i/B3), per-direction monotonic seq (§6c/B13), apply-intent
-// signal-only (§6e/§6f/B6), token non-disclosure (§6i/B4/B17), AND the §12b
+// (§6b/§6c-i/B3), per-direction monotonic seq (§6c/B13), token non-disclosure (§6i/B4/B17), AND the §12b
 // port-bound transport hardening (issue #1965): READY transfers one channel
 // endpoint, the token-bearing BOOTSTRAP is accepted over the retained port,
 // steady-state uplinks ride the port, the single-use burn is shared across
@@ -347,16 +346,6 @@ describe("embed-bridge.client — uplinks, legacy window transport (§5/§6c)", 
   it("no uplink is sent before a bootstrap (pre-bootstrap uplinks denied)", () => {
     const { bridge } = harness();
     expect(bridge.sendResize(100)).toBe(false);
-    expect(bridge.sendApplyIntent({ proposalId: "p1", viewType: "content_change_proposal" })).toBe(false);
-  });
-
-  it("B6: apply_intent is a signal-only uplink carrying just the selector (no content, no fetch)", () => {
-    const { parent, bridge } = mounted();
-    expect(bridge.sendApplyIntent({ proposalId: "p1", viewType: "content_change_proposal" })).toBe(true);
-    const msg = parent.posts.at(-1)!.message;
-    expect(msg.type).toBe(EMBED_MESSAGE_TYPES.applyIntent);
-    expect(msg.proposalId).toBe("p1");
-    expect(msg).not.toHaveProperty("changeSetId");
   });
 });
 
@@ -371,7 +360,6 @@ describe("embed-bridge.client — credential non-disclosure (§6i/B4/B17)", () =
     self.deliver({ origin: PARENT_ORIGIN, source: parent as unknown as Window, data: contextMessage(bridge.nonce) });
     bridge.sendResize(100);
     bridge.sendA11y("saved", "polite");
-    bridge.sendApplyIntent({ changeSetId: "cs1", viewType: "content_change_proposal" });
     const serialized = JSON.stringify(parent.posts);
     expect(serialized).not.toContain(CIT);
     expect(serialized).not.toContain(CWU);
@@ -549,14 +537,5 @@ describe("embed-bridge.client — nothing leaves that the schema would refuse", 
     expect(h.bridge.sendA11y(`token ${CIT} leaked`, "assertive")).toBe(false);
     expect(h.parent.posts.length).toBe(before);
     expect(JSON.stringify(h.parent.posts)).not.toContain(CIT);
-  });
-
-  it("REFUSES an apply-intent whose selector is a bearer", () => {
-    const h = mounted();
-    const before = h.port.posts.length;
-    expect(
-      h.bridge.sendApplyIntent({ proposalId: CWU, viewType: "content_change_proposal" }),
-    ).toBe(false);
-    expect(h.port.posts.length).toBe(before);
   });
 });
