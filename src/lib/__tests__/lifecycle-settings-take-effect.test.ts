@@ -32,11 +32,11 @@
  *     list: no tool); every other model step gets the default offer, whatever it
  *     lists. A limit the run cannot read is a finding (then the bridge answers
  *     403 and no skill arrives). The step is offered the run's MCP server with
- *     every listed name it serves (a tool core registers, or a tool under a
- *     declared prefix of a connector the agent declares, read as the step tools
- *     check reads it), whatever the name, and one served action the list does
- *     not name; and the agent's own mounted skill reader. A kept list then cuts
- *     that offer.
+ *     every name of a kept list that it serves (a tool core registers, or a tool
+ *     under a declared prefix of a connector the agent declares, read as the step
+ *     tools check reads it), whatever the name, and one served action the list
+ *     does not name; and the agent's own mounted skill reader. A kept list then
+ *     cuts that offer.
  *     The assigned skills come from rows at all five scopes, selected by the
  *     run's chain (`resolveEffectiveAssignedSkills`), ranked into the injected
  *     set by the real resolver (`resolveInjectedSkillSet`) beside a declared
@@ -65,9 +65,9 @@
  *     applies the production resolver's project rule and override cut).
  *     Reading the assignment rows from the database is held by the bridge's
  *     own tests (src/app/api/llm-bridge/__tests__/).
- *   - The run's MCP server is a double: it carries the names the step lists and
- *     the run serves, and one action the list does not name. A connector's MCP
- *     tools are offered through it, not as tools of their own.
+ *   - The run's MCP server is a double: it carries the names of a kept list that
+ *     the run serves, and one action no list names. A connector's MCP tools are
+ *     offered through it, not as tools of their own.
  *
  * STAGE 2 adds, in the same form, over every pinned agent:
  *   (c) The SKILLS a person chooses at run start reach every model step on
@@ -371,7 +371,7 @@ import { createLocalSkillShellTool } from "../../../packages/llm/src/tools/skill
 import { resetAnthropicSkillSyncMap, setAnthropicSkillSyncMap } from "../../../packages/llm/src/tools/anthropic-skill-sync-map";
 import { withActorContext } from "../../../packages/llm/src/actor-context";
 import type { GenerateInput, LlmResponse, LlmTool } from "../../../packages/llm/src/types";
-import { findStepToolDeclaration, forEachRunStep, isModelBridgeApiNode } from "../../../packages/agents/src/validate-oas-runtime-invariants";
+import { forEachRunStep, isModelBridgeApiNode } from "../../../packages/agents/src/validate-oas-runtime-invariants";
 import { readArtifactReviewTargetsInput } from "../../../packages/agents/src/artifact-binding";
 import { readTrustedOptionalStepToolLimit } from "../../../packages/agents/src/agent-run-serde";
 import { resolveEffectiveAssignedSkills } from "../../../packages/agents/src/effective-assigned-skills";
@@ -656,11 +656,11 @@ async function skillFindings(
       continue;
     }
     if (policy.kind === "declared") keptLists.push(stepId);
-    // The run's server offers every name of the step's list that it serves, whatever the name (a
-    // built-in kind's name too), and a kept list then cuts the offer; a built-in kind itself comes
-    // from the delivery, as in production.
-    const declaration = findStepToolDeclaration(flow, stepId);
-    const listed = declaration.kind === "declared" ? declaration.tools.filter(served) : [];
+    // Every name of a kept list that the run's server serves is on the server, whatever the name (a
+    // built-in kind's name too); a built-in kind itself comes from the delivery, as in production.
+    // The names come from the policy the bridge applies, never from a second reading of the flow:
+    // steps that share an id would read other names there. With no kept list nothing is cut.
+    const listed = policy.kind === "declared" ? policy.tools.filter(served) : [];
     for (const { provider, way } of WAYS) {
       captured = undefined;
       const injectedSkills = await setting.injected();
@@ -1181,6 +1181,17 @@ const insideOptionalSteps = () => flowOf(SKILL_STEP_LISTS.map(([id, tools]) => a
  * agent declares serves a tool of that name, so the name selects two tools and the offer filter removes both.
  */
 const collisionStep = () => flowOf([asOptionalStep(modelStep("collision", ["container_skills"]))]);
+/** A nested flow that holds one model step, as a FlowNode of the parent flow. */
+const partOf = (id: string, step: Record<string, unknown>) => ({ component_type: "FlowNode", id, name: id, subflow: { ...flowOf([step]), id: `${id}-flow` } });
+/**
+ * The same cancelled skill where two model steps of separate nested flows share one id: the optional one keeps
+ * `container_skills`; the other lists `web_search`, which the bridge does not read.
+ */
+const sharedIdCollision = () =>
+  flowOf([
+    partOf("optional-part", asOptionalStep(modelStep("collision", ["container_skills"]))),
+    partOf("plain-part", modelStep("collision", ["web_search"])),
+  ]);
 
 describe("made-up agents: a declaration that keeps the setting passes, one that cancels it fails", () => {
   // red-first-pin: (a) outside an optional step an assigned skill reaches a model step whatever it lists
@@ -1205,6 +1216,19 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(r.findings).toEqual([
       `${MADE_UP}: ${FLOW_REL} collision: on the provider container way the assigned skill(s) ${SCOPES.map((s) => `assigned-at-${s}`).join(", ")} do not reach the step`,
     ]);
+  }, 60_000);
+
+  // red-first-pin: (a) (c) two model steps that share an id: the list the bridge keeps still cancels the skill and is a finding
+  it("(a) (c) two model steps that share an id: the list the bridge keeps still cancels the skill and is a finding", async () => {
+    const flow = sharedIdCollision();
+    expect(readTrustedOptionalStepToolLimit(JSON.stringify(flow), "collision")).toEqual({ kind: "declared", tools: ["container_skills"] });
+    for (const setting of [ASSIGNED_SETTING, CHOSEN_SETTING]) {
+      const r = await skillFindings(MADE_UP, flow, (t) => t === "container_skills", setting);
+      expect(r.steps).toBe(1);
+      expect(r.findings).toEqual([
+        `${MADE_UP}: ${FLOW_REL} collision: on the provider container way the ${setting.label} skill(s) ${setting.expected.map(slugOf).join(", ")} do not reach the step`,
+      ]);
+    }
   }, 60_000);
 
   it("an assigned context reaches an override slot of one item and an accumulating slot at every scope", async () => {
