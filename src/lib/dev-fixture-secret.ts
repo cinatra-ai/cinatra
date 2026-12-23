@@ -56,6 +56,12 @@ export const DEV_FIXTURE_PASSWORD_ENV = "CINATRA_DEV_FIXTURE_PASSWORD";
 export const MIN_DEV_FIXTURE_PASSWORD_LENGTH = 24;
 
 /**
+ * The one folder of the fixture account's two handoff files, relative to the
+ * instance's working directory, under the local runtime data directory.
+ */
+const DEV_FIXTURE_ACCOUNT_DIR_RELATIVE = path.join("data", "dev-fixture-account");
+
+/**
  * Where this boot writes the fixture account's password, relative to the
  * instance's working directory.
  *
@@ -67,8 +73,7 @@ export const MIN_DEV_FIXTURE_PASSWORD_LENGTH = 24;
  * the log, and on a continuous-integration runner that is the public.
  */
 export const DEV_FIXTURE_PASSWORD_FILE_RELATIVE = path.join(
-  "data",
-  "dev-fixture-account",
+  DEV_FIXTURE_ACCOUNT_DIR_RELATIVE,
   "password",
 );
 
@@ -79,17 +84,19 @@ export function devFixturePasswordFilePath(cwd: string = process.cwd()): string 
 
 /**
  * Where a boot that wires the fixture account writes its IDENTITY (never its
- * password) for the end-to-end UAT suite's Playwright setup, relative to the
- * instance's working directory. The suite's own folder (gitignored `.uat/`)
- * is the core-owned integration harness; its setup reads the file there.
+ * password) for an end-to-end harness, relative to the instance's working
+ * directory. It sits beside the password file, under the local runtime data
+ * directory, and is written at mode 0600.
  */
-export const DEV_UAT_ACTOR_FILE_RELATIVE = path.join(
-  "tests",
-  "e2e",
-  "wp-drupal-uat",
-  ".uat",
-  "dev-actor.json",
+export const DEV_FIXTURE_IDENTITY_FILE_RELATIVE = path.join(
+  DEV_FIXTURE_ACCOUNT_DIR_RELATIVE,
+  "identity.json",
 );
+
+/** The absolute path of that file for a given instance working directory. */
+export function devFixtureIdentityFilePath(cwd: string = process.cwd()): string {
+  return path.join(cwd, DEV_FIXTURE_IDENTITY_FILE_RELATIVE);
+}
 
 /**
  * Write this boot's password where the operator, a harness or the command line

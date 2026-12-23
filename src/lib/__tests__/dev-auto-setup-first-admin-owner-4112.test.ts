@@ -18,7 +18,7 @@
 //
 // SECRET BOUNDARY: assertions read ids, statuses and call counts only.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -250,6 +250,28 @@ describe("the owner of the install-made connections (cinatra#4112)", () => {
     expect(setDevActorForExternalMcp).toHaveBeenCalledTimes(1);
     expect(setDevActorForExternalMcp).toHaveBeenCalledWith(FIXTURE);
     expect(state.adminQueries).toEqual([]);
+  });
+
+  it("the boot writes the fixture identity, and nothing else of the account, to an owner-only file under data/", async () => {
+    const identityFile = path.join(root, "data", "dev-fixture-account", "identity.json");
+    rmSync(path.join(root, "data"), { recursive: true, force: true });
+    state.fixtureUserId = FIXTURE.userId;
+    state.orgByUser[FIXTURE.userId] = FIXTURE.organizationId;
+
+    // An instance reachable from outside refuses the fixture and writes none.
+    state.publicBaseUrl = LANE_ADDRESS;
+    await mod.runDevAutoSetup();
+    expect(existsSync(identityFile)).toBe(false);
+
+    state.publicBaseUrl = null;
+    await mod.runDevAutoSetup();
+    expect(existsSync(identityFile)).toBe(true);
+    expect(statSync(identityFile).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(identityFile, "utf8"))).toEqual({
+      userId: FIXTURE.userId,
+      orgId: FIXTURE.organizationId,
+      email: "cinatra-uat@example.com",
+    });
   });
 
   it("a second boot in the same module pushes the cached fixture owner again before the hook runs", async () => {
