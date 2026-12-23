@@ -228,11 +228,13 @@ describe("specs/app-components.html#Dialog: the inner dialog has 8px corners", (
       expect(radiusPx(renderCornerDialog("rounded-md"), palette)).toBe(paletteRadius[palette] - 2);
     });
   }
-  it("distinguishes the old palette-dependent large radius", () => {
+  it("reads the large step from the one radius base of both retro palettes", () => {
+    // The dark palette declared 0.625rem once, so this step read 10px there.
+    // The retro pack states one base, 0.5rem, in both modes (cinatra#5874).
     const probe = document.createElement("div");
     probe.className = "rounded-lg";
     expect(radiusPx(probe, "cinatra")).toBe(8);
-    expect(radiusPx(probe, "dark")).toBe(10);
+    expect(radiusPx(probe, "dark")).toBe(8);
   });
   it("keeps the portal, focus and close-button interaction", async () => {
     const onOpenChange = vi.fn();

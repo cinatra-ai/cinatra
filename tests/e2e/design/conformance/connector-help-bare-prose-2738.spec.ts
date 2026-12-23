@@ -7,6 +7,11 @@
  */
 import { test, expect } from "@playwright/test";
 import { HARNESS_PATH } from "./contract";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 for (const theme of ["light", "dark"] as const) {
   for (const width of [1280, 390]) {
