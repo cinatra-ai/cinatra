@@ -1230,3 +1230,46 @@ describe("cinatra#5559 - an uploaded agent's write is decided by its installed c
     expect(getAgentPackageMock).toHaveBeenCalledTimes(1);
   });
 });
+
+// cinatra#6285: a JSON document form (`application/<x>+json`) the resolved type
+// declares is written as JSON text; the closed set stays as it is otherwise.
+describe("authorizeToolMaterializeWrite — a declared application/<x>+json type (cinatra#6285)", () => {
+  const JSON_MIME = "application/vnd.fixture.template+json";
+  const WRITE = {
+    orgId: "org-a",
+    templateId: "tpl-1",
+    packageVersion: "1.2.3",
+    extension: EXT,
+    mime: JSON_MIME,
+    content: JSON.stringify({ tasks: [{ id: "t1" }] }),
+  };
+
+  it("admits JSON content of a +json type the target declares", async () => {
+    listArtifactsMock.mockReturnValue([artifactDef([JSON_MIME])]);
+    expect(await authorizeToolMaterializeWrite(WRITE)).toMatchObject({ ok: true });
+  });
+
+  it("refuses content of that type that does not parse as JSON", async () => {
+    listArtifactsMock.mockReturnValue([artifactDef([JSON_MIME])]);
+    const out = await authorizeToolMaterializeWrite({ ...WRITE, content: "tasks: t1" });
+    expect(out).toMatchObject({ ok: false, error: expect.stringContaining("is not JSON") });
+  });
+
+  it("refuses a +json type the target does not declare", async () => {
+    listArtifactsMock.mockReturnValue([artifactDef(["text/markdown"])]);
+    const out = await authorizeToolMaterializeWrite(WRITE);
+    expect(out).toMatchObject({ ok: false, error: expect.stringContaining("does not declare it") });
+  });
+
+  it("refuses a +xml type and a +json type with parameters, even when declared", async () => {
+    const XML_MIME = "application/vnd.fixture.template+xml";
+    listArtifactsMock.mockReturnValue([artifactDef([XML_MIME, `${JSON_MIME}; charset=utf-8`])]);
+    expect(await authorizeToolMaterializeWrite({ ...WRITE, mime: XML_MIME, content: "<a/>" })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("not text-authorable"),
+    });
+    expect(
+      await authorizeToolMaterializeWrite({ ...WRITE, mime: `${JSON_MIME}; charset=utf-8` }),
+    ).toMatchObject({ ok: false, error: expect.stringContaining("not text-authorable") });
+  });
+});
