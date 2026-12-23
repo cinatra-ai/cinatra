@@ -295,3 +295,116 @@ describe("the dark variant reads the mode", () => {
     expect(css).toMatch(/:root\[data-theme="neutral"\]\[data-mode="dark"\],\s*:root:not\(\[data-theme="retro"\]\)\[data-mode="dark"\],\s*:root:not\(\[data-theme="retro"\]\) \[data-mode="dark"\]\s*\{\s*--dc-primary-rgb:/);
   });
 });
+
+describe("the structure of a pack is a token or a rule of the retro stylesheet, never a pack test of the host (cinatra#5875)", () => {
+  const css = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+
+  /** Each rule of a stylesheet: its selector and its declarations, nested rules flattened. */
+  function rulesOf(text: string): { selector: string; body: string }[] {
+    return [...text.matchAll(/([^{};]+)\{([^{}]*)\}/g)].map((m) => ({
+      selector: m[1]!.trim().replace(/\s+/g, " "),
+      body: m[2]!.trim(),
+    }));
+  }
+  const drawsAnything = (body: string) =>
+    body
+      .split(";")
+      .map((line) => line.split(":")[0]!.trim())
+      .filter(Boolean)
+      .some((name) => !name.startsWith("--"));
+
+  it("the host stylesheet and the utilities of the design package name no pack", () => {
+    for (const rel of ["src/app/globals.css", "packages/design/src/utilities.css"]) {
+      const named = rulesOf(css(rel)).filter((rule) => rule.selector.includes("data-theme"));
+      expect(named.map((rule) => rule.selector), `${rel} tests the pack name`).toEqual([]);
+    }
+  });
+
+  it("a rule of the token source or the dashboards that names a pack is a token block: it sets custom properties only", () => {
+    for (const rel of ["packages/design/src/tokens.css", "packages/dashboards/src/components/dashboard-theme.css"]) {
+      const named = rulesOf(css(rel)).filter((rule) => rule.selector.includes("data-theme"));
+      expect(named.length, `${rel} holds its pack blocks`).toBeGreaterThan(0);
+      const drawing = named.filter((rule) => drawsAnything(rule.body)).map((rule) => rule.selector);
+      expect(drawing, `${rel} draws under a pack name`).toEqual([]);
+    }
+  });
+
+  // The structure keys of the design system (cinatra#5875): the token source
+  // declares them per pack and mode, in blocks of their own.
+  const STRUCTURE = {
+    retro: {
+      light: ':root[data-theme="retro"]:not([data-mode="dark"])',
+      dark: ':root[data-theme="retro"][data-mode="dark"]',
+    },
+    neutral: {
+      light: ':root:not([data-theme="retro"]):not([data-mode="dark"])',
+      dark: ':root:not([data-theme="retro"])[data-mode="dark"]',
+    },
+  } as const;
+  const VALUES = {
+    retro: { "--divider-style": "etched", "--table-band": "banded", "--kicker-display": "block" },
+    // The kicker shows in both packs (owner decision of 2026-12-23).
+    neutral: { "--divider-style": "hairline", "--table-band": "flat", "--kicker-display": "block" },
+  } as const;
+  const declarationsOf = (body: string) =>
+    Object.fromEntries(
+      body
+        .split(";")
+        .map((line) => line.split(":").map((part) => part.trim()))
+        .filter(([name, value]) => name?.startsWith("--") && value)
+        .map(([name, value]) => [name, value]),
+    );
+
+  it("the token source declares the structure keys per pack and mode", () => {
+    const rules = rulesOf(css("packages/design/src/tokens.css"));
+    for (const [pack, modes] of Object.entries(STRUCTURE) as [keyof typeof STRUCTURE, Record<string, string>][]) {
+      for (const [mode, first] of Object.entries(modes)) {
+        const blocks = rules.filter((rule) => rule.selector.startsWith(`${first},`) && rule.body.includes("--divider-style"));
+        expect(blocks.length, `one structure block for ${pack} ${mode}`).toBe(1);
+        expect(declarationsOf(blocks[0]!.body), `${pack} ${mode}`).toEqual(VALUES[pack]);
+      }
+    }
+  });
+
+  it("the divider, the table band and the kicker read the keys through a style query", () => {
+    const raw = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const rel of ["src/app/globals.css", "packages/design/src/utilities.css"]) {
+      const text = raw(rel);
+      expect(text, `${rel}: the etched divider reads divider-style`).toMatch(
+        /@container style\(--divider-style: etched\) \{\s*\.divider-etched,\s*\.divider-etched-after::after \{[^}]*--divider-size: 7px;/,
+      );
+      expect(text, `${rel}: the kicker reads kicker-display`).toMatch(
+        /@container style\(--kicker-display: none\) \{\s*\.section-kicker \{\s*display: none;\s*\}/,
+      );
+    }
+    const retro = raw("packages/design/src/retro.css");
+    expect(retro, "the band of the table body reads table-band").toMatch(
+      /@container style\(--table-band: banded\) \{\s*:where\(\[data-theme="retro"\] \[data-slot="table-body"\]\)[^{]*tr:nth-child\(even\) \{/,
+    );
+    // The PACK rule of the retro stylesheet holds no divider value any more.
+    const pack = rulesOf(css("packages/design/src/retro.css")).find((rule) => rule.selector === '[data-theme="retro"]');
+    expect(pack, "the PACK rule of the retro stylesheet").toBeDefined();
+    expect(pack!.body).not.toContain("--divider-");
+  });
+
+  it("the headings and the sidebar brand read the heading role of the pack", () => {
+    const LIGHT = ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
+    const rules = rulesOf(css("packages/design/src/retro.css"));
+    for (const target of ["h3", ".sidebar-brand"]) {
+      const rule = rules.find((r) => r.selector.endsWith(`${LIGHT} ${target}`));
+      expect(rule, target).toBeDefined();
+      expect(rule!.body, target).toContain("font-family: var(--font-display);");
+    }
+  });
+
+  it("the retro typography of light mode keeps its mode scope in the retro stylesheet", () => {
+    // The heading face and the sidebar brand held in light mode only in the
+    // host; the HOST rules of the retro stylesheet keep that scope.
+    const LIGHT = ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
+    const selectors = rulesOf(css("packages/design/src/retro.css")).map((rule) => rule.selector);
+    for (const target of ["h2", "h3", ".sidebar-brand"]) {
+      const part = `${LIGHT} ${target}`;
+      expect(selectors.some((selector) => selector === part || selector.endsWith(`, ${part}`) || selector.includes(`${part},`)), part).toBe(true);
+    }
+  });
+});

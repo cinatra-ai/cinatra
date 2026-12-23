@@ -56,6 +56,11 @@ import {
   SEEDED_GRID_CARDS,
   SEEDED_SKILL_LOGO_DATA_URI,
 } from "../../../src/app/design-fixtures/conformance/seed-data";
+import { openInPack } from "./pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 /** The seeded card whose package basename derives the given mapped slug. */
 function seedByBasename(basename: string) {
