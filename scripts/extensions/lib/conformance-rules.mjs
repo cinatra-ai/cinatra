@@ -478,6 +478,26 @@ export const CONNECTOR_ARTIFACT_BORDER_FLOOR = Object.freeze({
     "border.connector-creates-artifact — removed by cinatra#3821's follow-up (@cinatra-ai/host:email-routing)",
 });
 
+/** The host capability that hands a connector the objects provider (cinatra#4529). */
+export const OBJECTS_INTEGRATION_ROAD = "@cinatra-ai/host:objects-integration";
+
+/** The method of the objects provider that writes an object row. `registerObjectType` and `registerSyncAdapter` write none. */
+export const OBJECTS_PROVIDER_WRITE_METHOD = "saveObject";
+
+/**
+ * The recorded object writes of connectors (cinatra#4529): `"<packageName>:<posix-relative-path>"`
+ * to the number of `saveObject` uses the file has today. The list ONLY SHRINKS:
+ * a use above the recorded number fails, a write in any other file fails, and a
+ * number above the live one is stale (a note in the single-package run, a
+ * failure in the fleet reading), as for CONNECTOR_ARTIFACT_BORDER_FLOOR.
+ *
+ * The one entry writes POINTERS to records of an outside system (the record's
+ * type, its external id and its name), not authored content.
+ */
+export const CONNECTOR_OBJECT_WRITE_FLOOR = Object.freeze({
+  "@cinatra-ai/crm-connector:src/integration/pointer-writer-core.ts": 1,
+});
+
 /**
  * The floor of the KNOWN OLDER FINDINGS of connectors (cinatra#3867): a
  * connector file whose finding under the node:fs ban or the process.env ban
@@ -708,6 +728,9 @@ export const RULE_DAYS = Object.freeze({
   ],
   "2026-12-21": [
     "border.connector-requests-artifact-writing-port",
+  ],
+  "2026-12-23": [
+    "border.connector-writes-object",
   ],
 });
 
@@ -1549,6 +1572,86 @@ function parseCodeFile(ts, rel, text, label) {
     throw new ScannerError(`${label} does not parse (${ts.flattenDiagnosticMessageText(d.messageText, " ")} at ${line + 1}:${character + 1}); the check fails closed`);
   }
   return sf;
+}
+
+const OBJECTS_PROVIDER_NAMES =
+  /(?<![A-Za-z0-9_\-:/@])@cinatra-ai\/host:objects-integration(?![A-Za-z0-9_\-:/@])|\.objectsIntegration\b|\b(?:ObjectsProvider|getObjectsProvider|requireObjectsProvider|getObjectsProviderOrNull)\b/;
+
+/** Whether comment-stripped source text names the objects provider: the capability id, its SDK constant, or the SDK's own type and resolvers. */
+export function namesObjectsProvider(text) {
+  return OBJECTS_PROVIDER_NAMES.test(text);
+}
+
+/**
+ * The lines on which the code file `rel` takes `saveObject` off a value: a
+ * member access (`provider.saveObject`, `provider?.saveObject`,
+ * `provider["saveObject"]`), called or not, and a destructured `saveObject`.
+ *
+ * Two uses are the connector's own method of that name, not the provider's: one
+ * on `this` or `super`, and a call whose request is an object literal (in place,
+ * or a `const` of the same file) without `typeHint`, which the provider's
+ * request always carries.
+ */
+export function objectWriteLines(rel, text, label = rel) {
+  // The parser is loaded only for a file that spells the method.
+  if (!text.includes(OBJECTS_PROVIDER_WRITE_METHOD)) return [];
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, label);
+  const unwrap = (node) => {
+    let n = node;
+    while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
+    return n;
+  };
+  const nameOf = (n) => (n && (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) ? n.text : null);
+  // Scope node -> name -> the value of a `const`, else null.
+  const declared = new Map();
+  const collect = (node) => {
+    if ((ts.isVariableDeclaration(node) || ts.isParameter(node)) && ts.isIdentifier(node.name)) {
+      const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
+      let scope = ts.isParameter(node) ? node.parent : node.parent.parent;
+      if (ts.isVariableStatement(scope)) scope = scope.parent;
+      if (!declared.has(scope)) declared.set(scope, new Map());
+      declared.get(scope).set(node.name.text, isConst ? unwrap(node.initializer) : null);
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(sf);
+  const carriesNoTypeHint = (arg) => {
+    let value = unwrap(arg);
+    if (value && ts.isIdentifier(value)) {
+      const { text: name } = value;
+      let scope = value.parent;
+      while (scope && !declared.get(scope)?.has(name)) scope = scope.parent;
+      value = scope ? declared.get(scope).get(name) : null;
+    }
+    if (!value || !ts.isObjectLiteralExpression(value)) return false;
+    return value.properties.every((p) => {
+      const name = nameOf(p.name);
+      return name !== null && name !== "typeHint";
+    });
+  };
+  const lines = [];
+  const add = (node) => lines.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1);
+  const visit = (node) => {
+    const member = ts.isPropertyAccessExpression(node)
+      ? node.name
+      : ts.isElementAccessExpression(node)
+        ? unwrap(node.argumentExpression)
+        : null;
+    if (member && (ts.isPropertyAccessExpression(node) || ts.isStringLiteralLike(member)) && member.text === OBJECTS_PROVIDER_WRITE_METHOD) {
+      const receiver = unwrap(node.expression);
+      const own = receiver.kind === ts.SyntaxKind.ThisKeyword || receiver.kind === ts.SyntaxKind.SuperKeyword;
+      let outer = node;
+      while (ts.isParenthesizedExpression(outer.parent) || ts.isNonNullExpression(outer.parent)) outer = outer.parent;
+      const call = ts.isCallExpression(outer.parent) && outer.parent.expression === outer ? outer.parent : null;
+      if (!own && !(call && carriesNoTypeHint(call.arguments[0]))) add(member);
+    } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && nameOf(node.propertyName ?? node.name) === OBJECTS_PROVIDER_WRITE_METHOD) {
+      add(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return lines;
 }
 
 /**
