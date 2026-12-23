@@ -6,8 +6,8 @@
  *     meta row, never a Badge/pill — the pinned drawing (§IV L481/L631) shows
  *     an icon + text identical in anatomy to "Updated N ago", no chrome.
  *  2. The rating stars use the dedicated `text-rating-star` /
- *     `text-rating-star-muted` tokens (`#f5a623` / `#d0cbbd`, spec §IV L477),
- *     not the semantic ink/muted tokens (which read as plain grey).
+ *     `text-rating-star-muted` tokens (spec §IV L477), not the semantic
+ *     ink/muted tokens. The pack sets their colour.
  *
  * `packages/extensions` vitest runs with `environment: "node"` (see
  * vitest.config.ts) — `renderToStaticMarkup` (react-dom/server) needs no DOM,

@@ -69,12 +69,12 @@ export function installCountLabel(count: number | null): string | null {
 
 /**
  * Stars + numeric average + (count) — the LEFT meta column's rating row (spec
- * §IV L477: filled `#f5a623` amber / empty `#d0cbbd` warm-grey). Stars fill to
- * the rounded average, using the named `text-rating-star` /
- * `text-rating-star-muted` tokens (globals.css `@theme inline`, cinatra#1003)
- * — the SAME dedicated rating-colour tokens the §V detail-modal review stars
- * already use (marketplace-detail-modal.tsx), not the semantic ink/muted
- * tokens (which read as plain grey, not the spec's amber rating colour).
+ * §IV L477: a filled star and an empty star). Stars fill to the rounded
+ * average, using the named `text-rating-star` / `text-rating-star-muted`
+ * tokens (globals.css `@theme inline`, cinatra#1003): the SAME dedicated
+ * rating-colour tokens the §V detail-modal review stars already use
+ * (marketplace-detail-modal.tsx). The pack sets their colour; the default
+ * pack draws the filled star in the foreground ink, with no gold or amber.
  */
 function RatingRow({
   rating,
