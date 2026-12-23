@@ -7,5 +7,4 @@ export * from "./generation";
 export { createBlogContentModule } from "./integration/module";
 export { registerBlogContentPrimitives } from "./mcp/registry";
 export { createBlogContentPrimitiveHandlers } from "./mcp/handlers";
-export type { DeterministicBlogContentClient } from "./mcp/client/deterministic-client";
 export type { BlogContentUseCases } from "./application/use-cases";
