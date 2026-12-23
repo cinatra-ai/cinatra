@@ -68,13 +68,16 @@ describe("ExtensionCard listing banner (§IV, shell mode, variant=listing)", () 
     expect(html).toContain('data-slot="extension-card-banner"');
     expect(html).toContain("min-h-[88px]");
     expect(html).not.toContain("min-h-[96px]");
-    // Square icon tile (46×46, 11px radius), NOT the round 42px running-agent pill.
+    // Square icon tile (46×46), NOT the round 42px running-agent pill. The
+    // file holds the neutral corner (`rounded-xl`); retro.css gives the retro
+    // pack its 11px corner (cinatra#6724).
     expect(html).toContain('data-slot="extension-card-icon"');
     expect(html).toContain("h-[46px]");
     expect(html).toContain("w-[46px]");
-    expect(html).toContain("rounded-[11px]");
-    // Name lives inside the banner (Archivo italic-800, listing-title token =
-    // 18px), clamped at 2 lines (0.5.0: was 3; the byline takes the 3rd line).
+    expect(html).toContain("rounded-xl");
+    expect(html).not.toContain("rounded-[11px]");
+    // Name lives inside the banner (listing-title token = 18px; sans 500 in
+    // the default pack, Archivo italic-800 from retro.css under retro), clamped at 2 lines (0.5.0: was 3; the byline takes the 3rd line).
     expect(html).toContain('data-slot="extension-card-name"');
     expect(html).toContain("Research Assistant");
     expect(html).toContain("line-clamp-2");

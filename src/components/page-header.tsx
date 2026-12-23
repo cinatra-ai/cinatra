@@ -88,7 +88,11 @@ interface PageHeaderProps {
  * one-line token edit in `@cinatra-ai/design/tokens.css`.
  */
 export const pageTitleVariants = cva(
-  "font-display italic font-extrabold text-balance",
+  // The default pack draws the title of the neutral app drawing: the
+  // sans face, upright, weight 600, no tracking. The retro pack draws the
+  // display face, italic 800, with the tight title tracking: retro.css holds
+  // that rule on the `page-title` slot (decision B, cinatra#6724).
+  "font-sans font-semibold tracking-normal text-balance",
   {
     variants: {
       size: {
@@ -144,6 +148,7 @@ export function PageHeader({
             </p>
           )}
           <h1
+            data-slot="page-title"
             className={cn(
               pageTitleVariants({ size }),
               size === "lg" && !label && !centered && "-mt-2",

@@ -2488,3 +2488,36 @@
 [data-theme="retro"] [data-slot="badge"][data-variant="secondary"][class~="border-transparent"] {
   border-color: var(--line);
 }
+
+/* Page title: the retro h1 is the display face, italic 800, with the tight
+   title tracking. The PageHeader file draws the title of the default pack
+   (sans 600, upright, no tracking). cinatra#6724. */
+[data-theme="retro"] [data-slot="page-title"] {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 800;
+  letter-spacing: var(--title-tracking-tight);
+}
+
+/* Extension listing card: the retro name is the display face, italic 800, and
+   the retro icon tile has an 11px corner. The ExtensionCard file draws the
+   neutral name (sans 500, upright) and the `rounded-xl` tile. The accent
+   tokens of each pack give the colour of the banner. cinatra#6724. */
+[data-theme="retro"] [data-slot="extension-card-name"] {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 800;
+}
+
+[data-theme="retro"] [data-slot="extension-card-icon"] {
+  border-radius: 11px;
+}
+
+/* Extension listing card frame: the retro frame is the line border on the
+   surface ground, with no shadow. The ExtensionCard file draws the neutral
+   frame (the surface-strong ground, no border, the card shadow). */
+[data-theme="retro"] [data-slot="extension-card"][data-variant="listing"] {
+  border: 1px solid var(--line);
+  background-color: var(--surface);
+  box-shadow: none;
+}
