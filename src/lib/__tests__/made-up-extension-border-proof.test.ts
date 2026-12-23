@@ -305,7 +305,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
 import { readFileSync, readdirSync } from "node:fs";
-import { createHash, createHmac, createPrivateKey, sign as cryptoSign } from "node:crypto";
+import { createHash, createPrivateKey, sign as cryptoSign } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1368,6 +1368,7 @@ import { setMcpPublicBaseUrl } from "../../../packages/mcp-server/src/llm-creden
 import { issueAgentRunMcpActorToken, verifyAgentRunMcpActorToken } from "@/lib/agent-run-mcp-actor-token";
 
 // The step screens of a made-up agent (cinatra#5576).
+import { createHmac } from "node:crypto";
 import { readA2UiFrame, type A2UiMessage } from "@cinatra-ai/agent-ui-protocol";
 import { readA2UiSurface } from "@cinatra-ai/agent-ui-protocol/surface-reader";
 import { bindArtifactReviewGateSeam } from "../../../packages/agents/src/artifact-review-gate-seam";
