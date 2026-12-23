@@ -103,6 +103,7 @@ import { AGENT_TEMPLATE_TYPE_ID } from "../agent-builder-ids";
 // at insert time. Project-context propagation re-establishes the frame in the run-worker
 // entry for every artifact/object write.
 import { markUsesPublishReleaseItself, mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import { starterRunCeiling, oboCeilingStartFailure } from "../agent-run-serde";
 import {
   validateOasAgentJson,
   type ReviewFinding,
@@ -1120,10 +1121,12 @@ async function handleAgentBuilderRun(
     // frame creates and enqueues in one act, as before. The launch origin is
     // SERVER-DERIVED from this frame, never from the primitive's input.
     const { runStartedByFromFrame } = await import("../agent-run-serde");
+    const starterRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
     const launched = await createAgentRunForLaunchFrame({
       frame: request.actor,
       create: {
-        id: runId, startedByRunId: runStartedByFromFrame(mcpRequestContextStorage.getStore()),
+        // A run started by another run is never wider than that run (see starterRunCeiling).
+        id: runId, startedByRunId: starterRunId, parentOboCeiling: await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling),
         templateId: resolvedTemplateId,
         versionId: latestVersionId,
         inputParams: inputParamsParsed,
@@ -1157,7 +1160,7 @@ async function handleAgentBuilderRun(
 
     return { runId: run.id, status: launched.status, message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) };
   } catch (err) {
-    const failure = startFailureAnswer(err, identifierForError);
+    const failure = oboCeilingStartFailure(err) ?? startFailureAnswer(err, identifierForError);
     return startFlow.refuse(failure).catch(() => failure);
   }
 }
