@@ -608,7 +608,7 @@ import {
 // cinatra#5649: the form of a gate as catalogue fields, decided beside the
 // generic schema form's own reading of the gate.
 import { pausedStepSchema, readSchemaFieldGateForm } from "./hitl-gate-submit";
-import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, readPausedStepDrawingHintFrom, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
+import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, readPausedStepDrawingHintFrom, HOST_TRANSPORT_KEYS, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
 // chunks to one output path (the same collision as #1507 and invoker-deps-lazy.ts).
@@ -3441,10 +3441,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // disable or shadow. A gate that genuinely declares one of those names as a
     // render input now reaches its renderer, which is the correct behaviour for
     // an extension-owned key the host has no opinion about.
-    const RESERVED_ENRICHED_KEYS = new Set(["output", "stepNumber"]);
     const stripReserved = (o: Record<string, unknown>): Record<string, unknown> =>
       Object.fromEntries(
-        Object.entries(o).filter(([k]) => !RESERVED_ENRICHED_KEYS.has(k)),
+        Object.entries(o).filter(([k]) => !HOST_TRANSPORT_KEYS.includes(k)),
       );
     const gateInputValues = stripReserved(interruptPayload);
     const spreadSafe =

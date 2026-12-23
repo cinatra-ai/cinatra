@@ -172,8 +172,11 @@ function bindPolicy(policy: unknown): void {
   storeMock.readRunPauseSteps.mockResolvedValue({ approvalPolicy: structuredClone(policy) });
 }
 
-/** Pause the run at the gate with its message (the gate's inputs as JSON); return the adapter arguments. */
-async function pauseAt(policy: unknown, message: Record<string, unknown>) {
+/**
+ * Pause the run at the gate with its message (the gate's inputs as JSON; null:
+ * an empty history) and its pendingApproval; return the adapter arguments.
+ */
+async function pauseAt(policy: unknown, message: Record<string, unknown> | null, pendingApproval?: Record<string, unknown>) {
   vi.clearAllMocks();
   enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
   bindPolicy(policy);
@@ -182,7 +185,8 @@ async function pauseAt(policy: unknown, message: Record<string, unknown>) {
     id: "task-h-1",
     contextId: "ctx-h-1",
     status: { state: "input-required", message: { parts: [] } },
-    history: [{ role: "agent", parts: [{ kind: "text", text: JSON.stringify(message) }] }],
+    ...(pendingApproval ? { metadata: { pendingApproval } } : {}),
+    history: message === null ? [] : [{ role: "agent", parts: [{ kind: "text", text: JSON.stringify(message) }] }],
   };
   await handleWayflowTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task });
   expect(onInterruptSpy).toHaveBeenCalledTimes(1);
@@ -252,6 +256,26 @@ describe("cinatra#5971 — a step's drawing hint is read only from its declared 
     expect(pause.schema[HINT_KEY]).toBeNull();
   });
 
+  // red-first-pin: with an empty history the declared input is read from the gate's pendingApproval
+  it("with an empty history the declared input is read from the gate's pendingApproval", async () => {
+    const policy = await compiledPolicy(
+      flow("plinth-flow", "ask_gate", { ask_gate: gate("ask_gate", ["plinths"], { drawingHintFrom: "plinths" }) }),
+    );
+    const pause = await pauseAt(policy, null, { plinths: cards("Plinth pending"), presentation: cards("Not a card") });
+    expect(pause.schema[HINT_KEY]).toEqual(cards("Plinth pending"));
+  });
+
+  // red-first-pin: the gate's message wins over its pendingApproval when both carry the declared input
+  it("the gate's message wins over its pendingApproval when both carry the declared input", async () => {
+    const policy = await compiledPolicy(
+      flow("plinth-flow", "ask_gate", { ask_gate: gate("ask_gate", ["plinths"], { drawingHintFrom: "plinths" }) }),
+    );
+    const both = await pauseAt(policy, { plinths: cards("Plinth message") }, { plinths: cards("Plinth pending") });
+    expect(both.schema[HINT_KEY]).toEqual(cards("Plinth message"));
+    const pendingOnly = await pauseAt(policy, { note: "no plinths here" }, { plinths: cards("Plinth pending") });
+    expect(pendingOnly.schema[HINT_KEY]).toEqual(cards("Plinth pending"));
+  });
+
   it("a gate without the declaration compiles as before: no place on its step", async () => {
     const policy = await compiledPolicy(flow("plinth-flow", "ask_gate", { ask_gate: gate("ask_gate", ["plinths"]) }));
     const step = policy.steps.find((s) => s.nodeType === "input_message");
@@ -277,6 +301,16 @@ describe("cinatra#5971 — every other declaration of the place is a compile err
         flow("plinth-flow", "ask_gate", { ask_gate: gate("ask_gate", ["plinths"], { drawingHintFrom: from }) }),
       );
       expect(error).toContain(`INVALID_DRAWING_HINT_DECLARATION: InputMessageNode ${at} is not a non-empty text`);
+    }
+  });
+
+  // red-first-expect: expected true to be false
+  it("refuses a place named like a key the host strips from the gate's inputs", async () => {
+    for (const from of ["output", "stepNumber"]) {
+      const error = await refusal(
+        flow("plinth-flow", "ask_gate", { ask_gate: gate("ask_gate", [from], { drawingHintFrom: from }) }),
+      );
+      expect(error).toContain(`INVALID_DRAWING_HINT_DECLARATION: InputMessageNode ${at} names "${from}", a key the host sets itself`);
     }
   });
 

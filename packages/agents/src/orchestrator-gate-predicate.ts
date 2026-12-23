@@ -223,6 +223,14 @@ export function readPausedStepChoice(
   return storedChoice.success ? { declaration: storedChoice.data, gateNode: step.choiceGateNode } : undefined;
 }
 
+/**
+ * The keys the host sets itself on a pause's values. It strips them from every
+ * value a gate's pendingApproval carries (execution.ts), so an input of such a
+ * name does not reach the host on that road, and the compiler refuses one as the
+ * declared place of a drawing hint (cinatra#5971).
+ */
+export const HOST_TRANSPORT_KEYS: readonly string[] = ["output", "stepNumber"];
+
 // cinatra#5971: `metadata.cinatra.drawingHintFrom` on a root InputMessageNode
 // gate is the declared place of the step's drawing hint: it names one of the
 // gate's own declared inputs (its title), and the value of that input in the

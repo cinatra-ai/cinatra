@@ -75,7 +75,7 @@ import {
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
-import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, stepFiresRendererGate, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
+import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, HOST_TRANSPORT_KEYS, stepFiresRendererGate, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
 import {
   PUBLISH_ROW_COLUMNS_MAX,
   PUBLISH_ROW_FIELD_MAX,
@@ -2448,6 +2448,8 @@ export async function compileOasAgentJson(opts: {
   // the root flow's own steps can declare it (a gate elsewhere is no step the
   // host reads it from); it names one of the gate's own declared inputs, whose
   // value reaches the host only in the gate's own message (surfaceGateInputs).
+  // An input named like a key the host sets itself (HOST_TRANSPORT_KEYS) is
+  // stripped from the gate's values, so it is no place for a hint either.
   // Any other declaration is a compile error, so it is never silently unread.
   const drawingHintFromByNode = new Map<string, string>();
   {
@@ -2472,6 +2474,10 @@ export async function compileOasAgentJson(opts: {
       const titles = Array.isArray(inputs) ? inputs.map((i) => (i as { title?: unknown } | null)?.title) : [];
       if (!titles.includes(from)) {
         refused = `${where} names no declared input of this step: ${JSON.stringify(from)}`;
+        return;
+      }
+      if (HOST_TRANSPORT_KEYS.includes(from)) {
+        refused = `${where} names ${JSON.stringify(from)}, a key the host sets itself and strips from the gate's inputs; rename the input`;
         return;
       }
       if ((cinatra as { surfaceGateInputs?: unknown }).surfaceGateInputs !== true) {
