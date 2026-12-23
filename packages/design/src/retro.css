@@ -7,9 +7,10 @@
  * Five kinds of rules:
  *
  * The PACK rule sets values on the retro root and draws nothing. It holds
- * custom properties that the theme reads: the radius scale of the retro pack
- * and the three divider values (`--divider-size`, `--divider-ground`,
- * `--divider-image`).
+ * custom properties that the theme reads: the radius scale of the retro pack.
+ * The structure of the pack (the etched divider, the banded table, the
+ * kicker) is a key of the token source (`--divider-style`, `--table-band`,
+ * `--kicker-display`, cinatra#5875) that a style query reads.
  * It is the one rule that names no slot.
  *
  * A REMAP rule gives the retro value of one stock class. It matches the slot
@@ -60,19 +61,6 @@
      theme gives the stock shadcn scale. */
   [data-theme="retro"] {
     --retro-radius-scale: 1;
-    /* The divider of the retro pack (`divider-style: etched`, cinatra#5875):
-       two 1px lines of the section ink with a 5px gap, 7px high, on no
-       ground. `.divider-etched` reads the three values; without them it
-       draws the stock hairline. */
-    --divider-size: 7px;
-    --divider-ground: transparent;
-    --divider-image: linear-gradient(to bottom,
-      var(--line-strong) 0,
-      var(--line-strong) 1px,
-      transparent 1px,
-      transparent 6px,
-      var(--line-strong) 6px,
-      var(--line-strong) 7px);
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
      wide tracking. A class that a call site sets wins against each value. */
@@ -806,15 +794,20 @@
   /* The rows of the header hold the strong line. The even rows of the body
      hold the flat band: one step off the page, in each mode. Each rule ends
      at the rows, as the stock class of its slot does, and has the
-     specificity of the retro class that it replaces. */
+     specificity of the retro class that it replaces. The band reads the
+     structure key of the token source (`--table-band: banded`, cinatra#5875)
+     through a style query; the default pack holds `flat` and draws the stock
+     body with no band. */
   :where([data-theme="retro"] [data-slot="table-header"]).\[\&_tr\]\:border-b tr {
     border-color: var(--line-strong);
   }
-  :where([data-theme="retro"] [data-slot="table-body"]).\[\&_tr\:last-child\]\:border-0 tr:nth-child(even) {
-    background-color: var(--surface-muted);
-  }
-  :where([data-theme="retro"] [data-slot="table-body"]).\[\&_tr\:last-child\]\:border-0:is(.dark *, [data-mode="dark"] *) tr:nth-child(even) {
-    background-color: var(--surface);
+  @container style(--table-band: banded) {
+    :where([data-theme="retro"] [data-slot="table-body"]).\[\&_tr\:last-child\]\:border-0 tr:nth-child(even) {
+      background-color: var(--surface-muted);
+    }
+    :where([data-theme="retro"] [data-slot="table-body"]).\[\&_tr\:last-child\]\:border-0:is(.dark *, [data-mode="dark"] *) tr:nth-child(even) {
+      background-color: var(--surface);
+    }
   }
 
   /* Label. The retro label is one type step smaller and semibold. Call sites
@@ -2348,10 +2341,12 @@
 
 /* Heading face, light mode. h1 is not in the list: the h1 class of the page
    header holds the page title type (Archivo italic 800 28px), and this rule
-   would win against it. h2 and h3 take Archivo from this rule. */
+   would win against it. h2 and h3 take the heading role of the pack
+   (`font-heading`, Archivo: `--font-display`, which reads the face that
+   fonts.css sets per pack, cinatra#5875). */
 :is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h2,
 :is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h3 {
-  font-family: var(--font-archivo), var(--font-geist), ui-sans-serif, sans-serif;
+  font-family: var(--font-display);
 }
 
 /* Outline button (a button or an asChild link), light mode: a white ground
@@ -2382,9 +2377,10 @@
   color: var(--logo-color);
 }
 
-/* Sidebar brand wordmark, light mode. */
+/* Sidebar brand wordmark, light mode: the heading role of the pack
+   (`--font-display`, cinatra#5875). */
 :is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .sidebar-brand {
-  font-family: var(--font-archivo), sans-serif;
+  font-family: var(--font-display);
   font-weight: 600;
   font-size: 20px;
   letter-spacing: -0.02em;

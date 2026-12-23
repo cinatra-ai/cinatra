@@ -329,15 +329,72 @@ describe("the structure of a pack is a token or a rule of the retro stylesheet, 
     }
   });
 
-  it("the divider keys are a value of the pack, on both modes: the PACK rule of the retro stylesheet names no mode", () => {
-    // `divider-style: etched` in the retro pack; the default pack reads the
-    // stock hairline from the fallbacks of the divider rule.
+  // The structure keys of the design system (cinatra#5875): the token source
+  // declares them per pack and mode, in blocks of their own.
+  const STRUCTURE = {
+    retro: {
+      light: ':root[data-theme="retro"]:not([data-mode="dark"])',
+      dark: ':root[data-theme="retro"][data-mode="dark"]',
+    },
+    neutral: {
+      light: ':root:not([data-theme="retro"]):not([data-mode="dark"])',
+      dark: ':root:not([data-theme="retro"])[data-mode="dark"]',
+    },
+  } as const;
+  const VALUES = {
+    retro: { "--divider-style": "etched", "--table-band": "banded", "--kicker-display": "block" },
+    // The kicker shows in both packs (owner decision of 2026-12-23).
+    neutral: { "--divider-style": "hairline", "--table-band": "flat", "--kicker-display": "block" },
+  } as const;
+  const declarationsOf = (body: string) =>
+    Object.fromEntries(
+      body
+        .split(";")
+        .map((line) => line.split(":").map((part) => part.trim()))
+        .filter(([name, value]) => name?.startsWith("--") && value)
+        .map(([name, value]) => [name, value]),
+    );
+
+  it("the token source declares the structure keys per pack and mode", () => {
+    const rules = rulesOf(css("packages/design/src/tokens.css"));
+    for (const [pack, modes] of Object.entries(STRUCTURE) as [keyof typeof STRUCTURE, Record<string, string>][]) {
+      for (const [mode, first] of Object.entries(modes)) {
+        const blocks = rules.filter((rule) => rule.selector.startsWith(`${first},`) && rule.body.includes("--divider-style"));
+        expect(blocks.length, `one structure block for ${pack} ${mode}`).toBe(1);
+        expect(declarationsOf(blocks[0]!.body), `${pack} ${mode}`).toEqual(VALUES[pack]);
+      }
+    }
+  });
+
+  it("the divider, the table band and the kicker read the keys through a style query", () => {
+    const raw = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const rel of ["src/app/globals.css", "packages/design/src/utilities.css"]) {
+      const text = raw(rel);
+      expect(text, `${rel}: the etched divider reads divider-style`).toMatch(
+        /@container style\(--divider-style: etched\) \{\s*\.divider-etched,\s*\.divider-etched-after::after \{[^}]*--divider-size: 7px;/,
+      );
+      expect(text, `${rel}: the kicker reads kicker-display`).toMatch(
+        /@container style\(--kicker-display: none\) \{\s*\.section-kicker \{\s*display: none;\s*\}/,
+      );
+    }
+    const retro = raw("packages/design/src/retro.css");
+    expect(retro, "the band of the table body reads table-band").toMatch(
+      /@container style\(--table-band: banded\) \{\s*:where\(\[data-theme="retro"\] \[data-slot="table-body"\]\)[^{]*tr:nth-child\(even\) \{/,
+    );
+    // The PACK rule of the retro stylesheet holds no divider value any more.
     const pack = rulesOf(css("packages/design/src/retro.css")).find((rule) => rule.selector === '[data-theme="retro"]');
     expect(pack, "the PACK rule of the retro stylesheet").toBeDefined();
-    for (const key of ["--divider-size", "--divider-ground", "--divider-image"]) {
-      expect(pack!.body, `the retro pack sets ${key}`).toContain(`${key}:`);
+    expect(pack!.body).not.toContain("--divider-");
+  });
+
+  it("the headings and the sidebar brand read the heading role of the pack", () => {
+    const LIGHT = ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
+    const rules = rulesOf(css("packages/design/src/retro.css"));
+    for (const target of ["h3", ".sidebar-brand"]) {
+      const rule = rules.find((r) => r.selector.endsWith(`${LIGHT} ${target}`));
+      expect(rule, target).toBeDefined();
+      expect(rule!.body, target).toContain("font-family: var(--font-display);");
     }
-    expect(pack!.selector).not.toContain("data-mode");
   });
 
   it("the retro typography of light mode keeps its mode scope in the retro stylesheet", () => {

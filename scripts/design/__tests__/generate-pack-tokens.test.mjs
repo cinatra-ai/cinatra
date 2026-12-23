@@ -11,13 +11,16 @@ import { describe, expect, it } from "vitest";
 
 import {
   BLOCKS,
+  FONTS_REL,
   MAP_REL,
   TOKENS_REL,
   beginMarker,
   conformance,
   endMarker,
+  fontConformance,
   readInputs,
   run,
+  structureConformance,
   writeRegions,
 } from "../generate-pack-tokens.mjs";
 
@@ -138,5 +141,33 @@ describe("the hand-written retro blocks are checked against the input too", () =
 
   it("knows the first selector of every pack block", () => {
     expect(Object.keys(BLOCKS).sort()).toEqual(["retro", "shadcn-neutral"]);
+  });
+});
+
+describe("the structure keys and the font roles are checked against the input (cinatra#5875)", () => {
+  it("the working tree is konform", () => {
+    const { css, inputs } = tree();
+    expect(structureConformance(css, inputs)).toEqual([]);
+    expect(fontConformance(read(FONTS_REL), inputs)).toEqual([]);
+  });
+
+  it("a structure keyword that differs from the design system is a finding", () => {
+    const { css, inputs } = tree();
+    const edited = css.replace("  --table-band: flat;\n", "  --table-band: banded;\n");
+    expect(edited).not.toBe(css);
+    expect(structureConformance(edited, inputs).some((line) => line.startsWith("shadcn-neutral light --table-band:"))).toBe(true);
+  });
+
+  it("the section kicker shows in both packs (owner decision of 2026-12-23)", () => {
+    const { inputs } = tree();
+    for (const pack of ["retro", "shadcn-neutral"]) {
+      for (const mode of ["light", "dark"]) expect(inputs[pack][mode]["kicker-display"], `${pack} ${mode}`).toBe("block");
+    }
+  });
+
+  it("a face that is not the design system's first family is a finding", () => {
+    const { inputs } = tree();
+    const edited = read(FONTS_REL).replace("--font-pack-display: var(--font-archivo);", "--font-pack-display: var(--font-inter);");
+    expect(fontConformance(edited, inputs).some((line) => line.startsWith("retro light --font-pack-display (font-heading):"))).toBe(true);
   });
 });

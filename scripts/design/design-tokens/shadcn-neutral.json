@@ -5,7 +5,7 @@
     "pack": "shadcn-neutral",
     "contract": "tier-1/1.0.0-draft",
     "version": "0.3.0",
-    "sourceCommit": "141c8984"
+    "sourceCommit": "3239d4fa"
   },
   "light": {
     "background": "oklch(1 0 0)",
@@ -99,7 +99,7 @@
     "tint-artifact-fg": "oklch(0.556 0 0)",
     "divider-style": "hairline",
     "table-band": "flat",
-    "kicker-display": "none",
+    "kicker-display": "block",
     "font-heading": "\"Geist\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", sans-serif",
     "font-text": "\"Geist\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", sans-serif",
     "font-mono": "\"Geist Mono\", ui-monospace, \"SFMono-Regular\", Menlo, monospace"
@@ -196,7 +196,7 @@
     "tint-artifact-fg": "oklch(0.708 0 0)",
     "divider-style": "hairline",
     "table-band": "flat",
-    "kicker-display": "none",
+    "kicker-display": "block",
     "font-heading": "\"Geist\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", sans-serif",
     "font-text": "\"Geist\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", sans-serif",
     "font-mono": "\"Geist Mono\", ui-monospace, \"SFMono-Regular\", Menlo, monospace"
