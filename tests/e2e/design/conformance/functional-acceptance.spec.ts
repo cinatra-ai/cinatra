@@ -20,12 +20,14 @@
  *   - Pixel-diff + axe (design-fixtures.spec.ts) remain supporting evidence,
  *     never the sole gate.
  *
- * Packs (cinatra#4728, design#277): a manifest names the theme pack its drawing
- * is graded in (a 1.0.0 manifest reads as retro). The suite opens every page in
- * the retro pack (tests/e2e/config/design.config.ts); the surfaces of a manifest
- * graded in another pack run inside one describe per pack whose `test.use` sets
- * that pack's cookie (tests/e2e/design/pack-state.ts), so a drawing is always
- * read against the pack it was drawn in. The pack-independent checks (the
+ * Packs (cinatra#4728, cinatra#5614): a manifest names the theme
+ * pack its drawing is graded in (a 1.0.0 manifest reads as retro). The suite
+ * opens every page in the default pack, `neutral`
+ * (tests/e2e/config/design.config.ts), so the default pack's manifests are graded
+ * under the project's own state; the surfaces of a manifest graded in another
+ * pack (retro) run inside one describe per pack whose `test.use` sets that
+ * pack's cookie (tests/e2e/design/pack-state.ts), so a drawing is always read
+ * against the pack it was drawn in. The pack-independent checks (the
  * allowlist, the composer family, pin integrity, duplicate surfaces) run once.
  */
 import { test, expect } from "@playwright/test";
@@ -447,7 +449,7 @@ function describePack(pack: ManifestPack): void {
   }
 }
 
-// The default pack runs under the project's own state (the retro cookie in
+// The default pack runs under the project's own state (the `neutral` cookie in
 // tests/e2e/config/design.config.ts). Every other pack the application ships
 // gets one describe whose `test.use` swaps the cookie for that pack; it is
 // generated only when a committed manifest is graded in that pack, so the

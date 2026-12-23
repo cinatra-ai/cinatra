@@ -31,10 +31,12 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 /** The stylesheet as the app composes it: the one token source
- *  (the design package, cinatra#4726), then the host's own rules. */
+ *  (the design package, cinatra#4726), the retro stylesheet, then the host's
+ *  own rules. */
 const CSS = [
   "packages/design/src/tokens.css",
   "packages/design/src/theme.css",
+  "packages/design/src/retro.css",
   "src/app/globals.css",
 ]
   .map((rel) => readFileSync(path.resolve(__dirname, "..", "..", "..", "..", rel), "utf8"))
@@ -123,7 +125,8 @@ describe("the control ground the Code view's editor has to answer", () => {
     // Since cinatra#4728 the light-mode scope is written with `:is()` and
     // `:where()`, at the specificity the `.cinatra` prefix had. Since
     // cinatra#5927 the scope also names the retro pack: the default pack
-    // shows the ground of the stock shadcn field.
+    // shows the ground of the stock shadcn field. Since cinatra#5875 the rule
+    // is a HOST rule of the retro stylesheet, still outside every layer.
     const LIGHT_SCOPE = ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
     expect(CSS).toContain(`${LIGHT_SCOPE} textarea:not([data-slot="input-group-control"])`);
     const at = CSS.indexOf(`${LIGHT_SCOPE} textarea:not([data-slot="input-group-control"])`);
