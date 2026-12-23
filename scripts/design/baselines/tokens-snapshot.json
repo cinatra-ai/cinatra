@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-23T18:23:55.563Z",
+  "generatedAt": "2026-12-23T18:34:32.766Z",
   "source": [
     "packages/design/src/tokens.css",
     "packages/design/src/theme.css"
@@ -261,7 +261,7 @@
       "--sidebar-ring": "#44657f",
       "--cinatra-shadow-soft": "0 1px 2px 0 rgb(0 0 0 / 0.05)",
       "--radius": "0.625rem",
-      "--r-card": "0.875rem",
+      "--r-card": "1.5rem",
       "--r-panel": "0.625rem",
       "--r-control": "0.5rem",
       "--r-chip": "0.5rem",
@@ -362,7 +362,7 @@
       "--sidebar-ring": "#8fb0cc",
       "--cinatra-shadow-soft": "0 1px 2px 0 rgb(0 0 0 / 0.05)",
       "--radius": "0.625rem",
-      "--r-card": "0.875rem",
+      "--r-card": "1.5rem",
       "--r-panel": "0.625rem",
       "--r-control": "0.5rem",
       "--r-chip": "0.5rem",
