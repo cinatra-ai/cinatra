@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { applyVendorApplicationAction } from "../../../configuration/environment/vendor-application-actions";
 
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) =>
@@ -72,5 +73,19 @@ describe("vendor application trader question conformance card", () => {
   it("is mounted on the conformance page", () => {
     const page = readFileSync(join(process.cwd(), "src/app/design-fixtures/conformance/page.tsx"), "utf8");
     expect(page).toContain("<VendorApplicationTraderFixture />");
+  });
+});
+
+describe("vendor application trader conformance card never posts", () => {
+  it("calls no server action when either card is submitted", async () => {
+    const c = await renderFixture();
+    const submits = Array.from(c.querySelectorAll('button[type="submit"]')) as HTMLButtonElement[];
+    expect(submits).toHaveLength(2);
+    expect(submits.every((b) => !b.disabled)).toBe(true);
+    await act(async () => {
+      for (const b of submits) b.click();
+      for (const form of Array.from(c.querySelectorAll("form"))) form.requestSubmit();
+    });
+    expect(applyVendorApplicationAction).not.toHaveBeenCalled();
   });
 });

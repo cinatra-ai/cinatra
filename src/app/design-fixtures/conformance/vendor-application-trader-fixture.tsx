@@ -5,7 +5,8 @@
  * vendor-application-trader-question) on the conformance harness. The shipped
  * form of the "Apply for vendor status" dialog, drawn inline in two fixed
  * states: unanswered with its inline refusal, and answered. Fixed props only:
- * no session, token, seed or network. Nothing of the form is restyled here.
+ * no session, token, seed or network, and no submission posts (previewOnly).
+ * Nothing of the form is restyled here.
  */
 import { Button } from "@/components/ui/button";
 import { VendorApplicationForm } from "@/app/configuration/environment/become-a-vendor-card";
@@ -34,6 +35,7 @@ export function VendorApplicationTraderFixture() {
           cancel={<FixtureCancel />}
           idPrefix="fixture-unanswered-"
           initialTermsAccepted
+          previewOnly
           initialTraderMissing
         />
       </section>
@@ -44,6 +46,7 @@ export function VendorApplicationTraderFixture() {
           idPrefix="fixture-answered-"
           initialTrader="yes"
           initialTermsAccepted
+          previewOnly
         />
       </section>
     </div>

@@ -200,6 +200,7 @@ export function VendorApplicationForm({
   initialTrader = null,
   initialTraderMissing = false,
   initialTermsAccepted = false,
+  previewOnly = false,
 }: {
   displayName: string;
   termsVersion: string;
@@ -210,6 +211,8 @@ export function VendorApplicationForm({
   initialTrader?: "yes" | "no" | null;
   initialTraderMissing?: boolean;
   initialTermsAccepted?: boolean;
+  /** A drawing of the form only (the conformance page): no submission ever posts. */
+  previewOnly?: boolean;
 }) {
   const [tier, setTier] = useState<"free" | "commercial">("free");
   const [termsAccepted, setTermsAccepted] = useState(initialTermsAccepted);
@@ -231,6 +234,11 @@ export function VendorApplicationForm({
         // its submit event through here first: without an answer it is
         // cancelled, so the form action does not post, and the question
         // shows its field error.
+        if (previewOnly) {
+          // A preview never files a real application.
+          event.preventDefault();
+          return;
+        }
         if (trader === null) {
           event.preventDefault();
           setTraderMissing(true);
