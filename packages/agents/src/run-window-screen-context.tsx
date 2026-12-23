@@ -32,9 +32,11 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
@@ -280,4 +282,35 @@ export function useRunWindowScreen(
     if (!store) return;
     return () => store.retract(token);
   }, [store, token]);
+}
+
+/**
+ * IS THE PAGE DRAWING ITS CHAT BOX RIGHT NOW? (cinatra#6583)
+ *
+ * The answer is read off the record the page chrome draws, by the rule the
+ * chrome itself applies (`run-page-chrome.tsx`: a window is drawn for a record
+ * that can be manipulated and carries no read-only notice). A screen drawn with
+ * no chrome above it — a card in a chat thread, in the third-party island —
+ * reads `false`: there is no page window there to speak of.
+ *
+ * A screen asks this to decide its own §I field treatment: a card's field under
+ * the page's chat box is subordinate to it; with no chat box it is the primary
+ * input. The server snapshot is `false`, the treatment a page without a window
+ * has always drawn.
+ */
+export function useRunWindowShown(): boolean {
+  const store = useContext(RunWindowScreenContext);
+  const subscribe = useCallback(
+    (listener: () => void) => (store ? store.subscribe(listener) : () => {}),
+    [store],
+  );
+  const read = useCallback(() => {
+    const record = store?.read() ?? null;
+    return record !== null && record.canManipulate && !record.readOnlyNotice;
+  }, [store]);
+  return useSyncExternalStore(subscribe, read, serverRunWindowShown);
+}
+
+function serverRunWindowShown(): boolean {
+  return false;
 }
