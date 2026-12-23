@@ -1525,6 +1525,65 @@ Stated limits:
 
 Next stage: the `CREATE TABLE` statements in core's raw SQL (see the table rule above).
 
+### `brand-icon-import-in-core` (cinatra#4517)
+
+Core holds no extension's logo: each extension declares its own (`cinatra.logo`). `pack-slug-in-core`
+finds a table that keys an icon by an extension's slug; this rule finds the vendor mark itself, where
+core imports it from a brand icon package, whatever core does with it.
+
+What it reads:
+
+- The code files under `src/` and `packages/` that the literal rules read (`walkProductFiles` and
+  `parseLiteralRuleFile`: no test, story, fixture, generated map, declaration file or test helper).
+- Four import forms, with the module named by a string literal: a static `import`, `export … from`, a
+  dynamic `import("…")`, and `require("…")` (also `import x = require("…")`; the two calls also take a
+  template without a substitution). A type-only import or export (`import type`, `{ type X }`,
+  `typeof import("…")`) is erased by the build and passes, and so does a package named in a comment.
+- Three packages. Every import of `@icons-pack/react-simple-icons` and of `simple-icons` (no dependency
+  today), at any path, is a vendor mark, and so is every import of `react-icons/si`. In the two Font
+  Awesome entries, `react-icons/fa` and `react-icons/fa6`, only a brand icon is one: `FaLinkedin` is a
+  finding, `FaArrowRight` is not.
+
+How a Font Awesome brand is told from a generic icon: react-icons marks no icon as a brand, but writes
+each entry folder by folder, Font Awesome's `brands` first. The check reads that first block from the
+installed package, without a network call, so an update of react-icons brings its new brands along and
+no list is kept by hand. The order is not a documented property, so the block is verified whenever it
+is read (no icon in it but Font Awesome's own logo may exist in the regular style, and well-known
+brands and generic icons must stand on their own side); a block that does not hold, or a missing
+package, fails the gate closed. The block is Font Awesome's own brands set, so it also holds marks such as `FaBluetooth` and
+`FaMarkdown`.
+
+Each finding is keyed `<path>::<icon> (<package or entry>)`, with no line number. So another mark in a
+file that already imports one is a new key and fails, and the same mark imported by its per-icon path
+or from the package's root keeps its key. An import that names no icon (`import * as x`, `export *`, a
+side-effect or dynamic import, `require`) is `whole set (<package or entry>)`. That holds for the Font
+Awesome entries too: the whole set brings every brand with it, so a generic icon is imported by name in
+a static import.
+
+The rule landed with the 15 imports core held in three files, each recorded with its removing issue:
+`src/components/connector-brand-icons.tsx` (11), `packages/connectors/src/connectors-client.tsx` (2) and
+`packages/chat/src/chat-messages-view.tsx` (2). The list only shrinks: a removed import leaves a stale
+entry, which fails until `--write-baseline` drops it.
+
+Stated limits, each of which takes a disguise: a package name built at run time, `require` under
+another name (`createRequire`, `module.require`), a brand package installed under an alias, a mark
+re-exported by another dependency or read from `node_modules` by path, and a mark copied into core as
+an image or an SVG file.
+
+Next stage:
+
+- The other react-icons entries that hold brand icons among generic ones (for example `FcGoogle` in
+  `react-icons/fc`, `BsGithub` in `react-icons/bs`). Core imports none of them today.
+- Vendor marks drawn by hand as inline SVG (five in `connector-brand-icons.tsx`, one in
+  `chat-messages-view.tsx`): an import rule cannot read them.
+- A mark chosen by a provider's short name. The chat view tests an assistant handle with
+  `h.includes("anthropic")`, `h.includes("openai")` and `h.includes("gemini")`.
+  `vendor-short-name-includes-in-core` holds the first two. It takes its names from the pinned
+  packages whose code names a host with that short name, and `gemini` is not one of them, so the third
+  is not read; to read it, the check would have to guess which words are vendor names. The mark behind
+  it, `SiGooglegemini`, is held by this rule.
+- Files outside `src/` and `packages/`.
+
 ### Retired word rules (cinatra#5060)
 
 The five `registry-word-in-core*` rules (host job names, host capability ids, capability id
