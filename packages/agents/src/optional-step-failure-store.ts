@@ -7,7 +7,7 @@ import { and, eq } from "drizzle-orm";
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { readCurrentRunStepToolPolicy } from "./agent-run-serde";
 import { db } from "./db";
-import { agentRunOptionalStepFailures, agentRuns } from "./schema";
+import { agentRunOptionalStepFailures, agentRunOutwardActionPolicies, agentRuns } from "./schema";
 import { findOptionalStepOfFailure, type OptionalFailureKind } from "./validate-oas-runtime-invariants";
 
 /** Why a failure is not recorded: the run no longer runs under the proof's attempt and source, or the failing call is
@@ -82,4 +82,89 @@ export async function recordOptionalStepFailure(input: {
     });
   });
   return { step: found.step };
+}
+
+/** One tolerated failure as the run page's rail reads it (cinatra#6415, stage 3). */
+export type OptionalStepFailureRailRow = {
+  id: string;
+  /** The step's title: its name in its agent's flow, else the step as the flow names it. */
+  title: string;
+  sentence: string;
+  errorCode: string;
+  createdAt: Date;
+};
+
+/** The name each referenced component of a flow document carries, by the key its flow refers to it with. */
+function flowStepNames(source: string): Map<string, string> {
+  const names = new Map<string, string>();
+  let document: unknown;
+  try {
+    document = JSON.parse(source);
+  } catch {
+    return names;
+  }
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) return value.forEach(visit);
+    if (!value || typeof value !== "object") return;
+    const held = (value as Record<string, unknown>).$referenced_components;
+    if (held && typeof held === "object" && !Array.isArray(held)) {
+      for (const [key, component] of Object.entries(held as Record<string, unknown>)) {
+        const name = component && typeof component === "object" ? (component as Record<string, unknown>).name : null;
+        if (typeof name === "string" && name.trim() !== "" && !names.has(key)) names.set(key, name.trim());
+      }
+    }
+    Object.values(value as Record<string, unknown>).forEach(visit);
+  };
+  visit(document);
+  return names;
+}
+
+/**
+ * The rail rows of a run's tolerated failures, PURE: only the rows of the run's current (or last) execution attempt,
+ * since an earlier attempt's failures are not this run's state any more, each titled by its step's name in the run's
+ * bound flow document (`policy`, the run's step-tool binding) and in the order they were recorded.
+ */
+export function optionalStepFailureRailRows(input: {
+  currentAttemptId: string | null;
+  policy: unknown;
+  rows: ReadonlyArray<{
+    id: string; executionAttemptId: string; stepId: string; errorCode: string; sentence: string; createdAt: Date;
+  }>;
+}): OptionalStepFailureRailRow[] {
+  if (!input.currentAttemptId) return [];
+  const current = input.rows.filter((row) => row.executionAttemptId === input.currentAttemptId);
+  if (current.length === 0) return [];
+  const source = input.policy && typeof input.policy === "object" ? (input.policy as { source?: unknown }).source : null;
+  const names = typeof source === "string" ? flowStepNames(source) : new Map<string, string>();
+  return [...current]
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((row) => ({
+      id: row.id,
+      title: names.get(row.stepId) ?? row.stepId,
+      sentence: row.sentence,
+      errorCode: row.errorCode,
+      createdAt: row.createdAt,
+    }));
+}
+
+/** Read the rail rows of a run's tolerated failures. A plain run-scoped read: the caller has already cleared access. */
+export async function readOptionalStepFailuresForRun(runId: string): Promise<OptionalStepFailureRailRow[]> {
+  const rows = await db
+    .select({
+      id: agentRunOptionalStepFailures.id,
+      executionAttemptId: agentRunOptionalStepFailures.executionAttemptId,
+      stepId: agentRunOptionalStepFailures.stepId,
+      errorCode: agentRunOptionalStepFailures.errorCode,
+      sentence: agentRunOptionalStepFailures.sentence,
+      createdAt: agentRunOptionalStepFailures.createdAt,
+    })
+    .from(agentRunOptionalStepFailures)
+    .where(eq(agentRunOptionalStepFailures.runId, runId));
+  if (rows.length === 0) return [];
+  const [run] = await db
+    .select({ attempt: agentRuns.executionAttemptId, policy: agentRunOutwardActionPolicies.policy })
+    .from(agentRuns)
+    .leftJoin(agentRunOutwardActionPolicies, eq(agentRuns.id, agentRunOutwardActionPolicies.runId))
+    .where(eq(agentRuns.id, runId));
+  return optionalStepFailureRailRows({ currentAttemptId: run?.attempt ?? null, policy: run?.policy ?? null, rows });
 }
