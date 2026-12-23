@@ -25,11 +25,16 @@ import { validateOasAgentJson } from "../validate-agent-json";
 import { checkOptionalSteps, readOptionalStepToolReadingsFor } from "../validate-oas-runtime-invariants";
 
 const DIR = "blog-pipeline-agent";
+const SCRAPE_DIR = "web-scrape-agent";
 const WEBSITE_STEP = "website_flow";
 // The model step of the embedded web reading agent, inside the pipeline's flow.
 const EMBEDDED_MODEL_STEP = "web-scrape-agent__extract";
 
 const oasSourcePath = path.resolve(__dirname, "../../../../extensions/cinatra-ai", DIR, "cinatra", "oas.json");
+const lockPath = path.resolve(__dirname, "../../../../cinatra-dev-extensions.lock.json");
+// The pipeline is a development-universe extension: with only the required extensions present
+// (the presence-degraded suites) its folder is absent, and the checks that read its flow do not run.
+const pipelinePresent = fs.existsSync(oasSourcePath);
 const loadOas = () => JSON.parse(fs.readFileSync(oasSourcePath, "utf8")) as Record<string, unknown>;
 
 type Node = {
@@ -57,7 +62,17 @@ beforeEach(() => {
   __resetRegistryCacheForTests();
 });
 
-describe(`${DIR} — the reading of the company's web page is optional (cinatra#6415)`, () => {
+describe("the dev lock pins the blog pipeline (cinatra#6415)", () => {
+  it("names the pipeline and the web reading agent it embeds, each by a full commit", () => {
+    const lock = JSON.parse(fs.readFileSync(lockPath, "utf8")) as { packages: Array<{ packageName: string; resolvedSha: string }> };
+    const pins = lock.packages;
+    const shaOf = (name: string) => pins.find((pin) => pin.packageName === name)?.resolvedSha;
+    expect(shaOf(`@cinatra-ai/${DIR}`)).toMatch(/^[0-9a-f]{40}$/);
+    expect(shaOf(`@cinatra-ai/${SCRAPE_DIR}`)).toMatch(/^[0-9a-f]{40}$/);
+  });
+});
+
+describe.skipIf(!pipelinePresent)(`${DIR} — the reading of the company's web page is optional (cinatra#6415)`, () => {
   it("declares only that step optional: could_not_run and reported_failure, the empty list as the default", () => {
     const oas = loadOas();
     const refs = oas.$referenced_components as Record<string, Node>;
