@@ -27,7 +27,16 @@ export type OperatorBranding = {
   markUrl?: string;
   /** The wordmark (a wide logo) that replaces the Cinatra lockup where it fits. */
   wordmarkUrl?: string;
+  /** The mark for the dark mode. Where it is not set, the dark mode shows `markUrl`. */
+  darkMarkUrl?: string;
+  /** The wordmark for the dark mode. Where it is not set, the dark mode shows `wordmarkUrl`. */
+  darkWordmarkUrl?: string;
+  /** The icon of the browser tab. Where it is not set, the tab shows the Cinatra icon. */
+  faviconUrl?: string;
 };
+
+/** The URL fields of the branding slot, in the order the validator reads them. */
+export const BRANDING_URL_FIELDS = ["markUrl", "wordmarkUrl", "darkMarkUrl", "darkWordmarkUrl", "faviconUrl"] as const;
 
 export type OperatorThemeOverrides = {
   /** Values that hold in both modes. */
@@ -158,8 +167,19 @@ export function hasOperatorOverrides(set: OperatorThemeSet | null | undefined): 
 
 export function hasOperatorBranding(set: OperatorThemeSet | null | undefined): boolean {
   if (!set) return false;
-  const { name, markUrl, wordmarkUrl } = set.branding;
-  return Boolean(name || markUrl || wordmarkUrl);
+  const { branding } = set;
+  return Boolean(branding.name || BRANDING_URL_FIELDS.some((field) => branding[field]));
+}
+
+/**
+ * The icons of the page head. With a favicon in the slot, the root layout
+ * gives Next this value as `metadata.icons`, and Next then omits the static
+ * Cinatra icons (`src/app/icon.svg`, `src/app/apple-icon.png`). Without a
+ * favicon the value is undefined, and the static icons stay as shipped.
+ */
+export function operatorIconsOf(branding: OperatorBranding | null | undefined): { icon: string } | undefined {
+  const url = branding?.faviconUrl;
+  return url ? { icon: url } : undefined;
 }
 
 /**

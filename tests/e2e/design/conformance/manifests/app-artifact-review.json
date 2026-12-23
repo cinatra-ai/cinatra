@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0.0",
   "spec": "specs/app-artifact-review.html",
-  "contentHash": "sha256:c4366e50ec362c3fef1984ed87c43b068900378eb2a635a454dc247a2cd88850",
+  "contentHash": "sha256:1052a97a94811ebc116e78f2700a3d37f90870402d0acda2a8eb84636cb35192",
   "surfaces": [
     {
       "id": "run-surface",
@@ -57,6 +57,19 @@
       "states": [
         "empty",
         "kind:agent"
+      ]
+    },
+    {
+      "id": "run-step-failed-skipped",
+      "fields": [],
+      "actions": [
+        {
+          "action": "open-run-step",
+          "outcome": "step-detail"
+        }
+      ],
+      "states": [
+        "error"
       ]
     },
     {
@@ -530,26 +543,6 @@
       ]
     },
     {
-      "id": "email-gate-sender-field",
-      "fields": [
-        {
-          "field": "sender",
-          "source": "context.gmailAliases"
-        }
-      ],
-      "actions": [
-        {
-          "action": "pick-sender",
-          "outcome": "field-value-set"
-        }
-      ],
-      "states": [
-        "empty",
-        "error",
-        "kind:artifact"
-      ]
-    },
-    {
       "id": "email-gate-follow-up-cadence-field",
       "fields": [
         {
@@ -571,64 +564,6 @@
         "error",
         "kind:artifact",
         "loading"
-      ]
-    },
-    {
-      "id": "email-gate-drafts-review-field",
-      "fields": [
-        {
-          "field": "drafts",
-          "source": "gate.draftBundle.draftedEmails"
-        },
-        {
-          "field": "subject",
-          "source": "draft.subject"
-        },
-        {
-          "field": "body",
-          "source": "draft.body"
-        }
-      ],
-      "actions": [
-        {
-          "action": "edit-draft",
-          "outcome": "resume-payload-updated"
-        },
-        {
-          "action": "reset-draft",
-          "outcome": "draft-restored"
-        }
-      ],
-      "states": [
-        "empty",
-        "kind:artifact"
-      ]
-    },
-    {
-      "id": "email-gate-recipients-review-field",
-      "fields": [
-        {
-          "field": "recipients",
-          "source": "gate.confirmedRecipients"
-        }
-      ],
-      "actions": [
-        {
-          "action": "undo-removal",
-          "outcome": "recipient-restored"
-        },
-        {
-          "action": "redo-removal",
-          "outcome": "recipient-removed-again"
-        },
-        {
-          "action": "remove-recipient",
-          "outcome": "recipient-removed"
-        }
-      ],
-      "states": [
-        "empty",
-        "kind:artifact"
       ]
     },
     {

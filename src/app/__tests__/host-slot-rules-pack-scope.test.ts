@@ -10,7 +10,10 @@
  * and no focus ring, and a table cell with the retro padding.
  *
  * So a rule outside a layer that selects a slot of a registry component in
- * `src/components/ui` names the retro pack in its selector. The list below holds the rules that do not,
+ * `src/components/ui` names the retro pack in its selector. Since cinatra#5875
+ * such a rule is a HOST rule of the retro stylesheet
+ * (`packages/design/src/retro.css`), outside every layer as it was here, and
+ * no rule of the host stylesheet names a pack. The list below holds the rules that do not,
  * each for a component that is not the stock file. A component that
  * becomes the stock file leaves the list: its rules get the retro scope in the
  * same change, or they move into the retro stylesheet. An own component of the
@@ -178,6 +181,13 @@ describe("a host rule outside a layer on a component slot", () => {
   it("reads the host stylesheet and the slots of the components", () => {
     expect(owners.size).toBeGreaterThan(50);
     expect(unlayeredSelectors(read(HOST)).length).toBeGreaterThan(50);
+  });
+
+  it("names no pack: a retro rule on a slot is a HOST rule of the retro stylesheet (cinatra#5875)", () => {
+    const named = unlayeredSelectors(read(HOST))
+      .flatMap(parts)
+      .filter((part) => part.includes("data-theme"));
+    expect(named, `${HOST} names a pack: move the rule into packages/design/src/retro.css`).toEqual([]);
   });
 
   it("names the retro pack, or its slot is on the list of components that are not stock yet", () => {
