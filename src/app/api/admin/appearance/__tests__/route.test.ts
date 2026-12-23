@@ -138,6 +138,27 @@ describe("PUT", () => {
     expect(store.has("instance_appearance")).toBe(false);
   });
 
+  it("stores the favicon and the dark logos, and answers 422 for one the slot cannot load", async () => {
+    getActorContext.mockResolvedValue(admin);
+    const branding = {
+      name: "Nordlicht",
+      faviconUrl: "/branding/favicon.svg",
+      darkMarkUrl: "https://cdn.example.test/mark-dark.svg",
+      darkWordmarkUrl: "https://cdn.example.test/wordmark-dark.svg",
+    };
+    const response = await put({ set: { branding } });
+    expect(response.status).toBe(200);
+    expect((await response.json()).set.branding).toEqual(branding);
+    expect((store.get("instance_appearance") as { branding: unknown }).branding).toEqual(branding);
+
+    const refused = await put({ set: { branding: { faviconUrl: "http://cdn.example.test/favicon.ico" } } });
+    expect(refused.status).toBe(422);
+    expect((await refused.json()).refusals[0]).toEqual(
+      expect.objectContaining({ rule: "branding", token: "faviconUrl", message: "branding.faviconUrl must be https or a path on this instance" }),
+    );
+    expect((store.get("instance_appearance") as { branding: unknown }).branding).toEqual(branding);
+  });
+
   it("refuses an unknown token name with 422", async () => {
     getActorContext.mockResolvedValue(admin);
     const response = await put({ set: { overrides: { shared: { "--brand-gold": "#9c7434" } } } });
