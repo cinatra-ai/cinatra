@@ -71,6 +71,7 @@ import { maybeParkCheckpoint, sweepParks } from "./lifecycle-continuation-park-s
 import { isLifecycleReviewOrchestrationActive } from "@/lib/lifecycle/lifecycle-activation";
 import {
   proveReviewBinding,
+  reviewCanBeWaived,
   writeProvenanceFromLedgerPaths,
   type ProducedWriteProvenance,
   type ReviewBinding,
@@ -553,6 +554,31 @@ async function settleAlreadyLinkedEvent(row: ProducedEventRow): Promise<void> {
   await markProducedEventProcessed(row.eventId);
 }
 
+/**
+ * Plan one unlinked event's review with a person's waiver of the run's scope
+ * (cinatra#6436). The waiver is looked for only where the policy lets one count, so
+ * a required review and work that leaves the instance never reach the store, and it
+ * is recorded as "not reviewed" before the caller settles the event.
+ */
+async function planReviewUnderWaivers(
+  row: ProducedEventRow,
+  ctx: ReviewOrchestrationContext,
+): Promise<ReviewOrchestrationPlan> {
+  const axes = toAxes(row);
+  if (!row.producerRunId || !reviewCanBeWaived({ ...ctx, destinationClass: axes.destinationClass, originKind: axes.originKind })) {
+    return planReviewForEvent(axes, ctx);
+  }
+  const { takeReviewWaiverInForce } = await import("./review-waiver-store");
+  const waiver = await takeReviewWaiverInForce({
+    orgId: row.orgId,
+    runId: row.producerRunId,
+    artifactId: row.artifactId,
+    representationRevisionId: row.representationRevisionId,
+    artifactType: ctx.artifactType,
+  });
+  return planReviewForEvent(axes, waiver ? { ...ctx, waiver } : ctx);
+}
+
 // ---------------------------------------------------------------------------
 // The per-event orchestration (idempotent).
 // ---------------------------------------------------------------------------
@@ -855,7 +881,7 @@ export async function orchestrateProducedEvent(row: ProducedEventRow): Promise<O
     return "not-classifiable";
   }
 
-  const plan = planReviewForEvent(toAxes(row), context.ctx);
+  const plan = await planReviewUnderWaivers(row, context.ctx);
 
   if (plan.action === "no-gate") {
     await markProducedEventProcessed(row.eventId);
@@ -1437,7 +1463,7 @@ async function orchestrateProducedBatch(
       summary.notClassifiable += 1;
       continue;
     }
-    const plan = planReviewForEvent(toAxes(row), context.ctx);
+    const plan = await planReviewUnderWaivers(row, context.ctx);
     if (plan.action === "no-gate") {
       await markProducedEventProcessed(row.eventId);
       summary.noGate += 1;

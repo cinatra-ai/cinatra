@@ -40,6 +40,8 @@ import {
   agentTemplates,
   artifactProducedOutbox,
   artifactReviewGates,
+  artifactReviewWaiverRecords,
+  artifactReviewWaivers,
   lifecyclePolicyRules,
 } from "./schema";
 import { evaluatePolicy } from "@/lib/lifecycle/lifecycle-policy";
@@ -212,6 +214,40 @@ export async function resolveOrgPolicyRule(
  * decision was taken at all. */
 export type LifecycleRunDecisionOutcome = "fired" | "skipped" | "pending" | "not_classifiable";
 
+/** One artifact revision that was not reviewed because a person waived it. */
+export interface ReviewNotAskedUnderWaiver {
+  artifactId: string;
+  representationRevisionId: string;
+  waiverId: string;
+  scopeKind: string;
+  scopeId: string;
+  givenBy: string;
+  givenAt: Date;
+}
+
+/**
+ * Every artifact revision of `runId` that was not reviewed under a waiver, with the
+ * waiver, its scope, who gave it and when, oldest first (cinatra#6436). It covers the
+ * declared review step too, which records no produced-event decision of its own. As
+ * for the decisions below, the caller owns access enforcement.
+ */
+export async function readReviewsNotAskedForRun(runId: string): Promise<ReviewNotAskedUnderWaiver[]> {
+  return db
+    .select({
+      artifactId: artifactReviewWaiverRecords.artifactId,
+      representationRevisionId: artifactReviewWaiverRecords.representationRevisionId,
+      waiverId: artifactReviewWaivers.id,
+      scopeKind: artifactReviewWaivers.scopeKind,
+      scopeId: artifactReviewWaivers.scopeId,
+      givenBy: artifactReviewWaivers.givenBy,
+      givenAt: artifactReviewWaivers.givenAt,
+    })
+    .from(artifactReviewWaiverRecords)
+    .innerJoin(artifactReviewWaivers, eq(artifactReviewWaivers.id, artifactReviewWaiverRecords.waiverId))
+    .where(and(eq(artifactReviewWaiverRecords.runId, runId), eq(artifactReviewWaiverRecords.outcome, "not_reviewed")))
+    .orderBy(asc(artifactReviewWaiverRecords.createdAt), asc(artifactReviewWaiverRecords.id));
+}
+
 export interface LifecycleRunDecision {
   eventId: string;
   artifactId: string;
@@ -231,7 +267,8 @@ export interface LifecycleRunDecision {
   latticeOutcome: PolicyOutcome | null;
   /** Which lattice layer produced that verdict — the run timeline's answer to
    * "WHY was this skipped": `org-bound` (org-forbidden), `core-default`
-   * (default-skip), `manifest` (manifest-skip), `elevation`, `fail-closed`. */
+   * (default-skip), `manifest` (manifest-skip), `waiver` (a person waived it for
+   * the run's scope), `elevation`, `fail-closed`. */
   decidedBy: PolicyDecision["decidedBy"] | null;
   /** Human-readable reason for the timeline entry — the CURRENT verdict's reason.
    * */
@@ -241,6 +278,9 @@ export interface LifecycleRunDecision {
    * timeline then shows the durable outcome and says so. A policy change that
    * preserves the outcome is not detectable without a persisted reason. */
   reasonStale: boolean;
+  /** The person's waiver this revision was not reviewed under (cinatra#6436): the
+   * RECORDED one, which stays after the waiver is taken back. Null otherwise. */
+  waiver: ReviewNotAskedUnderWaiver | null;
   /** When the artifact was PRODUCED (the outbox row's `created_at`) — the
    * timeline's ordering key. Not the time the decision was applied. */
   createdAt: Date;
@@ -314,6 +354,7 @@ export async function readLifecycleDecisionsForRun(
 
   // The producing run's compiled manifest is per-RUN, so it is resolved ONCE.
   const manifest = await resolveRunManifestLifecycle(runId);
+  const notAsked = await readReviewsNotAskedForRun(runId);
 
   const out: LifecycleRunDecision[] = [];
   for (const row of rows) {
@@ -343,6 +384,12 @@ export async function readLifecycleDecisionsForRun(
         ? "awaiting review orchestration"
         : "the artifact was deleted before the review checkpoint could classify it";
     let reasonStale = false;
+    const waiver =
+      outcome === "skipped"
+        ? notAsked.find(
+            (n) => n.artifactId === row.artifactId && n.representationRevisionId === row.representationRevisionId,
+          ) ?? null
+        : null;
 
     if (classifiable) {
       const originKind = row.originKind as LifecycleOriginKind;
@@ -364,6 +411,7 @@ export async function readLifecycleDecisionsForRun(
         humanPresent: false,
         orgRule,
         manifest,
+        ...(waiver ? { waiver } : {}),
       });
       latticeOutcome = decision.outcome;
       decidedBy = decision.decidedBy;
@@ -387,6 +435,7 @@ export async function readLifecycleDecisionsForRun(
       decidedBy,
       reason,
       reasonStale,
+      waiver,
       createdAt: row.createdAt,
     });
   }
