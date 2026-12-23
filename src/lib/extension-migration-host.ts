@@ -432,7 +432,14 @@ async function isDeclaredTablesActivationCurrentDefault(input: {
       const row = (res.rows as { present?: boolean; granted?: boolean }[])[0];
       if (row?.present !== true || row?.granted !== true) return false;
     }
-    return true;
+    // A table put in place before its rows were bound to the run (cinatra#6254)
+    // reads as "not current" once, and the activation adds the key.
+    const runKeys = await planRunKeyQueries({
+      client: client as unknown as MinimalClient,
+      schemaName: input.schemaName,
+      plan: input.plan,
+    });
+    return runKeys.length === 0;
   } finally {
     await client.end().catch(() => {});
   }
@@ -742,6 +749,12 @@ export async function applyMigrationUnionForTrustedRecords(
 // organisation owner drops them explicitly". `CREATE TABLE IF NOT EXISTS` is
 // what makes a reinstall a no-op over data that is already there.
 //
+// WHAT GOES WITH ITS RUN (cinatra#6254). A row of a table that declares a run
+// column belongs to that run, like the run's own messages and prompts, and is
+// deleted with it: the host puts the same cascading foreign key on it that
+// every run-owned core table carries. The database then holds the rule on every
+// road that deletes a run, in the deleting transaction itself.
+//
 // THE CATALOGUE COMPARE IS AN AUDIT, NEVER THE GUARD (§8.7). The guard is the
 // role; the before/after catalogue is recorded so an operator can read what an
 // install actually added.
@@ -865,6 +878,66 @@ export async function readSchemaCatalogue(
   return (res.rows as { table_name: string }[]).map((r) => r.table_name);
 }
 
+/** The host's own table of agent runs, beside which the declared tables stand. */
+const AGENT_RUNS_TABLE = "agent_runs";
+
+/**
+ * The statements that bring each declared table's key to the run in line with
+ * its declaration; empty when nothing is left to do. Reads only.
+ *
+ * `NOT VALID`: rows whose run was deleted before this key existed do not refuse
+ * the activation. New rows are checked and every existing row of a live run is
+ * deleted with it all the same. A key on a column that the declaration no longer
+ * names as the run column is taken away, so rows that no longer belong to a run
+ * are not deleted with one. While the run table or the column is not in the
+ * database (a schema created from nothing, a table older than its declaration)
+ * nothing is added; the next activation asks again.
+ */
+async function planRunKeyQueries(input: {
+  client: MinimalClient;
+  schemaName: string;
+  plan: ExtensionDeclaredTablesPlan;
+}): Promise<string[]> {
+  const { client, schemaName, plan } = input;
+  const out: string[] = [];
+  for (const table of plan.tables) {
+    const physical = declaredTablePhysicalName(plan.packageName, table.name);
+    const target = `${q(schemaName)}.${q(physical)}`;
+    const existing = await client.query(
+      `SELECT c.conname AS name, a.attname AS column_name, c.confdeltype = 'c' AS cascades
+         FROM pg_catalog.pg_constraint c
+         JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
+         JOIN pg_catalog.pg_class r ON r.oid = c.confrelid AND r.relnamespace = t.relnamespace
+         JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+         JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = c.conkey[1]
+        WHERE c.contype = 'f' AND n.nspname = $1 AND t.relname = $2 AND r.relname = $3`,
+      [schemaName, physical, AGENT_RUNS_TABLE],
+    );
+    let bound = false;
+    for (const key of existing.rows as { name: string; column_name: string; cascades: boolean }[]) {
+      if (key.cascades && key.column_name === table.runColumn) bound = true;
+      else out.push(`ALTER TABLE ${target} DROP CONSTRAINT IF EXISTS ${q(key.name)}`);
+    }
+    if (bound || table.runColumn === null) continue;
+    const bindable = await client.query(
+      `SELECT 1
+         FROM pg_catalog.pg_namespace n
+         JOIN pg_catalog.pg_class t ON t.relnamespace = n.oid AND t.relname = $2
+         JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attname = $3
+          AND a.atttypid = 'pg_catalog.text'::pg_catalog.regtype AND NOT a.attisdropped
+         JOIN pg_catalog.pg_class r ON r.relnamespace = n.oid AND r.relname = $4 AND r.relkind = 'r'
+        WHERE n.nspname = $1`,
+      [schemaName, physical, table.runColumn, AGENT_RUNS_TABLE],
+    );
+    if (bindable.rows.length === 0) continue;
+    out.push(
+      `ALTER TABLE ${target} ADD FOREIGN KEY (${q(table.runColumn)}) ` +
+        `REFERENCES ${q(schemaName)}.${q(AGENT_RUNS_TABLE)} (${q("id")}) ON DELETE CASCADE NOT VALID`,
+    );
+  }
+  return out;
+}
+
 /** What an install added or removed from the catalogue, as an audit record. */
 export function compareCatalogues(
   before: readonly string[],
@@ -909,6 +982,9 @@ export async function ensureExtensionDatabaseObjects(input: {
     roleName: plan.roleName,
     tables: plan.tables,
   })) {
+    await client.query(sql);
+  }
+  for (const sql of await planRunKeyQueries({ client, schemaName, plan })) {
     await client.query(sql);
   }
 

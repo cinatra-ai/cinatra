@@ -315,3 +315,153 @@ describeDb("cinatra#3462 — the boot import road activates declared tables on a
     expect(await grantsOn(physicalTable)).toContain("SELECT");
   }, 120_000);
 });
+
+/**
+ * cinatra#6254: the rows of a declared table that name a run in the declared run
+ * column are deleted with that run, on every road that deletes a run. The run
+ * tables hold only the columns the deletes read; the delete under test is the
+ * product's own (`removeReferencingRunRows`).
+ */
+describeDb("cinatra#6254 — the rows of a declared run column are deleted with their run", () => {
+  const OWNER = `@fixture-vendor/x6254-run-${SUFFIX}`;
+  const s = q(TEST_SCHEMA);
+  let ownerDir: string;
+  let ownerRole: string;
+  let items: string;
+
+  async function activate() {
+    const { ensureExtensionDeclaredTablesFromPackageDir } = await import("@/lib/extension-migration-host");
+    return ensureExtensionDeclaredTablesFromPackageDir({
+      packageDir: ownerDir,
+      packageName: OWNER,
+      schema: TEST_SCHEMA,
+      installedPackageNames: [],
+    });
+  }
+  async function addRun(id: string, templateId: string) {
+    await admin.query(`INSERT INTO ${s}."agent_runs" (id, template_id) VALUES ($1, $2)`, [id, templateId]);
+  }
+  async function addItem(id: string, runId: string) {
+    await admin.query(`INSERT INTO ${s}.${q(items)} (id, org_id, made_by) VALUES ($1, 'org-1', $2)`, [id, runId]);
+  }
+  async function itemIds(): Promise<string[]> {
+    const { rows } = await admin.query(`SELECT id FROM ${s}.${q(items)} ORDER BY id`);
+    return rows.map((r: { id: string }) => r.id);
+  }
+
+  beforeAll(async () => {
+    const { extensionDatabaseRoleName, declaredTablePhysicalName } = await import(
+      "@cinatra-ai/sdk-extensions/manifest"
+    );
+    ownerRole = extensionDatabaseRoleName(OWNER);
+    items = declaredTablePhysicalName(OWNER, "items");
+    for (const ddl of [
+      `CREATE TABLE ${s}."agent_runs" (id text PRIMARY KEY, template_id text NOT NULL, created_at timestamptz DEFAULT now())`,
+      `CREATE TABLE ${s}."agent_versions" (template_id text)`,
+      `CREATE TABLE ${s}."agent_template_versions" (template_id text)`,
+      `CREATE TABLE ${s}."agent_registry_entries" (template_id text)`,
+      `CREATE TABLE ${s}."agent_forks" (forked_template_id text)`,
+      `CREATE TABLE ${s}."extension_co_owners" (resource_kind text, resource_id text)`,
+      `CREATE TABLE ${s}."extension_access_policy" (resource_kind text, resource_id text)`,
+    ]) {
+      await admin.query(ddl);
+    }
+    ownerDir = await mkdtemp(join(tmpdir(), "x6254-run-"));
+    await writeFile(
+      join(ownerDir, "package.json"),
+      JSON.stringify({
+        name: OWNER,
+        version: "0.0.1",
+        cinatra: {
+          kind: "artifact",
+          declaredTables: [
+            {
+              name: "items",
+              organizationColumn: "org_id",
+              runColumn: "made_by",
+              columns: [
+                { name: "id", type: "text", notNull: true, primaryKey: true },
+                { name: "org_id", type: "text", notNull: true },
+                { name: "made_by", type: "text", notNull: true },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    await activate();
+  }, 60_000);
+
+  afterAll(async () => {
+    const { agentBuilderPool } = await import("../../../../packages/agents/src/db");
+    await agentBuilderPool.end().catch(() => {});
+    await admin.query(`DROP OWNED BY ${q(ownerRole)} CASCADE`).catch(() => {});
+    await admin.query(`DROP ROLE IF EXISTS ${q(ownerRole)}`).catch(() => {});
+  });
+
+  it("the delete of an agent's runs takes their rows along and leaves the rows of other runs", async () => {
+    await addRun("run-a", "tpl-gone");
+    await addRun("run-b", "tpl-kept");
+    await addItem("item-a", "run-a");
+    await addItem("item-b", "run-b");
+
+    const { removeReferencingRunRows } = await import(
+      "../../../../packages/agents/src/store-force-delete-runs"
+    );
+    const removed = await removeReferencingRunRows("tpl-gone");
+
+    expect(removed.runIds).toEqual(["run-a"]);
+    expect(await itemIds()).toEqual(["item-b"]);
+  }, 60_000);
+
+  it("a run delete that is rolled back keeps the rows", async () => {
+    await admin.query("BEGIN");
+    try {
+      await admin.query(`DELETE FROM ${s}."agent_runs" WHERE id = 'run-b'`);
+      expect(await itemIds()).toEqual([]);
+    } finally {
+      await admin.query("ROLLBACK");
+    }
+    expect(await itemIds()).toEqual(["item-b"]);
+  }, 60_000);
+
+  it("the extension's role writes a row for a live run and none for a run that is gone", async () => {
+    const insert = `INSERT INTO ${s}.${q(items)} (id, org_id, made_by) VALUES ($1, 'org-1', $2)`;
+    await admin.query(`SET ROLE ${q(ownerRole)}`);
+    try {
+      await admin.query(insert, ["item-c", "run-b"]);
+      await expect(admin.query(insert, ["item-d", "run-a"])).rejects.toMatchObject({ code: "23503" });
+    } finally {
+      await admin.query("RESET ROLE");
+    }
+    expect(await itemIds()).toEqual(["item-b", "item-c"]);
+  }, 60_000);
+
+  it("a table put in place before is bound by the next activation, and only once", async () => {
+    // The state an earlier version left: no key, and a row whose run is gone.
+    const { rows } = await admin.query(
+      `SELECT conname FROM pg_constraint WHERE contype = 'f' AND conrelid = $1::regclass`,
+      [`${s}.${q(items)}`],
+    );
+    for (const { conname } of rows as { conname: string }[]) {
+      await admin.query(`ALTER TABLE ${s}.${q(items)} DROP CONSTRAINT ${q(conname)}`);
+    }
+    await addItem("item-orphan", "run-a");
+
+    expect((await activate()).alreadyCurrent).toBe(false);
+    expect((await activate()).alreadyCurrent).toBe(true);
+
+    await admin.query(`DELETE FROM ${s}."agent_runs" WHERE id = 'run-b'`);
+    expect(await itemIds()).toEqual(["item-orphan"]);
+  }, 60_000);
+
+  // red-first-pin: a run is still deleted when the declared table is no longer there
+  it("a run is still deleted when the declared table is no longer there", async () => {
+    await addRun("run-e", "tpl-late");
+    await admin.query(`DROP TABLE ${s}.${q(items)}`);
+    const { removeReferencingRunRows } = await import(
+      "../../../../packages/agents/src/store-force-delete-runs"
+    );
+    expect((await removeReferencingRunRows("tpl-late")).agent_runs).toBe(1);
+  }, 60_000);
+});
