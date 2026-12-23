@@ -156,7 +156,6 @@ describe("a call is priced from what the model's connector states", () => {
 
 describe("a statement that is absent or malformed leaves the next source in charge", () => {
   const good = { model: MODEL, inputPerMillion: 3, outputPerMillion: 5, asOf: "2026-12-23" };
-  // red-first-pin: a statement that is absent or malformed changes no cost
   it.each<[string, () => unknown]>([
     ["no entry for the model", () => [{ ...good, model: "another-model" }]],
     ["not an array", () => ({ [MODEL]: good })],
