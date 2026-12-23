@@ -425,7 +425,7 @@ export type CreateAgentRunInput = {
   // When a dispatcher spawns a child run it passes a run-scoped idempotencyKey.
   // A retried at-least-once dispatch with the same key resolves to the SAME
   // child run via the partial-unique index rather than spawning a duplicate.
-  // Omitted by every top-level caller → behavior unchanged.
+  // agent_run passes a caller's start key bound by ./run-start-creation-preflight; omitted → unchanged.
   idempotencyKey?: string;
   // delegated execution-actor snapshot.
   // JSON-serializable identity captured at instantiate. The run-worker
@@ -1732,6 +1732,13 @@ export async function clearAgentRunFailureMetadata(id: string): Promise<void> {
     .update(agentRuns)
     .set({ error: null, startedAt: null, completedAt: null })
     .where(eq(agentRuns.id, id));
+}
+
+/** The run a start key already created in this org, or null (see ./run-start-creation-preflight). */
+export async function readAgentRunByIdempotencyKey(idempotencyKey: string, orgId: string): Promise<AgentRunRecord | null> {
+  const [row] = await db.select().from(agentRuns)
+    .where(and(eq(agentRuns.idempotencyKey, idempotencyKey), eq(agentRuns.orgId, orgId))).limit(1);
+  return row ? deserializeRun(row) : null;
 }
 
 /**
@@ -4064,3 +4071,5 @@ export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepTo
 // cinatra#3745: the single-use consumption of a person's decision; its caller is the host's guarded outward run action.
 export { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
 export type { RunStepToolPolicy, StepToolReading } from "./agent-run-serde";
+// cinatra#6459: the decision a package job queued from an agent run carries is read again when the job acts outward.
+export { readDecisionOfRun } from "./publish-decision-store";

@@ -307,9 +307,16 @@ describe("cinatra#4245 — the durable pause task id", () => {
     await handleWayflowTaskState({ ...pausedAt("task-new"), pauseClaimToken: "tok-live", claimedGate: claimedLeg });
     expect(order).toEqual(["bind", "token-write", "edge"]);
     expect(storeMock.updateAgentRunA2ATaskId).toHaveBeenCalledWith("run-td-1", "task-new", { pauseClaimToken: "tok-live" });
+    // cinatra#5983: the leg's binding and every edge also carry the sender's token, so a run the dead-sender sweep
+    // took over (or a stop) gets nothing from a late reply.
+    expect(bindSpy).toHaveBeenCalledWith(expect.objectContaining({ sendFence: expect.objectContaining({ token: "tok-live" }) }));
     expect(storeMock.transitionRunStatus).toHaveBeenCalledWith(
       "run-td-1", "running", "pending_approval",
-      { pauseTaskId: "task-new", resumeLeg: { a2aTaskId: "task-new", executionAttemptId: "attempt-1" } },
+      {
+        pauseTaskId: "task-new",
+        resumeLeg: { a2aTaskId: "task-new", executionAttemptId: "attempt-1" },
+        sendFence: expect.objectContaining({ token: "tok-live" }),
+      },
       TEST_AUTHORITY,
     );
   });

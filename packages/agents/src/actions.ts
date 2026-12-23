@@ -481,7 +481,7 @@ export async function publishToRegistry(input: {
   description?: string;
   changelog?: string;
   /**
-   * Publish destination chosen via PublishDestinationPicker.
+   * Publish destination.
    * Defaults to "private" and routes through resolvePublishDestination after
    * the auth gate.
    */

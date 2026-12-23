@@ -331,6 +331,8 @@ export type InstallPipelineDeps = {
     packageName: string;
     version: string;
     integrity: string;
+    /** cinatra#6400: the registry the package was resolved from. */
+    registryUrl?: string;
   }) => Promise<{ host: string; scope: string; publishedByThisInstance: boolean } | null>;
   verifyActivatableBeforeFinalize: (input: {
     packageName: string;

@@ -814,6 +814,8 @@ function assertResumeLegEdge(
  * left that claim (stopped, failed, retried under a fresh attempt, or moved on
  * by another driver), and nothing was written. A database error is thrown: the
  * caller writes nothing more, and the run stays `running`.
+ * cinatra#5983: with `sendFence` the row must also still hold that sender's
+ * token in phase `sending`; a lost token is logged as a skipped write.
  */
 export async function bindResumeLegToTask(input: {
   runId: string;
@@ -821,6 +823,7 @@ export async function bindResumeLegToTask(input: {
   claimed: ResumeGateIdentity;
   taskId: string;
   contextId?: string | null;
+  sendFence?: SendFence;
 }): Promise<boolean> {
   const { runId, orgId, claimed, taskId } = input;
   if (!runId || !taskId) throw new Error("bindResumeLegToTask: runId and taskId are required");
@@ -839,9 +842,11 @@ export async function bindResumeLegToTask(input: {
             claimed.executionAttemptId === null
               ? isNull(agentRuns.executionAttemptId)
               : eq(agentRuns.executionAttemptId, claimed.executionAttemptId),
+            ...(input.sendFence ? sendFenceHolds(input.sendFence) : []),
           ),
         )
         .returning({ id: agentRuns.id });
+      if (rows.length !== 1 && input.sendFence) sendFenceLost(runId, input.sendFence, "the leg's task");
       return rows.length === 1;
     } catch (err) {
       // The same transient collision updateAgentRunA2ATaskId retries (store.ts).
