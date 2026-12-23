@@ -103,8 +103,7 @@ import { AGENT_TEMPLATE_TYPE_ID } from "../agent-builder-ids";
 // at insert time. Project-context propagation re-establishes the frame in the run-worker
 // entry for every artifact/object write.
 import { markUsesPublishReleaseItself, mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
-import { parseOboCeilingChain, type OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
-import { readAgentRunRowForOrgWriteAuthority } from "../org-write-run-row";
+import { starterRunCeiling, oboCeilingStartFailure } from "./run-start-ceiling";
 import {
   validateOasAgentJson,
   type ReviewFinding,
@@ -1123,15 +1122,11 @@ async function handleAgentBuilderRun(
     // SERVER-DERIVED from this frame, never from the primitive's input.
     const { runStartedByFromFrame } = await import("../agent-run-serde");
     const starterRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
-    const parentOboCeiling = await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling);
     const launched = await createAgentRunForLaunchFrame({
       frame: request.actor,
       create: {
-        id: runId, startedByRunId: starterRunId,
-        // A run started by another run is never wider than that run: the
-        // starter's persisted chain is the compose operand, never copied (see
-        // starterRunCeiling). A provably-disjoint chain throws before insert.
-        parentOboCeiling,
+        // A run started by another run is never wider than that run (see run-start-ceiling.ts).
+        id: runId, startedByRunId: starterRunId, parentOboCeiling: await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling),
         templateId: resolvedTemplateId,
         versionId: latestVersionId,
         inputParams: inputParamsParsed,
@@ -1165,56 +1160,9 @@ async function handleAgentBuilderRun(
 
     return { runId: run.id, status: launched.status, message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) };
   } catch (err) {
-    const failure = (err as { code?: string } | null)?.code === OBO_CEILING_DISJOINT_CODE
-      ? { error: "The starting run's scope does not cover this agent. Nothing was started.", code: OBO_CEILING_DISJOINT_CODE }
-      : startFailureAnswer(err, identifierForError);
+    const failure = oboCeilingStartFailure(err) ?? startFailureAnswer(err, identifierForError);
     return startFlow.refuse(failure).catch(() => failure);
   }
-}
-
-/** Stable code carried by OboCeilingCompositionError: branch on the CODE, not
- *  `instanceof`, as project dispatch and the A2A executor do. */
-const OBO_CEILING_DISJOINT_CODE = "AGENT_OBO_CEILING_DISJOINT";
-
-/**
- * The scope ceiling a child run composes onto when another run starts it.
- *
- * A run started by another run is never wider than that run. The verified
- * starter (the signed agent-run delegation or the verified run seam) is read
- * SERVER-SIDE and its PERSISTED chain is the compose operand, exactly as
- * project dispatch reads its parent run; createAgentRun derives the child's
- * own anchor and folds this chain in, and a provably-disjoint chain fails
- * closed before any insert.
- *
- * The stored column is read RAW, because the record reader turns a malformed
- * chain into null and so cannot tell it from no chain at all:
- *   - no starter row in this organization: refused, nothing is started;
- *   - no ceiling recorded (SQL NULL): the meaning project dispatch gave a null
- *     parent ceiling, nothing to compose; the child keeps its own agent's
- *     ceiling, narrowed by the frame's own ceiling when the frame has one;
- *   - a stored value that is not a valid chain (unparseable, empty, wrong
- *     shape): refused, nothing is started.
- * Without a starter only the frame's own ceiling is passed (set for agent-run
- * OBO frames only), so a call outside a run frame carries none and is
- * unchanged.
- */
-async function starterRunCeiling(
-  starterRunId: string | null,
-  organizationId: string,
-  frameCeiling: OboCeilingChain | null | undefined,
-): Promise<OboCeilingChain | null> {
-  if (!starterRunId) return frameCeiling ?? null;
-  const starter = await readAgentRunRowForOrgWriteAuthority(starterRunId);
-  if (!starter || starter.orgId !== organizationId) {
-    throw new Error("The verified starter run could not be read in this organization; no child was started.");
-  }
-  const raw = starter.oboCeiling;
-  if (raw === null || raw === undefined) return frameCeiling ?? null;
-  const chain = typeof raw === "string" ? parseOboCeilingChain(raw) : null;
-  if (!chain) {
-    throw new Error("The verified starter run's stored scope ceiling is not a valid chain; no child was started.");
-  }
-  return chain;
 }
 
 // ---------------------------------------------------------------------------
