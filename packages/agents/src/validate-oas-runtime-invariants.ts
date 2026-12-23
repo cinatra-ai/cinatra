@@ -921,6 +921,45 @@ export function findPublishingAncestor(document: unknown, stepId: string): Publi
   return { kind: "resolved", nodeId };
 }
 
+export type OptionalDeclarationReading =
+  | { kind: "none" }
+  | { kind: "declared"; nodeId: string | null; own: boolean };
+
+/**
+ * cinatra#6415 (the publish road's own refusal of an optional step that acts outward): whether the ApiNode step with
+ * the given id declares `metadata.cinatra.optional`, or sits inside a node that does, anywhere the flow document
+ * reaches. Only the key is read, whatever its value (the compile judges the declaration itself, checkOptionalSteps):
+ * the publish road refuses an outward step on the word "optional" alone, so a malformed declaration cannot take the
+ * step off it.
+ *
+ * The walk is the compile's own (`subtreeOf`, the reader `checkOptionalSteps` judges a declared step with), so the
+ * compile, the loader and this reader agree on what a declared node holds: a reference written as
+ * `{ "$component_ref": id }` or as a bare id resolves in the first scope that holds it, innermost registry first,
+ * and the component it names is read in the scopes of the node that holds the reference (the loader's reading). A
+ * component that two paths reach is read once, as the compile reads it. A reference object is read once too, so a
+ * registry entry that refers to itself, or two that refer to each other, end the walk.
+ *
+ * `nodeId` is the id of the outermost declaring node that holds the step (the first one the walk reaches); `own` is
+ * true when that node is the step itself. A step the walk does not reach reads as `none`. The flow root is no node:
+ * a declaration on it is the compile's refusal (OPTIONAL_MISPLACED).
+ */
+export function findOptionalDeclarationOnPath(document: unknown, stepId: string): OptionalDeclarationReading {
+  if (!isObj(document) || typeof stepId !== "string" || stepId === "") return { kind: "none" };
+  for (const { comp, scopes } of subtreeOf(document, [])) {
+    if (comp === document) continue;
+    const cinatra = cinatraOf(comp);
+    if (cinatra === null || !hasOwnKey(cinatra, "optional")) continue;
+    // `scopes` starts with the component's own registry; subtreeOf takes the scopes outside it and adds it again.
+    const outside = isObj(comp.$referenced_components) ? scopes.slice(1) : scopes;
+    for (const held of subtreeOf(comp, outside)) {
+      if (held.comp.component_type === "ApiNode" && held.comp.id === stepId) {
+        return { kind: "declared", nodeId: typeof comp.id === "string" ? comp.id : null, own: held.comp === comp };
+      }
+    }
+  }
+  return { kind: "none" };
+}
+
 function scanForStepToolDeclarations(
   parsed: Record<string, unknown>,
 ): ReviewFinding[] {
@@ -2592,7 +2631,7 @@ function scanEnvironmentPlaceholders(
 }
 
 // ---------------------------------------------------------------------------
-// cinatra#6415 (stage 1): a step an agent declares optional in its own flow.
+// cinatra#6415: a step an agent declares optional in its own flow.
 // ---------------------------------------------------------------------------
 
 /**
@@ -2620,12 +2659,16 @@ function scanEnvironmentPlaceholders(
  * never marks a step inside a child; a parent that uses a whole child as one of
  * its steps declares it on that FlowNode.
  *
- * Stage 1 changes nothing about how a run executes: this section only reads the
- * declaration and refuses every misuse, and the flow runtime refuses to load a
- * flow that declares it (OPTIONAL_NOT_YET_SUPPORTED, docker/wayflow/agent_loader.py)
- * until the loader wraps the step (stage 2). Because the run continues at the
- * step's normal next step, a publish stop in front of that next step still
- * stops the run.
+ * This section reads the declaration and refuses every misuse. At mount the flow
+ * runtime wraps each declared step in the runtime library's catch node
+ * (`_wrap_optional_steps`, docker/wayflow/agent_loader.py), which names only the
+ * failures the declaration tolerates (OPTIONAL_COULD_NOT_RUN_EXCEPTION, and
+ * OPTIONAL_REPORTED_FAILURE_EXCEPTION only when declared). The runtime records
+ * a tolerated failure with the host before the run goes on
+ * (`findOptionalStepOfFailure` below, src/app/api/agents/optional-step-failure);
+ * a failure the host does not record stops the run. Because the run continues
+ * at the step's normal next step, a publish stop in front of that next step
+ * still stops the run.
  *
  * Refusals (each names node ids only, never a value the pack wrote):
  *   OPTIONAL_MALFORMED     - not the exact shape above;
@@ -2639,7 +2682,8 @@ function scanEnvironmentPlaceholders(
  *                            tool step (its work is not in this flow); a model step
  *                            without a valid tool list, or listing a tool that is
  *                            outward (OUTWARD_EFFECT_TOOL_NAMES), reads as a write
- *                            or is not classified as a read by core's inventory; a
+ *                            or is not classified as a read by core's inventory (the
+ *                            built-in web search counts as a read: BUILTIN_READ_TOOLS); a
  *                            passthrough step whose tool cannot be read, is outward,
  *                            reads as a write or is not classified as a read by the
  *                            passthrough route; any other call that is not a GET;
@@ -2723,25 +2767,83 @@ export type OptionalStepToolReadings = {
   passthroughToolAction: (tool: string) => string | undefined;
 };
 
-/** The readings, loaded only for a document that declares an optional step (so no other compile or check loads them). */
+/**
+ * The readings, loaded only for a document that declares an optional step (so no other compile or check loads them).
+ *
+ * A passthrough step's tool that core's passthrough route does not classify can be a connector's tool that its own
+ * registration declares a flow step may call without a model (`passthroughStep`). One declared `"read"` reads: the
+ * host refuses at the call a "read" tool that also declares `outward` (callDeclaredStepPrimitive in
+ * src/lib/extension-self-mcp.ts), so it is read as a read (cinatra#6415; the sender-address read of the email agents).
+ * Only the passthrough tools this document names are looked up; a lookup that fails reads as no declaration.
+ */
 export async function readOptionalStepToolReadingsFor(document: unknown): Promise<OptionalStepToolReadings | undefined> {
   if (!declaresOptionalStep(document)) return undefined;
   const [{ OUTWARD_EFFECT_TOOL_NAMES }, { lookupPrimitiveClassification, PASSTHROUGH_TOOL_CLASSIFICATIONS }] = await Promise.all([
     import("@/lib/authz/mcp-boundary"),
     import("@/lib/authz/inventory-augment"),
   ]);
+  const declaredReads = new Set<string>();
+  const unclassified = [...passthroughToolsOf(document)].filter((tool) =>
+    !Object.hasOwn(PASSTHROUGH_TOOL_CLASSIFICATIONS, tool) && !OUTWARD_EFFECT_TOOL_NAMES.has(tool) && !namesAWrite(tool));
+  if (unclassified.length > 0) {
+    const reader = await import("@/lib/extension-self-mcp").then((m) => m.readDeclaredStepOf).catch(() => null);
+    for (const tool of unclassified) {
+      if (reader && (await reader(tool).catch(() => null)) === "read") declaredReads.add(tool);
+    }
+  }
   return {
     outwardToolNames: OUTWARD_EFFECT_TOOL_NAMES,
-    modelToolAction: (tool) => lookupPrimitiveClassification(tool)?.action,
+    modelToolAction: (tool) => lookupPrimitiveClassification(tool)?.action ?? (BUILTIN_READ_TOOLS.has(tool) ? "read" : undefined),
     passthroughToolAction: (tool) =>
-      Object.hasOwn(PASSTHROUGH_TOOL_CLASSIFICATIONS, tool) ? PASSTHROUGH_TOOL_CLASSIFICATIONS[tool]?.action : undefined,
+      Object.hasOwn(PASSTHROUGH_TOOL_CLASSIFICATIONS, tool)
+        ? PASSTHROUGH_TOOL_CLASSIFICATIONS[tool]?.action
+        : declaredReads.has(tool) ? "read" : undefined,
   };
+}
+
+/** The tool names the passthrough steps of a document (through the nesting keys) name. */
+function passthroughToolsOf(document: unknown): Set<string> {
+  const tools = new Set<string>();
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) return value.forEach(visit);
+    if (!isObj(value)) return;
+    if (value.component_type === "ApiNode" && isHostPassthroughUrl(value.url) && isObj(value.data) && typeof value.data.tool === "string") {
+      tools.add(value.data.tool);
+    }
+    for (const key of NESTING_KEYS) {
+      if (!hasOwnKey(value, key)) continue;
+      if (key === "$referenced_components" && isObj(value[key])) Object.values(value[key] as Obj).forEach(visit);
+      else visit(value[key]);
+    }
+  };
+  visit(document);
+  return tools;
 }
 
 /** The actions of a tool that only reads. */
 const READ_ACTIONS: ReadonlySet<string> = new Set(["read", "list"]);
+/**
+ * The built-in tool kinds a model step may name (STEP_BUILTIN_TOOL_TYPES, packages/llm/src/index.ts) that only read.
+ * Core's inventory classifies primitives of the tool server, not these (cinatra#6415): the provider's web search reads
+ * pages and writes nothing, so it is read as a read, after the inventory. The others (shell, container_skills and
+ * sandbox_execution) run code or touch files and stay unclassified, so an optional step cannot name them.
+ */
+const BUILTIN_READ_TOOLS: ReadonlySet<string> = new Set(["web_search"]);
 /** Component kinds whose work this flow does not show (an agent and its tools, a tool step): never proven read-only. */
 const UNREADABLE_KINDS: ReadonlySet<string> = new Set(["AgentNode", "ToolNode", "ManagerWorkers", "Swarm"]);
+/**
+ * The component kinds an optional step may hold (cinatra#6415): any other kind is refused, never judged by a deny
+ * list. A catch node is the loader's own wrapping of a declared step inside it (an authored one is refused by
+ * OAS-RUNTIME-018). A template node only renders text from its inputs and writes nothing, so a step may hold one (the
+ * embedded web scrape copy's schema steps are such nodes). The loader holds the same set (_OPTIONAL_INNER_KINDS in
+ * docker/wayflow/agent_loader.py).
+ */
+export const OPTIONAL_STEP_INNER_KINDS: ReadonlySet<string> = new Set([
+  "Flow", "StartNode", "EndNode", "ApiNode", "FlowNode", "MapNode", "ParallelFlowNode", "BranchingNode",
+  "ControlFlowEdge", "DataFlowEdge", "PluginCatchExceptionNode", "PluginTemplateNode",
+]);
+/** The url a model step writes: the bridge route in its one exact form (the publishing-call check's reading). */
+const LLM_BRIDGE_WRITTEN_URL = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 
 /** The exact shape, or the reason it is not. */
 function readShape(value: unknown): { ok: true; value: CompiledOptionalStep } | { ok: false; reason: string } {
@@ -2815,14 +2917,21 @@ function placeNodes(root: Obj): Map<Obj, Placement[]> {
  * `{ "$component_ref": id }` or a bare id, resolved in the scopes), each with the
  * scopes its own references resolve in.
  */
-function subtreeOf(node: Obj, scopes: readonly Obj[]): Array<{ comp: Obj; scopes: readonly Obj[] }> {
+function subtreeOf(node: Obj, scopes: readonly Obj[], unresolved?: { found: boolean }): Array<{ comp: Obj; scopes: readonly Obj[] }> {
   const out: Array<{ comp: Obj; scopes: readonly Obj[] }> = [];
   const seen = new Set<Obj>();
   const visit = (value: unknown, inScopes: readonly Obj[]): void => {
     if (Array.isArray(value)) return value.forEach((v) => visit(v, inScopes));
     if (typeof value === "string" || (isObj(value) && typeof value.$component_ref === "string")) {
+      // A reference object is read once: a registry entry that refers to itself, or two that refer to each other,
+      // end here (cinatra#6415 stage 4: the decision consumption reads a bound graph through this walk).
+      if (isObj(value)) {
+        if (seen.has(value)) return;
+        seen.add(value);
+      }
       const target = resolveHeldComponent(value, inScopes);
       if (target) visit(target, inScopes);
+      else if (unresolved) unresolved.found = true;
       return;
     }
     if (!isObj(value) || seen.has(value)) return;
@@ -2875,7 +2984,8 @@ function namesAWrite(tool: string): boolean {
 /** Why one placed declaration is refused, or null. Fail closed: what cannot be proven read-only and non-waiting is refused. */
 function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | undefined, defaults: Record<string, unknown>): string | null {
   const who = `node ${quoteId(at.key)}`;
-  const subtree = subtreeOf(node, at.scopes);
+  const unresolved = { found: false };
+  const subtree = subtreeOf(node, at.scopes, unresolved);
   const inside = (comp: Obj) => (comp === node ? who : `node ${quoteId(comp.id)} inside ${who}`);
   for (const { comp } of subtree) {
     if (cinatraOf(comp)?.publishes === true) {
@@ -2908,6 +3018,10 @@ function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | un
     if (kind === "TriggerWaitNode") return `OPTIONAL_WAITS: ${inside(comp)} waits for a trigger`;
     if (readContextMarker(comp) !== null) return `OPTIONAL_WAITS: ${inside(comp)} is a context step`;
   }
+  // A held reference that resolves nowhere: what it would run cannot be read.
+  if (unresolved.found) {
+    return `OPTIONAL_NOT_READ_ONLY: ${who} holds a reference that resolves nowhere, so its work cannot be read`;
+  }
   for (const { comp } of subtree) {
     const kind = comp.component_type;
     const cinatra = cinatraOf(comp);
@@ -2918,11 +3032,16 @@ function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | un
         (kind !== "ApiNode" && (hasOwnKey(comp, "tools") || hasOwnKey(comp, "toolboxes"))))) {
       return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is an agent or a tool step whose work this flow does not show, so it cannot be proven to only read`;
     }
+    if (hasOwnKey(comp, "component_type") && (typeof kind !== "string" || !OPTIONAL_STEP_INNER_KINDS.has(kind))) {
+      return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a component of a kind an optional step cannot hold`;
+    }
     if (kind !== "ApiNode") continue;
     if (readings === undefined) {
       return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a call, and core's tool readings were not given to this check`;
     }
-    if (isModelBridgeApiNode(comp)) {
+    // A model step is the bridge route in its one exact form; a url that merely ends with the bridge path is any
+    // other call, which only reads when it is a GET.
+    if (comp.url === LLM_BRIDGE_WRITTEN_URL) {
       const reading = readStepToolDeclaration(comp);
       if (reading.kind !== "declared") {
         return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a model step that declares no valid tool list (metadata.cinatra.tools); without one it gets the whole toolbox, so an optional model step lists its tools (an empty list is fine)`;
@@ -3029,4 +3148,69 @@ export function checkOptionalSteps(
     }
   }
   return { ok: true, steps };
+}
+
+/**
+ * The exception class names the loader's catch node of a declared step names (`except_on`): a call that could not
+ * run, and the bridge's declared failure (only when `reported_failure` is declared). MUST equal
+ * OPTIONAL_COULD_NOT_RUN_CLASS and OPTIONAL_REPORTED_FAILURE_CLASS in docker/wayflow/agent_loader.py.
+ */
+export const OPTIONAL_COULD_NOT_RUN_EXCEPTION = "OptionalStepCouldNotRun";
+export const OPTIONAL_REPORTED_FAILURE_EXCEPTION = "StepDeclaredFailureError";
+const EXCEPTION_OF_KIND: Readonly<Record<OptionalFailureKind, string>> = {
+  could_not_run: OPTIONAL_COULD_NOT_RUN_EXCEPTION,
+  reported_failure: OPTIONAL_REPORTED_FAILURE_EXCEPTION,
+};
+
+/**
+ * cinatra#6415: the declared step a tolerated failure belongs to, read from a run's declaration source (the loader's
+ * output, as the run's bound policy holds it). `stepId` is the failing call's own step id, as its signed identity
+ * proves it. The step is the one the innermost loader catch node wraps (a PluginCatchExceptionNode whose id has the
+ * reserved prefix: an authored one never mounts) that holds an ApiNode of that id and names the exception of `kind`
+ * (`except_on`), and whose wrapped step itself declares `kind` in `metadata.cinatra.optional.tolerates`. Null when
+ * there is none: the failure belongs to no step that tolerates it.
+ */
+export function findOptionalStepOfFailure(
+  document: unknown,
+  stepId: string,
+  kind: OptionalFailureKind,
+): { step: string; wrapper: string } | null {
+  if (!isObj(document)) return null;
+  const candidates: Array<{ wrapper: Obj; step: string; held: ReadonlySet<Obj> }> = [];
+  const visit = (value: unknown, scopes: readonly Obj[]): void => {
+    if (Array.isArray(value)) return value.forEach((v) => visit(v, scopes));
+    if (!isObj(value)) return;
+    const own = value.$referenced_components;
+    const inner = isObj(own) ? [own, ...scopes] : scopes;
+    const id = value.id;
+    const exceptOn = value.except_on;
+    if (value.component_type === "PluginCatchExceptionNode" && typeof id === "string" && id.startsWith(OPTIONAL_RESERVED_PREFIX) &&
+        isObj(exceptOn) && hasOwnKey(exceptOn, EXCEPTION_OF_KIND[kind]) && isObj(value.flow)) {
+      const flow = value.flow;
+      const flowRefs = isObj(flow.$referenced_components) ? flow.$referenced_components : null;
+      const flowScopes = flowRefs ? [flowRefs, ...inner] : inner;
+      // The wrapped step: the one node of the wrapper's flow that is not its own start or end.
+      const wrapped = (Array.isArray(flow.nodes) ? flow.nodes : [])
+        .map((entry) => ({ key: componentRefId(entry), node: resolveHeldComponent(entry, flowScopes) }))
+        .filter((e) => e.node && e.node.component_type !== "StartNode" && e.node.component_type !== "EndNode");
+      const only = wrapped.length === 1 ? wrapped[0]! : null;
+      const declared = only?.node ? readShape(cinatraOf(only.node)?.optional) : null;
+      if (only && only.key !== null && declared?.ok && declared.value.tolerates.includes(kind)) {
+        const held = subtreeOf(flow, inner);
+        if (held.some(({ comp }) => comp.component_type === "ApiNode" && comp.id === stepId)) {
+          candidates.push({ wrapper: value, step: only.key, held: new Set(held.map(({ comp }) => comp)) });
+        }
+      }
+    }
+    for (const key of NESTING_KEYS) {
+      if (!hasOwnKey(value, key)) continue;
+      if (key === "$referenced_components" && isObj(value[key])) Object.values(value[key] as Obj).forEach((v) => visit(v, inner));
+      else visit(value[key], inner);
+    }
+  };
+  visit(document, []);
+  // The innermost: the wrapper that holds no other candidate's wrapper.
+  const innermost = candidates.filter((c) => !candidates.some((o) => o !== c && c.held.has(o.wrapper)));
+  if (innermost.length !== 1) return null;
+  return { step: innermost[0]!.step, wrapper: innermost[0]!.wrapper.id as string };
 }

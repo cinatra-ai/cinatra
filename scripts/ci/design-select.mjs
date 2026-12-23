@@ -34,6 +34,11 @@
 // The scripts the comparison job itself runs (to build, seed and boot what it
 // compares) and every module they import run every family as well.
 //
+// The suite's own Playwright configuration and the global setup files it
+// names run before every family in that one job: a file reached from them and
+// by no family runs every family; a file a family reaches keeps its
+// attribution (`setupRoots`).
+//
 // A script the app starts by path rather than imports (a child process the
 // drawn app spawns) is an edge of the walk too, in the two written forms
 // `scriptPaths` reads. That edge only ever ADDS: the selection is the union of
@@ -740,6 +745,152 @@ const sourceFilesBelow = (dir, io) => {
   return files;
 };
 
+// THE SUITE'S OWN SETUP (cinatra#6443). Before any family runs, Playwright
+// loads the suite's configuration (DESIGN_CONFIG) and the global setup files
+// it names by path (`repoPath("tests/e2e/design/seed-setup.ts")`), in the one
+// job that compares every family. The configuration is read by a character
+// scan (`stringLiterals`) that knows strings, template strings with their
+// placeholders, line and block comments and regular expression literals, so a
+// glob such as "**/*.spec.ts" is never read as a comment and a comment is
+// never read as code. A root is a WHOLE string literal (a quoted string, or a
+// template string without a placeholder) whose text is a repository path
+// under src/, tests/, scripts/ or packages/ with a code extension, naming a
+// file that exists. A configuration the scan cannot read to its end (an
+// unclosed string, comment, template or regular expression) selects every
+// family. Stated limits: a setup path built in another form (from a variable,
+// or by suitePath with segments) and a path spelled with an escape sequence
+// are not read; the test on THIS repository's configuration names the setup
+// files it must find.
+const SETUP_PATH = /^(?:src|tests|scripts|packages)\/[^\s"'`$\\]+\.(?:[cm]?[jt]s|[jt]sx)$/;
+// The characters after which a "/" starts a regular expression, not a division.
+const REGEX_AFTER = new Set([..."(,=:[!&|?{};+-*%<>~^"]);
+const REGEX_AFTER_WORD = /(?:^|[^\w$])(?:return|typeof|case|in|of|void|delete|throw|new|else|do|yield|await)$/;
+
+/**
+ * The whole string literals of a source file: {literals, complete}. `complete`
+ * is false when the scan ends inside a string, a comment, a template string or
+ * a regular expression literal. A literal keeps its text as written (escape
+ * sequences not decoded).
+ */
+export function stringLiterals(source) {
+  const literals = [];
+  const incomplete = () => ({ literals, complete: false });
+  // One entry per open template placeholder: the depth of "{" in its code.
+  const placeholders = [];
+  const length = source.length;
+  // The rest of a template string from `start`: its text, and whether it ends
+  // with "`" (closed) or with "${" (a placeholder opens). Null if unclosed.
+  const templateFrom = (start) => {
+    let text = "";
+    for (let at = start; at < length; at += 1) {
+      const char = source[at];
+      if (char === "\\") {
+        text += source.slice(at, at + 2);
+        at += 1;
+      } else if (char === "`") return { end: at + 1, text, closed: true };
+      else if (char === "$" && source[at + 1] === "{") return { end: at + 2, text, closed: false };
+      else text += char;
+    }
+    return null;
+  };
+  let previous = "";
+  let index = 0;
+  while (index < length) {
+    const char = source[index];
+    if (/\s/.test(char)) {
+      index += 1;
+      continue;
+    }
+    if (char === "/" && source[index + 1] === "/") {
+      const end = source.indexOf("\n", index);
+      index = end === -1 ? length : end;
+      continue;
+    }
+    if (char === "/" && source[index + 1] === "*") {
+      const end = source.indexOf("*/", index + 2);
+      if (end === -1) return incomplete();
+      index = end + 2;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      let text = "";
+      let at = index + 1;
+      while (at < length && source[at] !== char) {
+        if (source[at] === "\n") return incomplete();
+        if (source[at] === "\\") {
+          text += source.slice(at, at + 2);
+          at += 2;
+        } else {
+          text += source[at];
+          at += 1;
+        }
+      }
+      if (at >= length) return incomplete();
+      literals.push(text);
+      index = at + 1;
+      previous = char;
+      continue;
+    }
+    const closesPlaceholder = char === "}" && placeholders.length > 0 && placeholders.at(-1) === 0;
+    if (char === "`" || closesPlaceholder) {
+      if (closesPlaceholder) placeholders.pop();
+      const template = templateFrom(index + 1);
+      if (template === null) return incomplete();
+      // Only a template with no placeholder at all is a whole literal.
+      if (template.closed && char === "`") literals.push(template.text);
+      if (!template.closed) placeholders.push(0);
+      index = template.end;
+      previous = "`";
+      continue;
+    }
+    if (char === "/" && (previous === "" || REGEX_AFTER.has(previous) || REGEX_AFTER_WORD.test(source.slice(0, index).trimEnd()))) {
+      let at = index + 1;
+      let inClass = false;
+      while (at < length) {
+        const inner = source[at];
+        if (inner === "\n") return incomplete();
+        if (inner === "\\") at += 2;
+        else {
+          if (inner === "[") inClass = true;
+          else if (inner === "]") inClass = false;
+          else if (inner === "/" && !inClass) break;
+          at += 1;
+        }
+      }
+      if (at >= length) return incomplete();
+      index = at + 1;
+      while (index < length && /[a-z]/i.test(source[index])) index += 1;
+      previous = ")";
+      continue;
+    }
+    if (placeholders.length > 0 && char === "{") placeholders[placeholders.length - 1] += 1;
+    if (placeholders.length > 0 && char === "}") placeholders[placeholders.length - 1] -= 1;
+    previous = char;
+    index += 1;
+  }
+  return { literals, complete: placeholders.length === 0 };
+}
+
+/**
+ * The setup reach's roots, {roots, unreadable}: the suite's configuration and
+ * the setup files it names by a whole path literal; `unreadable` is a reason
+ * when the configuration cannot be read to its end (the selection then runs
+ * every family).
+ */
+export function setupReading(io = defaultIo) {
+  const source = io.read(DESIGN_CONFIG);
+  if (source == null) return { roots: [], unreadable: null };
+  const { literals, complete } = stringLiterals(source);
+  if (!complete) return { roots: [DESIGN_CONFIG], unreadable: "the suite configuration could not be read to its end" };
+  const named = literals.filter((text) => SETUP_PATH.test(text) && text !== DESIGN_CONFIG && io.exists(text));
+  return { roots: [DESIGN_CONFIG, ...new Set(named)], unreadable: null };
+}
+
+/** The roots of the setup reach: the suite's configuration and the setup files it names by a path literal. */
+export function setupRoots(io = defaultIo) {
+  return setupReading(io).roots;
+}
+
 /** The roots of the sample reach: every file under the sample routes, the layouts above them, the app-wide entries. */
 export function sampleRoots(io = defaultIo) {
   const entries = APP_WIDE_ENTRIES.flatMap((base) =>
@@ -868,14 +1019,26 @@ export function buildFamilies({ specFiles, io = defaultIo }) {
   // by name for every page are walked too; a changed file reached only from
   // these runs every family, because it cannot be attributed to one.
   const samples = walk(sampleRoots(io), new Set(), new Set());
+  // The suite's configuration and global setups, run before every family: by
+  // import and by the route literals they call, like a sample page.
+  const setupRead = setupReading(io);
+  if (setupRead.unreadable) unresolved.push({ from: DESIGN_CONFIG, specifier: setupRead.unreadable });
+  const setup = walk(setupRead.roots, new Set(), new Set());
   return {
     families,
     routes: familyRoutes,
     unresolved,
     tooling: tooling.all,
     samples: samples.all,
+    setup: setup.all,
     // The same reach without the script edge (the selection's other half).
-    base: { families: baseFamilies, routes: baseRoutes, tooling: tooling.base, samples: samples.base },
+    base: {
+      families: baseFamilies,
+      routes: baseRoutes,
+      tooling: tooling.base,
+      samples: samples.base,
+      setup: setup.base,
+    },
   };
 }
 
@@ -1229,6 +1392,7 @@ function selectOnce({
   lockReading = null,
   tooling = new Set(),
   samples = new Set(),
+  setup = new Set(),
 }) {
   // An unresolved in-repo import means the walk does not know where that edge
   // went — so it cannot know that ANY changed file is outside the graph, not
@@ -1244,8 +1408,9 @@ function selectOnce({
   }
 
   const inAnyFamily = (path) => [...families.values()].some((files) => files.has(path));
-  // Reached by a family, or only from a sample page or an app-wide entry.
-  const reachedAny = (path) => inAnyFamily(path) || samples.has(path);
+  // Reached by a family, or only from a sample page, an app-wide entry or the
+  // suite's own setup.
+  const reachedAny = (path) => inAnyFamily(path) || samples.has(path) || setup.has(path);
   // The lock evidence is read once per lock; a reading that throws is a doubt.
   const lockAnswers = new Map();
   const readLock = (lock) => {
@@ -1286,6 +1451,18 @@ function selectOnce({
         families,
         `design suite: running ALL families — ${runByComparison}: a module the comparison job runs ` +
           "to build, seed or boot what it compares",
+      ),
+    );
+  }
+  // The suite's configuration or a global setup runs this file before every
+  // family, and no family reaches it, so it cannot be attributed to one.
+  const runBySetup = judged.find((path) => setup.has(path) && !inAnyFamily(path));
+  if (runBySetup !== undefined) {
+    return withNote(
+      allResult(
+        families,
+        `design suite: running ALL families — ${runBySetup}: the suite's configuration or a global setup ` +
+          "runs it before every family, and no family reaches it",
       ),
     );
   }
@@ -1789,7 +1966,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
       : null;
 
   const specFiles = discoverSpecFiles();
-  const { families, routes, unresolved, tooling, samples, base } = buildFamilies({ specFiles });
+  const { families, routes, unresolved, tooling, samples, setup, base } = buildFamilies({ specFiles });
   const diff = hypothetical
     ? { mode: "diff", files: hypothetical, reason: `--changed ${hypothetical.join(" ")}` }
     : resolveChangedFiles({ env });
@@ -1800,7 +1977,17 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   const result =
     diff.mode === "all"
       ? allResult(families, `design suite: running ALL families — ${diff.reason}`)
-      : selectFamilies({ changedFiles: diff.files, families, routes, unresolved, lockReading, tooling, samples, base });
+      : selectFamilies({
+          changedFiles: diff.files,
+          families,
+          routes,
+          unresolved,
+          lockReading,
+          tooling,
+          samples,
+          setup,
+          base,
+        });
 
   printPlan(result, diff, env);
 

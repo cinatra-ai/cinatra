@@ -1,12 +1,4 @@
 {
-  "@cinatra-ai/blog-pipeline-agent": {
-    "roles.host-run-code-declared-in-agent::package.json::cinatra.fieldRenderers[\"@cinatra-ai/blog-pipeline-agent:idea-selection\"]": "cinatra#5107",
-    "roles.program-file-in-agent::src/renderers/idea-selection.ts": "cinatra#5107",
-    "roles.ui-dependency-in-agent-skill-or-workflow::package.json::devDependencies[\"react\"]": "cinatra#5107",
-    "roles.ui-dependency-in-agent-skill-or-workflow::package.json::devDependencies[\"react-dom\"]": "cinatra#5107",
-    "roles.ui-dependency-in-agent-skill-or-workflow::package.json::peerDependencies[\"react\"]": "cinatra#5107",
-    "roles.ui-import-in-agent-skill-or-workflow::src/renderers/idea-selection.ts::imports[\"react\"]": "cinatra#5107"
-  },
   "@cinatra-ai/email-artifacts": {
     "roles.step-screen-component-in-artifact::package.json::cinatra.fieldRenderers[\"@cinatra-ai/email-delivery-agent:output\"]": "cinatra#5290",
     "roles.step-screen-component-in-artifact::package.json::cinatra.fieldRenderers[\"@cinatra-ai/email-delivery-agent:send-confirmation\"]": "cinatra#5290",
