@@ -138,9 +138,9 @@
     {
       "packageName": "@cinatra-ai/nango-connector",
       "repo": "cinatra-ai/nango-connector",
-      "resolvedSha": "6ca1c1cbc1a3d19b6289bf5b8c71960171b69802",
+      "resolvedSha": "61f8385d3a26fcc803bbbf1435b2abd61d40acca",
       "packageVersion": "0.1.8",
-      "treeSha256": "d0d778c99041a8f4d29466e922ee033ac8cb7f4c3ca17a5e054c7f14e2722455"
+      "treeSha256": "3400cb0eb88a9964e03f55a6b9bbd9f6c3c4a43cc77054c9da11a9b9e72a37be"
     },
     {
       "packageName": "@cinatra-ai/openai-connector",

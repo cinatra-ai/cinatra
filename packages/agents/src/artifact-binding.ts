@@ -136,6 +136,28 @@ export const ARTIFACT_BINDING_AUTHORABLE_MIMES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The JSON document FORM an `artifact_materialize` node may also declare
+ * (cinatra#6285): an `application/<x>+json` structured-suffix type (RFC 6839).
+ * Byte-mirror of the rule of `isJsonDocumentMime` in
+ * `src/lib/artifacts/artifact-content-channel.ts`; agreement with the write's
+ * rule (`src/lib/artifacts/declared-json-authoring.ts`) is pinned by
+ * `src/lib/artifacts/__tests__/declared-json-authoring-6285.test.ts`. This
+ * grammar knows no installed type: the write admits such a mime only when the
+ * resolved artifact type declares it, and only for content that parses as
+ * JSON. EndNode bindings stay on the closed set above.
+ */
+export const ARTIFACT_MATERIALIZE_JSON_DOCUMENT_MIME_RE =
+  /^application\/[a-z0-9][a-z0-9!#$&^_.+-]*\+json$/;
+
+/** Whether an `artifact_materialize` node may declare this mime. */
+export function isArtifactMaterializeAuthorableMime(mime: string): boolean {
+  return (
+    ARTIFACT_BINDING_AUTHORABLE_MIMES.has(mime) ||
+    ARTIFACT_MATERIALIZE_JSON_DOCUMENT_MIME_RE.test(mime)
+  );
+}
+
+/**
  * Namespaced object-type id shape (`@scope/package:local-id`) — byte-mirror of
  * `CLAIMED_OBJECT_TYPE_ID_RE` (`@cinatra-ai/objects/claims`) and the produces
  * reader's `semanticArtifactRefSchema.objectTypeId` regex
@@ -1251,12 +1273,12 @@ export function collectArtifactMaterializeNodesFromOasDocument(
         "declaredMime",
         `must be a literal MIME type (got ${JSON.stringify(declaredMime)})`,
       );
-    } else if (!ARTIFACT_BINDING_AUTHORABLE_MIMES.has(declaredMime)) {
+    } else if (!isArtifactMaterializeAuthorableMime(declaredMime)) {
       fieldError(
         "declaredMime",
         `"${declaredMime}" is not text-authorable; allowed: ` +
-          `${[...ARTIFACT_BINDING_AUTHORABLE_MIMES].join(", ")} (binary artifacts ` +
-          "use the upload/template paths)",
+          `${[...ARTIFACT_BINDING_AUTHORABLE_MIMES].join(", ")}, or an application/<x>+json ` +
+          "type the target declares (binary artifacts use the upload/template paths)",
       );
     }
 
