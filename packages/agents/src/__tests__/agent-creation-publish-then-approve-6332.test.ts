@@ -98,6 +98,10 @@ vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/database")>()),
   readConnectorConfigFromDatabase: vi.fn(() => state.config),
   readMetadataValueFromDatabase: vi.fn((k: string, d: unknown) => (state.metadata.has(k) ? state.metadata.get(k) : d)),
+  // cinatra#6315 — the access an approval states is kept with the request.
+  writeMetadataValueToDatabase: vi.fn((k: string, v: unknown) => {
+    state.metadata.set(k, v);
+  }),
   writeMetadataValueIfAbsentToDatabase: vi.fn((k: string, v: unknown) => {
     if (!state.metadata.has(k)) state.metadata.set(k, v);
   }),

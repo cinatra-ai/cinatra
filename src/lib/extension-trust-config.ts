@@ -194,7 +194,10 @@ export async function readInstanceLocalPublishIntegrity(packageName: string, ver
  *     other registry is not filtered;
  *   - when the setting cannot be read either (the address is stored with the
  *     identity), nothing says which registry is the own one: every version of
- *     the registry asked about is held back.
+ *     the registry asked about is held back, except on the marketplace's host.
+ *     The deployment setting alone names that host, and the rule never covers
+ *     it (`isApprovedVersionsRegistry`), so an unreadable identity does not hide
+ *     it. When that setting cannot be read either, it is held back too.
  */
 export async function localRegistryVersionAdmission(
   registryUrl: string,
@@ -217,6 +220,16 @@ export async function localRegistryVersionAdmission(
     if (!(await isApprovedVersionsRegistry(registryUrl))) return null;
   } catch {
     // Cannot tell whether this registry is one the rule covers: fail closed for the own scope.
+    // cinatra#6400 — without the identity the own scope cannot be named, so a registry that cannot
+    // be told apart from the own one is held back whole. The marketplace's host can be told apart
+    // from the deployment setting alone, and the rule never covers it.
+    if (!identityReadable) {
+      try {
+        if (isMarketplaceRegistryHost(registryUrl)) return null;
+      } catch {
+        // The deployment setting cannot be read either: nothing is told apart, fail closed.
+      }
+    }
   }
   // The registry asked about is the own one (or cannot be told apart from it).
   if (!identityReadable || ownScope === null) return refuseAll;
