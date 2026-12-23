@@ -35,6 +35,7 @@ import contrastFloors from "../../../scripts/design/baselines/contrast-floors.js
 import { DEFAULT_THEME_PACK } from "@/lib/mode";
 import { deltaE2000 } from "./color-difference";
 import {
+  BRANDING_URL_FIELDS,
   MODES_FOR_VALIDATION,
   OVERRIDE_SCOPES,
   THEME_PACKS,
@@ -122,11 +123,13 @@ export function ruleOfRole(role: string): MeasurementRule {
 // PAIR NOTES. The file names the pairs in key names (`foreground` on
 // `background`, `line-control` on `surface`); both packs use the application's
 // names, so one list serves both. A pair with a key the application does not
-// declare is left out BY NAME, not by a list here: today those are the faint
-// ink, `accent-text`, `destructive-text` and the soft grounds. The day the
-// token source declares a key, its pairs are measured. A pair is refused or
-// warned about only when the diff touches one of its tokens, so a reading the
-// pack itself has does not block an unrelated override.
+// declare is left out BY NAME, not by a list here. Since cinatra#5874 the
+// token source declares every key the file names (the faint ink, the status
+// text keys and the soft grounds included), so every pair is measured; a key
+// the file adds later is measured the day the token source declares it. A
+// pair is refused or warned about only when the diff touches one of its
+// tokens, so a reading the pack itself has does not block an unrelated
+// override.
 // `validate-overrides.test.ts` pins the pairs each shipped pack has under a
 // floor; `pack-contrast-ratchet.test.ts` pins the lowest reading of every role
 // of every pack as a ratchet.
@@ -536,7 +539,7 @@ export function validateOperatorTheme(input: unknown, options: ValidateOptions =
   if (!isRecord(rawBranding)) {
     refusals.push({ rule: "branding", token: "branding", message: "branding must be an object" });
   } else {
-    for (const key of ["name", "markUrl", "wordmarkUrl"] as const) {
+    for (const key of ["name", ...BRANDING_URL_FIELDS] as const) {
       const value = readBrandingField(rawBranding, key, refusals);
       if (value !== undefined) branding[key] = value;
     }

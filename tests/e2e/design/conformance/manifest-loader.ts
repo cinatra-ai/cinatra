@@ -41,9 +41,22 @@ export type ConformanceManifest = {
   pack?: string;
 };
 
-/** The theme packs a manifest can name (cinatra#4728): the ids the application ships. */
+/** The theme packs a manifest can be graded in (cinatra#4728): the ids the application ships. */
 export const MANIFEST_PACKS = ["neutral", "retro"] as const;
 export type ManifestPack = (typeof MANIFEST_PACKS)[number];
+
+/**
+ * The pack id a manifest names, mapped to the application pack it is graded in
+ * (cinatra#5614). The design source names the default theme `shadcn-neutral`;
+ * the application ships it as `neutral` (scripts/design/pack-map.json,
+ * `contract.pack`). The design source's older pack `neutral` is not the default
+ * theme, so a manifest that names it is refused rather than graded against the
+ * default pack.
+ */
+export const MANIFEST_PACK_IDS: Readonly<Record<string, ManifestPack>> = {
+  "shadcn-neutral": "neutral",
+  retro: "retro",
+};
 
 /**
  * The pack a manifest is graded in. A 1.0.x manifest predates packs and carries
@@ -51,14 +64,16 @@ export type ManifestPack = (typeof MANIFEST_PACKS)[number];
  * reads as retro. A later schema must name its pack; an unknown pack is refused.
  */
 export function manifestPack(manifest: Pick<ConformanceManifest, "schemaVersion" | "spec" | "pack">): ManifestPack {
+  const known = Object.keys(MANIFEST_PACK_IDS).join(", ");
   if (manifest.pack === undefined) {
     if (/^1\.0\./.test(manifest.schemaVersion)) return "retro";
-    throw new Error(`${manifest.spec}: a ${manifest.schemaVersion} manifest names no pack; it must name one of ${MANIFEST_PACKS.join(", ")}`);
+    throw new Error(`${manifest.spec}: a ${manifest.schemaVersion} manifest names no pack; it must name one of ${known}`);
   }
-  if (!(MANIFEST_PACKS as readonly string[]).includes(manifest.pack)) {
-    throw new Error(`${manifest.spec}: unknown pack "${manifest.pack}"; it must be one of ${MANIFEST_PACKS.join(", ")}`);
+  const pack = Object.hasOwn(MANIFEST_PACK_IDS, manifest.pack) ? MANIFEST_PACK_IDS[manifest.pack] : undefined;
+  if (pack === undefined) {
+    throw new Error(`${manifest.spec}: unknown pack "${manifest.pack}"; it must be one of ${known}`);
   }
-  return manifest.pack as ManifestPack;
+  return pack;
 }
 
 /**
@@ -172,9 +187,9 @@ export function loadPinnedManifests(pins: SpecPins): PinnedManifest[] {
 /**
  * Every manifest committed under manifests/, as the file name conformance-pins.json
  * would use for it. The directory mirrors the design source's `conformance/`
- * folder: a drawing graded in the default pack sits at the top (`app.json`), a
- * drawing of another pack sits in that pack's folder (`neutral/app.json`,
- * design#277). One level of folders, sorted, so a generated test list is
+ * folder: a drawing graded in the retro pack sits at the top (`app.json`), a
+ * drawing of another pack sits in that pack's folder (`shadcn-neutral/app.json`,
+ * the default pack). One level of folders, sorted, so a generated test list is
  * deterministic.
  */
 export function listCommittedManifestFiles(): string[] {
