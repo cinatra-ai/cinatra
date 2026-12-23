@@ -43,6 +43,7 @@ import type {
   SocialMediaPublishReceipt,
 } from "./social-media-connector-contract";
 import type { EmailSystemMessage, EmailSendReceipt } from "./email-connector-contract";
+import { CRM_LIST_READER_CAPABILITY_ID } from "./crm-list-reader-contract";
 
 /** Capability ids the HOST registers per-concern service impls under. The
  * `@cinatra-ai/host:` prefix is reserved for host-provided services (it is not
@@ -1786,3 +1787,21 @@ export const CONNECTION_SERVICE_SETUP_CAPABILITY = "connection-service-setup";
  * host capability ids.
  */
 export const SIGN_IN_CLIENT_CAPABILITY = "sign-in-client";
+
+/**
+ * The capabilities whose ONE provider the host's chooser picks, by the stored
+ * choice, else the only registered provider (cinatra#4850,
+ * `src/lib/pm-work-store-selection.ts`; an extension asks for the answer with
+ * `ctx.capabilities.resolveChosenProvider`). `label` is the name a screen shows
+ * for the capability. A screen offers a choice for these only: for any other
+ * capability nothing reads a stored choice.
+ */
+export const CHOSEN_PROVIDER_CAPABILITIES: readonly { capability: string; label: string }[] = [
+  { capability: BLOG_SYSTEM_CAPABILITY, label: "Blog" },
+  { capability: CRM_PROVIDER_CAPABILITY, label: "CRM" },
+  { capability: CRM_LIST_READER_CAPABILITY_ID, label: "CRM lists" },
+  { capability: CRM_POINTER_WRITER_CAPABILITY, label: "CRM records" },
+  { capability: EMAIL_SYSTEM_CAPABILITY, label: "Email" },
+  { capability: SOCIAL_MEDIA_SYSTEM_CAPABILITY, label: "Social media" },
+  { capability: SOCIAL_POST_CAPABILITY, label: "Social posts" },
+];

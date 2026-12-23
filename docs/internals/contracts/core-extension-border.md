@@ -44,6 +44,11 @@ Where the code holds it today:
   can send system mail; with no assignment, the only such provider. An assignment that is not
   eligible gives no provider; it does not fall back. The choice is stored in the connector
   config store under `capability_provider_choice:<capability id>`, one key per capability.
+- An admin sets and clears the choice in the "Providers" section of the connectors page
+  (`packages/connectors/src/capability-provider-section.tsx`). It lists the capabilities the
+  chooser reads a choice for (`CHOSEN_PROVIDER_CAPABILITIES` in the SDK's host-only subpath, which
+  also holds their display names) when two or more connectors provide them. A test fails when
+  core's chooser serves a capability that list misses.
 - The blog publish step in `src/lib/blog/generation.ts` passes no connector id to the social media
   system, so the facade routes.
 - An extension asks the host for the choice with `ctx.capabilities.resolveChosenProvider(capability)`
@@ -65,8 +70,6 @@ Not done yet:
   `host-connector-services-contract.ts` still has an optional method named for one blog system.
   Core's guard asks only for `buildDraftPayload`, which core calls; core does not call the
   method named for one blog system.
-- No screen sets the choice (cinatra#5122). Nothing in the product writes the
-  `capability_provider_choice:` key yet; the design specification comes first.
 - The CRM contract is not neutral either: `crm-connector-contract.ts` still has the fields
   `apolloPersonId` and `apolloOrganizationId`, named after one enrichment vendor (cinatra#5121).
   The comments of the CRM, email, social media and appointments contracts still name vendors as
