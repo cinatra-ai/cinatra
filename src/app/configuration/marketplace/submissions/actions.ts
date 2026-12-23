@@ -32,6 +32,7 @@ import { redirect } from "next/navigation";
 import { requireAdminSession } from "@/lib/auth-session";
 import { createHttpMarketplaceMcpClient } from "@cinatra-ai/marketplace-mcp-client/http-client";
 import { resolveMarketplaceAdminToken } from "@/lib/marketplace-credentials";
+import { resolveVendorToken } from "@/lib/approvals/sources/marketplace-shared";
 import { enqueueCatalogSyncForApprovedSubmission } from "./catalog-sync-enqueue";
 
 const VENDOR_LIST_PATH = "/configuration/marketplace/submissions";
@@ -50,9 +51,14 @@ const ADMIN_FILTER_STATUSES = new Set([
   "superseded",
 ]);
 
-/** Consumer/instance bearer — used ONLY by the vendor/self `withdraw` path. */
+/**
+ * Consumer/instance bearer — used ONLY by the vendor/self `withdraw` path. It is
+ * the login the submit and the My extension submissions list use (the
+ * environment token first, then the stored login of an attached instance;
+ * cinatra#6601), so a listed pending row can be withdrawn.
+ */
 function resolveInstanceToken(): string | undefined {
-  return process.env.MARKETPLACE_INSTANCE_TOKEN;
+  return resolveVendorToken();
 }
 
 /**

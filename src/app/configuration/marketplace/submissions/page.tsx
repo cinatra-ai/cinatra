@@ -33,21 +33,21 @@ import {
 import { requireAdminSession } from "@/lib/auth-session";
 import { createHttpMarketplaceMcpClient } from "@cinatra-ai/marketplace-mcp-client/http-client";
 import type { MarketplaceVendorSubmission } from "@cinatra-ai/marketplace-mcp-client";
+// cinatra#6601: the same login the product's submit uses (the environment token
+// first, then the stored login of an attached instance), so a submission sent
+// from Publish on marketplace is listed here.
+import { resolveVendorToken } from "@/lib/approvals/sources/marketplace-shared";
 
 import { SearchParamToast } from "@/components/search-param-toast";
 import { SubmissionStatusPill } from "./submission-status-pill";
 import { WithdrawSubmissionButton } from "./withdraw-submission-button";
 import { FetchErrorBanner, SUBMISSION_FLASH_TOASTS } from "./result-banner";
 
-function resolveMarketplaceToken(): string | undefined {
-  return process.env.MARKETPLACE_INSTANCE_TOKEN;
-}
-
 async function loadSubmissions(): Promise<{
   rows: MarketplaceVendorSubmission[];
   fetchError: string | null;
 }> {
-  const token = resolveMarketplaceToken();
+  const token = resolveVendorToken();
   if (!token) {
     return { rows: [], fetchError: "Marketplace instance token is not configured." };
   }

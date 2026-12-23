@@ -82,10 +82,11 @@ describe("§V — Permissions: 'Who can access this extension?'", () => {
   });
 });
 
-describe("§V — Marketplace: one-way Publish, vendor-gated", () => {
-  it("confirms 'Publish on the marketplace?' and states it is one-way", () => {
+describe("§V — Marketplace: Publish goes to review, vendor-gated", () => {
+  it("confirms 'Publish on the marketplace?' and says the extension goes to review (cinatra#6601)", () => {
     expect(VIEW).toContain("Publish on the marketplace?");
-    expect(VIEW).toContain("one-way");
+    expect(VIEW).toContain("marketplace for review.");
+    expect(VIEW).not.toContain("one-way");
   });
   it("shows a Register-for-marketplace link to the registries tab when not a vendor", () => {
     expect(VIEW).toContain("Register for marketplace");
