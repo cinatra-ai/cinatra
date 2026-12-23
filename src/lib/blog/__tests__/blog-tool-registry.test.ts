@@ -16,6 +16,7 @@ vi.mock("server-only", () => ({}));
 
 import { registerBlogContentPrimitives } from "../mcp/registry";
 import { createBlogContentPrimitiveHandlers } from "../mcp/handlers";
+import { createBlogContentModule } from "../integration/module";
 import { lookupPrimitiveClassification } from "@/lib/authz/inventory-augment";
 import { resolveRefSwap } from "@/lib/dashboards/ref-swap-primitives";
 
@@ -80,9 +81,18 @@ describe("core's blog tool registry", () => {
     }
   });
 
-  it("holds no in-process client for a blog tool", () => {
+  it("the blog module the MCP server lists registers no tool and hands out no client", () => {
     const client = fileURLToPath(new URL("../mcp/client/deterministic-client.ts", import.meta.url));
     expect(existsSync(client), "blog tool client").toBe(false);
+    const blogModule = createBlogContentModule();
+    expect(Object.keys(blogModule)).toEqual(["registerCapabilities"]);
+    const registered: string[] = [];
+    blogModule.registerCapabilities({
+      registerTool: (name: string) => {
+        registered.push(name);
+      },
+    } as unknown as Parameters<typeof blogModule.registerCapabilities>[0]);
+    expect(registered).toEqual([]);
   });
 
   it("the authorization inventory holds no row for the two tools removed last", () => {

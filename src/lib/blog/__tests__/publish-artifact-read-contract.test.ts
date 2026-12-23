@@ -21,10 +21,19 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
 describe("the blog tools' schema module is gone with the last blog tool (cinatra#4862)", () => {
-  it("core holds no input schema for a blog tool", () => {
+  it("core has no blog schema module, and the blog module the MCP server lists registers no input schema", async () => {
     const schemaModule = fileURLToPath(new URL("../mcp/schemas.ts", import.meta.url));
     // red-first-expect: blog tool schema module: expected true to be false
     expect(existsSync(schemaModule), "blog tool schema module").toBe(false);
+    const { createBlogContentModule } = await import("../integration/module");
+    const blogModule = createBlogContentModule();
+    const inputSchemas: unknown[] = [];
+    blogModule.registerCapabilities({
+      registerTool: (_name: string, config: { inputSchema?: unknown }) => {
+        inputSchemas.push(config.inputSchema);
+      },
+    } as unknown as Parameters<typeof blogModule.registerCapabilities>[0]);
+    expect(inputSchemas).toEqual([]);
   });
 });
 
