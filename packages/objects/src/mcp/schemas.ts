@@ -181,6 +181,14 @@ export const objectsUpdateSchema = z.object({
   // Optional `reason` annotation recorded on the resource_project_moves
   // audit row.
   reason: z.string().min(1).max(500).optional(),
+  // Optional optimistic-concurrency precondition (cinatra#6392). When given,
+  // the update writes only if the stored row is still at exactly this
+  // version (the `version` that `objects_get` returns); otherwise it is
+  // refused with the `OBJECTS_VERSION_CONFLICT` code and nothing is written.
+  // The check and the write are one conditional statement, so of two callers
+  // that read the same version, exactly one update lands. Omitted: the
+  // update behaves as before (last write wins).
+  expectedVersion: z.number().int().min(1).optional(),
 }).strict();
 
 export const objectsDeleteSchema = z.object({

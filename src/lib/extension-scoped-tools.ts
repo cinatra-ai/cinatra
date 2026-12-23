@@ -52,7 +52,7 @@ import {
   ArtifactContentRefusal, EXTENSION_ARTIFACT_LIST_MAX_PAGES,
   extensionArtifactContentRead, extensionArtifactContentsRead,
   extensionArtifactGet,
-  extensionArtifactsList, extensionArtifactsWalk,
+  extensionArtifactsList, extensionArtifactsWalk, extensionArtifactTemplatesList,
 } from "@/lib/artifacts/extension-artifact-reads";
 import { ArtifactCursorRefusal } from "@/lib/artifacts/artifact-service";
 import {
@@ -904,6 +904,18 @@ async function runArtifactRead(
     ...(attribution ? { attribution } : {}),
   };
   const raw = input.input;
+  // THE TEMPLATES THE ADMITTED ARTIFACT PACKAGES SHIP (cinatra#6285), read-only.
+  // A value this cannot read is refused, never dropped: a dropped flag would
+  // answer a listing of stored artifacts as if it were the templates.
+  if (input.tool === "artifacts_list" && raw.templates !== undefined) {
+    if (raw.templates !== true) {
+      throw new ArtifactContentRefusal(
+        "invalid-request",
+        "artifacts_list: `templates` must be true",
+      );
+    }
+    return extensionArtifactTemplatesList(ctx);
+  }
   if (input.tool === "artifacts_list") {
     const listRequest = {
       ...(Array.isArray(raw.types) ? { types: raw.types as string[] } : {}),

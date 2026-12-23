@@ -48,6 +48,10 @@ import {
 } from "./authoring-recursion-ledger";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { canAccessArtifactExtension } from "./artifact-extension-access";
+import {
+  declaredJsonContentRefusal,
+  isDeclaredJsonAuthoringMime,
+} from "./declared-json-authoring";
 // WARN-phase cross-path dedupe (cinatra#923): the advisory ledger lookup +
 // the best-effort llm_emit provenance row.
 import { createHash } from "node:crypto";
@@ -73,7 +77,9 @@ export const MAX_AUTHORED_CONTENT_BYTES = 10 * 1024 * 1024;
  *  narrower than `accepts.file.mimeTypes` may declare. Exported for the
  *  declarative materializer (cinatra#923); set equality with the grammar
  *  module's `ARTIFACT_BINDING_AUTHORABLE_MIMES` byte-mirror is pinned by
- *  test. */
+ *  test. Beside this closed set, a JSON document form the extension
+ *  itself declares (`application/<x>+json`) is authored as JSON text
+ *  (`./declared-json-authoring`, cinatra#6285). */
 export const TEXT_AUTHORING_COMPATIBLE_MIMES: ReadonlySet<string> = new Set([
   "text/markdown",
   "text/plain",
@@ -111,6 +117,7 @@ export type AuthorArtifactError =
         | "extension-has-no-authoring-skill"
         | "mime-not-accepted"
         | "mime-not-text-authorable"
+        | "content-not-json"
         | "access-denied";
       message: string;
     }
@@ -304,11 +311,16 @@ export async function authorArtifact(
   // application/pdf), the chat-authoring path
   // is UTF-8-string-content-only. Binary representations must go
   // through the upload route. Refuse text-as-binary smuggle.
-  if (!TEXT_AUTHORING_COMPATIBLE_MIMES.has(input.declaredMime)) {
+  // A JSON document form the extension declares (`application/<x>+json`) is
+  // authored as JSON text and must parse (cinatra#6285).
+  const declaredJson =
+    !TEXT_AUTHORING_COMPATIBLE_MIMES.has(input.declaredMime) &&
+    isDeclaredJsonAuthoringMime(input.declaredMime, fileForms);
+  if (!TEXT_AUTHORING_COMPATIBLE_MIMES.has(input.declaredMime) && !declaredJson) {
     return {
       ok: false,
       reason: "mime-not-text-authorable",
-      message: `MIME "${input.declaredMime}" is not text-authorable through the chat path. Allowed: ${Array.from(TEXT_AUTHORING_COMPATIBLE_MIMES).join(", ")}. Use the upload route for binary content.`,
+      message: `MIME "${input.declaredMime}" is not text-authorable through the chat path. Allowed: ${Array.from(TEXT_AUTHORING_COMPATIBLE_MIMES).join(", ")}, or an application/<x>+json type the extension declares. Use the upload route for binary content.`,
     };
   }
 
@@ -323,6 +335,12 @@ export async function authorArtifact(
       bytes: contentBytes,
       capBytes: MAX_AUTHORED_CONTENT_BYTES,
     };
+  }
+  if (declaredJson) {
+    const notJson = declaredJsonContentRefusal(input.declaredMime, input.content);
+    if (notJson !== null) {
+      return { ok: false, reason: "content-not-json", message: notJson };
+    }
   }
 
   // Open a recursion-ledger step. Cycle / depth-cap-exceeded ⇒ refuse
@@ -539,8 +557,8 @@ export async function searchArtifactExtensions(opts: {
       packageName,
       label,
       acceptedMimes,
-      authorableMimes: acceptedMimes.filter((m) =>
-        TEXT_AUTHORING_COMPATIBLE_MIMES.has(m),
+      authorableMimes: acceptedMimes.filter(
+        (m) => TEXT_AUTHORING_COMPATIBLE_MIMES.has(m) || isDeclaredJsonAuthoringMime(m, acceptedMimes),
       ),
       // Provisional — RE-KEYED below on the returned page (cinatra#2090 S3).
       hasAuthoringSkill: (manifest.skills?.authoring ?? []).length > 0,
@@ -673,8 +691,8 @@ export async function getArtifactExtension(
     acceptedMimes,
     // Surface the authoring MIME contract separately from the upload
     // MIME contract.
-    authorableMimes: acceptedMimes.filter((m) =>
-      TEXT_AUTHORING_COMPATIBLE_MIMES.has(m),
+    authorableMimes: acceptedMimes.filter(
+      (m) => TEXT_AUTHORING_COMPATIBLE_MIMES.has(m) || isDeclaredJsonAuthoringMime(m, acceptedMimes),
     ),
     authoringSkillIds: await resolveAuthoringSkillIds(
       packageName,
