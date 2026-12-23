@@ -20,10 +20,12 @@ import { compileOasAgentJson, __resetRegistryCacheForTests } from "../oas-compil
 import {
   checkOptionalSteps,
   declaresOptionalStep,
+  findOptionalStepToolLimit,
   readOptionalStepToolReadingsFor,
   type OptionalStepToolReadings,
 } from "../validate-oas-runtime-invariants";
 import { validateOasAgentJson } from "../validate-agent-json";
+import { readTrustedOptionalStepToolLimit } from "../agent-run-serde";
 import { OUTWARD_EFFECT_TOOL_NAMES } from "@/lib/authz/mcp-boundary";
 
 type Node = Record<string, unknown>;
@@ -404,5 +406,50 @@ describe("cinatra#6415 — the rule check of a proposed agent reports the same r
     const error = await compileError(flowWithOptional({ tolerates: ["could_not_run"], defaults: { cues: "secret-looking-value" }, reason: "x".repeat(300) }));
     expect(error).not.toContain("secret-looking-value");
     expect(error).not.toContain("xxxx");
+  });
+});
+
+// cinatra#6459: the run no longer reads a step's tool list, except for a model step this check
+// admitted as read-only on its list: a model step inside an optional step keeps exactly that list.
+describe("cinatra#6459 — the tool list a run still enforces is the list of an optional model step", () => {
+  const limit = (doc: Doc, stepId: string) => findOptionalStepToolLimit(doc, stepId);
+  const optionalModelStep = (tools: unknown) =>
+    flowWithOptional(DECL, {}, apiNode("read_site", { riskClass: "read_only", optional: DECL, tools }, { url: BRIDGE, http_method: "POST" }));
+
+  it("an optional model step that lists no tool is admitted and limited to no tool", () => {
+    const doc = optionalModelStep([]);
+    expect(check(doc)).toBe("ok");
+    expect(limit(doc, "read_site")).toEqual({ kind: "declared", tools: [] });
+    expect(readTrustedOptionalStepToolLimit(JSON.stringify(doc), "read_site")).toEqual({ kind: "declared", tools: [] });
+  });
+
+  it("a model step inside an optional FlowNode is limited to its list", () => {
+    const doc = optionalAround([modelStep("think", ["objects_get"])]);
+    expect(check(doc)).toBe("ok");
+    expect(limit(doc, "think")).toEqual({ kind: "declared", tools: ["objects_get"] });
+  });
+
+  it("a model step that is not inside an optional step is not limited, whatever it lists", () => {
+    for (const tools of [[], ["objects_get"], undefined]) {
+      const doc = buildFlow({ middle: [modelStep("think", tools), apiNode("use_cues")] });
+      expect(limit(doc, "think")).toEqual({ kind: "undeclared" });
+      expect(readTrustedOptionalStepToolLimit(JSON.stringify(doc), "think")).toEqual({ kind: "undeclared" });
+    }
+    // Next to an optional step: only the optional step's own model steps are limited.
+    const doc = optionalAround([modelStep("think", [])]);
+    (doc.$referenced_components as Record<string, Node>).other = modelStep("other", []);
+    expect(limit(doc, "other")).toEqual({ kind: "undeclared" });
+  });
+
+  it("fails closed: an optional model step without a valid list is limited to no tool", () => {
+    for (const tools of [undefined, "objects_get", ["Not A Name"]]) {
+      expect(limit(optionalAround([modelStep("think", tools)]), "think")).toEqual({ kind: "declared", tools: [] });
+    }
+  });
+
+  it("refuses a source it cannot read and a step id that is not a text", () => {
+    expect(() => readTrustedOptionalStepToolLimit("not a flow", "think")).toThrow("step_tool_source_invalid");
+    expect(() => readTrustedOptionalStepToolLimit(JSON.stringify(optionalModelStep([])), "")).toThrow("step_tool_reader_unavailable");
+    expect(() => readTrustedOptionalStepToolLimit(JSON.stringify(optionalModelStep([])), "read_site", {})).toThrow("step_tool_reader_unavailable");
   });
 });
