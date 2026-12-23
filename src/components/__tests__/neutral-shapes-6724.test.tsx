@@ -109,3 +109,46 @@ describe("ExtensionCard listing: the neutral head and frame in the file, the ret
     expect(frame).toContain("box-shadow: none;");
   });
 });
+
+describe("cinatra#6724 follow-up: the lift, the chip name, the listing body and the self-drawn frames", () => {
+  it("PageHeader marks the lift for retro.css and draws no top margin of its own", () => {
+    const html = renderToStaticMarkup(<PageHeader title="Workspace" />);
+    expect(html).toContain('data-optical-lift=""');
+    expect(html).not.toContain("-mt-2");
+    expect(renderToStaticMarkup(<PageHeader title="Workspace" label="Area" />)).not.toContain("data-optical-lift");
+    expect(read("packages/sdk-ui/src/page-header.tsx")).not.toContain('"-mt-2"');
+    expect(hostRule('[data-theme="retro"] [data-slot="page-title"][data-optical-lift]')).toContain("margin-top: -0.5rem;");
+  });
+
+  it("the chip name is sans 500 upright, and retro.css draws the italic 800 name", () => {
+    const chip = renderToStaticMarkup(<ExtensionCard name="Chip" accentColor="clay" emblem={<span />} description="Body" />);
+    const name = classesOf(chip, "extension-card-chip-name");
+    expect(name).toEqual(expect.arrayContaining(["font-sans", "font-medium"]));
+    for (const token of ["font-display", "italic", "font-extrabold"]) expect(name).not.toContain(token);
+    expect(read("packages/sdk-ui/src/extension-card.tsx")).toContain('data-slot="extension-card-chip-name"');
+    const rule = hostRule('[data-theme="retro"] [data-slot="extension-card-chip-name"]');
+    expect(rule).toContain("font-style: italic;");
+    expect(rule).toContain("font-weight: 800;");
+  });
+
+  it("the listing body is 12px by 14px, and retro.css gives the retro body 16px", () => {
+    const html = renderToStaticMarkup(
+      <ExtensionCard name="Research Assistant" accentColor="clay" emblem={<span />} description="Body" variant="listing" />,
+    );
+    expect(classesOf(html, "extension-card-body")).toEqual(expect.arrayContaining(["px-[14px]", "py-3"]));
+    expect(
+      hostRule('[data-theme="retro"] [data-slot="extension-card"][data-variant="listing"] > [data-slot="extension-card-body"]'),
+    ).toContain("padding: 16px;");
+  });
+
+  it("the marketplace and installed frames draw the neutral frame, and retro.css keeps the line border", () => {
+    const market = read("packages/extensions/src/screens/marketplace-listing-card.tsx");
+    expect(market).not.toContain("border border-line bg-surface-strong");
+    expect(market.match(/data-variant="marketplace"/g)?.length).toBe(2);
+    const installed = read("src/components/extensions/installed-extension-card.tsx");
+    expect(installed).not.toContain("border border-line bg-surface-strong");
+    expect(installed).toContain("bg-surface-strong shadow-sm ring-1 ring-foreground/5");
+    expect(hostRule('[data-theme="retro"] [data-slot="extension-card"][data-variant="marketplace"]')).toContain("border: 1px solid var(--line);");
+    expect(hostRule('[data-theme="retro"] [data-slot="installed-extension-card"]')).toContain("box-shadow: var(--tw-shadow);");
+  });
+});

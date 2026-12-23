@@ -628,9 +628,9 @@ describe("InstalledExtensionCard — post-install needs-review strip", () => {
   // row is ever moved off the card element (a wrapper regression) for those
   // two states.
   const ROW_ON_CARD =
-    "flex flex-col overflow-hidden rounded-card border border-line bg-surface-strong shadow-sm md:flex-row md:items-stretch";
+    "flex flex-col overflow-hidden rounded-card bg-surface-strong shadow-sm ring-1 ring-foreground/5 md:flex-row md:items-stretch";
   const CARD_AS_COLUMN =
-    "flex flex-col overflow-hidden rounded-card border border-line bg-surface-strong shadow-sm\"";
+    "flex flex-col overflow-hidden rounded-card bg-surface-strong shadow-sm ring-1 ring-foreground/5\"";
   const INNER_ROW_WRAPPER = "flex flex-col md:flex-row md:items-stretch";
 
   it("active card carries the flex row on the card element itself — no layout wrapper (main-parity)", () => {

@@ -421,7 +421,7 @@ export function InstalledExtensionCard({
         data-accent={accentColor}
         data-archived={archived ? "" : undefined}
         className={cn(
-          "flex flex-col overflow-hidden rounded-card border border-line bg-surface-strong shadow-sm md:flex-row md:items-stretch",
+          "flex flex-col overflow-hidden rounded-card bg-surface-strong shadow-sm ring-1 ring-foreground/5 md:flex-row md:items-stretch",
           className,
         )}
       >
@@ -443,7 +443,7 @@ export function InstalledExtensionCard({
       data-archived={archived ? "" : undefined}
       data-needs-review=""
       className={cn(
-        "flex flex-col overflow-hidden rounded-card border border-line bg-surface-strong shadow-sm",
+        "flex flex-col overflow-hidden rounded-card bg-surface-strong shadow-sm ring-1 ring-foreground/5",
         className,
       )}
     >

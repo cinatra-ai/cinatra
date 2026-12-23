@@ -53,9 +53,11 @@ describe("PageHeader align variant (#2528)", () => {
     // the actions slot's pt-1
     expect(centered).not.toMatch(/items-center gap-3 pt-1/);
     expect(def).toMatch(/items-center gap-3 pt-1/);
-    // the h1's -mt-2 optical lift
-    expect(centered).not.toMatch(/-mt-2/);
-    expect(def).toMatch(/-mt-2/);
+    // the h1's optical lift: the attribute that retro.css reads for its
+    // -0.5rem lift (cinatra#6724). The neutral title has no lift class.
+    expect(centered).not.toMatch(/data-optical-lift/);
+    expect(def).toMatch(/data-optical-lift=""/);
+    expect(def).not.toMatch(/-mt-2/);
   });
 
   it("does not resurrect the lift where it never applied (labelled, or non-lg)", () => {
@@ -71,6 +73,7 @@ describe("PageHeader align variant (#2528)", () => {
       renderToStaticMarkup(<PageHeader title="Setup" size="md" actions={<span />} />),
     ]) {
       expect(html).not.toMatch(/-mt-2/);
+      expect(html).not.toMatch(/data-optical-lift/);
     }
   });
 

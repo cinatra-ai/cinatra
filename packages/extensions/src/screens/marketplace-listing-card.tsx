@@ -308,8 +308,11 @@ export function MarketplaceListingCardInstallFace({
       data-testid="extension-install-panel"
       data-kind={card.kindSlug}
       data-accent={accentColor}
+      // The neutral listing frame (no border, the card shadow). retro.css draws
+      // the retro frame (the line border, no shadow) on this variant, cinatra#6724.
+      data-variant="marketplace"
       className={cn(
-        "flex h-full min-h-0 flex-col overflow-hidden rounded-card border border-line bg-surface-strong",
+        "flex h-full min-h-0 flex-col overflow-hidden rounded-card bg-surface-strong shadow-sm ring-1 ring-foreground/5",
         CARD_BLOCK_SIZE,
         className,
       )}
@@ -400,8 +403,11 @@ export function MarketplaceListingCard({
       data-testid="extension-listing-card"
       data-kind={card.kindSlug}
       data-accent={accentColor}
+      // The neutral listing frame (no border, the card shadow). retro.css draws
+      // the retro frame (the line border, no shadow) on this variant, cinatra#6724.
+      data-variant="marketplace"
       className={cn(
-        "flex h-full flex-col overflow-hidden rounded-card border border-line bg-surface-strong",
+        "flex h-full flex-col overflow-hidden rounded-card bg-surface-strong shadow-sm ring-1 ring-foreground/5",
         // Shared with the install face — the open/close geometry invariant.
         CARD_BLOCK_SIZE,
         className,

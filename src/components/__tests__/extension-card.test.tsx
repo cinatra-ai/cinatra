@@ -108,7 +108,7 @@ describe("ExtensionCard listing banner (§IV, shell mode, variant=listing)", () 
     const bannerAt = html.indexOf('data-slot="extension-card-banner"');
     const nameAt = html.indexOf('data-slot="extension-card-name"');
     const bylineAt = html.indexOf('data-testid="byline-slot"');
-    const bodyAt = html.indexOf("bg-surface p-4");
+    const bodyAt = html.indexOf('data-slot="extension-card-body"');
     expect(bylineAt).toBeGreaterThan(nameAt);
     expect(bylineAt).toBeGreaterThan(bannerAt);
     // …not in the body block below the banner.

@@ -99,9 +99,12 @@ export function PageHeader({
           )}
           <h1
             data-slot="page-title"
+            // The neutral title has no top margin. The retro display face takes
+            // an 8px optical lift on a lg title with no label above it; retro.css
+            // reads this attribute for that lift (cinatra#6724).
+            data-optical-lift={size === "lg" && !label ? "" : undefined}
             className={cn(
               pageTitleVariants({ size }),
-              size === "lg" && !label && "-mt-2",
               tone === "mustard" && "text-brand-mustard",
               tone === "ink" && "text-foreground",
               label && "mt-2",

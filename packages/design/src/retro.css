@@ -2521,3 +2521,42 @@
   background-color: var(--surface);
   box-shadow: none;
 }
+
+/* Page title lift: the retro display face takes an 8px optical lift on a lg
+   title with no label above it, in a top-aligned header. PageHeader marks
+   that title with `data-optical-lift`; the neutral title has no top margin. */
+[data-theme="retro"] [data-slot="page-title"][data-optical-lift] {
+  margin-top: -0.5rem;
+}
+
+/* Extension chip name: the retro name is the display face, italic 800. The
+   ExtensionCard file draws the neutral chip name (sans 500, upright). */
+[data-theme="retro"] [data-slot="extension-card-chip-name"] {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 800;
+}
+
+/* Extension listing body: the retro body has a 16px padding on the surface
+   ground. The ExtensionCard file draws the neutral body (12px by 14px, on the
+   ground of the frame). */
+[data-theme="retro"] [data-slot="extension-card"][data-variant="listing"] > [data-slot="extension-card-body"] {
+  padding: 16px;
+  background-color: var(--surface);
+}
+
+/* Marketplace listing and install faces: the retro frame is the line border
+   with no shadow. The card file draws the neutral frame (no border, the card
+   shadow: a 5% foreground ring and the small shadow). */
+[data-theme="retro"] [data-slot="extension-card"][data-variant="marketplace"] {
+  border: 1px solid var(--line);
+  box-shadow: none;
+}
+
+/* Installed extension card: the retro frame is the line border with the small
+   shadow and no ring. The card holds `shadow-sm`, so `--tw-shadow` is that
+   small shadow; the neutral ring of the card file does not show. */
+[data-theme="retro"] [data-slot="installed-extension-card"] {
+  border: 1px solid var(--line);
+  box-shadow: var(--tw-shadow);
+}
