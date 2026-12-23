@@ -137,17 +137,18 @@ export function ExtensionCard({
           // card it was as a raw <button>: block layout (not inline-flex
           // centred), auto height, no inner padding/font/whitespace clamp,
           // and no ghost hover background (the card owns its own hover lift).
-          // The tile draws the stock `Card` values (`ui/card.tsx`) through
-          // pack tokens, so the retro pack keeps its own tile: the radius
+          // The tile draws the stock `Card` values (`ui/card.tsx`). Each
+          // edge value is a variable whose fallback is the stock value; the
+          // retro pack rule (retro.css) sets the retro tile. The radius
           // `--radius-card` (24px in the default pack, the retro card radius
           // in retro), and the edge `--card-border-width` /
-          // `--card-ring-width` / `--card-shadow-alpha` (the default pack:
+          // `--card-ring-width` / `--card-shadow-alpha` (fallback:
           // ring-1 ring-foreground/5 and shadow-sm, no border; retro: the 1px
           // border-line, no ring, no shadow). rounded-[var(--radius-card)]
           // (not the rounded-card class) so tailwind-merge drops the Button
           // base's rounded-2xl; the edge width drops its `border`.
           "block h-auto p-0 text-sm font-normal whitespace-normal hover:bg-transparent hover:text-inherit",
-          "group/extension relative w-full overflow-hidden rounded-[var(--radius-card)] bg-card text-left border-(length:--card-border-width) border-line ring-(length:--card-ring-width) ring-foreground/5 shadow-sm/(--card-shadow-alpha) transition-all hover:-translate-y-px hover:shadow-strong focus-visible:ring-3 focus-visible:ring-ring/40 outline-none",
+          "group/extension relative w-full overflow-hidden rounded-[var(--radius-card)] bg-card text-left border-[length:var(--card-border-width,0px)] border-line ring-[length:var(--card-ring-width,1px)] ring-foreground/5 shadow-sm/[var(--card-shadow-alpha,10%)] transition-all hover:-translate-y-px hover:shadow-strong focus-visible:ring-3 focus-visible:ring-ring/40 outline-none",
           className,
         )}
       >
@@ -166,7 +167,7 @@ export function ExtensionCard({
       data-slot="extension-card"
       data-accent={accentColor}
       className={cn(
-        "flex h-full flex-col overflow-hidden rounded-card bg-card border-(length:--card-border-width) border-line ring-(length:--card-ring-width) ring-foreground/5 shadow-sm/(--card-shadow-alpha)",
+        "flex h-full flex-col overflow-hidden rounded-card bg-card border-[length:var(--card-border-width,0px)] border-line ring-[length:var(--card-ring-width,1px)] ring-foreground/5 shadow-sm/[var(--card-shadow-alpha,10%)]",
         className,
       )}
     >

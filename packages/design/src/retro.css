@@ -64,8 +64,8 @@
     /* The retro tile (cinatra#6747): the extension and connector tiles keep
        the 1px border-line, no ring and no shadow, and the tile badge keeps
        the stock pill (20px high, 2px 8px padding, 6px before the icon, the
-       retro pill corner, a 12px glyph, the count shown). The default values
-       are in the core block of tokens.css. */
+       retro pill corner, a 12px glyph, the count shown). Outside the retro
+       pack each variable falls back to the stock value at the call site. */
     --card-border-width: 1px;
     --card-ring-width: 0px;
     --card-shadow-alpha: 0%;

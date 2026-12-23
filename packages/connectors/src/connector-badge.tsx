@@ -29,14 +29,14 @@ import { Badge } from "@/components/ui/badge";
 // graph) and consumed by every render site — no per-package twins.
 //
 // `iconOnly` draws the badge of the `/connectors` tile. Its shape comes from
-// the `--tile-badge-*` pack tokens: the default pack draws the round
+// the `--tile-badge-*` variables. Their fallbacks draw the round
 // icon-only badge of spec section I (24x24, padding 0, fully round, a 14px
-// glyph, the count only in the aria-label); the retro pack keeps the stock
-// pill with its count. The tint is the stock tint. The setup-page header
+// glyph, the count only in the aria-label); the retro pack rule (retro.css)
+// sets the stock pill with its count. The tint is the stock tint. The setup-page header
 // keeps the default pill.
 const ICON_ONLY_BADGE =
-  "h-(--tile-badge-height) w-(--tile-badge-width) rounded-(--tile-badge-radius) p-(--tile-badge-padding) has-data-[icon=inline-start]:pl-(--tile-badge-padding-start) [&>svg]:size-(--tile-badge-icon)!";
-const ICON_ONLY_LABEL = "[display:var(--tile-badge-label)]";
+  "h-[var(--tile-badge-height,1.5rem)] w-[var(--tile-badge-width,1.5rem)] rounded-[var(--tile-badge-radius,calc(infinity*1px))] p-[var(--tile-badge-padding,0px)] has-data-[icon=inline-start]:pl-[var(--tile-badge-padding-start,0px)] [&>svg]:size-[var(--tile-badge-icon,0.875rem)]!";
+const ICON_ONLY_LABEL = "[display:var(--tile-badge-label,none)]";
 
 export function ConnectorBadge({
   connected,

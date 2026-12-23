@@ -44,25 +44,29 @@ describe("ConnectorBadge shared component", () => {
     const shape = SRC.match(/const ICON_ONLY_BADGE =\s*"([^"]+)";/);
     expect(shape).not.toBeNull();
     expect(shape![1].split(/\s+/)).toEqual([
-      "h-(--tile-badge-height)",
-      "w-(--tile-badge-width)",
-      "rounded-(--tile-badge-radius)",
-      "p-(--tile-badge-padding)",
-      "has-data-[icon=inline-start]:pl-(--tile-badge-padding-start)",
-      "[&>svg]:size-(--tile-badge-icon)!",
+      "h-[var(--tile-badge-height,1.5rem)]",
+      "w-[var(--tile-badge-width,1.5rem)]",
+      "rounded-[var(--tile-badge-radius,calc(infinity*1px))]",
+      "p-[var(--tile-badge-padding,0px)]",
+      "has-data-[icon=inline-start]:pl-[var(--tile-badge-padding-start,0px)]",
+      "[&>svg]:size-[var(--tile-badge-icon,0.875rem)]!",
     ]);
-    expect(SRC).toMatch(/const ICON_ONLY_LABEL = "\[display:var\(--tile-badge-label\)\]";/);
+    expect(SRC).toMatch(/const ICON_ONLY_LABEL = "\[display:var\(--tile-badge-label,none\)\]";/);
     expect(SRC).toMatch(/const shape = iconOnly \? ICON_ONLY_BADGE : undefined;/);
   });
 
-  it("the default pack holds the section I badge and the retro pack holds the stock pill", () => {
-    const tokens = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "tokens.css"), "utf8");
+  it("the retro pack rule sets the stock pill; outside it the fallbacks draw the section I badge", () => {
+    // The fallbacks sit in ICON_ONLY_BADGE (above). The retro values sit in
+    // the pack rule of retro.css, in the base layer. A default in an
+    // unlayered token file would win against that rule, so there is none.
     const retro = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8");
+    const tokens = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "tokens.css"), "utf8");
     const value = (css: string, name: string) => new RegExp(`${name}:\\s*([^;]+);`).exec(css)?.[1];
-    const stock = { height: "1.5rem", width: "1.5rem", radius: "calc(infinity * 1px)", padding: "0px", "padding-start": "0px", icon: "0.875rem", label: "none" };
     const pill = { height: "1.25rem", width: "fit-content", radius: "var(--radius-4xl)", padding: "0.125rem 0.5rem", "padding-start": "0.375rem", icon: "0.75rem", label: "inline" };
-    for (const [key, v] of Object.entries(stock)) expect(value(tokens, `--tile-badge-${key}`)).toBe(v);
-    for (const [key, v] of Object.entries(pill)) expect(value(retro, `--tile-badge-${key}`)).toBe(v);
+    for (const [key, v] of Object.entries(pill)) {
+      expect(value(retro, `--tile-badge-${key}`)).toBe(v);
+      expect(tokens).not.toContain(`--tile-badge-${key}:`);
+    }
   });
 
   it("uses the design-system Badge with the paired plug glyphs (cinatra#2356)", () => {

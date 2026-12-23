@@ -648,9 +648,9 @@ describe("ConnectorsClient design-system contract", () => {
         "rounded-card",
         "bg-card",
         "shadow-sm",
-        "border-(length:--card-border-width)",
+        "border-[length:var(--card-border-width,0px)]",
         "border-line",
-        "ring-(length:--card-ring-width)",
+        "ring-[length:var(--card-ring-width,1px)]",
         "ring-foreground/5",
       ]) {
         expect(c).toContain(cls);

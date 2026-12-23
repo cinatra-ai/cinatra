@@ -465,12 +465,12 @@ export function ConnectorsClient({
               data-testid="connector-card"
               data-connector-slug={connector.slug}
               data-connected={connector.connected ? "" : undefined}
-              // The stock Card values through pack tokens (cinatra#6747):
-              // `rounded-card` is 24px in the default pack and the retro card
-              // radius in retro; the edge tokens draw ring-1 ring-foreground/5
-              // in the default pack and the 1px border-line in retro. The
+              // The stock Card values (cinatra#6747): `rounded-card` is 24px
+              // in the default pack and the retro card radius in retro; the
+              // edge variables fall back to ring-1 ring-foreground/5 and the
+              // retro pack rule sets the 1px border-line. The
               // hover darkens whichever edge the pack draws.
-              className="group flex flex-col gap-4 rounded-card bg-card p-5 shadow-sm border-(length:--card-border-width) border-line ring-(length:--card-ring-width) ring-foreground/5 transition hover:border-foreground/30 hover:ring-foreground/30 hover:bg-surface-muted cursor-pointer"
+              className="group flex flex-col gap-4 rounded-card bg-card p-5 shadow-sm border-[length:var(--card-border-width,0px)] border-line ring-[length:var(--card-ring-width,1px)] ring-foreground/5 transition hover:border-foreground/30 hover:ring-foreground/30 hover:bg-surface-muted cursor-pointer"
               onClick={() => router.push(connector.href)}
             >
               <div className="flex items-start justify-between gap-3">
