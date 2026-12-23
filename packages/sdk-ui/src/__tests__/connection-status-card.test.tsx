@@ -45,13 +45,13 @@ describe("connection-status primitives — module load", () => {
   });
 });
 
-describe("ConnectionStatusBadge — solid green/red language + Checking transient (§II)", () => {
+describe("ConnectionStatusBadge — green/red stock tint + Checking transient (§II)", () => {
   it("has the three connection statuses", () => {
     expect(badgeSrc).toMatch(
       /"connected"\s*\|\s*"disconnected"\s*\|\s*"checking"/,
     );
   });
-  it("connected is a SOLID green chip with the JOINED plug — byte-parity with ConnectorBadge (cinatra#2356)", () => {
+  it("connected is a green tint chip with the JOINED plug — byte-parity with ConnectorBadge (cinatra#2356)", () => {
     // RE-SPECIFIED by cinatra#2356 (epic #2353; design/specs/app-connectors.html
     // 0.7.0, pinned at design@3d33cc800): the connected glyph is the
     // first-party `PlugConnected` mark (the two halves of `Unplug` with the gap
@@ -59,14 +59,18 @@ describe("ConnectionStatusBadge — solid green/red language + Checking transien
     // point of the swap: this badge and the @cinatra-ai/connectors
     // `ConnectorBadge` must draw the SAME glyph, which is only structurally
     // guaranteed because both import the ONE definition from ./icons.
-    expect(badgeSrc).toContain("bg-success text-success-foreground");
+    // The tint copies the stock success badge tone (replaces cinatra#1014).
+    expect(badgeSrc).toContain("bg-success/10 text-success dark:bg-success/20");
+    expect(badgeSrc).not.toContain("text-success-foreground");
     expect(badgeSrc).toMatch(/import \{ PlugConnected \} from "\.\/icons"/);
     expect(badgeSrc).toContain("<PlugConnected ");
     expect(badgeSrc).not.toContain("PlugZap");
   });
-  it("disconnected is a SOLID red chip with an unplug — byte-parity with ConnectorBadge", () => {
+  it("disconnected is a red tint chip with an unplug — byte-parity with ConnectorBadge", () => {
     // Untouched by #2356 — `Unplug` is the mark the connected glyph derives from.
-    expect(badgeSrc).toContain("bg-destructive text-destructive-foreground");
+    // The tint copies the stock destructive badge variant.
+    expect(badgeSrc).toContain("bg-destructive/10 text-destructive dark:bg-destructive/20");
+    expect(badgeSrc).not.toContain("text-destructive-foreground");
     expect(badgeSrc).toContain("Unplug");
   });
   it("checking is the transient indigo-tint chip with a SPINNING loader", () => {

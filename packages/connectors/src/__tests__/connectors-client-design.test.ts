@@ -192,24 +192,19 @@ describe("ConnectorsClient design-system contract", () => {
       expect(SRC).not.toContain("PlugZap");
     });
 
-    it("renders the connected plug in a SOLID success-variant badge (cinatra#1014, glyph re-specified by #2356)", () => {
-      // The connected branch is a <Badge variant="success"> wrapping
-      // <PlugConnected>, with a className override
-      // (bg-success/text-success-foreground) making it a filled solid chip
-      // rather than the variant's default soft tint (see #682 / #1014). The
-      // badge now lives in the shared connector-badge.tsx. Only the GLYPH
-      // changed in #2356 — the solid-chip treatment is untouched.
+    it("renders the connected plug in a success-variant badge (glyph re-specified by #2356)", () => {
+      // The connected branch is a <StatusBadge variant="success"> wrapping
+      // <PlugConnected>, in the stock tint (no className override). The
+      // badge lives in the shared connector-badge.tsx.
       expect(BADGE_SRC).toMatch(/variant="success"[\s\S]*?<PlugConnected\b/);
-      expect(BADGE_SRC).toContain("bg-success text-success-foreground");
+      expect(BADGE_SRC).not.toContain("text-success-foreground");
     });
 
-    it("renders the disconnected plug in a SOLID destructive-variant badge (cinatra#1014)", () => {
+    it("renders the disconnected plug in a destructive-variant badge", () => {
       // The disconnected branch is a <Badge variant="destructive"> wrapping
-      // <Unplug>, overridden to a filled bg-destructive + white text chip.
-      // #2356 leaves the DISCONNECTED mark exactly as it was — `Unplug` is the
-      // glyph the new connected mark was derived from.
+      // <Unplug>, in the stock tint (no className override).
       expect(BADGE_SRC).toMatch(/variant="destructive"[\s\S]*?<Unplug\b/);
-      expect(BADGE_SRC).toContain("bg-destructive text-destructive-foreground");
+      expect(BADGE_SRC).not.toContain("text-destructive-foreground");
     });
 
     it("keeps the connectedLabel count alongside the connected plug", () => {
@@ -247,18 +242,17 @@ describe("ConnectorsClient design-system contract", () => {
       expect(BADGE_SRC).toMatch(/<Badge\b/);
     });
 
-    it("renders the connected state as a SOLID green/success-background badge (cinatra#1014)", () => {
-      // The className override resolves to a FILLED bg-success + white
-      // text-success-foreground — not the variant's default soft bg-success/10
-      // tint (the shared badge.tsx primitive itself is untouched — it is
-      // vendored into 5 extension repos).
+    it("renders the connected state as a stock success-tint badge", () => {
       // The stock badge has no success variant (cinatra#5902): the status
-      // tone comes from the host component StatusBadge.
-      expect(BADGE_SRC).toMatch(/<StatusBadge[^>]*variant="success"[^>]*bg-success text-success-foreground/);
+      // tone comes from the host component StatusBadge. No className
+      // override, so the tone renders unchanged (replaces cinatra#1014).
+      expect(BADGE_SRC).toMatch(/<StatusBadge\s+variant="success"[^>]*>/);
+      expect(BADGE_SRC).not.toMatch(/<StatusBadge[^>]*className=/);
     });
 
-    it("renders the disconnected state as a SOLID red/destructive-background badge (cinatra#1014)", () => {
-      expect(BADGE_SRC).toMatch(/<Badge[^>]*variant="destructive"[^>]*bg-destructive text-destructive-foreground/);
+    it("renders the disconnected state as a stock destructive-tint badge", () => {
+      expect(BADGE_SRC).toMatch(/<Badge\s+variant="destructive"[^>]*>/);
+      expect(BADGE_SRC).not.toMatch(/<Badge[^>]*className=/);
     });
   });
 
