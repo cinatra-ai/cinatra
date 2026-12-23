@@ -1186,10 +1186,11 @@ as `@cinatra-ai/host:objects-integration`.
   source rules of the checker read, also one that does not name the provider
   itself.
 - *Which positions.* `saveObject` taken off a value: a member access (plain,
-  optional or with a quoted name), called or not, and a destructured name.
+  optional or with a quoted name), called or not, and a destructured name, in a
+  declaration, a parameter or an assignment.
 - *What passes.* `registerObjectType` and `registerSyncAdapter`; a `saveObject`
   on `this` or `super`; and a call whose request is an object literal, in place
-  or a `const` of the same file, without `typeHint` (the connector's own client
+  or a `const` of the same file that gets none later, without `typeHint` (the connector's own client
   has a method of that name).
 - *What is recorded.* `CONNECTOR_OBJECT_WRITE_FLOOR` holds the number of writes
   per file and only shrinks. Its one entry is the CRM connector's pointer write:

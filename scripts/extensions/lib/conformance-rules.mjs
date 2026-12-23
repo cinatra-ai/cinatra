@@ -1575,7 +1575,7 @@ function parseCodeFile(ts, rel, text, label) {
 }
 
 const OBJECTS_PROVIDER_NAMES =
-  /(?<![A-Za-z0-9_\-:/@])@cinatra-ai\/host:objects-integration(?![A-Za-z0-9_\-:/@])|\.objectsIntegration\b|\b(?:ObjectsProvider|getObjectsProvider|requireObjectsProvider|getObjectsProviderOrNull)\b/;
+  /(?<![A-Za-z0-9_\-:/@])@cinatra-ai\/host:objects-integration(?![A-Za-z0-9_\-:/@])|\b(?:objectsIntegration|ObjectsProvider|getObjectsProvider|requireObjectsProvider|getObjectsProviderOrNull)\b/;
 
 /** Whether comment-stripped source text names the objects provider: the capability id, its SDK constant, or the SDK's own type and resolvers. */
 export function namesObjectsProvider(text) {
@@ -1585,12 +1585,13 @@ export function namesObjectsProvider(text) {
 /**
  * The lines on which the code file `rel` takes `saveObject` off a value: a
  * member access (`provider.saveObject`, `provider?.saveObject`,
- * `provider["saveObject"]`), called or not, and a destructured `saveObject`.
+ * `provider["saveObject"]`), called or not, and a destructured `saveObject`, in
+ * a declaration, a parameter or an assignment.
  *
  * Two uses are the connector's own method of that name, not the provider's: one
  * on `this` or `super`, and a call whose request is an object literal (in place,
- * or a `const` of the same file) without `typeHint`, which the provider's
- * request always carries.
+ * or a `const` of the same file that gets no `typeHint` later) without
+ * `typeHint`, which the provider's request always carries.
  */
 export function objectWriteLines(rel, text, label = rel) {
   // The parser is loaded only for a file that spells the method.
@@ -1602,24 +1603,70 @@ export function objectWriteLines(rel, text, label = rel) {
     while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
     return n;
   };
-  const nameOf = (n) => (n && (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) ? n.text : null);
-  // Scope node -> name -> the value of a `const`, else null.
+  const nameOf = (n) => {
+    const key = n && ts.isComputedPropertyName(n) ? unwrap(n.expression) : n;
+    if (!key || (key !== n && ts.isIdentifier(key))) return null;
+    return ts.isIdentifier(key) || ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) || ts.isBigIntLiteral(key) ? key.text : null;
+  };
+  // Scope node -> name -> the value of a plain `const`, else null (every other
+  // binding of the name hides an outer one).
   const declared = new Map();
+  // The names whose object gets a `typeHint`, or unread properties, after it is built.
+  const completed = new Set();
+  const declare = (scope, name, value) => {
+    if (!declared.has(scope)) declared.set(scope, new Map());
+    declared.get(scope).set(name, value);
+  };
+  const scopeOf = (node) => {
+    if (ts.isParameter(node) || ts.isCatchClause(node.parent)) return node.parent;
+    const list = node.parent;
+    let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
+    if (ts.isCaseOrDefaultClause(scope)) scope = scope.parent;
+    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
+    return scope;
+  };
   const collect = (node) => {
-    if ((ts.isVariableDeclaration(node) || ts.isParameter(node)) && ts.isIdentifier(node.name)) {
+    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
+      const scope = scopeOf(node);
       const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
-      let scope = ts.isParameter(node) ? node.parent : node.parent.parent;
-      if (ts.isVariableStatement(scope)) scope = scope.parent;
-      if (!declared.has(scope)) declared.set(scope, new Map());
-      declared.get(scope).set(node.name.text, isConst ? unwrap(node.initializer) : null);
+      const bind = (name) => {
+        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? unwrap(node.initializer) : null);
+        else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
+      };
+      bind(node.name);
+    } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
+      declare(node.parent, node.name.text, null);
+    } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const key = ts.isPropertyAccessExpression(node) ? node.name : unwrap(node.argumentExpression);
+      const target = unwrap(node.expression);
+      if (ts.isIdentifier(target) && nameOf(key) === "typeHint") completed.add(target.text);
+    } else if (ts.isCallExpression(node) && node.arguments.length > 1 && node.expression.getText(sf) === "Object.assign") {
+      const target = unwrap(node.arguments[0]);
+      if (ts.isIdentifier(target)) completed.add(target.text);
     }
     ts.forEachChild(node, collect);
+  };
+  /** Whether an object literal is the target of a destructuring assignment. */
+  const isAssignmentTarget = (literal) => {
+    let node = literal;
+    for (;;) {
+      const p = node.parent;
+      if (ts.isBinaryExpression(p)) return p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.left === node;
+      if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === node;
+      const passes =
+        ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isNonNullExpression(p) ||
+        ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || ts.isObjectLiteralExpression(p) ||
+        (ts.isPropertyAssignment(p) && p.initializer === node);
+      if (!passes) return false;
+      node = p;
+    }
   };
   collect(sf);
   const carriesNoTypeHint = (arg) => {
     let value = unwrap(arg);
     if (value && ts.isIdentifier(value)) {
       const { text: name } = value;
+      if (completed.has(name)) return false;
       let scope = value.parent;
       while (scope && !declared.get(scope)?.has(name)) scope = scope.parent;
       value = scope ? declared.get(scope).get(name) : null;
@@ -1646,6 +1693,12 @@ export function objectWriteLines(rel, text, label = rel) {
       const call = ts.isCallExpression(outer.parent) && outer.parent.expression === outer ? outer.parent : null;
       if (!own && !(call && carriesNoTypeHint(call.arguments[0]))) add(member);
     } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && nameOf(node.propertyName ?? node.name) === OBJECTS_PROVIDER_WRITE_METHOD) {
+      add(node);
+    } else if (
+      (ts.isShorthandPropertyAssignment(node) || ts.isPropertyAssignment(node)) &&
+      nameOf(node.name) === OBJECTS_PROVIDER_WRITE_METHOD &&
+      isAssignmentTarget(node.parent)
+    ) {
       add(node);
     }
     ts.forEachChild(node, visit);

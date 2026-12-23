@@ -490,11 +490,30 @@ describe("class 5 — a connector that writes an object through the objects prov
     ["a destructured method", "export const w = (p, request) => {\n  const { saveObject } = p;\n  return saveObject(request);\n};\n"],
     ["a method taken into a name", "export const w = (p, request) => {\n  const save = p.saveObject;\n  return save(request);\n};\n"],
     ["a request built first", 'export const w = (p, rawData) => {\n  const request = { typeHint: "t", rawData };\n  return p.saveObject(request);\n};\n'],
+    ["a destructuring assignment", "export const w = (p, request) => {\n  let saveObject;\n  ({ saveObject } = p);\n  return saveObject(request);\n};\n"],
+    ["a renaming assignment", "export const w = (p, request) => {\n  let save;\n  ({ saveObject: save } = p);\n  return save(request);\n};\n"],
+    ["a destructured parameter that hides an outer constant", "const request = { id: 1 };\nexport const own = request;\nexport function w(p, { request }) {\n  return p.saveObject(request);\n}\n"],
+    ["a destructured constant that hides an outer one", "const request = { id: 1 };\nexport const own = request;\nexport function w(p, input) {\n  const { request } = input;\n  return p.saveObject(request);\n}\n"],
+    ["a request that gets its typeHint later", 'export const w = (p, rawData) => {\n  const request = { rawData };\n  request.typeHint = "t";\n  return p.saveObject(request);\n};\n'],
     ["a spread request", "export const w = (p, base) => p.saveObject({ ...base });\n"],
   ])("U-o: %s is read as a write", (_label, source) => {
     const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/write.ts": source } }));
     // red-first-expect: to deeply equal
     expect(writes(r).map((f) => f.file)).toEqual(["src/write.ts"]);
+  });
+
+  it("U-o: a package that names the provider only by the destructured SDK constant is read", () => {
+    const register =
+      'import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions/host-context";\n' +
+      'import { HOST_CONNECTOR_SERVICE_CAPABILITIES } from "./capabilities";\n' +
+      "export function register(ctx: ExtensionHostContext) {\n" +
+      "  const { objectsIntegration } = HOST_CONNECTOR_SERVICE_CAPABILITIES;\n" +
+      "  const found = ctx.capabilities.resolveProviders(objectsIntegration)[0];\n" +
+      '  ctx.ui.registerAction({ id: "draft", handler: (input) => found.impl.objects.saveObject(input) });\n' +
+      "}\n";
+    const r = gate(connector({ register, extra: { "src/capabilities.ts": "export declare const HOST_CONNECTOR_SERVICE_CAPABILITIES: any;\n" } }));
+    // red-first-expect: to deeply equal
+    expect(writes(r).map((f) => f.file)).toEqual(["src/register.ts"]);
   });
 
   it("U-o: registering an object type or a sync adapter alone passes", () => {
@@ -508,6 +527,8 @@ describe("class 5 — a connector that writes an object through the objects prov
     const own =
       "export class Client {\n  saveObject(record) { return record; }\n  save(record) { return this.saveObject(record); }\n}\n" +
       'export const a = (client) => client.saveObject({ id: "1", fields: {} });\n' +
+      'export const c = (client) => client.saveObject({ 123: "value", ["fields"]: {} });\n' +
+      "export const d = (saveObject) => ({ saveObject });\n" +
       'export const b = (client) => {\n  const record = { id: "2" };\n  return client.saveObject(record);\n};\n';
     expect(borderFindings(gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": own } })))).toEqual([]);
     // A package that never names the objects provider is not read at all.
