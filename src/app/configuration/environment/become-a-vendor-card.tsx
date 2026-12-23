@@ -177,7 +177,19 @@ function ApplyDialog({
       <DialogTrigger asChild>
         <Button type="button">Apply for vendor status</Button>
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent
+        onSubmitCapture={(event) => {
+          // The trader question is required. Every submission of the apply
+          // form (a button click, an Enter press, form.requestSubmit()) fires
+          // its submit event through here first: without an answer it is
+          // cancelled, so the form action does not post, and the question
+          // shows its field error.
+          if (trader === null) {
+            event.preventDefault();
+            setTraderMissing(true);
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Apply for vendor status</DialogTitle>
           <DialogDescription>
@@ -296,20 +308,7 @@ function ApplyDialog({
               </FieldLabel>
             </Field>
           </FieldGroup>
-          <DialogFooter
-            className="mt-4"
-            onClickCapture={(event) => {
-              // The trader question is required: a click on the submit button
-              // without an answer (an Enter press in a field submits through
-              // that click too) is cancelled, so the form is not posted, and
-              // the question shows its field error.
-              const target = event.target as HTMLElement;
-              if (trader === null && target.closest('button[type="submit"]')) {
-                event.preventDefault();
-                setTraderMissing(true);
-              }
-            }}
-          >
+          <DialogFooter className="mt-4">
             <DialogClose asChild>
               <Button type="button" variant="ghost">
                 Cancel
