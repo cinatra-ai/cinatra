@@ -209,3 +209,48 @@ describe("BecomeAVendorCard trader question (marketplace#354)", () => {
     expect(document.body.querySelector('[data-slot="field-error"]')).toBeNull();
   });
 });
+
+describe("BecomeAVendorCard trader question on every submit path", () => {
+  it("refuses a form.requestSubmit() without an answer: inline error, no post", () => {
+    const container = renderCard(makeIdentity());
+    openApplyDialog(container);
+
+    act(() => {
+      document.getElementById("terms-accepted")!.click();
+    });
+    const form = document.body.querySelector("form");
+    expect(form).not.toBeNull();
+    act(() => {
+      form!.requestSubmit();
+    });
+
+    const alert = document.body.querySelector('[data-slot="field-error"]');
+    expect(alert?.textContent ?? "").toContain(
+      "Answer whether you act as a trader.",
+    );
+    expect(applyVendorApplicationAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("BecomeAVendorCard trader answer is posted", () => {
+  it("posts the chosen answer as is_trader once the question is answered", async () => {
+    const container = renderCard(makeIdentity());
+    openApplyDialog(container);
+
+    act(() => {
+      document.getElementById("terms-accepted")!.click();
+    });
+    act(() => {
+      document.getElementById("vendor-trader-yes")!.click();
+    });
+    const form = document.body.querySelector("form");
+    await act(async () => {
+      form!.requestSubmit();
+    });
+
+    expect(applyVendorApplicationAction).toHaveBeenCalledTimes(1);
+    const posted = vi.mocked(applyVendorApplicationAction).mock.calls[0][0] as FormData;
+    expect(posted.get("is_trader")).toBe("yes");
+    expect(document.body.querySelector('[data-slot="field-error"]')).toBeNull();
+  });
+});
