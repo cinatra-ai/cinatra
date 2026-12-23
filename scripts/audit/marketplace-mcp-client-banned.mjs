@@ -122,6 +122,12 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   // probe. Test-only, not new production coupling; moves to the contract import
   // alongside actions.ts when the swap lands.
   "src/lib/__tests__/namespace-rename-offline-override.test.ts",
+  // Unit test of the vendor apply action's trader declaration (marketplace#354).
+  // Its vi.mock of `@cinatra-ai/marketplace-mcp-client/http-client` mirrors
+  // vendor-application-actions.ts's existing (allowlisted) import so the apply
+  // request can be read. Test-only, not new production coupling; moves to the
+  // contract import alongside that action when the swap lands.
+  "src/app/configuration/environment/__tests__/vendor-application-trader.test.ts",
   "src/app/configuration/marketplace/vendor-applications/actions.ts",
   "src/app/configuration/marketplace/vendor-applications/admin-action-buttons.tsx",
   "src/app/configuration/marketplace/vendor-applications/page.tsx",

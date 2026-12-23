@@ -1732,6 +1732,19 @@ of three connectors and a core count of 189 when the check landed.
   base).
   Alone: `pnpm exec vitest run --config vitest.config.ts src/lib/__tests__/extension-tools-state-outward.test.ts`.
 
+## Every MCP tool declares the five markings (cinatra#6423, second stage)
+
+Every MCP tool registration, core's own and each pinned extension's, declares
+the five tool markings of the MCP standard revision 2026-07-28 in its
+`annotations`; a tool marked as both a read and a write fails, and so does a
+tool whose registrations declare different markings. The check
+`scripts/audit/tool-markings-gate.mjs`, its recorded list
+`scripts/audit/tool-markings-gate.recorded.json` and its test of record
+`src/lib/__tests__/tool-markings-gate.test.ts` are described in
+`scripts/audit/tool-markings-gate.md`. The outward-statement check above stays
+while `outward` decides the hold; cinatra#6471 and cinatra#6435 remove it once
+the markings drive the hold.
+
 ## A pinned agent's step names only tools that something provides (cinatra#6402)
 
 No rule requires a tool list on a step (cinatra#6459, maintainer decision of
