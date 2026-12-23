@@ -3,7 +3,7 @@
  *
  * The epic's rule in one line: **every route under `/configuration` requires the
  * platform-admin session.** This file is the enumerated fixture that holds it —
- * all 36 page routes and all 6 route-handler methods, named one by one.
+ * all 37 page routes and all 6 route-handler methods, named one by one.
  *
  * Two properties are asserted together, and the pairing is the point:
  *
@@ -70,7 +70,7 @@ type RouteEntry = {
 };
 
 /**
- * All 36 page routes, keyed by their path under `src/app/configuration`.
+ * All 37 page routes, keyed by their path under `src/app/configuration`.
  * The 12 entries cinatra#2700 changed are marked SWEPT.
  */
 const PAGE_ROUTES: Record<string, RouteEntry> = {
@@ -338,8 +338,8 @@ describe("cinatra#2700 — the /configuration route table is complete", () => {
     expect(discovered.handlers.sort()).toEqual(Object.keys(ROUTE_HANDLERS).sort());
   });
 
-  it("covers the 36 page routes and the 6 handler methods the epic enumerates", () => {
-    expect(Object.keys(PAGE_ROUTES)).toHaveLength(36);
+  it("covers the 37 page routes and the 6 handler methods the epic enumerates", () => {
+    expect(Object.keys(PAGE_ROUTES)).toHaveLength(37);
     const methodCount = Object.values(ROUTE_HANDLERS).reduce(
       (total, handler) => total + handler.methods.length,
       0,
