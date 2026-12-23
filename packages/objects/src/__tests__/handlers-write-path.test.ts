@@ -294,6 +294,25 @@ describe("objects_update expectedVersion — optimistic concurrency", () => {
     expect(storedVersion).toBe(4);
   });
 
+  it("refuses an empty patch with expectedVersion: it would write nothing yet answer ok to every caller", async () => {
+    const results = await Promise.allSettled([
+      update({ data: {}, expectedVersion: 3 }),
+      update({ data: {}, expectedVersion: 3 }),
+    ]);
+    expect(results.every((r) => r.status === "rejected")).toBe(true);
+    expect((results[0] as PromiseRejectedResult).reason.message).toMatch(
+      /expectedVersion needs a non-empty data patch/,
+    );
+    expect(mockUpsert).not.toHaveBeenCalled();
+    expect(storedVersion).toBe(3);
+  });
+
+  it("an empty patch without expectedVersion still answers ok and writes nothing", async () => {
+    const res = await update({ data: {} });
+    expect(res).toEqual({ ok: true });
+    expect(mockUpsert).not.toHaveBeenCalled();
+  });
+
   it("without expectedVersion the update is unconditional, as before", async () => {
     await update({ data: { name: "new" } });
     expect(mockUpsert).toHaveBeenCalledOnce();

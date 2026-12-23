@@ -3437,6 +3437,14 @@ export function createObjectsPrimitiveHandlers() {
             "objects_update: expectedVersion cannot be combined with a project move; move the object first, then update it",
           );
         }
+        // An empty patch writes nothing, so it cannot ride the conditional
+        // write: answering `ok` would let every caller holding the version
+        // believe it won. Refused, so a conditional update always writes.
+        if (input.data !== undefined && Object.keys(input.data).length === 0) {
+          throw new Error(
+            "objects_update: expectedVersion needs a non-empty data patch; an empty patch writes nothing and cannot be conditional",
+          );
+        }
         if (existing.version !== expectedVersion) {
           throw versionConflict(existing.id, expectedVersion, existing.version);
         }
