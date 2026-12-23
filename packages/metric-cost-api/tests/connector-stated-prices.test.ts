@@ -18,7 +18,7 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
 }));
 vi.mock("../src/store", () => ({ insertUsageEvent }));
 // The where clause is rendered to SQL parameters, so the stand-in answers the
-// rows the real query would: by model, and by provider and source when asked.
+// rows the real query would: by model name, across providers, up to the limit.
 vi.mock("../src/db", async () => {
   const { PgDialect } = await import("drizzle-orm/pg-core");
   const dialect = new PgDialect();
@@ -27,14 +27,10 @@ vi.mock("../src/db", async () => {
       select: () => ({
         from: () => ({
           where: (clause: never) => ({
-            limit: async () => {
+            limit: async (count: number) => {
               if (state.dbFails) throw new Error("database is down");
-              const [model, provider, source] = dialect.sqlToQuery(clause).params;
-              return state.rows.filter(
-                (row) =>
-                  row.modelName === model &&
-                  (provider === undefined || (row.provider === provider && row.source === source)),
-              );
+              const [model] = dialect.sqlToQuery(clause).params;
+              return state.rows.filter((row) => row.modelName === model).slice(0, count);
             },
           }),
         }),
@@ -45,7 +41,7 @@ vi.mock("../src/db", async () => {
 
 import { emitUsageEvent } from "@cinatra-ai/metric-contracts";
 import { startUsageEventSubscriber } from "../src/event-subscriber";
-import { batchRateMultiplier, computeImageCostUsd, computeLlmCostUsd } from "../src/pricing";
+import { computeImageCostUsd, computeLlmCostUsd } from "../src/pricing";
 
 const PROVIDER = "made-up-provider";
 const MODEL = "made-up-model";
@@ -58,6 +54,20 @@ const stored = (source: string, input: string, provider = PROVIDER) => ({
   provider, modelName: MODEL, source,
   inputCostPerMillion: input, outputCostPerMillion: "0", cacheReadPerMillion: null,
 });
+
+const record = (over: Record<string, unknown>) => {
+  startUsageEventSubscriber(); // internally idempotent
+  emitUsageEvent({
+    source: "llm", provider: PROVIDER, model: MODEL, operation: "generate",
+    agentLabel: null, skillLabel: null, inputTokens: 1_000_000, outputTokens: 1_000_000,
+    cachedInputTokens: 0, reasoningOutputTokens: 0,
+    idempotencyKey: String(over.operation), occurredAt: "2026-12-23T00:00:00.000Z", ...over,
+  } as never);
+};
+const recorded = async (calls: number) => {
+  await vi.waitFor(() => expect(insertUsageEvent).toHaveBeenCalledTimes(calls));
+  return Object.fromEntries(insertUsageEvent.mock.calls.map(([row]) => [row.operation, row.costUsd]));
+};
 
 beforeEach(() => {
   state.surfaces = {};
@@ -74,25 +84,13 @@ describe("a call is priced from what the model's connector states", () => {
       { model: MODEL, inputPerMillion: 3, outputPerMillion: 5, cachedInputPerMillion: 1, batchMultiplier: 0.25, asOf: "2026-12-23" },
       { model: "made-up-image-model", perImageUsd: 0.5, inputPerMillion: 2, asOf: "2026-12-23" },
     ]);
-    startUsageEventSubscriber();
-    const event = (over: Record<string, unknown>) =>
-      emitUsageEvent({
-        source: "llm", provider: PROVIDER, model: MODEL, operation: "generate",
-        agentLabel: null, skillLabel: null, inputTokens: 1_000_000, outputTokens: 1_000_000,
-        cachedInputTokens: 500_000, reasoningOutputTokens: 0,
-        idempotencyKey: String(over.operation), occurredAt: "2026-12-23T00:00:00.000Z", ...over,
-      } as never);
-    event({ operation: "generate" });
-    event({ operation: "batch" });
-    event({
+    record({ operation: "generate", cachedInputTokens: 500_000 });
+    record({ operation: "batch", cachedInputTokens: 500_000 });
+    record({
       operation: "image", model: "made-up-image-model", imageCount: 2, imagePromptTokensReported: true,
-      outputTokens: 0, cachedInputTokens: 0,
+      outputTokens: 0,
     });
-    await vi.waitFor(() => expect(insertUsageEvent).toHaveBeenCalledTimes(3));
-    const cost = Object.fromEntries(
-      insertUsageEvent.mock.calls.map(([row]) => [row.operation, row.costUsd]),
-    );
-    expect(cost).toEqual({ generate: "7.00000000", batch: "1.75000000", image: "3.00000000" });
+    expect(await recorded(3)).toEqual({ generate: "7.00000000", batch: "1.75000000", image: "3.00000000" });
   });
 
   it("reads the statement before the price list, and a price a person entered before both", async () => {
@@ -115,8 +113,44 @@ describe("a call is priced from what the model's connector states", () => {
   it("takes a batch rate stated without a price", async () => {
     states(() => [{ model: MODEL, batchMultiplier: 0.4, asOf: "2026-12-23" }]);
     state.rows = [stored("litellm", "9")];
-    expect(batchRateMultiplier(PROVIDER, MODEL)).toBe(0.4);
+    expect(await computeLlmCostUsd({ ...CALL, batch: true })).toBeCloseTo(3.6);
     expect(await computeLlmCostUsd(CALL)).toBe(9);
+  });
+
+  it("never applies a stated batch rate to a price entered for another provider", async () => {
+    states(() => [{ model: MODEL, batchMultiplier: 0.5, asOf: "2026-12-23" }]);
+    const batch = () => computeLlmCostUsd({ ...CALL, batch: true });
+    state.rows = [stored("manual", "8", "other-provider")];
+    expect(await batch()).toBeNull();
+    state.rows = [stored("manual", "8", "other-provider"), stored("litellm", "6", "other-spelling")];
+    expect(await batch()).toBe(3);
+    state.rows.push(stored("litellm", "4"));
+    expect(await batch()).toBe(2);
+    state.rows = [stored("manual", "8", "other-provider"), stored("manual", "2")];
+    expect(await batch()).toBe(1);
+  });
+
+  it("reads the connector once for a batch call, so one call never mixes two statements", async () => {
+    let reads = 0;
+    states(() => {
+      reads += 1;
+      return [{ model: MODEL, inputPerMillion: reads, outputPerMillion: 0, batchMultiplier: reads / 4, asOf: "2026-12-23" }];
+    });
+    record({ operation: "batch" });
+    expect(await recorded(1)).toEqual({ batch: "0.25000000" });
+    expect(reads).toBe(1);
+  });
+
+  it("records a call whose cost does not fit the ledger with an unknown cost", async () => {
+    states(() => [
+      { model: MODEL, inputPerMillion: 9_999.999999999, outputPerMillion: 0, asOf: "2026-12-23" },
+      { model: "costly", perImageUsd: 10_000, asOf: "2026-12-23" },
+      { model: "fits", inputPerMillion: 9_999.5, outputPerMillion: 0, asOf: "2026-12-23" },
+    ]);
+    record({ operation: "generate" });
+    record({ operation: "image", model: "costly", imageCount: 1 });
+    record({ operation: "stream", model: "fits" });
+    expect(await recorded(3)).toEqual({ generate: null, image: null, stream: "9999.50000000" });
   });
 });
 
@@ -140,7 +174,7 @@ describe("a statement that is absent or malformed leaves the next source in char
     expect(await computeLlmCostUsd(CALL)).toBeNull(); // unknown cost, never 0
     state.rows = [stored("litellm", "9")];
     expect(await computeLlmCostUsd(CALL)).toBe(9);
-    expect(batchRateMultiplier(PROVIDER, MODEL)).toBe(1);
+    expect(await computeLlmCostUsd({ ...CALL, batch: true })).toBe(9);
     expect(computeImageCostUsd({ provider: PROVIDER, model: MODEL, images: 1, inputTokens: 1 })).toBeNull();
   });
 });

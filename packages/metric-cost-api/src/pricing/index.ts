@@ -4,7 +4,7 @@
 // - Anthropic: https://anthropic.com/pricing
 // - Gemini: https://ai.google.dev/gemini-api/docs/pricing
 
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
 import { db } from "../db";
 import { modelPricing } from "../schema";
@@ -282,10 +282,20 @@ export function computeImageCostUsd(params: {
 }
 
 /**
- * The stored price of a model. With `enteredForProvider`, only the price a
- * person entered for that provider's model (`source = "manual"`).
+ * The stored price of a model.
+ *
+ * Model names repeat across providers. Without `stated`, the row is found by
+ * name alone. With it (the provider's connector states something about this
+ * model), a price a person entered counts only for that provider, so a stated
+ * price or batch rate never meets another provider's entered price. Price list
+ * rows count only when the connector states no text price; the provider's own
+ * row comes first, then the name alone, because the list spells some providers
+ * differently from core.
  */
-async function lookupModelPricingFromDb(model: string, enteredForProvider?: string): Promise<{
+async function lookupModelPricingFromDb(
+  model: string,
+  stated?: { provider: string; hasTextPrice: boolean },
+): Promise<{
   inputPerMillion: number;
   outputPerMillion: number;
   cacheReadPerMillion: number | undefined;
@@ -294,22 +304,22 @@ async function lookupModelPricingFromDb(model: string, enteredForProvider?: stri
     const rows = await db
       .select()
       .from(modelPricing)
-      .where(
-        enteredForProvider === undefined
-          ? eq(modelPricing.modelName, model)
-          : and(
-              eq(modelPricing.modelName, model),
-              eq(modelPricing.provider, enteredForProvider),
-              eq(modelPricing.source, "manual"),
-            ),
-      )
-      .limit(1);
-    if (!rows[0]) return null;
+      .where(eq(modelPricing.modelName, model))
+      .limit(stated ? 1000 : 1);
+    let row: (typeof rows)[number] | undefined = rows[0];
+    if (stated) {
+      const listed = stated.hasTextPrice ? [] : rows.filter((r) => r.source !== "manual");
+      row =
+        rows.find((r) => r.source === "manual" && r.provider === stated.provider) ??
+        listed.find((r) => r.provider === stated.provider) ??
+        listed[0];
+    }
+    if (!row) return null;
     return {
-      inputPerMillion:     parseFloat(rows[0].inputCostPerMillion as string),
-      outputPerMillion:    parseFloat(rows[0].outputCostPerMillion as string),
-      cacheReadPerMillion: rows[0].cacheReadPerMillion
-                             ? parseFloat(rows[0].cacheReadPerMillion as string)
+      inputPerMillion:     parseFloat(row.inputCostPerMillion as string),
+      outputPerMillion:    parseFloat(row.outputCostPerMillion as string),
+      cacheReadPerMillion: row.cacheReadPerMillion
+                             ? parseFloat(row.cacheReadPerMillion as string)
                              : undefined,
     };
   } catch (err) {
@@ -329,18 +339,17 @@ async function lookupModelPricingFromDb(model: string, enteredForProvider?: stri
  * tell an operator what they actually spend, "invisible" must not be replaced by
  * "materially wrong in the other direction".
  *
- * A connector that states `batchMultiplier` for the model is read first
- * (cinatra#5066). A provider absent from this table gets 1.0 — no discount is ASSUMED for a
- * surface whose batch terms we do not know.
+ * A `batchMultiplier` the connector states for the model comes first
+ * (cinatra#5066, see {@link computeLlmCostUsd}). A provider absent from this
+ * table gets 1.0 — no discount is ASSUMED for a surface whose batch terms we do
+ * not know.
  */
 const BATCH_RATE_MULTIPLIER_BY_PROVIDER: Record<string, number> = {
   openai: 0.5,
   anthropic: 0.5,
 };
 
-export function batchRateMultiplier(provider: string, model?: string): number {
-  const stated = readStatedModelPrice(provider, model)?.batchMultiplier;
-  if (stated !== undefined) return stated;
+export function batchRateMultiplier(provider: string): number {
   return Object.prototype.hasOwnProperty.call(
     BATCH_RATE_MULTIPLIER_BY_PROVIDER,
     provider,
@@ -361,7 +370,10 @@ export function batchRateMultiplier(provider: string, model?: string): number {
  *
  * `rateMultiplier` (cinatra#2578) scales the whole computation for a surface
  * billed off the synchronous card — today only asynchronous batch. Absent ⇒ 1,
- * so every existing caller is byte-identical.
+ * so every existing caller is byte-identical. `batch` marks an asynchronous
+ * batch call: its multiplier is the one the connector states, else the
+ * provider's entry in the table above. Price and multiplier come from ONE read
+ * of the connector, so a call never mixes two statements.
  */
 export async function computeLlmCostUsd(params: {
   provider?: string;
@@ -372,6 +384,7 @@ export async function computeLlmCostUsd(params: {
   cacheReadInputTokens?: number;
   cacheCreationInputTokens?: number;
   rateMultiplier?: number;
+  batch?: boolean;
 }): Promise<number | null> {
   const stated = readStatedModelPrice(params.provider, params.model);
   const statedText: ModelPricing | undefined =
@@ -384,7 +397,9 @@ export async function computeLlmCostUsd(params: {
       : undefined;
   const dbPricing = await lookupModelPricingFromDb(
     params.model,
-    statedText ? params.provider : undefined,
+    stated && params.provider
+      ? { provider: params.provider, hasTextPrice: statedText !== undefined }
+      : undefined,
   );
   const pricing: ModelPricing | undefined = dbPricing
     ? {
@@ -413,10 +428,13 @@ export async function computeLlmCostUsd(params: {
   // legs, so scaling once here keeps the cache terms consistent with the rest.
   // `Number.isFinite` and not `> 0` alone: Infinity is a positive number and
   // would price the row at Infinity.
+  const rateMultiplier =
+    params.rateMultiplier ??
+    (params.batch && params.provider
+      ? (stated?.batchMultiplier ?? batchRateMultiplier(params.provider))
+      : 1);
   const multiplier =
-    Number.isFinite(params.rateMultiplier) && (params.rateMultiplier as number) > 0
-      ? (params.rateMultiplier as number)
-      : 1;
+    Number.isFinite(rateMultiplier) && rateMultiplier > 0 ? rateMultiplier : 1;
   return (inputCost + outputCost) * multiplier;
 }
 
