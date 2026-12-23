@@ -21,9 +21,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const EXPECTED_PIN = "7c767fe7fabc5e4fb93e2142987a2b2dff502014";
+const EXPECTED_PIN = "d32c401a6b13dd2f6b1666f8a7343e35036219b8";
 
 const CALLER_PATH = ".github/workflows/truthful-attribution-gate.yml";
 const REVERIFY_PATH = ".github/workflows/attribution-record-reverify.yml";
@@ -32,25 +33,34 @@ const CONTEXT = "truthful-attribution-gate / truthful-attribution-gate";
 
 const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
 
+// The pins are read as YAML values, so a quoted and an unquoted SHA are the
+// same pin. A SHA of digits only, left unquoted, is a YAML number and is not
+// read as the pin.
+const ENGINE_WORKFLOW = "cinatra-ai/ci/.github/workflows/truthful-attribution-gate.yml@";
+const jobsOf = (text) => Object.values(parseYaml(text)?.jobs ?? {});
+const callerPins = (text) => jobsOf(text)
+  .filter((job) => typeof job?.uses === "string" && job.uses.startsWith(ENGINE_WORKFLOW))
+  .map((job) => ({ uses: job.uses.slice(ENGINE_WORKFLOW.length), ref: job.with?.ref }));
+const engineCheckoutRefs = (text) => jobsOf(text)
+  .flatMap((job) => (Array.isArray(job?.steps) ? job.steps : []))
+  .filter((step) => step?.with?.repository === "cinatra-ai/ci")
+  .map((step) => step.with.ref);
+
 describe("truthful-attribution gate engine pins advance together", () => {
   const caller = read(CALLER_PATH);
 
   it("pins the caller `uses:` to the expected cinatra-ai/ci commit", () => {
-    const m = caller.match(
-      /uses:\s*cinatra-ai\/ci\/\.github\/workflows\/truthful-attribution-gate\.yml@([0-9a-f]{40})/,
-    );
-    expect(m, `no pinned uses: line in ${CALLER_PATH}`).not.toBeNull();
-    expect(m[1]).toBe(EXPECTED_PIN);
+    const pins = callerPins(caller);
+    expect(pins, `no single engine caller job in ${CALLER_PATH}`).toHaveLength(1);
+    expect(pins[0].uses).toBe(EXPECTED_PIN);
   });
 
   it("pins the caller's `ref:` engine-checkout input to the same commit", () => {
-    const m = caller.match(/\n\s*ref:\s*([0-9a-f]{40})/);
-    expect(m, `no with.ref pin in ${CALLER_PATH}`).not.toBeNull();
-    expect(m[1]).toBe(EXPECTED_PIN);
+    expect(callerPins(caller)[0]?.ref, `no with.ref pin in ${CALLER_PATH}`).toBe(EXPECTED_PIN);
   });
 
   it("carries a version comment whose short SHA matches the pin", () => {
-    const m = caller.match(/truthful-attribution-gate\.yml@[0-9a-f]{40}\s*#\s*(\S+)/);
+    const m = caller.match(/truthful-attribution-gate\.yml@[0-9a-f]{40}["']?\s*#\s*(\S+)/);
     expect(m, `no version comment on the uses: line in ${CALLER_PATH}`).not.toBeNull();
     expect(m[1].endsWith(`.${EXPECTED_PIN.slice(0, 7)}`)).toBe(true);
   });
@@ -63,8 +73,19 @@ describe("truthful-attribution gate engine pins advance together", () => {
   });
 
   it("pins the record-reverify gate-engine checkout to the same commit", () => {
-    const m = read(REVERIFY_PATH).match(/repository:\s*cinatra-ai\/ci\s*\n\s*ref:\s*([0-9a-f]{40})/);
-    expect(m, `no cinatra-ai/ci engine checkout pin in ${REVERIFY_PATH}`).not.toBeNull();
-    expect(m[1]).toBe(EXPECTED_PIN);
+    expect(engineCheckoutRefs(read(REVERIFY_PATH)), `no single cinatra-ai/ci engine checkout pin in ${REVERIFY_PATH}`)
+      .toEqual([EXPECTED_PIN]);
+  });
+
+  it("reads a quoted and an unquoted SHA as the same pin, and an unquoted digits-only SHA as no pin", () => {
+    for (const q of ["", '"', "'"]) {
+      const callerText = `jobs:\n  gate:\n    uses: ${q}${ENGINE_WORKFLOW}${EXPECTED_PIN}${q} # v\n    with:\n      ref: ${q}${EXPECTED_PIN}${q} # same\n`;
+      expect(callerPins(callerText)).toEqual([{ uses: EXPECTED_PIN, ref: EXPECTED_PIN }]);
+      const checkoutText = `jobs:\n  r:\n    steps:\n      - uses: actions/checkout@v1\n        with:\n          repository: cinatra-ai/ci\n          ref: ${q}${EXPECTED_PIN}${q}\n`;
+      expect(engineCheckoutRefs(checkoutText)).toEqual([EXPECTED_PIN]);
+    }
+    const digits = "1".repeat(40);
+    const unquoted = `jobs:\n  r:\n    steps:\n      - with:\n          repository: cinatra-ai/ci\n          ref: ${digits}\n`;
+    expect(engineCheckoutRefs(unquoted)).not.toEqual([digits]);
   });
 });
