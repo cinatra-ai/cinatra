@@ -4,7 +4,8 @@
 // - Anthropic: https://anthropic.com/pricing
 // - Gemini: https://ai.google.dev/gemini-api/docs/pricing
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
+import { getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
 import { db } from "../db";
 import { modelPricing } from "../schema";
 
@@ -14,6 +15,68 @@ export type ModelPricing = {
   cachedInputPerMillion?: number;
   reasoningOutputPerMillion?: number;
 };
+
+// ---------------------------------------------------------------------------
+// Prices a model's own connector states (cinatra#5066)
+// ---------------------------------------------------------------------------
+
+/** One model's price as its provider's connector states it (`readPricing`). */
+export type StatedModelPrice = ReturnType<
+  NonNullable<NonNullable<ReturnType<typeof getLlmProviderSurface>>["readPricing"]>
+>[number];
+
+const isRate = (value: unknown): boolean =>
+  value === undefined || (typeof value === "number" && Number.isFinite(value) && value >= 0);
+
+/** The shape check: a connector's answer is `unknown` until every field reads. */
+function isStatedModelPrice(value: unknown): value is StatedModelPrice {
+  if (typeof value !== "object" || value === null) return false;
+  const price = value as Record<string, unknown>;
+  return (
+    typeof price.model === "string" &&
+    typeof price.asOf === "string" &&
+    !Number.isNaN(Date.parse(price.asOf)) &&
+    isRate(price.inputPerMillion) &&
+    isRate(price.outputPerMillion) &&
+    isRate(price.cachedInputPerMillion) &&
+    isRate(price.perImageUsd) &&
+    isRate(price.batchMultiplier) &&
+    price.batchMultiplier !== 0
+  );
+}
+
+/**
+ * What the provider's own connector states for one model, or `null` when it
+ * states nothing usable: no connector, no `readPricing`, no entry, an entry of
+ * the wrong shape, or two entries for the model. The caller then reads its next
+ * source, so a broken statement never becomes a wrong price.
+ */
+export function readStatedModelPrice(
+  provider: string | null | undefined,
+  model: string | null | undefined,
+): StatedModelPrice | null {
+  if (!provider || !model) return null;
+  try {
+    const stated: unknown = getLlmProviderSurface(provider)?.readPricing?.();
+    if (stated === undefined) return null;
+    if (!Array.isArray(stated)) {
+      console.warn(`[metric-cost-api] provider "${provider}" states its prices in a wrong shape; not used`);
+      return null;
+    }
+    const entries = stated.filter(
+      (entry: unknown) => (entry as { model?: unknown } | null | undefined)?.model === model,
+    );
+    if (entries.length === 0) return null;
+    if (entries.length > 1 || !isStatedModelPrice(entries[0])) {
+      console.warn(`[metric-cost-api] provider "${provider}" states no single valid price for "${model}"; not used`);
+      return null;
+    }
+    return entries[0];
+  } catch (err) {
+    console.warn(`[metric-cost-api] reading the prices of provider "${provider}" failed; not used:`, err);
+    return null;
+  }
+}
 
 // TODO: Verify all values against current provider pricing pages
 export const LLM_PRICING: Record<string, ModelPricing> = {
@@ -193,7 +256,13 @@ export function computeImageCostUsd(params: {
     return null;
   }
 
-  const pricing = lookupImagePricing(params.provider, params.model);
+  // The connector's own statement first; it is used only when it carries the
+  // per-image rate, so a text-only statement leaves the card below in charge.
+  const stated = readStatedModelPrice(params.provider, params.model);
+  const pricing: Pick<ImagePricing, "perImageUsd" | "inputPerMillion"> | null =
+    stated?.perImageUsd !== undefined
+      ? { perImageUsd: stated.perImageUsd, inputPerMillion: stated.inputPerMillion }
+      : lookupImagePricing(params.provider, params.model);
   if (!pricing) return null;
 
   let cost = images * pricing.perImageUsd;
@@ -212,7 +281,11 @@ export function computeImageCostUsd(params: {
   return cost;
 }
 
-async function lookupModelPricingFromDb(model: string): Promise<{
+/**
+ * The stored price of a model. With `enteredForProvider`, only the price a
+ * person entered for that provider's model (`source = "manual"`).
+ */
+async function lookupModelPricingFromDb(model: string, enteredForProvider?: string): Promise<{
   inputPerMillion: number;
   outputPerMillion: number;
   cacheReadPerMillion: number | undefined;
@@ -221,7 +294,15 @@ async function lookupModelPricingFromDb(model: string): Promise<{
     const rows = await db
       .select()
       .from(modelPricing)
-      .where(eq(modelPricing.modelName, model))
+      .where(
+        enteredForProvider === undefined
+          ? eq(modelPricing.modelName, model)
+          : and(
+              eq(modelPricing.modelName, model),
+              eq(modelPricing.provider, enteredForProvider),
+              eq(modelPricing.source, "manual"),
+            ),
+      )
       .limit(1);
     if (!rows[0]) return null;
     return {
@@ -232,8 +313,8 @@ async function lookupModelPricingFromDb(model: string): Promise<{
                              : undefined,
     };
   } catch (err) {
-    // DB failure must not crash cost computation — fall through to hardcoded fallback
-    console.error("[metric-cost-api] DB pricing lookup failed, using hardcoded fallback:", err);
+    // DB failure must not crash cost computation — fall through to the next source
+    console.error("[metric-cost-api] DB pricing lookup failed, using the next price source:", err);
     return null;
   }
 }
@@ -248,7 +329,8 @@ async function lookupModelPricingFromDb(model: string): Promise<{
  * tell an operator what they actually spend, "invisible" must not be replaced by
  * "materially wrong in the other direction".
  *
- * A provider absent from this table gets 1.0 — no discount is ASSUMED for a
+ * A connector that states `batchMultiplier` for the model is read first
+ * (cinatra#5066). A provider absent from this table gets 1.0 — no discount is ASSUMED for a
  * surface whose batch terms we do not know.
  */
 const BATCH_RATE_MULTIPLIER_BY_PROVIDER: Record<string, number> = {
@@ -256,7 +338,9 @@ const BATCH_RATE_MULTIPLIER_BY_PROVIDER: Record<string, number> = {
   anthropic: 0.5,
 };
 
-export function batchRateMultiplier(provider: string): number {
+export function batchRateMultiplier(provider: string, model?: string): number {
+  const stated = readStatedModelPrice(provider, model)?.batchMultiplier;
+  if (stated !== undefined) return stated;
   return Object.prototype.hasOwnProperty.call(
     BATCH_RATE_MULTIPLIER_BY_PROVIDER,
     provider,
@@ -268,13 +352,19 @@ export function batchRateMultiplier(provider: string): number {
 /**
  * Compute cost for an LLM call. Returns null (not 0) when model has no pricing entry.
  * cost_usd is stored as NULL for unknown models so pricing gaps are detectable.
- * DB lookup takes precedence over hardcoded LLM_PRICING; falls back on DB failure.
+ *
+ * Sources, in order (cinatra#5066): the price a person entered for the
+ * provider's model, the price the provider's own connector states, the stored
+ * price list row, the hardcoded LLM_PRICING. A statement without both an input
+ * and an output rate is not a text price and is skipped. Without `provider` no
+ * connector is asked.
  *
  * `rateMultiplier` (cinatra#2578) scales the whole computation for a surface
  * billed off the synchronous card — today only asynchronous batch. Absent ⇒ 1,
  * so every existing caller is byte-identical.
  */
 export async function computeLlmCostUsd(params: {
+  provider?: string;
   model: string;
   inputTokens: number;
   outputTokens: number;
@@ -283,17 +373,27 @@ export async function computeLlmCostUsd(params: {
   cacheCreationInputTokens?: number;
   rateMultiplier?: number;
 }): Promise<number | null> {
-  // DB lookup takes precedence when live pricing exists.
-  const dbPricing = await lookupModelPricingFromDb(params.model);
+  const stated = readStatedModelPrice(params.provider, params.model);
+  const statedText: ModelPricing | undefined =
+    stated?.inputPerMillion !== undefined && stated.outputPerMillion !== undefined
+      ? {
+          inputPerMillion: stated.inputPerMillion,
+          outputPerMillion: stated.outputPerMillion,
+          cachedInputPerMillion: stated.cachedInputPerMillion,
+        }
+      : undefined;
+  const dbPricing = await lookupModelPricingFromDb(
+    params.model,
+    statedText ? params.provider : undefined,
+  );
   const pricing: ModelPricing | undefined = dbPricing
     ? {
         inputPerMillion: dbPricing.inputPerMillion,
         outputPerMillion: dbPricing.outputPerMillion,
         cachedInputPerMillion: dbPricing.cacheReadPerMillion,
       }
-    : LLM_PRICING[params.model];
+    : (statedText ?? LLM_PRICING[params.model]);
 
-  // Hardcoded pricing remains as a fallback when the DB has no entry.
   if (!pricing) return null;
 
   const cachedRate = pricing.cachedInputPerMillion ?? pricing.inputPerMillion;

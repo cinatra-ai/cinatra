@@ -55,6 +55,7 @@ export function startUsageEventSubscriber(): void {
                   : undefined,
               })
             : await computeLlmCostUsd({
+                provider: event.provider,
                 model: event.model,
                 inputTokens: event.inputTokens,
                 outputTokens: event.outputTokens,
@@ -66,7 +67,7 @@ export function startUsageEventSubscriber(): void {
                 // row off the plain card would overstate that spend ~2x.
                 rateMultiplier:
                   event.operation === "batch"
-                    ? batchRateMultiplier(event.provider)
+                    ? batchRateMultiplier(event.provider, event.model)
                     : 1,
               });
         await insertUsageEvent({
