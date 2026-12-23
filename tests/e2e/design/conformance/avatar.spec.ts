@@ -10,6 +10,11 @@
  *   --project design-conformance-functional tests/e2e/design/conformance/avatar.spec.ts
  */
 import { expect, test } from "@playwright/test";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 for (const theme of ["cinatra", "dark"] as const) {
   test(`specs/app-components.html#Avatar ${theme}: actual fallback and pseudo border share the approved 8px corners`, async ({ page }) => {

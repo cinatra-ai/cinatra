@@ -56,47 +56,31 @@
   color: var(--primary-foreground);
 }
 
-/* Etched paired-line section divider — major page-section divider.
+/* Section divider: major page-section divider (cinatra#5875).
    Apply via `.divider-etched` (utility) or `<Separator data-major>`
-   (component). The `.divider-etched-after` variant paints the same paired
-   line as an `::after` pseudo-element for Dialog headers where a child
-   Separator would force API changes across call sites. */
+   (component). The `.divider-etched-after` variant paints the same
+   divider as an `::after` pseudo-element for Dialog headers where a child
+   Separator would force API changes across call sites.
+
+   The rule names no pack: it reads `--divider-size`, `--divider-ground` and
+   `--divider-image`. The fallbacks draw the stock hairline of the default
+   pack (`divider-style: hairline`). The retro pack sets the three tokens in
+   the PACK rule of `retro.css` (`divider-style: etched`). */
 .divider-etched-after::after {
   content: "";
   display: block;
-  height: 7px;
+  height: var(--divider-size, 1px);
   margin-top: 1rem;
-  background:
-    linear-gradient(to bottom,
-      var(--line-strong) 0,
-      var(--line-strong) 1px,
-      transparent 1px,
-      transparent 6px,
-      var(--line-strong) 6px,
-      var(--line-strong) 7px);
+  background-color: var(--divider-ground, var(--line));
+  background-image: var(--divider-image, none);
+  background-repeat: no-repeat;
 }
 .divider-etched {
   border: 0;
-  height: 7px;
-  background:
-    linear-gradient(to bottom,
-      var(--line-strong) 0,
-      var(--line-strong) 1px,
-      transparent 1px,
-      transparent 6px,
-      var(--line-strong) 6px,
-      var(--line-strong) 7px);
+  height: var(--divider-size, 1px);
+  background-color: var(--divider-ground, var(--line));
+  background-image: var(--divider-image, none);
   background-repeat: no-repeat;
-}
-
-/* The neutral pack draws the divider as one hairline (`divider-style:
-   hairline`, cinatra#4728); the etched paired line above is the retro look.
-   Every root that is not retro takes the hairline, as it takes the neutral
-   tokens. */
-:root:not([data-theme="retro"]) .divider-etched,
-:root:not([data-theme="retro"]) .divider-etched-after::after {
-  height: 1px;
-  background: var(--line);
 }
 
 /* Radius utilities — semantic shorthands for the radius scale. */
