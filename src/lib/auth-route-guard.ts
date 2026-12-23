@@ -337,6 +337,20 @@ function isAgentRunByIdPath(pathname: string) {
   return AGENT_RUN_BY_ID_PATH.test(pathname);
 }
 
+// cinatra#6666 - GET /api/theme-assets/<theme-id>/<file>, the operator's
+// uploaded logo and favicon. The sign-in page shows them before anyone is signed
+// in, so the read is public. NARROW: one plain theme-id segment and one of the
+// fixed branding file names, nothing deeper and never the artifact store, which
+// stays session-gated. METHOD-PINNED to GET (and HEAD, which Next answers from
+// GET): the upload is a different route under /api/admin and keeps the cookie
+// guard. The handler re-validates both segments against its allowlist and
+// realpath-contains the file in the themes folder.
+const THEME_ASSET_PATH =
+  /^\/api\/theme-assets\/[a-z0-9][a-z0-9-]{0,63}\/(?:mark|wordmark|dark-mark|dark-wordmark|favicon)\.(?:png|webp|svg|ico)$/;
+function isThemeAssetPath(pathname: string) {
+  return THEME_ASSET_PATH.test(pathname);
+}
+
 const SETUP_PATH_PREFIXES = [
   "/setup",
   "/configuration/llm/initial-setup",
@@ -423,6 +437,10 @@ function isPublicPath(pathname: string, method: string) {
   // of silently inheriting a cookieless exemption written for a read. A non-GET
   // falls through to the checks below and then to the session guard.
   if (method === "GET" && isAgentRunByIdPath(pathname)) {
+    return true;
+  }
+
+  if ((method === "GET" || method === "HEAD") && isThemeAssetPath(pathname)) {
     return true;
   }
 

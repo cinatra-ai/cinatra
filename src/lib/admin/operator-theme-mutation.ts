@@ -3,6 +3,8 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { logAuditEventStrict } from "@/lib/authz/audit";
+import { checkBrandingAsset, isBrandingAssetField, isBrandingThemeId } from "@/lib/theme/branding-asset";
+import { writeBrandingAsset } from "@/lib/theme/branding-asset-store";
 import { clearOperatorTheme, writeOperatorTheme } from "@/lib/theme/operator-theme-store";
 import type { OperatorThemeSet } from "@/lib/theme/operator-theme";
 import { validateOperatorTheme, type Refusal } from "@/lib/theme/validate-overrides";
@@ -110,4 +112,53 @@ export async function resetOperatorTheme(args: {
   const actor = assertPlatformAdmin(args.actor);
   await audit(actor, args.requestId, { reset: true });
   clearOperatorTheme();
+}
+
+/** The upload was refused (wrong type, too large, unsafe SVG, unknown field or theme). */
+export class BrandingAssetRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BrandingAssetRefusedError";
+  }
+}
+
+export const BRANDING_ASSET_AUDIT_OPERATION = "settings.appearance.asset.upload";
+
+/**
+ * Authorize, check, audit, then store one uploaded branding asset (cinatra#6666).
+ * Returns the instance path the field is set to. The record itself is not
+ * changed here: the screen writes the path into the draft, and the save road
+ * stores it through `updateOperatorTheme` and its validator, like a typed URL.
+ */
+export async function uploadBrandingAsset(args: {
+  actor: ActorContext | undefined;
+  theme: unknown;
+  field: unknown;
+  bytes: Uint8Array;
+  requestId?: string;
+}): Promise<{ url: string }> {
+  const actor = assertPlatformAdmin(args.actor);
+  if (!isBrandingThemeId(args.theme)) throw new BrandingAssetRefusedError("Unknown theme.");
+  if (!isBrandingAssetField(args.field)) throw new BrandingAssetRefusedError("Unknown branding field.");
+  const check = checkBrandingAsset(args.field, args.bytes);
+  if (!check.ok) throw new BrandingAssetRefusedError(check.message);
+  try {
+    await logAuditEventStrict({
+      actorPrincipalId: actor.principalId,
+      actorPrincipalType: "human",
+      authSource: "route",
+      organizationId: actor.organizationId,
+      resourceType: "administration",
+      resourceId: OPERATOR_THEME_AUDIT_RESOURCE,
+      operation: BRANDING_ASSET_AUDIT_OPERATION,
+      decision: "allowed",
+      policyVersion: actor.policyVersion,
+      requestId: args.requestId ?? randomUUID(),
+      metadata: { theme: args.theme, field: args.field, type: check.type, bytes: args.bytes.length },
+    });
+  } catch {
+    throw new OperatorThemeAuditError();
+  }
+  const { url } = await writeBrandingAsset({ theme: args.theme, field: args.field, type: check.type, bytes: args.bytes });
+  return { url };
 }

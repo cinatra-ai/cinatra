@@ -22,6 +22,13 @@
 // `data-conformance-id` values are the ids of the design system's appearance
 // manifest: theme-file, theme-file-export, theme-file-import, theme-file-refusals.
 //
+// The upload (#6666): each of the five branding URL fields has an upload
+// control beside its input, in the same hidden-file-input pattern as "Import
+// JSON". The file goes to POST /api/admin/appearance/branding-asset, which
+// checks it, stores it in the draft pack's theme folder and answers with the
+// instance path; that path goes into the field like a typed URL, and the save
+// road checks and stores it.
+//
 // The preview (#4731): a sixth card frames the design fixtures page and paints
 // the draft into it as the draft changes (./preview-frame.tsx), so the operator
 // sees the draft on real components before a save.
@@ -33,7 +40,7 @@ import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -41,6 +48,13 @@ import { toast } from "@/lib/cinatra-toast";
 import { THEME_PACK_COOKIE, resolveThemePack, themePackCookie } from "@/lib/mode";
 import { appearanceRows, appearanceSummary, formatMeasured, type AppearanceRow } from "@/lib/theme/appearance-view-model";
 import { applyDerivedToDraft, type PreviewResponse } from "@/lib/theme/builder-view-model";
+import {
+  BRANDING_ASSET_UPLOAD_ROUTE,
+  brandingAssetAccept,
+  brandingAssetMaxBytes,
+  brandingAssetTypeList,
+  type BrandingAssetField,
+} from "@/lib/theme/branding-asset";
 import {
   OVERRIDE_SCOPES,
   THEME_PACKS,
@@ -550,6 +564,13 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
                 onChange={(event) => setBranding({ markUrl: event.target.value })}
                 placeholder="https://cdn.example.com/mark.svg"
               />
+              <BrandingUpload
+                field="markUrl"
+                label="Mark"
+                theme={draft.pack}
+                value={draft.branding.markUrl}
+                onUploaded={(url) => setBranding({ markUrl: url })}
+              />
               <FieldDescription>Square logo. https, or a path on this instance.</FieldDescription>
             </Field>
             <Field>
@@ -559,6 +580,13 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
                 value={draft.branding.wordmarkUrl ?? ""}
                 onChange={(event) => setBranding({ wordmarkUrl: event.target.value })}
                 placeholder="https://cdn.example.com/wordmark.svg"
+              />
+              <BrandingUpload
+                field="wordmarkUrl"
+                label="Wordmark"
+                theme={draft.pack}
+                value={draft.branding.wordmarkUrl}
+                onUploaded={(url) => setBranding({ wordmarkUrl: url })}
               />
               <FieldDescription>Wide logo for the sidebar head and the sign-in page.</FieldDescription>
             </Field>
@@ -570,6 +598,13 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
                 onChange={(event) => setBranding({ faviconUrl: event.target.value })}
                 placeholder="https://cdn.example.com/favicon.svg"
               />
+              <BrandingUpload
+                field="faviconUrl"
+                label="Favicon"
+                theme={draft.pack}
+                value={draft.branding.faviconUrl}
+                onUploaded={(url) => setBranding({ faviconUrl: url })}
+              />
               <FieldDescription>Icon of the browser tab. https, or a path on this instance.</FieldDescription>
             </Field>
             <Field>
@@ -580,6 +615,13 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
                 onChange={(event) => setBranding({ darkMarkUrl: event.target.value })}
                 placeholder="https://cdn.example.com/mark-dark.svg"
               />
+              <BrandingUpload
+                field="darkMarkUrl"
+                label="Dark mark"
+                theme={draft.pack}
+                value={draft.branding.darkMarkUrl}
+                onUploaded={(url) => setBranding({ darkMarkUrl: url })}
+              />
               <FieldDescription>Square logo for the dark mode. Empty: the dark mode shows the mark.</FieldDescription>
             </Field>
             <Field>
@@ -589,6 +631,13 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
                 value={draft.branding.darkWordmarkUrl ?? ""}
                 onChange={(event) => setBranding({ darkWordmarkUrl: event.target.value })}
                 placeholder="https://cdn.example.com/wordmark-dark.svg"
+              />
+              <BrandingUpload
+                field="darkWordmarkUrl"
+                label="Dark wordmark"
+                theme={draft.pack}
+                value={draft.branding.darkWordmarkUrl}
+                onUploaded={(url) => setBranding({ darkWordmarkUrl: url })}
               />
               <FieldDescription>Wide logo for the dark mode. Empty: the dark mode shows the wordmark.</FieldDescription>
             </Field>
@@ -667,5 +716,96 @@ function OverrideRow({ row, onRemove }: { row: AppearanceRow; onRemove: () => vo
         </Button>
       </TableCell>
     </TableRow>
+  );
+}
+
+/**
+ * The upload control of one branding field (#6666): a preview of the current
+ * value, one outline button and the hidden file input it opens, the same
+ * pattern as "Import JSON". A refused file shows its message at the field and
+ * leaves the value as it was.
+ */
+function BrandingUpload({
+  field,
+  label,
+  theme,
+  value,
+  onUploaded,
+}: {
+  field: BrandingAssetField;
+  label: string;
+  theme: string;
+  value: string | undefined;
+  onUploaded: (url: string) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const max = brandingAssetMaxBytes(field);
+  // Preview only a value the slot could load, not each keystroke of a URL being typed.
+  const preview = value && (value.startsWith("/") || value.startsWith("https://")) ? value : null;
+
+  async function upload(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setMessage(null);
+    if (file.size > max) {
+      setMessage(`The file is larger than ${max / 1024} KB.`);
+      return;
+    }
+    setUploading(true);
+    try {
+      const body = new FormData();
+      body.set("theme", theme);
+      body.set("field", field);
+      body.set("file", file);
+      const response = await fetch(BRANDING_ASSET_UPLOAD_ROUTE, { method: "POST", body });
+      const json = (await response.json().catch(() => ({}))) as { url?: string; error?: string };
+      if (!response.ok || !json.url) {
+        setMessage(json.error ?? "Could not upload the file.");
+        return;
+      }
+      onUploaded(json.url);
+      toast.success(`${label} uploaded as draft. Save to store it.`);
+    } catch {
+      setMessage("Could not upload the file.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-1" data-testid={`branding-upload-${field}`}>
+      <div className="flex items-center gap-3">
+        <span className="grid size-10 flex-none place-items-center overflow-hidden rounded-md border bg-muted">
+          {preview ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={preview} alt="" className="max-h-full max-w-full object-contain" />
+          ) : null}
+        </span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => input.current?.click()}
+          disabled={uploading}
+        >
+          {uploading ? "Uploading" : value ? "Replace" : "Upload"}
+        </Button>
+        <span className="text-xs text-muted-foreground">
+          {brandingAssetTypeList(field)}, up to {max / 1024} KB
+        </span>
+        <Input
+          ref={input}
+          type="file"
+          accept={brandingAssetAccept(field)}
+          hidden
+          aria-label={`Upload ${label.toLowerCase()} file`}
+          onChange={upload}
+        />
+      </div>
+      {message ? <FieldError>{message}</FieldError> : null}
+    </div>
   );
 }
