@@ -3,13 +3,11 @@ import { Button } from "@/components/ui/button";
 import { AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { StatusAlert } from "@/components/status-alert";
 import { Input } from "@/components/ui/input";
-import { GuardedTraderQuestion, TraderQuestionGuard } from "@/components/trader-question";
 import { readRegistryPolicy } from "@cinatra-ai/extensions/registry-policy";
 
-import { MarketplaceTermsCheckbox } from "./marketplace-terms-checkbox";
+import { MarketplaceRegisterForm } from "./marketplace-register-form";
 import {
   readMarketplaceVendorStatus,
-  requestMarketplacePublishAction,
   rotateMarketplaceRegistryTokenAction,
   setMarketplaceProfileVisibilityAction,
   type MarketplaceVendorStatusView,
@@ -59,7 +57,7 @@ export async function MarketplacePublishCard() {
               <SelfServiceControls status={status} />
             ) : (
               // Asked only while the marketplace has no recorded answer.
-              <RegisterForm askTrader={status.isTrader === null} />
+              <MarketplaceRegisterForm askTrader={status.isTrader === null} />
             )}
           </>
         )}
@@ -103,26 +101,6 @@ function StatusPane({ status }: { status: MarketplaceVendorStatusView }) {
         <dd className="col-span-2 font-mono text-xs">{status.registryUrl}</dd>
       </dl>
     </div>
-  );
-}
-
-function RegisterForm({ askTrader }: { askTrader: boolean }) {
-  return (
-    <TraderQuestionGuard asks={askTrader}>
-      <form action={requestMarketplacePublishAction} className="flex flex-col gap-3">
-        <p className="text-sm text-muted-foreground">
-          This instance is not yet registered as a marketplace vendor. The vendor namespace will be
-          the instance namespace{askTrader ? "." : "; no further input is required."}
-        </p>
-        {askTrader ? <GuardedTraderQuestion /> : null}
-        <MarketplaceTermsCheckbox />
-        <div className="flex justify-end">
-          <Button type="submit" variant="default">
-            Register as a vendor
-          </Button>
-        </div>
-      </form>
-    </TraderQuestionGuard>
   );
 }
 

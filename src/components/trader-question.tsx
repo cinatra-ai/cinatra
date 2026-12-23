@@ -60,9 +60,17 @@ export function TraderQuestionField({
 }
 
 type TraderQuestionState = {
+  idPrefix: string;
   answer: TraderAnswer;
   missing: boolean;
   setAnswer: (answer: "yes" | "no") => void;
+};
+
+/** Set only by the conformance page's drawings of a form with the question. */
+export type TraderQuestionPreview = {
+  idPrefix?: string;
+  initialMissing?: boolean;
+  previewOnly?: boolean;
 };
 
 const TraderQuestionContext = createContext<TraderQuestionState | null>(null);
@@ -72,14 +80,25 @@ const TraderQuestionContext = createContext<TraderQuestionState | null>(null);
  * submission of the form passes here first: without an answer it is cancelled,
  * so the action does not post, and the question inside the form shows its
  * field error. While `asks` is false the form submits as if unwrapped.
+ *
+ * The design-fixtures conformance page draws each form more than once: it sets
+ * an `idPrefix` per copy, a fixed `initialMissing` state and `previewOnly`,
+ * with which no submission ever posts.
  */
-export function TraderQuestionGuard({ asks, children }: { asks: boolean; children: ReactNode }) {
+export function TraderQuestionGuard({
+  asks,
+  children,
+  idPrefix = "",
+  initialMissing = false,
+  previewOnly = false,
+}: TraderQuestionPreview & { asks: boolean; children: ReactNode }) {
   const [answer, setAnswerState] = useState<TraderAnswer>(null);
-  const [missing, setMissing] = useState(false);
+  const [missing, setMissing] = useState(initialMissing);
 
   return (
     <TraderQuestionContext.Provider
       value={{
+        idPrefix,
         answer,
         missing,
         setAnswer: (next) => {
@@ -90,6 +109,10 @@ export function TraderQuestionGuard({ asks, children }: { asks: boolean; childre
     >
       <div
         onSubmitCapture={(event) => {
+          if (previewOnly) {
+            event.preventDefault();
+            return;
+          }
           if (asks && answer === null) {
             event.preventDefault();
             setMissing(true);
@@ -110,6 +133,7 @@ export function GuardedTraderQuestion() {
   }
   return (
     <TraderQuestionField
+      idPrefix={state.idPrefix}
       value={state.answer}
       missing={state.missing}
       onChange={state.setAnswer}

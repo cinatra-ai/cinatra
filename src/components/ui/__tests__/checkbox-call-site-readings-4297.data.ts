@@ -260,14 +260,14 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
         tagIncludes: ["required"],
         fileIncludes: [],
         evidence: [
-          { file: "src/app/configuration/environment/marketplace-publish-card.tsx", text: "<form action={requestMarketplacePublishAction}" },
+          { file: "src/app/configuration/environment/marketplace-register-form.tsx", text: "<form action={requestMarketplacePublishAction}" },
           { file: "src/app/configuration/environment/marketplace-publish-actions.ts", text: 'if (formData.get("termsAccepted") !== "on") {' },
         ],
       },
     ],
   },
   {
-    file: "src/app/configuration/environment/marketplace-publish-card.tsx",
+    file: "src/app/configuration/environment/marketplace-register-form.tsx",
     tokens: 2,
     sites: [
       {
