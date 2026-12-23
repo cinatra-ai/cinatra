@@ -34,9 +34,9 @@
 //    that this lane cannot write to, and the repository carries two standing
 //    guards that fail the moment it drifts:
 //      - packages/connectors/src/__tests__/connector-badge.test.ts, which pins
-//        the success and destructive variant strings byte-for-byte. The
-//        connector badge now uses the stock tint with no class override
-//        (this replaces the solid chip of cinatra#1014); and
+//        the success and destructive variant strings byte-for-byte under the
+//        title "the badge is SOLID via a className override, not a
+//        shared-primitive edit" (cinatra#1014); and
 //      - scripts/extensions/__tests__/vendor-extension-primitives.test.mjs,
 //        which asserts every vendored copy still equals transform(source).
 //    Repairing a badge clause is therefore a cross-repository transaction, not
@@ -53,7 +53,7 @@
 //        only by writing into repositories this lane does not own, and every
 //        consumer still pinned at its current release stays red until it has
 //        re-vendored. That is the whole block, and it is a real one.
-//      - connector-badge.test.ts PASSES (29 of 29). That guard
+//      - connector-badge.test.ts PASSES (29 of 29). The cinatra#1014 guard
 //        pins the `success` and `destructive` variant strings byte-for-byte,
 //        and the clause below touches neither. Round 1 of this leg recorded
 //        that guard as part of the follow-up; it is NOT, and the follow-up is
@@ -284,7 +284,7 @@ describe('clause: "line border"', () => {
     // drift from it and the provenance gate
     // (scripts/extensions/vendor-extension-primitives.mjs --check) fails until
     // every one of them has re-vendored and its pin has been raised. The
-    // stock-tint guard in
+    // cinatra#1014 guard in
     // packages/connectors/src/__tests__/connector-badge.test.ts pins the
     // success and destructive strings, which this clause does not touch either.
     const source = readFileSync(
