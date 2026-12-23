@@ -121,7 +121,6 @@ vi.mock("../capability-provider-choices", () => ({
 }));
 
 import { isPlatformAdmin } from "@/lib/auth-session";
-import { CapabilityProviderSection } from "../capability-provider-section";
 import { ConnectorsPage } from "../pages";
 import { ConnectorsClient } from "../connectors-client";
 
@@ -210,6 +209,8 @@ describe("ConnectorsPage multi-scope ?scope= OR-filter (behavioral, cinatra#1074
 
 describe("ConnectorsPage capability providers (cinatra#5122)", () => {
   it("renders the provider section for a platform admin and not for anyone else", async () => {
+    // red-first-expect: Cannot find module
+    const { CapabilityProviderSection } = await import("../capability-provider-section");
     expect(findClientElement(await ConnectorsPage({}), CapabilityProviderSection)).toBeNull();
     vi.mocked(isPlatformAdmin).mockReturnValue(true);
     try {
