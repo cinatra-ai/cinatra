@@ -67,7 +67,7 @@ describe("PageHeader: the neutral title in the file, the retro title in retro.cs
 
 describe("ExtensionCard listing: the neutral head and frame in the file, the retro shapes in retro.css", () => {
   const html = renderToStaticMarkup(
-    <ExtensionCard name="Research Assistant" accentColor="clay" emblem={<span />} variant="listing" />,
+    <ExtensionCard name="Research Assistant" accentColor="clay" emblem={<span />} description="Body" variant="listing" />,
   );
 
   it("draws the neutral name (sans 500, upright) and the rounded-xl icon tile", () => {
