@@ -297,6 +297,19 @@ describe("cinatra#5666 — a root gate's choice is compiled and published at its
     expect(failed.data).toEqual({ selection: "one", read: "failed", rows: [] });
     expect(failed.text("error")).toBe(declaration.errorText);
   });
+
+  // cinatra#5951: a step pause carries the drawing hint key, null when the step
+  // has none; a choice step still publishes its choice surface with it.
+  // red-first-expect: expected undefined to be null
+  it("a choice step's pause carries the drawing hint key as null and still publishes its choice surface", async () => {
+    const policy = await compiledPolicy();
+    const args = await pauseAt(policy, gateMessage(listA));
+    const schema = args[0] as Record<string, unknown>;
+    expect(schema["x-gate-drawing-hint"]).toBeNull();
+    const surface = await publishedSurface(policy, gateMessage(listA));
+    expect(surface.data.rows).toEqual(listA);
+    expect(surface.text("question")).toBe(declaration.question);
+  });
 });
 
 describe("cinatra#5666 — every other place of a choice is a compile error", () => {
