@@ -28,12 +28,15 @@ import { Badge } from "@/components/ui/badge";
 // `@cinatra-ai/sdk-ui/icons` (sdk-ui sits BELOW this package in the dependency
 // graph) and consumed by every render site — no per-package twins.
 //
-// `iconOnly` draws the round icon-only badge of the `/connectors` tile (spec
-// section I): 24x24, padding 0, rounded-full, a 14px glyph, the same stock
-// tint. The count label then lives only in the aria-label. The setup-page
-// header keeps the default pill.
+// `iconOnly` draws the badge of the `/connectors` tile. Its shape comes from
+// the `--tile-badge-*` pack tokens: the default pack draws the round
+// icon-only badge of spec section I (24x24, padding 0, fully round, a 14px
+// glyph, the count only in the aria-label); the retro pack keeps the stock
+// pill with its count. The tint is the stock tint. The setup-page header
+// keeps the default pill.
 const ICON_ONLY_BADGE =
-  "h-6 w-6 rounded-full p-0 has-data-[icon=inline-start]:pl-0 [&>svg]:size-3.5!";
+  "h-(--tile-badge-height) w-(--tile-badge-width) rounded-(--tile-badge-radius) p-(--tile-badge-padding) has-data-[icon=inline-start]:pl-(--tile-badge-padding-start) [&>svg]:size-(--tile-badge-icon)!";
+const ICON_ONLY_LABEL = "[display:var(--tile-badge-label)]";
 
 export function ConnectorBadge({
   connected,
@@ -55,7 +58,11 @@ export function ConnectorBadge({
         aria-label={label ? `Connected (${label})` : "Connected"}
       >
         <PlugConnected data-icon="inline-start" aria-hidden="true" />
-        {label && !iconOnly ? <span aria-hidden="true">{label}</span> : null}
+        {label ? (
+          <span aria-hidden="true" className={iconOnly ? ICON_ONLY_LABEL : undefined}>
+            {label}
+          </span>
+        ) : null}
       </StatusBadge>
     );
   }

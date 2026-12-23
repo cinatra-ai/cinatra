@@ -71,6 +71,22 @@
   --r-chip: 0.5rem;
   --radius: 0.625rem;
 
+  /* Tile shape (new, cinatra#6747). The extension and connector tiles draw
+     the stock Card edge here: a 1px ring and the small shadow, no border.
+     The tile badge is round and icon-only: 24x24, padding 0, a 14px glyph,
+     no visible count. The retro pack rule (retro.css) sets the retro tile:
+     the 1px border, no ring, no shadow, and the stock badge pill. */
+  --card-border-width: 0px;
+  --card-ring-width: 1px;
+  --card-shadow-alpha: 10%;
+  --tile-badge-height: 1.5rem;
+  --tile-badge-width: 1.5rem;
+  --tile-badge-radius: calc(infinity * 1px);
+  --tile-badge-padding: 0px;
+  --tile-badge-padding-start: 0px;
+  --tile-badge-icon: 0.875rem;
+  --tile-badge-label: none;
+
   /* Type scale — theme-invariant (no .cinatra/.dark overrides; :root only).
      Page-title display ramp (design spec, Page header brief): the h1 scale
      consumed by PageHeader via the `text-page-title-{sm,md,lg}` utilities.

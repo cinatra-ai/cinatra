@@ -37,18 +37,32 @@ describe("ConnectorBadge shared component", () => {
     );
   });
 
-  it("draws the icon-only tile badge round, 24x24, padding 0, with a 14px glyph (spec section I)", () => {
+  it("draws the icon-only tile badge from the --tile-badge-* pack tokens", () => {
+    // The default pack holds the round icon-only badge of spec section I;
+    // the retro pack keeps the stock pill (tokens.css core block, retro.css
+    // pack rule).
     const shape = SRC.match(/const ICON_ONLY_BADGE =\s*"([^"]+)";/);
     expect(shape).not.toBeNull();
     expect(shape![1].split(/\s+/)).toEqual([
-      "h-6",
-      "w-6",
-      "rounded-full",
-      "p-0",
-      "has-data-[icon=inline-start]:pl-0",
-      "[&>svg]:size-3.5!",
+      "h-(--tile-badge-height)",
+      "w-(--tile-badge-width)",
+      "rounded-(--tile-badge-radius)",
+      "p-(--tile-badge-padding)",
+      "has-data-[icon=inline-start]:pl-(--tile-badge-padding-start)",
+      "[&>svg]:size-(--tile-badge-icon)!",
     ]);
+    expect(SRC).toMatch(/const ICON_ONLY_LABEL = "\[display:var\(--tile-badge-label\)\]";/);
     expect(SRC).toMatch(/const shape = iconOnly \? ICON_ONLY_BADGE : undefined;/);
+  });
+
+  it("the default pack holds the section I badge and the retro pack holds the stock pill", () => {
+    const tokens = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "tokens.css"), "utf8");
+    const retro = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8");
+    const value = (css: string, name: string) => new RegExp(`${name}:\\s*([^;]+);`).exec(css)?.[1];
+    const stock = { height: "1.5rem", width: "1.5rem", radius: "calc(infinity * 1px)", padding: "0px", "padding-start": "0px", icon: "0.875rem", label: "none" };
+    const pill = { height: "1.25rem", width: "fit-content", radius: "var(--radius-4xl)", padding: "0.125rem 0.5rem", "padding-start": "0.375rem", icon: "0.75rem", label: "inline" };
+    for (const [key, v] of Object.entries(stock)) expect(value(tokens, `--tile-badge-${key}`)).toBe(v);
+    for (const [key, v] of Object.entries(pill)) expect(value(retro, `--tile-badge-${key}`)).toBe(v);
   });
 
   it("uses the design-system Badge with the paired plug glyphs (cinatra#2356)", () => {
@@ -77,8 +91,8 @@ describe("ConnectorBadge shared component", () => {
     expect(SRC).toMatch(/variant="destructive"[\s\S]*?<Unplug\b/);
   });
 
-  it("keeps the connection-count label alongside the connected plug, except in the icon-only badge", () => {
-    expect(SRC).toMatch(/<PlugConnected[\s\S]*?\{label && !iconOnly \? <span/);
+  it("keeps the connection-count label alongside the connected plug; the icon-only badge shows it per pack", () => {
+    expect(SRC).toMatch(/<PlugConnected[\s\S]*?\{label \? \(\s*<span aria-hidden="true" className=\{iconOnly \? ICON_ONLY_LABEL : undefined\}>/);
   });
 
   it("declares the sdk-ui glyph dependency explicitly (cinatra#2356 AC)", () => {

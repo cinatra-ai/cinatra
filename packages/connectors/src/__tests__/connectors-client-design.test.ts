@@ -200,7 +200,7 @@ describe("ConnectorsClient design-system contract", () => {
 
     it("keeps the connectedLabel count alongside the connected plug", () => {
       // label is rendered inside the connected branch (after the plug icon)
-      expect(BADGE_SRC).toMatch(/<PlugConnected[\s\S]*?\{label && !iconOnly \? <span/);
+      expect(BADGE_SRC).toMatch(/<PlugConnected[\s\S]*?\{label \? \(\s*<span/);
     });
   });
 
@@ -642,18 +642,27 @@ describe("ConnectorsClient design-system contract", () => {
       return m![1].split(/\s+/);
     };
 
-    it("uses the stock Card radius, ring, ground and shadow, with no border", () => {
+    it("draws the stock Card values through the pack tokens (default: ring, no border; retro: border-line)", () => {
       const c = tileClass();
-      for (const cls of ["rounded-[min(var(--radius-4xl),24px)]", "bg-card", "shadow-sm", "ring-1", "ring-foreground/5"]) {
+      for (const cls of [
+        "rounded-card",
+        "bg-card",
+        "shadow-sm",
+        "border-(length:--card-border-width)",
+        "border-line",
+        "ring-(length:--card-ring-width)",
+        "ring-foreground/5",
+      ]) {
         expect(c).toContain(cls);
       }
+      // A fixed edge would draw in both packs.
       expect(c).not.toContain("border");
-      expect(c).not.toContain("border-line");
-      expect(c).not.toContain("rounded-card");
+      expect(c).not.toContain("ring-1");
     });
 
-    it("keeps its hover: the edge darkens and the ground goes muted", () => {
+    it("keeps its hover: the edge the pack draws darkens and the ground goes muted", () => {
       const c = tileClass();
+      expect(c).toContain("hover:border-foreground/30");
       expect(c).toContain("hover:ring-foreground/30");
       expect(c).toContain("hover:bg-surface-muted");
     });
