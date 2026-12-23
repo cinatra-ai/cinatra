@@ -1468,21 +1468,14 @@ describe("the generated display map imports through package exports, never a hos
     }
   });
 
-  it("the blog-idea display's two renderer subpaths carry the guarded-optional alias road", () => {
-    // Acceptance item 2: `config/build-config.manifest.json` contains the exact
-    // detail and preview aliases and the generated `tsconfig.json` matches it.
-    // Without both, the packaging rule refuses the companion's tip with "has no
-    // resolution road" and the rolling dev-lock bump stops.
-    const manifest = JSON.parse(
-      readFileSync(path.join(REPO_ROOT, "config/build-config.manifest.json"), "utf8"),
-    );
-    const targets = new Map((manifest.tsconfigPaths ?? []).map((e) => [e.alias, e.target]));
+  it("the blog-idea display's two renderer subpaths need no hand-written alias", () => {
+    // The resolution road of a renderer is the alias the generator emits
+    // (cinatra#5318, cinatra#5367), so `config/build-config.manifest.json`
+    // carries no alias for the detail and preview subpaths any more.
+    const aliases = buildConfigAliases();
     for (const which of ["detail", "preview"]) {
       const spec = `@cinatra-ai/blog-idea-artifact/src/renderers/${which}`;
-      expect(targets.get(spec), spec).toBe(
-        `./extensions/cinatra-ai/blog-idea-artifact/src/renderers/${which}.tsx`,
-      );
-      expect(tsconfigResolves(spec), spec).toBe(true);
+      expect(aliases.has(spec), spec).toBe(false);
     }
     // Acceptance item 4: no package-name conditional — the generator judges the
     // resolution road, never the package's name.
