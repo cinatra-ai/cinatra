@@ -199,6 +199,27 @@ describe("the pack's own word cannot take such a step off the road", () => {
   }, 120_000);
 });
 
+describe("a step declared optional cannot name such a tool (cinatra#6415)", () => {
+  const OPTIONAL = { tolerates: ["could_not_run"], defaults: {} };
+
+  it("the step itself, or a node that holds it, declares optional: a finding even when the step publishes", async () => {
+    const own = await check(makeRoot({ packs: { "post-agent": agent(flow([modelStep("send", [OUTWARD], { publishes: true, optional: OPTIONAL })])) } }));
+    expect(own.ok).toBe(false);
+    expect([...own.found.keys()]).toEqual([item("send", OUTWARD)]);
+    expect(text(own)).toContain(`+ ${item("send", OUTWARD)} — model step names an outward tool: it declares metadata.cinatra.optional (a step that acts outward cannot be optional) (the tool is registered by ${CONNECTOR})`);
+    const above = await check(makeRoot({ packs: { "post-agent": agent(nestedFlow([passStep("inner_send", OUTWARD)], { publishes: true, optional: OPTIONAL })) } }));
+    expect(above.ok).toBe(false);
+    expect([...above.found.keys()]).toEqual([item("inner_send", OUTWARD)]);
+    expect(text(above)).toContain('its node "child" declares metadata.cinatra.optional');
+  }, 120_000);
+
+  it("a publishing step beside an optional one that names no such tool passes", async () => {
+    const r = await check(makeRoot({ packs: { "post-agent": agent(flow([modelStep("read", [UNSTATED], { riskClass: "read_only", optional: OPTIONAL }), modelStep("send", [OUTWARD], { publishes: true })])) } }));
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.counts.outwardSteps).toBe(1);
+  }, 120_000);
+});
+
 describe("which tools this stage judges", () => {
   it("a tool that states nothing, a tool that states it does not act outward and a tool core's set names are not judged here (the first stage judges core's)", async () => {
     const packs = { "post-agent": agent(flow([modelStep("a", [UNSTATED]), modelStep("b", [NONE]), passStep("c", CORE_OUTWARD), modelStep("d", ["example_unknown"])])) };

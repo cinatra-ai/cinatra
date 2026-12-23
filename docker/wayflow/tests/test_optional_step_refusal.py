@@ -366,6 +366,17 @@ def test_a_component_of_an_unknown_kind_inside_refuses():
     assert "of a kind an optional step cannot hold" in _refusal(doc)
 
 
+def test_a_template_node_inside_is_wrapped():
+    """S3: a template node only renders text from its inputs and writes nothing, so a step may hold one."""
+    child = _child_flow(_read_only())
+    child["$referenced_components"]["post"] = {
+        "component_type": "PluginTemplateNode", "id": "child_post", "name": "post", "template": "{{ cues }}",
+        "inputs": [{"title": "cues", "type": "string"}], "outputs": [{"title": "text", "type": "string"}],
+    }
+    doc = _parent_with_child(child, {"riskClass": "read_only", "optional": DECL})
+    assert [r["node"] for r in _wrapped(doc)] == ["read_site"]
+
+
 def test_a_question_inside_refuses():
     child = _child_flow(_read_only())
     child["$referenced_components"]["post"] = {"component_type": "InputMessageNode", "id": "post", "name": "post"}
