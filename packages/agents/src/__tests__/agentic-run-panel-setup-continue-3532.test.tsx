@@ -1084,6 +1084,7 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
     }
   });
 
+  // red-first-expect: to have a length of +0 but got 1
   it("draws a list step under the outreach agent's former list-picker id as a mid-run gate, holds it, and lifts every tick into the note", async () => {
     // THE PREMISE: the id carries no manifest `midRunHitl` flag (no pinned pack
     // ships a binding for it, and the one an older version declared had none),
@@ -1631,7 +1632,6 @@ describe("AgenticRunPanel — a run input named like the drawing hint is no hint
     });
   }
 
-  // red-first-expect: expected null not to be null
   it("a setup question after an answered run input named like the hint draws its field and is answered", async () => {
     await setPause({
       xRenderer: CONTROL_LESS_RENDERER_ID,
@@ -1654,7 +1654,6 @@ describe("AgenticRunPanel — a run input named like the drawing hint is no hint
     );
   });
 
-  // red-first-expect: expected null not to be null
   it("a step during the run whose values hold a run input named like the hint draws its own screen", async () => {
     await setPause({
       xRenderer: CONTROL_LESS_RENDERER_ID,
