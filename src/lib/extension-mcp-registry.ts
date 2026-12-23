@@ -449,6 +449,8 @@ export type ReplayedExtensionRegistration = {
   outward?: HostMcpToolRegistration["outward"];
   /** The registration's `passthroughStep` as it wrote it (cinatra#3745); only the plan's reader gives it a meaning. */
   passthroughStep?: unknown;
+  /** The registration's five MCP tool markings (cinatra#6423), as the registration wrote them. */
+  annotations?: HostMcpToolRegistration["annotations"];
   /** The loaded identity the registry keeps beside this registration's handler (cinatra#3745). */
   loadedIdentity?: LoadedExtensionIdentity | null;
   /** The registration's handler, present when `registration` is the registry or retained entry itself. */
@@ -500,6 +502,11 @@ export function buildReplayedExtensionToolConfig(
     ...(registration.outward !== undefined ? { outward: registration.outward } : {}),
     // Its `passthroughStep` on the same terms (cinatra#3745).
     ...(registration.passthroughStep !== undefined ? { passthroughStep: registration.passthroughStep } : {}),
+    // Its five MCP tool markings (cinatra#6423), written only when the
+    // registration declares them and copied as they stand, so `tools/list`
+    // shows a `ctx.mcp.registerTool` tool's markings as it shows those of a
+    // `(name, config, handler)` registration.
+    ...(registration.annotations !== undefined ? { annotations: registration.annotations } : {}),
     // An UNVERSIONED registration is stamped with the sentinel below rather
     // than left unstamped. Leaving it unstamped would make it read as a
     // core/bundled host registration and inherit the HOST's identity — and with
