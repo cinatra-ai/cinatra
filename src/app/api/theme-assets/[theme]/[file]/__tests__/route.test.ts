@@ -20,9 +20,24 @@ vi.mock("@/lib/database", () => ({
 
 import { ARTIFACT_DATA_ROOT_ENV } from "@/lib/artifacts/artifact-data-root";
 import { THEME_PACKS } from "@/lib/theme/operator-theme";
-import { GET } from "../route";
 
 const THEME = THEME_PACKS[0];
+type RouteModule = typeof import("../route");
+
+/** The module, loaded inside a test: where it does not exist yet, the file
+ *  still loads and the test fails by an assertion that names the module. */
+async function loadRoute(): Promise<RouteModule> {
+  let loaded: RouteModule | null = null;
+  let reason = "";
+  try {
+    loaded = await import("../route");
+  } catch (err) {
+    reason = ` (${String(err)})`;
+  }
+  expect(loaded, `src/app/api/theme-assets/[theme]/[file]/route.ts exists${reason}`).not.toBeNull();
+  return loaded!;
+}
+
 const SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>`;
 
 let dataDir: string;
@@ -44,8 +59,8 @@ afterEach(() => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
-const get = (theme: string, file: string) =>
-  GET(new Request(`http://localhost:3000/api/theme-assets/${theme}/${file}`), {
+const get = async (theme: string, file: string) =>
+  (await loadRoute()).GET(new Request(`http://localhost:3000/api/theme-assets/${theme}/${file}`), {
     params: Promise.resolve({ theme, file }),
   });
 

@@ -30,11 +30,27 @@ vi.mock("@/lib/database", () => ({
 }));
 
 import { ARTIFACT_DATA_ROOT_ENV } from "@/lib/artifacts/artifact-data-root";
-import { LOGO_MAX_BYTES } from "@/lib/theme/branding-asset";
 import { THEME_PACKS } from "@/lib/theme/operator-theme";
-import { POST } from "../route";
 
 const THEME = THEME_PACKS[0];
+/** The logo cap of the upload road (src/lib/theme/branding-asset.ts). */
+const LOGO_MAX_BYTES = 512 * 1024;
+
+type RouteModule = typeof import("../route");
+
+/** The module, loaded inside a test: where it does not exist yet, the file
+ *  still loads and the test fails by an assertion that names the module. */
+async function loadRoute(): Promise<RouteModule> {
+  let loaded: RouteModule | null = null;
+  let reason = "";
+  try {
+    loaded = await import("../route");
+  } catch (err) {
+    reason = ` (${String(err)})`;
+  }
+  expect(loaded, `src/app/api/admin/appearance/branding-asset/route.ts exists${reason}`).not.toBeNull();
+  return loaded!;
+}
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 
 const admin: ActorContext = {
@@ -47,7 +63,7 @@ const admin: ActorContext = {
 } as unknown as ActorContext;
 const member: ActorContext = { ...admin, principalId: "user-member", platformRole: "member" } as unknown as ActorContext;
 
-function upload(
+async function upload(
   parts: { theme?: string; field?: string; bytes?: Uint8Array<ArrayBuffer>; name?: string },
   origin = "http://localhost:3000",
 ) {
@@ -55,7 +71,7 @@ function upload(
   if (parts.theme !== undefined) body.set("theme", parts.theme);
   if (parts.field !== undefined) body.set("field", parts.field);
   if (parts.bytes) body.set("file", new Blob([parts.bytes]), parts.name ?? "upload.png");
-  return POST(new Request("http://localhost:3000/api/admin/appearance/branding-asset", { method: "POST", headers: { origin }, body }));
+  return (await loadRoute()).POST(new Request("http://localhost:3000/api/admin/appearance/branding-asset", { method: "POST", headers: { origin }, body }));
 }
 
 let dataDir: string;
