@@ -1,99 +1,143 @@
 // cinatra#4519. The old Apollo address under configuration redirected to an
 // address that answers not found: the Apollo connector ships no settings page.
 // The redirect route and the shell title for the two addresses were removed.
+//
+// Which address leads to a page is not read from the source text. The real
+// route runs for a person who may see every page (the session gate and the
+// connector policy are stubbed), with `redirect` and `notFound` recorded, so the
+// way a branch is written does not matter.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { isValidElement, type ReactElement } from "react";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import LlmSlugRoute from "@/app/configuration/llm/[apiSlug]/page";
+
+const answers = vi.hoisted(() => {
+  class Redirected extends Error {
+    constructor(readonly to: string) {
+      super(`redirect to ${to}`);
+    }
+  }
+  class NotFound extends Error {}
+  return { Redirected, NotFound };
+});
+
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/auth-session", () => ({
+  requireAdminSession: async () => ({}),
+  getActorContext: async () => null,
+}));
+vi.mock("@/lib/connector-policy", () => ({
+  enforceConnectorPolicy: () => ({ allowed: true }),
+}));
+vi.mock("next/navigation", () => ({
+  redirect: (to: string) => {
+    throw new answers.Redirected(to);
+  },
+  notFound: () => {
+    throw new answers.NotFound();
+  },
+}));
 
 const APP_DIR = resolve(__dirname, "..");
 
-// Visits every node of the syntax tree of a file under `src`.
-function visitSource(file: string, visit: (node: ts.Node) => void) {
-  const path = resolve(APP_DIR, "..", file);
+// The two roots under which configuration addresses are named after connectors.
+const CONNECTOR_ADDRESS = /^\/configuration\/(?:llm|apps)\/[^/]+$/;
+
+// Whether a configuration address leads to a page. An address with its own
+// `page.tsx` is served by it; under `apps` that page is run, because it may only
+// redirect. Any other `/configuration/llm/<slug>` is answered by the slug
+// route. A redirect to another connector address is followed; a redirect to
+// anywhere else is taken as live.
+async function leadsToAPage(address: string): Promise<boolean> {
+  const file = resolve(APP_DIR, `.${address}`, "page.tsx");
+  const hasOwnPage = existsSync(file);
+  const slug = hasOwnPage ? undefined : /^\/configuration\/llm\/([^/]+)$/.exec(address)?.[1];
+  if (!hasOwnPage && slug === undefined) return false;
+  if (hasOwnPage && !address.startsWith("/configuration/apps/")) return true;
+
+  const Route = hasOwnPage ? (await import(/* @vite-ignore */ file)).default : LlmSlugRoute;
+  let answered: unknown;
+  try {
+    answered = await Route({
+      params: Promise.resolve({ apiSlug: slug ?? "" }),
+      searchParams: Promise.resolve({}),
+    });
+    // The registry answers with a page component, which may itself redirect or
+    // answer not found when it runs.
+    if (isValidElement(answered) && typeof answered.type === "function") {
+      const element = answered as ReactElement<object>;
+      await (element.type as (props: object) => unknown)(element.props);
+    }
+  } catch (error) {
+    if (error instanceof answers.NotFound) return false;
+    if (error instanceof answers.Redirected) {
+      const target = error.to.split("?")[0];
+      return CONNECTOR_ADDRESS.test(target) ? leadsToAPage(target) : true;
+    }
+    // A page component that fails for another reason is still a page. A failure
+    // of the route itself is a failure of this test.
+    if (answered === undefined) throw error;
+  }
+  return true;
+}
+
+// Every /configuration path the shell's title list matches on: a string written
+// in the list, or in a constant of the same file that the list uses.
+function titlePaths(): string[] {
+  const file = resolve(APP_DIR, "..", "components/app-shell.tsx");
   const source = ts.createSourceFile(
-    path,
-    readFileSync(path, "utf8"),
+    file,
+    readFileSync(file, "utf8"),
     ts.ScriptTarget.Latest,
     true,
     ts.ScriptKind.TSX,
   );
+  const constants = new Map<string, ts.Expression>();
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const { name, initializer } of statement.declarationList.declarations) {
+      if (ts.isIdentifier(name) && initializer) constants.set(name.text, initializer);
+    }
+  }
+  const paths = new Set<string>();
+  const seen = new Set<ts.Node>();
   const walk = (node: ts.Node) => {
-    visit(node);
+    if (ts.isStringLiteralLike(node) && node.text.startsWith("/configuration/")) {
+      // A prefix match on a subtree ends in a slash.
+      paths.add(node.text.replace(/\/$/, ""));
+    }
+    const constant = ts.isIdentifier(node) ? constants.get(node.text) : undefined;
+    if (constant && !seen.has(constant)) {
+      seen.add(constant);
+      walk(constant);
+    }
     ts.forEachChild(node, walk);
   };
-  walk(source);
-}
-
-// Every /configuration path the shell's title list matches on.
-function titlePaths(): string[] {
-  const paths: string[] = [];
-  visitSource("components/app-shell.tsx", (node) => {
-    if (
-      ts.isStringLiteralLike(node) &&
-      node.text.startsWith("/configuration/") &&
-      ts.findAncestor(
-        node,
-        (parent) => ts.isVariableDeclaration(parent) && parent.name.getText() === "pageHeaders",
-      )
-    ) {
-      paths.push(node.text);
-    }
-  });
-  return paths;
-}
-
-// The slugs of /configuration/llm/<slug> that are sent on to another page: by
-// the route's own `apiSlug === "..."` branches, or by a registry case that
-// returns the connector setup redirect.
-function redirectedLlmSlugs(): Set<string> {
-  const slugs = new Set<string>();
-  visitSource("app/configuration/llm/[apiSlug]/page.tsx", (node) => {
-    if (
-      ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
-      node.left.getText() === "apiSlug" &&
-      ts.isStringLiteralLike(node.right)
-    ) {
-      slugs.add(node.right.text);
-    }
-  });
-  visitSource("app/plugins-registry.tsx", (node) => {
-    if (
-      ts.isCaseClause(node) &&
-      ts.isStringLiteralLike(node.expression) &&
-      node.statements.some(
-        (statement) =>
-          ts.isReturnStatement(statement) &&
-          statement.expression?.getText().startsWith("redirectToConnectorSetup("),
-      )
-    ) {
-      slugs.add(node.expression.text);
-    }
-  });
-  return slugs;
+  const list = constants.get("pageHeaders");
+  if (list) walk(list);
+  return [...paths];
 }
 
 describe("configuration: the dead Apollo addresses stay removed", () => {
-  const paths = titlePaths();
-  const redirected = redirectedLlmSlugs();
-  const isServed = (path: string) => {
-    if (existsSync(resolve(APP_DIR, `.${path}`, "page.tsx"))) return true;
-    const slug = /^\/configuration\/llm\/([^/]+)$/.exec(path)?.[1];
-    return slug !== undefined && redirected.has(slug);
-  };
-
   it("has no route folder for the old Apollo address", () => {
     expect(existsSync(resolve(APP_DIR, "configuration/apps/apollo"))).toBe(false);
   });
 
-  it("reads the live title paths", () => {
-    expect(paths).toEqual(
-      expect.arrayContaining(["/configuration/llm/gmail", "/configuration/apps/gmail"]),
-    );
+  it("tells an address that leads to a page from one that does not", async () => {
+    await expect(leadsToAPage("/configuration/llm/initial-setup")).resolves.toBe(true);
+    await expect(leadsToAPage("/configuration/llm/apollo")).resolves.toBe(false);
+    await expect(leadsToAPage("/configuration/llm/no-such-connector")).resolves.toBe(false);
   });
 
-  it("gives a shell title to no configuration path that no page serves", () => {
-    expect(paths.filter((path) => !isServed(path))).toEqual([]);
+  it("gives a shell title to no configuration path that no page serves", async () => {
+    const paths = titlePaths();
+    expect(paths.length).toBeGreaterThan(0);
+    const unserved: string[] = [];
+    for (const path of paths) {
+      if (!(await leadsToAPage(path))) unserved.push(path);
+    }
+    expect(unserved).toEqual([]);
   });
 });
