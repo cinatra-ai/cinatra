@@ -5,7 +5,7 @@
 // episode's data exactly as the agent emits it, the title from the episode's
 // title. The package lives in its own repository and carries its own suites;
 // what THIS repository owes is the registration that makes the kind real here —
-// a declared development extension, a commit pin, and the two host-maintained
+// a declared development extension, a commit pin, and the two generated
 // aliases the generated renderer map resolves the display through. Without
 // them the package is invisible to the pinned clone-back, to the registry
 // reconciliation and to the extension suite tier, so nothing can install it.
@@ -152,10 +152,12 @@ describe("the host resolves the episode display (#3093 acceptance 1)", () => {
     }
   });
 
-  it("resolves each renderer specifier through a host-maintained alias", () => {
-    // The build manifest is the source; the committed tsconfig is rendered
-    // from it, and is read as text because it carries comments.
-    const buildAliases = readJson("config/build-config.manifest.json").tsconfigPaths as Array<{
+  it("resolves each renderer specifier through a generated alias", () => {
+    // red-first-expect: artifact-renderer-aliases.json
+    // The extension manifest generator writes the alias of every renderer
+    // specifier (cinatra#5318); the committed tsconfig is rendered from it, and
+    // is read as text because it carries comments.
+    const buildAliases = readJson("src/lib/generated/artifact-renderer-aliases.json").tsconfigPaths as Array<{
       alias: string;
       target: string;
     }>;
