@@ -41,7 +41,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import {
   APPOINTMENT_SCHEDULES_TOOL_DESCRIPTION,
   appointmentSchedulesListSchema,
@@ -92,6 +92,7 @@ function registerConnectorInventoryPrimitive(server: McpRuntimeToolServer) {
       title: "connector_inventory_list",
       description: CONNECTOR_INVENTORY_TOOL_DESCRIPTION,
       inputSchema: connectorInventoryListSchema,
+      annotations: { title: "List connectors", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
     },
     (async () => {
       // Lazily imported so the host graph this reaches (pg identity store,
@@ -114,6 +115,9 @@ function registerConnectorInventoryPrimitive(server: McpRuntimeToolServer) {
       title: "appointment_schedules_list",
       description: APPOINTMENT_SCHEDULES_TOOL_DESCRIPTION,
       inputSchema: appointmentSchedulesListSchema,
+      // Not a read: a provider may store while it answers (the present one removes
+      // stored booking links it does not accept), so the call can overwrite a row.
+      annotations: { title: "List booking pages", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
     },
     (async () => {
       const { appointmentSchedulesToolResponse } = await import("@/lib/appointment-schedules");

@@ -67,6 +67,19 @@ export type McpRuntimeToolServer = {
 };
 
 /**
+ * The five tool markings of the MCP standard revision 2026-07-28, all required:
+ * core's own registries declare them per tool in `annotations` (cinatra#6471).
+ * Their meaning is written in scripts/audit/tool-markings-gate.md.
+ */
+export type McpToolMarkings = {
+  readonly title: string;
+  readonly readOnlyHint: boolean;
+  readonly destructiveHint: boolean;
+  readonly idempotentHint: boolean;
+  readonly openWorldHint: boolean;
+};
+
+/**
  * Request-scoped, transport-VERIFIED facts threaded into the per-request
  * `registerCapabilities` pass (cinatra#1392 S8 — the extension-tool discovery
  * union registers a caller-dependent tool set). `verifiedAgentRunId` is the

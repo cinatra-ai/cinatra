@@ -45,7 +45,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 
 import {
@@ -310,7 +310,11 @@ export function registerScheduleProposalPrimitive(server: McpRuntimeToolServer):
   // two are pinned equal by a test.
   server.registerTool(
     "schedule_proposal_render",
-    { title: SCHEDULE_PROPOSAL_TOOL_NAME, ...SCHEDULE_PROPOSAL_TOOL_META },
+    {
+      title: SCHEDULE_PROPOSAL_TOOL_NAME,
+      ...SCHEDULE_PROPOSAL_TOOL_META,
+      annotations: { title: "Propose a schedule", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
+    },
     (async (input: unknown) => handleScheduleProposalRender(input)) as never,
   );
 }
