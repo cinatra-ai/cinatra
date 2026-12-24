@@ -82,8 +82,7 @@ import {
 } from "@/lib/connection-identity-seam";
 import { __resetInstalledConnectorViewForTests, loadInstalledConnectorView } from "@/lib/static-bundle-lifecycle";
 import { CONNECTOR_KEY_TO_PACKAGE } from "../../../migrations/core/core__0014_nango-connection-identity-backfill.mjs";
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 
 const baseRow = {
   id: "conn-uuid",
@@ -109,16 +108,15 @@ describe("the owner of a connection key is read from the installed connectors' d
   // The W1 backfill's key -> package map holds the 16 keys of the hand list core
   // kept before the connectors declared their keys, each with the same owner.
   const TODAY = Object.entries(CONNECTOR_KEY_TO_PACKAGE);
-  /** Whether the connector's pinned checkout is in this tree (CI's required-only jobs remove the optional ones). */
-  const checkedOut = (pkg: string) =>
-    existsSync(fileURLToPath(new URL(`../../../extensions/${pkg.slice(1)}/package.json`, import.meta.url)));
+  /** Whether the connector is built into this tree (CI's required-only jobs remove the optional ones). */
+  const builtIn = (pkg: string) => Object.hasOwn(STATIC_EXTENSION_MANIFEST, pkg);
 
   it("reads, for every one of the 16 keys, the owner the hand list named", async () => {
     installed.rows = null;
     expect(TODAY).toHaveLength(16);
     for (const [key, pkg] of TODAY) {
       // A connector that is not in this tree is not installed, so its key has no owner.
-      expect(await connectorPackageForKey(key), key).toBe(checkedOut(pkg) ? pkg : null);
+      expect(await connectorPackageForKey(key), key).toBe(builtIn(pkg) ? pkg : null);
     }
   });
 
