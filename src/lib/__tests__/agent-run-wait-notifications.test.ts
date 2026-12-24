@@ -43,6 +43,7 @@ const deleteNotificationsByDedupeKeyForEveryoneAsync = vi.fn(
   async (_args: { dedupeKey: string }): Promise<string[]> => [],
 );
 const resolveRunCoOwnerUserIds = vi.fn(async (_runId: string): Promise<string[]> => []);
+const runWaitsForDecision = vi.fn(async (_runId: string, _context: unknown): Promise<boolean> => true);
 // cinatra#2882 — the notifier clears through the ASYNC seam now. Its sync twin
 // is still exported by the package (genuinely synchronous hosts keep it), but a
 // notifier that reached for it would be parking this thread on `Atomics.wait`,
@@ -91,7 +92,7 @@ vi.mock("@/lib/notifications-host", () => ({}));
 vi.mock("@/lib/assistant-thread-store", () => ({
   findChatConversationPathForAgentRun,
 }));
-vi.mock("@cinatra-ai/agents", () => ({ readAgentRunById, deriveRunHitlContext, resolveRunCoOwnerUserIds }));
+vi.mock("@cinatra-ai/agents", () => ({ readAgentRunById, deriveRunHitlContext, resolveRunCoOwnerUserIds, runWaitsForDecision }));
 vi.mock("@cinatra-ai/notifications/server", () => ({
   createNotificationForRecipient,
   createNotificationForUserAsync,
@@ -128,6 +129,8 @@ beforeEach(() => {
   deleteNotificationsByDedupeKeyForEveryoneAsync.mockResolvedValue([]);
   resolveRunCoOwnerUserIds.mockReset();
   resolveRunCoOwnerUserIds.mockResolvedValue([]);
+  runWaitsForDecision.mockReset();
+  runWaitsForDecision.mockResolvedValue(true);
   deleteHoldNotificationForUserAsync.mockReset();
   deleteHoldNotificationForUserAsync.mockResolvedValue(true);
   deleteHoldNotificationByParkAsync.mockReset();
@@ -904,8 +907,10 @@ describe("cinatra#6437 — every owner of a waiting run is told once", () => {
     }
   });
 
-  it("a co-owner lands on the run page, never in the starter's conversation", async () => {
-    deriveRunHitlContext.mockResolvedValue({ reviewTaskId: "setup-R1", fieldName: "idea" });
+  it("a co-owner lands on the run page and reads of a decision, whatever question the pause still shows", async () => {
+    // A confirmation card behind an answered setup question.
+    const pause = { reviewTaskId: "setup-R1", fieldName: "idea" };
+    deriveRunHitlContext.mockResolvedValue(pause);
     findChatConversationPathForAgentRun.mockReturnValue("/chat/acme/assistant/t1");
 
     await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
@@ -915,6 +920,35 @@ describe("cinatra#6437 — every owner of a waiting run is told once", () => {
       "/agents/acme/sales/R1",
       "/agents/acme/sales/R1",
     ]);
+    expect(writes().map(([, input]) => input.title)).toEqual([
+      '"Digest" needs your input',
+      '"Digest" is awaiting your approval',
+      '"Digest" is awaiting your approval',
+    ]);
+    expect(runWaitsForDecision).toHaveBeenCalledWith("R1", pause);
+  });
+
+  it("a question tells the starter alone, and nobody when the run has none", async () => {
+    runWaitsForDecision.mockResolvedValue(false);
+    await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
+    expect(people()).toEqual(["starter"]);
+
+    createNotificationForRecipient.mockClear();
+    readAgentRunById.mockResolvedValue({ id: "R1", runBy: null, title: "Digest", status: "pending_approval" });
+    await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
+    expect(people()).toEqual([]);
+  });
+
+  it("a wait for input tells the starter alone", async () => {
+    readAgentRunById.mockResolvedValue({ id: "R1", runBy: "starter", title: "Digest", status: "pending_input" });
+    await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_input" });
+    expect(people()).toEqual(["starter"]);
+  });
+
+  it("the starter is told when the kind of the wait cannot be read", async () => {
+    runWaitsForDecision.mockRejectedValue(new Error("db down"));
+    await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
+    expect(people()).toEqual(["starter"]);
   });
 
   it("one failing write stops neither the others nor the run", async () => {

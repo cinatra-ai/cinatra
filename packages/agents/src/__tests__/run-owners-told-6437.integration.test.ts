@@ -1,6 +1,7 @@
 /**
- * cinatra#6437 — against a real database: a waiting run tells its starter and every
- * co-owner who may open it at the moment the row is written, once each.
+ * cinatra#6437 — against a real database: a run that waits for a decision tells its
+ * starter and every co-owner who may open it at the moment the row is written, once
+ * each. A run that asks a question tells its starter alone.
  *
  * The production host writer, the real co-owner reads and the real status
  * transition run. The contended cases drive two sessions and assert that the
@@ -158,6 +159,56 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
     expect(await told(runId)).toEqual([CO_1, CO_2, STARTER].sort());
 
     await enter(runId);
+    expect(await told(runId)).toEqual([CO_1, CO_2, STARTER].sort());
+  });
+
+  /** The pause as its park leaves it: the stored gate first, then the transition. */
+  async function pauseAt(runId: string, gate: { reviewTaskId: string; fieldName?: string; values?: Record<string, unknown> }) {
+    await store.writeDurableHitlGateArtifact({
+      runId,
+      xRenderer: "a-form",
+      inputSchema: { type: "object" },
+      values: {},
+      ...gate,
+    });
+    await store.transitionRunStatus(runId, "running", "pending_approval", {}, { orgId: ORG, can: () => true });
+  }
+  const SETUP_FIELD = { reviewTaskId: "setup-question", fieldName: "idea" };
+
+  it.each([
+    ["a field of its setup", SETUP_FIELD],
+    [
+      "what to work from",
+      {
+        reviewTaskId: "wayflow-context",
+        values: { slotMeta: { slotId: "s", resolutionMode: "ask" }, candidates: [], selectedRefs: [] },
+      },
+    ],
+  ])("a run that asks for %s tells its starter alone", async (_what, gate) => {
+    const runId = await seedRun(STARTER, [CO_1, CO_2], "running");
+    await pauseAt(runId, gate);
+    expect(await told(runId)).toEqual([STARTER]);
+  });
+
+  it("a review tells every owner, also when the run's row still names the question before it", async () => {
+    const runId = await seedRun(STARTER, [CO_1, CO_2], "running");
+    await c.query(`UPDATE ${RUNS} SET lifecycle_moment = 'hitl' WHERE id = $1`, [runId]);
+    await pauseAt(runId, { reviewTaskId: "wayflow-review" });
+    expect(await told(runId)).toEqual([CO_1, CO_2, STARTER].sort());
+  });
+
+  it("a confirmation card tells every owner, also behind an answered question", async () => {
+    const runId = await seedRun(STARTER, [CO_1, CO_2], "running");
+    const { insertParkedDecision } = await import("../publish-decision-store");
+    await insertParkedDecision({
+      orgId: ORG,
+      runId,
+      nodeId: "publish",
+      gateTaskId: "publish-task",
+      a2aContextId: null,
+      surfacedValues: {},
+    });
+    await pauseAt(runId, SETUP_FIELD);
     expect(await told(runId)).toEqual([CO_1, CO_2, STARTER].sort());
   });
 

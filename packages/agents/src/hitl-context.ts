@@ -43,6 +43,8 @@ import {
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import { isParkedOnProducedReview } from "./run-produced-review-hold";
 import { runInputsForGate } from "./gate-keys-not-from-run-inputs";
+import { isContextSelectorInterruptPayload } from "./orchestrator-gate-predicate";
+import { classifyRunWaitInterrupt } from "./run-surface-status";
 
 export type HitlContext = {
   xRenderer: string;
@@ -191,6 +193,32 @@ export async function deriveRunHitlContext(
     inputSchema: await readTemplateInputSchema(run, options),
     currentValues: runInputParams,
   };
+}
+
+/**
+ * Does a run in `pending_approval` wait for a DECISION (a review or a confirmation
+ * card), or does it ask a QUESTION (a setup field, or what the agent should work
+ * from)? cinatra#6437: a decision is told to every owner, a question to the starter.
+ *
+ * Read off the pause itself, never off the moment on the run's row: a park states its
+ * moment only after its transition, and an answer given mid-run leaves the old one
+ * standing, so at the transition the row still names an EARLIER wait.
+ *
+ * A confirmation card raises no interrupt of its own, so the newest one can be a
+ * question answered before it. The run's open publish decision settles that.
+ */
+export async function runWaitsForDecision(
+  runId: string,
+  context: HitlContext | null,
+): Promise<boolean> {
+  // No pause to read: the run is parked on the review of what it produced.
+  if (!context) return true;
+  const asksQuestion =
+    classifyRunWaitInterrupt({ reviewTaskId: context.reviewTaskId, fieldName: context.fieldName }) === "input" ||
+    isContextSelectorInterruptPayload(context.currentValues);
+  if (!asksQuestion) return true;
+  const { readOpenDecisionForRun } = await import("./publish-decision-store");
+  return (await readOpenDecisionForRun(runId)) !== null;
 }
 
 /**

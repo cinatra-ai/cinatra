@@ -11,7 +11,8 @@ import "server-only";
 //
 // It applies the #1057 `agent_configuration_needs` lifecycle to runs: a run
 // that parks on a GENUINE human gate mints ONE durable, actionable notification
-// to its initiator and ONE to each co-owner (cinatra#6437), and the rows are
+// to its initiator and, when the wait is for a review or a confirmation card, ONE to
+// each co-owner (cinatra#6437; a question is the initiator's alone), and the rows are
 // HARD-DELETED the moment the wait resolves (resume / terminal). Keyed on a stable
 // per-run `dedupeKey`, so a repeated enter collapses to one row per person (ON
 // CONFLICT DO NOTHING) and the clear is an idempotent delete-by-key.
@@ -48,6 +49,7 @@ import "server-only";
 // the notifier methods), so they are trivially unit-testable.
 
 import type {
+  HitlContext,
   RunHumanWaitReason,
   RunWaitNotifier,
 } from "@cinatra-ai/agents";
@@ -368,11 +370,16 @@ async function tellRunOwner(
   }
 }
 
-/** The run's co-owners beside its starter, who is told on their own. Names whom to
- *  ask about only; `tellRunOwner` decides. A failed read is logged and names none. */
-async function readOtherOwnerIds(run: { id: string; runBy: string | null }): Promise<string[]> {
+/** The co-owners to tell beside the starter, who is told on their own: none while the
+ *  run asks a question. Names whom to ask about only; `tellRunOwner` decides. A failed
+ *  read is logged and names none. */
+async function readOtherOwnerIds(
+  run: { id: string; runBy: string | null },
+  context: HitlContext | null,
+): Promise<string[]> {
   try {
-    const { resolveRunCoOwnerUserIds } = await import("@cinatra-ai/agents");
+    const { resolveRunCoOwnerUserIds, runWaitsForDecision } = await import("@cinatra-ai/agents");
+    if (!(await runWaitsForDecision(run.id, context))) return [];
     return (await resolveRunCoOwnerUserIds(run.id)).filter((userId) => userId !== run.runBy);
   } catch (err) {
     console.warn(
@@ -403,9 +410,6 @@ export const runWaitNotifier: RunWaitNotifier = {
       const { readAgentRunById } = await import("@cinatra-ai/agents");
       const run = await readAgentRunById(runId);
       if (!run) return;
-      const otherOwnerIds = await readOtherOwnerIds(run);
-      // No initiator (system-/trigger-launched run) and no co-owner → no one to notify.
-      if (!run.runBy && otherOwnerIds.length === 0) return;
       // Pre-insert fast-path guard: `transitionRunStatus` awaits this enter
       // dispatch AFTER committing the status CAS, so a concurrent resume/stop
       // may have already committed its leave. If the run is no longer parked on
@@ -430,6 +434,9 @@ export const runWaitNotifier: RunWaitNotifier = {
               .then(() => deriveRunHitlContext(run))
               .catch(() => null)
           : null;
+      const otherOwnerIds = reason === "pending_approval" ? await readOtherOwnerIds(run, derived) : [];
+      // No initiator (system-/trigger-launched run) and no co-owner to tell → no one to notify.
+      if (!run.runBy && otherOwnerIds.length === 0) return;
       // THE RUN'S OWN MOMENT RIDES ALONG (cinatra#2928). The row in hand states
       // which lifecycle moment it is waiting at, so the discriminator reads
       // that instead of re-deriving it from the shape of the pause. The derived
@@ -480,20 +487,21 @@ export const runWaitNotifier: RunWaitNotifier = {
           .catch(() => null);
         if (conversationHref) href = conversationHref;
       }
-      const inputFor = (toHref: string | undefined) =>
-        buildRunAwaitingHumanNotificationInput({
-          runId,
-          reason,
-          runTitle: run.title,
-          href: toHref,
-          interrupt,
-        });
+      const wait = { runId, reason, runTitle: run.title };
       if (run.runBy) {
-        await tellRunOwner({ runId, userId: run.runBy, asStarter: true, status: reason }, inputFor(href));
+        await tellRunOwner(
+          { runId, userId: run.runBy, asStarter: true, status: reason },
+          buildRunAwaitingHumanNotificationInput({ ...wait, href, interrupt }),
+        );
       }
-      // A co-owner lands on the run page: the conversation is the starter's own.
+      // A co-owner lands on the run page: the conversation is the starter's own. And
+      // reads the approval copy: a co-owner is told of a decision only, while
+      // `interrupt` may still describe a question answered before it.
       for (const userId of otherOwnerIds) {
-        await tellRunOwner({ runId, userId, asStarter: false, status: reason }, inputFor(runHref));
+        await tellRunOwner(
+          { runId, userId, asStarter: false, status: reason },
+          buildRunAwaitingHumanNotificationInput({ ...wait, href: runHref }),
+        );
       }
     } catch (err) {
       console.warn(
