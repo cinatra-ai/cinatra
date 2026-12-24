@@ -929,6 +929,44 @@ export const lifecyclePolicyRules = cinatraSchema.table("lifecycle_policy_rules"
   orgIdx:  index("lifecycle_policy_rules_org_idx").on(t.orgId),
 }));
 
+/** cinatra#6436 (core__0151): the review waivers a person gives for the scope a run belongs to, by agent, by artifact
+ *  type, or both. Never deleted: taking one back stamps `takenBack*`. DDL twin: artifactReviewWaiverSchemaQueries. */
+export const artifactReviewWaivers = cinatraSchema.table("artifact_review_waivers", {
+  id:               text("id").primaryKey(),
+  orgId:            text("org_id").notNull(),
+  scopeKind:        text("scope_kind").notNull(),
+  scopeId:          text("scope_id").notNull(),
+  agentPackageName: text("agent_package_name"),
+  agentFlowDigest:  text("agent_flow_digest"),   // present iff the waiver names an agent
+  artifactType:     text("artifact_type"),
+  givenBy:          text("given_by").notNull(),
+  givenAt:          timestamp("given_at", { withTimezone: true }).notNull().defaultNow(),
+  givenRunId:       text("given_run_id").notNull(),
+  takenBackBy:      text("taken_back_by"),
+  takenBackAt:      timestamp("taken_back_at", { withTimezone: true }),
+}, (t) => ({
+  liveUniq: uniqueIndex("artifact_review_waivers_live_uniq")
+    .on(t.orgId, t.scopeKind, t.scopeId, sql`COALESCE(${t.agentPackageName}, '')`, sql`COALESCE(${t.artifactType}, '')`)
+    .where(sql`${t.takenBackAt} IS NULL`),
+}));
+
+/** cinatra#6436: what a waiver did for one artifact revision of one run (`not_reviewed`, or why it was asked after all). */
+export const artifactReviewWaiverRecords = cinatraSchema.table("artifact_review_waiver_records", {
+  id:                       text("id").primaryKey(),
+  orgId:                    text("org_id").notNull(),
+  waiverId:                 text("waiver_id").notNull().references(() => artifactReviewWaivers.id),
+  runId:                    text("run_id").notNull(),
+  artifactId:               text("artifact_id").notNull(),
+  representationRevisionId: text("representation_revision_id").notNull(),
+  outcome:                  text("outcome").notNull(),   // not_reviewed | asked_agent_changed | asked_check_found
+  agentFlowDigest:          text("agent_flow_digest"),
+  createdAt:                timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  onceUniq: uniqueIndex("artifact_review_waiver_records_once_uniq")
+    .on(t.waiverId, t.runId, t.artifactId, t.representationRevisionId, t.outcome),
+  runIdx:   index("artifact_review_waiver_records_run_idx").on(t.runId),
+}));
+
 /** The transactional ArtifactProduced outbox. `eventId` is the DETERMINISTIC id
  * (sha256 of the gate key) so a same-tx re-emit under replay is idempotent. */
 export const artifactProducedOutbox = cinatraSchema.table("artifact_produced_outbox", {
