@@ -10,6 +10,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import * as applicationGate from "../application-border-gate.mjs";
+import * as connectorGate from "../connector-artifact-road-gate.mjs";
+import * as hostGate from "../host-display-floor-gate.mjs";
 import { FETCHED_REF_PREFIX, compareFloorWithBase, raisedCounts } from "../lib/floor-base-guard.mjs";
 import { PULL_REQUEST_RUN, fixtureGit, withGitSpy } from "./floor-base-fixture.mjs";
 
@@ -195,5 +198,118 @@ describe("a checkout of one commit whose base moved", () => {
     expect(fetches[1]).toContain(`origin +refs/heads/main:${FETCHED_REF_PREFIX}main`);
     expect(fetches[2]).toMatch(new RegExp(` fetch --deepen=500 --no-tags --no-write-fetch-head --quiet origin ${head}$`));
     expect(fixtureGit(root, ["rev-parse", "--is-shallow-repository"]).trim()).toBe("false");
+  });
+});
+
+// The three gates of "Border floors — base guard" that keep their own base
+// comparison (application, connector, host display): each one, run against a
+// real git fixture that holds that gate's own floor file.
+describe("the border gates with their own base comparison, on a base that moved", () => {
+  const entry = (count) => ({ count, owner: "@example-org/widget-agent" });
+  const HOST_KEY = "src/app/widget-display.tsx";
+  const hostFloor = (keys) => ({
+    ...Object.fromEntries(hostGate.SECTIONS.map((s) => [s, {}])),
+    displays: Object.fromEntries(keys.map((k) => [k, { owner: "x", removedBy: "x" }])),
+  });
+  const GATES = [
+    {
+      name: "application-border-gate",
+      path: "scripts/audit/application-border-gate.baseline.json",
+      floor: (n) => ({ ceilings: n === 0 ? {} : { "src/lib/widget.ts": entry(n) }, setup: {} }),
+      grown: (root, ref, doc) => applicationGate.checkBaseFloor(root, ref, doc).grown,
+    },
+    {
+      name: "connector-artifact-road-gate",
+      path: "scripts/audit/connector-artifact-road-gate.baseline.json",
+      floor: (n) => ({
+        roads: Object.fromEntries(Array.from({ length: n }, (_, i) => [`@example-org/cap-${i} :: src/lib/widget.ts`, { count: 1, removedBy: "x" }])),
+        capabilities: {},
+      }),
+      grown: (root, ref, doc) => connectorGate.checkBaseFloor(root, ref, doc).grown,
+    },
+    {
+      name: "host-display-floor-gate",
+      path: hostGate.BASELINE_REL,
+      floor: (n) => hostFloor(Array.from({ length: n }, (_, i) => `${HOST_KEY}${i}`)),
+      grown: (root, ref, doc) => {
+        const r = hostGate.checkBaseGuard(root, ref, doc);
+        return r.ok ? [] : [r.reason];
+      },
+    },
+  ];
+
+  /** `point`, `main` and `head` are floor sizes; an undefined `head` leaves the floor untouched. */
+  function repo(gate, { point, main, head, merge = false }) {
+    const root = mkdtempSync(join(tmpdir(), "border-floor-moved-"));
+    tops.push(root);
+    fixtureGit(root, ["init", "-q"]);
+    const pointSha = commit(root, { [gate.path]: gate.floor(point), [OTHER]: "0\n" }, "branch point");
+    if (main !== undefined) commit(root, { [gate.path]: gate.floor(main) }, "main moves on");
+    fixtureGit(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    fixtureGit(root, ["checkout", "-q", "-b", "change", pointSha]);
+    commit(root, { [OTHER]: "change\n", ...(head === undefined ? {} : { [gate.path]: gate.floor(head) }) }, "the change");
+    if (merge) {
+      fixtureGit(root, ["checkout", "-q", "--detach", pointSha]);
+      fixtureGit(root, ["merge", "-q", "--no-ff", "-m", "merge of the change", "change"]);
+    }
+    return root;
+  }
+
+  describe.each(GATES)("$name", (gate) => {
+    it.each([false, true])("a change that does not touch the floor PASSES after main shrank it (merge checkout: %s)", (merge) => {
+      const root = repo(gate, { point: 2, main: 1, merge });
+      expect(gate.grown(root, "origin/main", gate.floor(2))).toEqual([]);
+    });
+
+    it("a change that does not touch the floor PASSES after main removed the entry", () => {
+      const root = repo(gate, { point: 2, main: 0 });
+      expect(gate.grown(root, "origin/main", gate.floor(2))).toEqual([]);
+    });
+
+    it("a change whose own commit raises the floor FAILS, on a current branch and behind a shrunk main", () => {
+      expect(gate.grown(repo(gate, { point: 1, head: 2 }), "origin/main", gate.floor(2))).toHaveLength(1);
+      expect(gate.grown(repo(gate, { point: 2, main: 1, head: 3 }), "origin/main", gate.floor(3)).length).toBeGreaterThan(0);
+    });
+
+    it("a change that edits the floor behind a shrunk main keeps the strict comparison", () => {
+      const root = repo(gate, { point: 3, main: 1, head: 2 });
+      expect(gate.grown(root, "origin/main", gate.floor(2)).length).toBeGreaterThan(0);
+    });
+
+    it("no merge base with the base: the strict comparison stands and FAILS", () => {
+      const root = repo(gate, { point: 2 });
+      fixtureGit(root, ["checkout", "-q", "--orphan", "elsewhere"]);
+      commit(root, { [gate.path]: gate.floor(1) }, "unrelated base");
+      fixtureGit(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+      fixtureGit(root, ["checkout", "-q", "change"]);
+      expect(gate.grown(root, "origin/main", gate.floor(2)).length).toBeGreaterThan(0);
+    });
+  });
+
+  it("a base that does not resolve still fails closed in each gate", () => {
+    const root = repo(GATES[2], { point: 1 });
+    const ref = "origin/example-org-absent";
+    expect(applicationGate.baseRefProblem(ref, root, "APPLICATION_BORDER_BASE")).toMatch(/did not resolve/);
+    expect(connectorGate.baseRefProblem(ref, root, "CONNECTOR_ARTIFACT_ROAD_BASE")).toMatch(/did not resolve/);
+    expect(hostGate.checkBaseGuard(root, ref, hostFloor([])).reason).toMatch(/did not resolve/);
+  });
+
+  it("host display: a step kind main dropped is not the change's; a kind the change adds is", () => {
+    const table = (kinds) => `export const KNOWN_FIELD_RENDERER_KINDS = [${kinds.map((k) => `"${k}"`).join(", ")}];\n`;
+    const kindFiles = (kinds) => ({
+      [hostGate.ADMITTED_KINDS_MODULE]: table(kinds),
+      [hostGate.KIND_TABLE_MODULE]: "const KIND_TABLE = {};\nexport function knownFieldRendererKinds() {\n  return Object.keys(KIND_TABLE);\n}\n",
+    });
+    const root = mkdtempSync(join(tmpdir(), "border-kinds-moved-"));
+    tops.push(root);
+    fixtureGit(root, ["init", "-q"]);
+    const point = commit(root, { ...kindFiles(["one", "two"]), [hostGate.BASELINE_REL]: hostFloor([]) }, "branch point");
+    commit(root, kindFiles(["one"]), "main drops a kind");
+    fixtureGit(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    fixtureGit(root, ["checkout", "-q", "-b", "change", point]);
+    commit(root, { [OTHER]: "change\n" }, "the change");
+    expect(hostGate.checkStepKindGrowth(root, "origin/main")).toEqual([]);
+    commit(root, kindFiles(["one", "two", "three"]), "the change adds a kind");
+    expect(hostGate.checkStepKindGrowth(root, "origin/main")).toEqual(["admitted-kind :: three"]);
   });
 });
