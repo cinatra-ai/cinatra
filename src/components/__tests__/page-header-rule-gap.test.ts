@@ -19,6 +19,6 @@ describe("PageHeaderRule gap", () => {
   });
 
   it("stays 24px in the retro pack", () => {
-    expect(RETRO).toMatch(/\[data-theme="retro"\] \{\s*--page-header-rule-gap: calc\(var\(--spacing\) \* 6\);\s*\}/);
+    expect(RETRO).toMatch(/\[data-theme="retro"\] \{[^}]*--page-header-rule-gap: calc\(var\(--spacing\) \* 6\);[^}]*\}/);
   });
 });

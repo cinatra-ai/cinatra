@@ -165,7 +165,7 @@ describe("ConnectorsClient design-system contract", () => {
       expect(SRC).toContain("rounded-[var(--connector-filter-radius,var(--radius-2xl))]");
       expect(SRC).not.toContain("rounded-[7px]");
       const retro = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8");
-      expect(retro).toMatch(/\[data-theme="retro"\] \{\s*--connector-filter-radius: 7px;\s*\}/);
+      expect(retro).toMatch(/\[data-theme="retro"\] \{[^}]*--connector-filter-radius: 7px;[^}]*\}/);
       expect(SRC).toContain("border border-line");
       // The connectors drawing has no hairline between the segments
       // (app-connectors.html: each segment has "border: 0").
@@ -451,8 +451,8 @@ describe("ConnectorsClient design-system contract", () => {
       // `(?!-)` after the token guards against a regression that dropped the
       // idle `text-success`/`text-destructive` class and left only the
       // selected `-foreground` variant — `-` alone satisfies a bare `\b`.
-      expect(toggleBlock).toMatch(/value="connected"[\s\S]*?bg-success\/10[\s\S]*?text-success(?!-)\b/);
-      expect(toggleBlock).toMatch(/value="available"[\s\S]*?bg-destructive\/10[\s\S]*?text-destructive(?!-)\b/);
+      expect(toggleBlock).toMatch(/value="connected"[\s\S]*?bg-success\/15[\s\S]*?text-success(?!-)\b/);
+      expect(toggleBlock).toMatch(/value="available"[\s\S]*?bg-destructive\/12[\s\S]*?text-destructive(?!-)\b/);
     });
 
     it("uses the SOLID status colour + white text/icon on the selected segment, not primary/indigo", () => {
@@ -536,7 +536,7 @@ describe("ConnectorsClient design-system contract", () => {
       expect(c).toContain("p-[var(--connector-card-padding,calc(var(--spacing)*4))]");
       expect(c).not.toContain("p-5");
       const retro = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8");
-      expect(retro).toMatch(/\[data-theme="retro"\] \{\s*--connector-card-padding: calc\(var\(--spacing\) \* 5\);\s*\}/);
+      expect(retro).toMatch(/\[data-theme="retro"\] \{[^}]*--connector-card-padding: calc\(var\(--spacing\) \* 5\);[^}]*\}/);
     });
 
     it("dresses All in the page's own navy — solid selected, soft tint idle", () => {

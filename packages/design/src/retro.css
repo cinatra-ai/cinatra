@@ -70,6 +70,15 @@
     --status-chip-destructive: var(--destructive);
     --status-chip-destructive-ink: var(--destructive-foreground);
     --status-chip-weight: var(--font-weight-semibold);
+    /* The connectors filter group has the 7px corner. The connectors page
+       draws the 2xl radius of the default-theme toolbar. */
+    --connector-filter-radius: 7px;
+    /* The page-header rule sits 24px below the page head. The
+       PageHeaderRule file draws the 14px gap of the default theme. */
+    --page-header-rule-gap: calc(var(--spacing) * 6);
+    /* The connector card has 20px of padding. The connectors page draws
+       the 16px padding of the Card primitive in the default theme. */
+    --connector-card-padding: calc(var(--spacing) * 5);
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
      wide tracking. A class that a call site sets wins against each value. */
@@ -2092,10 +2101,10 @@
   :where([data-theme="retro"] [data-slot="toolbar-separator"]).mx-2 {
     margin-inline: 7px;
   }
-  :where([data-theme="retro"] [data-slot="toolbar-separator"]).bg-border {
+  :where([data-theme="retro"] [data-slot="toolbar-separator"]).bg-foreground\/22 {
     background-color: color-mix(in oklab, var(--line-strong) 20%, transparent);
   }
-  :where([data-theme="retro"] [data-slot="toolbar-separator"]).bg-border:is(.dark *, [data-mode="dark"] *) {
+  :where([data-theme="retro"] [data-slot="toolbar-separator"]).bg-foreground\/22:is(.dark *, [data-mode="dark"] *) {
     background-color: var(--line);
   }
   /* Toolbar button: 34px high (30px in a child toolbar) with a 7px corner
@@ -2503,17 +2512,7 @@
   letter-spacing: var(--picker-prefix-tracking);
 }
 
-/* Connectors filter group: the retro group has the 7px corner. The
-   connectors page draws the 2xl radius of the default-theme toolbar. */
-[data-theme="retro"] {
-  --connector-filter-radius: 7px;
-}
 
-/* Page-header rule: the retro rule sits 24px below the page head. The
-   PageHeaderRule file draws the 14px gap of the default theme. */
-[data-theme="retro"] {
-  --page-header-rule-gap: calc(var(--spacing) * 6);
-}
 
 /* Badge line border: the neutral chip (`secondary`, on the surface-muted
    ground) gets the hairline of the drawing. The stock badge holds the 1px

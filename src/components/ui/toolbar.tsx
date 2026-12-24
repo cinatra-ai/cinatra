@@ -98,7 +98,8 @@ function ToolbarSeparator({ className }: { className?: string }) {
     <Separator
       data-slot="toolbar-separator"
       orientation="vertical"
-      className={cn("mx-2 data-vertical:h-6 data-vertical:self-center", className)}
+      // The components drawing draws the separator in the foreground at 22%.
+      className={cn("mx-2 bg-foreground/22 data-vertical:h-6 data-vertical:self-center", className)}
     />
   );
 }
@@ -159,9 +160,16 @@ function ToolbarSearchInput(props: ToolbarSearchInputProps) {
     // The wrapper draws no box. It names the search field of a toolbar, so a
     // theme can draw it apart from the other input groups.
     <div data-slot="toolbar-search" className="contents">
-      <InputGroup className={level === 1 ? undefined : "h-7"}>
-        <InputGroupAddon>
-          <Search aria-hidden />
+      {/* The components drawing: a 15px magnifier 10px inside the field,
+          the text 8px after it. */}
+      <InputGroup
+        className={cn(
+          "has-[>[data-align=inline-start]]:[&>input]:pl-2",
+          level === 1 ? undefined : "h-7"
+        )}
+      >
+        <InputGroupAddon className="pl-2.5">
+          <Search aria-hidden className="size-[15px]" />
         </InputGroupAddon>
         <InputGroupInput type="search" {...props} />
       </InputGroup>

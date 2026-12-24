@@ -43,7 +43,9 @@ import { cn } from "@/lib/utils";
 // padding, a full radius and a 14px glyph in the centre. The stock Badge
 // stays (variant, ground and ink are unchanged); only these size classes
 // are added. `[&>svg]:size-3.5!` overrides the stock `[&>svg]:size-3!`.
-// A badge with a text ("Connected (n)") keeps the stock size.
+// A badge with a count text keeps the stock size. The accessible name is
+// exactly "Connected" or "Not connected", as the connectors drawing names
+// the two states; the count is not part of it.
 const ICON_ONLY_CHIP = "size-6 p-0 rounded-full [&>svg]:size-3.5!";
 const CONNECTED_CHIP =
   "bg-success-tint! text-success-tint-foreground [font-weight:var(--status-chip-weight,var(--font-weight-medium))]!";
@@ -58,7 +60,7 @@ export function ConnectorBadge({ connected, label }: { connected: boolean; label
         data-testid="connector-badge"
         data-connected=""
         className={cn(CONNECTED_CHIP, !label && ICON_ONLY_CHIP)}
-        aria-label={label ? `Connected (${label})` : "Connected"}
+        aria-label="Connected"
       >
         <PlugConnected data-icon={label ? "inline-start" : undefined} aria-hidden="true" />
         {label ? <span aria-hidden="true">{label}</span> : null}

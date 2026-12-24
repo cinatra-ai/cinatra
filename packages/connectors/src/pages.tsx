@@ -216,6 +216,7 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
       <PageHeader
         title="Connectors"
         description="Here's a list of your connected services and tools."
+        divider={false}
       />
       <PageContent>
         <ConnectorsClient

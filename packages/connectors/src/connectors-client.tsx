@@ -205,13 +205,15 @@ export function ConnectorsClient({
           connection-state ToggleGroup LEADS · search · scope-filter Select ·
           + Connector (hairline dividers before AND after it) · flex-1 spacer ·
           sort dropdown anchored far right. The Toolbar replaces the section
-          rule under PageHeader (PageHeader divider stays default because the
-          connectors page does not need a banner). */}
+          rule under PageHeader, so the page head passes divider={false}
+          (components drawing: "A toolbar replaces the header rule"). */}
       <Toolbar aria-label="Connectors filters">
         <ToolbarGroup>
           {/* Design-system Toggle / Toggle-group spec (#604, refined #1014):
-              one outer hairline border with hairline dividers between
-              segments, no gaps. The radius is the 2xl radius of the default
+              one outer hairline border, no hairline between the segments
+              (the connectors drawing gives each segment "border: 0"), no
+              gaps. Each segment has 10px of side padding, a 6px gap and a
+              13px glyph. The radius is the 2xl radius of the default
               theme toolbar; the retro pack rule (retro.css) sets
               --connector-filter-radius to its 7px. Each segment carries its OWN
               semantic status colour at all times — never grey (§VII): the
@@ -225,7 +227,7 @@ export function ConnectorsClient({
             value={filterType}
             onValueChange={(v) => v && setFilterType(v as FilterType)}
             aria-label="Filter by connection state"
-            className="overflow-hidden rounded-[var(--connector-filter-radius,var(--radius-2xl))] border border-line [&>*:not(:first-child)]:border-l [&>*:not(:first-child)]:border-line"
+            className="overflow-hidden rounded-[var(--connector-filter-radius,var(--radius-2xl))] border border-line"
           >
             {/* Each STATUS item leads with the SAME plug glyph the cards use
                 (#605): connected → PlugConnected (cinatra#2356 — the joined
@@ -248,23 +250,23 @@ export function ConnectorsClient({
             <ToggleGroupItem
               value="all"
               data-conformance-id="connector-connection-filter"
-              className="rounded-none bg-foreground/10 text-foreground hover:bg-foreground/15 data-[state=on]:bg-foreground data-[state=on]:text-surface-strong data-[state=on]:hover:bg-foreground"
+              className="rounded-none gap-1.5 has-data-[icon=inline-start]:pl-2.5 bg-foreground/10 text-foreground hover:bg-foreground/15 data-[state=on]:bg-foreground data-[state=on]:text-surface-strong data-[state=on]:hover:bg-foreground"
             >
-              <LayoutGrid data-icon="inline-start" aria-hidden="true" />
+              <LayoutGrid className="size-[13px]" data-icon="inline-start" aria-hidden="true" />
               All
             </ToggleGroupItem>
             <ToggleGroupItem
               value="connected"
-              className="rounded-none bg-success/10 text-success hover:bg-success/15 data-[state=on]:bg-success data-[state=on]:text-success-foreground data-[state=on]:hover:bg-success"
+              className="rounded-none gap-1.5 has-data-[icon=inline-start]:pl-2.5 bg-success/15 text-success hover:bg-success/20 data-[state=on]:bg-success data-[state=on]:text-success-foreground data-[state=on]:hover:bg-success"
             >
-              <PlugConnected data-icon="inline-start" aria-hidden="true" />
+              <PlugConnected className="size-[13px]" data-icon="inline-start" aria-hidden="true" />
               Connected
             </ToggleGroupItem>
             <ToggleGroupItem
               value="available"
-              className="rounded-none bg-destructive/10 text-destructive hover:bg-destructive/15 data-[state=on]:bg-destructive data-[state=on]:text-destructive-foreground data-[state=on]:hover:bg-destructive"
+              className="rounded-none gap-1.5 has-data-[icon=inline-start]:pl-2.5 bg-destructive/12 text-destructive hover:bg-destructive/20 data-[state=on]:bg-destructive data-[state=on]:text-destructive-foreground data-[state=on]:hover:bg-destructive"
             >
-              <Unplug data-icon="inline-start" aria-hidden="true" />
+              <Unplug className="size-[13px]" data-icon="inline-start" aria-hidden="true" />
               Disconnected
             </ToggleGroupItem>
           </SegmentedToggleGroup>
@@ -334,7 +336,9 @@ export function ConnectorsClient({
             </ToolbarGroup>
           </>
         ) : null}
-        <ToolbarSeparator />
+        {/* One divider before the sort control. A second divider in front of
+            the spacer would stand next to it when the spacer is narrow and
+            read as a double line. */}
         <div aria-hidden className="flex-1" />
         <ToolbarSeparator />
         {/* Sort control anchors the FAR right of the toolbar (§VII). */}
@@ -468,7 +472,7 @@ export function ConnectorsClient({
               data-testid="connector-card"
               data-connector-slug={connector.slug}
               data-connected={connector.connected ? "" : undefined}
-              className="group flex flex-col gap-4 rounded-card border border-line bg-surface p-5 shadow-sm transition hover:border-foreground/30 hover:bg-surface-muted cursor-pointer"
+              className="group flex flex-col gap-4 rounded-card border border-line bg-surface p-[var(--connector-card-padding,calc(var(--spacing)*4))] shadow-sm transition hover:border-foreground/30 hover:bg-surface-muted cursor-pointer"
               onClick={() => router.push(connector.href)}
             >
               <div className="flex items-start justify-between gap-3">
