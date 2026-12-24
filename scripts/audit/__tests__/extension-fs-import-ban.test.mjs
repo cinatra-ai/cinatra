@@ -195,9 +195,33 @@ describe("the cinatra/dev/ folder of an extension (fixture tree)", () => {
     await put("src/index.ts", 'import "../cinatra/dev/bootstrap.mjs";\n');
     await manifest({ main: "src/index.ts" });
     expect(await bundled()).toEqual(FOUND);
-    await manifest({ exports: { "./tools": { types: "./src/t.d.ts", import: "./cinatra/dev/bootstrap.mjs" } } });
+    await manifest({ exports: { "./tools": { node: { import: { default: "./cinatra/dev/bootstrap.mjs" } } } } });
     expect(await bundled()).toEqual(FOUND);
-    await manifest({ main: "dist/not-built.js", cinatra: { devServices: "./cinatra/dev/compose.yml" } });
+    await manifest({ cinatra: { devServices: "./cinatra/dev/compose.yml" } });
+    expect(await bundled()).toEqual([]);
+  });
+
+  it.each([
+    ["one entry in two formats", { exports: { ".": { import: "./dist/index.mjs", require: "./dist/index.cjs" } } }],
+    ["equal file names in two folders", { exports: { "./a": "./a/index.mjs", "./b": "./b/index.mjs" } }],
+    ["one file named twice", { main: "a/index.mjs", exports: { ".": "./a/index.mjs", "./x": "./a/../a/index.mjs" } }],
+    ["files that are no code", { exports: { "./d": "./data.json", "./n": "./addon.node", "./w": "./m.wasm", "./s": "./a.css" } }],
+    ["build outputs the checkout does not have", { main: "build/index.js", exports: { ".": "./build/index.mjs" } }],
+    ["conditions several levels deep", { exports: { ".": { node: { import: { default: "./a/index.mjs" } }, default: null } } }],
+    ["a declaration file under types", { exports: { ".": { types: "./src/t.d.ts" }, "./m": { types: "./src/t.d.mts" } } }],
+    ["a folder and a pattern", { main: "./a", exports: { "./*": "./src/*.ts" } }],
+    ["names from the imports map", { main: "src/mapped.ts", imports: { "#own": "./a/index.mjs", "#dep": "third-party" } }],
+  ])("a manifest the host accepts does not fail the bundle: %s", async (_, fields) => {
+    await put("dist/index.mjs", "export const format = 'esm';\n");
+    await put("dist/index.cjs", "exports.format = 'cjs';\n");
+    await put("a/index.mjs", "export const a = 1;\n");
+    await put("b/index.mjs", "export const b = 1;\n");
+    await put("data.json", "{}");
+    for (const file of ["addon.node", "m.wasm", "a.css"]) await put(file, "\u0000 no code");
+    // Read as an entry, a declaration file would report this re-export.
+    for (const file of ["src/t.d.ts", "src/t.d.mts"]) await put(file, 'export * from "../cinatra/dev/bootstrap.mjs";\n');
+    await put("src/mapped.ts", 'import { a } from "#own";\nimport dep from "#dep";\nconsole.log(a, dep);\n');
+    await manifest(fields);
     expect(await bundled()).toEqual([]);
   });
 

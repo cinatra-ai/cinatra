@@ -74,8 +74,9 @@
 // baseline or allowlist entry tolerates either.
 // STATED LIMITS: a file that no such entry reaches, a wholly computed import
 // name, a `new URL(…)` file reference, an import through another package's name
-// (external, so not followed), and an `exports` pattern (`"./*"`), which names no
-// single file.
+// (external, so not followed), an `exports` pattern (`"./*"`), which names no
+// single file, and an `exports` or `main` target that is not in the checkout (a
+// build output), which has nothing to read.
 // NEXT STAGE: `require.resolve()`; and the text scan for node:fs above also
 // matches a call such as `Buffer.from("fs")`.
 //
@@ -245,7 +246,9 @@ function stringsIn(value) {
 }
 
 /** The files the host can load from an extension: its declared server entry, and
- *  every existing code file named in `exports` and `main`. */
+ *  every existing code file named in `exports` and `main`. A target that is not
+ *  there is a build output the checkout does not have; there is nothing to read.
+ *  The server entry has no such exception: the pack builder refuses it too. */
 function bundleEntries(dir, pkg) {
   const isCodeFile = (path) =>
     SOURCE_EXTENSIONS.has(extname(path)) && !/\.d\.[mc]?ts$/.test(path) && existsSync(path) && statSync(path).isFile();
@@ -272,12 +275,14 @@ export async function findDevFilesInBundles(extensions) {
     const manifest = join(dir, "package.json");
     if (!existsSync(manifest)) continue;
     try {
-      const entryPoints = bundleEntries(dir, JSON.parse(readFileSync(manifest, "utf8")));
-      if (!entryPoints.length) continue;
+      const entries = bundleEntries(dir, JSON.parse(readFileSync(manifest, "utf8")));
+      if (!entries.length) continue;
       const { metafile } = await build({
         ...SHARED_BUNDLE_OPTIONS,
         absWorkingDir: dir,
-        entryPoints,
+        // An output name of its own for each entry: `index.mjs` and `index.cjs`
+        // would both be written as `index.js`, which esbuild refuses.
+        entryPoints: entries.map((file, i) => ({ in: file, out: `entry-${i}` })),
         packages: "external",
         loader: { ".js": "jsx" },
         plugins: [assetsAsEmptyFiles],
