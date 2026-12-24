@@ -785,12 +785,6 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     loads: { count: 1, modules: "import\\(descriptor\\.digestPinnedUrl\\)", reading: EXTENSION_LOADS },
   },
   {
-    file: "src/lib/extension-runtime-activate.ts",
-    tokens: 0,
-    sites: [],
-    loads: { count: 1, modules: "import\\(pathToFileURL\\(realAbs\\)\\.href\\)", reading: EXTENSION_LOADS },
-  },
-  {
     file: "src/lib/runtime-package-loader.ts",
     tokens: 0,
     sites: [],
