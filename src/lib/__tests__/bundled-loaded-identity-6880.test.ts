@@ -6,7 +6,7 @@
  * bundled install row, so an outward tool such a connector registers passes the
  * loaded-identity step of the outward admission. Everything else stays refused:
  * an identity the extension builds itself, a load the image recorded nothing
- * for, and, for the rest of the process, the image's copy of a package that had
+ * for, a package that has any live install beside its bundled row, and, for the rest of the process, the image's copy of a package that had
  * a runtime lifecycle event (an install attempt or a teardown), whatever the
  * event's outcome and whenever it fell.
  *
@@ -81,6 +81,13 @@ vi.mock("@cinatra-ai/extensions", () => ({
     (await import("@/lib/extension-capabilities-registry")).invalidateProvidersForPackage(packageName);
   },
 }));
+// What the real anchor resolver reads beside the install rows: no approved grant and no finalized journal entry.
+vi.mock(import("@/lib/extension-host-port-grants"), async (importOriginal) => ({
+  ...(await importOriginal()), readGrant: (async () => null) as never,
+}));
+vi.mock(import("@/lib/extension-install-ops"), async (importOriginal) => ({
+  ...(await importOriginal()), readInstallOpForVersion: (async () => null) as never,
+}));
 // The narrow entry of the same registry: the real teardown needs no more, and the main entry pulls in screens.
 vi.mock("@cinatra-ai/objects", async () => ({
   ...(await import("@cinatra-ai/objects/registry")),
@@ -133,6 +140,7 @@ import { teardownExtensionCapabilities } from "@/lib/extension-capability-teardo
 import { assertOutwardActionLoadedIdentity } from "@/lib/extension-host-context";
 import { clearVersionKeyedServingForPackage } from "@/lib/extension-version-keyed-serving";
 import { dispatchPlannedExtensionMcpTool, wrapExtensionToolResult } from "@/lib/extension-edge-bound-serving";
+import { makeDefaultInstallAnchorsResolver } from "@/lib/extension-install-anchor";
 import { loadRuntimePackageExtensions } from "@/lib/runtime-package-loader";
 import { loadStaticBundleExtensions, reactivateBundledFallbackInProcess } from "@/lib/static-bundle-loader";
 import { runStaticBundleActivation } from "@cinatra-ai/sdk-extensions";
@@ -211,7 +219,7 @@ type InstallModule = { config?: { enabled: boolean }; register: (ctx: RegisterCt
 
 /** An attempt to load an install at `version` runs through the real runtime loader AND the real shared driver. */
 async function installThrough(version: string, mod: InstallModule,
-  opts: { isDefault?: boolean; beforeRegister?: () => void | Promise<void>; packageName?: string; live?: boolean } = {}) {
+  opts: { isDefault?: boolean; beforeRegister?: () => void | Promise<void>; packageName?: string } = {}) {
   const packageName = opts.packageName ?? PACKAGE;
   const digest = "e".repeat(64);
   h.storeRecords = [{ packageName, version, serverEntry: "./register", requestedHostPorts: ["mcp"],
@@ -220,7 +228,7 @@ async function installThrough(version: string, mod: InstallModule,
     importServerEntry: (async () => { await opts.beforeRegister?.(); return mod; }) as never,
     makeContext: deps.makeContext as never, onRegisterSettled: deps.onRegisterSettled as never, abiCompatible: () => true,
   });
-  return loadRuntimePackageExtensions("/store", { resolveInstallAnchors: async () => opts.live === false ? [] : [{
+  return loadRuntimePackageExtensions("/store", { resolveInstallAnchors: async () => [{
     installId: "install-1", integrity: "sha512-a", contentHash: "ch-a", registryUrl: "https://registry.cinatra.ai",
     trustDecision: true, approvedPorts: ["mcp"], version, isDefault: opts.isDefault ?? true, signature: null, digest,
     kind: "connector" }] as never });
@@ -298,6 +306,7 @@ describe("an outward tool of a connector that is part of the image", () => {
     ["the recorded version is not the loaded one", () => imageRecords({ version: "1.3.9" })],
     ["the recorded kind is not the loaded one", () => imageRecords({ kind: "agent" })],
     ["its bundled install row is archived", () => { imageRecords(); h.rows = [bundledRow({ status: "archived" })]; }],
+    ["its bundled install row is in an unknown status", () => { imageRecords(); h.rows = [bundledRow({ status: "updating" })]; }],
     ["only a marketplace row exists", () => { imageRecords(); h.rows = [bundledRow({ source: { type: "verdaccio" } })]; }],
     ["the install rows cannot be read", () => { imageRecords(); h.rowsFail = true; }],
   ])("stays refused, with the tool loaded, when %s", async (_label, arrange) => {
@@ -468,6 +477,67 @@ const EVENTS: Array<[string, () => Promise<unknown> | unknown]> = [
   ["the teardown of an archive, an uninstall or a purge", () => identities.invalidateProvidersForPackage(PACKAGE)],
 ];
 
+/** A live marketplace install of PACKAGE beside its bundled row. */
+const installRow = (over: Record<string, unknown> = {}) => ({
+  id: "iext_install", packageName: PACKAGE, status: "active", kind: "connector", ownerLevel: "organization",
+  ownerId: "org-1", organizationId: "org-1", isDefault: true, version: "2.0.0",
+  source: { type: "verdaccio", registryUrl: "https://registry.cinatra.ai", packageName: PACKAGE, version: "2.0.0" }, ...over,
+});
+
+/** The boot pass of the real runtime loader over the store dirs of `names`, by default with the REAL anchor resolver.
+ * It resolves no anchor in these cases, so it activates nothing and sets no fence. */
+async function bootPass(names: string[], resolve?: (packageName: string) => Promise<never[]>) {
+  h.storeRecords = names.map((packageName) => ({ packageName, version: "2.0.0", serverEntry: "./register",
+    requestedHostPorts: ["mcp"], sdkAbiRange: "^2", storeDir: `/store/connector/x/${"e".repeat(64)}`,
+    declaredDigest: "e".repeat(64), kind: "connector" }));
+  const activated: unknown[] = [];
+  h.drive = async (deps) => { activated.push(...(deps.records as unknown[])); return []; };
+  const close = vi.spyOn(identities, "closeBundledExtensionIdentity");
+  try {
+    await loadRuntimePackageExtensions("/store", {
+      resolveInstallAnchors: resolve ?? (await makeDefaultInstallAnchorsResolver()) });
+  } finally {
+    expect(activated).toEqual([]);
+    expect(close).not.toHaveBeenCalled();
+    close.mockRestore();
+  }
+}
+
+describe("a package with a live install beside its bundled row has no image identity, also when boot never loads it", () => {
+  const CASES: Array<[string, Array<Record<string, unknown>>, () => Promise<unknown>]> = [
+    ["two organizations each hold a default install, so no anchor is chosen",
+      [installRow(), installRow({ id: "iext_install_2", ownerId: "org-2", organizationId: "org-2" })],
+      () => bootPass([PACKAGE])],
+    ["the anchor of the one install is refused (its journal is not finalized)", [installRow()], () => bootPass([PACKAGE])],
+    ["the install is locked", [installRow({ status: "locked" })], () => bootPass([PACKAGE])],
+    ["the install is in a status this release does not know", [installRow({ status: "updating" })], () => bootPass([PACKAGE])],
+    ["an upload is installed beside the bundled row", [installRow({ source: { type: "local", path: "/up/x.tgz" } })],
+      () => bootPass([PACKAGE])],
+    ["a repository install stands beside the bundled row",
+      [installRow({ source: { type: "git", url: "https://example.test/x.git", ref: "main" } })], () => bootPass([PACKAGE])],
+    ["the bytes of the install are missing from the store", [installRow()], () => bootPass([])],
+    ["the anchor read of an earlier package throws and ends the pass", [installRow()], async () => {
+      const asked: string[] = [];
+      await expect(bootPass(["@acme/other-pack", PACKAGE], async (name) => {
+        asked.push(name);
+        throw new Error("anchor read failed");
+      })).rejects.toThrow("anchor read failed");
+      expect(asked).toEqual(["@acme/other-pack"]);
+    }],
+    ["the runtime loader is switched off", [installRow()], async () => undefined],
+  ];
+  it.each(CASES)("%s", async (_label, installs, boot) => {
+    imageRecords();
+    h.rows = [bundledRow(), ...installs];
+    await loadStaticBundleExtensions();
+    await boot();
+    expect(registered().loadedIdentity).toBeNull();
+    expect((await callOutward()).content?.[0]?.text).toContain(`${REASON}:action_loaded_identity_missing_or_stale`);
+    expect(h.consume).not.toHaveBeenCalled();
+    expect(ran).toEqual([]);
+  });
+});
+
 describe("a runtime lifecycle event of the package ends the identity of the image's copy for this process", () => {
   // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
   it.each(EVENTS)("%s after the copy activated", async (_label, event) => {
@@ -557,11 +627,20 @@ describe("a runtime lifecycle event of the package ends the identity of the imag
     ["a targeted attempt for another package", () => installThrough(VERSION, passes, { packageName: "@acme/other-pack" })
       .then(() => loadRuntimePackageExtensions("/store", { onlyPackage: "@acme/other-pack" }))],
     ["a teardown of another package", async () => identities.invalidateProvidersForPackage("@acme/other-pack")],
-    ["a boot pass over a store dir that no live install names", () => installThrough(VERSION, passes, { live: false })],
   ])("but not %s", async (_label, event) => {
     imageRecords();
     await loadStaticBundleExtensions();
     await event();
+    expect((await callOutward()).isError).toBeFalsy();
+    expect(ran).toEqual(["bundled"]);
+  });
+
+  // red-first-expect: expected true to be falsy
+  it("but not a boot pass over the store dir of an install that is archived", async () => {
+    imageRecords();
+    h.rows = [bundledRow(), installRow({ status: "archived" })];
+    await loadStaticBundleExtensions();
+    await bootPass([PACKAGE]);
     expect((await callOutward()).isError).toBeFalsy();
     expect(ran).toEqual(["bundled"]);
   });

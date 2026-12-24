@@ -218,8 +218,13 @@ type BundledIdentityFields = { version: string; installId: string; digest: strin
  *
  * A record gets no entry, and its load therefore no identity, when the image
  * recorded no digest (every dev boot), the recorded version or kind is not the
- * generated record's, or there is not exactly one live bundled row (an archived
- * one, or a failed read). Never throws: activation does not depend on it.
+ * generated record's, or its one bundled row is not the package's ONLY live
+ * row. Any other live row is an install, of whatever source and organization:
+ * the runtime loader may never reach it (its anchor is refused or ambiguous, its
+ * bytes are missing, a read fails, the loader is switched off), so it counts
+ * here. Every status but `archived` counts as live for this, an unknown one too,
+ * while the bundled row itself must be `active` or `locked`. A
+ * failed read gives no entry. Never throws: activation does not depend on it.
  */
 async function readBundledIdentityFields(
   records: readonly LoaderRecord[],
@@ -242,13 +247,12 @@ async function readBundledIdentityFields(
       if (!build || !generated?.version || build.version !== generated.version) continue;
       if ((build.kind ?? null) !== (generated.kind ?? null)) continue;
       try {
-        const live = (await readInstalledExtensionsByPackageName(packageName)).filter(
-          (row) =>
-            isStaticBundleAnchorSource(row.source) &&
-            (row.status === "active" || row.status === "locked"),
-        );
-        if (live.length !== 1) continue;
-        out.set(packageName, { version: build.version, installId: live[0]!.id, digest: build.digest });
+        const rows = await readInstalledExtensionsByPackageName(packageName);
+        const live = rows.filter((row) => row.status !== "archived");
+        const [own] = live;
+        if (!own || live.length !== 1 || !isStaticBundleAnchorSource(own.source)) continue;
+        if (own.status !== "active" && own.status !== "locked") continue;
+        out.set(packageName, { version: build.version, installId: own.id, digest: build.digest });
       } catch (err) {
         console.warn(
           "[static-bundle-loader] could not read the bundled install row of %s; it loads without an identity: %s",
