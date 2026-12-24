@@ -2488,3 +2488,88 @@
 [data-theme="retro"] [data-slot="badge"][data-variant="secondary"][class~="border-transparent"] {
   border-color: var(--line);
 }
+
+/* Page title: the retro h1 is the display face, italic 800, with the tight
+   title tracking. The PageHeader file draws the title of the default pack
+   (sans 600, upright, no tracking). cinatra#6724. */
+[data-theme="retro"] [data-slot="page-title"] {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 800;
+  letter-spacing: var(--title-tracking-tight);
+}
+
+/* Extension listing card: the retro name is the display face, italic 800, and
+   the retro icon tile has an 11px corner. The ExtensionCard file draws the
+   neutral name (sans 500, upright) and the `rounded-xl` tile. The accent
+   tokens of each pack give the colour of the banner. cinatra#6724. */
+[data-theme="retro"] [data-slot="extension-card-name"] {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 800;
+}
+
+[data-theme="retro"] [data-slot="extension-card-icon"] {
+  border-radius: 11px;
+}
+
+/* Extension listing card frame: the retro frame is the line border on the
+   surface ground, with no shadow. The ExtensionCard file draws the neutral
+   frame (the surface-strong ground, no border, the card shadow). */
+[data-theme="retro"] [data-slot="extension-card"][data-variant="listing"] {
+  border: 1px solid var(--line);
+  background-color: var(--surface);
+  box-shadow: none;
+}
+
+/* Page title lift: the retro display face takes an 8px optical lift on a lg
+   title with no label above it, in a top-aligned header. PageHeader marks
+   that title with `data-optical-lift`; the neutral title has no top margin. */
+[data-theme="retro"] [data-slot="page-title"][data-optical-lift] {
+  margin-top: -0.5rem;
+}
+
+/* Extension chip name: the retro name is the display face, italic 800. The
+   ExtensionCard file draws the neutral chip name (sans 500, upright). */
+[data-theme="retro"] [data-slot="extension-card-chip-name"] {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 800;
+}
+
+/* Extension listing body: the retro body has a 16px padding on the surface
+   ground. The ExtensionCard file draws the neutral body (12px by 14px, on the
+   ground of the frame). */
+[data-theme="retro"] [data-slot="extension-card"][data-variant="listing"] > [data-slot="extension-card-body"] {
+  padding: 16px;
+  background-color: var(--surface);
+}
+
+/* Marketplace listing and install faces: the retro frame is the line border
+   with no shadow. The card file draws the neutral frame (no border, the card
+   shadow: a 5% foreground ring and the small shadow). */
+[data-theme="retro"] [data-slot="extension-card"][data-variant="marketplace"] {
+  border: 1px solid var(--line);
+  box-shadow: none;
+}
+
+/* Installed extension card: the retro frame is the line border with the small
+   shadow and no ring. The card holds `shadow-sm`, so `--tw-shadow` is that
+   small shadow; the neutral ring of the card file does not show. */
+[data-theme="retro"] [data-slot="installed-extension-card"] {
+  border: 1px solid var(--line);
+  box-shadow: var(--tw-shadow);
+}
+
+/* Listing byline: the retro byline has a 6px gap and a 1.25 line height, and
+   the retro vendor name has weight 600. The card files draw the neutral
+   byline (a 5px gap, a 1.2 line height, the vendor name at weight 500). */
+[data-theme="retro"] [data-slot="extension-card-publisher"],
+[data-theme="retro"] [data-slot="installed-extension-byline"] {
+  gap: 6px;
+  line-height: 1.25;
+}
+
+[data-theme="retro"] [data-slot="extension-card-vendor-label"] {
+  font-weight: 600;
+}

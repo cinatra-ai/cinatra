@@ -298,7 +298,7 @@ export function InstalledExtensionCard({
         byline={
           <div
             data-slot="installed-extension-byline"
-            className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs leading-tight text-current"
+            className="flex min-w-0 items-center gap-[5px] overflow-hidden whitespace-nowrap text-xs leading-[1.2] text-current"
           >
             {kindIcon && (
               <span aria-hidden className="inline-flex shrink-0 text-current">
@@ -421,7 +421,7 @@ export function InstalledExtensionCard({
         data-accent={accentColor}
         data-archived={archived ? "" : undefined}
         className={cn(
-          "flex flex-col overflow-hidden rounded-card border border-line bg-surface-strong shadow-sm md:flex-row md:items-stretch",
+          "flex flex-col overflow-hidden rounded-card bg-surface-strong shadow-sm ring-1 ring-foreground/5 md:flex-row md:items-stretch",
           className,
         )}
       >
@@ -443,7 +443,7 @@ export function InstalledExtensionCard({
       data-archived={archived ? "" : undefined}
       data-needs-review=""
       className={cn(
-        "flex flex-col overflow-hidden rounded-card border border-line bg-surface-strong shadow-sm",
+        "flex flex-col overflow-hidden rounded-card bg-surface-strong shadow-sm ring-1 ring-foreground/5",
         className,
       )}
     >

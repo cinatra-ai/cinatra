@@ -130,8 +130,16 @@ export function ExtensionCard({
     <div
       data-slot="extension-card"
       data-accent={accentColor}
+      data-variant={variant === "listing" ? "listing" : undefined}
       className={cn(
-        "flex h-full flex-col overflow-hidden rounded-card border border-line bg-surface",
+        "flex h-full flex-col overflow-hidden rounded-card",
+        // The listing frame of the neutral extensions drawing: the
+        // surface-strong ground, no border, the card shadow (a 5% foreground
+        // ring and the small shadow). retro.css draws the retro frame (the
+        // line border on the surface ground) on the listing slot, cinatra#6724.
+        variant === "listing"
+          ? "bg-surface-strong shadow-sm ring-1 ring-foreground/5"
+          : "border border-line bg-surface",
         className,
       )}
     >
@@ -152,7 +160,16 @@ export function ExtensionCard({
           badges={badges}
         />
       )}
-      <div className="flex flex-1 flex-col gap-3 bg-surface p-4">
+      <div
+        data-slot="extension-card-body"
+        className={cn(
+          "flex flex-1 flex-col gap-3",
+          // The listing body of the neutral extensions drawing: 12px by 14px,
+          // on the ground of the frame. retro.css gives the retro listing body
+          // its 16px padding; the chip body keeps its own (cinatra#6724).
+          variant === "listing" ? "px-[14px] py-3" : "bg-surface p-4",
+        )}
+      >
         {description && (
           <p className="text-sm leading-relaxed text-muted-foreground">
             {description}
@@ -204,7 +221,13 @@ function ExtensionCardChip({
           />
         ) : null}
       </div>
-      <div className="font-display text-[20px] font-extrabold italic leading-tight tracking-tight">
+      {/* The default pack draws the chip name upright in the sans face,
+          weight 500, as the listing name. retro.css draws the retro name
+          (Archivo italic 800) on the chip-name slot, cinatra#6724. */}
+      <div
+        data-slot="extension-card-chip-name"
+        className="font-sans text-[20px] font-medium leading-tight tracking-tight"
+      >
         {name}
       </div>
     </div>
@@ -252,7 +275,7 @@ export function ExtensionCardListingBanner({
     >
       <span
         data-slot="extension-card-icon"
-        className="grid h-[46px] w-[46px] shrink-0 place-items-center overflow-hidden rounded-[11px] bg-surface-strong shadow-sm"
+        className="grid h-[46px] w-[46px] shrink-0 place-items-center overflow-hidden rounded-xl bg-surface-strong shadow-sm"
         style={{ color: mark }}
       >
         {iconUrl ? (
@@ -273,7 +296,9 @@ export function ExtensionCardListingBanner({
       <div
         data-slot="extension-card-name"
         className={cn(
-          "line-clamp-3 min-w-0 font-display text-listing-title font-extrabold italic",
+          "line-clamp-3 min-w-0 font-sans text-listing-title font-medium",
+            // The default pack draws the name of the neutral spec: sans 500,
+            // upright. retro.css draws the retro name (Archivo italic 800).
           // Reserve room for the top-right badge overlay so a long, line-clamped
           // name never runs underneath the badges. Without badges, the italic
           // overhang safe-area (cinatra#2409) keeps the final right-leaning

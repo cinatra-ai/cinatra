@@ -148,7 +148,7 @@ function PublisherLine({ card }: { card: MarketplaceCardData }) {
       // and vendor label all inherit the banner's white (or archived-muted)
       // ground colour. `text-xs` is the app's sanctioned byline size
       // (named-token/standard-size gate).
-      className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs leading-tight text-current"
+      className="flex min-w-0 items-center gap-[5px] overflow-hidden whitespace-nowrap text-xs leading-[1.2] text-current"
     >
       <span className="shrink-0 text-current" aria-hidden="true">
         {extensionKindEmblem(card.kindSlug, "size-[13px]")}
@@ -162,7 +162,7 @@ function PublisherLine({ card }: { card: MarketplaceCardData }) {
             target="_blank"
             rel="noopener noreferrer"
             data-slot="extension-card-vendor-label"
-            className="font-semibold text-current hover:underline"
+            className="font-medium text-current hover:underline"
             title={vendorLabel}
           >
             {vendorLabel}
@@ -170,7 +170,7 @@ function PublisherLine({ card }: { card: MarketplaceCardData }) {
         ) : (
           <span
             data-slot="extension-card-vendor-label"
-            className="font-semibold text-current"
+            className="font-medium text-current"
             title={vendorLabel}
           >
             {vendorLabel}
@@ -308,8 +308,11 @@ export function MarketplaceListingCardInstallFace({
       data-testid="extension-install-panel"
       data-kind={card.kindSlug}
       data-accent={accentColor}
+      // The neutral listing frame (no border, the card shadow). retro.css draws
+      // the retro frame (the line border, no shadow) on this variant, cinatra#6724.
+      data-variant="marketplace"
       className={cn(
-        "flex h-full min-h-0 flex-col overflow-hidden rounded-card border border-line bg-surface-strong",
+        "flex h-full min-h-0 flex-col overflow-hidden rounded-card bg-surface-strong shadow-sm ring-1 ring-foreground/5",
         CARD_BLOCK_SIZE,
         className,
       )}
@@ -400,8 +403,11 @@ export function MarketplaceListingCard({
       data-testid="extension-listing-card"
       data-kind={card.kindSlug}
       data-accent={accentColor}
+      // The neutral listing frame (no border, the card shadow). retro.css draws
+      // the retro frame (the line border, no shadow) on this variant, cinatra#6724.
+      data-variant="marketplace"
       className={cn(
-        "flex h-full flex-col overflow-hidden rounded-card border border-line bg-surface-strong",
+        "flex h-full flex-col overflow-hidden rounded-card bg-surface-strong shadow-sm ring-1 ring-foreground/5",
         // Shared with the install face — the open/close geometry invariant.
         CARD_BLOCK_SIZE,
         className,
