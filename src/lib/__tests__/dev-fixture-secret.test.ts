@@ -27,14 +27,17 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
 import {
+  DEV_FIXTURE_IDENTITY_FILE_RELATIVE,
   DEV_FIXTURE_PASSWORD_ENV,
   DEV_FIXTURE_PASSWORD_FILE_RELATIVE,
   MIN_DEV_FIXTURE_PASSWORD_LENGTH,
+  devFixtureIdentityFilePath,
   devFixturePasswordFilePath,
   devFixtureSeedRefusal,
   devFixtureSeedingAllowed,
@@ -696,5 +699,45 @@ describe("the per-run password is covered by the job's leak scrubber and masking
     const script = readSource(path.join(REPO_ROOT, "scripts", "ci", "uat-mask-verify.mjs"));
     const list = /const MINTED_KEYS = \[([^\]]*)\]/.exec(script)?.[1] ?? "";
     expect(list).toContain(DEV_FIXTURE_PASSWORD_ENV);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 8. The identity handoff sits beside the password, under a neutral path.
+// ---------------------------------------------------------------------------
+
+describe("the fixture identity handoff is a neutral file under the runtime data directory", () => {
+  it("is named for what it holds, beside the password file", () => {
+    expect(DEV_FIXTURE_IDENTITY_FILE_RELATIVE).toBe(path.join("data", "dev-fixture-account", "identity.json"));
+    expect(path.dirname(DEV_FIXTURE_IDENTITY_FILE_RELATIVE)).toBe(path.dirname(DEV_FIXTURE_PASSWORD_FILE_RELATIVE));
+    expect(devFixtureIdentityFilePath("/instance")).toBe(path.join("/instance", DEV_FIXTURE_IDENTITY_FILE_RELATIVE));
+  });
+
+  it("is never committed and never enters the image", () => {
+    expect(String(DEV_FIXTURE_IDENTITY_FILE_RELATIVE).split(path.sep)[0]).toBe("data");
+    expect(readSource(path.join(REPO_ROOT, ".gitignore"))).toMatch(/^\/data\/$/m);
+    const dockerignore = readSource(path.join(REPO_ROOT, ".dockerignore"));
+    expect(dockerignore).toMatch(/^data$/m);
+    expect(dockerignore).not.toMatch(/^!\/?data\b/m);
+  });
+
+  it("is the file the end-to-end harness reads, through one definition", () => {
+    const globalSetup = stripComments(readSource(GLOBAL_SETUP_PATH));
+    const helpers = stripComments(readSource(HELPERS_PATH));
+    expect(helpers).toMatch(/readFileSync\(DEV_ACTOR_FILE, "utf8"\)/);
+    expect(globalSetup).toContain('path.join(__dirname, "..", "..", "..", "data", "dev-fixture-account")');
+    expect(globalSetup).toContain('DEV_ACTOR_FILE = path.join(DEV_FIXTURE_ACCOUNT_DIR, "identity.json")');
+  });
+
+  it("is the only name of the handoff in the tree", () => {
+    // Spelled in two halves, so that this file is not itself a match.
+    const retiredName = ["dev", "actor.json"].join("-");
+    const found = spawnSync("git", ["grep", "-l", "-F", retiredName], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    expect(found.stdout.split("\n").filter(Boolean)).toEqual([]);
+    // `git grep` answers 1 for "no match"; anything else means it did not search.
+    expect(found.status).toBe(1);
   });
 });
