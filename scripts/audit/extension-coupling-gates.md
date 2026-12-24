@@ -1128,7 +1128,11 @@ Both floors only shrink, with the mechanics of the sibling gates:
 - the base guards (`APPLICATION_BORDER_BASE`, `CONNECTOR_ARTIFACT_ROAD_BASE`)
   fail closed on a flag-like or unresolvable reference and refuse a committed
   floor that grew against the base (no constraint when the base holds no
-  floor);
+  floor); when the base moved after the change branched off and the change does
+  not touch the floor file, the floor is compared with the merge base, so the
+  base's own shrink is not reported as this change's growth ("A base that
+  moved" below, `floorComparisonBase` in `lib/floor-base-guard.mjs`; the
+  host display floor gate follows the same rule, its step kinds included);
 - growth is refused by the plain run, by `--write-baseline` and by the base
   guard: a new key (also at count 0) or a raised count fails, and no growth is
   admitted for any reason;

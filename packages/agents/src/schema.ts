@@ -1476,8 +1476,10 @@ export const agentRunHitlPrompts = cinatraSchema.table("agent_run_hitl_prompts",
 }));
 
 // ---------------------------------------------------------------------------
-// agent_run_test_sends — durable per-action idempotency + crash ledger for the
-// run-scoped test-delivery send primitive (#1625, DESIGN-V3 contract (4)).
+// agent_run_test_sends — durable per-action idempotency + crash ledger of the
+// former run-scoped test-delivery send primitive (#1625, DESIGN-V3 contract (4)).
+// The primitive is gone (cinatra#4513): nothing reads or writes the table, which
+// stays, with its rows, until a migration drops it.
 //
 // One row per gate-submission send action. The dedupe identity is
 // (run_id, submission_id) where submission_id is the trusted per-resume WayFlow
