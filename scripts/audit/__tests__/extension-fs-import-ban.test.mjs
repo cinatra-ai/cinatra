@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -17,7 +17,7 @@ import {
   FLOOR_FILE,
   checkFloorAgainstBase,
 } from "../extension-fs-import-ban.mjs";
-import { HOST_PROVIDED_PEERS } from "../../extensions/build-server-entry.mjs";
+import { buildServerEntryPack, HOST_PROVIDED_PEERS } from "../../extensions/build-server-entry.mjs";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import {
@@ -237,8 +237,54 @@ describe("the cinatra/dev/ folder of an extension (fixture tree)", () => {
   it("a bundle that fails is a finding with the extension's name and the bundler's first error", async () => {
     await put("src/register.ts", 'import "./missing";\n');
     expect(await bundled()).toEqual([`${name} does not bundle: src/register.ts:1: Could not resolve "./missing"`]);
-    await manifest({ cinatra: { serverEntry: "./src/none.ts" } });
-    expect(await bundled()).toEqual([expect.stringContaining(`${name} does not bundle: Could not resolve`)]);
+  });
+
+  // Each path goes through the real pack builder and through the gate.
+  const viaExports = (target) => ["./register", { "./register": target }];
+  it.each([
+    ["the exact file", true, "./src/register.ts"],
+    ["the exact file without ./", true, "src/register.ts"],
+    ["an exports key", true, ...viaExports("./src/register.ts")],
+    ["an exports key with one level of conditions", true, ...viaExports({ types: "./x.d.ts", import: "./src/register.ts" })],
+    ["a built file", true, "./built.mjs"],
+    ["a link to a file of the package", true, "./src/link.ts"],
+    ["a link to a file outside the package", true, "./src/outside.ts"],
+    ["an empty string, which declares no entry", true, ""],
+    ["a value that is no string, which declares no entry", true, 7],
+    ["a name without its file extension", false, "./src/register"],
+    ["a name without its file extension, through exports", false, ...viaExports("./src/register")],
+    ["a .js name for a .ts file", false, "./src/register.js"],
+    ["a file that is not there", false, "./src/none.ts"],
+    ["a link to nothing", false, "./src/broken.ts"],
+    ["a folder with an index file", false, "./src"],
+    ["a folder whose name looks like a code file", false, "./folder.ts"],
+    ["a slash at the end", false, "./src/register.ts/"],
+    ["a file without any extension", false, "./plain"],
+    ["a .jsx file", false, "./src/view.jsx"],
+    ["a .json file", false, "./data.json"],
+    ["a path out of the package and back", false, "./src/../src/register.ts"],
+    ["a path out of the package", false, "../other.ts"],
+    ["an absolute path", false, "/src/register.ts"],
+    ["two slashes after the dot", false, ".//src/register.ts"],
+    ["an exports target without ./", false, ...viaExports("src/register.ts")],
+    ["an exports target in a list", false, ...viaExports(["./src/register.ts"])],
+    ["an exports target two conditions deep", false, ...viaExports({ node: { import: "./src/register.ts" } })],
+    ["an exports target that is null", false, ...viaExports(null)],
+  ])("the gate takes a server entry path exactly when the pack builder does: %s", async (_, taken, serverEntry, exports) => {
+    const code = "export const register = () => {};\n";
+    for (const file of ["src/register.ts", "src/index.ts", "src/view.jsx", "built.mjs", "plain", "../other.ts"]) await put(file, code);
+    await put("folder.ts/index.ts", code);
+    await put("data.json", "{}");
+    await symlink("register.ts", path.join(dir, "src", "link.ts"));
+    await symlink("../../other.ts", path.join(dir, "src", "outside.ts"));
+    await symlink("nowhere.ts", path.join(dir, "src", "broken.ts"));
+    await manifest({ cinatra: { serverEntry }, exports });
+
+    const built = buildServerEntryPack({ packageDir: dir, outDir: path.join(root, "pack") });
+    if (taken) await expect(built).resolves.toBeDefined();
+    else await expect(built).rejects.toThrow(`cinatra.serverEntry "${serverEntry}"`);
+    const refused = [expect.stringContaining(`${name} does not bundle: the pack builder refuses cinatra.serverEntry "${serverEntry}"`)];
+    expect(await bundled()).toEqual(taken ? [] : refused);
   });
 
   it("the bundle shares its options with the pack builder", () => {

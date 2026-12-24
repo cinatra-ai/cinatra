@@ -70,12 +70,14 @@
 // each extension it bundles, in memory, the declared `cinatra.serverEntry` and
 // every existing code file named in `exports` and `main`, with all packages
 // external, and reads the list of files the bundler took in. A file of a
-// `cinatra/dev/` folder in that list is a finding; so is a bundle that fails. No
-// baseline or allowlist entry tolerates either.
+// `cinatra/dev/` folder in that list is a finding; so is a bundle that fails, and
+// so is a declared server entry whose path the pack builder refuses. No baseline
+// or allowlist entry tolerates any of them.
 // STATED LIMITS: a file that no such entry reaches, a wholly computed import
 // name, a `new URL(…)` file reference, an import through another package's name
 // (external, so not followed), an `exports` pattern (`"./*"`), which names no
-// single file, and an `exports` or `main` target that is not in the checkout (a
+// single file, a `main` that Node completes (a folder, or a name without its file
+// extension), and an `exports` or `main` target that is not in the checkout (a
 // build output), which has nothing to read.
 // NEXT STAGE: `require.resolve()`; and the text scan for node:fs above also
 // matches a call such as `Buffer.from("fs")`.
@@ -104,7 +106,11 @@ import { readFileSync, writeFileSync, readdirSync, existsSync, realpathSync, sta
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { HOST_PROVIDED_PEERS, resolveDeclaredServerEntry } from "../extensions/build-server-entry.mjs";
+import {
+  classifyServerEntryArtifact,
+  HOST_PROVIDED_PEERS,
+  resolveDeclaredServerEntry,
+} from "../extensions/build-server-entry.mjs";
 import { stripComments } from "../extensions/inventory.mjs";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
 import { compareFloorWithBase, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
@@ -245,21 +251,36 @@ function stringsIn(value) {
   return value && typeof value === "object" ? Object.values(value).flatMap(stringsIn) : [];
 }
 
+const isFile = (path) => existsSync(path) && statSync(path).isFile();
+
+/** The declared server entry, by the path rules of the pack builder
+ *  (buildServerEntryPack): it must be one exact file, which esbuild alone would
+ *  not ask, since it completes a missing file extension. The builder's exported
+ *  functions answer what they can; its two other rules are repeated here, and a
+ *  test compares the answers with the builder's own for every form of path. */
+function declaredServerEntry(dir, pkg) {
+  const declared = pkg.cinatra?.serverEntry;
+  if (typeof declared !== "string" || !declared) return [];
+  const refuse = (why) => {
+    throw new Error(`the pack builder refuses cinatra.serverEntry "${declared}": ${why}`);
+  };
+  const { rel } = resolveDeclaredServerEntry(pkg.exports, declared);
+  if (!rel) refuse("its exports target has no supported form");
+  const inside = rel.replace(/^\.\//, "");
+  if (inside.startsWith("/") || inside.split("/").includes("..")) refuse(`"${rel}" leaves the package`);
+  if (!isFile(join(dir, inside))) refuse(`"${rel}" is no file of the package`);
+  if (classifyServerEntryArtifact(rel) === "unresolved") refuse(`"${rel}" is no code file`);
+  return [join(dir, inside)];
+}
+
 /** The files the host can load from an extension: its declared server entry, and
  *  every existing code file named in `exports` and `main`. A target that is not
- *  there is a build output the checkout does not have; there is nothing to read.
- *  The server entry has no such exception: the pack builder refuses it too. */
+ *  there is a build output the checkout does not have; there is nothing to read,
+ *  and the pack builder has no rule for it. */
 function bundleEntries(dir, pkg) {
-  const isCodeFile = (path) =>
-    SOURCE_EXTENSIONS.has(extname(path)) && !/\.d\.[mc]?ts$/.test(path) && existsSync(path) && statSync(path).isFile();
-  const entries = stringsIn([pkg.exports, pkg.main]).map((target) => resolve(dir, target)).filter(isCodeFile);
-  const declared = pkg.cinatra?.serverEntry;
-  if (typeof declared === "string") {
-    const { rel } = resolveDeclaredServerEntry(pkg.exports, declared);
-    if (!rel) throw new Error(`cinatra.serverEntry "${declared}" has an exports target the pack builder refuses`);
-    entries.push(resolve(dir, rel));
-  }
-  return [...new Set(entries)];
+  const isCodeFile = (path) => SOURCE_EXTENSIONS.has(extname(path)) && !/\.d\.[mc]?ts$/.test(path) && isFile(path);
+  const named = stringsIn([pkg.exports, pkg.main]).map((target) => resolve(dir, target));
+  return [...new Set([...named.filter(isCodeFile), ...declaredServerEntry(dir, pkg)])];
 }
 
 /**
