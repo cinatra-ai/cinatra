@@ -198,6 +198,7 @@ describe("discovery reads each store manifest's own cinatra.llmProvider", () => 
 });
 
 describe("the runtime-store loader hands the block to the host context", () => {
+  // red-first-expect: (not a first-party host-build extension) may not register the host-internal system capability
   it("a provider connector installed at run time is recorded from its store manifest, not its bundled block", async () => {
     const s = await store();
     await loadAndRegister();
