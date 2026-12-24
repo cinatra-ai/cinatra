@@ -297,8 +297,8 @@ describe("the WordPress publish pack reads the revision the review approved", ()
 // When nothing is published, the publish step answers its failure envelope: the
 // three address members are empty strings. The write_address leaf renders the
 // patch only when each member is present and non-empty, so for that envelope it
-// renders `{}` (its else branch, recorded by the flow test in the publishing
-// agent repository).
+// renders `{}` (its else branch, pinned in
+// packages/agents/src/__tests__/blog-wordpress-publish-agent-validates.test.ts).
 // That text, sent through the real route to the REAL objects_update handler,
 // writes nothing: no store upsert, so no new version, no history and no outbox
 // row, and no change-set to undo.
