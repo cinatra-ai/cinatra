@@ -32,11 +32,10 @@ const REVIEWED: ReviewedArtifact[] = [
 describe("review.artifacts beside the answer a flow reads today (#6846)", () => {
   // red-first-expect: withReviewedArtifacts) is not a function
   it("adds one part and changes no field that was there", () => {
-    const before = answerFor(target("mail-1", "rev-1"), "Good");
-    const after = JSON.parse(withReviewedArtifacts(before, REVIEWED)) as { review: Record<string, unknown> };
-    const { artifacts, ...review } = after.review;
-    expect(artifacts).toEqual(REVIEWED);
-    expect(JSON.stringify({ ...after, review })).toBe(before);
+    // The whole text, byte for byte: the stored one with the part at the end of `review`.
+    const before = answerFor(target("mail-1", "rev-1"), "Zo\u00eb: \"fine\"\n<b> \\ \u2028 \ud83d\ude42 }}");
+    expect(before.endsWith("}}")).toBe(true);
+    expect(withReviewedArtifacts(before, REVIEWED)).toBe(`${before.slice(0, -2)},"artifacts":${JSON.stringify(REVIEWED)}}}`);
   });
 
   // red-first-expect: withReviewedArtifacts) is not a function

@@ -258,19 +258,22 @@ function resumesOf(p: Pipeline) {
     .filter((req) => req.message.contextId === p.contextId);
 }
 
-/** The stored answer in a sent text: the text without the one part the delivery adds
- * (cinatra#6846). Everything else is compared byte for byte. */
-function storedAnswerIn(text: string): string {
-  const { review: { artifacts, ...review }, ...rest } = JSON.parse(text) as { review: { artifacts: unknown } };
-  expect(Array.isArray(artifacts)).toBe(true);
-  return JSON.stringify({ ...rest, review });
+/** The exact text the delivery sends for the stored answer `text`: its bytes, with the
+ * one part cinatra#6846 adds at the end of `review`, read from the store and not from
+ * the sent text. */
+async function wireTextOf(p: Pipeline, text: string): Promise<string> {
+  const { readReviewedArtifacts } = await import("../declared-review-decisions");
+  const artifacts = await readReviewedArtifacts({ runId: p.runId, reviewTaskId: p.step });
+  expect(artifacts.length).toBeGreaterThan(0);
+  expect(text.endsWith("}}")).toBe(true);
+  return `${text.slice(0, -2)},"artifacts":${JSON.stringify(artifacts)}}}`;
 }
 
 /** The run goes on: exactly one resume into the run's context, carrying `text`. */
-function expectResumedWith(p: Pipeline, text: string) {
+async function expectResumedWith(p: Pipeline, text: string) {
   const sent = resumesOf(p);
   expect(sent).toHaveLength(1);
-  expect(storedAnswerIn(sent[0].message.parts[0].text)).toBe(text);
+  expect(sent[0].message.parts[0].text).toBe(await wireTextOf(p, text));
   const handled = handleWayflowTaskStateSpy.mock.calls.filter((c) => (c[0] as { runId: string }).runId === p.runId);
   expect(handled).toHaveLength(1);
   // cinatra#3745: the delivery claims the run (pending_approval -> running) before it
@@ -691,7 +694,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 1: the upgrade re-arms the newe
     advanceRunsOnResume();
     const summary = await sweep();
     expect(summary.failed).toBe(0);
-    expectResumedWith(p, pictureText);
+    await expectResumedWith(p, pictureText);
     const row = await fullIntentOf(pictureGateId);
     expect(row).toMatchObject({ status: "done", attempts: 26, max_attempts: 45, dead_lettered_at: null });
     // A user reads this text in the Last error cell of the stuck releases card: plain words, no issue reference.
@@ -705,7 +708,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 1: the upgrade re-arms the newe
     await upgradeNow();
     await sweep(); // the handler's stand-in pauses the run again on the same base task id
     expect(resumesOf(p)).toHaveLength(1);
-    expect(storedAnswerIn(resumesOf(p)[0].message.parts[0].text)).toBe(pictureText);
+    expect(resumesOf(p)[0].message.parts[0].text).toBe(await wireTextOf(p, pictureText));
     expect(await runStatus(p.runId)).toBe("pending_approval");
     expect(await recoverFor(p.runId)).toEqual([]);
     await pool(
@@ -735,7 +738,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 1: the upgrade re-arms the newe
     advanceRunsOnResume();
     const summary = await sweep();
     expect(summary.failed).toBe(0);
-    expectResumedWith(p, pictureText);
+    await expectResumedWith(p, pictureText);
     expect(await fullIntentOf(pictureGateId)).toMatchObject({ status: "done", attempts: 21, max_attempts: 40 });
   });
 
@@ -746,7 +749,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 1: the upgrade re-arms the newe
     await upgradeNow();
     advanceRunsOnResume();
     await sweep();
-    expectResumedWith(p, pictureText);
+    await expectResumedWith(p, pictureText);
     expect(await fullIntentOf(pictureGateId)).toMatchObject({ status: "done", dead_lettered_at: null, max_attempts: 45 });
   });
 
@@ -768,7 +771,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 1: the upgrade re-arms the newe
     expect(await markerOf(p.runId)).toEqual([{ base_review_task_id: p.step, road: "rearm", gate_id: pictureGateId }]);
     advanceRunsOnResume();
     expect((await sweep()).failed).toBe(0);
-    expectResumedWith(p, pictureText);
+    await expectResumedWith(p, pictureText);
   });
 
   it("TWO PASSES AT ONCE: two passes that both read the pause as a candidate wait for the run row; one re-arms the row and writes the marker, the other then reads the marker (already-recovered)", async () => {
@@ -1057,7 +1060,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 2: an old writer's attempt on t
     advanceRunsOnResume();
     const summary = await sweep();
     expect(summary.failed).toBe(0);
-    expectResumedWith(p, postText);
+    await expectResumedWith(p, postText);
     expect(await recoverFor(p.runId)).toEqual([]);
   });
 
@@ -1068,7 +1071,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 2: an old writer's attempt on t
     await upgradeNow();
     await sweep(); // the handler's stand-in pauses the run again on the same base task id
     expect(resumesOf(p)).toHaveLength(1);
-    expect(storedAnswerIn(resumesOf(p)[0].message.parts[0].text)).toBe(postText);
+    expect(resumesOf(p)[0].message.parts[0].text).toBe(await wireTextOf(p, postText));
     const intentsAfter = await intentsOfRun(p.runId);
     expect(await recoverFor(p.runId)).toEqual([]);
     await sweep();
@@ -1102,7 +1105,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 2: an old writer's attempt on t
     await expectCarrier(reopen, p.leg2, postText);
     advanceRunsOnResume();
     await sweep();
-    expectResumedWith(p, postText);
+    await expectResumedWith(p, postText);
     expect(await markerOf(p.runId)).toEqual([]);
   });
 
@@ -1182,7 +1185,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 2: an old writer's attempt on t
     await upgradeNow();
     advanceRunsOnResume();
     expect((await sweep()).failed).toBe(0);
-    expectResumedWith(p, postText);
+    await expectResumedWith(p, postText);
     expect(await fullIntentOf(postGateId)).toMatchObject({ status: "done", attempts: 26, max_attempts: 45, dead_lettered_at: null });
     // The dead-letter pass took the row first: the re-arm keeps the error it wrote.
     expect((await fullIntentOf(postGateId))!.last_error).toBe(
@@ -1206,7 +1209,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 2: an old writer's attempt on t
     expect(await markerOf(p.runId)).toEqual([{ base_review_task_id: p.step, road: "carry", gate_id: reopen }]);
     advanceRunsOnResume();
     expect((await sweep()).failed).toBe(0);
-    expectResumedWith(p, postText);
+    await expectResumedWith(p, postText);
   });
 
   it("A DECISION SENT AFTER THE OLD WRITER'S ATTEMPT IS NEVER CARRIED: the post was continued after the old writer's escalated attempt on the named reopen gate closed the picture's lineage; the worker sent it and the run paused again on the same base task id; its row was marked done after every leg was resolved, so nothing proves it was set aside: the pause is listed for ops (maybe-delivered) and nothing is written", async () => {
@@ -1224,7 +1227,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 2: an old writer's attempt on t
     // it (the handler's stand-in pauses the run again on the same base task id).
     expect((await sweep()).failed).toBe(0);
     expect(resumesOf(p)).toHaveLength(1);
-    expect(storedAnswerIn(resumesOf(p)[0].message.parts[0].text)).toBe(postText);
+    expect(resumesOf(p)[0].message.parts[0].text).toBe(await wireTextOf(p, postText));
     expect((await fullIntentOf(await gateIdOf(p.runId, p.step)))?.status).toBe("done");
     expect(await intentOf(reopen)).toBeUndefined();
     const before = await intentsOfRun(p.runId);
@@ -1544,7 +1547,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — what the recovery leaves alone, and w
     await expectCarrier(reopen, p.leg2, postText);
     advanceRunsOnResume();
     expect((await sweep()).failed).toBe(0);
-    expectResumedWith(p, postText);
+    await expectResumedWith(p, postText);
     expect(await markerOf(p.runId)).toEqual([]);
   });
 
@@ -1568,7 +1571,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — what the recovery leaves alone, and w
     const postText = await approve(p.runId, p.step);
     await sweep(); // the handler's stand-in pauses the run again on the same base task id
     expect(resumesOf(p)).toHaveLength(1);
-    expect(storedAnswerIn(resumesOf(p)[0].message.parts[0].text)).toBe(postText);
+    expect(resumesOf(p)[0].message.parts[0].text).toBe(await wireTextOf(p, postText));
     expect(await intentOf(pictureGateId)).toBeUndefined();
     const before = await intentsOfRun(p.runId);
     expect(before.every((i) => i.status === "done")).toBe(true);

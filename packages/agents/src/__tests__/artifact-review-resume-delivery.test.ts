@@ -133,12 +133,8 @@ vi.mock("../lifecycle-repair-store", () => repairStoreMock);
 // proof: review-decision-per-artifact-6846.integration.test.ts.
 const REVIEWED = vi.hoisted(() => [{ artifactId: "post", representationRevisionId: "r1", decision: "approved", comment: null }]);
 vi.mock("../declared-review-decisions", () => ({ readReviewedArtifacts: vi.fn(async () => REVIEWED) }));
-/** The stored answer in a sent text: the text without the one part the delivery adds. */
-function storedAnswerIn(text: string): string {
-  const { review: { artifacts, ...review }, ...rest } = JSON.parse(text) as { review: { artifacts: unknown } };
-  expect(artifacts).toEqual(REVIEWED);
-  return JSON.stringify({ ...rest, review });
-}
+/** The exact text the delivery sends for a stored answer: its bytes, with the one added part at the end of `review`. */
+const wireTextOf = (stored: string) => stored.replace(/\}\}$/, () => `,"artifacts":${JSON.stringify(REVIEWED)}}}`);
 // cinatra#4476 — the upgrade recovery the sweep runs before its claim. Real-store
 // proofs: resume-upgrade-recovery-4476.integration.test.ts.
 const recoveryMock = vi.hoisted(() => ({
@@ -343,7 +339,7 @@ describe("cinatra#1796 — artifact-review resume-delivery worker", () => {
     expect(outcome).toBe("delivered");
     expect(storeMock.readAgentRunByTaskId).toHaveBeenCalledWith("task-1");
     const sent = sendTaskSpy.mock.calls[0]![0] as { message: { parts: Array<{ text: string }> } };
-    expect(storedAnswerIn(sent.message.parts[0]!.text)).toBe(responseText);
+    expect(sent.message.parts[0]!.text).toBe(wireTextOf(responseText));
   });
 
   it("keeps the original pause parked while another artifact leg is pending", async () => {
@@ -1538,7 +1534,7 @@ describe("cinatra#4312 — Regenerate on a declared picture leg keeps the pause 
     expect(sendTaskSpy).toHaveBeenCalledTimes(1);
     const sent = sendTaskSpy.mock.calls[0]![0] as { message: { contextId: string; parts: Array<{ text: string }> } };
     expect(sent.message.contextId).toBe("ctx-1");
-    expect(storedAnswerIn(sent.message.parts[0]!.text)).toBe(responseText);
+    expect(sent.message.parts[0]!.text).toBe(wireTextOf(responseText));
     expect(gateStoreMock.markResumeIntentDelivered).toHaveBeenCalledWith("gate-succ", "lease-abc");
   });
 
@@ -1581,7 +1577,7 @@ describe("cinatra#4312 — Regenerate on a declared picture leg keeps the pause 
     expect(storeMock.readAgentRunByTaskId).toHaveBeenCalledWith("task-1");
     expect(sendTaskSpy).toHaveBeenCalledTimes(1);
     const sent = sendTaskSpy.mock.calls[0]![0] as { message: { messageId: string; parts: Array<{ text: string }> } };
-    expect(storedAnswerIn(sent.message.parts[0]!.text)).toBe(responseText);
+    expect(sent.message.parts[0]!.text).toBe(wireTextOf(responseText));
     expect(sent.message.messageId).toBe("artifact-review-resume-gate-succ");
     expect(gateStoreMock.markResumeIntentDelivered).toHaveBeenCalledWith("gate-succ", "lease-abc");
   });

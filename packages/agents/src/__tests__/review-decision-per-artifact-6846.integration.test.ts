@@ -160,10 +160,10 @@ async function continueWith(runId: string, reviewTaskId: string, pin: Pin, note:
 }
 
 /** A person's typed words on the second mail, through the real change request road. */
-async function typeOnSecond(p: Paused, words: string) {
+async function typeOnSecond(p: Paused, words: string, prompt?: string) {
   const cr = await crStore.recordReviewSurfaceChangesRequested({
     runId: p.runId, reviewTaskId: p.second.task, baseTarget: p.second.pin,
-    currentBaseRevisionId: p.second.pin.representationRevisionId, feedback: words, decidedBy: PERSON,
+    currentBaseRevisionId: p.second.pin.representationRevisionId, feedback: words, decidedBy: PERSON, ...(prompt ? { prompt } : {}),
   });
   if (!cr.ok) throw new Error(`change request refused: ${cr.code}`);
   return cr;
@@ -187,15 +187,18 @@ async function remakeSecond(p: Paused, repairId: string): Promise<{ task: string
 
 const sweep = () => resumeDelivery.sweepArtifactReviewResumeIntents({ limit: 50 });
 
-/** The one answer the paused flow received. */
-function answerOf(p: Paused): string {
+/** The one answer the paused flow received: byte for byte the stored answer of the
+ * decision that was sent, with `artifacts` added at the end of `review`. */
+async function expectAnswer(p: Paused, artifacts: unknown[]): Promise<string> {
   const sent = sendTaskSpy.mock.calls
-    .map((c) => c[0] as { message: { contextId: string; parts: { text: string }[] } })
+    .map((c) => c[0] as { message: { contextId: string; messageId: string; parts: { text: string }[] } })
     .filter((req) => req.message.contextId === p.contextId);
   expect(sent).toHaveLength(1);
+  const stored = (await gateStore.readResumeIntent(sent[0].message.messageId.replace("artifact-review-resume-", "")))!.responseText;
+  expect(stored.endsWith("}}")).toBe(true);
+  expect(sent[0].message.parts[0].text).toBe(`${stored.slice(0, -2)},"artifacts":${JSON.stringify(artifacts)}}}`);
   return sent[0].message.parts[0].text;
 }
-const reviewedIn = (answer: string) => (JSON.parse(answer) as { review: { artifacts?: unknown } }).review.artifacts;
 
 /** The made-up flow's extract step: hand on only what a person approved. */
 const handedOn = (answer: string): unknown => JSON.parse(execFileSync("jq", ["-c",
@@ -223,8 +226,7 @@ describe.skipIf(!HAS_DB)("cinatra#6846 — the flow receives the decision on eac
     await steps[1]();
     await sweep();
 
-    const answer = answerOf(p);
-    expect(reviewedIn(answer)).toEqual([
+    const answer = await expectAnswer(p, [
       { ...p.first.pin, decision: "approved", comment: "Fine as it is" },
       { ...p.second.pin, decision: "not_approved", comment: "Do not send this one" },
     ]);
@@ -246,11 +248,51 @@ describe.skipIf(!HAS_DB)("cinatra#6846 — the flow receives the decision on eac
     await steps[1]();
     await sweep();
 
-    const answer = answerOf(p);
-    expect(reviewedIn(answer)).toEqual([
+    const answer = await expectAnswer(p, [
       { ...p.first.pin, decision: "approved", comment: null },
       { ...again.pin, decision: "approved", comment: "Better" },
     ]);
     expect(handedOn(answer)).toEqual([p.first.pin, again.pin]);
+  });
+
+  it("a picture's prompt sent beside the note and no remake: the flow receives the note alone", async () => {
+    const p = await pausedOnTwo(false);
+    const { artifactId, representationRevisionId } = p.second.pin;
+    // The finalized ledger row that records the prompt the reviewed picture was made from.
+    await pool(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."artifact_materializations"
+         (id, org_id, run_id, output_id, node_id, path, extension, content_hash,
+          artifact_id, representation_revision_id, phase, verified_step_id, image_prompt)
+       VALUES ($1, $2, $3, 'draw', 'draw', 'materialize_tool', '@made-up/ledger', $4, $5, $4, 'finalized', 'draw', $6)`,
+      [`mat-${randomUUID()}`, ORG, p.runId, representationRevisionId, artifactId, "A harbour at dawn"],
+    );
+    await continueWith(p.runId, p.first.task, p.first.pin);
+    const cr = await typeOnSecond(p, "Do not send this one", "A harbour at night");
+    expect(cr).toMatchObject({ status: "escalated" });
+    // The request recorded both, so the answer has to tell them apart.
+    const [repair] = await repairStore.readRepairLineage((await gateStore.readReviewGate(p.runId, p.second.task))!.id);
+    expect(repair.findings.map((f) => f.message)).toEqual(["Do not send this one", "A harbour at night"]);
+    await sweep();
+
+    expect(await expectAnswer(p, [
+      { ...p.first.pin, decision: "approved", comment: null },
+      { ...p.second.pin, decision: "not_approved", comment: "Do not send this one" },
+    ])).not.toContain("harbour");
+  });
+
+  it("a gate whose stored answer is another review's: that review's note is not this artifact's", async () => {
+    const { readReviewedArtifacts } = await import("../declared-review-decisions");
+    const p = await pausedOnTwo(false);
+    await continueWith(p.runId, p.first.task, p.first.pin, "About the first");
+    await continueWith(p.runId, p.second.task, p.second.pin, "About the second");
+    const gateOf = async (task: string) => (await gateStore.readReviewGate(p.runId, task))!.id;
+    await pool(
+      `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_resume_outbox" SET response_text=$2 WHERE gate_id=$1`,
+      [await gateOf(p.second.task), (await gateStore.readResumeIntent(await gateOf(p.first.task)))!.responseText],
+    );
+    expect(await readReviewedArtifacts({ runId: p.runId, reviewTaskId: p.first.task })).toEqual([
+      { ...p.first.pin, decision: "approved", comment: "About the first" },
+      { ...p.second.pin, decision: "approved", comment: null },
+    ]);
   });
 });

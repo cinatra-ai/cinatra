@@ -14,6 +14,7 @@ import { eq } from "drizzle-orm";
 
 import { baseReviewTaskId } from "@/lib/artifacts/artifact-review-target";
 import type { ReviewedArtifact } from "@/lib/artifacts/artifact-review-rejection";
+import { readRegenerateNote } from "@/lib/lifecycle/lifecycle-policy";
 import { db } from "./db";
 import { artifactReviewGates } from "./schema";
 import { listReviewGatesForRun, readResumeIntent } from "./artifact-review-gate-store";
@@ -21,7 +22,7 @@ import { personApproved } from "./declared-review-pause";
 import { readRepairLineage } from "./lifecycle-repair-store";
 
 type SettledGate = {
-  id: string; status: string; disposition: string | null; fingerprint: string | null; resolvedBy: string | null;
+  id: string; reviewTaskId: string; status: string; disposition: string | null; fingerprint: string | null; resolvedBy: string | null;
 };
 type Target = { artifactId: string; representationRevisionId: string };
 
@@ -31,12 +32,18 @@ function legNumber(reviewTaskId: string): number {
   return base === reviewTaskId ? 1 : Number(reviewTaskId.slice(base.length + 1));
 }
 
-/** The note a person sent with the decision on `gateId`, from the answer that decision stored. */
-async function noteOfDecision(gateId: string): Promise<string | null> {
-  const intent = await readResumeIntent(gateId);
+/**
+ * The note a person sent with the decision on `gate`, from the answer that decision
+ * stored. A row on a gate can also carry the answer of ANOTHER review of the step (a
+ * carrier, `carryDeclaredReviewDecision`); that answer names the other review, and its
+ * note is never read as this one's.
+ */
+async function noteOfDecision(gate: SettledGate): Promise<string | null> {
+  const intent = await readResumeIntent(gate.id);
   if (!intent) return null;
   try {
-    const answer = JSON.parse(intent.responseText) as { review?: { comment?: unknown } } | null;
+    const answer = JSON.parse(intent.responseText) as { review?: { reviewTaskId?: unknown; comment?: unknown } } | null;
+    if (answer?.review?.reviewTaskId !== gate.reviewTaskId) return null;
     const comment = answer?.review?.comment;
     return typeof comment === "string" && comment.trim().length > 0 ? comment : null;
   } catch {
@@ -50,7 +57,7 @@ async function decidedOn(gate: SettledGate, target: Target): Promise<ReviewedArt
     artifactId: target.artifactId,
     representationRevisionId: target.representationRevisionId,
     decision: personApproved(gate) ? "approved" : "not_approved",
-    comment: await noteOfDecision(gate.id),
+    comment: await noteOfDecision(gate),
   };
 }
 
@@ -59,7 +66,9 @@ async function decidedOn(gate: SettledGate, target: Target): Promise<ReviewedArt
  * order the step named them. The caller has read the step as settled: every leg is
  * decided and no remake is open. A leg settled with a change request is read at the
  * end of its repair lineage: the revision a person continued with when the work was
- * made again, else the revision last reviewed, not approved, with the person's words.
+ * made again, else the revision last reviewed, not approved, with the person's note.
+ * Of the request's findings only the note is read (`readRegenerateNote`): a picture's
+ * prompt is recorded beside it for the step that makes the picture, not for the flow.
  */
 export async function readReviewedArtifacts(input: {
   runId: string; reviewTaskId: string;
@@ -79,20 +88,21 @@ export async function readReviewedArtifacts(input: {
     for (const target of leg.pinnedTargets) {
       if (target.artifactId !== last.baseArtifactId) {
         // A review from before one review per artifact: the request named another of its artifacts.
-        reviewed.push({ ...(await decidedOn(leg, target)), decision: "not_approved" });
+        reviewed.push({
+          artifactId: target.artifactId, representationRevisionId: target.representationRevisionId,
+          decision: "not_approved", comment: null,
+        });
       } else if (last.status === "repaired" && last.successorGateId) {
         const [successor] = await db.select().from(artifactReviewGates)
           .where(eq(artifactReviewGates.id, last.successorGateId)).limit(1);
         if (!successor) throw new Error(`successor review gate ${last.successorGateId} not found`);
         for (const remade of successor.pinnedTargets as Target[]) reviewed.push(await decidedOn(successor, remade));
       } else {
-        const words = last.findings.map((finding) => finding.message)
-          .filter((message) => typeof message === "string" && message.trim().length > 0);
         reviewed.push({
           artifactId: last.baseArtifactId,
           representationRevisionId: last.baseRepresentationRevisionId,
           decision: "not_approved",
-          comment: words.length > 0 ? words.join("\n") : null,
+          comment: readRegenerateNote(last.findings),
         });
       }
     }

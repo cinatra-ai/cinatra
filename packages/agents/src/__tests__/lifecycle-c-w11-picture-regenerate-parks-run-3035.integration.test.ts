@@ -266,19 +266,22 @@ function resumesOf(p: Pipeline) {
     .filter((req) => req.message.contextId === p.contextId);
 }
 
-/** The stored answer in a sent text: the text without the one part the delivery adds
- * (cinatra#6846). Everything else is compared byte for byte. */
-function storedAnswerIn(text: string): string {
-  const { review: { artifacts, ...review }, ...rest } = JSON.parse(text) as { review: { artifacts: unknown } };
-  expect(Array.isArray(artifacts)).toBe(true);
-  return JSON.stringify({ ...rest, review });
+/** The exact text the delivery sends for the stored answer `text`: its bytes, with the
+ * one part cinatra#6846 adds at the end of `review`, read from the store and not from
+ * the sent text. */
+async function wireTextOf(p: Pipeline, text: string): Promise<string> {
+  const { readReviewedArtifacts } = await import("../declared-review-decisions");
+  const artifacts = await readReviewedArtifacts({ runId: p.runId, reviewTaskId: p.step });
+  expect(artifacts.length).toBeGreaterThan(0);
+  expect(text.endsWith("}}")).toBe(true);
+  return `${text.slice(0, -2)},"artifacts":${JSON.stringify(artifacts)}}}`;
 }
 
 /** The run goes on: exactly one resume into the run's context, carrying `text`. */
-function expectResumedWith(p: Pipeline, text: string) {
+async function expectResumedWith(p: Pipeline, text: string) {
   const sent = resumesOf(p);
   expect(sent).toHaveLength(1);
-  expect(storedAnswerIn(sent[0].message.parts[0].text)).toBe(text);
+  expect(sent[0].message.parts[0].text).toBe(await wireTextOf(p, text));
   const handled = handleWayflowTaskStateSpy.mock.calls.filter((c) => (c[0] as { runId: string }).runId === p.runId);
   expect(handled).toHaveLength(1);
   // cinatra#3745: the delivery claims the run (pending_approval -> running) before it
@@ -358,7 +361,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — the run stays parked at the picture's
 
     const text = await approve(p.runId, successor.taskId);
     await resumeDelivery.sweepArtifactReviewResumeIntents({ limit: 50 });
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
     expect(await intentStatus(p.runId, successor.taskId)).toBe("done");
     expect(await pendingGates(p.runId)).toEqual([]);
   });
@@ -376,7 +379,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — the run stays parked at the picture's
 
     const text = await approve(p.runId, successor.taskId);
     await resumeDelivery.sweepArtifactReviewResumeIntents({ limit: 50 });
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
     expect(await intentStatus(p.runId, successor.taskId)).toBe("done");
   });
 
@@ -391,7 +394,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — the run stays parked at the picture's
     const successor = await pressed.answer();
     const text = await approve(p.runId, successor.taskId);
     await resumeDelivery.sweepArtifactReviewResumeIntents({ limit: 50 });
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
   });
 
   it("TWICE: Regenerate on the successor keeps the run parked at the next successor, which alone lets it go on", async () => {
@@ -405,7 +408,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — the run stays parked at the picture's
 
     const text = await approve(p.runId, second.taskId);
     await resumeDelivery.sweepArtifactReviewResumeIntents({ limit: 50 });
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
   });
 
   it("ESCALATED: Regenerate on #2 with a producer that cannot repair opens no successor, so the post's decision lets the run go on", async () => {
@@ -425,7 +428,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — the run stays parked at the picture's
 
     const text = await approve(p.runId, p.step);
     await resumeDelivery.sweepArtifactReviewResumeIntents({ limit: 50 });
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
     expect(await intentStatus(p.runId, p.step)).toBe("done");
   });
 });
@@ -514,7 +517,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — a lineage that closes with no success
     expect(await intentOf(post!.id)).toEqual(before);
 
     await sweep();
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
     expect(resumesOf(p)[0].message.messageId).toBe(`artifact-review-resume-${leg2!.id}`);
     expect(await intentStatusOf(leg2!.id)).toBe("done");
     expect(await intentOf(post!.id)).toEqual(before);
@@ -549,7 +552,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — a lineage that closes with no success
     expect(await intentOf(post!.id)).toEqual(before);
 
     await sweep();
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
   });
 
   it("ESCALATED LATER: the post is continued while the repair waits, then the dispatch drain escalates it (no human principal); the escalation inserts a carrier of the post's decision", async () => {
@@ -572,7 +575,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — a lineage that closes with no success
     expect(await intentOf(post!.id)).toEqual(before);
 
     await sweep();
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
   });
 });
 
@@ -609,7 +612,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — the carrier leaves a decision a worke
     expect(await gateStore.markResumeIntentDelivered(post!.id, held!.leaseToken!)).toBe(true);
 
     await sweep();
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
     expect(await intentStatusOf(pressed.settledGateId)).toBe("done");
   });
 });
@@ -637,7 +640,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — one new pending gate per Regenerate o
     await expectParked(p);
     const text = await approve(p.runId, successor.taskId);
     await sweep();
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
     expect(await pendingGates(p.runId)).toEqual([]);
   });
 });
@@ -796,7 +799,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — the roads that stay as they were, aga
     const text = await approve(p.runId, p.leg2);
     summary = await sweep();
     expect(summary.failed).toBe(0);
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
     expect(successorText).not.toBe(text);
   });
 
@@ -810,7 +813,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — the roads that stay as they were, aga
     const successorText = await approve(p.runId, successor.taskId);
     const summary = await sweep();
     expect(summary.failed).toBe(0);
-    expectResumedWith(p, successorText);
+    await expectResumedWith(p, successorText);
     expect(resumesOf(p)[0].message.messageId).toBe(`artifact-review-resume-${successor.gateId}`);
     expect(await intentStatus(p.runId, successor.taskId)).toBe("done");
     expect(await intentOf(pictureGateId)).toEqual(pictureBefore);
@@ -825,7 +828,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — the roads that stay as they were, aga
 
     const text = await approve(p.runId, p.step);
     await sweep();
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
   });
 });
 
@@ -945,7 +948,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — the carrier and a concurrent worker c
     expect(settled).toBe(false);
     await terminal.commit();
     await sweeping;
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
     expect(await intentStatusOf(post!.id)).toBe("done");
 
     await sweep();
@@ -967,7 +970,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — the carrier and a concurrent worker c
     await terminal.commit();
     await sweeping;
 
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
     const post = await gateStore.readReviewGate(p.runId, p.step);
     expect(await intentStatusOf(post!.id)).toBe("done");
     expect(await intentOf(pressed.settledGateId)).toBeUndefined();
@@ -999,7 +1002,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — the carrier and a concurrent worker c
     await expectCarrier(pressed.settledGateId, p.leg2, text);
 
     await sweep();
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
   });
 });
 
@@ -1458,7 +1461,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — the sweep's naming on a declared leg'
     advanceRunsOnResume();
     const summary = await sweep();
     expect(summary.failed).toBe(0);
-    expectResumedWith(p, postText);
+    await expectResumedWith(p, postText);
   });
 
   it("DISPATCH ESCALATION BEFORE THE NAMING (cinatra#4476): the drain escalates an old writer's requested attempt 2 on the unnamed gate; the close reads the lineage malformed and carries nothing; after the naming the lineage reads closed, the naming carries the post's decision on the reopen gate, and the next sweep resumes the run once", async () => {
@@ -1486,7 +1489,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — the sweep's naming on a declared leg'
     advanceRunsOnResume();
     const summary = await sweep();
     expect(summary.failed).toBe(0);
-    expectResumedWith(p, before!.response_text);
+    await expectResumedWith(p, before!.response_text);
   });
 });
 // ---------------------------------------------------------------------------
@@ -1590,7 +1593,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — a lineage on the post's own leg carri
     // 7. The worker resumes the run with the picture's decision; S's decision resumes nothing more.
     advanceRunsOnResume();
     await sweep();
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
     expect(await intentStatusOf(reopen)).toBe("done");
     await approve(p.runId, successor.taskId);
     await sweep();
@@ -1615,7 +1618,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — a lineage on the post's own leg carri
     expect(await intentOf(pictureGateId)).toEqual(pictureBefore);
 
     await sweep();
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
   });
 
   it("THE POST'S REPAIR ESCALATED BY THE DRAIN: the producer never answered, the picture's decision was set aside, and the escalation carries it on the post's leg; the run goes on", async () => {
@@ -1632,7 +1635,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — a lineage on the post's own leg carri
     expect(await intentOf(pictureGateId)).toEqual(pictureBefore);
 
     await sweep();
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
   });
 });
 
@@ -1685,7 +1688,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — plan (b): the carrier of a declared r
     expect(await intentOf(post!.id)).toEqual(setAside);
     await expectCarrier(open.settledGateId, p.leg2, text);
     await sweep();
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
     expect(await intentOf(post!.id)).toEqual(setAside);
   });
 
@@ -1720,7 +1723,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — plan (b): the carrier of a declared r
     await second.stale();
     await expectCarrier(second.pressed.settledGateId, third.leg, successorText);
     await sweep();
-    expectResumedWith(p, successorText);
+    await expectResumedWith(p, successorText);
   });
 
   it("b3 — TWO CARRIERS COMMIT TOGETHER: two pictures' lineages go stale in two sessions that commit together; each inserts its own carrier, and the run is never stranded. Taken one after the other the second finds the run advanced; delivered at the same time the pause claim lets one send and keeps the other for the sweep, at least once, as two legs decided at the same time do on main's road", async () => {
@@ -1791,7 +1794,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — plan (b): the carrier of a declared r
       if (carriedSequentially) {
         advanceRunsOnResume();
         await sweep();
-        expectResumedWith(p, text);
+        await expectResumedWith(p, text);
       } else {
         const rows = (await gateStore.claimPendingResumeIntents({ limit: 50, leaseMs: 300_000 }))
           .filter((c) => c.runId === p.runId);
@@ -1801,7 +1804,8 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — plan (b): the carrier of a declared r
         expect(resumesOf(p)).toHaveLength(count(first, "delivered"));
         await reclaimHeld(rows);
         expect(resumesOf(p)).toHaveLength(count(first, "delivered") + count(first, "retryable"));
-        expect(resumesOf(p).every((r) => storedAnswerIn(r.message.parts[0].text) === text)).toBe(true);
+        const wire = await wireTextOf(p, text);
+        expect(resumesOf(p).every((r) => r.message.parts[0].text === wire)).toBe(true);
       }
       expect(await intentStatusOf(a.pressed.settledGateId)).toBe("done");
       expect(await intentStatusOf(b.pressed.settledGateId)).toBe("done");
@@ -1848,7 +1852,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — plan (b): the carrier of a declared r
     await expectParked(p);
     const text = await approve(p.runId, p.step);
     await sweep();
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
   });
 
   // This case pins behaviour the carrier already has: the close carries nothing into a
@@ -1947,7 +1951,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — plan (b): the carrier of a declared r
     await b.stale();
     await expectCarrier(b.pressed.settledGateId, third.leg, text);
     expect(await resumeDelivery.deliverArtifactReviewResumeIntent(claimed[0])).toBe("delivered");
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
 
     const gatesBefore = (await gateStore.listReviewGatesForRun(p.runId)).length;
     await gateStore.emitDeclaredReviewGateFamily({ runId: p.runId, orgId: ORG, reviewTaskId: p.step, targets: [p.post, p.picture, third.pin] });
@@ -1959,7 +1963,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — plan (b): the carrier of a declared r
     expect(summary.failed).toBe(0);
     const sent = resumesOf(p);
     expect(sent).toHaveLength(2);
-    expect(storedAnswerIn(sent[1].message.parts[0].text)).toBe(text);
+    expect(sent[1].message.parts[0].text).toBe(await wireTextOf(p, text));
     expect(await intentStatusOf(b.pressed.settledGateId)).toBe("done");
   });
 
@@ -1998,7 +2002,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — plan (b): the carrier of a declared r
     await expectCarrier(pressed.settledGateId, p.leg2, text);
     const summary = await sweep();
     expect(summary.failed).toBe(0);
-    expectResumedWith(p, text);
+    await expectResumedWith(p, text);
   });
 });
 
