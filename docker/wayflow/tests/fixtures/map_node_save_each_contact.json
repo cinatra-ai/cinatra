@@ -5,6 +5,7 @@
   "name": "Example: save each contact",
   "description": "A made-up flow: a model step finds contacts, and a MapNode saves the pointer of each one with one objects_save call.",
   "metadata": {
+    "madeUpFlow": true,
     "cinatra": {
       "type": "flow",
       "packageName": "@example-org/example-agent",
