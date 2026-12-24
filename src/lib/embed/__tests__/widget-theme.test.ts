@@ -148,10 +148,13 @@ describe("the widget theme", () => {
       const roles = WIDGET_THEME_ROLES.map((role) => role.property);
       expect(namesOf(match![2])).toEqual(roles);
       expect(namesOf(match![3])).toEqual(roles);
-      // The light rule of format 2 is the rule of format 1, then the roles that format 2 added.
+      // The light rule of format 2 is the rule of format 1, then the roles that format 2 added. The one
+      // exception: format 2 composites the launcher edge over the page (the outline Button), format 1 over
+      // the card; with an opaque border (the neutral pack) the two are the same.
       const format1Rule = renderWidgetThemeCss(set, 1).split("\n")[1];
       const light2Rule = body.split("\n")[1];
-      expect(light2Rule.startsWith(format1Rule.slice(0, -1) + ";")).toBe(true);
+      const noEdge = (rule: string) => rule.replace(/--cinatra-widget-launcher-border:#[0-9a-f]{6}/, "");
+      expect(noEdge(light2Rule).startsWith(noEdge(format1Rule).slice(0, -1) + ";")).toBe(true);
     },
   );
 
@@ -166,16 +169,17 @@ describe("the widget theme", () => {
       "--cinatra-widget-hover-foreground": "#fafafa",
       "--cinatra-widget-frame": "#0a0a0a",
       "--cinatra-widget-launcher": "#171717",
-      "--cinatra-widget-launcher-border": "#2e2e2e",
+      "--cinatra-widget-launcher-border": "#232323",
       "--cinatra-widget-logo": "#fafafa",
       "--cinatra-widget-ring": "#8fb0cc",
       "--cinatra-widget-ring-halo": "#3b454d",
       "--cinatra-widget-edge": "#222222",
+      "--cinatra-widget-ring-halo-header": "#464f58",
     });
   });
 
   it("adds the halo of the focus ring and the panel edge in format 2 only", () => {
-    const added = ["--cinatra-widget-ring", "--cinatra-widget-ring-halo", "--cinatra-widget-edge"];
+    const added = ["--cinatra-widget-ring", "--cinatra-widget-ring-halo", "--cinatra-widget-edge", "--cinatra-widget-ring-halo-header"];
     const format2Only = WIDGET_THEME_ROLES.filter((role) => role.since === 2).map((role) => role.property);
     expect(format2Only).toEqual(added);
     for (const set of [null, emptyOperatorTheme("retro")]) {
@@ -193,6 +197,26 @@ describe("the widget theme", () => {
     expect(valuesOf(withLight("neutral", { "--ring": "#000000" }))["--cinatra-widget-ring-halo"]).toBe("#b2b2b2");
     // A translucent ring: its own alpha times 30%.
     expect(valuesOf(withLight("neutral", { "--ring": "rgba(0, 0, 0, 0.5)" }))["--cinatra-widget-ring-halo"]).toBe("#d9d9d9");
+  });
+
+  it("gives the launcher edge in format 2 as the border over the page, as the outline Button", () => {
+    // The dark border is white at 10%: over the dark background, not over the dark card.
+    expect(darkValuesOf(null)["--cinatra-widget-launcher-border"]).toBe("#232323");
+    expect(darkValuesOf(null)["--cinatra-widget-border"]).toBe("#2e2e2e");
+    expect(valuesOf(null)["--cinatra-widget-launcher-border"]).toBe("#e5e5e5");
+    // retro light: a translucent border, over the page in format 2, over the card in format 1 (unchanged).
+    expect(valuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-launcher-border"]).toBe("#d2d4d4");
+    expect(renderWidgetThemeCss(emptyOperatorTheme("retro"), 1)).toContain("--cinatra-widget-launcher-border:#d7d9d9");
+    expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-launcher-border"]).toBe("#1b1f2f");
+  });
+
+  it("gives the halo of the header close over the header ground", () => {
+    expect(valuesOf(null)["--cinatra-widget-ring-halo-header"]).toBe("#c0cad2");
+    expect(darkValuesOf(null)["--cinatra-widget-ring-halo-header"]).toBe("#464f58");
+    expect(valuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring-halo-header"]).toBe("#b3bac6");
+    expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring-halo-header"]).toBe("#586273");
+    // An override of the header ground moves it.
+    expect(valuesOf(withLight("neutral", { "--muted": "#000000" }))["--cinatra-widget-ring-halo-header"]).toBe("#141e26");
   });
 
   it("gives the panel edge as the foreground at 5% over the surface, as the Popover ring", () => {
@@ -222,6 +246,7 @@ describe("the widget theme", () => {
     expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring"]).toBe("#e2e8f0");
     const body = renderWidgetThemeCss(null, 2);
     expect(body).toContain(";--cinatra-widget-ring:#44657f;");
+    expect(body).toContain(";--cinatra-widget-ring-halo-header:#c0cad2}\n");
     expect(body).toContain(";--cinatra-widget-ring:#8fb0cc;");
   });
 
