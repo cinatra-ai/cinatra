@@ -28,6 +28,7 @@
  * Consumed by:
  *   - oas-runtime-invariants.test.ts (positive-case sweep)
  *   - agent-source-review-parity.test.ts (per-agent validateOasAgentJson)
+ *   - blog-*-agent-validates.test.ts (per-agent validateOasAgentJson)
  */
 import { expect } from "vitest";
 import type { ReviewFinding } from "../../validate-agent-json";
