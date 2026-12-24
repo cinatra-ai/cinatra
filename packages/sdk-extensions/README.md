@@ -296,6 +296,54 @@ Key properties, per the contract module:
   separate, host-owned, dev-only shape; changing it is a dev-DX concern, not an
   SDK ABI break.
 
+## `cinatra.devServices` — the connector's development services (NOT part of the ABI)
+
+A connector MAY declare `cinatra.devServices`: the package-relative path of one
+compose file (recommended `./dev-services/compose.yml`) that starts the demo copy
+of the outside system it talks to (cinatra#5374). The demo setup
+(`make setup-demo`) reads the field from the cloned connectors, checks the file
+and runs `docker compose up -d --wait` on it, so give each service that others
+wait for a `healthcheck`. `devSetup` then connects to the running service.
+
+The path is refused when it is not a string, is absolute, leaves the package or
+does not name a `.yml` or `.yaml` file ([`src/dev-services.ts`](src/dev-services.ts)).
+
+The compose file is checked against a fixed list of permitted keys
+([`scripts/dev-services.mjs`](../../scripts/dev-services.mjs)), after YAML merge
+keys are resolved. Any other key refuses the file by name:
+
+- top level: `name`, `services`, `volumes`, `networks`;
+- service: `image`, `build`, `pull_policy`, `container_name`, `command`,
+  `entrypoint`, `environment`, `env_file`, `volumes`, `ports`, `networks`,
+  `extra_hosts`, `depends_on`, `healthcheck`, `restart`, `profiles`;
+- build: `context`, `args`;
+- network: `driver`;
+- volume: none.
+
+Inside a service, `healthcheck` takes `test`, `interval`, `timeout` and
+`retries`, a dependency takes `condition`, a joined network takes `aliases`, and
+an env file takes `path` and `required`. The list has what the connectors' files
+use. It grows only by a reviewed change that also adds the rule for the value.
+
+The values:
+
+- `name:` is the compose project. Neither another connector nor the
+  application's own stack uses it. It and the names of volumes and networks have
+  lower case letters, digits and `-`; a network is not named `host`, `none`,
+  `bridge` or `default`;
+- a port is on the loopback interface: `"127.0.0.1:3999:80"`. The address is
+  written out, the port may be a variable;
+- a mount is `"<source>:/<target>"`, with or without `:ro`. The source is a
+  volume this file declares, or a path in the file's own folder, never the Docker
+  socket;
+- build contexts and env files come from that folder too. All these paths are
+  written without a variable, also not one with a safe default;
+- a service joins only networks this file declares, with the driver `bridge`;
+- `environment` and `args` are mappings that give every name a value.
+
+A refused file is named with its reasons and not started; the setup goes on.
+Development only: no loader, install or production deployment reads the field.
+
 ## `cinatra.envOverrides` — manifest-declared env-first settings/secrets keys
 
 An extension may declare `cinatra.envOverrides` (cinatra#982): a map from a

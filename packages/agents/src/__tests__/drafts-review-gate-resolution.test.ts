@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
-import { writeFileSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ComponentType } from "react";
@@ -42,8 +42,10 @@ import { GENERATED_FIELD_RENDERER_BINDINGS } from "@/lib/generated/agent-binding
 // renderer and the package declares no step screen, so the two pack ids of the
 // gate left the generated map. The compile-and-resolve lock below therefore runs
 // on a pack-served binding that is still bundled (the list curator's final list
-// review), with the same assertions; the second block pins that the two
-// retired ids resolve to nothing and that no pinned flow names them.
+// review), with the same assertions; the second block pins that no bundled
+// binding belongs to the two agents and that the two retired ids resolve to
+// nothing. What their flows name is not read here: a core test reads no pack
+// tree (cinatra#4853).
 // ---------------------------------------------------------------------------
 
 const PACK_WRAPPER_PREFIX = "ExtensionFieldRenderer(";
@@ -189,23 +191,10 @@ describe("#1959 drafts-review approval-gate resolution (compile → resolve)", (
   it.each([
     "@cinatra-ai/email-drafting-agent",
     "@cinatra-ai/email-follow-up-agent",
-  ])("cinatra#3828: %s ships no drafts-review gate, and its former pack id resolves to NOTHING", (packageName) => {
+  ])("cinatra#3828: %s has no bundled step screen, and its former pack id resolves to NOTHING", (packageName) => {
     const packId = `${packageName}:email-drafts-review`;
-    const dir = path.resolve(__dirname, "../../../../extensions", packageName.replace(/^@/, ""));
-    const pkg = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8")) as {
-      cinatra?: { fieldRenderers?: Array<{ id: string }> };
-    };
-    // The package declares no step screen with that id (nor any: the list is absent or empty).
-    expect((pkg.cinatra?.fieldRenderers ?? []).map((b) => b.id)).not.toContain(packId);
-    // No flow step of the pinned agent is a gate that names a renderer.
-    const oas = JSON.parse(readFileSync(path.join(dir, "cinatra/oas.json"), "utf8")) as {
-      $referenced_components: Record<string, { component_type?: string; metadata?: { cinatra?: { renderer?: unknown } } }>;
-    };
-    const naming = Object.keys(oas.$referenced_components).filter(
-      (id) => oas.$referenced_components[id].metadata?.cinatra?.renderer !== undefined,
-    );
-    expect(naming).toEqual([]);
-    expect(JSON.stringify(oas)).not.toContain("email-drafts-review");
+    // The generated map holds no step screen under the name of the agent.
+    expect(GENERATED_FIELD_RENDERER_BINDINGS.filter((b) => b.id.startsWith(`${packageName}:`))).toEqual([]);
     // The id is in no bundled binding, so it resolves to no renderer.
     expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.id === packId)).toBe(false);
     expect(resolveRenderer(packId)).toBeFalsy();

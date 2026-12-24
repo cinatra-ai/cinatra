@@ -46,7 +46,8 @@
     "vendor-short-name-includes-in-core",
     "vendor-short-name-call-in-core",
     "vendor-short-name-key-in-core",
-    "vendor-short-name-type-in-core"
+    "vendor-short-name-type-in-core",
+    "brand-icon-import-in-core"
   ],
   "entries": [
     {
@@ -596,23 +597,8 @@
     },
     {
       "rule": "pack-named-core-tool-table",
-      "key": "packages/agents/src/mcp/schemas.ts::email_outreach_initial_drafts_update",
-      "reason": "Core registers this draft-edit primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-named-core-tool-table",
       "key": "packages/agents/src/mcp/schemas.ts::email_outreach_recipients_update",
       "reason": "Core registers this recipient-set primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-named-core-tool-table",
-      "key": "packages/agents/src/mcp/schemas.ts::email_test_delivery_parse_action",
-      "reason": "Core registers this test-delivery primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-named-core-tool-table",
-      "key": "packages/agents/src/mcp/schemas.ts::email_test_delivery_run_send",
-      "reason": "Core registers this test-delivery primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
     },
     {
       "rule": "pack-named-core-tool-table",
@@ -621,23 +607,8 @@
     },
     {
       "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/answered-gate-provenance.ts::email_outreach_initial_drafts_update",
-      "reason": "A standing run-scoped persist primitive carrying one pack's name. Its write is bound to an answered gate and its scope is derived from the run, so the scope half of the rule already holds and the name is the debt. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/answered-gate-provenance.ts::email_outreach_recipients_update",
       "reason": "A standing run-scoped persist primitive carrying one pack's name. The removal it performs is bound to an answered gate and scoped by the run, so the name is the debt, not the authority. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_outreach_initial_drafts_update",
-      "reason": "The passthrough allowlist admits this standing draft-edit primitive under a pack-shaped name. Run, declaring package and actor come from the run-bound frame and never from the request body. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_outreach_initial_drafts_update (occurrence 2)",
-      "reason": "The same standing draft-edit primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
     },
     {
       "rule": "pack-named-passthrough",
@@ -648,26 +619,6 @@
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/route.ts::email_outreach_recipients_update (occurrence 2)",
       "reason": "The same standing recipient-set primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_test_delivery_parse_action",
-      "reason": "The passthrough allowlist admits this standing test-delivery primitive under a pack-shaped name. Run, declaring package and submission are derived from the run-bound frame, so only the name crosses. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_test_delivery_parse_action (occurrence 2)",
-      "reason": "The same standing test-delivery primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_test_delivery_run_send",
-      "reason": "The passthrough allowlist admits this standing test-delivery primitive under a pack-shaped name. Run, declaring package and submission are derived from the run-bound frame, so only the name crosses. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_test_delivery_run_send (occurrence 2)",
-      "reason": "The same standing test-delivery primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
     },
     {
       "rule": "pack-named-tool-name-set",
@@ -693,11 +644,6 @@
       "rule": "pack-named-tool-name-set",
       "key": "src/lib/authz/mcp-boundary.ts::email_outreach_system_process_due_follow_ups",
       "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
-    },
-    {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/authz/mcp-boundary.ts::email_test_delivery_run_send",
-      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Core registers it in the agents tool table. cinatra#4515 removes it."
     },
     {
       "rule": "pack-shaped-core-domain",
@@ -3569,11 +3515,6 @@
     },
     {
       "rule": "pack-type-id-in-core",
-      "key": "src/lib/test-delivery-send-port-impl.ts::@cinatra-ai/email:sent-email",
-      "reason": "standing debt: the test-delivery port names a pack-declared type id to record what it sent. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
       "key": "src/lib/trigger-email-send-use-cases.ts::@cinatra-ai/email:body",
       "reason": "standing debt: the send use cases name pack-declared type ids to read the objects they assemble. cinatra#4523 removes it."
     },
@@ -5784,11 +5725,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-name",
-      "key": "src/app/configuration/apps/apollo::route apollo carries apollo",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-name",
       "key": "src/app/configuration/apps/openai-skills::route openai-skills carries openai",
       "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
     },
@@ -5936,6 +5872,81 @@
       "rule": "vendor-short-name-type-in-core",
       "key": "packages/metric-contracts/src/events.ts::openai vs provider (identity type)",
       "reason": "A core usage event type fixes the provider the knowledge graph service bills against to one LLM provider's short name. cinatra#5372 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "packages/chat/src/chat-messages-view.tsx::SiAnthropic (@icons-pack/react-simple-icons)",
+      "reason": "The chat view imports an LLM provider's mark for the assistant avatar. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "packages/chat/src/chat-messages-view.tsx::SiGooglegemini (@icons-pack/react-simple-icons)",
+      "reason": "The chat view imports an LLM provider's mark for the assistant avatar. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "packages/connectors/src/connectors-client.tsx::SiDrupal (@icons-pack/react-simple-icons)",
+      "reason": "The connectors client imports the vendor's mark for a paired brand. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "packages/connectors/src/connectors-client.tsx::SiWordpress (@icons-pack/react-simple-icons)",
+      "reason": "The connectors client imports the vendor's mark for a paired brand. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::FaLinkedin (react-icons/fa6)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiAnthropic (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiDrupal (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGithub (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGmail (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGoogle (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGooglecalendar (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGooglegemini (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiPlane (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiWordpress (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiYoutube (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
     }
   ]
 }
