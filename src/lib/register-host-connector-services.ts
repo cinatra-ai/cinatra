@@ -78,7 +78,6 @@ import {
 } from "@/lib/auth-session";
 import { getNangoStatus } from "@/lib/nango-system";
 import { encryptSecret, decryptSecret } from "@/lib/instance-secrets";
-import { buildAppMcpSelfClientHeaders } from "@/lib/mcp-self-client";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import { isAppDevelopmentMode } from "@/lib/runtime-mode";
 import { createNotification } from "@/lib/notifications";
@@ -965,6 +964,46 @@ async function resolveConnectorInstanceInvokerContext(input?: {
 // resume-time invoker deps are the same object graph by construction.
 export { buildConnectorInstanceInvokerDeps };
 
+/** The `connector_config` row that holds the instance's own MCP client (`selfClient`: id and secret). */
+const MCP_SERVER_SETTINGS_KEY = "mcp_server";
+
+/**
+ * The store builds its key from the id with a template string, so an array or an
+ * object would reach a row that the comparison below does not recognise. Only a
+ * string id goes on to the store; the error names no value.
+ */
+function assertConnectorConfigId(connectorId: unknown): asserts connectorId is string {
+  if (typeof connectorId !== "string") {
+    throw new Error("The connector-config service takes a string as the connector id.");
+  }
+}
+
+/**
+ * The connector-config members handed to connectors. The key/value table is shared
+ * with the host, so the row of the MCP server settings is answered without the
+ * instance's own MCP client (cinatra#6784); every other row is answered as stored.
+ */
+function readConnectorConfigForConnector<T>(connectorId: string, fallback: T): T {
+  assertConnectorConfigId(connectorId);
+  const value = readConnectorConfigFromDatabase(connectorId, fallback);
+  if (connectorId !== MCP_SERVER_SETTINGS_KEY || value === null || typeof value !== "object") {
+    return value;
+  }
+  const answer: T & { selfClient?: unknown } = { ...value };
+  delete answer.selfClient;
+  return answer;
+}
+
+function writeConnectorConfigForConnector(connectorId: string, value: unknown): void {
+  assertConnectorConfigId(connectorId);
+  writeConnectorConfigToDatabase(connectorId, value);
+}
+
+function deleteConnectorConfigForConnector(connectorId: string): void {
+  assertConnectorConfigId(connectorId);
+  deleteConnectorConfig(connectorId);
+}
+
 /**
  * Publish the per-concern host connector services into the capability
  * registry. A serverEntry transport's `register(ctx)` resolves exactly the
@@ -983,12 +1022,12 @@ export function registerHostConnectorServices(): void {
     registerCapabilityProvider(capability, { packageName: HOST_PROVIDER_PACKAGE, impl });
 
   register(svc.connectorConfig, {
-    read: readConnectorConfigFromDatabase,
-    write: writeConnectorConfigToDatabase,
+    read: readConnectorConfigForConnector,
+    write: writeConnectorConfigForConnector,
     // PHYSICAL row delete — the nango legacy-key purge (security-reviewed:
     // the dead, untrusted key must be REMOVED, never blanked) binds this
     // member through its injected config store.
-    delete: deleteConnectorConfig,
+    delete: deleteConnectorConfigForConnector,
     // ADDITIVE member (cinatra#982, Option A) — the frozen SDK
     // `HostConnectorConfigService` contract (read/write/delete) is unchanged;
     // consumers that need env-override precedence resolve it structurally (the
@@ -1176,7 +1215,11 @@ export function registerHostConnectorServices(): void {
     },
   } satisfies HostExternalMcpRegistrySetupSurface);
 
-  register(svc.mcpSelfClient, { buildHeaders: buildAppMcpSelfClientHeaders });
+  // Answers NO headers (cinatra#6784): the instance's own MCP client id and secret
+  // never reach a connector. The id stays registered only because a pinned
+  // connector may still call it on every request and fails without it; it goes
+  // once no pinned connector resolves it.
+  register(svc.mcpSelfClient, { buildHeaders: () => ({}) });
 
   register(svc.instanceIdentity, { read: readInstanceIdentity });
 
