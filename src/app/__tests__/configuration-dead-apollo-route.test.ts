@@ -96,6 +96,12 @@ async function leadsToAPage(address: string): Promise<boolean> {
   return true;
 }
 
+// The path of an address: no query, no fragment, no slash at the end (a prefix
+// match on a subtree ends in one).
+function pathOf(address: string): string {
+  return address.split(/[?#]/)[0].replace(/\/$/, "");
+}
+
 function shellSource(): ts.SourceFile {
   const file = resolve(APP_DIR, "..", "components/app-shell.tsx");
   return ts.createSourceFile(
@@ -107,17 +113,17 @@ function shellSource(): ts.SourceFile {
   );
 }
 
-// Every connector address written as a string anywhere in the shell.
-function shellConnectorAddresses(): string[] {
+// The path of every connector address written as a string anywhere in a file.
+function connectorAddresses(source: ts.SourceFile): string[] {
   const found = new Set<string>();
   const walk = (node: ts.Node) => {
     if (ts.isStringLiteralLike(node)) {
-      const address = node.text.replace(/\/$/, "");
-      if (CONNECTOR_ADDRESS.test(address)) found.add(address);
+      const path = pathOf(node.text);
+      if (CONNECTOR_ADDRESS.test(path)) found.add(path);
     }
     ts.forEachChild(node, walk);
   };
-  walk(shellSource());
+  walk(source);
   return [...found];
 }
 
@@ -136,8 +142,7 @@ function titlePaths(): string[] {
   const seen = new Set<ts.Node>();
   const walk = (node: ts.Node) => {
     if (ts.isStringLiteralLike(node) && node.text.startsWith("/configuration/")) {
-      // A prefix match on a subtree ends in a slash.
-      paths.add(node.text.replace(/\/$/, ""));
+      paths.add(pathOf(node.text));
     }
     const constant = ts.isIdentifier(node) ? constants.get(node.text) : undefined;
     if (constant && !seen.has(constant)) {
@@ -147,7 +152,8 @@ function titlePaths(): string[] {
     ts.forEachChild(node, walk);
   };
   const list = constants.get("pageHeaders");
-  if (list) walk(list);
+  if (!list) throw new Error("the shell has no pageHeaders list");
+  walk(list);
   return [...paths];
 }
 
@@ -163,7 +169,6 @@ describe("configuration: the dead Apollo addresses stay removed", () => {
 
   it("gives a shell title to no connector address that leads to no page", async () => {
     const paths = titlePaths();
-    expect(paths.length).toBeGreaterThan(0);
     const unserved: string[] = [];
     for (const path of paths.filter((entry) => CONNECTOR_ADDRESS.test(entry))) {
       if (!(await leadsToAPage(path))) unserved.push(path);
@@ -187,12 +192,32 @@ describe("configuration: no address is kept for one connector", () => {
     expect(routeFolders("llm"), "a route folder names one connector").toEqual(["[apiSlug]"]);
   });
 
+  // `initial-setup` is a step of the setup wizard, not a connector.
+  const namesAConnector = (path: string) => !path.endsWith("/initial-setup");
+
   // red-first-expect: the shell names a connector address
   it("names no connector address in the shell", () => {
-    // `initial-setup` is a step of the setup wizard, not a connector.
-    expect(shellConnectorAddresses(), "the shell names a connector address").toEqual([
-      "/configuration/llm/initial-setup",
-    ]);
+    const named = connectorAddresses(shellSource()).filter(namesAConnector);
+    expect(named, "the shell names a connector address").toEqual([]);
+  });
+
+  it.each([
+    ["/configuration/apps/some-connector", ["/configuration/apps/some-connector"]],
+    ["/configuration/apps/some-connector/", ["/configuration/apps/some-connector"]],
+    ["/configuration/apps/some-connector?returnTo=/setup", ["/configuration/apps/some-connector"]],
+    ["/configuration/llm/some-connector#keys/first", ["/configuration/llm/some-connector"]],
+    ["/configuration/llm/initial-setup", []],
+    ["/configuration/apps/initial-setup?from=/setup", []],
+    ["/configuration/llm?modal=some-connector", []],
+  ])("reads the path of the address %s", (address, named) => {
+    const source = ts.createSourceFile(
+      "sample.tsx",
+      `const href = ${JSON.stringify(address)};`,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    expect(connectorAddresses(source).filter(namesAConnector)).toEqual(named);
   });
 
   // red-first-expect: Cannot find module
