@@ -2,7 +2,20 @@
 // declare, and refuses a file that reaches beyond its own folder or beyond this
 // machine. No Docker here: the runner is replaced.
 
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -214,8 +227,81 @@ describe("the folders of the development apps", () => {
 
   it("holds it too when the mount is a folder inside the app", () => {
     withApp({ mount: `${MOUNT}/src` });
+    mkdirSync(path.join(root, "dev/plugin/src"));
+    write("dev/plugin/src/app.php", "in the mount");
+    let atStart;
+    const { code, runs } = start({ onRun: () => (atStart = read(folder(), "acme-plugin/src/app.php")) });
+    expect({ code, started: runs.length, atStart }).toEqual({ code: 0, started: 1, atStart: "in the mount" });
+  });
+
+  it("starts nothing when the app does not have the mounted folder", () => {
+    withApp({ mount: `${MOUNT}/src` });
+    const { code, runs, output } = start();
+    expect({ code, runs }).toEqual({ code: 1, runs: [] });
+    expect(output).toMatch(/acme-plugin\/src, which @acme\/acme-plugin does not have/);
+  });
+
+  it("starts nothing when the copy brought a link that leads the mount out of the folder", () => {
+    withApp({ mount: `${MOUNT}/src` });
+    symlinkSync(tmpdir(), path.join(root, "dev/plugin/src"));
+    const { code, runs, output } = start();
+    expect({ code, runs }).toEqual({ code: 1, runs: [] });
+    expect(output).toMatch(/mount that uses a host path outside the compose file's folder/);
+  });
+
+  it("shows the new content to a container that has run since the first start", () => {
+    withApp({ mount: `${MOUNT}/src` });
+    mkdirSync(path.join(root, "dev/plugin/src/sub"), { recursive: true });
+    write("dev/plugin/src/sub/app.php", "old");
+    // Like a container's mounts: open since the first start, so no new folder can get their identity.
+    const paths = ["", "src", "src/sub", "src/sub/app.php"].map((p) => path.join(folder(), "acme-plugin", p));
+    let mounted = [];
+    start({ onRun: () => (mounted = paths.map((p) => openSync(p, "r"))) });
+    try {
+      expect(mounted).toHaveLength(paths.length);
+      write("dev/plugin/src/sub/app.php", "new");
+      let atRefresh;
+      expect(start({ onRun: () => (atRefresh = paths.map((p) => lstatSync(p).ino)) }).code).toBe(0);
+      expect(atRefresh).toEqual(mounted.map((fd) => fstatSync(fd).ino));
+      expect(readFileSync(mounted.at(-1), "utf8")).toBe("new");
+    } finally {
+      mounted.forEach((fd) => closeSync(fd));
+    }
+  });
+
+  it("follows no link when it renews: what stood behind one stays", () => {
+    withApp({ clone: { "plugin.php": "old", b: "old" } });
+    write("outside.txt", "keep");
+    mkdirSync(path.join(root, "outside"));
+    write("outside/b", "keep");
+    symlinkSync(path.join(root, "outside.txt"), path.join(root, "dev/plugin/a"));
+    symlinkSync(path.join(root, "outside"), path.join(root, "dev/plugin/c"));
     start();
-    expect(read(folder(), "acme-plugin/plugin.php")).toBe("new");
+    rmSync(path.join(root, "dev/plugin/a"));
+    rmSync(path.join(root, "dev/plugin/c"));
+    write("dev/plugin/a", "new");
+    mkdirSync(path.join(root, "dev/plugin/c"));
+    write("dev/plugin/c/b", "new");
+    expect(start().code).toBe(0);
+    expect([read(folder(), "acme-plugin/a"), read(folder(), "acme-plugin/c/b")]).toEqual(["new", "new"]);
+    expect([read(root, "outside.txt"), read(root, "outside/b")]).toEqual(["keep", "keep"]);
+  });
+
+  it.each([
+    ["marker", "acme-plugin/.copied-by-dev-services", /not a file this script wrote/],
+    ["mounted folder", "acme-plugin", /is not a folder/],
+  ])("refuses a %s that is a link, and writes nothing through it", (_label, link, reason) => {
+    withApp();
+    const other = path.join(folder(), "other");
+    mkdirSync(other);
+    writeFileSync(path.join(other, "file"), "keep");
+    mkdirSync(path.dirname(path.join(folder(), link)), { recursive: true });
+    symlinkSync(link.endsWith("services") ? path.join(other, "file") : other, path.join(folder(), link));
+    const { code, runs, output } = start();
+    expect({ code, runs }).toEqual({ code: 1, runs: [] });
+    expect(output).toMatch(reason);
+    expect(readdirSync(other)).toEqual(["file"]);
+    expect(read(other, "file")).toBe("keep");
   });
 
   it("renews its own copy, and removes what the clone no longer has", () => {
@@ -242,7 +328,9 @@ describe("the folders of the development apps", () => {
     start();
     rmSync(path.join(root, "dev/plugin"), { recursive: true });
     symlinkSync(path.join(folder(), "acme-plugin"), path.join(root, "dev/plugin"));
-    expect(start().code).toBe(0);
+    const { code, runs, output } = start();
+    expect({ code, runs }).toEqual({ code: 1, runs: [] });
+    expect(output).toMatch(/lie in each other/);
     expect(read(folder(), "acme-plugin/plugin.php")).toBe("new");
   });
 
@@ -484,7 +572,9 @@ describe("scripts/setup.sh", () => {
     expect(install).toBeGreaterThan(clone);
     expect(at).toBeGreaterThan(install);
     // `pnpm setup:dev` clones the development apps, which the services mount.
-    expect(at).toBeGreaterThan(setup.indexOf("pnpm setup:dev 2>&1"));
+    const apps = setup.indexOf("\n  pnpm setup:dev 2>&1");
+    expect(apps).toBeGreaterThan(install);
+    expect(at).toBeGreaterThan(apps);
     const guard = setup.slice(setup.lastIndexOf("\nif ", at), at);
     expect(guard).toContain('if [ "$DEMO" = "1" ] && [ "$RESOLVED_MODE" != "production" ]; then');
   });

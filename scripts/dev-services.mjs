@@ -7,7 +7,7 @@
 //   2. checks each file (`composeIssues` below) against a fixed list of permitted
 //      keys and refuses a file with any other key or an unsafe value,
 //   3. copies the clone of each development app that an accepted file mounts
-//      into the mounted folder (`mountedApps` and `placeApp` below),
+//      into the mounted folder, and checks the file again (`prepare` below),
 //   4. runs `docker compose up -d --wait` for each accepted file, so the file's
 //      own health checks decide when its services are ready.
 // Core names no connector and no outside system here.
@@ -24,13 +24,17 @@
 
 import { spawnSync } from "node:child_process";
 import {
-  cpSync,
+  chmodSync,
+  copyFileSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -63,18 +67,20 @@ const shown = (v) => (isScalar(v) ? String(v) : JSON.stringify(v));
  */
 const hasVariable = (v) => typeof v === "string" && v.includes("$");
 
+/** Whether the path `p` is `base` or lies in it, by their spelling. */
+function isWithin(base, p) {
+  const rel = path.relative(base, p);
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
 /**
  * Whether `target` (absolute, or relative to `from`) stays inside `folder`,
  * also when a part of it is a symbolic link. The part that does not exist yet
  * is judged by its spelling.
  */
 export function staysInside(folder, target, from = folder) {
-  const contained = (base, p) => {
-    const rel = path.relative(base, p);
-    return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-  };
   let probe = path.resolve(from, target);
-  if (!contained(folder, probe)) return false;
+  if (!isWithin(folder, probe)) return false;
   const exists = (p) => {
     try {
       lstatSync(p);
@@ -85,7 +91,7 @@ export function staysInside(folder, target, from = folder) {
   };
   while (!exists(probe)) probe = path.dirname(probe);
   try {
-    return contained(realpathSync(folder), realpathSync(probe));
+    return isWithin(realpathSync(folder), realpathSync(probe));
   } catch {
     return false; // a dangling link: its target cannot be judged
   }
@@ -335,62 +341,91 @@ export function coreProjectNames(repoRoot, env = process.env) {
 }
 
 /**
- * The development apps an accepted compose file mounts, as `{ app, clone, to }`.
- * A mount means an app of `cinatra.devApps` when its folder beside the compose
- * file has the app's package name without the scope: `./acme-plugin` means
- * `@acme/acme-plugin`. `clone` is where the app is cloned to.
+ * The development apps an accepted compose file mounts, as `{ app, clone, to,
+ * mounts }`. A mount means an app of `cinatra.devApps` when its folder beside
+ * the compose file has the app's package name without the scope:
+ * `./acme-plugin` means `@acme/acme-plugin`. `clone` is where the app is cloned
+ * to, `mounts` are the mounted paths, `to` itself or a path in it.
  */
 function mountedApps(text, folder, repoRoot) {
   const apps = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8")).cinatra?.devApps ?? {};
-  const mounted = Object.values(parseCompose(text).services)
+  const sources = Object.values(parseCompose(text).services)
     .flatMap((service) => asList(service?.volumes ?? []))
     .map((mount) => mount.split(":")[0])
-    .filter((source) => isPath(source))
-    .map((source) => path.relative(folder, path.resolve(folder, source)).split(path.sep)[0]);
+    .filter(isPath)
+    .map((source) => path.resolve(folder, source));
   return Object.entries(apps)
-    .map(([app, spec]) => ({ app, clone: spec.path, slug: app.split("/").pop() }))
-    .filter(({ slug }) => mounted.includes(slug))
-    .map(({ app, clone, slug }) => ({ app, clone, to: path.join(folder, slug) }));
+    .map(([app, { path: clone }]) => {
+      const to = path.join(folder, app.split("/").pop());
+      return { app, clone, to, mounts: sources.filter((source) => isWithin(to, source)) };
+    })
+    .filter(({ mounts }) => mounts.length > 0);
 }
 
 /** Marks a folder this script filled. A folder with other content is a developer's own and stays as it is. */
 const COPY_MARKER = ".copied-by-dev-services";
+/** What is never copied. Nobody should commit in the copy, because the next run replaces it. */
+const NOT_COPIED = [".git", COPY_MARKER];
 
-/** The names in a folder; none when it does not exist. */
-function namesIn(folder) {
-  try {
-    return readdirSync(folder);
-  } catch (err) {
-    if (err.code === "ENOENT") return [];
-    throw err;
+/** What stands at a path, a link not followed; undefined for nothing. */
+const standing = (p) => lstatSync(p, { throwIfNoEntry: false });
+
+/**
+ * Make `to` hold what `from` holds. A folder and a file that stand in both stay
+ * the same folder and file, with new content, because a running container has
+ * them mounted. Links are copied as links and never followed.
+ */
+function mirror(from, to, except = []) {
+  const names = readdirSync(from).filter((name) => !except.includes(name));
+  for (const name of readdirSync(to)) {
+    if (!names.includes(name) && !except.includes(name)) rmSync(path.join(to, name), { recursive: true });
+  }
+  for (const name of names) {
+    const [source, target] = [path.join(from, name), path.join(to, name)];
+    const wanted = lstatSync(source);
+    const present = standing(target);
+    const same =
+      (wanted.isDirectory() && present?.isDirectory()) ||
+      (wanted.isFile() && present?.isFile() && (present.mode & 0o200) !== 0);
+    if (present && !same) rmSync(target, { recursive: true });
+    if (wanted.isDirectory()) {
+      if (!same) mkdirSync(target);
+      mirror(source, target);
+    } else if (wanted.isSymbolicLink()) {
+      symlinkSync(readlinkSync(source), target);
+    } else if (wanted.isFile()) {
+      copyFileSync(source, target);
+      chmodSync(target, wanted.mode & 0o7777);
+    }
   }
 }
 
 /**
  * Put a copy of the app's clone into the folder the services mount; Docker would
  * mount an empty folder in place of a missing one. A copy and not a link,
- * because a mount must not leave the compose file's folder. The git folder stays
- * behind: the next run replaces the copy, so nobody should commit in it.
+ * because a mount must not leave the compose file's folder.
  *
- * @returns what is wrong, or null
+ * @returns what is wrong, or null. Nothing is written when it is wrong.
  */
 function placeApp({ app, clone, to }, repoRoot) {
   try {
-    const present = namesIn(to);
-    if (present.length > 0 && !present.includes(COPY_MARKER)) return null;
+    const folder = standing(to);
+    if (folder && !folder.isDirectory()) return `${to} is not a folder; remove it, so that ${app} can be copied there`;
+    const marker = path.join(to, COPY_MARKER);
+    const marked = standing(marker);
+    if (marked && !marked.isFile()) return `${marker} is not a file this script wrote; remove it`;
+    if (!marked && folder && readdirSync(to).length > 0) return null;
     const from = path.resolve(repoRoot, clone);
-    if (namesIn(from).length === 0) return `the clone of ${app} is missing at ${clone}; run \`pnpm setup:dev\` first`;
-    if (present.length > 0 && realpathSync(from) === realpathSync(to)) return null; // the clone is a link to this folder
-    // The folder itself stays, because a running container has it mounted.
-    mkdirSync(to, { recursive: true });
-    writeFileSync(path.join(to, COPY_MARKER), `A copy of ${clone}. Edit it there; the next setup replaces this folder.\n`);
-    for (const name of present) {
-      if (name !== COPY_MARKER) rmSync(path.join(to, name), { recursive: true, force: true });
+    if (!existsSync(from) || readdirSync(from).every((name) => NOT_COPIED.includes(name))) {
+      return `the clone of ${app} is missing at ${clone}; run \`pnpm setup:dev\` first`;
     }
-    for (const name of namesIn(from)) {
-      if (name === ".git") continue;
-      cpSync(path.join(from, name), path.join(to, name), { recursive: true, verbatimSymlinks: true });
+    const [source, target] = [realpathSync(from), path.join(realpathSync(path.dirname(to)), path.basename(to))];
+    if (isWithin(source, target) || isWithin(target, source)) {
+      return `the clone of ${app} at ${clone} and the folder it is copied to lie in each other`;
     }
+    if (!folder) mkdirSync(to);
+    if (!marked) writeFileSync(marker, `A copy of ${clone}. Edit it there; the next setup replaces this folder.\n`, { flag: "wx" });
+    mirror(source, to, NOT_COPIED);
     return null;
   } catch (err) {
     return `the clone of ${app} cannot be copied to ${to}: ${err.message}`;
@@ -453,6 +488,28 @@ export function upArgs({ project, file }) {
   return ["compose", "-p", project, "-f", file, "up", "-d", "--wait", "--wait-timeout", String(WAIT_TIMEOUT_SECONDS)];
 }
 
+/**
+ * Read one connector's declaration and copy the apps it mounts. A copy can change
+ * what a path leads to (an app can hold links), so the declaration is read and
+ * checked anew after the last write; only that reading may start.
+ */
+function prepare(packageName, repoRoot, env) {
+  const read = () => readDeclaredDevServices(repoRoot, env).find((entry) => entry.packageName === packageName);
+  const refused = (problems) => ({ packageName, problems });
+  const before = read();
+  if (before.problems || before.apps.length === 0) return before;
+  const problems = before.apps.map((app) => placeApp(app, repoRoot)).filter(Boolean);
+  if (problems.length > 0) return refused(problems);
+  const after = read();
+  if (after.problems) return after;
+  const missing = after.apps.flatMap(({ app, mounts }) =>
+    mounts
+      .filter((mount) => !existsSync(mount))
+      .map((mount) => `it mounts ${mount}, which ${app} does not have; Docker would mount an empty folder`),
+  );
+  return missing.length > 0 ? refused(missing) : after;
+}
+
 /** Start every accepted file, one after the other. Returns the exit code. */
 export function startDeclaredDevServices({
   repoRoot,
@@ -468,9 +525,10 @@ export function startDeclaredDevServices({
     return 0;
   }
   let code = 0;
-  for (const { packageName, project, file, apps = [], problems = [] } of declared) {
-    problems.push(...apps.map((app) => placeApp(app, repoRoot)).filter(Boolean));
-    if (problems.length > 0) {
+  for (const { packageName } of declared) {
+    // Here and not for all at once: what was copied for the ones before is on disk now.
+    const { problems, project, file } = prepare(packageName, repoRoot, env);
+    if (problems) {
       code = 1;
       logError(`[dev-services] REFUSED ${packageName}: nothing of it was started.`);
       for (const problem of problems) logError(`[dev-services]   - ${problem}`);
