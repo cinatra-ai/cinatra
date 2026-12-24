@@ -12,12 +12,13 @@
 # to `ubuntu-latest`. CI_RUNNER_* supersedes the older `vars.CI_BUILD_RUNNER` escape
 # hatch.
 #
-# PIXEL is a class of its own for one reason: the goldens are DRAWN on the hosted
-# class, and a self-hosted machine renders the fixtures page differently, so the
-# picture comparison never passes anywhere else. Its two jobs are the `pixel-diff` job
-# of design-visual-verify.yml and the `refresh` job of design-baselines-refresh.yml.
-# Point PIXEL somewhere else only together with a full goldens re-draw on that same
-# machine, never on its own.
+# PIXEL is a class of its own for one reason: another class of machine can render the
+# fixtures page differently, so the picture comparison belongs on the class that DREW
+# the committed goldens. Its two jobs are the `pixel-diff` job of
+# design-visual-verify.yml and the `refresh` job of design-baselines-refresh.yml, which
+# draws them on the class that the variable names when it runs (a self-hosted runner
+# for the goldens committed on 2026-12-22). Point PIXEL somewhere else only together
+# with a full goldens re-draw on that same class, never on its own.
 #
 # SMOKE is a class of its own for a comparable reason, and it is a ROUTING class, never
 # a licence to skip anything: its job loads an image into the runner's docker daemon in

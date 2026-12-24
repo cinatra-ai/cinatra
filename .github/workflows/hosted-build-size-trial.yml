@@ -26,7 +26,7 @@ env:
   TRIAL_RUN_ID: ${{ github.run_id }}
   DOCKER_BUILD_RECORD_UPLOAD: "false"
 jobs:
-  # Source job SHA256: 3cbe893c35c633ad1375efb5a8ab10212aa8f550e70ad821793d1d5a09f1d323
+  # Source job SHA256: 1458db44af7602ed31caf56f84b2295e5c5405d5778629b51641b096908ae5a4
   design:
     name: trial / design / ${{ inputs.cohort }}
     if: ${{ github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && inputs.workload == 'design' && (inputs.cohort == 'standard' || inputs.cohort == 'large') }}
@@ -40,12 +40,13 @@ jobs:
     # this context ever BE required, the road is an always-running final status
     # job that reports on behalf of the skip — not the removal of this `if`.
     # Runner-class routing (the class list lives at the top of build-image.yml).
-    # This job takes PIXEL, a class of its own: the committed goldens are DRAWN
-    # on the hosted class, and a self-hosted machine renders /design-fixtures
-    # differently, so the picture comparison never passes anywhere else. Zero-risk
-    # no-op (stays ubuntu-latest) until the org/repo variable CI_RUNNER_PIXEL is
-    # set, and it is only ever set together with a goldens re-draw on that same
-    # class (design-baselines-refresh, which takes PIXEL too).
+    # This job takes PIXEL, a class of its own: another class of machine can
+    # render /design-fixtures differently, so the picture comparison belongs on
+    # the class that drew the committed goldens. That is the class the org/repo
+    # variable CI_RUNNER_PIXEL named when design-baselines-refresh (which takes
+    # PIXEL too) last drew them: a self-hosted runner for the goldens committed
+    # on 2026-12-22. The variable is only ever changed together with a goldens
+    # re-draw on the new class. Unset, the job runs on ubuntu-latest.
     # Post-cutover the build compiles the app + 79 cloned extensions, so the
     # prod build + standalone boot + suite needs more than the old 15 min. The
     # all-families run (every family, one worker) measured 35 minutes alone on
