@@ -381,10 +381,9 @@ export type McpRequestContext = {
    * input-required interrupt BEFORE the interrupt is published — a fresh task id
    * distinct per gate re-entry (F1). This is NOT read from `agent_runs.a2aTaskId`:
    * that column's best-effort persist can lose a "tuple concurrently updated"
-   * race and go stale, whereas the Redis SET never races a Postgres row. The
-   * run-scoped test-delivery send primitive reads THIS as the
-   * `(run_id, submission_id)` ledger dedupe identity — never a caller-supplied
-   * value. The seam fails CLOSED (omits this field) when the Redis value is
+   * race and go stale, whereas the Redis SET never races a Postgres row. A
+   * run-scoped persist is bound to its answered gate by THIS id — never a
+   * caller-supplied value. The seam fails CLOSED (omits this field) when the Redis value is
    * absent or unreadable. The transport NEVER writes this field from request
    * input; undefined for every ordinary request.
    */

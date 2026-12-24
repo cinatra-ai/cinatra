@@ -26,12 +26,10 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
   objectsSave: vi.fn(),
-  draftsUpdate: vi.fn(),
   recipientsUpdate: vi.fn(),
 }));
 // Hoisted with the mocks below, which name them.
-const { DRAFTS, RECIPIENTS } = vi.hoisted(() => ({
-  DRAFTS: "email_outreach_initial_drafts_update",
+const { RECIPIENTS } = vi.hoisted(() => ({
   RECIPIENTS: "email_outreach_recipients_update",
 }));
 
@@ -43,7 +41,6 @@ vi.mock("@cinatra-ai/agents", () => ({
 vi.mock("@/lib/primitive-handlers", () => ({
   collectAllPrimitiveHandlers: async () => ({
     objects_save: h.objectsSave,
-    [DRAFTS]: h.draftsUpdate,
     [RECIPIENTS]: h.recipientsUpdate,
   }),
 }));
@@ -60,10 +57,10 @@ vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
   })),
   resolveRunOwnerMembershipOrgRole: vi.fn(async () => undefined),
 }));
-// The two review persist primitives run after the answered-gate provenance
+// The review persist primitive runs after the answered-gate provenance
 // check and the gate task read; both pass here.
 vi.mock("@/app/api/agents/passthrough/answered-gate-provenance", () => ({
-  isRunScopedPersistTool: (tool: string) => tool === DRAFTS || tool === RECIPIENTS,
+  isRunScopedPersistTool: (tool: string) => tool === RECIPIENTS,
   enforceAnsweredGateProvenance: async () => ({ ok: true }),
 }));
 vi.mock("@cinatra-ai/a2a", () => ({
@@ -101,15 +98,14 @@ const SAVED = {
   isNew: true,
 } satisfies Partial<ObjectsSaveResult> & Pick<ObjectsSaveResult, "objectId">;
 
-// What the two review persist primitives return on success: the run id, and
-// the id of the bundle object they wrote as `objectId`, with no `id`.
+// What the review persist primitive returns on success: the run id, and
+// the id of the bundle object it wrote as `objectId`, with no `id`.
 const PERSISTED = {
   ok: true,
   runId: "run-1",
   agentPackageName: "@cinatra-ai/outreach",
   objectId: "bundle-1",
 };
-const DRAFTS_INPUT = { resumePayloadJson: JSON.stringify({ drafts: [] }) };
 const RECIPIENTS_INPUT = {
   resumePayloadJson: JSON.stringify({ removedRecipients: [], approvedRecipientIds: [] }),
 };
@@ -148,7 +144,6 @@ function toolReq(tool: string, input: Record<string, unknown>, idField?: string)
 beforeEach(() => {
   h.readAgentRunById.mockReset().mockResolvedValue(RUN);
   h.objectsSave.mockReset().mockResolvedValue(SAVED);
-  h.draftsUpdate.mockReset().mockResolvedValue(PERSISTED);
   h.recipientsUpdate.mockReset().mockResolvedValue(PERSISTED);
 });
 
@@ -179,27 +174,6 @@ describe("the objects_save passthrough echo carries the saved object's id", () =
     expect(body).toEqual({ name: "Plain", campaignId: "obj-1" });
   });
 
-  it("carries the campaign id on the outreach context setup echo", async () => {
-    const res = await POST(
-      echoReq(
-        {
-          _shape: "email_outreach_context_setup",
-          setupJson: JSON.stringify({
-            offeringCompanyWebsite: "https://www.example.com/x",
-            callToAction: "Book a call",
-            senderName: "Ada",
-          }),
-          cinatra_agent_run_id: RUN.id,
-        },
-        "campaignId",
-      ),
-    );
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as Record<string, unknown>;
-    expect(body.campaignId).toBe("obj-1");
-    expect(body.cinatra_agent_run_id).toBe(RUN.id);
-  });
-
   it("uses id as the field name when the node declares none", async () => {
     const res = await POST(echoReq(PLAIN));
     expect(res.status).toBe(200);
@@ -224,6 +198,17 @@ describe("the objects_save passthrough echo carries the saved object's id", () =
   });
 });
 
+describe("a tool that no pinned flow calls any more is not admitted (cinatra#4513)", () => {
+  it.each(["email_outreach_initial_drafts_update", "email_test_delivery_run_send", "email_test_delivery_parse_action", "campaign_test_send_plan"])(
+    "answers %s with the allowlist refusal",
+    async (tool) => {
+      const res = await POST(toolReq(tool, {}));
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { error: string }).error).toContain("is not on the deterministic-passthrough allowlist");
+    },
+  );
+});
+
 describe("the declared field keeps its precedence over objectId", () => {
   it("reads the declared field of an objects_save result that carries it and objectId", async () => {
     h.objectsSave.mockResolvedValueOnce({ ...SAVED, campaignId: "declared-1" });
@@ -231,14 +216,6 @@ describe("the declared field keeps its precedence over objectId", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
     expect(body.campaignId).toBe("declared-1");
-  });
-
-  it("echoes the runId of email_outreach_initial_drafts_update for result_id_field runId", async () => {
-    const res = await POST(toolReq(DRAFTS, DRAFTS_INPUT, "runId"));
-    expect(res.status).toBe(200);
-    expect(h.draftsUpdate).toHaveBeenCalledTimes(1);
-    const body = (await res.json()) as Record<string, unknown>;
-    expect(body.runId).toBe("run-1");
   });
 
   it("echoes the runId of email_outreach_recipients_update for result_id_field runId", async () => {
@@ -250,14 +227,14 @@ describe("the declared field keeps its precedence over objectId", () => {
   });
 
   it("keeps the ok value of a persist result for result_id_field ok", async () => {
-    const res = await POST(toolReq(DRAFTS, DRAFTS_INPUT, "ok"));
+    const res = await POST(toolReq(RECIPIENTS, RECIPIENTS_INPUT, "ok"));
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
   });
 
   it("does not read objectId for a tool other than objects_save", async () => {
-    const res = await POST(toolReq(DRAFTS, DRAFTS_INPUT));
+    const res = await POST(toolReq(RECIPIENTS, RECIPIENTS_INPUT));
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
     expect(body.id).toBeNull();
