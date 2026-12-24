@@ -60,6 +60,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readRunStepToolPolicy: async () => h.policy,
   // cinatra#3745: the one read that proves the source current and returns the
   // step's bound policy; it answers as the currency check above does.
+  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
   readCurrentRunStepToolPolicy: async (...args: unknown[]) => {
     if (!(await h.isRunExecutedSourceCurrent(...(args as [])))) throw new Error("step_tool_run_source_inactive");
     return h.policy;
@@ -255,10 +256,9 @@ describe("the passthrough road's source-bound step", () => {
     expect(h.mintRunWriteAuthorityForMcp).toHaveBeenCalledWith({
       runId: RUN.id, orgId: RUN.orgId, executionAttemptId: VERIFIED_SOURCE.executionAttemptId,
     });
-    // The source is read again as current, and the step's declaration admits the tool.
+    // The source is read again as current; the step's tool list is not read (cinatra#6459).
     expect(h.isRunExecutedSourceCurrent).toHaveBeenCalledWith(RUN.id, RUN.orgId, VERIFIED_SOURCE);
-    expect(h.assertRunStepToolAllowed).toHaveBeenCalledWith({ policy: h.policy, contextId: CTX,
-      executedSourceSha256: SOURCE.executedSourceSha256, stepId: NODE, toolName: RUN_SCOPED_TOOL });
+    expect(h.assertRunStepToolAllowed).not.toHaveBeenCalled();
   });
 
   // (t5)

@@ -67,8 +67,12 @@ import type { ExtensionHostContext } from "./host-context";
  *   `ConnectionServiceSetupProvider`, `SignInClientProvider`,
  *   `SourceRepositoryProvider` — and the optional `readPricing` on
  *   `LlmProviderSurface`; types only, not read yet (cinatra#5329 S1, S2, S3,
- *   S5, S6). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.13.0" as const;
+ *   S5, S6).
+ * 2.14.0: added optional `annotations` on `HostMcpToolRegistration` (the
+ *   `mcp.registerTool` argument), the type `ExtensionMcpToolConfig` already
+ *   carries: the five tool markings of the MCP standard, passed to
+ *   `tools/list` unchanged (cinatra#6423). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.14.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

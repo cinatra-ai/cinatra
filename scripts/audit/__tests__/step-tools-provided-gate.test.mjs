@@ -7,7 +7,7 @@
 // so the recorded list is held there).
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -45,7 +45,6 @@ const git = (cwd, ...args) =>
 const MODEL_BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 const PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
 const LIST = "scripts/audit/step-tools-provided-gate.recorded.json";
-const NO_LIST = "scripts/audit/step-tools-no-list.recorded.json";
 
 /** A model step that declares `tools`. */
 const modelStep = (id, tools) => ({ component_type: "ApiNode", id, name: id, url: MODEL_BRIDGE, http_method: "POST", data: { toolbox_ids: ["cinatra-mcp"] }, metadata: { cinatra: { tools } } });
@@ -85,7 +84,7 @@ const connector = (prefixes) => ({ cinatra: { kind: "connector", ...(prefixes ==
  * are pinned and not checked out. Core: a passthrough route whose allow-list holds `passthrough`, and an inventory
  * whose rows are `rows`. `list` is the recorded list's `findings`.
  */
-function makeRoot({ packs, list = [], noListed = [], absent = [], required = [], passthrough = ["example_pass_write"], rows, root }) {
+function makeRoot({ packs, list = [], absent = [], required = [], passthrough = ["example_pass_write"], rows, root }) {
   const at = root ?? mkdtempSync(join(tmpdir(), "step-tools-provided-"));
   if (!root) roots.push(at);
   const pins = { dev: [], required: [] };
@@ -115,7 +114,6 @@ function makeRoot({ packs, list = [], noListed = [], absent = [], required = [],
     ],
   });
   writeFile(join(at, LIST), { note: "fixture", findings: list });
-  writeFile(join(at, NO_LIST), { note: "fixture", findings: noListed });
   return at;
 }
 
@@ -254,123 +252,45 @@ describe("the recorded list", () => {
   }, 120_000);
 });
 
-describe("a model step declares its tool list (cinatra#6431)", () => {
+describe("no step needs a tool list (cinatra#6459)", () => {
   /** A model step that declares no list: no `metadata`, or a `metadata.cinatra` without `tools`. */
   const noListStep = (id, metadata) => ({ component_type: "ApiNode", id, name: id, url: MODEL_BRIDGE, http_method: "POST", data: { toolbox_ids: ["cinatra-mcp"] }, ...(metadata ? { metadata } : {}) });
-  const ITEM = "@example-org/mail-agent: cinatra/oas.json plan";
-  const entry = (item) => ({ item, issue: "cinatra#6431" });
 
-  it("a model step without a tool list fails, naming the agent and the step", async () => {
+  it("a model step without a tool list passes, beside a step that lists a tool core provides", async () => {
     const r = await check(makeRoot({ packs: { "mail-agent": agent([noListStep("plan"), modelStep("send", ["example_core_lookup"])]) } }));
-    expect(r.ok).toBe(false);
-    expect([...r.noList.keys()]).toEqual([ITEM]);
+    expect(r.ok, text(r)).toBe(true);
     expect([...r.found.keys()]).toEqual([]);
     expect(r.counts.modelStepsWithoutList).toBe(1);
-    expect(text(r)).toContain(`+ ${ITEM} — model step declares no metadata.cinatra.tools, so the run offers it the whole toolbox`);
-    expect(text(r)).toContain("a model step of a pinned agent declares no tool list");
+    expect(text(r)).not.toContain("declares no tool list");
   }, 120_000);
 
-  it("a step whose metadata carries other keys but no `tools` fails too; a nested model step is read by the run's traversal", async () => {
+  it("a step whose metadata carries other keys but no `tools` passes; a nested model step without a list passes", async () => {
     const other = await check(makeRoot({ packs: { "mail-agent": agent([noListStep("plan", { cinatra: { publishes: true } })]) } }));
-    expect([...other.noList.keys()]).toEqual([ITEM]);
+    expect(other.ok, text(other)).toBe(true);
     const inner = flow([noListStep("inner_plan")]);
     inner.id = "inner_flow";
     const outer = flow([{ component_type: "FlowNode", id: "child", name: "child", subflow: { $component_ref: "inner_flow" } }]);
     outer.$referenced_components.inner_flow = inner;
     const nested = await check(makeRoot({ packs: { "mail-agent": { cinatra: { kind: "agent" }, oas: outer } } }));
-    expect([...nested.noList.keys()]).toEqual(["@example-org/mail-agent: cinatra/oas.json inner_plan"]);
+    expect(nested.ok, text(nested)).toBe(true);
+    expect(nested.counts.modelStepsWithoutList).toBe(1);
   }, 120_000);
 
-  it("a step that declares a list passes, an empty list too", async () => {
-    const r = await check(makeRoot({ packs: { "mail-agent": agent([modelStep("plan", []), modelStep("send", ["example_core_lookup"])]) } }));
-    expect(r.ok, text(r)).toBe(true);
-    expect(r.counts.modelSteps).toBe(2);
-    expect(r.counts.modelStepsWithoutList).toBe(0);
-    expect([...r.noList.keys()]).toEqual([]);
-  }, 120_000);
-
-  it("a step that is not a model step is not read, whatever it declares", async () => {
-    const input = { component_type: "InputMessageNode", id: "ask", name: "ask", message: "Ready?", outputs: [{ title: "answer", type: "string" }] };
-    const other = { component_type: "ApiNode", id: "status", name: "status", url: "{{CINATRA_BASE_URL}}/api/llm-bridge/status", http_method: "GET", data: {} };
-    const r = await check(makeRoot({ packs: { "mail-agent": agent([passStep("save", "example_pass_write"), input, other]) } }));
-    expect(r.ok, text(r)).toBe(true);
-    expect(r.counts.modelSteps).toBe(0);
-    expect(r.counts.modelStepsWithoutList).toBe(0);
-    expect([...r.noList.keys()]).toEqual([]);
-  }, 120_000);
-
-  it("a recorded step without a list passes and is printed with the recorded items", async () => {
-    const r = await check(makeRoot({ packs: { "mail-agent": agent([noListStep("plan")]) }, noListed: [entry(ITEM)] }));
-    expect(r.ok, text(r)).toBe(true);
-    expect(text(r)).toContain(`= ${ITEM}`);
-    expect(r.counts.noListRecorded).toBe(1);
-  }, 120_000);
-
-  it("a recorded step that now declares its list fails until it leaves the list", async () => {
-    const fixed = { "mail-agent": agent([modelStep("plan", ["example_core_lookup"])]) };
-    const r = await check(makeRoot({ packs: fixed, noListed: [entry(ITEM)] }));
-    expect(r.ok).toBe(false);
-    expect(text(r)).toContain(`now declare their tool list, or are gone (remove it from ${NO_LIST}):\n  - ${ITEM}`);
-    const removed = await check(makeRoot({ packs: fixed }));
-    expect(removed.ok, text(removed)).toBe(true);
-  }, 120_000);
-
-  it("a recorded entry for a step, or for a pack, that no longer exists fails; an entry without an issue fails", async () => {
-    const packs = { "mail-agent": agent([noListStep("plan")]) };
-    const step = await check(makeRoot({ packs, noListed: [entry("@example-org/mail-agent: cinatra/oas.json old_step"), entry(ITEM)] }));
-    expect(step.ok).toBe(false);
-    expect(text(step)).toContain("  - @example-org/mail-agent: cinatra/oas.json old_step");
-    const pack = await check(makeRoot({ packs, noListed: [entry("@example-org/gone-agent: cinatra/oas.json plan"), entry(ITEM)] }));
-    expect(pack.ok).toBe(false);
-    expect(text(pack)).toContain("  - @example-org/gone-agent: cinatra/oas.json plan");
-    const bare = await check(makeRoot({ packs, noListed: [{ item: ITEM }] }));
-    expect(bare.ok).toBe(false);
-    expect(text(bare)).toContain(`${NO_LIST} is not a readable list`);
-  }, 120_000);
-
-  it("a recorded step of a pack pinned only for development that is not checked out is not judged", async () => {
-    const r = await check(makeRoot({
-      packs: { "mail-agent": agent([modelStep("plan", [])]), "dev-agent": agent([noListStep("plan")]) },
-      noListed: [entry("@example-org/dev-agent: cinatra/oas.json plan")],
-      absent: ["dev-agent"],
-    }));
-    expect(r.ok, text(r)).toBe(true);
-    expect(text(r)).toContain("not read (not checked out, pinned only for development): @example-org/dev-agent");
-  }, 120_000);
-
-  it("on a pull request's run, a step without a list that the base does not hold fails; on the change that introduces the list the base does not hold the file", async () => {
-    const packs = { "mail-agent": agent([noListStep("plan")]) };
-    const baseFiles = { [LIST]: { note: "base", findings: [] }, "scripts/audit/step-tools-provided-gate.mjs": "// base\n", ".gitignore": "extensions/\n" };
-    const grown = makeFloorRepo({ base: { ...baseFiles, [NO_LIST]: { note: "base", findings: [] } }, head: { [NO_LIST]: { note: "head", findings: [entry(ITEM)] } } });
-    try {
-      makeRoot({ packs, noListed: [entry(ITEM)], root: grown.root });
-      const r = await check(grown.root, { ...envWithoutBase(), ...PULL_REQUEST_RUN });
-      expect(r.ok).toBe(false);
-      expect(text(r)).toContain(`${ITEM} (the base does not hold it)`);
-    } finally {
-      grown.cleanup();
-    }
-    const introduced = makeFloorRepo({ base: baseFiles, head: { [NO_LIST]: { note: "head", findings: [entry(ITEM)] } } });
-    try {
-      makeRoot({ packs, noListed: [entry(ITEM)], root: introduced.root });
-      const r = await check(introduced.root, { ...envWithoutBase(), ...PULL_REQUEST_RUN });
-      expect(r.ok, text(r)).toBe(true);
-      expect(text(r)).toContain(`does not hold ${NO_LIST} (the change that introduces the second rule)`);
-    } finally {
-      introduced.cleanup();
-    }
+  it("core's tree holds no recorded list of steps without a tool list, and the check exports no reading of one", async () => {
+    const g = await gate();
+    expect(existsSync(join(g.REPO_ROOT, "scripts/audit/step-tools-no-list.recorded.json"))).toBe(false);
+    expect(g.NO_LIST_REL).toBeUndefined();
+    expect(g.NO_LIST_BASE_VAR).toBeUndefined();
   }, 120_000);
 });
 
 describe("an embedded copy that the embedded copy check proves equal to its source is judged as its source's step", () => {
-  // The source agent: a model step without a list and a model step naming a tool nothing provides, both recorded.
+  // The source agent: a model step without a list and a model step naming a tool nothing provides (recorded).
   const noListStep = (id, metadata) => ({ component_type: "ApiNode", id, name: id, url: MODEL_BRIDGE, http_method: "POST", data: { toolbox_ids: ["cinatra-mcp"] }, ...(metadata ? { metadata } : {}) });
   const sourceSteps = () => [noListStep("extract"), modelStep("fetch", ["example_gone_send"])];
-  const SRC_NO_LIST = "@example-org/scrape-agent: cinatra/oas.json extract";
   const SRC_FOUND = "@example-org/scrape-agent: cinatra/oas.json fetch example_gone_send";
-  const COPY_NO_LIST = "@example-org/pipeline-agent: cinatra/oas.json scrape-agent__extract";
   const COPY_FOUND = "@example-org/pipeline-agent: cinatra/oas.json scrape-agent__fetch example_gone_send";
-  const entry = (item) => ({ item, issue: "cinatra#6431" });
+  const entry = (item) => ({ item, issue: "cinatra#1" });
 
   /** The source flow with every step id renamed `scrape-agent__<id>` (keys, ids, names and references), as an embedding does. */
   function prefixedCopy(source, embeddedDifferences, change = (steps) => steps) {
@@ -407,76 +327,69 @@ describe("an embedded copy that the embedded copy check proves equal to its sour
   }
 
   it("a copy of recorded source steps passes: its steps are covered by the source's recorded items", async () => {
-    const r = await check(makeRoot({ packs: packs(), list: [{ item: SRC_FOUND, issue: "cinatra#1" }], noListed: [entry(SRC_NO_LIST)] }));
+    const r = await check(makeRoot({ packs: packs(), list: [entry(SRC_FOUND)] }));
     expect(r.ok, text(r)).toBe(true);
-    expect([...r.noList.keys()].sort()).toEqual([COPY_NO_LIST, SRC_NO_LIST]);
     expect([...r.found.keys()].sort()).toEqual([COPY_FOUND, SRC_FOUND]);
-    expect(text(r)).toContain(`= ${COPY_NO_LIST} (a proven copy of ${SRC_NO_LIST})`);
     expect(text(r)).toContain(`= ${COPY_FOUND} — model step: core does not register it on its MCP server, and no connector the agent declares claims it by a declared prefix (a proven copy of ${SRC_FOUND})`);
     expect(r.counts.found).toBe(r.counts.recorded);
-    expect(r.counts.noList).toBe(r.counts.noListRecorded);
   }, 120_000);
 
   it("a copy whose source step is not recorded is found", async () => {
-    const r = await check(makeRoot({ packs: packs(), list: [{ item: SRC_FOUND, issue: "cinatra#1" }] }));
+    const r = await check(makeRoot({ packs: packs() }));
     expect(r.ok).toBe(false);
-    expect(text(r)).toContain(`+ ${COPY_NO_LIST} — `);
-    expect(text(r)).toContain(`+ ${SRC_NO_LIST} — `);
-    expect(text(r)).not.toContain(`+ ${COPY_FOUND}`);
+    expect(text(r)).toContain(`+ ${COPY_FOUND} — `);
+    expect(text(r)).toContain(`+ ${SRC_FOUND} — `);
   }, 120_000);
 
   it("a copy with a declared difference on the step's tool metadata is judged on its own", async () => {
-    const addMeta = (steps) => ({ ...steps, "scrape-agent__extract": { ...steps["scrape-agent__extract"], metadata: { cinatra: { publishes: false } } } });
+    const addMeta = (steps) => ({ ...steps, "scrape-agent__fetch": { ...steps["scrape-agent__fetch"], metadata: { cinatra: { tools: ["example_gone_send"], publishes: false } } } });
     const r = await check(makeRoot({
-      packs: packs({ embeddedDifferences: [{ step: "extract", path: "/metadata", reason: "the copy marks the step" }], change: addMeta }),
-      list: [{ item: SRC_FOUND, issue: "cinatra#1" }],
-      noListed: [entry(SRC_NO_LIST)],
+      packs: packs({ embeddedDifferences: [{ step: "fetch", path: "/metadata", reason: "the copy marks the step" }], change: addMeta }),
+      list: [entry(SRC_FOUND)],
     }));
     expect(r.ok).toBe(false);
-    expect(text(r)).toContain(`+ ${COPY_NO_LIST} — `);
-    expect(text(r)).toContain(`= ${COPY_FOUND} — `);
+    expect(text(r)).toContain(`+ ${COPY_FOUND} — `);
   }, 120_000);
 
   it("a copy step with a difference that no declaration covers is judged on its own", async () => {
-    const changeData = (steps) => ({ ...steps, "scrape-agent__extract": { ...steps["scrape-agent__extract"], http_method: "PUT" } });
-    const r = await check(makeRoot({ packs: packs({ change: changeData }), list: [{ item: SRC_FOUND, issue: "cinatra#1" }], noListed: [entry(SRC_NO_LIST)] }));
+    const changeData = (steps) => ({ ...steps, "scrape-agent__fetch": { ...steps["scrape-agent__fetch"], http_method: "PUT" } });
+    const r = await check(makeRoot({ packs: packs({ change: changeData }), list: [entry(SRC_FOUND)] }));
     expect(r.ok).toBe(false);
-    expect(text(r)).toContain(`+ ${COPY_NO_LIST} — `);
+    expect(text(r)).toContain(`+ ${COPY_FOUND} — `);
   }, 120_000);
 
   it("an unrelated new step of the embedding agent is still found", async () => {
-    const r = await check(makeRoot({ packs: packs({ ownSteps: [noListStep("own_plan")] }), list: [{ item: SRC_FOUND, issue: "cinatra#1" }], noListed: [entry(SRC_NO_LIST)] }));
+    const r = await check(makeRoot({ packs: packs({ ownSteps: [modelStep("own_send", ["example_gone_send"])] }), list: [entry(SRC_FOUND)] }));
     expect(r.ok).toBe(false);
-    expect(text(r)).toContain("+ @example-org/pipeline-agent: cinatra/oas.json own_plan — ");
-    expect(text(r)).not.toContain(`+ ${COPY_NO_LIST}`);
+    expect(text(r)).toContain("+ @example-org/pipeline-agent: cinatra/oas.json own_send example_gone_send — ");
+    expect(text(r)).not.toContain(`+ ${COPY_FOUND}`);
   }, 120_000);
 
   it("a copy inside a step's payload is not a runnable copy: a runnable step with the copy step's id is judged on its own", async () => {
     const r = await check(makeRoot({
-      packs: packs({ copyInPayload: true, ownSteps: [noListStep("scrape-agent__extract")] }),
-      list: [{ item: SRC_FOUND, issue: "cinatra#1" }],
-      noListed: [entry(SRC_NO_LIST)],
+      packs: packs({ copyInPayload: true, ownSteps: [modelStep("scrape-agent__fetch", ["example_gone_send"])] }),
+      list: [entry(SRC_FOUND)],
     }));
     expect(r.ok).toBe(false);
-    expect(text(r)).toContain(`+ ${COPY_NO_LIST} — `);
+    expect(text(r)).toContain(`+ ${COPY_FOUND} — `);
   }, 120_000);
 
   it("a proven copy is covered by its source's item only: its own recorded item does not cover it", async () => {
-    const r = await check(makeRoot({ packs: packs(), list: [{ item: SRC_FOUND, issue: "cinatra#1" }], noListed: [entry(COPY_NO_LIST)] }));
+    const r = await check(makeRoot({ packs: packs(), list: [entry(COPY_FOUND)] }));
     expect(r.ok).toBe(false);
-    expect(text(r)).toContain(`+ ${COPY_NO_LIST} — `);
-    expect(text(r)).toContain(`+ ${SRC_NO_LIST} — `);
+    expect(text(r)).toContain(`+ ${COPY_FOUND} — `);
+    expect(text(r)).toContain(`+ ${SRC_FOUND} — `);
   }, 120_000);
 
   it("a copy whose source agent is not judged (it declares a pack that is not checked out) is judged on its own", async () => {
-    const all = (noListed) => {
+    const all = (list) => {
       const p = { ...packs({ sourceDeps: ["mail-connector"] }), "mail-connector": connector(["examplemail_"]) };
-      return makeRoot({ packs: p, absent: ["mail-connector"], list: [{ item: COPY_FOUND, issue: "cinatra#1" }, { item: SRC_FOUND, issue: "cinatra#1" }], noListed });
+      return makeRoot({ packs: p, absent: ["mail-connector"], list });
     };
-    const bySource = await check(all([entry(SRC_NO_LIST)]));
+    const bySource = await check(all([entry(SRC_FOUND)]));
     expect(bySource.ok).toBe(false);
-    expect(text(bySource)).toContain(`+ ${COPY_NO_LIST} — `);
-    const own = await check(all([entry(COPY_NO_LIST), entry(SRC_NO_LIST)]));
+    expect(text(bySource)).toContain(`+ ${COPY_FOUND} — `);
+    const own = await check(all([entry(COPY_FOUND), entry(SRC_FOUND)]));
     expect(own.ok, text(own)).toBe(true);
     expect(text(own)).not.toContain("(a proven copy of");
   }, 120_000);
@@ -494,7 +407,6 @@ describe("the real tree", () => {
       expect(r.ok, out).toBe(true);
       expect(r.counts.agentsRead, out).toBeGreaterThan(0);
       expect(r.counts.found, out).toBe(r.counts.recorded);
-      expect(r.counts.noList, out).toBe(r.counts.noListRecorded);
       if (r.notRead.length === 0) {
         // Every pinned pack is read (the full tree): the pinned agents name tools, so a reader that finds none fails.
         expect(r.counts.toolsNamed, out).toBeGreaterThan(0);

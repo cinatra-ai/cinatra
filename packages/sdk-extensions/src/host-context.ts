@@ -41,7 +41,7 @@ import type {
   KnownCapabilityId,
   ResolvedCapabilityProvider,
 } from "./capability-contract-map";
-import type { DelegatedChatToolClass, ExtensionToolOutwardDeclaration } from "./mcp-connector-contract";
+import type { DelegatedChatToolClass, ExtensionToolAnnotations, ExtensionToolOutwardDeclaration } from "./mcp-connector-contract";
 
 /**
  * Opaque scoped DB handle. Least-privilege; most extensions never need it.
@@ -350,6 +350,15 @@ export type HostMcpToolRegistration = {
    * never remove it.
    */
   outward?: ExtensionToolOutwardDeclaration;
+  /**
+   * The five tool markings of the MCP standard (revision 2026-07-28):
+   * `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint` and
+   * `openWorldHint` (ABI 2.14.0, cinatra#6423): the same type and meaning as
+   * `ExtensionMcpToolConfig.annotations`. The host passes them to `tools/list`
+   * unchanged. Declare all five on every tool; core's border check fails a new
+   * tool without them.
+   */
+  annotations?: ExtensionToolAnnotations;
 };
 
 /** MCP tool registration + self-client + external-server registry. */

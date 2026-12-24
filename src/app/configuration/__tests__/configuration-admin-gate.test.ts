@@ -71,12 +71,17 @@ type RouteEntry = {
 
 /**
  * All 35 page routes, keyed by their path under `src/app/configuration`.
- * The 12 entries cinatra#2700 changed are marked SWEPT.
+ * The entries cinatra#2700 changed are marked SWEPT.
  */
 const PAGE_ROUTES: Record<string, RouteEntry> = {
   "page.tsx": { gateFile: "src/app/configuration/page.tsx", gate: "requireAdminSession" },
   "appearance/page.tsx": {
     gateFile: "src/app/configuration/appearance/page.tsx",
+    gate: "requireAdminSession",
+  },
+  // cinatra#4731: the document the appearance screen frames as its preview.
+  "appearance/preview/page.tsx": {
+    gateFile: "src/app/configuration/appearance/preview/page.tsx",
     gate: "requireAdminSession",
   },
   "access-control/page.tsx": {
@@ -88,12 +93,8 @@ const PAGE_ROUTES: Record<string, RouteEntry> = {
     gateFile: "src/app/configuration/agents/approvals/[id]/page.tsx",
     gate: "requireAdminSession",
   },
-  // SWEPT ×5 — the redirect shims had no gate of their own.
+  // SWEPT ×4 — the redirect shims had no gate of their own.
   "apps/page.tsx": { gateFile: "src/app/configuration/apps/page.tsx", gate: "requireAdminSession" },
-  "apps/apollo/page.tsx": {
-    gateFile: "src/app/configuration/apps/apollo/page.tsx",
-    gate: "requireAdminSession",
-  },
   "apps/gmail/page.tsx": {
     gateFile: "src/app/configuration/apps/gmail/page.tsx",
     gate: "requireAdminSession",
@@ -328,7 +329,7 @@ describe("cinatra#2700 — the /configuration route table is complete", () => {
     expect(discovered.handlers.sort()).toEqual(Object.keys(ROUTE_HANDLERS).sort());
   });
 
-  it("covers the 35 page routes and the 6 handler methods the epic enumerates", () => {
+  it("covers the 35 page routes and the 6 handler methods of the table", () => {
     expect(Object.keys(PAGE_ROUTES)).toHaveLength(35);
     const methodCount = Object.values(ROUTE_HANDLERS).reduce(
       (total, handler) => total + handler.methods.length,
