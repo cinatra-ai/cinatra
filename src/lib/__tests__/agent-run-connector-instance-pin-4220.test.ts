@@ -85,7 +85,6 @@ vi.mock("@/lib/auth-session", () => ({
 
 vi.mock("@/lib/nango-system", () => ({ getNangoStatus: () => ({ status: "connected" }) }));
 vi.mock("@/lib/instance-secrets", () => ({ encryptSecret: (v: string) => v, decryptSecret: (v: string) => v }));
-vi.mock("@/lib/mcp-self-client", () => ({ buildAppMcpSelfClientHeaders: () => ({}) }));
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
 vi.mock("@/lib/runtime-mode", () => ({ isAppDevelopmentMode: () => false }));
 vi.mock("@/lib/notifications", () => ({ createNotification: async () => {} }));

@@ -76,7 +76,6 @@ import {
 } from "@/lib/auth-session";
 import { getNangoStatus } from "@/lib/nango-system";
 import { encryptSecret, decryptSecret } from "@/lib/instance-secrets";
-import { buildAppMcpSelfClientHeaders } from "@/lib/mcp-self-client";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import { isAppDevelopmentMode } from "@/lib/runtime-mode";
 import { createNotification } from "@/lib/notifications";
@@ -963,6 +962,23 @@ async function resolveConnectorInstanceInvokerContext(input?: {
 // resume-time invoker deps are the same object graph by construction.
 export { buildConnectorInstanceInvokerDeps };
 
+/** The `connector_config` row that holds the instance's own MCP client (`selfClient`: id and secret). */
+const MCP_SERVER_SETTINGS_KEY = "mcp_server";
+
+/**
+ * The connector-config read handed to connectors. The key/value table is shared
+ * with the host, so the row of the MCP server settings is answered without the
+ * instance's own MCP client (cinatra#6784); every other row is answered as stored.
+ */
+function readConnectorConfigForConnector<T>(connectorId: string, fallback: T): T {
+  const value = readConnectorConfigFromDatabase(connectorId, fallback);
+  if (connectorId !== MCP_SERVER_SETTINGS_KEY || value === null || typeof value !== "object") {
+    return value;
+  }
+  const { selfClient: _selfClient, ...rest } = value as T & { selfClient?: unknown };
+  return rest as T;
+}
+
 /**
  * Publish the per-concern host connector services into the capability
  * registry. A serverEntry transport's `register(ctx)` resolves exactly the
@@ -981,7 +997,7 @@ export function registerHostConnectorServices(): void {
     registerCapabilityProvider(capability, { packageName: HOST_PROVIDER_PACKAGE, impl });
 
   register(svc.connectorConfig, {
-    read: readConnectorConfigFromDatabase,
+    read: readConnectorConfigForConnector,
     write: writeConnectorConfigToDatabase,
     // PHYSICAL row delete — the nango legacy-key purge (security-reviewed:
     // the dead, untrusted key must be REMOVED, never blanked) binds this
@@ -1174,7 +1190,11 @@ export function registerHostConnectorServices(): void {
     },
   } satisfies HostExternalMcpRegistrySetupSurface);
 
-  register(svc.mcpSelfClient, { buildHeaders: buildAppMcpSelfClientHeaders });
+  // Answers NO headers (cinatra#6784): the instance's own MCP client id and secret
+  // never reach a connector. The id stays registered only because a pinned
+  // connector may still call it on every request and fails without it; it goes
+  // once no pinned connector resolves it.
+  register(svc.mcpSelfClient, { buildHeaders: () => ({}) });
 
   register(svc.instanceIdentity, { read: readInstanceIdentity });
 
