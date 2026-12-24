@@ -303,8 +303,7 @@ docker run --rm --network "$NET" \
 # CINATRA_RUNTIME_MODE=production matches the ops secrets file and arms the
 # fail-closed activation assert. Optional platform services (Nango, Neo4j,
 # Graphiti) are deliberately absent — the core must boot and serve without
-# them. OPENAI_API_KEY carries an inert placeholder (same set the Dockerfile
-# build phase needs at import time).
+# them. OPENAI_API_KEY carries an inert test value.
 # ── 2b. Pre-seed the agent-install volume with STALE state (ops#436) ─────────
 # Before boot, plant into the (non-default) install dir:
 #   - a STALE seed-owned dir: vendor `zz-stale`/slug `gone-agent` carrying the
