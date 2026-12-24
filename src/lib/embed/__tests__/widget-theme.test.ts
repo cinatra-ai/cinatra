@@ -169,7 +169,38 @@ describe("the widget theme", () => {
       "--cinatra-widget-launcher-border": "#2e2e2e",
       "--cinatra-widget-logo": "#fafafa",
       "--cinatra-widget-ring": "#8fb0cc",
+      "--cinatra-widget-ring-halo": "#3b454d",
+      "--cinatra-widget-edge": "#222222",
     });
+  });
+
+  it("adds the halo of the focus ring and the panel edge in format 2 only", () => {
+    const added = ["--cinatra-widget-ring", "--cinatra-widget-ring-halo", "--cinatra-widget-edge"];
+    const format2Only = WIDGET_THEME_ROLES.filter((role) => role.since === 2).map((role) => role.property);
+    expect(format2Only).toEqual(added);
+    for (const set of [null, emptyOperatorTheme("retro")]) {
+      for (const name of added) expect(renderWidgetThemeCss(set, 1)).not.toContain(name);
+    }
+  });
+
+  it("gives the halo as the ring at 30% over the surface, as the focus style of Input and Button", () => {
+    // focus-visible:ring-ring/30 over the white card, and over the dark card.
+    expect(valuesOf(null)["--cinatra-widget-ring-halo"]).toBe("#c7d1d9");
+    expect(darkValuesOf(null)["--cinatra-widget-ring-halo"]).toBe("#3b454d");
+    expect(valuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring-halo"]).toBe("#bdc4d1");
+    expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring-halo"]).toBe("#474f5e");
+    // An override of the ring moves the halo with it.
+    expect(valuesOf(withLight("neutral", { "--ring": "#000000" }))["--cinatra-widget-ring-halo"]).toBe("#b2b2b2");
+    // A translucent ring: its own alpha times 30%.
+    expect(valuesOf(withLight("neutral", { "--ring": "rgba(0, 0, 0, 0.5)" }))["--cinatra-widget-ring-halo"]).toBe("#d9d9d9");
+  });
+
+  it("gives the panel edge as the foreground at 5% over the surface, as the Popover ring", () => {
+    expect(valuesOf(null)["--cinatra-widget-edge"]).toBe("#f3f3f3");
+    expect(darkValuesOf(null)["--cinatra-widget-edge"]).toBe("#222222");
+    expect(valuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-edge"]).toBe("#ececea");
+    expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-edge"]).toBe("#111a2a");
+    expect(valuesOf(withLight("neutral", { "--foreground": "#000000" }))["--cinatra-widget-edge"]).toBe("#f2f2f2");
   });
 
   it("adds the ring role in format 2 only, so format 1 keeps its roles", () => {
@@ -190,8 +221,8 @@ describe("the widget theme", () => {
     // The retro dark ring is an oklch value; the role is its sRGB hex.
     expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring"]).toBe("#e2e8f0");
     const body = renderWidgetThemeCss(null, 2);
-    expect(body).toContain(";--cinatra-widget-ring:#44657f}\n");
-    expect(body).toContain(";--cinatra-widget-ring:#8fb0cc}}\n");
+    expect(body).toContain(";--cinatra-widget-ring:#44657f;");
+    expect(body).toContain(";--cinatra-widget-ring:#8fb0cc;");
   });
 
   it("takes an operator override of the ring, and composites a translucent ring over the surface", () => {
