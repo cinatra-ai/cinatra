@@ -199,8 +199,8 @@ describe("the widget theme", () => {
     const set = emptyOperatorTheme("neutral");
     const dark = { ...set, overrides: { ...set.overrides, dark: { "--ring": "#405060" } } };
     expect(darkValuesOf(dark)["--cinatra-widget-ring"]).toBe("#405060");
-    // Black at 50% over the white card.
-    expect(valuesOf(withLight("neutral", { "--ring": "rgba(0, 0, 0, 0.5)" }))["--cinatra-widget-ring"]).toBe("#808080");
+    // Black at 60% over the white card.
+    expect(valuesOf(withLight("neutral", { "--ring": "rgba(0, 0, 0, 0.6)" }))["--cinatra-widget-ring"]).toBe("#666666");
     // An override the module cannot read keeps the value of the pack.
     expect(valuesOf(withLight("neutral", { "--ring": "color-mix(in oklch, red, blue)" }))["--cinatra-widget-ring"]).toBe("#44657f");
   });

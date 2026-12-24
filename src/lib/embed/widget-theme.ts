@@ -13,7 +13,8 @@
 //   - one `:root{...}` rule with the light values;
 //   - format 2 only: one `@media (prefers-color-scheme: dark){:root{...}}`
 //     rule with the dark values;
-//   - in each rule, only the names of WIDGET_THEME_ROLES, each at most once;
+//   - in each rule, only the names of the roles of that format
+//     (widgetThemeRolesOf), each at most once;
 //   - each value an opaque sRGB colour, written `#rrggbb`.
 //
 // The two versions, byte for byte (the values are shortened here):
@@ -37,6 +38,16 @@
 // token does not resolve to a colour this module can read is left out; the
 // consumer keeps its own fallback for that role.
 //
+// THE RING ROLE (format 2 only). `--cinatra-widget-ring` is the `--ring`
+// token of the pack, at its own alpha: an opaque ring is written as it is, a
+// translucent ring is composited over the surface like every other role. The
+// focus style of the application (Input and Button) draws its edge in the ring
+// colour and a 3px halo of the ring at 30% (`focus-visible:border-ring
+// focus-visible:ring-3 focus-visible:ring-ring/30`). The chrome draws one 3px
+// outline, so it takes the ring at full strength: the ring at 30% over the
+// card is below 3:1 against the card in the stock packs. Format 1 has no ring
+// role, so its body stays byte for byte as before.
+//
 // The dark values are the pack's dark block with the operator's shared and
 // dark overrides on top, as the instance composes its own dark mode. The host
 // uses them when the visitor prefers dark.
@@ -52,7 +63,7 @@ import { packValues, resolveTokenValue } from "@/lib/theme/theme-pack-values";
  * The newest version of the format. A consumer refuses a version it does not
  * know. A new role needs no new version: a consumer leaves out a name it does
  * not know. A change of the grammar, or of the meaning of a name, raises it.
- * Format 2 added the dark rule.
+ * Format 2 added the dark rule and the ring role.
  */
 export const WIDGET_THEME_FORMAT = 2;
 
@@ -78,11 +89,18 @@ export function negotiateWidgetThemeFormat(param: string | null | undefined): Wi
 /** The ground a role is composited over when its token is translucent. */
 type Ground = "page" | "surface";
 
-type Role = { readonly property: string; readonly token: string; readonly ground: Ground };
+type Role = {
+  readonly property: string;
+  readonly token: string;
+  readonly ground: Ground;
+  /** The first format version that writes the role. Absent: every version. */
+  readonly since?: WidgetThemeFormat;
+};
 
 /**
  * The closed list of roles: the custom property a host reads, the design token
- * it takes its value from, and the ground under it.
+ * it takes its value from, the ground under it, and the first format version
+ * that writes it.
  */
 export const WIDGET_THEME_ROLES: readonly Role[] = [
   { property: "--cinatra-widget-surface", token: "--card", ground: "page" },
@@ -96,7 +114,13 @@ export const WIDGET_THEME_ROLES: readonly Role[] = [
   { property: "--cinatra-widget-launcher", token: "--card", ground: "page" },
   { property: "--cinatra-widget-launcher-border", token: "--border", ground: "surface" },
   { property: "--cinatra-widget-logo", token: "--foreground", ground: "surface" },
+  { property: "--cinatra-widget-ring", token: "--ring", ground: "surface", since: 2 },
 ];
+
+/** The roles that one format version writes, in the order of WIDGET_THEME_ROLES. */
+export function widgetThemeRolesOf(format: WidgetThemeFormat): readonly Role[] {
+  return WIDGET_THEME_ROLES.filter((role) => (role.since ?? 1) <= format);
+}
 
 const WHITE: Rgba = { r: 255, g: 255, b: 255, a: 1 };
 const BLACK: Rgba = { r: 0, g: 0, b: 0, a: 1 };
@@ -111,13 +135,15 @@ function opaque(colour: Rgba, ground: Rgba): Rgba {
 }
 
 /**
- * The value of each role for the theme the instance runs, in one mode, in the
- * order of WIDGET_THEME_ROLES. `set` is the stored operator theme, or `null`
- * for the default pack with no override.
+ * The value of each role of one format version for the theme the instance
+ * runs, in one mode, in the order of WIDGET_THEME_ROLES. `set` is the stored
+ * operator theme, or `null` for the default pack with no override. The
+ * default format is the newest, so every role is in the result.
  */
 export function widgetThemeValues(
   set: OperatorThemeSet | null | undefined,
   mode: Mode = "light",
+  format: WidgetThemeFormat = WIDGET_THEME_FORMAT,
 ): Array<[property: string, hex: string]> {
   const pack = packOfOperatorTheme(set);
   const packOnly = packValues(pack, mode);
@@ -132,7 +158,7 @@ export function widgetThemeValues(
   const surface = opaque(read("--card") ?? page, page);
 
   const out: Array<[string, string]> = [];
-  for (const role of WIDGET_THEME_ROLES) {
+  for (const role of widgetThemeRolesOf(format)) {
     const colour = read(role.token);
     if (colour === null) continue;
     out.push([role.property, toHex(opaque(colour, role.ground === "page" ? page : surface))]);
@@ -154,11 +180,11 @@ export function renderWidgetThemeCss(
   format: WidgetThemeFormat = WIDGET_THEME_DEFAULT_FORMAT,
 ): string {
   const pack = packOfOperatorTheme(set);
-  const light = ruleOf(widgetThemeValues(set, "light"));
+  const light = ruleOf(widgetThemeValues(set, "light", format));
   if (format === 1) {
     return `/* cinatra-widget-theme format=1 pack=${pack} mode=light */\n${light}\n`;
   }
-  const dark = ruleOf(widgetThemeValues(set, "dark"));
+  const dark = ruleOf(widgetThemeValues(set, "dark", format));
   return (
     `/* cinatra-widget-theme format=2 pack=${pack} mode=light,dark */\n${light}\n` +
     `@media (prefers-color-scheme: dark){${dark}}\n`

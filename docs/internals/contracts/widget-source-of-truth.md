@@ -162,16 +162,33 @@ takes them from the theme of the instance.
   `WIDGET_THEME_ROLES` (`--cinatra-widget-*`), each one time, each an opaque
   `#rrggbb` colour. A translucent token is composited on the server.
 - **Format (version 2):** one comment line
-  `/* cinatra-widget-theme format=2 pack=<pack> mode=light,dark */`, the same
-  light rule, then one rule
-  `@media (prefers-color-scheme: dark){:root{...}}` with the dark values of
-  the same roles. The dark values are the dark block of the pack with the
-  shared and dark overrides of the operator on top.
+  `/* cinatra-widget-theme format=2 pack=<pack> mode=light,dark */`, the
+  light rule of format 1 with the roles of format 2 added at its end, then one
+  rule `@media (prefers-color-scheme: dark){:root{...}}` with the dark values
+  of the same roles. The dark values are the dark block of the pack with the
+  shared and dark overrides of the operator on top. Format 2 adds one role:
+  `--cinatra-widget-ring` (see below). `widgetThemeRolesOf(format)` gives the
+  roles of each version.
+- **The ring role (format 2 only):** `--cinatra-widget-ring` is the `--ring`
+  token of the pack, at its own alpha. An opaque ring is written as it is; a
+  translucent ring is composited over the surface, as every other role. The
+  chrome draws each focus ring (the launcher, both close controls, the
+  fallback button) as a 3px outline in this role. The focus style of the
+  application (Input and Button: `focus-visible:border-ring
+  focus-visible:ring-3 focus-visible:ring-ring/30`) draws its edge in the
+  ring colour and a 3px halo of the ring at 30%. The chrome has one outline
+  and no edge change, so it takes the ring at full strength, alpha 1: the
+  ring at 30% over the card measures 1.55:1 (neutral light) and 1.83:1
+  (neutral dark) against the card, below the 3:1 of a focus indicator. In
+  the stock neutral pack the ring is `#44657f` in light and `#8fb0cc` in
+  dark. A consumer that reads format 2 from an instance without the ring role
+  keeps its own fallback for the ring and keeps the other values: the ring
+  role is optional, every other role is still required.
 - **Version negotiation:** a consumer asks for the version it reads with
   `?format=2`. Every whole number of 2 or more (decimal digits, 1000 and above
   included) gets the newest version, format 2. A request without the
   parameter, with `format=1`, or with a value that is not a whole number gets
-  format 1, byte for byte as before format 2. The plugins released before
+  format 1, byte for byte as before format 2 (no ring role). The plugins released before
   format 2 send no parameter, so they read the same body as before. An
   instance released before format 2 ignores the parameter and sends format 1,
   so a new consumer accepts both versions.
@@ -185,10 +202,11 @@ takes them from the theme of the instance.
   grammar, keeps the parsed values in its cache, and prints them into its own
   page. It never prints the text of the response.
 - **Whole or not at all:** the light values apply whole or not at all. A light
-  rule with a value that is not `#rrggbb`, a name twice, or a role absent
-  refuses the whole body. The dark values follow the same rule on their own: a
-  dark rule with a value that is not `#rrggbb`, a name twice, or a role absent
-  drops only the dark values. The light values stay, and the dark chrome uses
+  rule with a value that is not `#rrggbb`, a name twice, or a required role
+  absent refuses the whole body. The dark values follow the same rule on their
+  own: a dark rule with a value that is not `#rrggbb`, a name twice, or a
+  required role absent drops only the dark values. The ring role is not
+  required: when it is absent, the ring uses the stock value of its mode. The light values stay, and the dark chrome uses
   the stock dark values.
 - **When the read fails:** in light, the chrome shows CSS system colours.
 - **Mode:** the chrome follows the colour scheme that the browser reports to
