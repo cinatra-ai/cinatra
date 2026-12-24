@@ -259,7 +259,7 @@ jobs:
     # no-op (stays ubuntu-latest) until the org/repo variable CI_RUNNER_PIXEL is
     # set, and it is only ever set together with a goldens re-draw on that same
     # class (design-baselines-refresh, which takes PIXEL too).
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_PIXEL || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     # Post-cutover the build compiles the app + 79 cloned extensions, so the
     # prod build + standalone boot + suite needs more than the old 15 min. The
     # all-families run (every family, one worker) measured 35 minutes alone on
