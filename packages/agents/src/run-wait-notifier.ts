@@ -61,7 +61,8 @@ export interface RunWaitNotifier {
     runId: string;
     reason: RunHumanWaitReason;
   }): void | Promise<void>;
-  /** A run left a human-wait state — hard-delete the notification (idempotent). */
+  /** A run left a human-wait state — hard-delete the notification of everyone who
+   *  was told (idempotent). */
   onLeaveHumanWait(input: { runId: string }): void | Promise<void>;
   /**
    * cinatra#2413 — a run left a human-wait state BECAUSE IT FAILED (never a
@@ -545,6 +546,60 @@ export function buildAutoGateNotificationFence(input: {
       `SELECT id FROM ${table} ` +
       `WHERE run_id = $1 AND review_task_id = $2 ` +
       `AND status = '${AUTO_GATE_PENDING_STATUS}' LIMIT 1 FOR UPDATE`,
+  };
+}
+
+/**
+ * cinatra#6437 — the condition ONE person's notification about a run is written
+ * behind. It is part of the insert's own statement, so there is no moment between
+ * the check and the write. It yields a row only while
+ *
+ *   - the run is still in `status` (left out for a notice of something that has
+ *     already happened, a failed run);
+ *   - the person is a member of the run's organization;
+ *   - the person is the run's recorded starter (`asStarter`), or stands on its list
+ *     of co-owners. That list is the one every run surface asks whether a co-owner
+ *     may open the run (`enforceRunAccess`); the shared table it is copied from
+ *     must name the person too, since a removal is written there first.
+ *
+ * THE LOCKS. The run's row is locked first (`FOR SHARE`): a status change that is
+ * under way is waited for and the condition is asked again of the new status, and a
+ * later one waits until this row is committed, so its clear finds it. The person's
+ * rows are then locked without waiting (`SKIP LOCKED`): each is read as it stands
+ * at that moment, a removal that has committed since the statement began included,
+ * and a person whose removal is under way is not told. Nothing is waited for while
+ * the run's row is held, so a removal and this write cannot block each other.
+ *
+ * THE INSERT MUST RUN ON THE ASYNC SEAM (`createNotificationForUserAsync`): this
+ * process writes the run's row too, and the synchronous bridge would freeze it
+ * while it waits for itself.
+ *
+ * PURE: string building only.
+ */
+export function buildRunOwnerNotificationFence(input: {
+  schema: string;
+  runId: string;
+  userId: string;
+  asStarter: boolean;
+  status?: RunHumanWaitReason;
+}): AutoGateFenceSql {
+  const schema = `"${input.schema.replaceAll('"', '""')}"`;
+  return {
+    values: [input.runId, input.userId],
+    guard:
+      `SELECT run.id FROM ${schema}."agent_runs" run ` +
+      `JOIN public."member" org_member ON org_member."organizationId" = run.org_id ` +
+      `AND org_member."userId" = $2 AND org_member.role IN ('owner', 'admin', 'member') ` +
+      (input.asStarter
+        ? ""
+        : `JOIN ${schema}."run_co_owners" own ON own.run_id = run.id AND own.user_id = $2 ` +
+          `JOIN ${schema}."extension_co_owners" shared ON shared.resource_kind = 'agent_run' ` +
+          `AND shared.resource_id = run.id AND shared.user_id = $2 `) +
+      `WHERE run.id = $1 ` +
+      (input.asStarter ? `AND run.run_by = $2 ` : "") +
+      (input.status ? `AND run.status = '${input.status}' ` : "") +
+      `LIMIT 1 FOR SHARE OF run ` +
+      `FOR KEY SHARE OF org_member${input.asStarter ? "" : ", own, shared"} SKIP LOCKED`,
   };
 }
 

@@ -51,6 +51,7 @@ export {
   updateAgentRunA2AContextId,
   readAgentRunsByParent,
   readAgentRuns,
+  resolveRunCoOwnerUserIds,
 } from "./store";
 
 export type {
