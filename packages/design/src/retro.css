@@ -2509,6 +2509,12 @@
   --connector-filter-radius: 7px;
 }
 
+/* Page-header rule: the retro rule sits 24px below the page head. The
+   PageHeaderRule file draws the 14px gap of the default theme. */
+[data-theme="retro"] {
+  --page-header-rule-gap: calc(var(--spacing) * 6);
+}
+
 /* Badge line border: the neutral chip (`secondary`, on the surface-muted
    ground) gets the hairline of the drawing. The stock badge holds the 1px
    border box on each variant (`border border-transparent`), so this is a
