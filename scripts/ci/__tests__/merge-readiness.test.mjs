@@ -285,7 +285,8 @@ describe("strict engine report binding", () => {
   it("refuses a blocking or unknown severity, a malformed finding and a count that differs from the list", () => {
     const warning = { severity: "warning", code: "gate-suite-audit-stale", message: "stale" };
     for (const findings of [[{ ...warning, severity: "error" }], [warning, { ...warning, severity: "error" }], [{ ...warning, severity: "fatal" }],
-      [{ ...warning, severity: "Warning" }], [{ code: "no-severity" }], [null], ["warning"], [["warning"]]]) {
+      [{ ...warning, severity: "Warning" }], [{ code: "no-severity" }], [{ severity: "warning" }],
+      [{ ...warning, code: undefined }], [{ ...warning, message: undefined }], [{ ...warning, code: "" }], [{ ...warning, message: 1 }], [null], ["warning"], [["warning"]]]) {
       const value = report(); value.findings = findings; value.findingCount = findings.length;
       expect(() => readiness.validateQueueBinding(value, expected)).toThrow(/authenticated enforce result/);
     }

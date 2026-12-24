@@ -286,10 +286,13 @@ const requireQueue = (condition, message) => { if (!condition) throw new Error(`
 const exactKeys = (value, keys) => object(value) && JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...keys].sort());
 
 // The engine's enforce verdict is its errors alone: a warning or a notice is reported and never blocks. The severities
-// that pass are named, so an error, a severity this reader does not know and a malformed finding refuse.
+// that pass are named, so an error and a severity this reader does not know refuse. The engine gives every finding a code
+// and a message, so a finding without one of them is malformed and refuses too.
+const text = value => typeof value === "string" && value !== "";
 const NON_BLOCKING_SEVERITIES = ["warning", "notice"];
 const queueFindingsPass = report => Array.isArray(report.findings) && report.findingCount === report.findings.length
-  && report.findings.every(finding => object(finding) && NON_BLOCKING_SEVERITIES.includes(finding.severity));
+  && report.findings.every(finding => object(finding) && text(finding.code) && text(finding.message)
+    && NON_BLOCKING_SEVERITIES.includes(finding.severity));
 // What the engine bound the queued head on: an approval, a delegated receipt, or the reviewed record's Gate-suite.
 const QUEUE_AUTHORITIES = ["review", "delegated-v1", "gate-suite"];
 

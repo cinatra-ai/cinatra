@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
-import { QUEUE_ENGINE_PIN } from "../merge-readiness.mjs";
+import { QUEUE_ENGINE_DIRECTORY, QUEUE_ENGINE_PIN } from "../merge-readiness.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const EXPECTED_PIN = "6d3980e9c76112390bb8b181bc16c1bbdeb7dbcd";
@@ -34,6 +34,7 @@ const EXPECTED_PIN = "6d3980e9c76112390bb8b181bc16c1bbdeb7dbcd";
 const CALLER_PATH = ".github/workflows/truthful-attribution-gate.yml";
 const REVERIFY_PATH = ".github/workflows/attribution-record-reverify.yml";
 const READINESS_PATH = ".github/workflows/merge-readiness-reusable.yml";
+const REVERIFY_ENGINE_DIRECTORY = ".truthful-attribution-gate";
 const SUITE_PATH = ".github/gate-suite.json";
 const CONTEXT = "truthful-attribution-gate / truthful-attribution-gate";
 
@@ -47,9 +48,12 @@ const jobsOf = (text) => Object.values(parseYaml(text)?.jobs ?? {});
 const callerPins = (text) => jobsOf(text)
   .filter((job) => typeof job?.uses === "string" && job.uses.startsWith(ENGINE_WORKFLOW))
   .map((job) => ({ uses: job.uses.slice(ENGINE_WORKFLOW.length), ref: job.with?.ref }));
-const engineCheckoutRefs = (text) => jobsOf(text)
+// Only a checkout of the engine repository into the named engine directory is
+// the engine checkout; another step may name the same repository.
+const engineCheckoutRefs = (text, directory) => jobsOf(text)
   .flatMap((job) => (Array.isArray(job?.steps) ? job.steps : []))
-  .filter((step) => step?.with?.repository === "cinatra-ai/ci")
+  .filter((step) => typeof step?.uses === "string" && step.uses.startsWith("actions/checkout@")
+    && step.with?.repository === "cinatra-ai/ci" && step.with.path === directory)
   .map((step) => step.with.ref);
 
 describe("truthful-attribution gate engine pins advance together", () => {
@@ -79,12 +83,12 @@ describe("truthful-attribution gate engine pins advance together", () => {
   });
 
   it("pins the record-reverify gate-engine checkout to the same commit", () => {
-    expect(engineCheckoutRefs(read(REVERIFY_PATH)), `no single cinatra-ai/ci engine checkout pin in ${REVERIFY_PATH}`)
+    expect(engineCheckoutRefs(read(REVERIFY_PATH), REVERIFY_ENGINE_DIRECTORY), `no single cinatra-ai/ci engine checkout pin in ${REVERIFY_PATH}`)
       .toEqual([EXPECTED_PIN]);
   });
 
   it("pins the merge-readiness engine checkout and the evaluator's own engine pin to the same commit", () => {
-    expect(engineCheckoutRefs(read(READINESS_PATH)), `no single cinatra-ai/ci engine checkout pin in ${READINESS_PATH}`)
+    expect(engineCheckoutRefs(read(READINESS_PATH), QUEUE_ENGINE_DIRECTORY), `no single cinatra-ai/ci engine checkout pin in ${READINESS_PATH}`)
       .toEqual([EXPECTED_PIN]);
     expect(QUEUE_ENGINE_PIN).toBe(EXPECTED_PIN);
   });
@@ -93,11 +97,21 @@ describe("truthful-attribution gate engine pins advance together", () => {
     for (const q of ["", '"', "'"]) {
       const callerText = `jobs:\n  gate:\n    uses: ${q}${ENGINE_WORKFLOW}${EXPECTED_PIN}${q} # v\n    with:\n      ref: ${q}${EXPECTED_PIN}${q} # same\n`;
       expect(callerPins(callerText)).toEqual([{ uses: EXPECTED_PIN, ref: EXPECTED_PIN }]);
-      const checkoutText = `jobs:\n  r:\n    steps:\n      - uses: actions/checkout@v1\n        with:\n          repository: cinatra-ai/ci\n          ref: ${q}${EXPECTED_PIN}${q}\n`;
-      expect(engineCheckoutRefs(checkoutText)).toEqual([EXPECTED_PIN]);
+      const checkoutText = `jobs:\n  r:\n    steps:\n      - uses: actions/checkout@v1\n        with:\n          repository: cinatra-ai/ci\n          ref: ${q}${EXPECTED_PIN}${q}\n          path: .engine\n`;
+      expect(engineCheckoutRefs(checkoutText, ".engine")).toEqual([EXPECTED_PIN]);
     }
     const digits = "1".repeat(40);
-    const unquoted = `jobs:\n  r:\n    steps:\n      - with:\n          repository: cinatra-ai/ci\n          ref: ${digits}\n`;
-    expect(engineCheckoutRefs(unquoted)).not.toEqual([digits]);
+    const unquoted = `jobs:\n  r:\n    steps:\n      - uses: actions/checkout@v1\n        with:\n          repository: cinatra-ai/ci\n          ref: ${digits}\n          path: .engine\n`;
+    expect(engineCheckoutRefs(unquoted, ".engine")).toEqual([Number(digits)]);
+  });
+
+  it("counts only a checkout of the engine repository into the engine directory", () => {
+    const step = (uses, dir) => `      - uses: ${uses}\n        with:\n          repository: cinatra-ai/ci\n          ref: ${EXPECTED_PIN}\n          path: ${dir}\n`;
+    const engine = step("actions/checkout@v1", ".engine");
+    const refs = (...steps) => engineCheckoutRefs(`jobs:\n  r:\n    steps:\n${steps.join("")}`, ".engine");
+    expect(refs(engine, step("actions/download-artifact@v1", ".engine"))).toEqual([EXPECTED_PIN]);
+    expect(refs(engine, step("actions/checkout@v1", ".other"))).toEqual([EXPECTED_PIN]);
+    expect(refs(engine, engine)).toEqual([EXPECTED_PIN, EXPECTED_PIN]);
+    expect(refs(step("actions/checkout@v1", ".other"))).toEqual([]);
   });
 });
