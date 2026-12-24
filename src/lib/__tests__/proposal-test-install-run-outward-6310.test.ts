@@ -59,7 +59,6 @@ describe("the allow-list of a run of a private test install (cinatra#6310)", () 
     "agent_run",
     "agent_named_start",
     "assistant_send",
-    "campaign_test_send_plan",
     "wordpress_site_tool_write",
     // Writes to objects that are not the run's own.
     "objects_update",

@@ -13,13 +13,11 @@
  *   - every tool on the passthrough allow list that the outward tool list names is one of these sending tools.
  *
  * Drives the real route, the real request-frame checks of the guarded outward action, the real handler mark and the
- * real outward tool set; the run store (its consumption included), the handler registry (a fake send that keeps the
- * real handler's order: replay, checks, use of the release, send), the bridge-auth check, the actor builder and the
+ * real outward tool set (plus one fixture sending tool); the run store (its consumption included), the handler registry (a fake send that keeps this
+ * order: replay, checks, use of the release, send), the bridge-auth check, the actor builder and the
  * run-authority mint are test doubles, as in passthrough-publish-decision-4860.test.ts. The consumption's own rule (one
- * use of a decision, one winner, a refusal that writes nothing) is the store's, tested with the store; the real send
- * handler's order is tested in packages/agents (campaign-test-send-plan-4150.test.ts).
+ * use of a decision, one winner, a refusal that writes nothing) is the store's, tested with the store.
  */
-// red-first-expect: expected [ 'email_test_delivery_run_send' ] to deeply equal
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // cinatra#6310: these runs are not the private test install of a proposal.
 vi.mock("@/lib/extension-trust-config", async (importOriginal) => ({
@@ -160,7 +158,7 @@ vi.mock("@/lib/primitive-handlers", async () => {
   const unmarked = (request: { input: unknown }) => send(request);
   return {
     collectAllPrimitiveHandlers: async () => ({
-      email_test_delivery_run_send: h.markSend ? marked : unmarked,
+      agent_run_hitl_prompts_exclude: h.markSend ? marked : unmarked,
       // cinatra#6322: the registered propose handler, unmarked. The route never calls it for this tool.
       agent_creation_request_propose: async () => {
         h.observed.push("agent_creation_request_propose");
@@ -175,6 +173,15 @@ vi.mock("@/lib/primitive-handlers", async () => {
   };
 });
 
+// The real outward list, plus the fixture's sending tool.
+vi.mock("@/lib/authz/mcp-boundary", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/authz/mcp-boundary")>();
+  return {
+    ...actual,
+    OUTWARD_EFFECT_TOOL_NAMES: new Set([...actual.OUTWARD_EFFECT_TOOL_NAMES, "agent_run_hitl_prompts_exclude"]),
+  };
+});
+
 import { POST } from "@/app/api/agents/passthrough/route";
 import { OUTWARD_EFFECT_TOOL_NAMES } from "@/lib/authz/mcp-boundary";
 
@@ -184,7 +191,9 @@ const NODE = "flow-step-node-1";
 const ATTEMPT = "attempt-1";
 const DECISION = "decision-2";
 const RUN = { id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: null };
-const SEND = "email_test_delivery_run_send";
+// The fixture's sending tool: an admitted run-scoped tool that the outward list is made to name (see the mock below).
+// No real tool on this road uses its release itself today; the route's generic road for one stays held here.
+const SEND = "agent_run_hitl_prompts_exclude";
 const PROPOSE = "agent_creation_request_propose";
 const NOT_SENDING = "trigger_config_set";
 const PLAN = JSON.stringify({ campaignId: "campaign-1", recipientEmail: "tester@example.test", drafts: [] });
@@ -267,7 +276,7 @@ describe("a sending call on the passthrough uses up its released decision once",
     const second = await call(SEND, "gate-task-2");
     expect(second.status).toBe(403);
     expect(await second.json()).toEqual(REFUSED("action_person_decision_already_consumed"));
-    expect(h.sends).toEqual([{ submission: "gate-task-1", input: { pinnedPlanJson: PLAN } }]);
+    expect(h.sends).toEqual([{ submission: "gate-task-1", input: { planJson: PLAN } }]);
     expect(h.released).toBe(2);
   });
 
@@ -401,16 +410,16 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(h.sends).toHaveLength(1);
   });
 
-  it("every tool of the route's own allow list (its two spread tool sets are mocked empty here) that the outward tool list names is the test send", async () => {
+  it("every tool of the route's own allow list (its two spread tool sets are mocked empty here) that the outward tool list names is the author run's proposal", async () => {
     const res = await call("not_a_passthrough_tool", "gate-task-1", {});
     expect(res.status).toBe(403);
     const { error } = (await res.json()) as { error: string };
     const allowed = error.slice(error.indexOf("Allowed: ") + "Allowed: ".length).replace(/\.$/, "").split(", ");
     expect(allowed).toContain(NOT_SENDING);
     // A new sending tool on this road must be added here, and its release is then used up by the route before it
-    // runs, or by its handler when the handler carries the mark (see packages/agents for the test send's mark).
-    // cinatra#6322: the author run's proposal is the second; its release is used up by the route.
-    expect(allowed.filter((name) => OUTWARD_EFFECT_TOOL_NAMES.has(name)).sort()).toEqual([PROPOSE, SEND].sort());
+    // runs, or by its handler when the handler carries the mark. SEND is on the list only by this file's mock.
+    // cinatra#6322: the author run's proposal is the one real entry; its release is used up by the route.
+    expect(allowed.filter((name) => OUTWARD_EFFECT_TOOL_NAMES.has(name) && name !== SEND)).toEqual([PROPOSE]);
   });
 
   it("cinatra#6322: the author run's proposal files nothing when no publishing step governs the call", async () => {

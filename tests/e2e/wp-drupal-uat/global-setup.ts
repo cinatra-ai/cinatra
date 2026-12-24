@@ -30,28 +30,23 @@ export const DRUPAL_CONTAINER = process.env.UAT_DRUPAL_CONTAINER ?? "cinatra-dru
 export const WP_TITLE = "Cinatra UAT Page";
 export const DRUPAL_TITLE = "Cinatra UAT Article";
 export const SEED_FILE = path.join(__dirname, ".uat", "seed.json");
+// The folder of the dev boot's two handoff files, resolved against the
+// repository root (the working directory the dev server runs in).
+const DEV_FIXTURE_ACCOUNT_DIR = path.join(__dirname, "..", "..", "..", "data", "dev-fixture-account");
 // dev-auto-setup writes the deterministic dev UAT user's IDENTITY here
 // (gitignored). It never carries a password: the dev boot mints one per boot and
 // writes it to the 0600 file below, which this suite reads when it was not
-// handed the value through the setting.
-export const DEV_ACTOR_FILE = path.join(__dirname, ".uat", "dev-actor.json");
+// handed the value through the setting. Mirrors
+// DEV_FIXTURE_IDENTITY_FILE_RELATIVE in src/lib/dev-fixture-secret.ts.
+export const DEV_ACTOR_FILE = path.join(DEV_FIXTURE_ACCOUNT_DIR, "identity.json");
 // The setting the instance was started with, carrying the fixture account's
 // password. Mirrors DEV_FIXTURE_PASSWORD_ENV in src/lib/dev-fixture-secret.ts.
 export const DEV_FIXTURE_PASSWORD_ENV = "CINATRA_DEV_FIXTURE_PASSWORD";
 // The 0600 file the dev boot writes that password to and names at startup —
 // the boot NEVER prints the value, so this is where a run that was not handed
 // one reads it. Mirrors DEV_FIXTURE_PASSWORD_FILE_RELATIVE in
-// src/lib/dev-fixture-secret.ts, resolved against the repository root (the
-// working directory the dev server runs in).
-export const DEV_FIXTURE_PASSWORD_FILE = path.join(
-  __dirname,
-  "..",
-  "..",
-  "..",
-  "data",
-  "dev-fixture-account",
-  "password",
-);
+// src/lib/dev-fixture-secret.ts.
+export const DEV_FIXTURE_PASSWORD_FILE = path.join(DEV_FIXTURE_ACCOUNT_DIR, "password");
 // The floor the dev boot applies to that value. Mirrors
 // MIN_DEV_FIXTURE_PASSWORD_LENGTH in src/lib/dev-fixture-secret.ts: a shorter
 // value is IGNORED by the boot, which mints its own instead, so a harness that
@@ -295,7 +290,7 @@ function readDevActor(): DevActor {
  * CMS admin origin the specs navigate to. So a popup opened by the frame may
  * land already authenticated and return itself without presenting a form. The
  * drive (`helpers.finishFrameSignIn`) handles BOTH outcomes and types the same
- * actor's identity from `.uat/dev-actor.json` — and this boot's password from
+ * actor's identity from `DEV_ACTOR_FILE` — and this boot's password from
  * the environment — when the form does appear, so
  * neither path is assumed and the ceremony is real either way. The state is also
  * what lets the render-parity leg's same-site seam fetch read a thread it seeded

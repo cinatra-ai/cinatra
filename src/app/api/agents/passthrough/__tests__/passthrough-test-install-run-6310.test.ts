@@ -55,7 +55,7 @@ vi.mock("@/lib/primitive-handlers", () => {
   };
   return {
     collectAllPrimitiveHandlers: async () => ({
-      campaign_test_send_plan: handler("campaign_test_send_plan"),
+      objects_classify: handler("objects_classify"),
       trigger_config_set: handler("trigger_config_set"),
       objects_save: handler("objects_save"),
       objects_update: handler("objects_update"),
@@ -86,9 +86,6 @@ import { POST } from "@/app/api/agents/passthrough/route";
 
 const CTX = "ctx-run-1";
 const RUN = { id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: null };
-const ENVELOPE = JSON.stringify({
-  action: "send", recipientEmail: "tester@example.com", selectionMode: "specific_initial", specificInitialDraftIds: ["d1"],
-});
 
 function req(body: Record<string, unknown>): Request {
   return new Request("http://localhost:3000/api/agents/passthrough", {
@@ -100,7 +97,7 @@ function req(body: Record<string, unknown>): Request {
 
 const CALLS: Array<[string, Record<string, unknown>]> = [
   ["trigger_config_set", { runId: "run-other", userResponse: JSON.stringify({ triggerType: "immediate", timezone: "UTC" }) }],
-  ["campaign_test_send_plan", { envelopeJson: ENVELOPE }],
+  ["objects_classify", { objectId: "obj-1" }],
   ["objects_update", { objectId: "obj-1", patch: { title: "y" } }],
 ];
 
@@ -127,7 +124,7 @@ describe("the passthrough road of a run of a private test install (cinatra#6310)
     expect(h.runIsProposalTestInstall).toHaveBeenCalledWith("run-1");
   });
 
-  it("a made-up test run saves an object and materializes an artifact, and shows its result; a trigger and a send stay refused", async () => {
+  it("a made-up test run saves an object and materializes an artifact, and shows its result; a trigger and a write to another object stay refused", async () => {
     const saved = await POST(req({ tool: "objects_save", input: { typeHint: "note", rawData: { title: "x" } } }));
     expect(saved.status).toBe(200);
     const materialized = await POST(req({
@@ -139,8 +136,8 @@ describe("the passthrough road of a run of a private test install (cinatra#6310)
     expect(h.materializeToolArtifact).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1", content: "# Result" }));
     const trigger = await POST(req({ tool: "trigger_config_set", input: CALLS[0]![1] }));
     expect(trigger.status).toBe(403);
-    const send = await POST(req({ tool: "campaign_test_send_plan", input: { envelopeJson: ENVELOPE } }));
-    expect(send.status).toBe(403);
+    const classify = await POST(req({ tool: "objects_classify", input: CALLS[1]![1] }));
+    expect(classify.status).toBe(403);
     expect(h.observed).toEqual(["objects_save"]);
   });
 
@@ -182,15 +179,15 @@ describe("the passthrough road of a run of a private test install (cinatra#6310)
 
   it("refuses when the run cannot be read", async () => {
     h.runIsProposalTestInstall.mockRejectedValue(new Error("database unavailable"));
-    const res = await POST(req({ tool: "campaign_test_send_plan", input: { envelopeJson: ENVELOPE } }));
+    const res = await POST(req({ tool: "objects_classify", input: CALLS[1]![1] }));
     expect(res.status).toBe(403);
     expect(h.observed).toEqual([]);
   });
 
   it("serves the same call on a run that is not a test install", async () => {
     h.runIsProposalTestInstall.mockResolvedValue(false);
-    const res = await POST(req({ tool: "campaign_test_send_plan", input: { envelopeJson: ENVELOPE } }));
+    const res = await POST(req({ tool: "objects_classify", input: CALLS[1]![1] }));
     expect(res.status).toBe(200);
-    expect(h.observed).toEqual(["campaign_test_send_plan"]);
+    expect(h.observed).toEqual(["objects_classify"]);
   });
 });
