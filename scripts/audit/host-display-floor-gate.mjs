@@ -43,7 +43,10 @@
 //     or `UNASSIGNED`;
 //   - HOST_DISPLAY_FLOOR_BASE=<ref> fails closed on a flag-like or unresolvable
 //     reference and refuses a committed floor that grew against the base; when
-//     the base holds no baseline (the introducing change) it imposes nothing.
+//     the base holds no baseline (the introducing change) it imposes nothing;
+//     when the base moved and the change does not touch the floor file, the
+//     floor and the step kinds below are compared with the merge base
+//     (lib/floor-base-guard.mjs, cinatra#5743).
 //
 // STEP KINDS AGAINST THE BASE (cinatra#5298, with HOST_DISPLAY_FLOOR_BASE only;
 // no list is stored, see checkStepKindGrowth): the keys of the kind table, the
@@ -113,6 +116,7 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, relative, sep, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
+import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
 import { PERMANENT_EXEMPT_FILES } from "./lib/extension-reference-classification.mjs";
 
 const ts = tsDefault;
@@ -1466,9 +1470,12 @@ export function specialCaseItems(textOf, registryFiles = []) {
  * The step kind items at the head that the base commit does not hold, sorted. The
  * registration reading takes the head files that name the registry and reads the
  * same files at the base with the same code; a file only the base holds can add
- * no head item, so it is not read.
+ * no head item, so it is not read. The base is the revision the floor is judged
+ * against (floorComparisonBase): an item the base dropped after this change
+ * branched off is not this change's.
  */
 export function checkStepKindGrowth(root, baseRef) {
+  const ref = floorComparisonBase(root, baseRef, BASELINE_REL);
   const registryFiles = registryFilesAtHead(root);
   const head = stepKindItems(
     (rel) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : null),
@@ -1476,7 +1483,7 @@ export function checkStepKindGrowth(root, baseRef) {
   );
   const base = stepKindItems((rel) => {
     try {
-      return execFileSync("git", ["show", `${baseRef}:${rel}`], {
+      return execFileSync("git", ["show", `${ref}:${rel}`], {
         cwd: root,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
@@ -2083,7 +2090,9 @@ export function readBaseline(root = REPO_ROOT) {
 /**
  * The base guard: { ok: true } or { ok: false, reason }. Fails closed on a
  * flag-like or unresolvable reference; refuses a committed floor that grew
- * against the base; imposes nothing when the base holds no baseline.
+ * against the base; imposes nothing when the base holds no baseline. A floor
+ * file this change does not touch is compared with the merge base when the base
+ * moved (floorComparisonBase, cinatra#5743).
  */
 export function checkBaseGuard(root, baseRef, committed) {
   if (baseRef.startsWith("-")) {
@@ -2102,9 +2111,10 @@ export function checkBaseGuard(root, baseRef, committed) {
         `Failing closed. Ensure the base ref is fetched (fetch-depth: 0).`,
     };
   }
+  const ref = floorComparisonBase(root, baseRef, BASELINE_REL);
   let baseText = null;
   try {
-    baseText = execFileSync("git", ["show", `${baseRef}:${BASELINE_REL}`], {
+    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], {
       cwd: root,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -2119,7 +2129,7 @@ export function checkBaseGuard(root, baseRef, committed) {
   // base's script knows it, an absent section is an empty one, and any entry is growth.
   let baseScript = null;
   try {
-    baseScript = execFileSync("git", ["show", `${baseRef}:${SCRIPT_REL}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    baseScript = execFileSync("git", ["show", `${ref}:${SCRIPT_REL}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   } catch {
     baseScript = null;
   }
@@ -2142,7 +2152,7 @@ export function checkBaseGuard(root, baseRef, committed) {
   if (grew.length > 0) {
     return {
       ok: false,
-      reason: `the committed floor GREW vs ${baseRef} (shrink-only: no regenerate can raise it):\n  + ${grew.join("\n  + ")}`,
+      reason: `the committed floor GREW vs ${ref} (shrink-only: no regenerate can raise it):\n  + ${grew.join("\n  + ")}`,
     };
   }
   return { ok: true };
