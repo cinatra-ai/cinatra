@@ -205,9 +205,18 @@ export interface PmWorkStore {
   /**
    * Idempotent CREATE by natural key (find-or-create). Re-running a create for
    * the same `item.naturalKey` MUST converge on the SAME item — it finds the
-   * existing one (by the stamped marker) and returns it (patched to the draft),
-   * never blind-creating a duplicate (generalizes the trigger-mirror natural-key
-   * idempotency). Returns the LANDED item (read-after-write verified).
+   * existing one (by the stamped marker), never blind-creating a duplicate
+   * (generalizes the trigger-mirror natural-key idempotency).
+   *
+   * An item it FINDS is patched only in `title`, `body`, `startDate`, `dueDate`
+   * and `dependsOn`. Its stored `status`, `assigneeIds` and comments MUST stay
+   * as they are, whatever the draft says: a run or a person set them after the
+   * create, and a repeated create must not undo that. The draft's `status` and
+   * `assigneeIds` are used only when the item is created. To change them on an
+   * existing item, call `updateWorkItem` or `closeWorkItem`.
+   *
+   * Returns the LANDED item. The read-after-write check compares with what was
+   * written: for a found item that is its kept status, not the draft's.
    */
   createWorkItem(input: { item: PmWorkItemDraft }): Promise<PmWorkItem>;
 
