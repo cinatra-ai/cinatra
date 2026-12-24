@@ -172,7 +172,7 @@ describe("the widget theme", () => {
       "--cinatra-widget-launcher-border": "#232323",
       "--cinatra-widget-logo": "#fafafa",
       "--cinatra-widget-ring": "#8fb0cc",
-      "--cinatra-widget-ring-halo": "#3b454d",
+      "--cinatra-widget-ring-halo": "#323c44",
       "--cinatra-widget-edge": "#222222",
       "--cinatra-widget-ring-halo-header": "#464f58",
       "--cinatra-widget-hover-header": "#2f2f2f",
@@ -189,12 +189,12 @@ describe("the widget theme", () => {
     }
   });
 
-  it("gives the halo as the ring at 30% over the surface, as the focus style of Input and Button", () => {
-    // focus-visible:ring-ring/30 over the white card, and over the dark card.
+  it("gives the halo as the ring at 30% over the page, where the launcher and the fallback button sit", () => {
+    // focus-visible:ring-ring/30 over the white page, and over the dark page (#0a0a0a).
     expect(valuesOf(null)["--cinatra-widget-ring-halo"]).toBe("#c7d1d9");
-    expect(darkValuesOf(null)["--cinatra-widget-ring-halo"]).toBe("#3b454d");
-    expect(valuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring-halo"]).toBe("#bdc4d1");
-    expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring-halo"]).toBe("#474f5e");
+    expect(darkValuesOf(null)["--cinatra-widget-ring-halo"]).toBe("#323c44");
+    expect(valuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring-halo"]).toBe("#b9c0cd");
+    expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring-halo"]).toBe("#454a59");
     // An override of the ring moves the halo with it.
     expect(valuesOf(withLight("neutral", { "--ring": "#000000" }))["--cinatra-widget-ring-halo"]).toBe("#b2b2b2");
     // A translucent ring: its own alpha times 30%.
@@ -219,6 +219,26 @@ describe("the widget theme", () => {
     expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring-halo-header"]).toBe("#586273");
     // An override of the header ground moves it.
     expect(valuesOf(withLight("neutral", { "--muted": "#000000" }))["--cinatra-widget-ring-halo-header"]).toBe("#141e26");
+  });
+
+  it("writes a format 2 body that a consumer still reads when an optional role is absent", () => {
+    // An instance can leave out a role whose token it cannot read, and an older format 2 instance
+    // sends none of the optional roles. The body keeps the strict grammar and every required role,
+    // so the consumer applies the theme and uses its own fallback for the missing role only.
+    const optional = WIDGET_THEME_ROLES.filter((role) => role.since === 2).map((role) => role.property);
+    const required = widgetThemeRolesOf(1).map((role) => role.property);
+    expect(optional.length).toBe(6);
+    const body = renderWidgetThemeCss(null, 2);
+    for (const missing of [...optional.map((name) => [name]), optional]) {
+      const cut = missing.reduce((text, name) => text.replace(new RegExp(`;${name}:#[0-9a-f]{6}`, "g"), ""), body);
+      const match = cut.match(BODY_2_RE);
+      expect(match, `without ${missing.join(", ")}`).not.toBeNull();
+      for (const rule of [match![2], match![3]]) {
+        const names = namesOf(rule);
+        for (const name of required) expect(names).toContain(name);
+        for (const name of missing) expect(names).not.toContain(name);
+      }
+    }
   });
 
   it("gives the hover of the header close: the header ground mixed with 5% foreground in oklch", () => {

@@ -36,7 +36,7 @@ describe("GET /embed/widget-theme.css", () => {
     expect(body.startsWith("/* cinatra-widget-theme format=2 pack=neutral mode=light,dark */\n:root{")).toBe(true);
     expect(body).toContain("@media (prefers-color-scheme: dark){:root{--cinatra-widget-surface:#171717;");
     expect(body).toContain(";--cinatra-widget-ring:#44657f;--cinatra-widget-ring-halo:#c7d1d9;--cinatra-widget-edge:#f3f3f3;--cinatra-widget-ring-halo-header:#c0cad2;--cinatra-widget-hover-header:#e7e7e7}\n@media");
-    expect(body).toContain(";--cinatra-widget-ring:#8fb0cc;--cinatra-widget-ring-halo:#3b454d;--cinatra-widget-edge:#222222;--cinatra-widget-ring-halo-header:#464f58;--cinatra-widget-hover-header:#2f2f2f}}\n");
+    expect(body).toContain(";--cinatra-widget-ring:#8fb0cc;--cinatra-widget-ring-halo:#323c44;--cinatra-widget-edge:#222222;--cinatra-widget-ring-halo-header:#464f58;--cinatra-widget-hover-header:#2f2f2f}}\n");
   });
 
   it("keeps the ring role out of format 1", async () => {
