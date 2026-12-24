@@ -62,7 +62,7 @@ describe("ConnectionStatusBadge â€” green/red stock tint + Checking transient (Â
     // The tint copies the stock success badge tone (replaces cinatra#1014).
     // The retro pack sets --status-chip-* (retro.css): there the chip is the
     // solid green with the foreground ink, as the retro drawing has it.
-    expect(badgeSrc).toContain("bg-success-tint text-[color:var(--status-chip-success-ink,var(--success))]");
+    expect(badgeSrc).toContain("bg-success-tint text-success-tint-foreground");
     expect(badgeSrc).not.toContain("text-success-foreground");
     expect(badgeSrc).toMatch(/import \{ PlugConnected \} from "\.\/icons"/);
     expect(badgeSrc).toContain("<PlugConnected ");
@@ -71,7 +71,7 @@ describe("ConnectionStatusBadge â€” green/red stock tint + Checking transient (Â
   it("disconnected is a red tint chip with an unplug â€” byte-parity with ConnectorBadge", () => {
     // Untouched by #2356 â€” `Unplug` is the mark the connected glyph derives from.
     // The tint copies the stock destructive badge variant.
-    expect(badgeSrc).toContain("bg-destructive-tint text-[color:var(--status-chip-destructive-ink,var(--destructive))]");
+    expect(badgeSrc).toContain("bg-destructive-tint text-destructive-tint-foreground");
     expect(badgeSrc).not.toContain("text-destructive-foreground");
     expect(badgeSrc).toContain("Unplug");
   });
@@ -88,6 +88,8 @@ describe("ConnectionStatusBadge â€” green/red stock tint + Checking transient (Â
     expect(theme).toContain(
       "--color-destructive-tint: var(--status-chip-destructive, color-mix(in oklab, var(--destructive) var(--status-tint-alpha), transparent));",
     );
+    expect(theme).toContain("--color-success-tint-foreground: var(--status-chip-success-ink, var(--success));");
+    expect(theme).toContain("--color-destructive-tint-foreground: var(--status-chip-destructive-ink, var(--destructive));");
     expect(pack).toMatch(/--status-chip-success:\s*var\(--success\);/);
     expect(pack).toMatch(/--status-chip-success-ink:\s*var\(--success-foreground\);/);
     expect(pack).toMatch(/--status-chip-destructive:\s*var\(--destructive\);/);

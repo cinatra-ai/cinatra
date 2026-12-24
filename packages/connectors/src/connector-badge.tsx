@@ -34,9 +34,9 @@ import { Badge } from "@/components/ui/badge";
 // draws as the stock variant. The retro pack sets --status-chip-* (retro.css)
 // and the badge is the solid chip of the retro drawing.
 const CONNECTED_CHIP =
-  "bg-success-tint! text-[color:var(--status-chip-success-ink,var(--success))] [font-weight:var(--status-chip-weight,var(--font-weight-medium))]!";
+  "bg-success-tint! text-success-tint-foreground [font-weight:var(--status-chip-weight,var(--font-weight-medium))]!";
 const DISCONNECTED_CHIP =
-  "bg-destructive-tint! text-[color:var(--status-chip-destructive-ink,var(--destructive))]";
+  "bg-destructive-tint! text-destructive-tint-foreground";
 
 export function ConnectorBadge({ connected, label }: { connected: boolean; label?: string }) {
   if (connected) {

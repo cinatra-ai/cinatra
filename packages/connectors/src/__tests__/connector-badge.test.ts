@@ -96,7 +96,7 @@ describe("ConnectorBadge shared component", () => {
       expect(openTag).not.toBeNull();
       expect(openTag![0]).toContain("className={CONNECTED_CHIP}");
       expect(SRC).toContain(
-        '"bg-success-tint! text-[color:var(--status-chip-success-ink,var(--success))] [font-weight:var(--status-chip-weight,var(--font-weight-medium))]!"',
+        '"bg-success-tint! text-success-tint-foreground [font-weight:var(--status-chip-weight,var(--font-weight-medium))]!"',
       );
     });
 
@@ -105,7 +105,7 @@ describe("ConnectorBadge shared component", () => {
       expect(openTag).not.toBeNull();
       expect(openTag![0]).toContain("className={DISCONNECTED_CHIP}");
       expect(SRC).toContain(
-        '"bg-destructive-tint! text-[color:var(--status-chip-destructive-ink,var(--destructive))]"',
+        '"bg-destructive-tint! text-destructive-tint-foreground"',
       );
     });
 
@@ -119,6 +119,8 @@ describe("ConnectorBadge shared component", () => {
       expect(THEME_SRC).toContain(
         "--color-destructive-tint: var(--status-chip-destructive, color-mix(in oklab, var(--destructive) var(--status-tint-alpha), transparent));",
       );
+      expect(THEME_SRC).toContain("--color-success-tint-foreground: var(--status-chip-success-ink, var(--success));");
+      expect(THEME_SRC).toContain("--color-destructive-tint-foreground: var(--status-chip-destructive-ink, var(--destructive));");
       // No `dark:` utility in the code (the comments name the stock one).
       expect(SRC.replace(/\/\/.*$/gm, "")).not.toMatch(/\bdark:/);
       expect(SRC).not.toContain("text-success-foreground");

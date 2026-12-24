@@ -41,9 +41,9 @@ const badgeVariants = cva(
     variants: {
       status: {
         connected:
-          "border-transparent bg-success-tint text-[color:var(--status-chip-success-ink,var(--success))]",
+          "border-transparent bg-success-tint text-success-tint-foreground",
         disconnected:
-          "border-transparent bg-destructive-tint text-[color:var(--status-chip-destructive-ink,var(--destructive))]",
+          "border-transparent bg-destructive-tint text-destructive-tint-foreground",
         checking: "border-primary/30 bg-primary/10 text-primary",
       },
     },

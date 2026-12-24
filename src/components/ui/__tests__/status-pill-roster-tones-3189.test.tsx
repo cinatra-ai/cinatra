@@ -111,8 +111,8 @@ describe("the SDK's StatusPill: eight other states keep their colour families", 
     ["archived", ["text-muted-foreground", "bg-transparent", "border-line", "opacity-70"]],
     // Failed and Declined: the stock tint, and the solid chip in the retro
     // pack (--status-chip-*, retro.css).
-    ["failed", ["text-[color:var(--status-chip-destructive-ink,var(--destructive))]", "bg-destructive-tint", "border-[color:var(--status-chip-destructive,color-mix(in_oklab,var(--destructive)_30%,transparent))]"]],
-    ["declined", ["text-[color:var(--status-chip-destructive-ink,var(--destructive))]", "bg-destructive-tint", "border-[color:var(--status-chip-destructive,color-mix(in_oklab,var(--destructive)_30%,transparent))]"]],
+    ["failed", ["text-destructive-tint-foreground", "bg-destructive-tint", "border-destructive-tint-border"]],
+    ["declined", ["text-destructive-tint-foreground", "bg-destructive-tint", "border-destructive-tint-border"]],
   ];
   it.each(KEPT)("keeps '%s' in its family", (status, expected) => {
     expect(tokens(pill(SdkPill, status))).toEqual(expect.arrayContaining(expected));
