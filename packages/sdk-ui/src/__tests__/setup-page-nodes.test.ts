@@ -184,7 +184,8 @@ describe("checkSetupPage refuses", () => {
       { ...withNode(text), children: Array(nodes).fill(text) },
       { ...withNode(text), children: new Array(2 ** 31) },
       withNode({ component: "field", props: { ...select, options: optionList(options + 1) } }),
-      withNode({ component: "text", props: { text: "a".repeat(characters + 1) } }),
+      // The title of the page has the first character.
+      withNode({ component: "text", props: { text: "a".repeat(characters) } }),
       withNode({ component: "text", props: { text: Array(values).fill(1) } }),
     ];
     for (const raw of tooLarge) expect(codesOf(raw)).toEqual(["too-large"]);
@@ -295,6 +296,102 @@ describe("checkSetupPage refuses", () => {
     expect(codesOf({ ...withNode(text), children: [text, , text] })).toEqual(["not-plain-data"]);
     const wide = Object.fromEntries(Array.from({ length: SETUP_PAGE_LIMITS.values + 1 }, (_, i) => [`k${i}`, undefined]));
     expect(codesOf({ ...withNode(text), props: wide })).toEqual(["too-large"]);
+  });
+
+  describe("an object that only looks plain, before its keys are listed", () => {
+    const disguised = <T extends object>(value: T): T => Object.setPrototypeOf(value, Object.prototype);
+    const size = 2 ** 20;
+    const argumentsObject = (function () {
+      // eslint-disable-next-line prefer-rest-params -- the object itself is under test
+      return arguments;
+    })();
+    it.each<[string, () => object]>([
+      ["a typed array", () => disguised(new Uint8Array(size))],
+      ["a typed array without a prototype", () => Object.setPrototypeOf(new Uint8Array(size), null)],
+      ["a typed array that names itself an object", () =>
+        Object.defineProperty(disguised(new Uint8Array(size)), Symbol.toStringTag, { value: "Object" })],
+      ["an ArrayBuffer", () => disguised(new ArrayBuffer(size))],
+      ["a DataView", () => disguised(new DataView(new ArrayBuffer(size)))],
+      ["a String object", () => disguised(new String("a".repeat(size)))],
+      ["an arguments object", () => argumentsObject],
+    ])("%s", (_name, make) => {
+      const value = make();
+      const listKeys = vi.spyOn(Reflect, "ownKeys");
+      try {
+        for (const raw of [
+          value,
+          withNode(value),
+          { ...withNode(text), children: value },
+          { ...withNode(text), props: value },
+          withNode({ component: "text", props: { text: value } }),
+        ]) {
+          expect(refusalsOf(raw)[0].code).toBe("not-plain-data");
+        }
+        expect(listKeys.mock.calls.some(([target]) => target === value)).toBe(false);
+      } finally {
+        listKeys.mockRestore();
+      }
+    });
+  });
+
+  it("an array of a subclass or with a changed prototype", () => {
+    for (const list of [class extends Array {}.from([text]), Object.setPrototypeOf([text], Object.prototype)]) {
+      expect(codesOf({ ...withNode(text), children: list })).toEqual(["not-plain-data"]);
+      expect(codesOf(withNode({ component: "text", props: { text: list } }))).toEqual(["not-plain-data"]);
+    }
+  });
+
+  it("a list with a huge length and few items, before its keys are listed", () => {
+    const list: unknown[] = [text];
+    list.length = 2 ** 32 - 1;
+    const listKeys = vi.spyOn(Reflect, "ownKeys");
+    try {
+      expect(codesOf({ ...withNode(text), children: list })).toEqual(["too-large"]);
+      expect(codesOf(withNode({ component: "text", props: { text: list } }))).toEqual(["too-large"]);
+      expect(listKeys.mock.calls.some(([target]) => target === list)).toBe(false);
+    } finally {
+      listKeys.mockRestore();
+    }
+  });
+
+  it("an object with a million own keys, before it reads one of them", () => {
+    const wide: Record<string, unknown> = {};
+    for (let i = 0; i < 1_000_000; i += 1) wide[`k${i}`] = 1;
+    const list = Object.assign([text], Object.fromEntries(optionList(SETUP_PAGE_LIMITS.values + 1).map((o) => [o.value, 1])));
+    const read = vi.spyOn(Object, "getOwnPropertyDescriptor");
+    try {
+      expect(codesOf(wide)).toEqual(["too-large"]);
+      wide.$$typeof = 1;
+      expect(codesOf(withNode({ component: "text", props: { text: wide } }))).toEqual(["too-large"]);
+      expect(codesOf({ ...withNode(text), children: list })).toEqual(["too-large"]);
+      expect(read.mock.calls.length).toBeLessThan(100);
+    } finally {
+      read.mockRestore();
+    }
+  }, 60_000);
+
+  it("a property name that is too long, at any place", () => {
+    const long = { ["k".repeat(61)]: "a" };
+    for (const raw of [{ ...withNode(text), ...long }, withNode({ component: "text", props: { text: "a", ...long } }), withNode({ component: "text", props: { text: long } })]) {
+      expect(codesOf(raw)).toEqual(["too-large"]);
+    }
+  });
+
+  it("a property name with control characters, escaped in the path and in the message", () => {
+    const key = "a\n\u001b[31m\u009b\u202e\"b";
+    const raws = [
+      withNode({ component: "text", props: { text: "a", [key]: "x" } }),
+      withNode({ component: "text", props: { text: "a", [key]: () => {} } }),
+      withNode({ ...text, [key]: "x" }),
+      withNode({ ...text, [key]: () => {} }),
+    ];
+    const shown = String.raw`"a\n\u001b[31m\u009b\u202e\"b"`;
+    for (const raw of raws) {
+      const [refusal] = refusalsOf(raw);
+      expect(refusal.path + refusal.message).toMatch(/^[\x20-\x7e]+$/);
+      expect(refusal.path + refusal.message).toContain(shown);
+    }
+    expect(refusalsOf(raws[1])[0].path).toBe(`page.children[0][${shown}]`);
   });
 
   it("an object that throws a value which cannot be read, without throwing", () => {
