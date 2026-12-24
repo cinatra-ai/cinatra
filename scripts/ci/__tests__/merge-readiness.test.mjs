@@ -266,7 +266,6 @@ describe("strict engine report binding", () => {
     expect(readiness.validateQueueBinding(value, expected).headRepositoryId).toBe(11);
     expect(readiness.validateBoundaryBinding(boundaryBinding(), queueBinding())).toEqual(boundaryBinding());
   });
-  // red-first-expect: merge-readiness: queue binding does not match the event and exact candidate
   it("accepts a squash-shaped group whose only parent is the base, and no other parent list", () => {
     const value = report(); value.queueBinding.parents = [BASE];
     expect(readiness.validateQueueBinding(value, expected).parents).toEqual([BASE]);
@@ -274,7 +273,6 @@ describe("strict engine report binding", () => {
       const bad = report(); bad.queueBinding.parents = parents; expect(() => readiness.validateQueueBinding(bad, expected)).toThrow();
     }
   });
-  // red-first-expect: merge-readiness: queue engine did not return an authenticated enforce result
   it("accepts warnings and notices beside the binding, as the engine's own verdict does", () => {
     const finding = severity => ({ severity, code: "gate-suite-audit-stale", message: "the audit is older than 35 days" });
     for (const findings of [[finding("warning")], [finding("notice")], [finding("warning"), finding("notice")]]) {
@@ -295,7 +293,6 @@ describe("strict engine report binding", () => {
       expect(() => readiness.validateQueueBinding(value, expected)).toThrow(/authenticated enforce result/);
     }
   });
-  // red-first-expect: merge-readiness: queue binding does not match the event and exact candidate
   it("accepts the gate-suite authority and refuses every authority it does not know", () => {
     const value = report(); value.queueBinding.authority = "gate-suite";
     expect(readiness.validateQueueBinding(value, expected).authority).toBe("gate-suite");
