@@ -58,6 +58,7 @@ import {
   // co-located in that registry so it costs no new route-graph module.
   recordServingImplementation,
   // cinatra#3745: the loaded identity of a verified install.
+  loadedIdentityMark,
   promoteLoadedExtensionIdentity,
   recordLoadedExtensionIdentity,
   retireBundledLoadedExtensionIdentities,
@@ -190,6 +191,9 @@ export async function loadRuntimePackageExtensions(
   storeRoot?: string,
   hostDeps: RuntimeLoaderHostDeps = {},
 ): Promise<ActivationResult[]> {
+  // cinatra#6880: taken before this pass reads any install row, so a package torn
+  // down while the pass runs gets no stamp from a row read before the teardown.
+  const identityMark = loadedIdentityMark();
   // The extension DATA ROOT (cinatra#791): env > DB metadata > /data/extensions.
   const dataRoot =
     storeRoot ?? (await import("@/lib/extension-data-root")).resolveExtensionDataRoot();
@@ -681,11 +685,12 @@ export async function loadRuntimePackageExtensions(
                 installId: anchor.installId,
                 digest: anchor.digest,
               },
-              { pending: true },
+              { pending: true, since: identityMark },
             ),
           );
         } catch {
-          // A malformed field stamps nothing: this attempt loads unpinned.
+          // A malformed field, or a teardown of the package since this pass
+          // read its rows, stamps nothing: this attempt loads unpinned.
         }
       }
       // cinatra#3745: the stamp rides into the ctx, so each MCP tool this attempt
@@ -762,9 +767,6 @@ export async function loadRuntimePackageExtensions(
         if (!stamped) retireLoadedExtensionIdentity(record.packageName, record.version);
         if (record.isDefault !== false) {
           bootstrapOrder.push({ record, stamped: stamped ?? null });
-          // cinatra#6880: this install now owns the package's global names, so the
-          // identity of the copy in the image is stale, whatever its version was.
-          retireBundledLoadedExtensionIdentities(record.packageName);
         } else if (stamped) promoteLoadedExtensionIdentity(stamped);
       }
       const sink = pendingSinks.get(record);
@@ -849,8 +851,15 @@ export async function loadRuntimePackageExtensions(
           (r.status === "failed" && r.reason === "bootstrap-threw")),
     );
   bootstrapOrder.forEach(({ record, stamped }, i) => {
-    if (!stamped) return;
     const outcome = bootstrapResults[i];
+    // cinatra#6880: only an install that fully activated has taken the package
+    // over, so only then is the identity of the copy in the image stale, whatever
+    // its version was. An install that failed to register or to bootstrap leaves
+    // it as it was. An outcome that cannot be read retires it (fail closed).
+    if (!bootstrapAligned || outcome?.status !== "failed") {
+      retireBundledLoadedExtensionIdentities(record.packageName, identityMark);
+    }
+    if (!stamped) return;
     if (bootstrapAligned && outcome && outcome.status !== "failed") promoteLoadedExtensionIdentity(stamped);
     else retireAttemptIdentity(record, stamped);
   });

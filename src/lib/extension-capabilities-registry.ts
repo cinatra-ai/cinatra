@@ -204,6 +204,7 @@ export function __resetCapabilityRegistry(): void {
   servingRecords.clear();
   loadedIdentities.current.clear();
   loadedIdentities.latest.clear();
+  loadedIdentities.fencedAt.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -454,10 +455,17 @@ export function __resetServingRecords(): void {
 // An extension that is part of the image (cinatra#6880) has one too, stamped by
 // the static bundle loader: its version and digest are the ones the image build
 // recorded over the sealed payload, its install id is the package's own live
-// bundled install row. It is marked as bundled, so an install that takes the
-// package over retires it (`retireBundledLoadedExtensionIdentities`).
+// bundled install row. It is marked as bundled and kept apart from the
+// identities of installs, also at the same version: no attempt of an install
+// touches it, and only an install that has taken the package over retires it
+// (`retireBundledLoadedExtensionIdentities`).
 //
-// One identity is current per (package, version). Each stamp mints a new frozen
+// A teardown is never lost: a loader takes a mark before it reads the install
+// row (`loadedIdentityMark`), and a stamp for a package that was torn down
+// since that mark is refused.
+//
+// One identity is current per (package, version), and one for the package's
+// image copy. Each stamp mints a new frozen
 // object and replaces the current one. The loader stamps PENDING: the stamp
 // retires the current identity at once, and its own becomes current only when
 // the loader promotes it after the attempt fully activated (registration, and
@@ -488,6 +496,9 @@ type LoadedIdentityRegistry = {
   minted: WeakSet<LoadedExtensionIdentity>;
   /** The minted identities of loads that are part of the image (cinatra#6880). */
   bundled: WeakSet<LoadedExtensionIdentity>;
+  /** When (in `next` counts) each package was last torn down, and, under its
+   * `takenOverKey`, when an install last took its image copy over (cinatra#6880). */
+  fencedAt: Map<string, number>;
 };
 const loadedIdentityHolder = globalThis as unknown as {
   [LOADED_IDENTITIES_KEY]?: LoadedIdentityRegistry;
@@ -498,14 +509,38 @@ const loadedIdentities: LoadedIdentityRegistry = (loadedIdentityHolder[LOADED_ID
   latest: new Map<string, LoadedExtensionIdentity>(),
   minted: new WeakSet<LoadedExtensionIdentity>(),
   bundled: new WeakSet<LoadedExtensionIdentity>(),
+  fencedAt: new Map<string, number>(),
 });
-// A registry from an older module copy on the same global has no `latest` or `bundled`.
+// A registry from an older module copy on the same global has no `latest`, `bundled` or `fencedAt`.
 loadedIdentities.latest ??= new Map<string, LoadedExtensionIdentity>();
 loadedIdentities.bundled ??= new WeakSet<LoadedExtensionIdentity>();
+loadedIdentities.fencedAt ??= new Map<string, number>();
 
-function loadedIdentityKey(packageName: string, version: string): string {
-  return `${packageName}\u0000${version}`;
+/** The slot of an install's (package, version), or of the package's image copy at that version. */
+function loadedIdentityKey(packageName: string, version: string, bundled = false): string {
+  return `${packageName}\u0000${version}${bundled ? "\u0000bundled" : ""}`;
 }
+
+function loadedIdentityKeyOf(identity: LoadedExtensionIdentity): string {
+  return loadedIdentityKey(identity.packageName, identity.version, loadedIdentities.bundled.has(identity));
+}
+
+/**
+ * The point in time a loader takes BEFORE it reads the install rows of a pass.
+ * Handed to `recordLoadedExtensionIdentity` as `since`, it refuses a stamp from
+ * a row that a teardown (an archive, an uninstall, a reactivation) outdated
+ * between that read and the stamp.
+ */
+export function loadedIdentityMark(): number {
+  return loadedIdentities.next;
+}
+
+function fencedSince(key: string, since: number | undefined): boolean {
+  return since !== undefined && (loadedIdentities.fencedAt.get(key) ?? 0) > since;
+}
+
+/** Only a stamp of the image's copy asks for a takeover: an install's stamp is refused by a teardown alone. */
+const takenOverKey = (packageName: string) => `${packageName}\u0000bundled`;
 
 function loadedIdentityFieldValid(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && !/[\u0000\r\n]/.test(value);
@@ -517,7 +552,10 @@ function loadedIdentityFieldValid(value: unknown): value is string {
  * when a field is missing or malformed, so no identity exists without an
  * install id and a digest. With `pending`, the stamp retires the current
  * identity and its own is not current until `promoteLoadedExtensionIdentity`.
- * `bundled` marks the identity of a load that is part of the image.
+ * `bundled` marks the identity of a load that is part of the image; it replaces
+ * only such an identity, and an install's stamp never replaces it. With `since`
+ * (`loadedIdentityMark`), throws `action_loaded_identity_torn_down` when the
+ * package was torn down after that mark, or, for its image copy, taken over.
  */
 export function recordLoadedExtensionIdentity(
   input: {
@@ -526,7 +564,7 @@ export function recordLoadedExtensionIdentity(
     installId: unknown;
     digest: unknown;
   },
-  opts: { pending?: boolean; bundled?: boolean } = {},
+  opts: { pending?: boolean; bundled?: boolean; since?: number } = {},
 ): LoadedExtensionIdentity {
   const { packageName, version, installId, digest } = input;
   if (
@@ -537,6 +575,9 @@ export function recordLoadedExtensionIdentity(
   ) {
     throw new Error("action_loaded_identity_invalid");
   }
+  if (fencedSince(packageName, opts.since) || (opts.bundled && fencedSince(takenOverKey(packageName), opts.since))) {
+    throw new Error("action_loaded_identity_torn_down");
+  }
   const identity: LoadedExtensionIdentity = Object.freeze({
     packageName,
     version,
@@ -546,9 +587,9 @@ export function recordLoadedExtensionIdentity(
   });
   loadedIdentities.minted.add(identity);
   if (opts.bundled) loadedIdentities.bundled.add(identity);
-  const key = loadedIdentityKey(packageName, version);
+  const key = loadedIdentityKeyOf(identity);
   if (opts.pending) {
-    retireLoadedExtensionIdentity(packageName, version);
+    loadedIdentities.current.delete(key);
   } else {
     loadedIdentities.current.set(key, identity);
   }
@@ -563,18 +604,20 @@ export function recordLoadedExtensionIdentity(
  */
 export function promoteLoadedExtensionIdentity(identity: LoadedExtensionIdentity): void {
   if (!isLoadedExtensionIdentityMinted(identity)) return;
-  const key = loadedIdentityKey(identity.packageName, identity.version);
+  const key = loadedIdentityKeyOf(identity);
   if (loadedIdentities.latest.get(key) !== identity) return;
   loadedIdentities.current.set(key, identity);
 }
 
-/** The current loaded identity of one (package, version), or undefined. */
+/** The current loaded identity of one (package, version), or undefined: the
+ * install's, and the image copy's only when no install has one. */
 export function currentLoadedExtensionIdentity(
   packageName: string,
   version: string | null | undefined,
 ): LoadedExtensionIdentity | undefined {
   if (!loadedIdentityFieldValid(packageName) || !loadedIdentityFieldValid(version)) return undefined;
-  return loadedIdentities.current.get(loadedIdentityKey(packageName, version));
+  return loadedIdentities.current.get(loadedIdentityKey(packageName, version)) ??
+    loadedIdentities.current.get(loadedIdentityKey(packageName, version, true));
 }
 
 /** Whether a value is an object the loader minted (current or not). */
@@ -590,15 +633,16 @@ export function isLoadedExtensionIdentityMinted(value: unknown): value is Loaded
  */
 export function isLoadedExtensionIdentityCurrent(value: unknown): boolean {
   if (!isLoadedExtensionIdentityMinted(value)) return false;
-  return loadedIdentities.current.get(loadedIdentityKey(value.packageName, value.version)) === value;
+  return loadedIdentities.current.get(loadedIdentityKeyOf(value)) === value;
 }
 
 /**
- * Retire the loaded identity of one (package, version): the current one and a
- * pending stamp, which can then never be promoted. With `expected`, a
+ * Retire the loaded identity of one installed (package, version): the current
+ * one and a pending stamp, which can then never be promoted. With `expected`, a
  * compare-and-delete: it retires only that very object, so an attempt never
- * retires an identity another attempt stamped. The one retire path: a failed
- * registration, a failed bootstrap and the capability teardown all use it.
+ * retires an identity another attempt stamped. The one retire path of a failed
+ * registration and a failed bootstrap. The identity of the package's image copy
+ * is retired here only when it is `expected` itself.
  */
 export function retireLoadedExtensionIdentity(
   packageName: string,
@@ -606,7 +650,7 @@ export function retireLoadedExtensionIdentity(
   expected?: LoadedExtensionIdentity,
 ): void {
   if (!loadedIdentityFieldValid(version)) return;
-  const key = loadedIdentityKey(packageName, version);
+  const key = loadedIdentityKey(packageName, version, expected !== undefined && loadedIdentities.bundled.has(expected));
   for (const map of [loadedIdentities.current, loadedIdentities.latest]) {
     if (expected === undefined || map.get(key) === expected) map.delete(key);
   }
@@ -615,24 +659,27 @@ export function retireLoadedExtensionIdentity(
 /**
  * Retire the identity of a package's image copy, at whatever version it has
  * (cinatra#6880): an install of the package took over as its default version.
- * The identities of installs, side-by-side versions included, stay as they are.
+ * Called only when that install fully activated, so a failed one leaves the
+ * image's copy its identity. A no-op when the package was torn down after
+ * `since`, the mark of the install's pass: the takeover was undone, and an
+ * image copy reactivated meanwhile keeps its own identity. The identities of
+ * installs, side-by-side versions included, stay as they are.
  */
-export function retireBundledLoadedExtensionIdentities(packageName: string): void {
+export function retireBundledLoadedExtensionIdentities(packageName: string, since: number): void {
+  if (fencedSince(packageName, since)) return;
+  retireIdentitiesWhere((identity) =>
+    identity.packageName === packageName && loadedIdentities.bundled.has(identity));
+  loadedIdentities.fencedAt.set(takenOverKey(packageName), ++loadedIdentities.next);
+}
+
+function retireIdentitiesWhere(matches: (identity: LoadedExtensionIdentity) => boolean): void {
   for (const map of [loadedIdentities.current, loadedIdentities.latest]) {
-    for (const identity of [...map.values()]) {
-      if (identity.packageName === packageName && loadedIdentities.bundled.has(identity)) {
-        retireLoadedExtensionIdentity(packageName, identity.version, identity);
-      }
-    }
+    for (const [key, identity] of [...map]) if (matches(identity)) map.delete(key);
   }
 }
 
 function retireLoadedExtensionIdentitiesForPackage(packageName: string): void {
-  const versions = new Set<string>();
-  for (const map of [loadedIdentities.current, loadedIdentities.latest]) {
-    for (const identity of map.values()) {
-      if (identity.packageName === packageName) versions.add(identity.version);
-    }
-  }
-  for (const version of versions) retireLoadedExtensionIdentity(packageName, version);
+  retireIdentitiesWhere((identity) => identity.packageName === packageName);
+  // Also with nothing to retire: a pass may have read the row and not stamped yet.
+  loadedIdentities.fencedAt.set(packageName, ++loadedIdentities.next);
 }

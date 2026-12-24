@@ -30,6 +30,8 @@ const h = vi.hoisted(() => ({
   rowsFail: false,
   register: null as null | ((ctx: never) => void),
   bootstrap: null as null | (() => void),
+  onRowsRead: null as null | (() => void | Promise<void>),
+  onImport: null as null | (() => void | Promise<void>),
   consume: vi.fn(),
   storeRecords: [] as unknown[],
   drive: null as null | ((deps: Record<string, unknown>) => Promise<unknown[]>),
@@ -44,10 +46,10 @@ vi.mock(import("@/lib/generated/extensions.server"), async (importOriginal) => {
       requestedHostPorts: ["mcp"], sdkAbiRange: null, envOverrides: null, resolution: "guardedOptional",
     }] as never,
     GENERATED_EXTENSION_SERVER_ENTRIES: {
-      "@acme/bundled-outreach": { load: async () => ({
-        register: (ctx: never) => h.register?.(ctx),
-        bootstrap: () => h.bootstrap?.(),
-      }) },
+      "@acme/bundled-outreach": { load: async () => {
+        await h.onImport?.();
+        return { register: (ctx: never) => h.register?.(ctx), bootstrap: () => h.bootstrap?.() };
+      } },
     } as never,
   };
 });
@@ -59,7 +61,9 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionById: async () => null,
   readInstalledExtensionsByPackageName: async () => {
     if (h.rowsFail) throw new Error("database unavailable");
-    return h.rows;
+    const read = h.rows;
+    await h.onRowsRead?.();
+    return read;
   },
   listInstalledExtensions: async () => [],
 }));
@@ -119,6 +123,7 @@ import { clearVersionKeyedServingForPackage } from "@/lib/extension-version-keye
 import { dispatchPlannedExtensionMcpTool, wrapExtensionToolResult } from "@/lib/extension-edge-bound-serving";
 import { loadRuntimePackageExtensions } from "@/lib/runtime-package-loader";
 import { loadStaticBundleExtensions, reactivateBundledFallbackInProcess } from "@/lib/static-bundle-loader";
+import { runStaticBundleActivation } from "@cinatra-ai/sdk-extensions";
 import { computeDeclarationDigest, createDelegatedChatAdmissionSnapshot, evaluateDelegatedChatAdmission }
   from "@cinatra-ai/mcp-server/delegated-chat-admission";
 import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime-server";
@@ -218,6 +223,8 @@ beforeEach(() => {
   h.rows = [bundledRow()];
   h.rowsFail = false;
   h.bootstrap = null;
+  h.onRowsRead = null;
+  h.onImport = null;
   h.register = (ctx) => (ctx as unknown as RegisterCtx).mcp.registerTool({ name: OUTWARD, description: OUTWARD,
     outward: {}, handler: async () => { ran.push("bundled"); return {}; } });
   h.consume.mockReset().mockImplementation(async (input: { action: unknown; proof: { stepId: string } }) =>
@@ -446,5 +453,145 @@ describe("the in-process road to the image's copy", () => {
     // Replaced by the reactivation: the registration that was planned never runs.
     await reactivateBundledFallbackInProcess(PACKAGE);
     await expect(dispatchAuthorizedExtensionPrimitive(dispatchTarget!, {})).rejects.toThrow(/no longer the registered/);
+  });
+});
+
+type InstallModule = { config?: { enabled: boolean }; register: (ctx: RegisterCtx) => void; bootstrap?: () => void };
+
+/** An install of PACKAGE at `version` runs through the real runtime loader AND the real shared activation driver. */
+async function installThrough(version: string, mod: InstallModule,
+  opts: { isDefault?: boolean; beforeRegister?: () => void | Promise<void> } = {}) {
+  const digest = "e".repeat(64);
+  h.storeRecords = [{ packageName: PACKAGE, version, serverEntry: "./register", requestedHostPorts: ["mcp"],
+    sdkAbiRange: "^2", storeDir: `/store/connector/outreach/${digest}`, declaredDigest: digest, kind: "connector" }];
+  h.drive = async (deps) => runStaticBundleActivation(deps.records as never, {
+    importServerEntry: (async () => { await opts.beforeRegister?.(); return mod; }) as never,
+    makeContext: deps.makeContext as never, onRegisterSettled: deps.onRegisterSettled as never, abiCompatible: () => true,
+  });
+  return loadRuntimePackageExtensions("/store", { resolveInstallAnchors: async () => [{
+    installId: "install-1", integrity: "sha512-a", contentHash: "ch-a", registryUrl: "https://registry.cinatra.ai",
+    trustDecision: true, approvedPorts: ["mcp"], version, isDefault: opts.isDefault ?? true, signature: null, digest,
+    kind: "connector" }] as never });
+}
+
+const registers = (name: string) => (ctx: RegisterCtx) => ctx.mcp.registerTool({ name, description: name, outward: {},
+  handler: async () => { ran.push("install"); return {}; } });
+
+describe("an install that does not take the package over leaves the image's copy its identity", () => {
+  const FAILURES: Array<[string, InstallModule, string]> = [
+    ["whose register hook throws", { register: () => { throw new Error("register failed"); } }, "register-threw"],
+    ["whose configuration disables registration", { config: { enabled: false }, register: registers("bundled_outreach_other") },
+      "config-disabled"],
+    ["whose bootstrap throws", { register: registers("bundled_outreach_other"),
+      bootstrap: () => { throw new Error("bootstrap failed"); } }, "bootstrap-threw"],
+  ];
+  it.each(FAILURES.flatMap(([label, mod, reason]) =>
+    [["the same version", VERSION], ["another version", "2.0.0"]].map(([which, version]) =>
+      [which!, label, version!, mod, reason] as const)),
+  )("an install of %s %s", async (_which, _label, version, mod, reason) => {
+    imageRecords();
+    await loadStaticBundleExtensions();
+    const call = await plannedCall();
+    const identity = registered().loadedIdentity;
+    const results = await installThrough(version, mod);
+    expect(results.map((r) => r.reason)).toContain(reason);
+    // The image's registration is still the listed one, and still admitted, planned before or after.
+    expect(registered().loadedIdentity).toBe(identity);
+    expect((await call()).isError).toBeFalsy();
+    expect((await callOutward()).isError).toBeFalsy();
+    expect(ran).toEqual(["bundled", "bundled"]);
+    // The failed install has no identity.
+    expect(identities.currentLoadedExtensionIdentity(PACKAGE, version)).toBe(version === VERSION ? identity : undefined);
+  });
+
+  it("an install of the same version that is loaded beside the default one", async () => {
+    imageRecords();
+    await loadStaticBundleExtensions();
+    const identity = registered().loadedIdentity;
+    await installThrough(VERSION, { register: registers(OUTWARD) }, { isDefault: false });
+    // Both are current: the image's copy as the default one, the install beside it.
+    expect(assertOutwardActionLoadedIdentity(identity)).toBe(identity);
+    expect(identities.currentLoadedExtensionIdentity(PACKAGE, VERSION)).toMatchObject({ installId: "install-1" });
+    expect((await callOutward()).isError).toBeFalsy();
+    expect(ran).toEqual(["bundled"]);
+  });
+
+  it("keeps the identity until the bootstrap of the install passed", async () => {
+    imageRecords();
+    await loadStaticBundleExtensions();
+    const identity = registered().loadedIdentity;
+    const during: boolean[] = [];
+    const note = () => { during.push(identities.isLoadedExtensionIdentityCurrent(identity)); };
+    await installThrough(VERSION, { register: (ctx) => { registers("bundled_outreach_other")(ctx); note(); }, bootstrap: note });
+    expect(during).toEqual([true, true]);
+    expect(identities.isLoadedExtensionIdentityCurrent(identity)).toBe(false);
+  });
+
+  it("an install whose pass a reactivation of the image's copy overtook", async () => {
+    imageRecords();
+    await loadStaticBundleExtensions();
+    await installThrough("2.0.0", { register: registers("bundled_outreach_other"),
+      bootstrap: async () => { await reactivateBundledFallbackInProcess(PACKAGE); } } as never);
+    expect((await callOutward()).isError).toBeFalsy();
+    expect(ran).toEqual(["bundled"]);
+    expect(identities.currentLoadedExtensionIdentity(PACKAGE, "2.0.0")).toBeUndefined();
+  });
+});
+
+describe("a teardown between the read of the install row and the stamp is never lost", () => {
+  /** What an archive does: the row changes, then the capability teardown runs. */
+  const archive = async () => {
+    h.onRowsRead = null;
+    h.onImport = null;
+    h.rows = [bundledRow({ status: "archived" })];
+    mcpRegistry.removeExtensionMcpToolsForPackage(PACKAGE);
+    identities.invalidateProvidersForPackage(PACKAGE);
+  };
+
+  it.each([
+    ["while the module is imported", () => { h.onImport = archive; }],
+    ["while the row read is on its way", () => { h.onRowsRead = archive; }],
+    ["while the copy registers", () => {
+      const plain = h.register!;
+      h.register = (ctx) => { plain(ctx); identities.invalidateProvidersForPackage(PACKAGE); };
+    }],
+    ["while the copy bootstraps", () => { h.bootstrap = () => identities.invalidateProvidersForPackage(PACKAGE); }],
+  ])("the image's copy torn down %s gets no current identity", async (_label, arrange) => {
+    imageRecords();
+    arrange();
+    await loadStaticBundleExtensions();
+    expect(identities.currentLoadedExtensionIdentity(PACKAGE, VERSION)).toBeUndefined();
+    expect((await callOutward()).content?.[0]?.text).toContain(`${REASON}:action_loaded_identity_`);
+    expect(h.consume).not.toHaveBeenCalled();
+    expect(ran).toEqual([]);
+    // The next activation, from a row that is live, stamps again.
+    h.rows = [bundledRow()];
+    h.bootstrap = null;
+    h.register = (ctx) => registers(OUTWARD)(ctx as unknown as RegisterCtx);
+    await expect(reactivateBundledFallbackInProcess(PACKAGE)).resolves.toEqual({ ok: true });
+    expect((await callOutward()).isError).toBeFalsy();
+  });
+
+  it("the image's copy gets none when an install took the package over while its module was imported", async () => {
+    imageRecords();
+    h.onImport = async () => {
+      h.onImport = null;
+      await installThrough("2.0.0", { register: registers("bundled_outreach_other") });
+    };
+    await loadStaticBundleExtensions();
+    expect(identities.currentLoadedExtensionIdentity(PACKAGE, VERSION)).toBeUndefined();
+    expect(identities.currentLoadedExtensionIdentity(PACKAGE, "2.0.0")).toMatchObject({ installId: "install-1" });
+    expect((await callOutward()).content?.[0]?.text).toContain(`${REASON}:action_loaded_identity_`);
+    expect(ran).toEqual([]);
+  });
+
+  it("an install archived while its module is imported gets none, and the reactivated image copy keeps its own", async () => {
+    imageRecords();
+    await loadStaticBundleExtensions();
+    await installThrough("2.0.0", { register: registers("bundled_outreach_other") },
+      { beforeRegister: async () => { await reactivateBundledFallbackInProcess(PACKAGE); } });
+    expect(identities.currentLoadedExtensionIdentity(PACKAGE, "2.0.0")).toBeUndefined();
+    expect((await callOutward()).isError).toBeFalsy();
+    expect(ran).toEqual(["bundled"]);
   });
 });

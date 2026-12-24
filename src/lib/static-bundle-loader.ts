@@ -37,6 +37,7 @@ import {
 import { recordServingImplementation } from "@/lib/extension-capabilities-registry";
 // cinatra#6880: the loaded identity of each bundled load.
 import {
+  loadedIdentityMark,
   promoteLoadedExtensionIdentity,
   recordLoadedExtensionIdentity,
   retireLoadedExtensionIdentity,
@@ -273,8 +274,12 @@ async function readBundledIdentityFields(
  * runtime loader, a stamp is PENDING during the pass and becomes current only
  * when its record fully activated (register and bootstrap); any other outcome
  * retires it. There is one record per package here, so results bind by name.
+ * The rows are read once, before the modules are imported: a package torn down
+ * after the mark taken here (its row archived meanwhile) gets no stamp, and a
+ * teardown after the stamp retires it, so it is never promoted.
  */
 async function activateBundledRecords(records: readonly LoaderRecord[]): Promise<ActivationResult[]> {
+  const since = loadedIdentityMark();
   const fields = await readBundledIdentityFields(records);
   const stamped = new Map<string, LoadedExtensionIdentity>();
   let results: ActivationResult[] = [];
@@ -287,12 +292,12 @@ async function activateBundledRecords(records: readonly LoaderRecord[]): Promise
         try {
           const identity = recordLoadedExtensionIdentity(
             { packageName, ...own },
-            { pending: true, bundled: true },
+            { pending: true, bundled: true, since },
           );
           stamped.set(packageName, identity);
           return identity;
         } catch {
-          return null; // a malformed field stamps nothing: this load has no identity.
+          return null; // a malformed field or a teardown since the row read: this load has no identity.
         }
       }),
     );
