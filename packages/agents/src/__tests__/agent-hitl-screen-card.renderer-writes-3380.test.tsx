@@ -59,7 +59,8 @@ import * as protocol from "@cinatra-ai/agent-ui-protocol";
 const GATE_DRAWING_HINT = (protocol as Record<string, unknown>).GATE_DRAWING_HINT as string;
 
 const RUN_ID = "run-3380";
-const X_RENDERER = "@cinatra-test/pick-agent:output";
+// A mid-run output step by its binding's declared translator (cinatra#5444).
+const X_RENDERER = "@cinatra-test/pick-agent:pick";
 const PICKED_JSON = JSON.stringify({ artifactId: "a-2" });
 const NO_PICK_JSON = JSON.stringify({ noPick: true });
 /** The `onChange` each mounted pick renderer was given, in mount order. */
@@ -261,6 +262,7 @@ beforeEach(() => {
     condition: (_f, _s, ctx) => ctx.xRenderer === X_RENDERER,
     renderer: PickRenderer as never,
     credentialSafe: true,
+    a2uiTranslator: "drafts-output",
   });
   fieldRendererRegistry.register({
     id: "@cinatra-test/setup-agent:topic",
