@@ -3,6 +3,9 @@
   "component_type": "Flow",
   "id": "made-up-6415",
   "name": "made-up-6415",
+  "metadata": {
+   "madeUpFlow": true
+  },
   "inputs": [
    {
     "title": "site",
@@ -370,6 +373,9 @@
   "component_type": "Flow",
   "id": "made-up-6415",
   "name": "made-up-6415",
+  "metadata": {
+   "madeUpFlow": true
+  },
   "inputs": [
    {
     "title": "site",
