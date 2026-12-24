@@ -1607,7 +1607,9 @@ export type LlmProviderSurface = {
   /**
    * PRICES (ABI 2.13.0, cinatra#5329 S6). OPTIONAL: the provider's price per
    * model, in US dollars, as of `asOf`. A model without a price shows an
-   * unknown cost. A host of this ABI does not read it yet.
+   * unknown cost. The host reads it when it records a call: after a price a
+   * person entered, before the price list. An entry prices text only with both
+   * `inputPerMillion` and `outputPerMillion`; `batchMultiplier` may stand alone.
    */
   readPricing?(): Array<{
     model: string; inputPerMillion?: number; outputPerMillion?: number;
