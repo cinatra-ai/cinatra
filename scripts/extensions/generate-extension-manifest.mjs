@@ -473,7 +473,6 @@ const PRIMITIVE_HANDLERS_FACTORY_RE = /export\s+function\s+(create[A-Za-z0-9]*Pr
 // extension's external MCP server resolves through the host registry
 // (`external_mcp_servers`) instead of a first-party builder.
 const EXTERNAL_MCP_TOOLBOX_FACTORY_RE = /export\s+function\s+(create[A-Za-z0-9]*ExternalMcpToolbox)\s*\(/g;
-const WIDGET_CHAT_TOOL_FACTORY_RE = /export\s+function\s+(create[A-Za-z0-9]*WidgetChatTool)\s*\(/g;
 
 // Extract the factory export name from a connector MCP source file, or null
 // when the file exports no matching factory (the connector does not take part
@@ -655,12 +654,10 @@ export function resolveExecutionEnvironmentClaim(kind, cin) {
 //   - `auth`             — `{ tokenConfigKey, instancesConfigKey,
 //                          requiredInstanceFields }` driving the generic
 //                          origin-allowlist + bearer-token validation
-// The package must also ship `src/widget-chat-tool.ts` exporting exactly one
-// `create*WidgetChatTool()` factory; the generator records the factory name next
-// to a literal dynamic-import loader (Turbopack-safe), exactly like the
-// connector MCP surfaces. FAIL-CLOSED: a malformed declaration, a missing
-// factory, or an unresolvable `<pkg>/widget-chat-tool` subpath is a generation
-// error — a silently dropped entry would 404 the live widget.
+// The declaration is DATA ONLY: the generator reads the manifest block, imports
+// no connector module for it and emits no loader. A chat tool module that a
+// connector still ships is ignored. FAIL-CLOSED: a malformed declaration is a
+// generation error — a silently dropped entry would 404 the live widget.
 // ---------------------------------------------------------------------------
 const WIDGET_AGENT_SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const WIDGET_CONTEXT_KEY_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
@@ -727,6 +724,83 @@ export function validateWidgetStreamDeclaration(pkgName, ws) {
     }
   }
   return errors;
+}
+
+/**
+ * Widget-stream agents: a connector OPTS IN by declaring `cinatra.widgetStream`
+ * (validated fail-closed). Keyed by agentSlug — the host stream route resolves
+ * the slug generically; adding a widget extension requires NO host edit. Reads
+ * the package manifest only, never a module of the connector. Exported for unit
+ * testing with fixture records.
+ */
+export function deriveWidgetStreamAgents(records) {
+  const widgetStreamAgents = records
+    .filter((r) => r.kind === "connector")
+    .map((r) => {
+      const ws = readCinatraManifest(r.sourceDir).widgetStream;
+      if (ws === undefined) return null;
+      const errors = validateWidgetStreamDeclaration(r.packageName, ws);
+      if (errors.length > 0) {
+        throw new Error(
+          `[extension-manifest] invalid widgetStream declaration:\n  - ${errors.join("\n  - ")}`,
+        );
+      }
+      return {
+        agentSlug: ws.agentSlug,
+        packageName: r.packageName,
+        resolution: r.resolution,
+        label: ws.label,
+        subjectNoun: ws.subjectNoun,
+        skillCapability: ws.skillCapability,
+        relayAgentPackage: ws.relayAgentPackage,
+        contextFields: ws.contextFields.map((f) => ({ key: f.key, maxLength: f.maxLength })),
+        auth: {
+          tokenConfigKey: ws.auth.tokenConfigKey,
+          instancesConfigKey: ws.auth.instancesConfigKey,
+          requiredInstanceFields: [...ws.auth.requiredInstanceFields],
+          // cinatra#408 — carry the optional flag through ONLY when explicitly
+          // declared, so the generated literal stays minimal. The route enforces
+          // BY DEFAULT (absent === ENFORCE for the public_site_widget surface);
+          // an explicit `false` is the only opt-out and is preserved verbatim
+          // here so it stays visible + auditable in the generated manifest.
+          ...(typeof ws.auth.requireUserToken === "boolean"
+            ? { requireUserToken: ws.auth.requireUserToken }
+            : {}),
+        },
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.agentSlug.localeCompare(b.agentSlug));
+  const widgetSlugOwners = new Map();
+  for (const w of widgetStreamAgents) {
+    const owner = widgetSlugOwners.get(w.agentSlug);
+    if (owner) {
+      throw new Error(
+        `[extension-manifest] duplicate widgetStream agentSlug "${w.agentSlug}" (${owner} and ${w.packageName})`,
+      );
+    }
+    widgetSlugOwners.set(w.agentSlug, w.packageName);
+  }
+  return widgetStreamAgents;
+}
+
+/** The GENERATED_WIDGET_STREAM_AGENTS body: declared data, no module import. */
+export function emitWidgetStreamAgentEntries(widgetStreamAgents) {
+  return widgetStreamAgents
+    .map((w) => {
+      const meta = {
+        packageName: w.packageName,
+        label: w.label,
+        subjectNoun: w.subjectNoun,
+        skillCapability: w.skillCapability,
+        relayAgentPackage: w.relayAgentPackage,
+        contextFields: w.contextFields,
+        auth: w.auth,
+      };
+      const metaJson = JSON.stringify(meta).slice(1, -1); // splice resolution into the object literal
+      return `  ${JSON.stringify(w.agentSlug)}: { resolution: ${JSON.stringify(w.resolution)}, ${metaJson} },`;
+    })
+    .join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -1637,89 +1711,9 @@ export async function buildManifest() {
     .filter(Boolean)
     .sort((a, b) => a.slug.localeCompare(b.slug));
 
-  // Widget-stream agents: a connector OPTS IN by declaring `cinatra.widgetStream`
-  // (validated fail-closed) and shipping src/widget-chat-tool.ts with exactly one
-  // create*WidgetChatTool() factory. Keyed by agentSlug — the host stream route
-  // resolves the slug generically; adding a widget extension requires NO host
-  // edit. The `<pkg>/widget-chat-tool` subpath must be resolvable (tsconfig path
-  // alias or package.json exports) or the literal dynamic import would fail at
-  // runtime — asserted here, at generation.
+  const widgetStreamAgents = deriveWidgetStreamAgents(records);
+
   const tsconfigText = readFileSync(join(REPO_ROOT, "tsconfig.json"), "utf8");
-  const widgetStreamAgents = records
-    .filter((r) => r.kind === "connector")
-    .map((r) => {
-      const ws = readCinatraManifest(r.sourceDir).widgetStream;
-      if (ws === undefined) return null;
-      const errors = validateWidgetStreamDeclaration(r.packageName, ws);
-      if (errors.length > 0) {
-        throw new Error(
-          `[extension-manifest] invalid widgetStream declaration:\n  - ${errors.join("\n  - ")}`,
-        );
-      }
-      const toolPath = join(r.sourceDir, "src/widget-chat-tool.ts");
-      if (!fileExists(toolPath)) {
-        throw new Error(
-          `[extension-manifest] ${r.packageName} declares cinatra.widgetStream but ships no src/widget-chat-tool.ts`,
-        );
-      }
-      const subpath = `${r.packageName}/widget-chat-tool`;
-      const pkgJson = JSON.parse(readFileSync(join(REPO_ROOT, r.sourceDir, "package.json"), "utf8"));
-      const hasExportsEntry = isObj(pkgJson.exports) && "./widget-chat-tool" in pkgJson.exports;
-      if (!tsconfigText.includes(JSON.stringify(subpath)) && !hasExportsEntry) {
-        throw new Error(
-          `[extension-manifest] ${r.packageName} declares cinatra.widgetStream but "${subpath}" is not ` +
-            `resolvable (no tsconfig.json path alias and no package.json exports["./widget-chat-tool"]) — ` +
-            `the generated literal import would fail at runtime`,
-        );
-      }
-      const toolSource = readFileSync(join(REPO_ROOT, toolPath), "utf8");
-      const factory = extractFactoryExport(
-        toolSource,
-        WIDGET_CHAT_TOOL_FACTORY_RE,
-        `${r.packageName} src/widget-chat-tool.ts`,
-      );
-      if (!factory) {
-        throw new Error(
-          `[extension-manifest] ${r.packageName} src/widget-chat-tool.ts exports no create*WidgetChatTool() factory`,
-        );
-      }
-      return {
-        agentSlug: ws.agentSlug,
-        packageName: r.packageName,
-        factory,
-        resolution: r.resolution,
-        label: ws.label,
-        subjectNoun: ws.subjectNoun,
-        skillCapability: ws.skillCapability,
-        relayAgentPackage: ws.relayAgentPackage,
-        contextFields: ws.contextFields.map((f) => ({ key: f.key, maxLength: f.maxLength })),
-        auth: {
-          tokenConfigKey: ws.auth.tokenConfigKey,
-          instancesConfigKey: ws.auth.instancesConfigKey,
-          requiredInstanceFields: [...ws.auth.requiredInstanceFields],
-          // cinatra#408 — carry the optional flag through ONLY when explicitly
-          // declared, so the generated literal stays minimal. The route enforces
-          // BY DEFAULT (absent === ENFORCE for the public_site_widget surface);
-          // an explicit `false` is the only opt-out and is preserved verbatim
-          // here so it stays visible + auditable in the generated manifest.
-          ...(typeof ws.auth.requireUserToken === "boolean"
-            ? { requireUserToken: ws.auth.requireUserToken }
-            : {}),
-        },
-      };
-    })
-    .filter(Boolean)
-    .sort((a, b) => a.agentSlug.localeCompare(b.agentSlug));
-  const widgetSlugOwners = new Map();
-  for (const w of widgetStreamAgents) {
-    const owner = widgetSlugOwners.get(w.agentSlug);
-    if (owner) {
-      throw new Error(
-        `[extension-manifest] duplicate widgetStream agentSlug "${w.agentSlug}" (${owner} and ${w.packageName})`,
-      );
-    }
-    widgetSlugOwners.set(w.agentSlug, w.packageName);
-  }
 
   // devSetup hooks (`cinatra.devSetup`, cinatra#976/#1029): a connector OPTS IN
   // by declaring a package-relative subpath (e.g. "./src/dev-setup") exporting
@@ -2465,32 +2459,11 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
         `  ${JSON.stringify(p.slug)}: ${emitLoaderEntry(p.resolution, `${p.packageName}/mcp-toolbox`, `, factory: ${JSON.stringify(p.factory)}`)},`,
     )
     .join("\n");
-  // Widget-stream agent map: agentSlug → { literal dynamic import of
-  // <pkg>/widget-chat-tool, factory export name, declared stream metadata }.
+  // Widget-stream agent map: agentSlug → declared stream metadata (no loader).
   // Consumed by src/lib/widget-stream-agents.server.ts — the host's
   // /api/agents/[agentSlug]/stream route resolves widget agents from this map
   // instead of branching on hardcoded slugs / importing connectors by name.
-  const widgetAgents = widgetStreamAgents
-    .map((w) => {
-      const meta = {
-        packageName: w.packageName,
-        factory: w.factory,
-        label: w.label,
-        subjectNoun: w.subjectNoun,
-        skillCapability: w.skillCapability,
-        relayAgentPackage: w.relayAgentPackage,
-        contextFields: w.contextFields,
-        auth: w.auth,
-      };
-      const metaJson = JSON.stringify(meta).slice(1, -1); // splice resolution/load into the object literal
-      const spec = `${w.packageName}/widget-chat-tool`;
-      const load =
-        w.resolution === "guardedOptional"
-          ? `guardedExtensionImport(${JSON.stringify(spec)}, () => import(${JSON.stringify(spec)}))`
-          : `() => import(${JSON.stringify(spec)})`;
-      return `  ${JSON.stringify(w.agentSlug)}: { resolution: ${JSON.stringify(w.resolution)}, load: ${load}, ${metaJson} },`;
-    })
-    .join("\n");
+  const widgetAgents = emitWidgetStreamAgentEntries(widgetStreamAgents);
   // Chat-widget loader maps: packageName → literal dynamic import of the
   // component module (src/widgets/index.ts — RSC chat mount only) and of the
   // pure-data manifest module (src/widgets/manifest.ts — safe in any server
@@ -2586,7 +2559,7 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
     `export const GENERATED_EXTERNAL_MCP_TOOLBOXES: Record<string, GeneratedConnectorFactoryEntry> = {\n` +
     `${mcpToolboxes}\n};\n\n` +
     `// agentSlug → widget-stream agent entry (declared via cinatra.widgetStream).\n` +
-    `// Literal specifiers only (Turbopack-safe). Consumed by\n` +
+    `// Declared data only: no module of the connector is imported. Consumed by\n` +
     `// src/lib/widget-stream-agents.server.ts — the host stream route resolves\n` +
     `// widget agents from this map; it never names a connector package.\n` +
     `export type GeneratedWidgetStreamContextField = { key: string; maxLength: number };\n` +
@@ -2602,9 +2575,7 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
     `};\n` +
     `export type GeneratedWidgetStreamAgentEntry = {\n` +
     `  resolution: ExtensionResolution;\n` +
-    `  load: () => Promise<unknown>;\n` +
     `  packageName: string;\n` +
-    `  factory: string;\n` +
     `  label: string;\n` +
     `  subjectNoun: string;\n` +
     `  skillCapability: string;\n` +
@@ -3229,7 +3200,6 @@ function emitGuardedOptionalLoadersTest({
   connectorMcpModules,
   connectorPrimitiveHandlers,
   externalMcpToolboxes,
-  widgetStreamAgents,
   devSetupModules,
   webhookHooks,
   streamDeclarations,
@@ -3251,7 +3221,6 @@ function emitGuardedOptionalLoadersTest({
   for (const p of connectorMcpModules) expected.push(["GENERATED_CONNECTOR_MCP_MODULES", p.slug, p.resolution]);
   for (const p of connectorPrimitiveHandlers) expected.push(["GENERATED_CONNECTOR_PRIMITIVE_HANDLERS", p.slug, p.resolution]);
   for (const p of externalMcpToolboxes) expected.push(["GENERATED_EXTERNAL_MCP_TOOLBOXES", p.slug, p.resolution]);
-  for (const w of widgetStreamAgents) expected.push(["GENERATED_WIDGET_STREAM_AGENTS", w.agentSlug, w.resolution]);
   for (const d of devSetupModules) expected.push(["GENERATED_DEV_SETUP_MODULES", d.packageName, d.resolution]);
   for (const h of webhookHooks) expected.push(["GENERATED_WEBHOOK_HANDLERS", h.scope, h.resolution]);
   for (const s of streamDeclarations) expected.push(["GENERATED_STREAM_DECLARATIONS", s.streamSlug, s.resolution]);
@@ -3284,7 +3253,6 @@ function emitGuardedOptionalLoadersTest({
     `  GENERATED_CONNECTOR_MCP_MODULES,\n` +
     `  GENERATED_CONNECTOR_PRIMITIVE_HANDLERS,\n` +
     `  GENERATED_EXTERNAL_MCP_TOOLBOXES,\n` +
-    `  GENERATED_WIDGET_STREAM_AGENTS,\n` +
     `  GENERATED_CHAT_WIDGET_MODULES,\n` +
     `  GENERATED_CHAT_WIDGET_MANIFEST_MODULES,\n` +
     `  GENERATED_DEV_SETUP_MODULES,\n` +
@@ -3304,7 +3272,6 @@ function emitGuardedOptionalLoadersTest({
     `  GENERATED_CONNECTOR_MCP_MODULES,\n` +
     `  GENERATED_CONNECTOR_PRIMITIVE_HANDLERS,\n` +
     `  GENERATED_EXTERNAL_MCP_TOOLBOXES,\n` +
-    `  GENERATED_WIDGET_STREAM_AGENTS,\n` +
     `  GENERATED_DEV_SETUP_MODULES,\n` +
     `  GENERATED_WEBHOOK_HANDLERS,\n` +
     `  GENERATED_STREAM_DECLARATIONS,\n` +
@@ -3667,7 +3634,6 @@ async function main() {
         connectorMcpModules,
         connectorPrimitiveHandlers,
         externalMcpToolboxes,
-        widgetStreamAgents,
         devSetupModules,
         webhookHooks,
         streamDeclarations,

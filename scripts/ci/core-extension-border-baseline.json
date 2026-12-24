@@ -51,6 +51,81 @@
   ],
   "entries": [
     {
+      "rule": "brand-icon-import-in-core",
+      "key": "packages/chat/src/chat-messages-view.tsx::SiAnthropic (@icons-pack/react-simple-icons)",
+      "reason": "The chat view imports an LLM provider's mark for the assistant avatar. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "packages/chat/src/chat-messages-view.tsx::SiGooglegemini (@icons-pack/react-simple-icons)",
+      "reason": "The chat view imports an LLM provider's mark for the assistant avatar. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "packages/connectors/src/connectors-client.tsx::SiDrupal (@icons-pack/react-simple-icons)",
+      "reason": "The connectors client imports the vendor's mark for a paired brand. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "packages/connectors/src/connectors-client.tsx::SiWordpress (@icons-pack/react-simple-icons)",
+      "reason": "The connectors client imports the vendor's mark for a paired brand. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::FaLinkedin (react-icons/fa6)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiAnthropic (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiDrupal (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGithub (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGmail (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGoogle (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGooglecalendar (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGooglegemini (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiPlane (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiWordpress (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiYoutube (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
       "rule": "core-app-file-imports-vendor-named-module",
       "key": "src/app/campaigns/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
       "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
@@ -2330,11 +2405,6 @@
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector) at /tsconfigPaths/[]/alias (occurrence 10)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector) at /tsconfigPaths/[]/alias (occurrence 2)",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
@@ -2376,11 +2446,6 @@
     {
       "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector) at /tsconfigPaths/[]/target",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector) at /tsconfigPaths/[]/target (occurrence 10)",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
     {
@@ -3345,11 +3410,6 @@
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector) at /tsconfigPaths/[]/alias (occurrence 11)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector) at /tsconfigPaths/[]/alias (occurrence 2)",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
@@ -3396,11 +3456,6 @@
     {
       "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector) at /tsconfigPaths/[]/target (occurrence 10)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector) at /tsconfigPaths/[]/target (occurrence 11)",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
     {
@@ -5942,81 +5997,6 @@
       "rule": "vendor-short-name-type-in-core",
       "key": "packages/metric-contracts/src/events.ts::openai vs provider (identity type)",
       "reason": "A core usage event type fixes the provider the knowledge graph service bills against to one LLM provider's short name. cinatra#5372 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "packages/chat/src/chat-messages-view.tsx::SiAnthropic (@icons-pack/react-simple-icons)",
-      "reason": "The chat view imports an LLM provider's mark for the assistant avatar. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "packages/chat/src/chat-messages-view.tsx::SiGooglegemini (@icons-pack/react-simple-icons)",
-      "reason": "The chat view imports an LLM provider's mark for the assistant avatar. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "packages/connectors/src/connectors-client.tsx::SiDrupal (@icons-pack/react-simple-icons)",
-      "reason": "The connectors client imports the vendor's mark for a paired brand. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "packages/connectors/src/connectors-client.tsx::SiWordpress (@icons-pack/react-simple-icons)",
-      "reason": "The connectors client imports the vendor's mark for a paired brand. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "src/components/connector-brand-icons.tsx::FaLinkedin (react-icons/fa6)",
-      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "src/components/connector-brand-icons.tsx::SiAnthropic (@icons-pack/react-simple-icons)",
-      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "src/components/connector-brand-icons.tsx::SiDrupal (@icons-pack/react-simple-icons)",
-      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "src/components/connector-brand-icons.tsx::SiGithub (@icons-pack/react-simple-icons)",
-      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "src/components/connector-brand-icons.tsx::SiGmail (@icons-pack/react-simple-icons)",
-      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "src/components/connector-brand-icons.tsx::SiGoogle (@icons-pack/react-simple-icons)",
-      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "src/components/connector-brand-icons.tsx::SiGooglecalendar (@icons-pack/react-simple-icons)",
-      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "src/components/connector-brand-icons.tsx::SiGooglegemini (@icons-pack/react-simple-icons)",
-      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "src/components/connector-brand-icons.tsx::SiPlane (@icons-pack/react-simple-icons)",
-      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "src/components/connector-brand-icons.tsx::SiWordpress (@icons-pack/react-simple-icons)",
-      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "src/components/connector-brand-icons.tsx::SiYoutube (@icons-pack/react-simple-icons)",
-      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
     }
   ]
 }

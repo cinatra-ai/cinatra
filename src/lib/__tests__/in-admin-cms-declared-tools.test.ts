@@ -174,9 +174,7 @@ function runtimeDeps(input: {
 
 function relayEntry(relayAgentPackage?: string) {
   return {
-    load: async () => ({}),
     packageName: "@example/build-cms-connector",
-    factory: "createWidgetChatTool",
     label: "CMS",
     subjectNoun: "page",
     skillCapability: "widget-chat.example",
