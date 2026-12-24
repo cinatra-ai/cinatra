@@ -166,6 +166,31 @@ const c = "@example-org/" + "demo-agent";`;
   });
 });
 
+// red-first-expect: expected { …(1) } to deeply equal {}
+describe("a file the manifest generator writes is not read (cinatra#6727)", () => {
+  const GEN = "src/lib/generated/__tests__/maps.test.ts";
+  const naming = `const KEYS = ["${DEMO}::detail"];\nexport { KEYS };\n`;
+
+  it("does not read a file under the generated folder whose first line is the generator's header", () => {
+    expect(scan({ [GEN]: `${GENERATED_HEADER} \u2014 DO NOT EDIT BY HAND.\n${naming}` })).toEqual({});
+  });
+
+  it("still reads a hand-written test that names a pinned pack", () => {
+    expect(one(`${T}hand.test.ts`, naming)).toEqual({ [DEMO]: 1 });
+    expect(one(GEN, naming)).toEqual({ [DEMO]: 1 });
+  });
+
+  it("still reads a file that carries the header anywhere other than its first line", () => {
+    expect(one(GEN, `// a hand-written test\n${GENERATED_HEADER}\n${naming}`)).toEqual({ [DEMO]: 1 });
+    expect(one(GEN, `${naming}${GENERATED_HEADER}\n`)).toEqual({ [DEMO]: 1 });
+    expect(one(GEN, ` ${GENERATED_HEADER}\n${naming}`)).toEqual({ [DEMO]: 1 });
+  });
+
+  it("still reads a file outside the generated folder, even when its first line is the header", () => {
+    expect(one(`${T}copied.test.ts`, `${GENERATED_HEADER}\n${naming}`)).toEqual({ [DEMO]: 1 });
+  });
+});
+
 describe("which files: tracked core tests and JSON fixtures, as git lists them", () => {
   it("selects core test and fixture paths only", () => {
     expect(isCoreTestPath("packages/agents/src/__tests__/a.test.ts")).toBe(true);
