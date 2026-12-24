@@ -31,6 +31,7 @@ import {
   type LifecycleOriginKind,
   type OrgPolicyRule,
   type PolicyOutcome,
+  type ReviewWaiverInForce,
   type RunElevation,
 } from "./lifecycle-policy";
 import { decideReviewPolicy } from "./lifecycle-review-core";
@@ -199,6 +200,8 @@ export interface ReviewOrchestrationContext {
   humanPresent: boolean;
   orgRule: OrgPolicyRule;
   manifest?: CompiledManifestLifecycle;
+  /** A person's waiver in force for this event's artifact (cinatra#6436). */
+  waiver?: ReviewWaiverInForce;
   elevation?: RunElevation;
 }
 
@@ -263,6 +266,7 @@ export function planReviewForEvent(
     humanPresent: ctx.humanPresent,
     orgRule: ctx.orgRule,
     manifest: ctx.manifest,
+    waiver: ctx.waiver,
     elevation: ctx.elevation,
   });
 

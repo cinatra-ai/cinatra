@@ -185,7 +185,7 @@ export function unsharedLeaves(packs, other = new Set()) {
  * WHO OWNS AN OBJECT, in this order:
  *   1. the product's record: the migration host grants an extension's declared tables to that
  *      extension's own role, and only to it (src/lib/extension-migration-host.ts,
- *      buildExtensionRoleQueries revokes every table grant first, buildDeclaredTableQueries grants
+ *      buildExtensionRoleQueries revokes every table grant first, buildDeclaredTableGrantQueries grants
  *      each declared table). A relation whose grantees include the role of a locked package belongs
  *      to those packages;
  *   2. else the name: the packages whose table prefix starts the name, or whose role is the name.
