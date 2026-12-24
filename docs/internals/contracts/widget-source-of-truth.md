@@ -177,7 +177,7 @@ fallback button and notice) takes them from the theme of the instance.
   | Role | Value | Stock neutral (light / dark) |
   | --- | --- | --- |
   | `--cinatra-widget-ring` | the `--ring` token at its own alpha: the border of a focused control | `#44657f` / `#8fb0cc` |
-  | `--cinatra-widget-ring-halo` | the ring at 30%, composited over the surface: the 3px focus halo | `#c7d1d9` / `#3b454d` |
+  | `--cinatra-widget-ring-halo` | the ring at 30%, composited over the page: the 3px focus halo of the launcher and the fallback button | `#c7d1d9` / `#323c44` |
   | `--cinatra-widget-edge` | the foreground at 5%, composited over the surface: the panel edge only | `#f3f3f3` / `#222222` |
   | `--cinatra-widget-ring-halo-header` | the ring at 30%, composited over the header ground: the halo of the header close | `#c0cad2` / `#464f58` |
   | `--cinatra-widget-hover-header` | the header ground mixed with 5% foreground in oklch (the stock secondary hover): the hover of the header close, whose ghost hover would equal the header | `#e7e7e7` / `#2f2f2f` |
@@ -214,9 +214,13 @@ fallback button and notice) takes them from the theme of the instance.
   not required: when one is absent, the chrome uses the stock value of its
   mode for it.
 - **When the read fails:** in light, the chrome shows CSS system colours,
-  except for the ring, the halos and the panel edge, which show their stock
-  neutral values (a system colour gives no ring or edge that reads on its
-  ground).
+  except for the ring, the two halos, the panel edge and the hover of the
+  header close, which show their stock neutral values (a system colour gives
+  no ring, edge or hover that reads on its ground). An instance that sends
+  format 2 without one of these roles shows the stock value for that role
+  only: for an instance released before the header hover role, the header
+  close hovers to the stock grey (`#e7e7e7` / `#2f2f2f`) instead of the
+  accent of its theme.
 - **Mode:** the chrome follows the colour scheme that the browser reports to
   the host page (`prefers-color-scheme`). In dark it uses the dark values of
   format 2. When the instance sends format 1, or the read fails, the dark

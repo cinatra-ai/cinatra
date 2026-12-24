@@ -46,7 +46,8 @@
 //   - `--cinatra-widget-ring`: the `--ring` token at its own alpha (the
 //     border of a focused control);
 //   - `--cinatra-widget-ring-halo`: the ring at 30% (RING_HALO_ALPHA),
-//     composited over the surface (the 3px halo).
+//     composited over the page (the 3px halo of the launcher and the
+//     fallback button, which sit on the host page).
 //
 // The Popover draws its edge as a 1px ring of the foreground at 5% and no
 // border. `--cinatra-widget-edge` is the foreground at 5% (EDGE_ALPHA),
@@ -160,7 +161,7 @@ export const WIDGET_THEME_ROLES: readonly Role[] = [
   { property: "--cinatra-widget-launcher-border", token: "--border", ground: "surface", ground2: "page" },
   { property: "--cinatra-widget-logo", token: "--foreground", ground: "surface" },
   { property: "--cinatra-widget-ring", token: "--ring", ground: "surface", since: 2 },
-  { property: "--cinatra-widget-ring-halo", token: "--ring", ground: "surface", since: 2, alpha: RING_HALO_ALPHA },
+  { property: "--cinatra-widget-ring-halo", token: "--ring", ground: "page", since: 2, alpha: RING_HALO_ALPHA },
   { property: "--cinatra-widget-edge", token: "--foreground", ground: "surface", since: 2, alpha: EDGE_ALPHA },
   {
     property: "--cinatra-widget-ring-halo-header",

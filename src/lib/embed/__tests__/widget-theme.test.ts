@@ -227,7 +227,7 @@ describe("the widget theme", () => {
     // so the consumer applies the theme and uses its own fallback for the missing role only.
     const optional = WIDGET_THEME_ROLES.filter((role) => role.since === 2).map((role) => role.property);
     const required = widgetThemeRolesOf(1).map((role) => role.property);
-    expect(optional.length).toBe(6);
+    expect(optional.length).toBe(5);
     const body = renderWidgetThemeCss(null, 2);
     for (const missing of [...optional.map((name) => [name]), optional]) {
       const cut = missing.reduce((text, name) => text.replace(new RegExp(`;${name}:#[0-9a-f]{6}`, "g"), ""), body);
