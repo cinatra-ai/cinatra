@@ -145,6 +145,11 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      runs as a unit test in the same job. List:
      `scripts/audit/core-pack-pin-gate.baseline.json`; a raised count fails and
      the list is compared with the base.
+   - `scripts/audit/core-pack-tree-gate.mjs`: a core test or test helper that
+     builds a path into the `extensions/` folder, and a flow in a JSON fixture
+     without the marker of a made-up flow. It runs as a unit test in the same
+     job. List: `scripts/audit/core-pack-tree-gate.baseline.json`; a new
+     finding fails and the list is compared with the base.
    - `scripts/audit/application-border-gate.mjs`, job `gates-pnpm`, step
      "Border floors — base guard". It reads application code for an object type
      id that an extension claims, for growth of a listed module and for screen
@@ -1279,7 +1284,7 @@ see:
 - a name or path that code assembles from separate strings
   (`path.join(ROOT, "extensions", "scope", "name")`, `"@scope/" + name`,
   a name split across two JSON strings): segments joined by code are out of
-  scope;
+  scope here; the next section's check reads such a path into `extensions/`;
 - a pack reached through a helper outside the test locations (a module under
   `src/` that a test calls);
 - Python tests (`docker/wayflow/tests/*.py` and every other `*.py` file);
@@ -1336,6 +1341,90 @@ counts seed it. The list is compared with the base branch through
 raised count or a new entry fails. It runs as the test of record in
 `__tests__/core-pack-pin-gate.test.mjs`, inside the root suite of the job
 "Perpetual core invariants".
+
+## Core tests read no pack tree, and a made-up flow says so (cinatra#4853)
+
+A core test proves core's rule on a made-up pack; a proof about one pack runs
+in that pack's own CI. `core-pack-tree-gate.mjs` holds two parts of that by
+structure. It knows no pack, no flow and no file name.
+
+**What the check reads.** The files are the ones `core-pack-pin-gate.mjs`
+reads: every git-tracked TypeScript/JavaScript test file or test helper and
+every JSON fixture under `src/`, `packages/` or `docker/` that lies in a
+folder named `__tests__`, `__fixtures__`, `__mocks__`, `tests`, `test` or
+`fixtures`, or is named `*.test.*`, `*.spec.*` or `*.fixture.*`. A file the
+extension manifest generator writes is not read, and what such a file exports
+is unknown to the check.
+
+**(A) A path into the tree.** A finding is a place in the repository's
+top-level `extensions/` folder that a test file builds a path to, loads a
+module from or opens a file in: `extensions`, `extensions/<scope>` or
+`extensions/<scope>/<name>`, with `*` for a part that cannot be known. It is
+a finding whether or not the file names a pack, and also when the path only
+serves to skip the folder. `lib/static-path-values.mjs` works the paths out:
+
+| Read | Forms |
+| --- | --- |
+| Where a path starts | `__dirname`, `__filename`, `import.meta.url`, `.filename` and `.dirname`; `process.cwd()` (the repository root, or `packages/<name>` when two `..` follow); a loop that walks up from one of these |
+| How it is put together | `join`, `resolve`, `dirname`, `normalize` and `basename` of `node:path`, imported in any way; `new URL(path, base)`, `fileURLToPath`, `pathToFileURL`; templates, `+`, `concat`, `[...].join("/")`, and `replace`, `split`, `slice` and `trim` on known text |
+| What carries it | constants, variables with every value they are given, objects, arrays, destructuring, `a ? b : c`, `??`, `\|\|`; the elements of a known list in `for ... of`, `map`, `forEach`, `it.each` and the like; parameters and results of the file's own functions |
+| Another file | an exported constant of any core file it imports by a relative or `@/` name; the functions of a test helper. The helper that hands out the path is a finding, and so is the test that uses it |
+| A module name | `import`, `export ... from`, `import type`, `import()`, `typeof import()`, `require`, `createRequire`, and `vi.mock` and its siblings, relative to the file or through `@/` |
+| A relative path | the arguments of file system calls and of `execFile` and `spawn`, from the working directory or the call's `cwd` option |
+
+No finding: the word in a label, a list or an address; a path given as data
+that no call of the file joins to the root or opens (`sourceDir:
+"extensions/x/y"`); `src/lib/extensions/`, `packages/extensions/` and every
+other folder of that name; an absolute path elsewhere (`/data/extensions`); a
+tree the test builds under a temporary folder; the working directory of a file
+that moves or replaces it (`process.chdir`, a spy on `process.cwd`).
+
+**(B) A flow without the marker.** A flow is a JSON object, at any depth of a
+fixture, whose `component_type` is `Flow` or that has a `start_node` object, a
+`nodes` list and a `control_flow_connections` list. A flow inside a flow
+belongs to the outer one. A made-up flow says so in its own metadata:
+
+```json
+{ "component_type": "Flow", "metadata": { "madeUpFlow": true, "cinatra": { "type": "flow" } } }
+```
+
+`metadata` is the free object that the Agent Spec gives every component (the
+runtime's `pyagentspec` types it as a dictionary of any values). The product's
+validators, its compiler and the runtime's loader read a flow's
+`metadata.cinatra` by name and refuse no other key, so the marker changes
+nothing they do with the flow. Do not put
+it on a copy of a pack's flow or on a fixture that borrows a pack's name:
+those are on the list until they leave core.
+
+**The list.** `core-pack-tree-gate.baseline.json` holds, per test file, the
+count of places it enters and, per fixture, the count of unmarked flows. It
+names no pack; a failure and `--report` print the places. A raised count
+fails, also by one new place in a listed file; a lower count fails until
+`--write-baseline` lowers the list. The list is compared
+with the base branch through `lib/floor-base-guard.mjs`
+(`CORE_PACK_TREE_BASE`, else `GITHUB_BASE_REF`): it only shrinks. The change
+whose base holds neither the list nor the check seeds it, once. It runs as the
+test of record in `__tests__/core-pack-tree-gate.test.mjs`, inside the root
+suite of the job "Perpetual core invariants".
+
+**Limits.** The check does not see:
+
+- a path whose start or whose `extensions` part cannot be worked out: a value
+  from the environment, a file's content, a class member, a `switch`, a
+  function of a file that is no test helper, a call chain deeper than six;
+- a walk over the whole repository, a glob from a configuration file or a
+  shell command text that reaches the folder without naming it in a path;
+- a read by package name (`@scope/name`; `core-pack-pin-gate.mjs` counts the
+  name) and a pack reached through core's generated maps or through a core
+  module that opens the folder itself;
+- the test that only imports a helper whose own top level reads the folder:
+  the helper is the finding;
+- a further file of a pack that a listed test file already enters, and one
+  place exchanged for another in the same file: the list holds the count;
+- a flow written in TypeScript, in YAML or as text inside a JSON string;
+- a copy of a pack's flow that someone marks as made up;
+- the Python tests under `docker/wayflow/tests` with the packs mounted at
+  `/agents`, and the tests under `scripts/` and `tests/`.
 
 ## A declared use of another pack's tool needs a declared dependency (cinatra#4874)
 
@@ -2789,6 +2878,7 @@ CI_PINNED_TESTS_BASE=origin/main node scripts/audit/ci-pinned-tests-exist.mjs
 ORG_ARCHIVE_BYPASS_BASE=origin/main node scripts/audit/org-archive-bypass-scan.mjs
 ROUTE_GRAPH_RATCHET_BASE=origin/main node scripts/audit/route-graph-ratchet.mjs
 CORE_PACK_PIN_BASE=origin/main node scripts/audit/core-pack-pin-gate.mjs
+CORE_PACK_TREE_BASE=origin/main node scripts/audit/core-pack-tree-gate.mjs
 
 # regenerating a pinned-empty baseline REFUSES non-empty output
 node scripts/audit/core-extension-instance-coupling-ban.mjs --write-baseline
