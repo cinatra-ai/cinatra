@@ -25,7 +25,7 @@ afterEach(cleanup);
 
 type OnAction = (actionId: string, values: Record<string, string>) => void | Promise<void>;
 
-function draw(children: SetupPageNode["children"], onAction: OnAction = () => {}) {
+function tree(children: SetupPageNode["children"], onAction: OnAction = () => {}, connectorId = "made-up") {
   const page: SetupPageNode = {
     component: "page",
     props: { title: "Made-up", label: "Connector", description: "Connector setup" },
@@ -33,8 +33,10 @@ function draw(children: SetupPageNode["children"], onAction: OnAction = () => {}
   };
   const result = checkSetupPage(page);
   if (!result.ok) throw new Error(JSON.stringify(result.refusals));
-  return render(<SetupPageTree page={result.page} onAction={onAction} />).container;
+  return <SetupPageTree connectorId={connectorId} page={result.page} onAction={onAction} />;
 }
+
+const draw = (children: SetupPageNode["children"], onAction?: OnAction) => render(tree(children, onAction)).container;
 
 /** An action that the test settles itself. */
 function openAction() {
@@ -131,6 +133,79 @@ describe("SetupPageTree draws", () => {
     const input = screen.getByLabelText<HTMLInputElement>("Password");
     expect([input.type, input.value, input.getAttribute("autocomplete")]).toEqual(["password", "", "off"]);
     expect(slot(root, "field-description")?.textContent).toContain("never shown again");
+  });
+});
+
+describe("SetupPageTree given a new page", () => {
+  const save = { component: "action-button", props: { actionId: "save", label: "Save" } } as const;
+  const secret = (name: string) => ({ component: "secret-field", props: { name, label: "Secret" } }) as const;
+  const typeSecret = () => fireEvent.change(screen.getByLabelText("Secret"), { target: { value: "typed" } });
+  const saved = async (onAction: ReturnType<typeof vi.fn<OnAction>>) => {
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    // The button has its own name again when the action settled.
+    await screen.findByRole("button", { name: "Save" });
+    return onAction.mock.lastCall?.[1];
+  };
+  const choose = async (name: string) => {
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    fireEvent.keyDown(await screen.findByRole("option", { name }), { key: "Enter" });
+    await screen.findByRole("button", { name: "Save" });
+  };
+
+  it("keeps a typed secret for the same field only", async () => {
+    const onAction = vi.fn<OnAction>();
+    const { rerender } = render(tree([secret("password"), save], onAction));
+    typeSecret();
+    rerender(tree([{ component: "text", props: { text: "Refused." } }, secret("password"), save], onAction));
+    expect(await saved(onAction)).toEqual({ password: "typed" });
+    rerender(tree([{ component: "text", props: { text: "Refused." } }, secret("token"), save], onAction));
+    expect(await saved(onAction)).toEqual({ token: "" });
+  });
+
+  it("starts empty for another connector with the same field", async () => {
+    const onAction = vi.fn<OnAction>();
+    const { rerender } = render(tree([secret("password"), save], onAction, "one"));
+    typeSecret();
+    rerender(tree([secret("password"), save], onAction, "two"));
+    expect(await saved(onAction)).toEqual({ password: "" });
+  });
+
+  it("does not give a chosen option to another select or to a list without it", async () => {
+    const onAction = vi.fn<OnAction>();
+    const { rerender } = render(tree([{ component: "field", props: REGION }, save], onAction));
+    await choose("America");
+    expect(await saved(onAction)).toEqual({ region: "us" });
+    rerender(tree([{ component: "field", props: { ...REGION, name: "zone" } }, save], onAction));
+    expect(await saved(onAction)).toEqual({ zone: "eu" });
+    await choose("America");
+    const options = [{ value: "asia", label: "Asia" }];
+    rerender(tree([{ component: "field", props: { ...REGION, name: "zone", options } }, save], onAction));
+    expect(await saved(onAction)).toEqual({ zone: "asia" });
+  });
+
+  it("does not leave the confirmation of one action open for another", () => {
+    const confirmed = (actionId: string) =>
+      ({ component: "action-button", props: { actionId, label: "Reset", confirm: "All goes." } }) as const;
+    const leave = (actionId: string) =>
+      ({ component: "action-button", props: { actionId, label: "Disconnect", role: "disconnect" } }) as const;
+    for (const button of [confirmed, leave]) {
+      const { rerender, unmount } = render(tree([button("one")]));
+      fireEvent.click(screen.getByRole("button"));
+      expect(screen.queryByRole("alertdialog")).not.toBeNull();
+      rerender(tree([button("two")]));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      unmount();
+    }
+  });
+
+  it("opens the first tab when the open tab is gone", () => {
+    const tab = (id: string) =>
+      ({ component: "tab", props: { id, label: id }, children: [{ component: "text", props: { text: id } }] }) as const;
+    const { rerender } = render(tree([{ component: "tabs", children: [tab("a"), tab("b")] }]));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "b" }));
+    expect(screen.getByRole("tab", { name: "b" }).getAttribute("aria-selected")).toBe("true");
+    rerender(tree([{ component: "tabs", children: [tab("a"), tab("c")] }]));
+    expect(screen.getByRole("tab", { name: "a" }).getAttribute("aria-selected")).toBe("true");
   });
 });
 

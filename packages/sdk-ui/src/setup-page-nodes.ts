@@ -242,11 +242,10 @@ const SPECS: Record<SetupPageComponent, Spec> = {
 };
 const ACTION_ID_PROPS = new Set(["actionId", "checkActionId"]);
 
-/** Ends a check early, after its refusal is recorded. */
-class CheckEnded extends Error {}
-
 type CheckState = {
   refusals: SetupPageRefusal[];
+  /** True when the check ended itself, after its last refusal was recorded. */
+  ended: boolean;
   nodes: number;
   values: number;
   characters: number;
@@ -260,21 +259,47 @@ type PlainNode = {
   children?: PlainNode[];
 };
 
-function quoted(value: string): string {
-  return JSON.stringify(value.length > 60 ? `${value.slice(0, 60)}…` : value);
+/** The name of a node key or of a prop, cut. Never given a value, nor a key inside a value. */
+function quoted(key: string): string {
+  return JSON.stringify(key.length > 60 ? `${key.slice(0, 60)}…` : key);
 }
 
 function refuse(state: CheckState, code: SetupPageRefusalCode, path: string, message: string): void {
+  if (state.refusals.length >= MAX_REFUSALS - 1) endCheck(state, code, path, message);
   state.refusals.push({ code, path, message });
-  if (state.refusals.length >= MAX_REFUSALS) throw new CheckEnded();
 }
 
 function endCheck(state: CheckState, code: SetupPageRefusalCode, path: string, message: string): never {
   state.refusals.push({ code, path, message });
-  throw new CheckEnded();
+  state.ended = true;
+  throw new Error("The check of the setup page ended.");
 }
 
-/** The entries of a plain object, or null after a refusal. */
+const HAS_GETTER = "A setup page holds data only; this holds a getter or a setter.";
+
+/** The items of a plain list, or null after a refusal. No getter runs; `tooLong` ends the check. */
+function plainItems(value: unknown[], max: number, tooLong: () => never, path: string, state: CheckState) {
+  // The length of a list is always a data property.
+  const length = Object.getOwnPropertyDescriptor(value, "length")?.value as number;
+  if (length > max) tooLong();
+  // One key for each item and the length: no hole and no further property.
+  if (Object.getPrototypeOf(value) !== Array.prototype || Reflect.ownKeys(value).length !== length + 1) {
+    refuse(state, "not-plain-data", path, "This list is not plain data.");
+    return null;
+  }
+  const items: unknown[] = [];
+  for (let i = 0; i < length; i += 1) {
+    const property = Object.getOwnPropertyDescriptor(value, i);
+    if (!property || !("value" in property)) {
+      refuse(state, "not-plain-data", path, HAS_GETTER);
+      return null;
+    }
+    items.push(property.value);
+  }
+  return items;
+}
+
+/** The entries of a plain object, or null after a refusal. No getter runs. */
 function plainEntries(value: unknown, path: string, state: CheckState): [string, unknown][] | null {
   if (typeof value === "function") {
     refuse(state, "function", path, "A setup page holds data only; this is a function.");
@@ -293,17 +318,26 @@ function plainEntries(value: unknown, path: string, state: CheckState): [string,
     refuse(state, "not-plain-data", path, "This object is not plain data.");
     return null;
   }
-  return Object.entries(value);
+  const entries: [string, unknown][] = [];
+  for (const key of Object.keys(value)) {
+    const property = Object.getOwnPropertyDescriptor(value, key);
+    if (!property || !("value" in property)) {
+      refuse(state, "not-plain-data", path, HAS_GETTER);
+      return null;
+    }
+    entries.push([key, property.value]);
+  }
+  return entries;
 }
 
 /** Refuse a key that carries markup or a look, at any place of the tree. */
 function isForbiddenKey(key: string, path: string, state: CheckState): boolean {
   if (CLASS_OR_STYLE_RE.test(key)) {
-    refuse(state, "class-or-style", path, `${quoted(key)} is refused: the SDK decides how a component looks.`);
+    refuse(state, "class-or-style", path, "A class name or a style is refused: the SDK decides how a component looks.");
     return true;
   }
   if (RAW_HTML_RE.test(key)) {
-    refuse(state, "raw-html", path, `${quoted(key)} is refused: a setup page carries no HTML.`);
+    refuse(state, "raw-html", path, "HTML is refused: a setup page carries none.");
     return true;
   }
   return false;
@@ -333,14 +367,15 @@ function copyValue(value: unknown, path: string, nesting: number, state: CheckSt
   }
   const before = state.refusals.length;
   if (Array.isArray(value)) {
-    if (value.length > SETUP_PAGE_LIMITS.values) tooManyValues();
-    const copy = Array.from(value, (item, i) => copyValue(item, `${path}[${i}]`, nesting + 1, state));
+    const items = plainItems(value, SETUP_PAGE_LIMITS.values, tooManyValues, path, state) ?? [];
+    const copy = items.map((item, i) => copyValue(item, `${path}[${i}]`, nesting + 1, state));
     return state.refusals.length === before ? copy : undefined;
   }
   const copy: [string, unknown][] = [];
   for (const [key, item] of plainEntries(value, path, state) ?? []) {
     if (item === undefined || isForbiddenKey(key, path, state)) continue;
-    copy.push([key, copyValue(item, `${path}.${key.slice(0, 60)}`, nesting + 1, state)]);
+    // A key inside a value is a part of the value, so the path does not name it.
+    copy.push([key, copyValue(item, `${path}.*`, nesting + 1, state)]);
   }
   return state.refusals.length === before ? Object.fromEntries(copy) : undefined;
 }
@@ -415,14 +450,20 @@ function checkTogether({ component, props }: PlainNode, path: string, state: Che
       if (key in props) invalid(`A button with a role has no ${key}.`);
     }
   }
-  if (component === "field" || component === "secret-field") checkUnique(state.fieldNames, props.name, path, state);
-  if (component === "tab") checkUnique(state.tabIds, props.id, path, state);
+  if (component === "field" || component === "secret-field") {
+    checkUnique(state.fieldNames, props.name, "The name of this field", path, state);
+  }
+  if (component === "tab") checkUnique(state.tabIds, props.id, "The id of this tab", path, state);
 }
 
-function checkUnique(seen: Set<string>, name: unknown, path: string, state: CheckState): void {
+function checkUnique(seen: Set<string>, name: unknown, what: string, path: string, state: CheckState): void {
   if (typeof name !== "string") return;
-  if (seen.has(name)) refuse(state, "duplicate-name", path, `${quoted(name)} is used twice on this page.`);
+  if (seen.has(name)) refuse(state, "duplicate-name", path, `${what} is used twice on this page.`);
   seen.add(name);
+}
+
+function tooManyNodes(path: string, state: CheckState): never {
+  return endCheck(state, "too-large", path, `A setup page holds at most ${SETUP_PAGE_LIMITS.nodes} nodes.`);
 }
 
 function checkChildren(
@@ -441,10 +482,9 @@ function checkChildren(
     }
     return undefined;
   }
-  const list: unknown[] = raw ?? [];
-  if (state.nodes + list.length > SETUP_PAGE_LIMITS.nodes) {
-    endCheck(state, "too-large", path, `A setup page holds at most ${SETUP_PAGE_LIMITS.nodes} nodes.`);
-  }
+  const left = SETUP_PAGE_LIMITS.nodes - state.nodes;
+  const list = plainItems(raw ?? [], left, () => tooManyNodes(path, state), `${path}.children`, state);
+  if (!list) return undefined;
   const children: PlainNode[] = [];
   for (let i = 0; i < list.length; i += 1) {
     const childPath = `${path}.children[${i}]`;
@@ -471,7 +511,9 @@ function checkNode(raw: unknown, path: string, depth: number, state: CheckState)
   if (depth > SETUP_PAGE_LIMITS.depth) {
     endCheck(state, "too-deep", path, `A setup page is at most ${SETUP_PAGE_LIMITS.depth} nodes deep.`);
   }
+  // The count of the whole tree: the lists of one page are each short enough.
   state.nodes += 1;
+  if (state.nodes > SETUP_PAGE_LIMITS.nodes) tooManyNodes(path, state);
   const entries = plainEntries(raw, path, state);
   if (!entries) return null;
   let name: unknown;
@@ -499,7 +541,7 @@ function checkNode(raw: unknown, path: string, depth: number, state: CheckState)
   }
   if (!Object.hasOwn(SPECS, name)) {
     const known = SETUP_PAGE_COMPONENTS.join(", ");
-    refuse(state, "unknown-component", path, `${quoted(name)} is not a setup page component. The list is: ${known}.`);
+    refuse(state, "unknown-component", path, `This is not a setup page component. The list is: ${known}.`);
     return null;
   }
   const component = name as SetupPageComponent;
@@ -511,7 +553,8 @@ function checkNode(raw: unknown, path: string, depth: number, state: CheckState)
 }
 
 /**
- * Check a setup page that a connector returned. It is pure and never throws. An
+ * Check a setup page that a connector returned. It never throws and runs no
+ * getter; only a proxy can run code of its own while it is read. An
  * accepted page is a new plain copy, so a later change of the connector's own
  * object does not reach the drawer. A refused page comes with every refusal
  * found (at most 50); a limit ends the check at once.
@@ -519,6 +562,7 @@ function checkNode(raw: unknown, path: string, depth: number, state: CheckState)
 export function checkSetupPage(raw: unknown): SetupPageCheck {
   const state: CheckState = {
     refusals: [],
+    ended: false,
     nodes: 0,
     values: 0,
     characters: 0,
@@ -533,9 +577,10 @@ export function checkSetupPage(raw: unknown): SetupPageCheck {
     if (page && state.refusals.length === 0) {
       return { ok: true, page: page as unknown as CheckedSetupPage };
     }
-  } catch (error) {
-    if (!(error instanceof CheckEnded)) {
-      // An object that throws while it is read (a proxy, a getter).
+  } catch {
+    if (!state.ended) {
+      // A proxy threw while it was read. What it threw is not touched: reading
+      // it can throw again.
       const message = "The setup page could not be read as plain data.";
       state.refusals.push({ code: "not-plain-data", path: "page", message });
     }

@@ -4,7 +4,7 @@
 // red-first-expect: setup-page-nodes
 
 import { createElement } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   checkSetupPage,
@@ -189,6 +189,17 @@ describe("checkSetupPage refuses", () => {
     for (const raw of tooLarge) expect(codesOf(raw)).toEqual(["too-large"]);
   });
 
+  it("a tree whose nested lists together pass the node limit", () => {
+    const card = { component: "status-card", props: { status: "connected" } };
+    const page = (texts: number) => ({
+      ...withNode(text),
+      children: [{ component: "columns", children: [card] }, ...Array(texts).fill(text)],
+    });
+    // The page, the columns node and its card are three nodes.
+    expect(checkSetupPage(page(SETUP_PAGE_LIMITS.nodes - 3)).ok).toBe(true);
+    expect(codesOf(page(SETUP_PAGE_LIMITS.nodes - 2))).toEqual(["too-large"]);
+  });
+
   it("every fault of a page at once, each with its place", () => {
     const page = { ...withNode(text), children: [{ component: "marquee" }, { component: "action-button", props: { label: "Save" } }] };
     expect(refusalsOf(page).map(({ code, path }) => [code, path])).toEqual([
@@ -200,6 +211,59 @@ describe("checkSetupPage refuses", () => {
   it("a secret value without repeating it", () => {
     const refusals = refusalsOf(withNode({ component: "secret-field", props: { ...secret, value: "s3cret" } }));
     expect(JSON.stringify(refusals)).not.toContain("s3cret");
+  });
+
+  it("any other given value without repeating it", () => {
+    const field = { component: "field", props: { kind: "text", name: "s3cret", label: "A" } };
+    const tab = { component: "tab", props: { id: "s3cret", label: "A" }, children: [text] };
+    const nodes = [
+      { ...withNode(field), children: [field, field] },
+      withNode({ component: "tabs", children: [tab, tab] }),
+      withNode({ component: "s3cret" }),
+      withNode({ component: "text", props: { text: { s3cret: () => {} } } }),
+      withNode({ component: "text", props: { text: { s3cretHtml: "a", s3cretClassName: "a" } } }),
+      withNode({ component: "status-card", props: { status: "s3cret" } }),
+      withNode({ component: "action-button", props: { ...button, actionId: "s3cret/" } }),
+      withNode({ component: "field", props: { ...select, defaultValue: "s3cret" } }),
+    ];
+    for (const raw of nodes) expect(JSON.stringify(refusalsOf(raw))).not.toContain("s3cret");
+  });
+
+  it("a getter at any place, without running it", () => {
+    const run = vi.fn(() => "a");
+    const withGetter = (target: object, key: PropertyKey) =>
+      Object.defineProperty(target, key, { get: run, enumerable: true, configurable: true });
+    const pages = [
+      { ...withNode(text), props: withGetter({}, "title") },
+      withNode(withGetter({ props: { text: "a" } }, "component")),
+      withGetter({ component: "page", props: { title: "T" } }, "children"),
+      { ...withNode(text), children: withGetter([text], 0) },
+      withNode({ component: "field", props: { ...select, options: withGetter([], 0) } }),
+      withNode({ component: "field", props: { ...select, options: [withGetter({ value: "a" }, "label")] } }),
+      withNode({ component: "field", props: { ...select, options: withGetter([...select.options], Symbol.iterator) } }),
+    ];
+    for (const raw of pages) expect(codesOf(raw)).toContain("not-plain-data");
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("an object that throws a value which cannot be read, without throwing", () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const fail = () => {
+      throw proxy;
+    };
+    const hostile = [
+      proxy,
+      new Proxy({}, { ownKeys: fail }),
+      new Proxy({}, { getPrototypeOf: fail }),
+      new Proxy({ component: "text" }, { getOwnPropertyDescriptor: fail }),
+    ];
+    for (const value of hostile) {
+      expect(codesOf(value)).toEqual(["not-plain-data"]);
+      expect(codesOf(withNode(value))).toEqual(["not-plain-data"]);
+    }
+    const list = new Proxy([text], { getOwnPropertyDescriptor: fail });
+    expect(codesOf({ ...withNode(text), children: list })).toEqual(["not-plain-data"]);
   });
 
   it("an object that throws while it is read, without throwing", () => {

@@ -48,6 +48,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Spinner } from "./ui/spinner";
 
 export type SetupPageTreeProps = {
+  /** The connector that the page belongs to. Another id starts with empty fields. */
+  connectorId: string;
   page: CheckedSetupPage;
   /**
    * Runs a registered action of the connector. `values` holds the fields of the
@@ -68,7 +70,12 @@ type Tools = {
   runCheck: RunAction;
 };
 
-export function SetupPageTree({ page, onAction }: SetupPageTreeProps) {
+export function SetupPageTree({ connectorId, ...props }: SetupPageTreeProps) {
+  // What a person typed for one connector never reaches the action of another.
+  return <PageTree key={connectorId} {...props} />;
+}
+
+function PageTree({ page, onAction }: Omit<SetupPageTreeProps, "connectorId">) {
   const fieldsRef = useRef<HTMLFieldSetElement>(null);
   const idPrefix = useId();
   const statuses = statusesOf(page);
@@ -98,6 +105,30 @@ function statusesOf(node: SetupPageAnyNode): string[] {
   if (node.component === "status-card") return [node.props.status];
   if (!("children" in node)) return [];
   return (node.children as readonly SetupPageAnyNode[]).flatMap(statusesOf);
+}
+
+/**
+ * What a node is, as its React key. A new page can have another node at the
+ * same place, and that one must not take over a typed secret, a chosen option
+ * or an open confirmation.
+ */
+function keyOf(node: SetupPageLeafNode, nodes: readonly SetupPageLeafNode[]): string {
+  const identity = (other: SetupPageLeafNode) => {
+    switch (other.component) {
+      case "text":
+        return "text";
+      case "field":
+        return `field ${other.props.kind} ${other.props.name}`;
+      case "secret-field":
+        return `secret-field ${other.props.name}`;
+      case "action-button":
+        return `action-button ${other.props.role ?? ""} ${other.props.actionId}`;
+    }
+  };
+  const own = identity(node);
+  // Texts, and buttons of one action, are counted.
+  const earlier = nodes.slice(0, nodes.indexOf(node)).filter((other) => identity(other) === own);
+  return `${own} ${earlier.length}`;
 }
 
 function readFields(root: HTMLElement | null): Record<string, string> {
@@ -147,7 +178,7 @@ function Columns({ node, tools }: { node: SetupPageColumnsNode; tools: Tools }) 
   return (
     <ConnectorSetupColumns
       fields={<LeafGroup nodes={leaves} tools={tools} />}
-      aside={card ? <StatusCard node={card} tools={tools} /> : null}
+      aside={card ? <StatusCard key={card.props.checkActionId} node={card} tools={tools} /> : null}
     />
   );
 }
@@ -158,8 +189,11 @@ function TabStrip({ node, tools }: { node: SetupPageTabsNode; tools: Tools }) {
     ...node.children.filter((tab) => !isHelp(tab.props.id)),
     ...node.children.filter((tab) => isHelp(tab.props.id)),
   ];
+  const [chosen, setChosen] = useState<string>();
+  // A new page can lack the chosen tab.
+  const open = tabs.find((tab) => tab.props.id === chosen) ?? tabs[0];
   return (
-    <Tabs defaultValue={tabs[0]?.props.id} className="gap-6">
+    <Tabs value={open?.props.id} onValueChange={setChosen} className="gap-6">
       <TabsListRow>
         {tabs.map(({ props }) => (
           <TabsTrigger key={props.id} value={props.id}>
@@ -198,24 +232,25 @@ function LeafGroup({ nodes, tools }: { nodes: readonly SetupPageLeafNode[]; tool
   const disconnect = withRole.filter((node) => node.props.role === "disconnect");
   return (
     <FieldGroup>
-      {nodes.map((node, i) => {
+      {nodes.map((node) => {
+        const key = keyOf(node, nodes);
         switch (node.component) {
           case "text":
-            return <TextBlock key={i} node={node} />;
+            return <TextBlock key={key} node={node} />;
           case "field":
-            return <FieldRow key={i} node={node} tools={tools} />;
+            return <FieldRow key={key} node={node} tools={tools} />;
           case "secret-field":
-            return <SecretRow key={i} node={node} tools={tools} />;
+            return <SecretRow key={key} node={node} tools={tools} />;
           case "action-button":
-            if (!node.props.role) return <ActionRow key={i} node={node} tools={tools} />;
+            if (!node.props.role) return <ActionRow key={key} node={node} tools={tools} />;
             if (node !== withRole[0]) return null;
             return (
-              <div key={i} data-slot="setup-page-connection-actions" className="flex flex-wrap gap-2.5 pt-2">
-                {connect.map((button, j) => (
-                  <ConnectButton key={j} node={button} tools={tools} />
+              <div key="connection-actions" data-slot="setup-page-connection-actions" className="flex flex-wrap gap-2.5 pt-2">
+                {connect.map((button) => (
+                  <ConnectButton key={keyOf(button, nodes)} node={button} tools={tools} />
                 ))}
-                {disconnect.map((button, j) => (
-                  <DisconnectButton key={j} node={button} tools={tools} />
+                {disconnect.map((button) => (
+                  <DisconnectButton key={keyOf(button, nodes)} node={button} tools={tools} />
                 ))}
               </div>
             );
@@ -267,12 +302,15 @@ function SelectControl({
   id: string;
   props: Extract<SetupPageFieldNode["props"], { kind: "select" }>;
 }) {
-  const [value, setValue] = useState(props.defaultValue ?? props.options[0]?.value ?? "");
+  const [chosen, setChosen] = useState<string>();
+  // A new page can lack the chosen option.
+  const isOffered = props.options.some((option) => option.value === chosen);
+  const value = (isOffered ? chosen : undefined) ?? props.defaultValue ?? props.options[0]?.value ?? "";
   return (
     <>
       {/* The hidden input carries the chosen value to the action. */}
       <Input type="hidden" name={props.name} value={value} readOnly />
-      <Select value={value} onValueChange={setValue}>
+      <Select value={value} onValueChange={setChosen}>
         <SelectTrigger id={id} aria-label={props.label}>
           <SelectValue placeholder={props.label} />
         </SelectTrigger>
