@@ -7,7 +7,8 @@
 //   2. checks each file (`composeIssues` below) against a fixed list of permitted
 //      keys and refuses a file with any other key or an unsafe value,
 //   3. copies the clone of each development app that an accepted file mounts
-//      into the mounted folder, and checks the file again (`prepare` below),
+//      into the mounted folder, once (`placeApps` below); a folder that exists is
+//      never written to and refuses the file,
 //   4. runs `docker compose up -d --wait` for each accepted file, so the file's
 //      own health checks decide when its services are ready.
 // Core names no connector and no outside system here.
@@ -24,8 +25,7 @@
 
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync,
-  copyFileSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -33,9 +33,6 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -362,74 +359,109 @@ function mountedApps(text, folder, repoRoot) {
     .filter(({ mounts }) => mounts.length > 0);
 }
 
-/** Marks a folder this script filled. A folder with other content is a developer's own and stays as it is. */
-const COPY_MARKER = ".copied-by-dev-services";
-/** What is never copied. Nobody should commit in the copy, because the next run replaces it. */
-const NOT_COPIED = [".git", COPY_MARKER];
+/** A path as one word of a shell command. */
+const word = (p) => (/^[\w./@+-]+$/.test(p) ? p : `'${p.replaceAll("'", "'\\''")}'`);
+/** The start of every `docker compose` command that a person can run for one file. */
+const byHand = ({ project, file }) => `docker compose -p ${project} -f ${word(file)}`;
 
-/** What stands at a path, a link not followed; undefined for nothing. */
-const standing = (p) => lstatSync(p, { throwIfNoEntry: false });
+/** What is copied of an app: all but its git folder, because nobody should commit in the copy. */
+const copiedNames = (from) => readdirSync(from).filter((name) => name !== ".git");
 
 /**
- * Make `to` hold what `from` holds. A folder and a file that stand in both stay
- * the same folder and file, with new content, because a running container has
- * them mounted. Links are copied as links and never followed.
+ * Whether a link names its target inside the app directly: no absolute path, no
+ * step out of the app, no further link on the way. Then it leads to the same
+ * place in the copy, and no path in the copy leads out of the mounted folder.
  */
-function mirror(from, to, except = []) {
-  const names = readdirSync(from).filter((name) => !except.includes(name));
-  for (const name of readdirSync(to)) {
-    if (!names.includes(name) && !except.includes(name)) rmSync(path.join(to, name), { recursive: true });
-  }
-  for (const name of names) {
-    const [source, target] = [path.join(from, name), path.join(to, name)];
-    const wanted = lstatSync(source);
-    const present = standing(target);
-    const same =
-      (wanted.isDirectory() && present?.isDirectory()) ||
-      (wanted.isFile() && present?.isFile() && (present.mode & 0o200) !== 0);
-    if (present && !same) rmSync(target, { recursive: true });
-    if (wanted.isDirectory()) {
-      if (!same) mkdirSync(target);
-      mirror(source, target);
-    } else if (wanted.isSymbolicLink()) {
-      symlinkSync(readlinkSync(source), target);
-    } else if (wanted.isFile()) {
-      copyFileSync(source, target);
-      chmodSync(target, wanted.mode & 0o7777);
+function leadsInside(app, link) {
+  const text = readlinkSync(link);
+  if (path.isAbsolute(text)) return false;
+  let at = path.dirname(link);
+  return text.split("/").every((step) => {
+    at = path.join(at, step);
+    const found = isWithin(app, at) && lstatSync(at, { throwIfNoEntry: false });
+    return found && !found.isSymbolicLink();
+  });
+}
+
+/** The first entry of an app that cannot be copied as it is, or null. No link is followed. */
+function uncopyable(app, folder = app) {
+  for (const name of folder === app ? copiedNames(app) : readdirSync(folder)) {
+    const entry = path.join(folder, name);
+    const found = lstatSync(entry);
+    if (found.isDirectory()) {
+      const below = uncopyable(app, entry);
+      if (below !== null) return below;
+    } else if (found.isSymbolicLink() ? !leadsInside(app, entry) : !found.isFile()) {
+      return path.relative(app, entry);
     }
+  }
+  return null;
+}
+
+/**
+ * Why a mounted app cannot be put into its folder, or null. It only reads. The
+ * folder must not exist yet: replacing what stands there could reach a file that
+ * another folder shares, or leave a running container with the old one mounted.
+ */
+function appProblem({ app, clone, to, mounts }, entry, repoRoot) {
+  const at = path.resolve(repoRoot, clone);
+  if (!existsSync(at) || copiedNames(at).length === 0) {
+    return `the clone of ${app} is missing at ${clone}; run \`pnpm setup:dev\` first`;
+  }
+  if (lstatSync(to, { throwIfNoEntry: false })) {
+    return (
+      `${to} already exists, and setup never replaces it. To start with it as it is: ${byHand(entry)} up -d --wait. ` +
+      `For a new copy of ${clone}: ${byHand(entry)} down && rm -rf ${word(to)} && node scripts/dev-services.mjs`
+    );
+  }
+  const from = realpathSync(at);
+  if (isWithin(from, realpathSync(path.dirname(to)))) return `the clone of ${app} at ${clone} has the mounted folder in itself`;
+  const refused = uncopyable(from);
+  if (refused !== null) {
+    return `${clone}/${refused} is neither a folder, a file, nor a link that directly names a target inside ${app}`;
+  }
+  const missing = mounts.find((mount) => !existsSync(path.join(from, path.relative(to, mount))));
+  return missing ? `it mounts ${missing}, which ${app} does not have; Docker would mount an empty folder` : null;
+}
+
+/**
+ * Copy the app into its folder; Docker would mount an empty folder in place of a
+ * missing one. A copy and not a link, because a mount must not leave the compose
+ * file's folder. `mkdirSync` fails when anything stands there.
+ */
+function copyApp({ clone, to }, repoRoot) {
+  const from = realpathSync(path.resolve(repoRoot, clone));
+  mkdirSync(to);
+  for (const name of copiedNames(from)) {
+    cpSync(path.join(from, name), path.join(to, name), {
+      recursive: true,
+      verbatimSymlinks: true,
+      force: false,
+      errorOnExist: true,
+    });
   }
 }
 
 /**
- * Put a copy of the app's clone into the folder the services mount; Docker would
- * mount an empty folder in place of a missing one. A copy and not a link,
- * because a mount must not leave the compose file's folder.
- *
- * @returns what is wrong, or null. Nothing is written when it is wrong.
+ * What is wrong with the apps that an accepted file mounts. When nothing is, each
+ * app has been copied. When something is, nothing was written, unless a copy
+ * itself failed; then the message names what to remove.
  */
-function placeApp({ app, clone, to }, repoRoot) {
+function placeApps(entry, repoRoot) {
   try {
-    const folder = standing(to);
-    if (folder && !folder.isDirectory()) return `${to} is not a folder; remove it, so that ${app} can be copied there`;
-    const marker = path.join(to, COPY_MARKER);
-    const marked = standing(marker);
-    if (marked && !marked.isFile()) return `${marker} is not a file this script wrote; remove it`;
-    if (!marked && folder && readdirSync(to).length > 0) return null;
-    const from = path.resolve(repoRoot, clone);
-    if (!existsSync(from) || readdirSync(from).every((name) => NOT_COPIED.includes(name))) {
-      return `the clone of ${app} is missing at ${clone}; run \`pnpm setup:dev\` first`;
-    }
-    const [source, target] = [realpathSync(from), path.join(realpathSync(path.dirname(to)), path.basename(to))];
-    if (isWithin(source, target) || isWithin(target, source)) {
-      return `the clone of ${app} at ${clone} and the folder it is copied to lie in each other`;
-    }
-    if (!folder) mkdirSync(to);
-    if (!marked) writeFileSync(marker, `A copy of ${clone}. Edit it there; the next setup replaces this folder.\n`, { flag: "wx" });
-    mirror(source, to, NOT_COPIED);
-    return null;
+    const problems = entry.apps.map((app) => appProblem(app, entry, repoRoot)).filter(Boolean);
+    if (problems.length > 0) return problems;
   } catch (err) {
-    return `the clone of ${app} cannot be copied to ${to}: ${err.message}`;
+    return [`a development app cannot be read: ${err.message}`];
   }
+  for (const app of entry.apps) {
+    try {
+      copyApp(app, repoRoot);
+    } catch (err) {
+      return [`${app.app} was not copied completely: ${err.message}. Remove the rest: rm -rf ${word(app.to)}`];
+    }
+  }
+  return [];
 }
 
 /**
@@ -488,28 +520,6 @@ export function upArgs({ project, file }) {
   return ["compose", "-p", project, "-f", file, "up", "-d", "--wait", "--wait-timeout", String(WAIT_TIMEOUT_SECONDS)];
 }
 
-/**
- * Read one connector's declaration and copy the apps it mounts. A copy can change
- * what a path leads to (an app can hold links), so the declaration is read and
- * checked anew after the last write; only that reading may start.
- */
-function prepare(packageName, repoRoot, env) {
-  const read = () => readDeclaredDevServices(repoRoot, env).find((entry) => entry.packageName === packageName);
-  const refused = (problems) => ({ packageName, problems });
-  const before = read();
-  if (before.problems || before.apps.length === 0) return before;
-  const problems = before.apps.map((app) => placeApp(app, repoRoot)).filter(Boolean);
-  if (problems.length > 0) return refused(problems);
-  const after = read();
-  if (after.problems) return after;
-  const missing = after.apps.flatMap(({ app, mounts }) =>
-    mounts
-      .filter((mount) => !existsSync(mount))
-      .map((mount) => `it mounts ${mount}, which ${app} does not have; Docker would mount an empty folder`),
-  );
-  return missing.length > 0 ? refused(missing) : after;
-}
-
 /** Start every accepted file, one after the other. Returns the exit code. */
 export function startDeclaredDevServices({
   repoRoot,
@@ -527,20 +537,21 @@ export function startDeclaredDevServices({
   let code = 0;
   for (const { packageName } of declared) {
     // Here and not for all at once: what was copied for the ones before is on disk now.
-    const { problems, project, file } = prepare(packageName, repoRoot, env);
-    if (problems) {
+    const entry = readDeclaredDevServices(repoRoot, env).find((found) => found.packageName === packageName);
+    const problems = entry.problems ?? placeApps(entry, repoRoot);
+    if (problems.length > 0) {
       code = 1;
       logError(`[dev-services] REFUSED ${packageName}: nothing of it was started.`);
       for (const problem of problems) logError(`[dev-services]   - ${problem}`);
       continue;
     }
-    const byHand = `docker compose -p ${project} -f ${file}`;
+    const { project, file } = entry;
     log(`[dev-services] Starting the development services of ${packageName} (compose project ${project})...`);
     if (run(upArgs({ project, file }), path.dirname(file)) === 0) {
-      log(`[dev-services] ${packageName}: ready. To stop its services: ${byHand} down`);
+      log(`[dev-services] ${packageName}: ready. To stop its services: ${byHand(entry)} down`);
     } else {
       code = 1;
-      logError(`[dev-services] ${packageName}: did not start or did not become healthy. See: ${byHand} ps -a`);
+      logError(`[dev-services] ${packageName}: did not start or did not become healthy. See: ${byHand(entry)} ps -a`);
     }
   }
   return code;
