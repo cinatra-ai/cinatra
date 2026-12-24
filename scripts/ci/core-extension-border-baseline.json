@@ -6042,7 +6042,7 @@
     {
       "rule": "vendor-provider-name-in-core",
       "key": "packages/llm/src/attachments/provider-parts.ts::export geminiUserParts carries gemini [vendor-short-name-in-core-export]",
-      "reason": "A standing core export that carries the short name of an LLM provider's extension. cinatra#5117 removes it."
+      "reason": "A standing core copy of the part builder that the Gemini connector inlined when its adapter moved (cinatra#1715); no core product file imports it. No open issue read names the deletion of the copy, so cinatra#4517 tracks it."
     },
     {
       "rule": "vendor-provider-name-in-core",

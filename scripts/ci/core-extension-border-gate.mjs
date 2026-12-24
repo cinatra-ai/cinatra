@@ -247,14 +247,17 @@
 // icon. A generic icon of a package that also holds brands is no finding. See the border document.
 // In the react-icons entries other than Font Awesome a mark is told from its name, so these pass, each
 // a stated limit: a compound mark name that neither Font Awesome's brands nor Simple Icons holds
-// (`MicrosoftTeams`); a mark a set draws without its label where it labels its others; a mark whose
-// name the package uses for a thing and no set labels it; a mark drawn in a drawing entry.
+// (`MicrosoftTeams`); a mark a set draws without its label where it labels its others; a mark drawn in
+// a drawing entry; and an unlabelled mark whose name the package draws a thing by, in every entry but
+// the logo set `react-icons/di` (`BsApple`, `RiAppleFill`, `BsTwitter`, `MdAndroid` pass).
 //
 // DECLARED PROVIDER NAMES (cinatra#4517, rule `vendor-provider-name-in-core`): every vendor
 // short-name reading (decisions, lookups, `.includes` arguments, object keys, types, file, table, job
-// and export names) also reads the provider names that only a pinned manifest's
-// `cinatra.llmProvider.provider` gives (deriveProviderShortNames). Stated limits: a model or product
-// name no manifest declares as a provider is not read, nor is a provider of a connector no lock pins.
+// and export names) also reads the provider names a pinned manifest declares as
+// `cinatra.llmProvider.provider` (deriveProviderShortNames), and reads them at a tag operand too
+// (`providerKind === "<provider>"`), which the other short-name rules leave out. Stated limits: a model
+// or product name no manifest declares as a provider is not read, nor is a provider of a connector no
+// lock pins.
 //
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
@@ -2525,8 +2528,11 @@ function isTagOperand(node) {
  *
  *  NOT READ: other call arguments; object keys; names outside the derived vendor set. A value of
  *  extension identity that is NAMED as a tag (`connector.type === "<short name>"`) is not read; that
- *  takes a disguise, so it is a stated limit. */
-export function scanVendorCodeDecisions({ file, text, vendors }) {
+ *  takes a disguise, so it is a stated limit. The run with the declared provider names passes
+ *  `readTags`, and there a tag operand is read like any other, in every reading that has the
+ *  exemption. */
+export function scanVendorCodeDecisions({ file, text, vendors, readTags = false }) {
+  const isTag = readTags ? () => false : isTagOperand;
   if (!CODE_FILE_RE.test(file) || DECLARATION_FILE_RE.test(file)) return [];
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
@@ -2548,11 +2554,11 @@ export function scanVendorCodeDecisions({ file, text, vendors }) {
     if (isEquality(n)) {
       for (const [lit, other] of [[n.left, n.right], [n.right, n.left]]) {
         const name = stringValue(lit);
-        if (name === null || !vendors.has(name) || identityOperandText(other, sf) || isTagOperand(other)) continue;
+        if (name === null || !vendors.has(name) || identityOperandText(other, sf) || isTag(other)) continue;
         report(name, unwrap(other).getText(sf), n, "comparison");
       }
     } else if (ts.isSwitchStatement(n)) {
-      if (identityOperandText(n.expression, sf) || isTagOperand(n.expression)) return;
+      if (identityOperandText(n.expression, sf) || isTag(n.expression)) return;
       for (const c of n.caseBlock.clauses) {
         if (!ts.isCaseClause(c)) continue;
         const name = stringValue(c.expression);
@@ -2594,7 +2600,8 @@ export const VENDOR_LOOKUP_RULE = "vendor-short-name-lookup-in-core";
  *  bindings is a later stage. Stated limits, as for stage 5: the computed spelling of the method
  *  (`list["includes"](x)`) and a method taken off its receiver (`const has = list.includes.bind(list)`)
  *  are not read, as they take a disguise. */
-export function scanVendorLookups({ file, text, vendors, shortNames = new Map() }) {
+export function scanVendorLookups({ file, text, vendors, shortNames = new Map(), readTags = false }) {
+  const isTag = readTags ? () => false : isTagOperand;
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const out = [];
@@ -2617,7 +2624,7 @@ export function scanVendorLookups({ file, text, vendors, shortNames = new Map() 
     const callee = ts.isCallExpression(n) ? unwrap(n.expression) : null;
     if (callee && ts.isPropertyAccessExpression(callee) && callee.name.text === "includes") {
       const list = unwrap(callee.expression);
-      if (!ts.isArrayLiteralExpression(list) || isTagOperand(n.arguments[0])) return;
+      if (!ts.isArrayLiteralExpression(list) || isTag(n.arguments[0])) return;
       const values = list.elements.map(stringValue);
       if (shortNameSetMembers(values, shortNames)) return;
       const value = n.arguments[0] ? unwrap(n.arguments[0]).getText(sf) : "";
@@ -2654,7 +2661,8 @@ export const VENDOR_INCLUDES_RULE = "vendor-short-name-includes-in-core";
  *  is not a literal, the computed spelling of the method (`list["includes"]("<name>")`) is not
  *  read, and neither is a method taken off its receiver (`list.includes.bind(list)`); each takes a
  *  disguise. */
-export function scanVendorIncludesArguments({ file, text, vendors }) {
+export function scanVendorIncludesArguments({ file, text, vendors, readTags = false }) {
+  const isTag = readTags ? () => false : isTagOperand;
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const out = [];
@@ -2666,7 +2674,7 @@ export function scanVendorIncludesArguments({ file, text, vendors }) {
     const callee = unwrap(n.expression);
     if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "includes") return;
     const name = n.arguments[0] ? stringValue(n.arguments[0]) : null;
-    if (name === null || !vendors.has(name) || isTagOperand(callee.expression)) return;
+    if (name === null || !vendors.has(name) || isTag(callee.expression)) return;
     const receiver = unwrap(callee.expression).getText(sf);
     out.push(
       finding(
@@ -2759,7 +2767,8 @@ function literalListValues(node) {
  *  but the first take a disguise. Next stages: a short name held in a named constant and passed
  *  (`set.has(QUILL)`), and other lookup methods (`.get`, `.find`, `.findIndex`, `.lastIndexOf`,
  *  `.every`, `.filter`), with the bindings and lookup functions above. */
-export function scanVendorCallLookups({ file, text, vendors, portNames = new Set(), shortNames = new Map() }) {
+export function scanVendorCallLookups({ file, text, vendors, portNames = new Set(), shortNames = new Map(), readTags = false }) {
+  const isTag = readTags ? () => false : isTagOperand;
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const out = [];
@@ -2789,7 +2798,7 @@ export function scanVendorCallLookups({ file, text, vendors, portNames = new Set
     // once, by the receiver reading.
     const list = literalListValues(receiver);
     const reported = new Set();
-    if (list && !isTagOperand(argument) && !shortNameSetMembers(list, shortNames)) {
+    if (list && !isTag(argument) && !shortNameSetMembers(list, shortNames)) {
       const value = argument ? unwrap(argument).getText(sf) : "";
       for (const name of new Set(list.filter((v) => v !== null && vendors.has(v)))) {
         report(name, value, n, method);
@@ -2798,7 +2807,7 @@ export function scanVendorCallLookups({ file, text, vendors, portNames = new Set
     }
     if (method === "some") return;
     const name = argument ? stringValue(argument) : null;
-    if (name === null || !vendors.has(name) || reported.has(name) || isTagOperand(receiver)) return;
+    if (name === null || !vendors.has(name) || reported.has(name) || isTag(receiver)) return;
     // A port grant tests the granted port set, a value; a literal list is never one.
     if (method === "has" && !list && portNames.has(name)) return;
     report(name, unwrap(receiver).getText(sf), n, `${method} argument`);
@@ -3014,12 +3023,12 @@ function objectLiteralPlaces(sf, resolve = null) {
  *  is resolved to its declaration by the TypeScript checker over this file alone, so a parameter or
  *  local that shadows a table's name reads that parameter or local, and `this.table` reads the property
  *  of the class `this` stands for (not inside a nested `function`). */
-function lookedUpDeclarations(file, text) {
+function lookedUpDeclarations(file, text, isTag) {
   const { sf, checker } = singleFileChecker(file, text);
   const out = new Set();
   walk(sf, (n) => {
     if (!ts.isElementAccessExpression(n)) return;
-    if (stringValue(n.argumentExpression) !== null || isTagOperand(n.argumentExpression)) return;
+    if (stringValue(n.argumentExpression) !== null || isTag(n.argumentExpression)) return;
     const receiver = unwrap(n.expression);
     let at = null;
     if (ts.isIdentifier(receiver)) at = receiver;
@@ -3065,7 +3074,7 @@ function lookedUpDeclarations(file, text) {
  *  disguise. A table type name imported from another file, or with type parameters, is not read through.
  *  The type position is read by scanVendorTypePositions (stage 7). Next stage: the declared identity
  *  property of cinatra#5481. */
-export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(), shortNames = new Map() }) {
+export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(), shortNames = new Map(), readTags = false }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   // The declarations this file reads by a computed key that is no string and no tag operand, resolved
@@ -3087,7 +3096,7 @@ export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(
     if (declared) {
       if (!tableKeyTypes(declared, resolve).some(isIdentityKeyType)) return;
       table = name ?? declared.getText(sf);
-    } else if (decl !== null && (lookedUp ??= lookedUpDeclarations(file, text)).has(`${decl.getStart(sf)}:${decl.end}`)) {
+    } else if (decl !== null && (lookedUp ??= lookedUpDeclarations(file, text, readTags ? () => false : isTagOperand)).has(`${decl.getStart(sf)}:${decl.end}`)) {
       table = name;
       lookup = true;
     } else return;
@@ -4704,13 +4713,15 @@ export function deriveVendorShortNames(repoRoot, pinnedPacks) {
 }
 
 /** `vendor-provider-name-in-core` (cinatra#4517): the rule id of every vendor short-name finding
- *  whose name only a manifest's provider declaration gives (deriveProviderShortNames). */
+ *  that only the run with the declared provider names reports: a name only a manifest's provider
+ *  declaration gives, or a declared name at a tag operand. */
 export const VENDOR_PROVIDER_RULE = "vendor-provider-name-in-core";
 
-/** The provider names deriveVendorShortNames does not derive: the `cinatra.llmProvider.provider` of
- *  each pinned package's manifest (loadManifestShortNames, which fails closed on an unreadable
- *  manifest), minus the short names of `vendors`. A provider connector need not name an outside host
- *  in its own code, so its name would else be read nowhere. Returns deriveVendorShortNames' shape. */
+/** The declared provider names: the `cinatra.llmProvider.provider` of each pinned package's manifest
+ *  (loadManifestShortNames, which fails closed on an unreadable manifest), minus the short names of
+ *  `vendors` (an empty map gives every declared name). A provider connector need not name an outside
+ *  host in its own code, so its name would else be read nowhere. Returns deriveVendorShortNames'
+ *  shape. */
 export function deriveProviderShortNames(repoRoot, pinnedPacks, vendors) {
   const fields = MANIFEST_NAME_FIELDS.filter(([field]) => field === "cinatra.llmProvider.provider");
   return new Map(
@@ -5749,12 +5760,17 @@ export function scanRepository({
   const toolRegistrationFiles = new Map();
   // cinatra#5357 and cinatra#5356: the derived vendor set, read where the vendor rule runs (see below).
   const vendors = vendorShortNames || (ports && !declaredTypeIds) ? (vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks)) : null;
-  // cinatra#4517: the declared provider names no other reading derives. Every short-name reading runs
-  // with them a second time, under their own rule id, so no recorded key moves. A fixture tree that
-  // passes `vendorShortNames` passes these too; the real run derives both.
-  const providers = !vendors ? new Map() : (providerShortNames ?? (vendorShortNames ? new Map() : deriveProviderShortNames(repoRoot, pinnedPacks, vendors)));
+  // cinatra#4517: the declared provider names. Every short-name reading runs with them a second time,
+  // and there a tag operand (isTagOperand) is read like any other: `providerKind === "<provider>"`
+  // decides on a provider. Only what the first run did not report is filed, under the providers' own
+  // rule id, so no recorded key moves. A fixture tree that passes `vendorShortNames` passes these too;
+  // the real run derives both.
+  const declaredProviders = !vendors ? new Map() : (providerShortNames ?? (vendorShortNames ? new Map() : deriveProviderShortNames(repoRoot, pinnedPacks, new Map())));
+  // The tree-wide readings (names, imports, exports) have no tag exemption: they run again only for the
+  // providers the first run does not know.
+  const providers = new Map([...declaredProviders].filter(([name]) => !vendors.has(name)));
   const nameSets = !vendors ? [] : [{ names: vendors, filed: (found) => found }];
-  if (providers.size) nameSets.push({ names: providers, filed: (found) => found.map(asProviderFinding), only: true });
+  if (providers.size) nameSets.push({ names: providers, filed: (found) => found.map(asProviderFinding) });
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
   // that rule reports stays with it.
   const shortNames = packShortNames(packs, declaredNames);
@@ -5778,21 +5794,26 @@ export function scanRepository({
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
       findings.push(...scanPackShortNameSets({ file, text, packs, declaredNames, skillNames }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
-      for (const { names, filed, only } of nameSets) {
-        if (only && !holdsName(text, names.keys())) continue;
-        const read = { file, text, vendors: names, portNames, shortNames };
-        findings.push(
-          ...filed([
-            ...scanVendorIdentityDecisions(read),
-            ...scanVendorScreenDecisions(read),
-            ...scanVendorCodeDecisions(read),
-            ...scanVendorLookups(read),
-            ...scanVendorIncludesArguments(read),
-            ...scanVendorCallLookups(read),
-            ...scanVendorObjectKeys(read),
-            ...scanVendorTypePositions(read),
-          ]),
-        );
+      if (vendors) {
+        const read = (names, readTags) => {
+          const input = { file, text, vendors: names, portNames, shortNames, readTags };
+          return [
+            ...scanVendorIdentityDecisions(input),
+            ...scanVendorScreenDecisions(input),
+            ...scanVendorCodeDecisions(input),
+            ...scanVendorLookups(input),
+            ...scanVendorIncludesArguments(input),
+            ...scanVendorCallLookups(input),
+            ...scanVendorObjectKeys(input),
+            ...scanVendorTypePositions(input),
+          ];
+        };
+        const found = read(vendors, false);
+        findings.push(...found);
+        if (declaredProviders.size && holdsName(text, declaredProviders.keys())) {
+          const reported = new Set(found.map((f) => `${f.rule}::${f.detail}`));
+          findings.push(...read(declaredProviders, true).filter((f) => !reported.has(`${f.rule}::${f.detail}`)).map(asProviderFinding));
+        }
       }
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));

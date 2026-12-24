@@ -21,6 +21,10 @@ const FONT_AWESOME_ENTRIES = new Set(["react-icons/fa", "react-icons/fa6"]);
  *  and the words of their icon names are ordinary words for the reading of the other entries. */
 const DRAWING_ENTRIES = new Set(["react-icons/gi", "react-icons/hi", "react-icons/hi2", "react-icons/wi"]);
 
+/** The entries of react-icons that are sets of logos (Devicons): there a brand name is a mark also where
+ *  the package uses the word for a thing. Every other entry is a general drawing set. */
+const LOGO_ENTRIES = new Set(["react-icons/di"]);
+
 /** An icon entry of react-icons; `react-icons/lib` holds the code the entries share, no icon. */
 const isIconEntry = (specifier) => /^react-icons\/[a-z0-9]+$/.test(specifier) && specifier !== "react-icons/lib";
 
@@ -112,8 +116,13 @@ const EVERYDAY_GLYPHS = new Set(["bento", "capacitor", "hive", "spectrum", "tapa
 /** A heading level, a key or a resolution (`H3`, `F5`, `2K`): no mark unless labelled. */
 const SIGN = /^([a-z][0-9]+|[0-9]+[a-z])$/;
 
-/** The words of an icon name after the prefix of its entry, without the style words. */
-const thingWords = (name, prefix) => wordsOf(name.slice(prefix.length)).filter((w) => !STYLE_WORDS.test(w));
+/** The words of an icon name after the prefix of its entry, without the style words. A name of style
+ *  words alone keeps its first word: `RiLineFill` is `Line`, the messaging product. */
+const thingWords = (name, prefix) => {
+  const words = wordsOf(name.slice(prefix.length));
+  const things = words.filter((w) => !STYLE_WORDS.test(w));
+  return things.length ? things : words.slice(0, 1);
+};
 
 /** The prefix all names of one entry share (`Bs`, `Io`, `Tfi`). */
 const prefixOf = (names) =>
@@ -148,21 +157,24 @@ const isUnlabelledMark = (thing, { marks, ordinary }) => {
 /** Whether the icon `name` of an entry with the name prefix `prefix` is a vendor mark. A labelled
  *  icon: `Brand` always; the other labels when the name is a brand name or holds a word the package
  *  uses for no thing (Ionicons also labels currency signs `Logo`). An unlabelled icon: none in an
- *  entry that labels its marks (`labels`), else isUnlabelledMark. */
-export function isBrandName(name, prefix, { labels, ...vocabulary }) {
+ *  entry that labels its marks (`labels`), else isUnlabelledMark; and in a general drawing set (no
+ *  `logoSet`) a name the package draws a thing by (`things`) is that thing (`LuApple`, a fruit). */
+export function isBrandName(name, prefix, { labels, logoSet, ...vocabulary }) {
   const { label, thing } = readName(name, prefix);
   if (label === "Brand") return true;
   if (label) return isNamed(thing, vocabulary.marks) || thing.some((w) => !vocabulary.ordinary.has(w));
-  return !labels && isUnlabelledMark(thing, vocabulary);
+  if (labels || !isUnlabelledMark(thing, vocabulary)) return false;
+  return Boolean(logoSet) || !spellings(thing).some((s) => vocabulary.things.has(s));
 }
 
 /** What the installed package says of icon names: `marks`, the brand names of its two sources that
- *  hold brands alone (Font Awesome's brands; `react-icons/si`, Simple Icons), and `ordinary`, the
- *  words it uses for things: those of the drawing entries, of Font Awesome's other styles, and of
- *  every longer unlabelled name of another entry. A drawing entry that holds a labelled or a
- *  well-known mark fails closed. */
+ *  hold brands alone (Font Awesome's brands; `react-icons/si`, Simple Icons); `things`, the words of
+ *  the sources that draw things, the drawing entries and Font Awesome's other styles; and `ordinary`,
+ *  `things` with the words of every longer unlabelled name of another entry. A drawing entry that
+ *  holds a labelled or a well-known mark fails closed. */
 function iconVocabulary() {
   const fontAwesome = new Set();
+  const things = new Set();
   const ordinary = new Set();
   const simple = new Set(installedNames("react-icons/si").map((n) => n.slice(2).toLowerCase()));
   for (const entry of FONT_AWESOME_ENTRIES) {
@@ -170,7 +182,7 @@ function iconVocabulary() {
     for (const name of installedNames(entry)) {
       const words = thingWords(name, name.startsWith("FaReg") ? "FaReg" : "Fa").map((w) => w.toLowerCase());
       if (brands.has(name)) fontAwesome.add(words.join(""));
-      else for (const w of words) ordinary.add(w);
+      else for (const w of words) things.add(w);
     }
   }
   const root = join(REPO_ROOT, "node_modules", "react-icons");
@@ -191,10 +203,12 @@ function iconVocabulary() {
         );
       }
       const counted = thing.filter((w) => !/^[0-9]+$/.test(w));
-      if (drawing || (!label && counted.length > 1)) for (const w of counted) ordinary.add(w);
+      if (drawing) for (const w of counted) things.add(w);
+      else if (!label && counted.length > 1) for (const w of counted) ordinary.add(w);
     }
   }
-  return { marks: { fontAwesome, simple }, ordinary };
+  for (const w of things) ordinary.add(w);
+  return { marks: { fontAwesome, simple }, things, ordinary };
 }
 
 let installedVocabulary = null;
@@ -224,5 +238,5 @@ export function installedBrandIcon(entry, name) {
   if (FONT_AWESOME_ENTRIES.has(entry)) return installedFontAwesomeBrands(entry).has(name);
   installedVocabulary ??= iconVocabulary();
   const { prefix, labels } = entryReading(entry, installedVocabulary);
-  return isBrandName(name, prefix, { ...installedVocabulary, labels });
+  return isBrandName(name, prefix, { ...installedVocabulary, labels, logoSet: LOGO_ENTRIES.has(entry) });
 }

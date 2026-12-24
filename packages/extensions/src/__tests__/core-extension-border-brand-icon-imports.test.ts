@@ -112,26 +112,76 @@ describe("core/extension border — a brand icon package imported in core", () =
       details(
         imports([
           ["fc", "FcGoogle, FcSettings"],
-          ["bs", "BsGithub, BsApple, BsClaude, BsAnthropic, BsGearFill, BsZoomIn"],
+          ["bs", "BsGithub, BsClaude, BsAnthropic, BsGearFill, BsZoomIn"],
           ["ri", "RiOpenaiFill, RiClaudeLine, RiSettingsFill, RiH3"],
           ["ai", "AiOutlineOpenAI, AiOutlineArrowRight"],
           ["md", "MdFacebook, MdTask, MdGroup, MdBento, MdSocialDistance"],
-          ["go", "GoMarkGithub, GoZap"],
+          ["go", "GoDependabot, GoZap"],
           ["vsc", "VscGithubAlt, VscJson"],
         ]),
       ),
     ).toEqual([
       "1 FcGoogle (react-icons/fc)",
       "2 BsGithub (react-icons/bs)",
-      "2 BsApple (react-icons/bs)",
       "2 BsClaude (react-icons/bs)",
       "2 BsAnthropic (react-icons/bs)",
       "3 RiOpenaiFill (react-icons/ri)",
       "3 RiClaudeLine (react-icons/ri)",
       "4 AiOutlineOpenAI (react-icons/ai)",
       "5 MdFacebook (react-icons/md)",
-      "6 GoMarkGithub (react-icons/go)",
+      "6 GoDependabot (react-icons/go)",
       "7 VscGithubAlt (react-icons/vsc)",
+    ]);
+  });
+
+  it("judges a name of style words alone by its first word", () => {
+    expect(
+      details(
+        imports([
+          ["ri", "RiLineFill, RiLineLine, RiBold"],
+          ["bs", "BsLine, BsAlt, BsFillSquareFill"],
+          ["lia", "LiaLine, LiaFillSolid"],
+          ["ai", "AiOutlineLine, AiOutlineBold"],
+          ["md", "MdOutlineCircle"],
+          ["tb", "TbLine"],
+        ]),
+      ),
+    ).toEqual(["1 RiLineFill (react-icons/ri)", "1 RiLineLine (react-icons/ri)", "2 BsLine (react-icons/bs)", "3 LiaLine (react-icons/lia)"]);
+  });
+
+  // A general drawing set that labels no brand: a name the package draws a thing by is that thing,
+  // also where it is a brand's name too (`BsApple`, a stated limit). A logo set keeps it a mark.
+  it("passes a fruit, a window and other things in the general drawing sets and refuses the marks beside them", () => {
+    expect(
+      details(
+        imports([
+          ["lu", "LuApple, LuAppWindow, LuUsb, LuGithub, LuSlack"],
+          ["tb", "TbApple, TbWindow, TbAppWindow, TbBrandApple, TbBrandAmazon"],
+          ["pi", "PiUsb, PiAppWindow, PiOrange, PiAppleLogo, PiAmazonLogo, PiWindowsLogo"],
+          ["io5", "IoAperture, IoBrowsers, IoNutrition, IoLogoApple, IoLogoAmazon"],
+          ["md", "MdWindow, MdUsb, MdAndroid, MdFacebook"],
+          ["bs", "BsApple, BsWindow, BsSteam, BsAmazon, BsWindows"],
+          ["ri", "RiWindowLine, RiAppleFill, RiAmazonFill, RiWindowsFill"],
+          ["di", "DiApple, DiAndroid"],
+        ]),
+      ),
+    ).toEqual([
+      "1 LuGithub (react-icons/lu)",
+      "1 LuSlack (react-icons/lu)",
+      "2 TbBrandApple (react-icons/tb)",
+      "2 TbBrandAmazon (react-icons/tb)",
+      "3 PiAppleLogo (react-icons/pi)",
+      "3 PiAmazonLogo (react-icons/pi)",
+      "3 PiWindowsLogo (react-icons/pi)",
+      "4 IoLogoApple (react-icons/io5)",
+      "4 IoLogoAmazon (react-icons/io5)",
+      "5 MdFacebook (react-icons/md)",
+      "6 BsAmazon (react-icons/bs)",
+      "6 BsWindows (react-icons/bs)",
+      "7 RiAmazonFill (react-icons/ri)",
+      "7 RiWindowsFill (react-icons/ri)",
+      "8 DiApple (react-icons/di)",
+      "8 DiAndroid (react-icons/di)",
     ]);
   });
 

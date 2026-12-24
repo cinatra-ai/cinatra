@@ -8366,7 +8366,7 @@ describe("core/extension border — vendor-provider-name-in-core", () => {
         declaredTypeIds: new Map(),
         singleFamilyKinds: new Map(),
         vendorShortNames: VENDORS,
-        providerShortNames: pgate.deriveProviderShortNames(root, PACKAGES, VENDORS),
+        providerShortNames: pgate.deriveProviderShortNames(root, PACKAGES, new Map()),
       });
       return r.violations
         .filter((f) => f.rule === RULE || f.rule.startsWith("vendor-short-name-"))
@@ -8398,6 +8398,22 @@ describe("core/extension border — vendor-provider-name-in-core", () => {
       `${RULE} src/lib/mark.ts quill vs h (includes argument) [${INCLUDES}]`,
       `${RULE} src/lib/mark.ts quill vs provider (comparison) [vendor-short-name-decision-in-core]`,
       `${INCLUDES} src/lib/mark.ts sable vs h (includes argument)`,
+    ]);
+  });
+
+  it("reads a value named Kind or Type when the literal is a declared provider name", () => {
+    const text = [
+      'export const a = (providerKind: string) => providerKind === "quill";',
+      'export const b = (source: { type: string }) => source.type === "sable";',
+      'export const c = (docType: string) => docType.includes("quill");',
+      'export const d = (provider: string) => provider === "sable";',
+      'export const e = (sourceKind: string) => sourceKind === "ledger";',
+    ].join("\n");
+    expect(scan(text)).toEqual([
+      `${RULE} src/lib/mark.ts quill vs docType (includes argument) [${INCLUDES}]`,
+      `${RULE} src/lib/mark.ts quill vs providerKind (comparison) [vendor-short-name-decision-in-core-code]`,
+      `${RULE} src/lib/mark.ts sable vs source.type (comparison) [vendor-short-name-decision-in-core-code]`,
+      "vendor-short-name-decision-in-core src/lib/mark.ts sable vs provider (comparison)",
     ]);
   });
 

@@ -1545,7 +1545,8 @@ What it reads:
   finding, `FaArrowRight` is not.
 - Every other icon entry of react-icons (`react-icons/fc`, `react-icons/bs` and the rest), also brand
   icons only: `BsGithub` is a finding, `BsGearFill` is not. `react-icons/gi`, `hi`, `hi2` and `wi` only
-  draw things and pass, as does `react-icons/lib`.
+  draw things and pass, as does `react-icons/lib`. `react-icons/di` is a set of logos; every other entry
+  is a general drawing set.
 
 How a Font Awesome brand is told from a generic icon: react-icons marks no icon as a brand, but writes
 each entry folder by folder, Font Awesome's `brands` first. The check reads that first block from the
@@ -1559,7 +1560,8 @@ package, fails the gate closed. The block is Font Awesome's own brands set, so i
 
 How a brand icon is told in another entry: the entry's icon names are read from the installed package.
 The words of a name after the entry's prefix are compared, style words (`Fill`, `Outline`, `Circle`,
-`Mark`) aside.
+`Mark`) aside; a name of style words alone keeps its first word (`RiLineFill` is `Line`,
+`AiOutlineLine` is `Outline`).
 
 - A name its set labels: `Brand` is a mark; `Logo`, or `Social` or `Vendor` in front, is one when the
   rest is a brand name or holds a word the package uses for no thing (Ionicons also labels currency
@@ -1571,6 +1573,8 @@ The words of a name after the entry's prefix are compared, style words (`Fill`, 
   `react-icons/si` that the package uses for no thing: not a word of the drawing entries, of Font
   Awesome's other styles or of a longer icon name (`zap`, `task`, `json`). A heading or key sign
   (`H3`, `F5`) and the few everyday glyphs listed in the script are no marks.
+- In such an entry that is a general drawing set, a name the package draws a thing by (a word of the
+  drawing entries or of Font Awesome's other styles) is that thing: `LuApple` is a fruit.
 
 A drawing entry that comes to hold a labelled or a well-known mark fails the gate closed.
 
@@ -1597,8 +1601,12 @@ entry only or moves in both.
 
 Stated limits in the other react-icons entries, since a name is all the package says of an icon: a
 compound mark name that neither brand source holds (`BsMicrosoftTeams`, `DiGithubBadge`), a mark that
-an entry draws without its label where it labels its others, a mark whose name the package also uses
-for a thing and that no set labels (`DiRuby`), and a mark drawn in a drawing entry.
+an entry draws without its label where it labels its others, a mark drawn in a drawing entry, and an
+unlabelled mark whose name the package draws a thing by, outside the logo set: `android`, `angular`,
+`apple`, `bitcoin`, `edge`, `ember`, `fedora`, `fly`, `less`, `mix`, `node`, `opera`, `periscope`,
+`steam`, `stripes`, `twitter`, `usb`, `vine`, `yarn` (so `BsApple`, `RiAppleFill`, `BsTwitter` and
+`MdAndroid` pass). A mark that only `react-icons/si` names passes too when the package uses its word
+inside a longer icon name (`DiRuby`).
 
 Next stage:
 
@@ -1611,12 +1619,15 @@ Next stage:
 
 The vendor short-name readings take their names from the pinned packages whose code names an outside
 host with that name. A provider connector need not name one (the Gemini connector names none), so this
-rule runs the same readings with the provider names that only a manifest declares.
+rule runs the same readings with the provider names the manifests declare.
 
 What it reads:
 
-- The names: `cinatra.llmProvider.provider` of every pinned package that is no artifact, minus the
-  derived vendor short names. A manifest that cannot be read fails the gate closed.
+- The names: `cinatra.llmProvider.provider` of every pinned package that is no artifact. A manifest
+  that cannot be read fails the gate closed. What a `vendor-short-name-*` rule already reports stays
+  with that rule.
+- A tag position is read too: those rules leave out a value whose name is `type` or `kind`, or ends in
+  `Type` or `Kind`; for a declared provider name `providerKind === "<provider>"` is a finding here.
 - The positions and files: every one the `vendor-short-name-*` rules read (comparisons, `.includes`,
   `.has`, `.indexOf` and `.some` lookups, object keys, type positions, file, folder, route, table, job
   and export names, and the imports of a module so named).
