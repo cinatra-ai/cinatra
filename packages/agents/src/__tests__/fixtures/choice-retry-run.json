@@ -5,6 +5,7 @@
     "id": "quill_flow",
     "name": "Quill picker",
     "metadata": {
+      "madeUpFlow": true,
       "cinatra": {
         "type": "flow",
         "packageName": "@example-org/quill-agent"

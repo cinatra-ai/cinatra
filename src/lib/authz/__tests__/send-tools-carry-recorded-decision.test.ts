@@ -88,7 +88,6 @@ const TRIGGER_EMAIL_SEND_MEMBERS = [
 // Core's own members of the set, each a primitive of the authorization inventory.
 const CORE_MEMBERS = [
   // Messages.
-  "email_test_delivery_run_send",
   "permissions_members_invite",
   // Publishing.
   "agent_registry_publish",
