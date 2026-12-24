@@ -4,6 +4,7 @@ import { Unplug } from "lucide-react";
 import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
 
 // ---------------------------------------------------------------------------
 // Shared connection-status badge (#682 card grid + the connector setup-page header)
@@ -37,6 +38,13 @@ import { Badge } from "@/components/ui/badge";
 // A glyph gets data-icon="inline-start" only when a text follows it, as in
 // stock shadcn. An icon-only badge keeps the even px-2 padding, so the
 // glyph is centred.
+//
+// The spec draws an icon-only badge as a round chip: 24px by 24px, no
+// padding, a full radius and a 14px glyph in the centre. The stock Badge
+// stays (variant, ground and ink are unchanged); only these size classes
+// are added. `[&>svg]:size-3.5!` overrides the stock `[&>svg]:size-3!`.
+// A badge with a text ("Connected (n)") keeps the stock size.
+const ICON_ONLY_CHIP = "size-6 p-0 rounded-full [&>svg]:size-3.5!";
 const CONNECTED_CHIP =
   "bg-success-tint! text-success-tint-foreground [font-weight:var(--status-chip-weight,var(--font-weight-medium))]!";
 const DISCONNECTED_CHIP =
@@ -49,7 +57,7 @@ export function ConnectorBadge({ connected, label }: { connected: boolean; label
         variant="success"
         data-testid="connector-badge"
         data-connected=""
-        className={CONNECTED_CHIP}
+        className={cn(CONNECTED_CHIP, !label && ICON_ONLY_CHIP)}
         aria-label={label ? `Connected (${label})` : "Connected"}
       >
         <PlugConnected data-icon={label ? "inline-start" : undefined} aria-hidden="true" />
@@ -61,7 +69,7 @@ export function ConnectorBadge({ connected, label }: { connected: boolean; label
     <Badge
       variant="destructive"
       data-testid="connector-badge"
-      className={DISCONNECTED_CHIP}
+      className={cn(DISCONNECTED_CHIP, ICON_ONLY_CHIP)}
       aria-label="Not connected"
     >
       <Unplug aria-hidden="true" />

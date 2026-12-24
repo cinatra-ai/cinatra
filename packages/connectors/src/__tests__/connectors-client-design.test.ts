@@ -247,12 +247,12 @@ describe("ConnectorsClient design-system contract", () => {
       // tone comes from the host component StatusBadge. The chip class reads
       // the tint token, so the default theme draws the stock tint and the
       // retro pack the solid chip (replaces cinatra#1014).
-      expect(BADGE_SRC).toMatch(/<StatusBadge\s+variant="success"[^>]*className=\{CONNECTED_CHIP\}/);
+      expect(BADGE_SRC).toMatch(/<StatusBadge\s+variant="success"[^>]*className=\{cn\(CONNECTED_CHIP\b/);
       expect(BADGE_SRC).toMatch(/const CONNECTED_CHIP =\s*"bg-success-tint! /);
     });
 
     it("renders the disconnected state as a stock destructive-tint badge", () => {
-      expect(BADGE_SRC).toMatch(/<Badge\s+variant="destructive"[^>]*className=\{DISCONNECTED_CHIP\}/);
+      expect(BADGE_SRC).toMatch(/<Badge\s+variant="destructive"[^>]*className=\{cn\(DISCONNECTED_CHIP\b/);
       expect(BADGE_SRC).toMatch(/const DISCONNECTED_CHIP =\s*"bg-destructive-tint! /);
     });
   });
