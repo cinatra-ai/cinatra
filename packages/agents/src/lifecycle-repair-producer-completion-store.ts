@@ -272,10 +272,12 @@ const representationRef = appSchema.table("representation", { id: text("id").pri
  *
  * STATED LIMIT: the claim reads what is written when it runs. A stopped or
  * failed run whose execution leg is still active can write the reviewed artifact
- * again afterwards. A write between this claim and `submitRepairResponse` moves
- * the artifact's pointer, so the response reads a moved base and the repair ends
- * stale; a write after the accepted response stays the artifact's newer
- * revision and is not the successor the gate pins.
+ * again afterwards. The boundary is the one read of the artifact's pointer
+ * (`resolveCurrentBaseRevisionId`), which the response does not repeat. A write
+ * between this claim and that read moves the pointer, so the response is handed a
+ * moved base and the repair ends stale. A write after that read is not seen: the
+ * repair is accepted with the older revision, and the newer one stays the
+ * artifact's revision but is not the successor the gate pins.
  */
 async function claimProduction(
   orgId: string,
