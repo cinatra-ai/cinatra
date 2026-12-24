@@ -99,7 +99,6 @@ test("unsupported hops, downgrades, and unknown services exit fail-closed 3", ()
     ["wordpress-mariadb", "11.4", "12.0", "sequential-only (skips 11.8)"],
     ["wordpress-mariadb", "11.8", "11.4", "downgrade"],
     ["platform-redis", "8", "7", "downgrade (explicitly unsupported)"],
-    ["plane-redis", "7.2.11", "8", "valkey: no supported non-hold hop"],
     ["twenty-redis", "7", "8", "unlisted hop"],
     ["no-such-service", "1", "2", "unknown service"],
   ]) {

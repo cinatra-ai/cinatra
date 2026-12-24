@@ -5,17 +5,16 @@
 # status, bypassing rollback and the documented exit-code contract).
 set -Eeuo pipefail
 # ============================================================================
-# redis / valkey family — guarded engine upgrade path (cinatra#1421, epic
+# redis family — guarded engine upgrade path (cinatra#1421, epic
 # cinatra#1419).
 #
 # Covers the RDB/AOF cache-queue engines (matrix ids `platform-redis`,
-# `twenty-redis`, `plane-redis`). Eligibility is STRICTLY per the matrix — no
+# `twenty-redis`). Eligibility is STRICTLY per the matrix — no
 # blanket cross-major or cross-fork claim: the only supported hop today is
 # platform-redis 7 -> 8 (forward-readable RDB/AOF); DOWNGRADES are explicitly
 # unsupported (Redis 8 writes RDB v14, Redis 7 refuses it — the crash-loop
-# class), and the valkey service has no supported non-hold transition, so any
-# valkey hop fail-closes at resolve time. A cross-FORK swap (redis <-> valkey)
-# is additionally blocked by pinning the engine image repo to the matrix
+# class), and every unlisted hop fail-closes at resolve time. A cross-FORK swap
+# (redis <-> valkey) is additionally blocked by pinning the engine image repo to the matrix
 # service's baseline pin, and --from-tag/--to-tag must BIND to the resolved
 # matrix versions (uf_require_tag_series).
 #
@@ -115,15 +114,15 @@ uf_require_tag_series --from-tag "$FROM_TAG" "$FROM"
 uf_require_tag_series --to-tag "$TO_TAG" "$TO"
 
 # ── 1. eligibility (fail-closed) + family + cross-fork block ─────────────────
-uf_log "redis/valkey guarded upgrade: ${SERVICE} ${FROM} -> ${TO} on volume '${VOLUME}'"
+uf_log "redis guarded upgrade: ${SERVICE} ${FROM} -> ${TO} on volume '${VOLUME}'"
 VERDICT_JSON="$(uf_resolve "$SERVICE" "$FROM" "$TO")"
 echo "$VERDICT_JSON" | node -e '
   let s = "";
   process.stdin.on("data", (c) => (s += c));
   process.stdin.on("end", () => {
     const v = JSON.parse(s);
-    if (v.service?.family !== "redis" && v.service?.family !== "valkey") {
-      console.error(`FAIL-CLOSED: matrix family for ${v.serviceId} is ${v.service?.family}, not redis/valkey — wrong path for this service.`);
+    if (v.service?.family !== "redis") {
+      console.error(`FAIL-CLOSED: matrix family for ${v.serviceId} is ${v.service?.family}, not redis — wrong path for this service.`);
       process.exit(1);
     }
   });

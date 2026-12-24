@@ -88,25 +88,12 @@ describe("injected regressions (proves the gate is not a no-op)", () => {
 
   it("a reintroduced floating tag FAILS", () => {
     const refloated = composeText.replace(
-      /image: minio\/minio:RELEASE\.[^\n]+/,
-      "image: minio/minio:latest",
+      /image: neo4j:2026[^\n]+/,
+      "image: neo4j:latest",
     );
     expect(refloated).not.toBe(composeText);
     const { errors } = collectProblems({ composeText: refloated, matrix, schema });
-    expect(errors.join("\n")).toMatch(/floating-tag: service 'plane-minio' still on a floating tag/);
-  });
-
-  it("a SINGLE plane-backend consumer drifting while its siblings stay pinned FAILS (repo-level net)", () => {
-    // Replace only the FIRST plane-backend occurrence (plane-migrator); the
-    // other three services still carry the pinned image, so the plain
-    // "coupled image exists somewhere" check alone would pass this.
-    const drifted = composeText.replace(
-      "image: makeplane/plane-backend:${PLANE_TAG:-v1.3.1@sha256:2cdcb5f778c6ccacebce0e5a751d39fac4a549a44e049a5b110a7623cfdad139}", // the pinned release tag
-      "image: makeplane/plane-backend:v2.0.0", // a drifted release tag
-    );
-    expect(drifted).not.toBe(composeText);
-    const { errors } = collectProblems({ composeText: drifted, matrix, schema });
-    expect(errors.join("\n")).toMatch(/pin-drift: service 'plane-migrator' image makeplane\/plane-backend:v2\.0\.0/);
+    expect(errors.join("\n")).toMatch(/floating-tag: service 'neo4j' still on a floating tag/);
   });
 
   it("twenty-worker drifting off twenty-server's pinned image FAILS (repo-level net)", () => {
@@ -244,11 +231,6 @@ describe("resolveTransition — the shared fail-closed consumption contract", ()
     expect(r.supported).toBe(false);
     expect(r.reason).toMatch(/^unknown-service:/);
   });
-
-  it("an unclassified minio `latest` source fails CLOSED until the preflight ledger classifies it", () => {
-    const r = resolveTransition(live, "plane-minio", "unknown-latest", "RELEASE.2025-09-07T16-13-09Z");
-    expect(r).toMatchObject({ supported: false, source: "transition", reason: "explicitly-unsupported" });
-  });
 });
 
 describe("assertMatrixRevision — fail-closed consumer/matrix skew guard", () => {
@@ -271,7 +253,7 @@ describe("assertMatrixRevision — fail-closed consumer/matrix skew guard", () =
 });
 
 describe("parseCompose", () => {
-  it("resolves ${VAR:-default} image defaults (the PLANE_TAG knob)", () => {
+  it("resolves ${VAR:-default} image defaults (the TWENTY_TAG knob)", () => {
     const { services } = parseCompose("services:\n  a:\n    image: repo/x:${TAG:-v1.2.3@sha256:aa}\n");
     expect(services.a.image).toBe("repo/x:v1.2.3@sha256:aa"); // the resolved release tag
   });
