@@ -15,6 +15,14 @@
 //   EXCLUDES ITSELF, and waits for every selected context to exist and
 //   conclude `success`.
 //
+//   On `pull_request` it reads ONCE and occupies no runner while it waits
+//   (cinatra#6863). When an expected context has not finished, the job ends at
+//   once as PENDING, with the sentence that asks for a re-run, and judges
+//   nothing: a context that is not registered yet is not finished, never
+//   missing. Missing is judged once every other workflow run at the head has
+//   ended; only then does the job take one wait of REGISTRATION_WAIT_MS and
+//   read again. The wait described below is the queue's (`merge_group`).
+//
 //   The expected set follows the pull request's BASE branch (#3653). A
 //   workflow whose `pull_request` trigger does not run for that base (its
 //   `branches` filter does not match the base, or its `branches-ignore`
@@ -95,6 +103,18 @@ export const DEFAULT_JOB_TIMEOUT_MINUTES = 360;
 
 /** The exit code a PENDING outcome carries — non-zero, and not a FAIL's 1. */
 export const EXIT_PENDING = 2;
+
+/**
+ * The one bounded wait on `pull_request` (cinatra#6863): taken only when an
+ * expected context has not finished although no other workflow run at the head
+ * is unfinished. Either GitHub has not registered a run yet, or a run ended
+ * between the two listings, or the context is truly missing; the second read
+ * tells them apart.
+ */
+export const REGISTRATION_WAIT_MS = 60_000;
+
+/** This job's own workflow: its run is always unfinished while the job reads. */
+export const SELF_WORKFLOW = ".github/workflows/merge-readiness.yml";
 
 export const INVENTORY_PATH = ".github/merge-readiness.json";
 
@@ -938,6 +958,47 @@ export function isSettled({ inventory, checks, changedPaths, baseRef = null }) {
   return applicable.every((e) => byName.get(e.context)?.status === "completed");
 }
 
+/**
+ * The `pull_request` read (cinatra#6863): the head's check runs, then its
+ * workflow runs, once. `judgeable` is true when every applicable context has
+ * finished, or when none can finish any more because every workflow run at the
+ * head except this job's own has ended. In that second case the read is
+ * repeated once after REGISTRATION_WAIT_MS before a context is called missing.
+ */
+export async function readPullRequestOnce({ inventory, changedPaths, baseRef = null, listChecks, listRuns, sleep }) {
+  const read = async () => {
+    const listed = await listChecks();
+    const runs = await listRuns();
+    const checks = resolveLatestRuns(listed, runs);
+    return {
+      checks,
+      settled: isSettled({ inventory, checks, changedPaths, baseRef }),
+      ended: runs.every((r) => r.path === SELF_WORKFLOW || r.status === "completed"),
+    };
+  };
+  let seen = await read();
+  if (!seen.settled && seen.ended) {
+    await sleep(REGISTRATION_WAIT_MS);
+    seen = await read();
+  }
+  return { checks: seen.checks, judgeable: seen.settled || seen.ended };
+}
+
+/**
+ * An evaluation of a head whose checks have not all finished, turned into a
+ * PENDING one (cinatra#6863): what it would call a failure is named, and not
+ * judged until the job is run again.
+ */
+export function withoutVerdict(result) {
+  return {
+    ...result,
+    ok: false,
+    verdict: "PENDING",
+    failures: [],
+    pending: [...result.pending, ...result.failures.map((f) => `not judged yet: ${f}`)],
+  };
+}
+
 /** Render the human-readable job summary. */
 export function renderSummary({ candidateSha, lookupSha, eventName, result }) {
   const lines = [
@@ -1078,7 +1139,19 @@ async function main() {
   const deadline = startedAt + budgetMinutes * 60_000;
   const intervalMs = Number(process.env.MERGE_READINESS_POLL_MS ?? 30_000);
   let checks = [];
-  for (;;) {
+  let judgeable = true;
+  const readOnce = eventName === "pull_request";
+  if (readOnce) {
+    ({ checks, judgeable } = await readPullRequestOnce({
+      inventory,
+      changedPaths,
+      baseRef,
+      listChecks: () => listChecks(token, repo, lookupSha),
+      listRuns: () => listWorkflowRuns(token, repo, lookupSha),
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    }));
+  }
+  while (!readOnce) {
     const listed = await listChecks(token, repo, lookupSha);
     const expired = Date.now() >= deadline;
     // The wait can end only once every applicable context has a completed
@@ -1098,7 +1171,8 @@ async function main() {
   const queue = queueArgs ? { before, after: await readQueueEvidence(queueArgs) } : undefined;
 
   const waitedMinutes = Math.max(1, Math.round((Date.now() - startedAt) / 60_000));
-  const result = evaluateReadiness({ inventory, checks, changedPaths, eventName, queue, waitedMinutes, baseRef });
+  const evaluated = evaluateReadiness({ inventory, checks, changedPaths, eventName, queue, waitedMinutes, baseRef });
+  const result = judgeable ? evaluated : withoutVerdict(evaluated);
   const summary = renderSummary({ candidateSha: recordedSha, lookupSha, eventName, result });
   console.log(summary);
   // The log names the run each context was read from (cinatra#3673).
@@ -1110,6 +1184,8 @@ async function main() {
   for (const p of result.pending) console.warn(`::warning::merge-readiness: ${p}`);
   for (const f of result.failures) console.error(`::error::merge-readiness: ${f}`);
   if (result.verdict === "PENDING") {
+    // The merge tool finds this sentence in the last lines of the log and
+    // re-runs the job on it: keep its words, and keep it the last line.
     console.error(
       `::error::merge-readiness: pending after ${waitedMinutes} of ${budgetMinutes} allowed minutes — not a failure of this candidate; re-run this job to continue the wait.`,
     );
