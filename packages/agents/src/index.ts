@@ -53,6 +53,8 @@ export {
   readAgentRuns,
 } from "./store";
 
+export { readCoOwnersToTellOfReview, readCoOwnersWhoMayOpenRun } from "./run-co-owners-store";
+
 export type {
   AgentTemplateRecord,
   AgentVersionRecord,

@@ -61,7 +61,8 @@ export interface RunWaitNotifier {
     runId: string;
     reason: RunHumanWaitReason;
   }): void | Promise<void>;
-  /** A run left a human-wait state — hard-delete the notification (idempotent). */
+  /** A run left a human-wait state — hard-delete the notification of everyone who
+   *  was told (idempotent). */
   onLeaveHumanWait(input: { runId: string }): void | Promise<void>;
   /**
    * cinatra#2413 — a run left a human-wait state BECAUSE IT FAILED (never a
@@ -83,7 +84,7 @@ export interface RunWaitNotifier {
    * created via `emitArtifactReviewGate` + a continuation park and NEVER moves
    * the producing run to `pending_approval`, so the human-wait classifier above
    * never fires for it. This seam mints a durable, actionable notification to
-   * the run's reviewer-resolvable audience (its initiator) deep-linking to the
+   * the run's owners (its initiator and every co-owner) deep-linking to the
    * RUN VIEW, so an auto-gated run is discoverable off the run panel exactly like
    * a flow-authored gate. Keyed per (runId, reviewTaskId) so several gates on one
    * run never collide. OPTIONAL: a host that wires no auto-gate notifier (or a
@@ -545,6 +546,28 @@ export function buildAutoGateNotificationFence(input: {
       `SELECT id FROM ${table} ` +
       `WHERE run_id = $1 AND review_task_id = $2 ` +
       `AND status = '${AUTO_GATE_PENDING_STATUS}' LIMIT 1 FOR UPDATE`,
+  };
+}
+
+/**
+ * cinatra#6437 — the condition a CO-OWNER's awaiting-human row is written behind:
+ * the run still waits for an approval. Finding the co-owners takes several reads,
+ * so the run can leave its wait between the start of the emit and this write; the
+ * clear has then already run, and the row would stay for good. The condition is
+ * part of the insert's own statement. No row lock: the run row is written by many
+ * transactions of this process, and the insert runs on the synchronous bridge.
+ *
+ * PURE: string building only.
+ */
+export function buildRunAwaitingApprovalFence(input: {
+  schema: string;
+  runId: string;
+}): AutoGateFenceSql {
+  return {
+    values: [input.runId],
+    guard:
+      `SELECT id FROM "${input.schema.replaceAll('"', '""')}"."agent_runs" ` +
+      `WHERE id = $1 AND status = 'pending_approval' LIMIT 1`,
   };
 }
 

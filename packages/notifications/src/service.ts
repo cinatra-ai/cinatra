@@ -828,9 +828,9 @@ function buildDeleteNotificationsByDedupeKeyQuery(args: {
 // it belongs on the async side of it.
 //
 //   src/lib/agent-run-wait-notifications.ts
-//     onAutoGateResolved              async  -> ...ByDedupeKeyForUserAsync
-//     onLeaveHumanWait                async  -> ...ByDedupeKeyForUserAsync
-//     onHumanWaitFailed               async  -> ...ByDedupeKeyForUserAsync
+//     onAutoGateResolved              async  -> ...ByDedupeKeyForEveryoneAsync
+//     onLeaveHumanWait                async  -> ...ByDedupeKeyForEveryoneAsync
+//     onHumanWaitFailed               async  -> ...ByDedupeKeyForEveryoneAsync
 //     onClearRecommendationHold       async  -> deleteHoldNotificationForUserAsync
 //   src/lib/agent-configuration-needs-notifications.ts
 //     syncAgentConfigurationNeedsNotifications
@@ -906,6 +906,37 @@ export async function deleteNotificationsByDedupeKeyForUserAsync(args: {
     connectionString: host.getPostgresConnectionString(),
     queries: [buildDeleteNotificationsByDedupeKeyQuery(args)],
   });
+}
+
+/**
+ * cinatra#6437 — delete EVERY person's row carrying an exact `dedupe_key`, and
+ * answer whose rows they were.
+ *
+ * For a key that names ONE subject several people were told about (a waiting run:
+ * its starter and its co-owners). When the wait is over it is over for all of
+ * them, the person who has stopped being an owner since included, so the rows are
+ * addressed by the key and not by the run's owners of the moment. Only for keys
+ * built from the subject's own unique id; a key two unrelated subjects could share
+ * must keep the per-user delete above.
+ */
+export async function deleteNotificationsByDedupeKeyForEveryoneAsync(args: {
+  dedupeKey: string;
+}): Promise<string[]> {
+  if (!args.dedupeKey) return [];
+  const { host, runAsync } = requireAsyncRunner();
+  host.ensurePostgresSchema();
+  const [result] = await runAsync({
+    connectionString: host.getPostgresConnectionString(),
+    queries: [
+      {
+        text: `DELETE FROM ${schemaQualified("notifications")}
+          WHERE dedupe_key = $1 AND user_id IS NOT NULL
+          RETURNING user_id`,
+        values: [args.dedupeKey],
+      },
+    ],
+  });
+  return (result?.rows ?? []).map((row) => String(row.user_id));
 }
 
 /**

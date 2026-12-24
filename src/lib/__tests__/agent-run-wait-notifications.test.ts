@@ -35,9 +35,15 @@ const createNotificationForRecipient = vi.fn(
 // so this mock deliberately supplies ONLY the async name: a regression back to
 // the sync call would destructure `undefined` and fail here rather than pass
 // quietly.
-const deleteNotificationsByDedupeKeyForUserAsync = vi.fn(
-  async (_args: { userId: string; dedupeKey: string }): Promise<void> => {},
+//
+// cinatra#6437 — several people may hold a row for one waiting run, so the clear
+// names the run's key alone and answers whose rows it took away.
+const deleteNotificationsByDedupeKeyForEveryoneAsync = vi.fn(
+  async (_args: { dedupeKey: string }): Promise<string[]> => [],
 );
+// cinatra#6437 — who else owns the run; nobody unless a test says so.
+const readCoOwnersToTellOfReview = vi.fn(async (): Promise<string[]> => []);
+const readCoOwnersWhoMayOpenRun = vi.fn(async (): Promise<string[]> => []);
 // cinatra#2835 — the HOLD-scoped clear: same per-run key, additionally pinned to
 // the park id the row carries. Returns whether the delete committed; that answer
 // is the sweeper's ack.
@@ -77,10 +83,15 @@ vi.mock("@/lib/notifications-host", () => ({}));
 vi.mock("@/lib/assistant-thread-store", () => ({
   findChatConversationPathForAgentRun,
 }));
-vi.mock("@cinatra-ai/agents", () => ({ readAgentRunById, deriveRunHitlContext }));
+vi.mock("@cinatra-ai/agents", () => ({
+  readAgentRunById,
+  deriveRunHitlContext,
+  readCoOwnersToTellOfReview,
+  readCoOwnersWhoMayOpenRun,
+}));
 vi.mock("@cinatra-ai/notifications/server", () => ({
   createNotificationForRecipient,
-  deleteNotificationsByDedupeKeyForUserAsync,
+  deleteNotificationsByDedupeKeyForEveryoneAsync,
   deleteHoldNotificationForUserAsync,
   deleteHoldNotificationByParkAsync,
   resolveAgentRunHref,
@@ -106,7 +117,12 @@ beforeEach(() => {
   deriveRunHitlContext.mockResolvedValue(null);
   createNotificationForRecipient.mockReset();
   createNotificationForRecipient.mockResolvedValue([{ id: "notif-1" }]);
-  deleteNotificationsByDedupeKeyForUserAsync.mockReset();
+  deleteNotificationsByDedupeKeyForEveryoneAsync.mockReset();
+  deleteNotificationsByDedupeKeyForEveryoneAsync.mockResolvedValue([]);
+  readCoOwnersToTellOfReview.mockReset();
+  readCoOwnersToTellOfReview.mockResolvedValue([]);
+  readCoOwnersWhoMayOpenRun.mockReset();
+  readCoOwnersWhoMayOpenRun.mockResolvedValue([]);
   deleteHoldNotificationForUserAsync.mockReset();
   deleteHoldNotificationForUserAsync.mockResolvedValue(true);
   deleteHoldNotificationByParkAsync.mockReset();
@@ -459,33 +475,34 @@ describe("runWaitNotifier.onEnterHumanWait — emit-on-wait", () => {
 // Host lifecycle — clear on leave
 // ---------------------------------------------------------------------------
 describe("runWaitNotifier.onLeaveHumanWait — clear-on-resolve", () => {
-  it("hard-deletes the initiator's row by the per-run dedupeKey (unconditional)", async () => {
+  it("hard-deletes every told person's row by the per-run dedupeKey (unconditional)", async () => {
     readAgentRunById.mockResolvedValue({ id: "R1", runBy: "U1", title: null, status: "completed" });
 
     await runWaitNotifier.onLeaveHumanWait({ runId: "R1" });
 
-    expect(deleteNotificationsByDedupeKeyForUserAsync).toHaveBeenCalledWith({
-      userId: "U1",
+    expect(deleteNotificationsByDedupeKeyForEveryoneAsync).toHaveBeenCalledWith({
       dedupeKey: "run-awaiting-human:R1",
     });
   });
 
-  it("skips the clear when the run has no initiator", async () => {
+  it("clears a run with no recorded starter too: its co-owners were told (cinatra#6437)", async () => {
     readAgentRunById.mockResolvedValue({ id: "R1", runBy: null, title: null, status: "completed" });
 
     await runWaitNotifier.onLeaveHumanWait({ runId: "R1" });
 
-    expect(deleteNotificationsByDedupeKeyForUserAsync).not.toHaveBeenCalled();
+    expect(deleteNotificationsByDedupeKeyForEveryoneAsync).toHaveBeenCalledWith({
+      dedupeKey: "run-awaiting-human:R1",
+    });
   });
 
-  it("never throws when the run lookup fails (best-effort)", async () => {
-    readAgentRunById.mockRejectedValueOnce(new Error("db down"));
+  it("never throws when the clear fails (best-effort)", async () => {
+    deleteNotificationsByDedupeKeyForEveryoneAsync.mockRejectedValueOnce(new Error("db down"));
     vi.spyOn(console, "warn").mockImplementation(() => {});
 
     await expect(
       runWaitNotifier.onLeaveHumanWait({ runId: "R1" }),
     ).resolves.toBeUndefined();
-    expect(deleteNotificationsByDedupeKeyForUserAsync).not.toHaveBeenCalled();
+    expect(deleteNotificationsByDedupeKeyForEveryoneAsync).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -539,8 +556,7 @@ describe("runWaitNotifier.onHumanWaitFailed — supersede-on-failure", () => {
     await runWaitNotifier.onHumanWaitFailed!({ runId: "R1" });
 
     // The approval row is superseded, not left dangling.
-    expect(deleteNotificationsByDedupeKeyForUserAsync).toHaveBeenCalledWith({
-      userId: "U1",
+    expect(deleteNotificationsByDedupeKeyForEveryoneAsync).toHaveBeenCalledWith({
       dedupeKey: "run-awaiting-human:R1",
     });
     // A failure row replaces it — the feed is never silent.
@@ -554,12 +570,11 @@ describe("runWaitNotifier.onHumanWaitFailed — supersede-on-failure", () => {
     expect(input.metadata.runFailed).toEqual({ runId: "R1" });
   });
 
-  it("skips both the clear and the mint when the run has no initiator", async () => {
+  it("mints nothing when the run has no starter and no co-owner was told", async () => {
     readAgentRunById.mockResolvedValue({ id: "R1", runBy: null, title: null, status: "failed" });
 
     await runWaitNotifier.onHumanWaitFailed!({ runId: "R1" });
 
-    expect(deleteNotificationsByDedupeKeyForUserAsync).not.toHaveBeenCalled();
     expect(createNotificationForRecipient).not.toHaveBeenCalled();
   });
 
@@ -576,7 +591,7 @@ describe("runWaitNotifier.onHumanWaitFailed — supersede-on-failure", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
 
     await expect(runWaitNotifier.onHumanWaitFailed!({ runId: "R1" })).resolves.toBeUndefined();
-    expect(deleteNotificationsByDedupeKeyForUserAsync).not.toHaveBeenCalled();
+    expect(deleteNotificationsByDedupeKeyForEveryoneAsync).not.toHaveBeenCalled();
     expect(createNotificationForRecipient).not.toHaveBeenCalled();
   });
 });
@@ -678,19 +693,20 @@ describe("runWaitNotifier.onAutoGateOpen — emit on auto-gate open", () => {
 });
 
 describe("runWaitNotifier.onAutoGateResolved — clear on terminal decision", () => {
-  it("hard-deletes the initiator's row by the per-(run, task) auto-gate key", async () => {
+  it("hard-deletes every told person's row by the per-(run, task) auto-gate key", async () => {
     readAgentRunById.mockResolvedValue({ id: "R1", runBy: "user-1", title: null, status: "completed" });
     await runWaitNotifier.onAutoGateResolved!({ runId: "R1", reviewTaskId: "auto-review-abc" });
-    expect(deleteNotificationsByDedupeKeyForUserAsync).toHaveBeenCalledWith({
-      userId: "user-1",
+    expect(deleteNotificationsByDedupeKeyForEveryoneAsync).toHaveBeenCalledWith({
       dedupeKey: "run-awaiting-human:auto:R1:auto-review-abc",
     });
   });
 
-  it("skips the clear when the run has no initiator", async () => {
+  it("clears a run with no recorded starter too: its co-owners were told (cinatra#6437)", async () => {
     readAgentRunById.mockResolvedValue({ id: "R1", runBy: null, title: null, status: "completed" });
     await runWaitNotifier.onAutoGateResolved!({ runId: "R1", reviewTaskId: "t" });
-    expect(deleteNotificationsByDedupeKeyForUserAsync).not.toHaveBeenCalled();
+    expect(deleteNotificationsByDedupeKeyForEveryoneAsync).toHaveBeenCalledWith({
+      dedupeKey: "run-awaiting-human:auto:R1:t",
+    });
   });
 });
 
@@ -795,7 +811,7 @@ describe("runWaitNotifier.onClearRecommendationHold — the ack", () => {
     // since cinatra#2882 reaches it under its ASYNC name, so that is the name this
     // arm has to watch. The assertion is #2838's unchanged: a hold clear that fell
     // through to the per-run key would delete a wait it never wrote.
-    expect(deleteNotificationsByDedupeKeyForUserAsync).not.toHaveBeenCalled();
+    expect(deleteNotificationsByDedupeKeyForEveryoneAsync).not.toHaveBeenCalled();
   });
 
   it("a FAILING delete reports false — the obligation stays with the park", async () => {
@@ -858,5 +874,160 @@ describe("runWaitNotifier.onClearRecommendationHold — the ack", () => {
     await expect(
       runWaitNotifier.onClearRecommendationHold!({ runId: "R1", parkId: "park-7" }),
     ).resolves.toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// cinatra#6437 — every owner of a run that waits for a review or a confirmation
+// card is told: the starter, and each co-owner who may open the run.
+// ---------------------------------------------------------------------------
+
+describe("cinatra#6437 — every owner of a waiting run is told once", () => {
+  const REVIEW = { reviewTaskId: "review-1" };
+  const people = () =>
+    (createNotificationForRecipient.mock.calls as unknown as Array<[{ kind: string; userId: string }]>).map(
+      ([recipient]) => recipient.userId,
+    );
+  const inputs = () =>
+    (createNotificationForRecipient.mock.calls as unknown as Array<
+      [unknown, Record<string, unknown>, { recipientUserIds?: string[]; fence?: { values: unknown[]; precondition: string } }?]
+    >);
+
+  beforeEach(() => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    readAgentRunById.mockResolvedValue({ id: "R1", runBy: "starter", title: "Weekly digest", status: "pending_approval" });
+  });
+
+  it("a review: the starter and two co-owners each get one row, all under the run's one key", async () => {
+    deriveRunHitlContext.mockResolvedValue(REVIEW);
+    readCoOwnersToTellOfReview.mockResolvedValue(["co-1", "co-2"]);
+
+    await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
+
+    expect(people()).toEqual(["starter", "co-1", "co-2"]);
+    expect(new Set(inputs().map(([, input]) => input.dedupeKey))).toEqual(new Set(["run-awaiting-human:R1"]));
+    expect(readCoOwnersToTellOfReview).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "R1" }),
+      { asksForInput: false },
+    );
+  });
+
+  it("a confirmation card behind an answered question: the co-owners are asked for with that said, and read approval copy", async () => {
+    // A confirmation card raises no question of its own, so the run's newest
+    // question is the setup form the starter answered.
+    deriveRunHitlContext.mockResolvedValue({ reviewTaskId: "setup-R1", fieldName: "topic" });
+    readCoOwnersToTellOfReview.mockResolvedValue(["co-1", "co-2"]);
+
+    await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
+
+    expect(readCoOwnersToTellOfReview).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "R1" }),
+      { asksForInput: true },
+    );
+    expect(people()).toEqual(["starter", "co-1", "co-2"]);
+    expect(inputs()[1]![1]).toMatchObject({ title: '"Weekly digest" is awaiting your approval', href: "/agents/acme/sales/R1" });
+  });
+
+  it("each co-owner's row is written only while the run still waits", async () => {
+    deriveRunHitlContext.mockResolvedValue(REVIEW);
+    readCoOwnersToTellOfReview.mockResolvedValue(["co-1"]);
+
+    await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
+
+    expect(inputs()).toHaveLength(2);
+    const options = inputs()[1]![2]!;
+    expect(options.recipientUserIds).toEqual(["co-1"]);
+    expect(options.fence!.values).toEqual(["R1"]);
+    expect(options.fence!.precondition).toMatch(/"agent_runs" WHERE id = \$1 AND status = 'pending_approval'/);
+  });
+
+  it("a run with no recorded starter tells its co-owners", async () => {
+    readAgentRunById.mockResolvedValue({ id: "R1", runBy: null, title: null, status: "pending_approval" });
+    deriveRunHitlContext.mockResolvedValue(REVIEW);
+    readCoOwnersToTellOfReview.mockResolvedValue(["co-1", "co-2"]);
+    readCoOwnersWhoMayOpenRun.mockResolvedValue(["co-1", "co-2"]);
+
+    await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
+    expect(people()).toEqual(["co-1", "co-2"]);
+
+    createNotificationForRecipient.mockClear();
+    await runWaitNotifier.onAutoGateOpen!({ runId: "R1", reviewTaskId: "t" });
+    expect(people()).toEqual(["co-1", "co-2"]);
+  });
+
+  it("with no co-owners (run sharing off) the starter alone is told, as before", async () => {
+    deriveRunHitlContext.mockResolvedValue(REVIEW);
+
+    await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
+
+    expect(readCoOwnersToTellOfReview).toHaveBeenCalledTimes(1);
+    expect(people()).toEqual(["starter"]);
+    expect(inputs()[0]![2]).toBeUndefined();
+  });
+
+  it("a wait for the starter's own input does not reach the co-owners", async () => {
+    readCoOwnersToTellOfReview.mockResolvedValue(["co-1"]);
+    await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
+    expect(people()).toEqual(["starter", "co-1"]);
+
+    createNotificationForRecipient.mockClear();
+    readAgentRunById.mockResolvedValue({ id: "R1", runBy: "starter", title: null, status: "pending_input" });
+    await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_input" });
+
+    expect(people()).toEqual(["starter"]);
+  });
+
+  it("one failing notification stops neither the others nor the run", async () => {
+    deriveRunHitlContext.mockResolvedValue(REVIEW);
+    readCoOwnersToTellOfReview.mockResolvedValue(["co-1", "co-2"]);
+    readCoOwnersWhoMayOpenRun.mockResolvedValue(["co-1", "co-2"]);
+
+    for (const emit of [
+      () => runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" }),
+      () => runWaitNotifier.onAutoGateOpen!({ runId: "R1", reviewTaskId: "t" }),
+    ]) {
+      createNotificationForRecipient.mockClear();
+      createNotificationForRecipient
+        .mockRejectedValueOnce(new Error("starter's insert failed"))
+        .mockRejectedValueOnce(new Error("co-1's insert failed"));
+      await expect(emit()).resolves.toBeUndefined();
+      expect(people()).toEqual(["starter", "co-1", "co-2"]);
+    }
+  });
+
+  it("the starter is told when the co-owners cannot be read", async () => {
+    deriveRunHitlContext.mockResolvedValue(REVIEW);
+    readCoOwnersToTellOfReview.mockRejectedValue(new Error("db down"));
+    readCoOwnersWhoMayOpenRun.mockRejectedValue(new Error("db down"));
+
+    await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
+    await runWaitNotifier.onAutoGateOpen!({ runId: "R1", reviewTaskId: "t" });
+
+    expect(readCoOwnersToTellOfReview).toHaveBeenCalledTimes(1);
+    expect(people()).toEqual(["starter", "starter"]);
+  });
+
+  it("the review of a produced artifact tells the starter and two co-owners, each write behind the gate", async () => {
+    readCoOwnersWhoMayOpenRun.mockResolvedValue(["co-1", "co-2"]);
+
+    await runWaitNotifier.onAutoGateOpen!({ runId: "R1", reviewTaskId: "t" });
+
+    expect(people()).toEqual(["starter", "co-1", "co-2"]);
+    for (const [recipient, input, options] of inputs()) {
+      expect(input.dedupeKey).toBe("run-awaiting-human:auto:R1:t");
+      expect(options!.recipientUserIds).toEqual([(recipient as { userId: string }).userId]);
+      expect(options!.fence!.precondition).toContain("artifact_review_gates");
+    }
+  });
+
+  it("a wait that ends in a failure tells the starter and the co-owners who had been told", async () => {
+    readAgentRunById.mockResolvedValue({ id: "R1", runBy: "starter", title: null, status: "failed", error: "boom" });
+    readCoOwnersWhoMayOpenRun.mockResolvedValue(["co-1", "co-2"]);
+    deleteNotificationsByDedupeKeyForEveryoneAsync.mockResolvedValue(["starter", "co-1", "left-since"]);
+
+    await runWaitNotifier.onHumanWaitFailed!({ runId: "R1" });
+
+    expect(people()).toEqual(["starter", "co-1"]);
+    expect(new Set(inputs().map(([, input]) => input.dedupeKey))).toEqual(new Set(["run-failed:R1"]));
   });
 });

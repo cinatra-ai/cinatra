@@ -21,6 +21,7 @@ import {
 import { deletePmLinkByRunId } from "./pm-link-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { markTriggerReleased } from "./trigger-gate";
+import { carryCoOwnersToRun, readCoOwnersToCarry } from "./run-co-owners-store";
 
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across the dynamic
@@ -66,7 +67,7 @@ import { readOrgArchivedAtForDispatch } from "@/lib/org-write/dispatch-freeze";
 //
 //   triggerType "recurring":
 //     Each cron tick creates a NEW pending run (clone of the schedule-defining
-//     run's templateId + inputParams + runBy) and arms it as immediate. The
+//     run's templateId + inputParams + runBy + co-owners) and arms it as immediate. The
 //     original schedule-defining run stays in its current status. The
 //     JobScheduler refires automatically on the next cron tick.
 //
@@ -257,6 +258,9 @@ export async function runAgentRunTriggerReleaseJob(
     // the transition below). The clone shares sourceRun.orgId (non-null,
     // checked above == newRun.orgId).
     const releaseAuthority = mintTriggerReleaseAuthority(sourceRun.orgId);
+    // The copy carries the defining run's co-owners as well as its owner
+    // (cinatra#6437). Which of them may be carried is read here, above the claim.
+    const carriedCoOwners = await readCoOwnersToCarry(sourceRun);
     try {
       await withTriggerClaim(data.runId, async (stillLive) => {
         // THE CLAIMED ROW DECIDES, INCLUDING ITS KIND (cinatra#2981). This
@@ -326,6 +330,8 @@ export async function runAgentRunTriggerReleaseJob(
           throw new Error("the recurring tick's launch answered with a carrier that is not a run");
         }
         const newRun = launched.carrier.run;
+        // Before the copy is released, so its first wait already has its owners.
+        await carryCoOwnersToRun(newRun.id, carriedCoOwners);
         // Arm the new run as immediate so the gate opens at run-start.
         // We call createOrUpdateRunTrigger directly here (we are inside the worker
         // — no actor context). The setRunTriggerForActor service is for
