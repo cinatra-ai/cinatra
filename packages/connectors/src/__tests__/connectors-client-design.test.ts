@@ -659,13 +659,22 @@ describe("ConnectorsClient design-system contract", () => {
       expect(m).not.toBeNull();
       const c = m![1].split(/\s+/);
       expect(c).toContain("[font-size:var(--connector-name-size,var(--text-lg))]");
-      expect(c).toContain("[line-height:var(--connector-name-leading,var(--text-lg--line-height))]");
       expect(c).toContain("[font-weight:var(--connector-name-weight,var(--font-weight-medium))]");
       expect(c).not.toContain("text-base");
       expect(c).not.toContain("font-semibold");
       expect(packRule()).toMatch(/--connector-name-size: var\(--text-base\);/);
       expect(packRule()).toMatch(/--connector-name-leading: var\(--text-base--line-height\);/);
       expect(packRule()).toMatch(/--connector-name-weight: var\(--font-weight-semibold\);/);
+    });
+
+    it("sets the tile name tracking to -0.012em and the leading to 1.5 in the default pack, normal and the text-base leading in retro", () => {
+      const m = SRC.match(/data-slot="connector-card-name" className="([^"]+)"/);
+      expect(m).not.toBeNull();
+      const c = m![1].split(/\s+/);
+      expect(c).toContain("[letter-spacing:var(--connector-name-tracking,-0.012em)]");
+      expect(c).toContain("[line-height:var(--connector-name-leading,1.5)]");
+      expect(packRule()).toMatch(/--connector-name-tracking: normal;/);
+      expect(packRule()).toMatch(/--connector-name-leading: var\(--text-base--line-height\);/);
     });
 
     it("rounds the logo box at radius-xl in the default pack, the control radius in retro", () => {

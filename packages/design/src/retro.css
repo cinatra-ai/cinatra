@@ -77,13 +77,14 @@
     --tile-badge-icon: 0.75rem;
     --tile-badge-label: inline;
     /* The retro connector grid (cinatra#6766): the 16px gap, the tile name
-       at 16px / 600, the logo box at the control radius, 16px under the
+       at 16px / 600 with normal tracking, the logo box at the control radius, 16px under the
        install button. Outside the retro pack each variable falls back to
        the default-theme value at the call site. */
     --connector-grid-gap: calc(var(--spacing) * 4);
     --connector-name-size: var(--text-base);
     --connector-name-leading: var(--text-base--line-height);
     --connector-name-weight: var(--font-weight-semibold);
+    --connector-name-tracking: normal;
     --connector-logo-radius: var(--r-control);
     --connector-cta-bottom: calc(var(--spacing) * 4);
   }

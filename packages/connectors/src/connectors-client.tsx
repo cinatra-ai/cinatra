@@ -514,13 +514,15 @@ export function ConnectorsClient({
                 />
               </div>
               <div>
-                {/* The name is 18px / 500 in the default pack (cinatra#6766);
-                    the retro pack rule sets the --connector-name-* values to
-                    its 16px / 600. */}
+                {/* The name is 18px / 500, line height 1.5 and tracking
+                    -0.012em in the default pack (cinatra#6766); the retro
+                    pack rule sets the --connector-name-* values to its
+                    16px / 600, the text-base line height and normal
+                    tracking. */}
                 {/* Conformance field binding: the card name renders the
                     connector manifest displayName (never the slug) — see
                     packages/connectors/src/pages.tsx card assembly. */}
-                <h3 data-slot="connector-card-name" className="[font-size:var(--connector-name-size,var(--text-lg))] [line-height:var(--connector-name-leading,var(--text-lg--line-height))] [font-weight:var(--connector-name-weight,var(--font-weight-medium))] text-foreground">
+                <h3 data-slot="connector-card-name" className="[font-size:var(--connector-name-size,var(--text-lg))] [line-height:var(--connector-name-leading,1.5)] [letter-spacing:var(--connector-name-tracking,-0.012em)] [font-weight:var(--connector-name-weight,var(--font-weight-medium))] text-foreground">
                   {connector.name}
                 </h3>
               </div>
