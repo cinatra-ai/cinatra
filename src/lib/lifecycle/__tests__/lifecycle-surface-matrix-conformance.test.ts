@@ -236,7 +236,7 @@ describe("BROKER exclusion, leg 2: a carrier run has no trigger interaction", ()
 });
 
 describe("BROKER exclusion, leg 3: the broker allowlist is TOTAL", () => {
-  it("a widget delegation reaches the read-only pulls, the ONE lent action and the fill, and nothing else", () => {
+  it("a widget delegation reaches the read-only pulls, the ONE lent action, the ONE named agent start and the fill, and nothing else", () => {
     // AMENDED for cinatra#2932 (lifecycle-b W5a). The set gains exactly one
     // entry — the lent action — and the assertion stays TOTAL, which is the
     // property this case exists for: it is still an exhaustive equality, so a
