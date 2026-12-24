@@ -1,6 +1,5 @@
 import { isRunExecutedSourceCurrent } from "@cinatra-ai/agents/store";
 import "@/lib/extensions"; // initialises extensionRegistry side effects
-import "@/lib/register-test-delivery-send-port"; // wires the run-scoped test-delivery send PORT (#1625)
 import { admitToolInputSchema, createMcpRuntimeServer, createMcpServerAuthPlugins, createMcpServerMount, type McpServerSettings, type McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import { CINATRA_MCP_INSTRUCTIONS, CINATRA_MCP_EXPERIMENTAL } from "./mcp-instructions";
 // Re-exported so `@/lib/mcp-server` stays the single import surface for the
