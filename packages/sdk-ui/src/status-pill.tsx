@@ -10,11 +10,16 @@ import { cn } from "./lib/utils";
  * within prose.
  *
  * Spec rules enforced here:
- *   - Icon (play, check, pause, etc.) on the left — never a bare dot
- *   - Tinted background + same-colour text + matching border (status colour)
- *   - "running" is indigo; "failed" / destructive is red. Red never means run.
- *   - "needs-review" reads as the brand mustard so it picks up the same
- *     visual weight as a "needs you" badge elsewhere in the app.
+ *   - Icon (play, check, pause, etc.) on the left, never a bare dot
+ *   - The stock shadcn badge tint: a soft ground of the status colour at
+ *     10% in light mode and 20% in dark mode, the status colour as the ink,
+ *     and no border. `--status-tint-alpha` (tokens.css) is the mode axis,
+ *     so the pill needs no `dark:` utility.
+ *   - "running" is the action colour; "failed" / destructive is red. Red
+ *     never means run.
+ *   - "hold" and "needs-review" take the warning ink on the muted ground:
+ *     the warning token is the foreground ink and the soft warning ground
+ *     is the muted ground.
  */
 
 const pillVariants = cva(
@@ -22,22 +27,22 @@ const pillVariants = cva(
   {
     variants: {
       status: {
-        running:        "border-primary/30 bg-primary/10 text-primary",
-        approved:       "border-success/30 bg-success/10 text-success",
-        hold:           "border-warning/30 bg-warning/15 text-warning",
-        "needs-review": "border-warning/40 bg-warning/15 text-warning",
-        // Scheduled and Queued take the families the roster draws them in
-        // (specs/app.html, the status-pills roster: Scheduled is `pill
-        // approved` on a 6% ground, Queued is `pill running` on an 8% ground)
-        // (cinatra#3189).
-        scheduled:      "border-success/30 bg-success/6 text-success",
-        queued:         "border-primary/30 bg-primary/8 text-primary",
+        // The soft ground of a status colour: the colour mixed at
+        // --status-tint-alpha (10% light, 20% dark, tokens.css).
+        running:        "border-transparent bg-[color-mix(in_oklab,var(--primary)_var(--status-tint-alpha),transparent)] text-primary",
+        approved:       "border-transparent bg-[color-mix(in_oklab,var(--success)_var(--status-tint-alpha),transparent)] text-success",
+        // The warning ink on the muted ground (the soft warning ground).
+        hold:           "border-transparent bg-muted text-warning",
+        "needs-review": "border-transparent bg-muted text-warning",
+        // Scheduled and Queued take the families of Approved and Running.
+        scheduled:      "border-transparent bg-[color-mix(in_oklab,var(--success)_var(--status-tint-alpha),transparent)] text-success",
+        queued:         "border-transparent bg-[color-mix(in_oklab,var(--primary)_var(--status-tint-alpha),transparent)] text-primary",
         idle:           "border-line bg-transparent text-muted-foreground",
         archived:       "border-line bg-transparent text-muted-foreground opacity-70",
         // Failed and Declined use the stock destructive badge tint. The
         // retro pack draws them solid (--status-chip-*, retro.css).
-        failed:         "border-destructive-tint-border bg-destructive-tint text-destructive-tint-foreground",
-        declined:       "border-destructive-tint-border bg-destructive-tint text-destructive-tint-foreground",
+        failed:         "border-transparent bg-destructive-tint text-destructive-tint-foreground",
+        declined:       "border-transparent bg-destructive-tint text-destructive-tint-foreground",
       },
     },
     defaultVariants: { status: "idle" },

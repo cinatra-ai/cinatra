@@ -44,20 +44,25 @@ function pill(Component: Pill, status: string): HTMLElement {
   return el;
 }
 
+const PRIMARY_TINT = "bg-[color-mix(in_oklab,var(--primary)_var(--status-tint-alpha),transparent)]";
+const SUCCESS_TINT = "bg-[color-mix(in_oklab,var(--success)_var(--status-tint-alpha),transparent)]";
+
 function tokens(el: HTMLElement): string[] {
   return el.className.split(/\s+/).filter(Boolean);
 }
 
 describe.each(COPIES)("%s: the roster's families for Scheduled and Queued", (_name, Component) => {
-  it("draws Scheduled in the sea-green family on its 6% ground", () => {
+  // The stock badge tint replaces the 6% and 8% grounds of the roster: each
+  // soft ground is the tone at --status-tint-alpha, with no border.
+  it("draws Scheduled in the success family on the stock tint", () => {
     const t = tokens(pill(Component, "scheduled"));
-    expect(t).toEqual(expect.arrayContaining(["text-success", "bg-success/6", "border-success/30"]));
+    expect(t).toEqual(expect.arrayContaining(["text-success", SUCCESS_TINT, "border-transparent"]));
     expect(t.filter((x) => /^(text|bg|border)-(primary|muted)/.test(x))).toEqual([]);
   });
 
-  it("draws Queued in the indigo family on its 8% ground", () => {
+  it("draws Queued in the action-colour family on the stock tint", () => {
     const t = tokens(pill(Component, "queued"));
-    expect(t).toEqual(expect.arrayContaining(["text-primary", "bg-primary/8", "border-primary/30"]));
+    expect(t).toEqual(expect.arrayContaining(["text-primary", PRIMARY_TINT, "border-transparent"]));
     expect(t.filter((x) => /^(text|bg|border)-(muted|success)/.test(x))).toEqual([]);
   });
 
@@ -98,21 +103,23 @@ describe("the SDK's StatusPill: Declined and Failed are drawn apart", () => {
   });
 });
 
-// These eight states of the SDK copy keep their colour families; of the
-// families, only Scheduled and Queued move. (The application copy's other states
-// are graded by status-pill-drawing-conformance.test.tsx.)
+// These eight states of the SDK copy keep their colour families, drawn in the
+// stock badge tint. (The application copy's other states are graded by
+// status-pill-drawing-conformance.test.tsx.)
 describe("the SDK's StatusPill: eight other states keep their colour families", () => {
   const KEPT: Array<[string, string[]]> = [
-    ["running", ["text-primary", "bg-primary/10", "border-primary/30"]],
-    ["approved", ["text-success", "bg-success/10", "border-success/30"]],
-    ["hold", ["text-warning", "bg-warning/15", "border-warning/30"]],
-    ["needs-review", ["text-warning", "bg-warning/15", "border-warning/40"]],
+    // The stock badge tint: the tone at --status-tint-alpha, no border.
+    ["running", ["text-primary", PRIMARY_TINT, "border-transparent"]],
+    ["approved", ["text-success", SUCCESS_TINT, "border-transparent"]],
+    // The warning ink on the muted ground.
+    ["hold", ["text-warning", "bg-muted", "border-transparent"]],
+    ["needs-review", ["text-warning", "bg-muted", "border-transparent"]],
     ["idle", ["text-muted-foreground", "bg-transparent", "border-line"]],
     ["archived", ["text-muted-foreground", "bg-transparent", "border-line", "opacity-70"]],
     // Failed and Declined: the stock tint, and the solid chip in the retro
     // pack (--status-chip-*, retro.css).
-    ["failed", ["text-destructive-tint-foreground", "bg-destructive-tint", "border-destructive-tint-border"]],
-    ["declined", ["text-destructive-tint-foreground", "bg-destructive-tint", "border-destructive-tint-border"]],
+    ["failed", ["text-destructive-tint-foreground", "bg-destructive-tint", "border-transparent"]],
+    ["declined", ["text-destructive-tint-foreground", "bg-destructive-tint", "border-transparent"]],
   ];
   it.each(KEPT)("keeps '%s' in its family", (status, expected) => {
     expect(tokens(pill(SdkPill, status))).toEqual(expect.arrayContaining(expected));
