@@ -44,6 +44,11 @@
 //   - a top-level `scripts/` directory — dev/bootstrap tooling (e.g. a
 //     connector's local database-seed script), never on the host's
 //     `register(ctx)`/serverEntry import graph.
+//   - the `cinatra/dev/` folder at the package root (cinatra#5374) — the
+//     development services an extension declares (`cinatra.devServices`): the
+//     compose file, image folders and scripts that run INSIDE those demo
+//     containers. The same class as `scripts/`. In exchange, no code the host
+//     runs may come from that folder, see BUNDLE below.
 //   - a TEST-RUNNER CONFIG (`vitest.config.*`, `vitest.workspace.*`) — the test
 //     tooling's own configuration, in the same non-hazardous class as the
 //     `__tests__` carve-out below: it is excluded from the packages' `files`
@@ -58,6 +63,21 @@
 //     extension-import-ban.mjs) excludes nothing there for the opposite
 //     reason (their dimension IS meaningful in tests) — fs access in tests is
 //     a different, non-hazardous class.
+//
+// BUNDLE (cinatra#5374): that no host code comes from `cinatra/dev/` is asked of
+// esbuild, the bundler that packs extensions (scripts/extensions/
+// build-server-entry.mjs), so this gate has no import resolver of its own. For
+// each extension it bundles, in memory, the declared `cinatra.serverEntry` and
+// every existing code file named in `exports` and `main`, with all packages
+// external, and reads the list of files the bundler took in. A file of a
+// `cinatra/dev/` folder in that list is a finding; so is a bundle that fails. No
+// baseline or allowlist entry tolerates either.
+// STATED LIMITS: a file that no such entry reaches, a wholly computed import
+// name, a `new URL(…)` file reference, an import through another package's name
+// (external, so not followed), and an `exports` pattern (`"./*"`), which names no
+// single file.
+// NEXT STAGE: `require.resolve()`; and the text scan for node:fs above also
+// matches a call such as `Buffer.from("fs")`.
 //
 // FLOOR COMPARED WITH THE BASE (cinatra#3832): the committed baseline may not
 // record a hit the base branch's baseline does not, so a pull request cannot
@@ -79,9 +99,11 @@
 //   node scripts/audit/extension-fs-import-ban.mjs --write-baseline # regenerate the baseline from CURRENT hits (minus allowlisted keys)
 //   EXTENSION_FS_IMPORT_BAN_BASE=origin/main node ...   # compare the baseline with that revision (default: the pull request's base branch)
 
-import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { readFileSync, writeFileSync, readdirSync, existsSync, realpathSync, statSync } from "node:fs";
+import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { HOST_PROVIDED_PEERS, resolveDeclaredServerEntry } from "../extensions/build-server-entry.mjs";
 import { stripComments } from "../extensions/inventory.mjs";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
 import { compareFloorWithBase, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
@@ -192,16 +214,100 @@ function listExtensionDirs() {
   return out;
 }
 
+/** The folder of an extension's development services (see SCOPE). */
+const DEV_SERVICES_DIR = join("cinatra", "dev");
+
+/** What this gate's bundle shares with the pack builder's; a test pins both. */
+export const SHARED_BUNDLE_OPTIONS = {
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  target: "node20",
+  conditions: ["react-server"],
+  external: [...HOST_PROVIDED_PEERS],
+};
+
+/** Files that are no code (an image, a stylesheet) are taken in as empty ones:
+ *  the host's compiler accepts such imports, and only the list of files counts. */
+const assetsAsEmptyFiles = {
+  name: "assets-as-empty-files",
+  setup({ onLoad }) {
+    onLoad({ filter: /.*/ }, ({ path }) =>
+      SOURCE_EXTENSIONS.has(extname(path)) || extname(path) === ".json" ? undefined : { contents: "", loader: "empty" },
+    );
+  },
+};
+
+/** Every string inside a JSON value (the targets of an `exports` map). */
+function stringsIn(value) {
+  if (typeof value === "string") return [value];
+  return value && typeof value === "object" ? Object.values(value).flatMap(stringsIn) : [];
+}
+
+/** The files the host can load from an extension: its declared server entry, and
+ *  every existing code file named in `exports` and `main`. */
+function bundleEntries(dir, pkg) {
+  const isCodeFile = (path) =>
+    SOURCE_EXTENSIONS.has(extname(path)) && !/\.d\.[mc]?ts$/.test(path) && existsSync(path) && statSync(path).isFile();
+  const entries = stringsIn([pkg.exports, pkg.main]).map((target) => resolve(dir, target)).filter(isCodeFile);
+  const declared = pkg.cinatra?.serverEntry;
+  if (typeof declared === "string") {
+    const { rel } = resolveDeclaredServerEntry(pkg.exports, declared);
+    if (!rel) throw new Error(`cinatra.serverEntry "${declared}" has an exports target the pack builder refuses`);
+    entries.push(resolve(dir, rel));
+  }
+  return [...new Set(entries)];
+}
+
+/**
+ * The files of a `cinatra/dev/` folder that the bundler takes into an extension's
+ * entries (see BUNDLE in the header), one line each, and one line for each
+ * extension whose bundle fails, with the bundler's first error.
+ */
+export async function findDevFilesInBundles(extensions) {
+  const listed = extensions.map(({ name, dir }) => ({ key: name ?? relative(EXT_ROOT, dir), dir: realpathSync(dir) }));
+  const devDirs = listed.map(({ dir }) => join(dir, DEV_SERVICES_DIR) + sep);
+  const findings = [];
+  for (const { key, dir } of listed) {
+    const manifest = join(dir, "package.json");
+    if (!existsSync(manifest)) continue;
+    try {
+      const entryPoints = bundleEntries(dir, JSON.parse(readFileSync(manifest, "utf8")));
+      if (!entryPoints.length) continue;
+      const { metafile } = await build({
+        ...SHARED_BUNDLE_OPTIONS,
+        absWorkingDir: dir,
+        entryPoints,
+        packages: "external",
+        loader: { ".js": "jsx" },
+        plugins: [assetsAsEmptyFiles],
+        metafile: true,
+        write: false,
+        outdir: "out",
+        logLevel: "silent",
+      });
+      for (const input of Object.keys(metafile.inputs)) {
+        if (devDirs.some((d) => resolve(dir, input).startsWith(d))) findings.push(`${key} takes in ${input}`);
+      }
+    } catch (error) {
+      const first = error.errors?.[0];
+      const at = first?.location ? `${first.location.file}:${first.location.line}: ` : "";
+      findings.push(`${key} does not bundle: ${at}${first?.text ?? error.message}`);
+    }
+  }
+  return findings.sort();
+}
+
 /** Pure scan over an already-listed extension set — exported for unit tests
  *  (fixture dirs) without touching the real `extensions/` tree. Skips the
- *  `scripts/` top-level dev-tooling directory per-extension. Returns
+ *  development-only folders (`scripts/`, `cinatra/dev/`) per extension. Returns
  *  `{ [extensionNameOrDir]: string[] (sorted relative POSIX paths) }`. */
 export function scanExtensionsForFsImports(extensions) {
   const hits = {};
   for (const { name, dir } of extensions) {
     const key = name ?? relative(EXT_ROOT, dir);
-    const scriptsDir = join(dir, "scripts");
-    const files = walkSourceFiles(dir).filter((f) => !f.startsWith(scriptsDir + sep));
+    const devOnly = [join(dir, "scripts"), join(dir, DEV_SERVICES_DIR)];
+    const files = walkSourceFiles(dir).filter((f) => !devOnly.some((d) => f.startsWith(d + sep)));
     const found = [];
     for (const f of files) {
       const specs = scanFsImportsInText(readFileSync(f, "utf8"));
@@ -276,7 +382,17 @@ async function main() {
     process.exit(1);
   }
   assertExtensionsPresent(REPO_ROOT, "extension-fs-import-ban");
-  const hits = scanExtensionsForFsImports(listExtensionDirs());
+  const extensions = listExtensionDirs();
+  const devFiles = await findDevFilesInBundles(extensions);
+  if (devFiles.length) {
+    console.error(
+      "[extension-fs-import-ban] FAIL — the code an extension offers the host must bundle and must not " +
+        "take in a file of a `cinatra/dev/` folder (development services only, exempt from this gate):",
+    );
+    for (const f of devFiles) console.error("  + " + f);
+    process.exit(1);
+  }
+  const hits = scanExtensionsForFsImports(extensions);
 
   if (args.includes("--write-baseline")) {
     // Regenerate the shrink-only ratchet baseline from CURRENT hits, minus

@@ -6,6 +6,8 @@ import {
   isBannedFsSpecifier,
   scanFsImportsInText,
   scanExtensionsForFsImports,
+  findDevFilesInBundles,
+  SHARED_BUNDLE_OPTIONS,
   violationsOf,
   staleAllowlistEntries,
   staleBaselineEntries,
@@ -15,6 +17,8 @@ import {
   FLOOR_FILE,
   checkFloorAgainstBase,
 } from "../extension-fs-import-ban.mjs";
+import { HOST_PROVIDED_PEERS } from "../../extensions/build-server-entry.mjs";
+import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import {
   NO_PULL_REQUEST_RUN,
@@ -123,6 +127,110 @@ describe("scanExtensionsForFsImports (fixture tree)", () => {
     expect(keys).toHaveLength(1);
     expect(keys[0]).toContain("unnamed");
     expect(hits[keys[0]]).toEqual(["src/index.ts"]);
+  });
+});
+
+// cinatra#5374: the development services of an extension live in `cinatra/dev/`.
+// Their scripts run inside demo containers, so node:fs is fine there, as long as
+// the bundler takes none of them into the code the host loads.
+describe("the cinatra/dev/ folder of an extension (fixture tree)", () => {
+  const name = "@acme/demo-connector";
+  const SCRIPT = 'import { mkdirSync } from "node:fs";\nexport const run = () => mkdirSync("x");\n';
+  let root;
+  let dir;
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "fs-ban-dev-folder-"));
+    dir = path.join(root, "demo-connector");
+    await manifest({ cinatra: { serverEntry: "./register" }, exports: { "./register": "./src/register.ts" } });
+    await put("cinatra/dev/bootstrap.mjs", SCRIPT);
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+  async function put(file, text) {
+    await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+    await writeFile(path.join(dir, file), text, "utf8");
+  }
+  const manifest = (fields) => put("package.json", JSON.stringify({ name, ...fields }));
+  const bundled = () => findDevFilesInBundles([{ name, dir }]);
+  const FOUND = [`${name} takes in cinatra/dev/bootstrap.mjs`];
+
+  it("a script there may use node:fs; the same script anywhere else still fails", async () => {
+    await put("src/register.ts", "export const register = () => {};\n");
+    expect(scanExtensionsForFsImports([{ name, dir }])).toEqual({});
+    expect(await bundled()).toEqual([]);
+    const elsewhere = ["cinatra/bootstrap.mjs", "cinatra/dev-tools/a.mjs", "dev/a.mjs", "src/cinatra/dev/a.mjs"];
+    for (const file of elsewhere) await put(file, SCRIPT);
+    expect(scanExtensionsForFsImports([{ name, dir }])).toEqual({ [name]: elsewhere });
+  });
+
+  it.each([
+    ["an import", 'import "../cinatra/dev/bootstrap.mjs";'],
+    ["a re-export in a module the entry imports", 'import "./log";'],
+    ["a dynamic import with a type assertion", 'await import("../cinatra/dev/bootstrap.mjs" as const);'],
+    ["a folder whose package.json points there", 'require("./helpers");'],
+    ["a name computed inside that folder", 'await import("../cinatra/dev/" + process.argv[2]);'],
+  ])("the server entry may not take in a file of it: %s", async (_, code) => {
+    await put("src/register.ts", `${code}\n`);
+    await put("src/log.ts", 'export { run } from "../cinatra/dev/bootstrap.mjs";\n');
+    await put("src/helpers/package.json", JSON.stringify({ main: "../../cinatra/dev/bootstrap.mjs" }));
+    expect(await bundled()).toEqual(FOUND);
+  });
+
+  it.each([
+    ["a local function named require", '{ const require = (s: string) => s.length; require("../cinatra/dev/bootstrap.mjs"); }'],
+    ["a string that is only data", 'Buffer.from("../cinatra/dev/bootstrap.mjs");'],
+    ["a type-only import", 'import type { run } from "../cinatra/dev/bootstrap.mjs";\nexport type R = typeof run;'],
+    ["packages, host peers, an image and a stylesheet", 'import "react";\nimport "third-party/cinatra/dev/x";\nimport logo from "./logo.svg";\nimport "./a.css";\nconsole.log(logo);'],
+    ["JSX in a .js file", 'import "./view.js";'],
+  ])("%s is no finding", async (_, code) => {
+    await put("src/register.ts", `${code}\n`);
+    await put("src/logo.svg", "<svg/>");
+    await put("src/a.css", "a { color: red }");
+    await put("src/view.js", "export const View = () => <p />;\n");
+    expect(await bundled()).toEqual([]);
+  });
+
+  it("without a declared server entry, exports and main are read; without any code entry, nothing is", async () => {
+    await put("src/index.ts", 'import "../cinatra/dev/bootstrap.mjs";\n');
+    await manifest({ main: "src/index.ts" });
+    expect(await bundled()).toEqual(FOUND);
+    await manifest({ exports: { "./tools": { types: "./src/t.d.ts", import: "./cinatra/dev/bootstrap.mjs" } } });
+    expect(await bundled()).toEqual(FOUND);
+    await manifest({ main: "dist/not-built.js", cinatra: { devServices: "./cinatra/dev/compose.yml" } });
+    expect(await bundled()).toEqual([]);
+  });
+
+  it("the server entry is an exports key first, as the pack builder reads it", async () => {
+    await put("src/register.ts", "export const register = () => {};\n");
+    await manifest({
+      cinatra: { serverEntry: "./cinatra/dev/bootstrap.mjs" },
+      exports: { "./cinatra/dev/bootstrap.mjs": "./src/register.ts" },
+    });
+    expect(await bundled()).toEqual([]);
+  });
+
+  it("a bundle that fails is a finding with the extension's name and the bundler's first error", async () => {
+    await put("src/register.ts", 'import "./missing";\n');
+    expect(await bundled()).toEqual([`${name} does not bundle: src/register.ts:1: Could not resolve "./missing"`]);
+    await manifest({ cinatra: { serverEntry: "./src/none.ts" } });
+    expect(await bundled()).toEqual([expect.stringContaining(`${name} does not bundle: Could not resolve`)]);
+  });
+
+  it("the bundle shares its options with the pack builder", () => {
+    expect(SHARED_BUNDLE_OPTIONS).toBeDefined();
+    const builder = readFileSync(
+      path.join(import.meta.dirname, "..", "..", "extensions", "build-server-entry.mjs"),
+      "utf8",
+    );
+    const call = builder.slice(builder.indexOf("const result = await esbuild.build({"));
+    const option = (key) => /^ *[a-z]+: (.*),$/i.exec(call.split("\n").find((l) => l.startsWith(`    ${key}:`)))[1];
+    for (const key of ["bundle", "format", "platform", "target", "conditions"]) {
+      expect(JSON.parse(option(key)), key).toEqual(SHARED_BUNDLE_OPTIONS[key]);
+    }
+    expect(option("external")).toBe("externals");
+    expect(builder).toContain("const externals = [...HOST_PROVIDED_PEERS];");
+    expect(SHARED_BUNDLE_OPTIONS.external).toEqual([...HOST_PROVIDED_PEERS]);
   });
 });
 
