@@ -21,7 +21,7 @@ import {
 import { deletePmLinkByRunId } from "./pm-link-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { markTriggerReleased } from "./trigger-gate";
-import { carryCoOwnersToRun, readCoOwnersToCarry } from "./run-co-owners-store";
+import { carryCoOwnersToRun } from "./run-co-owners-store";
 
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across the dynamic
@@ -329,10 +329,10 @@ export async function runAgentRunTriggerReleaseJob(
         const newRun = launched.carrier.run;
         // The copy carries the defining run's co-owners as well as its owner
         // (cinatra#6437), before it is released, so its first wait already has its
-        // owners. WHO MAY BE CARRIED IS READ HERE, at the grant, never before the
-        // claim: the tick can wait for the claim, and a person removed in that time,
-        // or a sharing switch turned off, must not come back as a right on this run.
-        await carryCoOwnersToRun(newRun.id, await readCoOwnersToCarry(data.runId));
+        // owners. WHO MAY BE CARRIED IS DECIDED HERE, by the statement that writes
+        // the right, never before the claim: a person removed while the tick waits or
+        // works, or a sharing switch turned off, must not come back on this run.
+        await carryCoOwnersToRun(data.runId, newRun.id);
         // Arm the new run as immediate so the gate opens at run-start.
         // We call createOrUpdateRunTrigger directly here (we are inside the worker
         // — no actor context). The setRunTriggerForActor service is for

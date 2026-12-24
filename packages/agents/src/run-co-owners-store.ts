@@ -13,9 +13,10 @@ import "server-only";
 // coupling to the rest of the module.
 // ---------------------------------------------------------------------------
 
-import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 
 import type { AgentRunRecord } from "./agent-run-record";
+import { parseAuthPolicySafe } from "./agent-run-serde";
 import { db } from "./db";
 import { agentRuns, runCoOwners } from "./schema";
 
@@ -105,20 +106,15 @@ export async function readCoOwnersWhoMayOpenRun(run: AgentRunRecord): Promise<st
  * The co-owners to tell that a run parked on `pending_approval` waits for a
  * review or a confirmation card (cinatra#6437).
  *
- *   - A run parked on the review of what it PRODUCED: nobody here. That review
- *     has its own notification, which tells the co-owners when it opens
- *     (`onAutoGateOpen`); telling them here too would be two for one step.
- *   - `asksForInput`: the pause reads as a question to the person who started the
- *     run. It is read off the run's newest question, and a confirmation card
- *     raises none, so an answered question can stand in front of the card: an open
- *     confirmation decision settles it.
+ * `asksForInput`: the pause reads as a question to the person who started the run,
+ * which stays with that person. It is read off the run's newest question, and a
+ * confirmation card raises none, so an answered question can stand in front of the
+ * card: an open confirmation decision settles it.
  */
 export async function readCoOwnersToTellOfReview(
   run: AgentRunRecord,
   { asksForInput }: { asksForInput: boolean },
 ): Promise<string[]> {
-  const { isParkedOnProducedReview } = await import("./run-produced-review-hold");
-  if (isParkedOnProducedReview(run)) return [];
   if (asksForInput) {
     const { readOpenDecisionForRun } = await import("./publish-decision-store");
     if (!(await readOpenDecisionForRun(run.id))) return [];
@@ -169,100 +165,156 @@ export async function clearRunRunBy(runId: string): Promise<void> {
 // A CO-OWNER HOLDS FULL RIGHTS ON THE RUN, so a copy is an ADD and asks what an
 // add by hand asks (`run-sharing-actions.ts#addRunCoOwner` and the Permissions
 // tab's `addExtensionCoOwner`), at the time the schedule fires:
-//   - run sharing is on. Asked of the defining run's own effective policy AND of
-//     the policy the new run will have (the template's: a copy carries no policy
-//     override), because either one switched off refuses the add;
+//   - run sharing is on: for the defining run, and for the agent, whose policy the
+//     new run will have (a copy carries no policy override);
 //   - the agent's own access is wider than "owner only";
 //   - the person is a human account, and still a member of the run's
 //     organization: a person who left is not given a right on new runs.
 // With the switch off, the co-owners the defining run already has keep their
 // rights on that run, as before, and none is carried to a new run.
+//
+// TWO PLACES HOLD EACH OF THESE FACTS: the shared extension tables, which a change
+// by hand writes, and the run's and the agent's own copies, which follow it on a
+// best effort. A removal or a switch-off can therefore stand in one alone. A
+// co-owner is carried only where BOTH places still say so.
 // ---------------------------------------------------------------------------
 
-export type CarriedCoOwner = { userId: string; grantedBy: string };
+/** What the policies said when they were read, as stored. The grant asks for the same
+ *  text again, so the policies need no second reading in SQL. */
+type SharingBasis = {
+  run_policy: string | null;
+  run_access: string | null;
+  agent_policy: string | null;
+  agent_access: string;
+};
+
+const appTable = (name: string) =>
+  sql`${sql.identifier(process.env.SUPABASE_SCHEMA?.trim() || "cinatra")}.${sql.identifier(name)}`;
+
+/** The policies as stored, when every one of them admits an added co-owner. */
+async function readSharingBasis(definingRunId: string): Promise<SharingBasis | null> {
+  const { rows } = await db.execute<SharingBasis>(sql`
+    SELECT r.auth_policy AS run_policy, ra.policy #>> '{}' AS run_access,
+           t.agent_auth_policy AS agent_policy, ta.policy #>> '{}' AS agent_access
+      FROM ${appTable("agent_runs")} r
+      JOIN ${appTable("agent_templates")} t ON t.id = r.template_id
+      JOIN ${appTable("extension_access_policy")} ta
+        ON ta.resource_kind = 'agent_template' AND ta.resource_id = t.id
+      LEFT JOIN ${appTable("extension_access_policy")} ra
+        ON ra.resource_kind = 'agent_run' AND ra.resource_id = r.id
+     WHERE r.id = ${definingRunId}`);
+  const basis = rows[0];
+  if (!basis) return null;
+
+  const { isExactlyOwner, resolveEffectivePolicy } = await import("./auth-policy");
+  const run = { authPolicy: parseAuthPolicySafe(basis.run_policy) };
+  const agent = { agentAuthPolicy: parseAuthPolicySafe(basis.agent_policy) };
+  const agentAccess = parseAuthPolicySafe(basis.agent_access);
+  const sharingIsOn =
+    resolveEffectivePolicy(run, agent).allowRunSharing === true &&
+    resolveEffectivePolicy(null, agent).allowRunSharing === true &&
+    agentAccess?.allowRunSharing === true &&
+    (basis.run_access === null || parseAuthPolicySafe(basis.run_access)?.allowRunSharing === true);
+  return sharingIsOn && !isExactlyOwner(agentAccess.runListVisibility) ? basis : null;
+}
 
 /**
- * The co-owners the next run of this schedule may carry. The defining run is read
- * here too, so its owner and its sharing switch are those of this moment, not of
- * the moment the schedule fired. Never throws: a read that fails must not stop the
- * schedule, so it is logged and nobody is carried.
+ * Give one co-owner of the defining run the same right on the new run, if they still
+ * hold it AT THE WRITE.
+ *
+ * ONE STATEMENT decides and writes. It locks every row it decides on (`FOR SHARE`),
+ * so it takes turns with a removal, a switch-off or a departure: one under way is
+ * waited for and the conditions are asked again of the new rows; a later one waits
+ * until this grant is committed. It is not a transaction of several statements,
+ * because a write of this process over the synchronous bridge would then wait for a
+ * lock that only this process can release.
+ *
+ * A policy that changed since it was read, in any way, carries nobody: this run
+ * starts without the person, and the next one asks again.
+ *
+ * Both places an add by hand writes get the row. The run's own list is rebuilt from
+ * the shared table on every later change by hand, so a row in the run's list alone
+ * would be lost at that change.
  */
-export async function readCoOwnersToCarry(definingRunId: string): Promise<CarriedCoOwner[]> {
+async function carryCoOwner(
+  definingRunId: string,
+  newRunId: string,
+  userId: string,
+  basis: SharingBasis,
+): Promise<void> {
+  const runAccessJoin =
+    basis.run_access === null
+      ? sql``
+      : sql`JOIN ${appTable("extension_access_policy")} ra
+              ON ra.resource_kind = 'agent_run' AND ra.resource_id = r.id
+             AND ra.policy #>> '{}' = ${basis.run_access}`;
+  const noRunAccess =
+    basis.run_access === null
+      ? sql`AND NOT EXISTS (SELECT 1 FROM ${appTable("extension_access_policy")} x
+                             WHERE x.resource_kind = 'agent_run' AND x.resource_id = r.id)`
+      : sql``;
+  const lockRunAccess = basis.run_access === null ? sql`` : sql`, ra`;
+  await db.execute(sql`
+    WITH still_co_owner AS (
+      SELECT shared.user_id, shared.granted_by
+        FROM ${appTable("extension_co_owners")} shared
+        JOIN ${appTable("run_co_owners")} own
+          ON own.run_id = shared.resource_id AND own.user_id = shared.user_id
+        JOIN ${appTable("agent_runs")} r ON r.id = shared.resource_id
+        JOIN ${appTable("agent_templates")} t ON t.id = r.template_id
+        JOIN ${appTable("extension_access_policy")} ta
+          ON ta.resource_kind = 'agent_template' AND ta.resource_id = t.id
+        ${runAccessJoin}
+        JOIN public."user" u ON u.id = shared.user_id
+        JOIN public."member" m ON m."userId" = u.id AND m."organizationId" = r.org_id
+       WHERE shared.resource_kind = 'agent_run'
+         AND shared.resource_id = ${definingRunId}
+         AND shared.user_id = ${userId}
+         AND r.run_by IS DISTINCT FROM shared.user_id
+         AND coalesce(u."userType", 'human') = 'human'
+         AND m.role IN ('owner', 'admin', 'member')
+         AND r.auth_policy IS NOT DISTINCT FROM ${basis.run_policy}
+         AND t.agent_auth_policy IS NOT DISTINCT FROM ${basis.agent_policy}
+         AND ta.policy #>> '{}' = ${basis.agent_access}
+         ${noRunAccess}
+         FOR SHARE OF shared, own, r, t, ta, m${lockRunAccess}
+    ), on_the_shared_table AS (
+      INSERT INTO ${appTable("extension_co_owners")} (resource_kind, resource_id, user_id, granted_by)
+      SELECT 'agent_run', ${newRunId}, user_id, granted_by FROM still_co_owner
+      ON CONFLICT DO NOTHING
+    )
+    INSERT INTO ${appTable("run_co_owners")} (run_id, user_id, granted_by)
+    SELECT ${newRunId}, user_id, granted_by FROM still_co_owner
+    ON CONFLICT DO NOTHING`);
+}
+
+/**
+ * Carry the co-owners of the run that defines a schedule to the run it starts,
+ * before that run is released. Never throws: a failure must not stop the schedule,
+ * so it is logged, and one person's failed write does not stop the others.
+ */
+export async function carryCoOwnersToRun(definingRunId: string, newRunId: string): Promise<void> {
   try {
-    const { readAgentRunById, readAgentTemplateById } = await import("./store");
-    const definingRun = await readAgentRunById(definingRunId);
-    if (!definingRun) return [];
-    const rows = (await readRunCoOwners(definingRun.id)).filter(
-      (row) => row.userId !== definingRun.runBy,
-    );
-    if (rows.length === 0) return [];
-
-    const { isExactlyOwner, resolveEffectivePolicy } = await import("./auth-policy");
-    const template = await readAgentTemplateById(definingRun.templateId);
-    if (
-      resolveEffectivePolicy(definingRun, template).allowRunSharing !== true ||
-      resolveEffectivePolicy(null, template).allowRunSharing !== true
-    ) {
-      return [];
+    const coOwners = await readRunCoOwners(definingRunId);
+    if (coOwners.length === 0) return;
+    const basis = await readSharingBasis(definingRunId);
+    if (!basis) return;
+    for (const { userId } of coOwners) {
+      try {
+        await carryCoOwner(definingRunId, newRunId, userId, basis);
+      } catch (err) {
+        console.error(
+          "[trigger-release] a co-owner of the schedule's run could not be carried to run",
+          newRunId,
+          err,
+        );
+      }
     }
-    // Dynamic: a static import would close an agents/extensions cycle.
-    const { readExtensionAccessPolicy } = await import("@cinatra-ai/extensions/permissions-store");
-    const agentPolicy = await readExtensionAccessPolicy("agent_template", definingRun.templateId);
-    if (!agentPolicy || isExactlyOwner(agentPolicy.runListVisibility)) return [];
-
-    const { betterAuthDb, betterAuthUsers } = await import("@/lib/better-auth-db");
-    const people = await betterAuthDb
-      .select({ id: betterAuthUsers.id })
-      .from(betterAuthUsers)
-      .where(
-        and(
-          inArray(betterAuthUsers.id, rows.map((row) => row.userId)),
-          or(isNull(betterAuthUsers.userType), eq(betterAuthUsers.userType, "human")),
-        ),
-      );
-    const humans = new Set(people.map((person) => person.id));
-
-    const { resolveOrgRoleForUser } = await import("@/lib/auth-session");
-    const carried: CarriedCoOwner[] = [];
-    for (const row of rows) {
-      if (!humans.has(row.userId)) continue;
-      if (!(await resolveOrgRoleForUser(definingRun.orgId, row.userId))) continue;
-      carried.push({ userId: row.userId, grantedBy: row.grantedBy });
-    }
-    return carried;
   } catch (err) {
     console.error(
       "[trigger-release] the co-owners of the schedule's run could not be read; the new run starts without them, for run",
       definingRunId,
       err,
     );
-    return [];
-  }
-}
-
-/**
- * Write them onto the new run, before it is released. Both places an add by hand
- * writes: the shared co-owner table first, then the run's own list. The run's
- * list is rebuilt from the shared table on every later change by hand, so a row
- * in the run's list alone would be lost at that change.
- *
- * Never throws, and one person's failed write does not stop the others.
- */
-export async function carryCoOwnersToRun(
-  runId: string,
-  coOwners: readonly CarriedCoOwner[],
-): Promise<void> {
-  for (const { userId, grantedBy } of coOwners) {
-    try {
-      const { addExtensionCoOwner } = await import("@cinatra-ai/extensions/permissions-store");
-      await addExtensionCoOwner("agent_run", runId, userId, grantedBy);
-      await addRunCoOwner(runId, userId, grantedBy);
-    } catch (err) {
-      console.error(
-        "[trigger-release] a co-owner of the schedule's run could not be carried to run",
-        runId,
-        err,
-      );
-    }
   }
 }

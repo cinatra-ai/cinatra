@@ -29,7 +29,7 @@ const createNotificationForRecipient = vi.fn(
     { id: "notif-1" },
   ],
 );
-// cinatra#6437 — a co-owner's row of a waiting run is written over the ASYNC seam,
+// cinatra#6437 — every row of a waiting run is written over the ASYNC seam,
 // because its fence locks the run's row. Recorded in the one log of writes above.
 const createNotificationForUserAsync = vi.fn(
   async (userId: string, input: unknown, options?: unknown): Promise<{ id: string } | null> => {
@@ -938,21 +938,28 @@ describe("cinatra#6437 — every owner of a waiting run is told once", () => {
     expect(inputs()[1]![1]).toMatchObject({ title: '"Weekly digest" is awaiting your approval', href: "/agents/acme/sales/R1" });
   });
 
-  it("each co-owner's row is written only while the run still waits, in turn with a change of its status", async () => {
+  it("each owner's row, the starter's too, is written only while the run still waits, in turn with a change of its status", async () => {
     deriveRunHitlContext.mockResolvedValue(REVIEW);
     readCoOwnersToTellOfReview.mockResolvedValue(["co-1"]);
 
     await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
 
     expect(inputs()).toHaveLength(2);
-    const options = inputs()[1]![2]!;
-    expect(options.fence!.values).toEqual(["R1"]);
-    // The lock is what a status change waits for, and what waits for a status change.
-    expect(options.fence!.precondition).toMatch(
-      /"agent_runs" WHERE id = \$1 AND status = 'pending_approval' LIMIT 1 FOR SHARE$/,
-    );
+    for (const [, , options] of inputs()) {
+      expect(options!.fence!.values).toEqual(["R1"]);
+      // The lock is what a status change waits for, and what waits for a status change.
+      expect(options!.fence!.precondition).toMatch(
+        /"agent_runs" run WHERE run\.id = \$1 AND run\.status = 'pending_approval' .*LIMIT 1 FOR SHARE OF run$/,
+      );
+    }
     // Over the async seam: the lock may wait for a transaction of this same process.
-    expect(createNotificationForUserAsync.mock.calls.map(([userId]) => userId)).toEqual(["co-1"]);
+    expect(createNotificationForUserAsync.mock.calls.map(([userId]) => userId)).toEqual(["starter", "co-1"]);
+  });
+
+  it("a wait for input is fenced on its own status", async () => {
+    readAgentRunById.mockResolvedValue({ id: "R1", runBy: "starter", title: null, status: "pending_input" });
+    await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_input" });
+    expect(inputs()[0]![2]!.fence!.precondition).toMatch(/run\.status = 'pending_input' LIMIT 1 FOR SHARE OF run$/);
   });
 
   it("a run with no recorded starter tells its co-owners", async () => {
@@ -976,7 +983,6 @@ describe("cinatra#6437 — every owner of a waiting run is told once", () => {
 
     expect(readCoOwnersToTellOfReview).toHaveBeenCalledTimes(1);
     expect(people()).toEqual(["starter"]);
-    expect(inputs()[0]![2]).toBeUndefined();
   });
 
   it("a wait for the starter's own input does not reach the co-owners", async () => {

@@ -563,14 +563,20 @@ export function buildAutoGateNotificationFence(input: {
 }
 
 /**
- * cinatra#6437 — the condition a CO-OWNER's awaiting-human row is written behind:
- * the run still waits for an approval. Finding the co-owners takes several reads,
- * so the run can leave its wait between the start of the emit and this write; the
- * clear has then already run, and the row would stay for good. The condition is
- * part of the insert's own statement, and it LOCKS the run's row (`FOR SHARE`), so
- * the write and the status change take turns: a change that is under way is waited
- * for and the condition is asked again of the new status, and a change that comes
- * later waits until this row is committed, so its clear finds it.
+ * cinatra#6437 — the condition an awaiting-human row is written behind: the run
+ * still waits as it did when the notification began. Naming the people takes several
+ * reads, so the run can leave its wait before this write; the clear has then already
+ * run, and the row would stay for good. The condition is part of the insert's own
+ * statement, and it LOCKS the run's row (`FOR SHARE`), so the write and the status
+ * change take turns: a change that is under way is waited for and the condition is
+ * asked again of the new status, and a change that comes later waits until this row
+ * is committed, so its clear finds it.
+ *
+ * AND THE REVIEW OF WHAT A RUN PRODUCED IS TOLD ONCE. A run parked on it
+ * (`produced_review_park`) gets no row here: the review's own opening tells every
+ * owner (`onAutoGateOpen`). The exception is a review step the agent's own flow
+ * declared (its task id starts with `wayflow-`), which the run's output can wait on
+ * too and which has no opening notification: while one is open, this row is written.
  *
  * THE INSERT MUST RUN ON THE ASYNC SEAM (`createNotificationForUserAsync`). Many
  * transactions of this process write the run's row; the synchronous bridge would
@@ -578,15 +584,25 @@ export function buildAutoGateNotificationFence(input: {
  *
  * PURE: string building only.
  */
-export function buildRunAwaitingApprovalFence(input: {
+export function buildRunWaitFence(input: {
   schema: string;
   runId: string;
+  reason: RunHumanWaitReason;
 }): AutoGateFenceSql {
+  const schema = `"${input.schema.replaceAll('"', '""')}"`;
+  const notToldByItsReview =
+    input.reason === "pending_approval"
+      ? `AND (run.produced_review_park IS NULL OR EXISTS (` +
+        `SELECT 1 FROM ${schema}."artifact_review_gates" declared ` +
+        `WHERE declared.run_id = run.id AND declared.review_task_id LIKE 'wayflow-%' ` +
+        `AND declared.status = '${AUTO_GATE_PENDING_STATUS}')) `
+      : "";
   return {
     values: [input.runId],
     guard:
-      `SELECT id FROM "${input.schema.replaceAll('"', '""')}"."agent_runs" ` +
-      `WHERE id = $1 AND status = 'pending_approval' LIMIT 1 FOR SHARE`,
+      `SELECT run.id FROM ${schema}."agent_runs" run ` +
+      `WHERE run.id = $1 AND run.status = '${input.reason}' ${notToldByItsReview}` +
+      `LIMIT 1 FOR SHARE OF run`,
   };
 }
 

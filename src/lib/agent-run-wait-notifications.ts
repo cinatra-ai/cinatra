@@ -439,8 +439,19 @@ export const runWaitNotifier: RunWaitNotifier = {
           : [];
       // Nobody recorded as the starter and no co-owner → no one to notify.
       if (!userId && coOwnerIds.length === 0) return;
-      const { resolveAgentRunHref, createNotificationForRecipient, createNotificationForUserAsync } =
-        await import("@cinatra-ai/notifications/server");
+      const { resolveAgentRunHref, createNotificationForUserAsync } = await import(
+        "@cinatra-ai/notifications/server"
+      );
+      const { buildRunWaitFence } = await import("@cinatra-ai/agents/run-wait-notifier");
+      const fence = buildRunWaitFence({ schema: appSchemaName(), runId, reason });
+      // Every row is written behind the fence, the starter's too (cinatra#6437), and
+      // over the async seam: the fence locks the run's row, and may wait for it.
+      const tell = (toUserId: string, input: NotificationInput) =>
+        tellOnePerson(() =>
+          createNotificationForUserAsync(toUserId, input, {
+            fence: { values: fence.values, precondition: fence.guard },
+          }),
+        );
       // Canonical run deep-link (templateId → packageName). Undefined for an
       // unresolvable run → a still-durable but link-less notification.
       const runHref = await resolveAgentRunHref({ runId });
@@ -482,24 +493,17 @@ export const runWaitNotifier: RunWaitNotifier = {
         if (conversationHref) href = conversationHref;
       }
       if (userId) {
-        await tellOnePerson(() =>
-          createNotificationForRecipient(
-            { kind: "user", userId },
-            buildRunAwaitingHumanNotificationInput({
-              runId,
-              reason,
-              runTitle: run.title,
-              href,
-              interrupt,
-            }),
-          ),
+        await tell(
+          userId,
+          buildRunAwaitingHumanNotificationInput({
+            runId,
+            reason,
+            runTitle: run.title,
+            href,
+            interrupt,
+          }),
         );
       }
-      if (coOwnerIds.length === 0) return;
-      const { buildRunAwaitingApprovalFence } = await import(
-        "@cinatra-ai/agents/run-wait-notifier"
-      );
-      const fence = buildRunAwaitingApprovalFence({ schema: appSchemaName(), runId });
       // A co-owner lands on the run page: the conversation belongs to the person
       // who started the run in it. The copy is the approval copy, since a review
       // or a confirmation card is the only wait they are told about.
@@ -509,14 +513,7 @@ export const runWaitNotifier: RunWaitNotifier = {
         runTitle: run.title,
         href: runHref,
       });
-      for (const coOwnerId of coOwnerIds) {
-        // The async seam: the fence locks the run's row, and may wait for it.
-        await tellOnePerson(() =>
-          createNotificationForUserAsync(coOwnerId, input, {
-            fence: { values: fence.values, precondition: fence.guard },
-          }),
-        );
-      }
+      for (const coOwnerId of coOwnerIds) await tell(coOwnerId, input);
     } catch (err) {
       console.warn(
         "[run-awaiting-human] could not emit notification:",
