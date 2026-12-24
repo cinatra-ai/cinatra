@@ -1193,7 +1193,7 @@ export type HostEmailRoutingService = {
     routing: {
       connectorId: string;
       /**
-       * The package the provider that sent registered under (ABI 2.15.0,
+       * The package the provider that sent registered under (ABI 2.16.0,
        * cinatra#5121). Two providers may share a connector id; this names the
        * one that sent, so that a later reply lookup can ask it. The host keeps
        * the value on the sent-email record and does not interpret it. Absent
@@ -1796,3 +1796,10 @@ export const CONNECTION_SERVICE_SETUP_CAPABILITY = "connection-service-setup";
  * host capability ids.
  */
 export const SIGN_IN_CLIENT_CAPABILITY = "sign-in-client";
+
+/**
+ * A price list of models in US dollars per million tokens (ABI 2.15.0,
+ * cinatra#5066). The host asks the chosen provider, checks every row and
+ * stores the prices; the shape is in model-price-list-contract.ts.
+ */
+export const MODEL_PRICE_LIST_CAPABILITY = "model-price-list";

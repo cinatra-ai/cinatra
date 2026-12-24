@@ -21,7 +21,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.15.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.16.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -138,7 +138,13 @@ The ABI is semantic-versioned independently of the npm package version (see
   shapes. Declare all five on every tool: core's border check fails a new tool
   without them, and a tool marked `readOnlyHint: true` together with
   `destructiveHint: true` (cinatra#6423).
-- **`2.15.0`** — added optional `providerPackageName` on the `routing` argument
+- **`2.15.0`** — added the types of the `model-price-list` capability,
+  registered through `ctx.capabilities`: `ModelPriceListProvider`, with the one
+  read `readPriceList()`, and its rows `ModelPriceListRow` (provider, model,
+  input, output and optional cached-input price per million tokens, in US
+  dollars). The host asks the chosen provider, checks every row and stores the
+  prices; a failed or empty answer changes no stored price (cinatra#5066).
+- **`2.16.0`** — added optional `providerPackageName` on the `routing` argument
   of `HostEmailRoutingService.saveSentEmailObject`: the package of the provider
   that sent. The host keeps it on the sent-email record, so that a later reply
   lookup can name that provider when two of them share a connector id
