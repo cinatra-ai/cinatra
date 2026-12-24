@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeAll, afterEach } from "vitest";
+import { describe, it, expect, vi, afterAll, beforeAll, afterEach } from "vitest";
+import { inspect } from "node:util";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -25,10 +26,12 @@ vi.mock("server-only", () => ({}));
 // Heavy host deps the binder pulls at module load — stubbed so the boot-time
 // auto-run (registerTransportConnectors()) completes in a unit context.
 const dbCalls: Record<string, unknown[][]> = { read: [], write: [], delete: [] };
+// cinatra#6784: stored rows (empty unless a case adds one; a missing row answers the fallback).
+const dbRows: Record<string, unknown> = {};
 vi.mock("@/lib/database", () => ({
   readConnectorConfigFromDatabase: (...args: unknown[]) => {
     dbCalls.read.push(args);
-    return args[1];
+    return dbRows[String(args[0])] ?? args[1];
   },
   writeConnectorConfigToDatabase: (...args: unknown[]) => {
     dbCalls.write.push(args);
@@ -119,7 +122,6 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 vi.mock("@/lib/nango-system", () => ({ getNangoStatus: () => ({ status: "connected" }) }));
 vi.mock("@/lib/instance-secrets", () => ({ encryptSecret: (v: string) => v, decryptSecret: (v: string) => v }));
-vi.mock("@/lib/mcp-self-client", () => ({ buildAppMcpSelfClientHeaders: () => ({}) }));
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
 vi.mock("@/lib/runtime-mode", () => ({
   isAppDevelopmentMode: () => devBootState.dev,
@@ -371,6 +373,7 @@ import {
   registerCapabilityProvider,
   invalidateProvidersForPackage,
   resolveCapabilityProviders,
+  snapshotCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
 
 // The owning connector package names — in TEST code only (the coupling gates
@@ -2104,10 +2107,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.13.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.14.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.13.0");
+    expect(seen.abiVersion).toBe("2.14.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });
@@ -2183,5 +2186,127 @@ describe("google OAuth configuration presence through the host context (cinatra#
     const result = await readThroughHost();
     expect(result).toEqual({ state: "present" });
     expect(result).not.toBe(own);
+  });
+});
+
+describe("the instance's own MCP client stays in the host (cinatra#6784)", () => {
+  const MCP_SERVER_ROW = {
+    publicBaseUrl: "https://instance.example",
+    selfClient: {
+      clientId: "self-client-id-canary",
+      clientSecret: "self-client-secret-canary",
+      scope: "self-client-scope-canary",
+    },
+  };
+  const LEAK = /self-client-(id|secret|scope)-canary|x-cinatra-mcp-/i;
+
+  const OTHER_ROW = { selfClient: "kept" };
+  /** Ids that are no string, but that a template string turns into the row's key. */
+  const COERCED_IDS: [string, unknown][] = [
+    ["an array", ["mcp_server"]],
+    ["an object with toString", { toString: () => "mcp_server" }],
+    ["a String object", new String("mcp_server")],
+  ];
+
+  beforeAll(() => {
+    dbRows.mcp_server = MCP_SERVER_ROW;
+    dbRows.mcp_server_other = OTHER_ROW;
+  });
+  afterAll(() => {
+    delete dbRows.mcp_server;
+    delete dbRows.mcp_server_other;
+  });
+
+  /** Every function an impl carries, nested objects included, with its path. */
+  function membersOf(impl: unknown, at: string, seen = new Set<unknown>()): [string, (...a: unknown[]) => unknown][] {
+    if (impl === null || typeof impl !== "object" || seen.has(impl)) return [];
+    seen.add(impl);
+    return Object.entries(impl).flatMap(([key, value]) =>
+      typeof value === "function"
+        ? [[`${at}.${key}`, value.bind(impl)] as [string, (...a: unknown[]) => unknown]]
+        : membersOf(value, `${at}.${key}`, seen),
+    );
+  }
+
+  const PENDING = Symbol("pending");
+
+  /**
+   * What a call answers; a refusal or a call that needs more than this suite wires
+   * answers its error. A call that does not settle answers PENDING, which fails the test.
+   */
+  async function answerOf(call: () => unknown): Promise<unknown> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(resolve, 2_000, PENDING);
+    });
+    try {
+      return await Promise.race([call(), deadline]);
+    } catch (error) {
+      return error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  it("no member of a host service answers the client's id, secret or headers", async () => {
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("no network in this suite");
+    });
+    try {
+      const hostServices = snapshotCapabilityProviders().filter((p) => p.packageName === "@cinatra-ai/host");
+      const members = hostServices.flatMap(({ capability }) =>
+        resolveCapabilityProviders(capability)
+          .filter((p) => p.packageName === "@cinatra-ai/host")
+          .flatMap((p) => membersOf(p.impl, capability)),
+      );
+      expect(members.map(([name]) => name)).toEqual(
+        expect.arrayContaining([
+          `${HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig}.read`,
+          `${HOST_CONNECTOR_SERVICE_CAPABILITIES.mcpSelfClient}.buildHeaders`,
+        ]),
+      );
+
+      const leaking: string[] = [];
+      const pending: string[] = [];
+      const argumentLists = [[], ["mcp_server", {}], ...COERCED_IDS.map(([, id]) => [id, {}])];
+      for (const [name, member] of members) {
+        for (const args of argumentLists) {
+          const answer = await answerOf(() => member(...args));
+          if (answer === PENDING) pending.push(name);
+          if (LEAK.test(inspect(answer, { depth: null }))) leaking.push(name);
+        }
+      }
+      expect(leaking).toEqual([]);
+      expect(pending).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("the connector-config read answers the MCP server row without the client, and every other row as stored", () => {
+    const svc = resolveSingle<HostConnectorConfigService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig);
+    const stored = structuredClone({ mcp: dbRows.mcp_server, other: dbRows.mcp_server_other });
+    expect(svc.read("mcp_server", {})).toEqual({ publicBaseUrl: "https://instance.example" });
+    expect(svc.read("mcp_server_other", {})).toEqual({ selfClient: "kept" });
+    // The stored rows themselves are untouched.
+    expect({ mcp: dbRows.mcp_server, other: dbRows.mcp_server_other }).toEqual(stored);
+  });
+
+  it.each(COERCED_IDS)("the connector-config service refuses %s as the id before the store is reached", (_kind, id) => {
+    const svc = resolveSingle<HostConnectorConfigService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig);
+    const callCounts = () => Object.entries(dbCalls).map(([member, calls]) => [member, calls.length]);
+    const before = callCounts();
+    const refusal = /^The connector-config service takes a string as the connector id\.$/;
+    expect(() => svc.read(id as string, {})).toThrow(refusal);
+    expect(() => svc.write(id as string, {})).toThrow(refusal);
+    expect(() => svc.delete(id as string)).toThrow(refusal);
+    expect(callCounts()).toEqual(before);
+  });
+
+  it("the service a pinned connector may still call answers no headers", () => {
+    const svc = resolveSingle<{ buildHeaders(): Record<string, string> }>(
+      HOST_CONNECTOR_SERVICE_CAPABILITIES.mcpSelfClient,
+    );
+    expect(svc.buildHeaders()).toEqual({});
   });
 });

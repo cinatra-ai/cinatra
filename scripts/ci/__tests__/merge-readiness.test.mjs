@@ -274,6 +274,36 @@ describe("strict engine report binding", () => {
       const bad = report(); bad.queueBinding.parents = parents; expect(() => readiness.validateQueueBinding(bad, expected)).toThrow();
     }
   });
+  // red-first-expect: merge-readiness: queue engine did not return an authenticated enforce result
+  it("accepts warnings and notices beside the binding, as the engine's own verdict does", () => {
+    const finding = severity => ({ severity, code: "gate-suite-audit-stale", message: "the audit is older than 35 days" });
+    for (const findings of [[finding("warning")], [finding("notice")], [finding("warning"), finding("notice")]]) {
+      const value = report(); value.findings = findings; value.findingCount = findings.length;
+      expect(readiness.validateQueueBinding(value, expected)).toEqual(queueBinding());
+    }
+  });
+  it("refuses a blocking or unknown severity, a malformed finding and a count that differs from the list", () => {
+    const warning = { severity: "warning", code: "gate-suite-audit-stale", message: "stale" };
+    for (const findings of [[{ ...warning, severity: "error" }], [warning, { ...warning, severity: "error" }], [{ ...warning, severity: "fatal" }],
+      [{ ...warning, severity: "Warning" }], [{ code: "no-severity" }], [{ severity: "warning" }],
+      [{ ...warning, code: undefined }], [{ ...warning, message: undefined }], [{ ...warning, code: "" }], [{ ...warning, message: 1 }], [null], ["warning"], [["warning"]]]) {
+      const value = report(); value.findings = findings; value.findingCount = findings.length;
+      expect(() => readiness.validateQueueBinding(value, expected)).toThrow(/authenticated enforce result/);
+    }
+    for (const [findings, findingCount] of [[[warning], 0], [[warning], 2], [[], 1], [[warning], "1"], [[warning], undefined], [undefined, undefined], [undefined, 0], [{ length: 0 }, 0]]) {
+      const value = report(); value.findings = findings; value.findingCount = findingCount;
+      expect(() => readiness.validateQueueBinding(value, expected)).toThrow(/authenticated enforce result/);
+    }
+  });
+  // red-first-expect: merge-readiness: queue binding does not match the event and exact candidate
+  it("accepts the gate-suite authority and refuses every authority it does not know", () => {
+    const value = report(); value.queueBinding.authority = "gate-suite";
+    expect(readiness.validateQueueBinding(value, expected).authority).toBe("gate-suite");
+    for (const authority of ["", "none", "Gate-suite", "gate-suite-v1", "delegated-v2", null, undefined, ["review"]]) {
+      const bad = report(); bad.queueBinding.authority = authority;
+      expect(() => readiness.validateQueueBinding(bad, expected)).toThrow(/exact candidate/);
+    }
+  });
   it("refuses warn, offline, failed, malformed and mismatched engine reports", () => {
     for (const change of [r => { r.mode = "warn"; }, r => { r.apiSkippedReason = "offline"; }, r => { r.findings = [{}]; },
       r => { r.findingCount = 1; }, r => { r.arm = "pre-merge"; }, r => { r.repo = "cinatra-ai/ci"; },
