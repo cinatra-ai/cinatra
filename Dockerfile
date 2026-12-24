@@ -216,6 +216,8 @@ ENV NODE_OPTIONS=${NODE_OPTIONS}
 # placeholders inline on this RUN so they don't persist in image layers.
 # Next only inlines NEXT_PUBLIC_* vars; all other process.env reads happen
 # at runtime against the real environment.
+# No model provider key is set here: no build step reads one, and at runtime the
+# app takes it from its stored configuration.
 # CI=true (forwarded as a build-arg ONLY from the CI docker build, see
 # build-image.yml) makes next.config skip the redundant in-build tsc — types are
 # gated by the separate REQUIRED typecheck job (which runs `next typegen` first).
@@ -290,7 +292,6 @@ ARG CINATRA_BUILD_CPUS=
 RUN SUPABASE_DB_URL='postgresql://build:build@127.0.0.1:5432/build' \
     BETTER_AUTH_SECRET='build-only-placeholder-not-used-at-runtime' \
     NANGO_ENCRYPTION_KEY='build-only-placeholder-not-used-at-runtime' \
-    OPENAI_API_KEY='build-only-placeholder-not-used-at-runtime' \
     CI="$CI" \
     CINATRA_BUILD_BUNDLER="$CINATRA_BUILD_BUNDLER" \
     CINATRA_BUILD_CPUS="$CINATRA_BUILD_CPUS" \

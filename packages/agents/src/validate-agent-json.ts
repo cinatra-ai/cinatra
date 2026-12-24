@@ -1,5 +1,5 @@
 /**
- * Standalone OAS Agent.json validator — no server imports, safe to use in tests.
+ * Standalone OAS definition (cinatra/oas.json) validator — no server imports, safe to use in tests.
  *
  * The compact OAS Flow format (agentspec_version 26.1.0) is authoritative;
  * legacy fields such as
@@ -787,7 +787,7 @@ export function validateOasAgentJson(
   for (const f of LEGACY_FIELDS) {
     if (f in parsed) {
       errors.push(
-        `legacy field ${f} must not appear in OAS agent.json`,
+        `legacy field ${f} must not appear in cinatra/oas.json`,
       );
     }
   }
@@ -798,7 +798,7 @@ export function validateOasAgentJson(
     for (const f of LEGACY_CINATRA_FIELDS) {
       if (f in cinatra) {
         errors.push(
-          `legacy field metadata.cinatra.${f} must not appear in OAS agent.json (derived at compile time or moved to Agent.system_prompt)`,
+          `legacy field metadata.cinatra.${f} must not appear in cinatra/oas.json (derived at compile time or moved to Agent.system_prompt)`,
         );
       }
     }

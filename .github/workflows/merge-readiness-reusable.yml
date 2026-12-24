@@ -48,7 +48,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: cinatra-ai/ci
-          ref: 7c767fe7fabc5e4fb93e2142987a2b2dff502014
+          ref: 6d3980e9c76112390bb8b181bc16c1bbdeb7dbcd
           path: .merge-readiness-engine
           persist-credentials: false
 
