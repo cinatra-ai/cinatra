@@ -986,6 +986,10 @@ async function escalateRepair(repairId: string, reason: string): Promise<boolean
 /** The reason an ended repair run's escalation records (behind the sentinel). */
 export const REPAIR_RUN_ENDED_WITHOUT_WORK = "the repair run ended without new work";
 
+/** cinatra#6861 — the reason when the run wrote work, but none tied to the reviewed artifact. */
+export const REPAIR_RUN_ENDED_WITHOUT_TIED_ANSWER =
+  "the repair run wrote work, but nothing that answers for the reviewed artifact";
+
 /**
  * cinatra#5961 — escalate a DISPATCHED repair whose repair run's execution is
  * over (`runExecutionIsOver`) and left nothing the completer can claim. Such a
@@ -1015,6 +1019,7 @@ export const REPAIR_RUN_ENDED_WITHOUT_WORK = "the repair run ended without new w
 export async function escalateRepairOfEndedRun(
   repairId: string,
   stillNothingClaimable: () => Promise<boolean>,
+  reason: string = REPAIR_RUN_ENDED_WITHOUT_WORK,
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
     const [run] = await tx
@@ -1040,7 +1045,7 @@ export async function escalateRepairOfEndedRun(
       .update(lifecycleRepair)
       .set({
         status: "escalated",
-        changeSummary: `${DISPATCH_ESCALATION_PREFIX}${REPAIR_RUN_ENDED_WITHOUT_WORK}`,
+        changeSummary: `${DISPATCH_ESCALATION_PREFIX}${reason}`,
         endedNotice: REPAIR_ENDED_NOTICE_OWED,
         updatedAt: sql`now()`,
       })

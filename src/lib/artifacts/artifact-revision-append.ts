@@ -1144,6 +1144,43 @@ export type RefileRevisionInput = {
 };
 
 /**
+ * Whether the target artifact's type accepts the form of a source revision, by
+ * the rule `readLiveArtifact` applies to a re-file (cinatra#6861). Only that
+ * refusal answers false: a source or a target that cannot be read is not shown
+ * to be refused, so it answers true. Reads only.
+ */
+export function artifactMayTakeRevision(
+  input: Pick<
+    RefileRevisionInput,
+    "orgId" | "targetArtifactId" | "sourceArtifactId" | "sourceRepresentationRevisionId"
+  >,
+): boolean {
+  ensurePostgresSchema();
+  const schema = schemaId();
+  const source = runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `SELECT res.mime
+  FROM "${schema}"."representation" r
+  JOIN "${schema}"."resource" res ON res.id = r.resource_id AND res.org_id = r.org_id
+ WHERE r.id = $1::text AND r.org_id = $2::text AND r.artifact_id = $3::text
+ LIMIT 1`,
+        values: [input.sourceRepresentationRevisionId, input.orgId, input.sourceArtifactId],
+      },
+    ],
+  })?.[0]?.rows?.[0] as Row | undefined;
+  if (!source) return true;
+  try {
+    readLiveArtifact(input.orgId, input.targetArtifactId, String(source.mime));
+    return true;
+  } catch (err) {
+    if (err instanceof SemanticArtifactRevisionAppendRefusal) return err.code !== "accepts-mismatch";
+    throw err;
+  }
+}
+
+/**
  * Re-file a revision a producing run already wrote as the NEXT REVISION of the
  * artifact under review. Binds the SAME `resource` row — the same substance,
  * already on disk — so nothing is copied and no second blob is written; only the

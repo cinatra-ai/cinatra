@@ -25,7 +25,7 @@
  *   SUPABASE_DB_URL=postgres://user:pass@localhost:5432/db \
  *     pnpm --filter @cinatra-ai/agents test:integration repair-run-finishes-5959
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 
@@ -37,6 +37,12 @@ import {
 import { autoReviewTaskId } from "@/lib/lifecycle/lifecycle-orchestration";
 import { LIFECYCLE_REVIEW_ORCHESTRATION_ENV } from "@/lib/lifecycle/lifecycle-activation";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+// The dispatch queues the repair run's job; no worker runs here, so nothing is queued.
+vi.mock("@/lib/background-jobs", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  enqueueBackgroundJob: vi.fn(async () => undefined),
+}));
 
 const TEST_SCHEMA = "cinatra_test_repair_run_finishes_5959";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -89,18 +95,21 @@ function producedEvent(over: Partial<ArtifactProducedEvent> & { producerRunId: s
 
 /** The repair run's answer: its object row, substance and representation, marked
  * with the run that wrote it, plus the outbox row that announces it. */
-async function writeRunAnswer(runId: string): Promise<{ artifactId: string; representationRevisionId: string }> {
+async function writeRunAnswer(
+  runId: string,
+  mime = CMS_FIELDS_MIME,
+): Promise<{ artifactId: string; representationRevisionId: string }> {
   const artifactId = `art-${randomUUID()}`;
   const revisionId = `rev-${randomUUID()}`;
   const resourceId = `res-${randomUUID()}`;
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."objects" (id, type, data, org_id) VALUES ($1, $2, $3::jsonb, $4)`,
-    [artifactId, CMS_SNAPSHOT_TYPE, JSON.stringify({ artifactType: "file", mime: CMS_FIELDS_MIME, latestRepresentationRevisionId: revisionId }), ORG],
+    [artifactId, CMS_SNAPSHOT_TYPE, JSON.stringify({ artifactType: "file", mime, latestRepresentationRevisionId: revisionId }), ORG],
   );
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."resource" (id, org_id, kind, substance_key, mime, size_bytes, created_by, metadata)
      VALUES ($1, $2, 'blob', $3, $4, 11, NULL, '{}'::jsonb)`,
-    [resourceId, ORG, `blob:answer-${artifactId}`, CMS_FIELDS_MIME],
+    [resourceId, ORG, `blob:answer-${artifactId}`, mime],
   );
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by_run_id)
@@ -112,6 +121,72 @@ async function writeRunAnswer(runId: string): Promise<{ artifactId: string; repr
     dbMod.db,
   );
   return { artifactId, representationRevisionId: revisionId };
+}
+
+/** The run's next revision of an artifact that exists, as the append road leaves it. */
+async function reviseAsRun(
+  runId: string,
+  artifactId: string,
+): Promise<{ artifactId: string; representationRevisionId: string }> {
+  const revisionId = `rev-${randomUUID()}`;
+  const resourceId = `res-${randomUUID()}`;
+  await pool(
+    `INSERT INTO "${q(TEST_SCHEMA)}"."resource" (id, org_id, kind, substance_key, mime, size_bytes, created_by, metadata)
+     VALUES ($1, $2, 'blob', $3, $4, 11, NULL, '{}'::jsonb)`,
+    [resourceId, ORG, `blob:revision-${revisionId}`, CMS_FIELDS_MIME],
+  );
+  await pool(
+    `INSERT INTO "${q(TEST_SCHEMA)}"."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by_run_id)
+     SELECT $1::text, $2::text, $3::text, $4::text, COALESCE(MAX(revision), 0) + 1, 'file', $5::text
+       FROM "${q(TEST_SCHEMA)}"."representation" WHERE org_id=$2::text AND artifact_id=$3::text`,
+    [revisionId, ORG, artifactId, resourceId, runId],
+  );
+  await pool(
+    `UPDATE "${q(TEST_SCHEMA)}"."objects"
+        SET data = data || jsonb_build_object('latestRepresentationRevisionId', $2::text) WHERE id=$1`,
+    [artifactId, revisionId],
+  );
+  await outboxStore.emitArtifactProduced(
+    producedEvent({ artifactId, representationRevisionId: revisionId, producerRunId: runId, emitter: "artifact_revision_append" }),
+    dbMod.db,
+  );
+  return { artifactId, representationRevisionId: revisionId };
+}
+
+/** Moves the event of one write a minute back, so every other write is later. */
+async function writtenEarlier(write: { artifactId: string; representationRevisionId: string }) {
+  await pool(
+    `UPDATE "${q(TEST_SCHEMA)}"."artifact_produced_outbox" SET created_at = created_at - interval '1 minute' WHERE event_id=$1`,
+    [producedEventId(write.artifactId, write.representationRevisionId)],
+  );
+}
+
+/** The substance each revision of an artifact binds, oldest first. */
+async function substancesOf(artifactId: string): Promise<string[]> {
+  const r = await pool(
+    `SELECT resource_id FROM "${q(TEST_SCHEMA)}"."representation" WHERE artifact_id=$1 ORDER BY revision`,
+    [artifactId],
+  );
+  return (r.rows as Array<{ resource_id: string }>).map((row) => row.resource_id);
+}
+
+/** The repair run ends, its last leg's end recorded, and the completer looks once. */
+async function endRunAndComplete(runId: string) {
+  await pool(
+    `UPDATE "${q(TEST_SCHEMA)}"."agent_runs"
+        SET status='completed', execution_attempt_id='att-1', execution_leg=1, execution_leg_ended_at=now() WHERE id=$1`,
+    [runId],
+  );
+  return completion.completeDispatchedProducerRepairs({ limit: 50 });
+}
+
+async function answerRow(repairId: string) {
+  const r = await pool(
+    `SELECT status, successor_artifact_id, successor_representation_revision_id, change_summary, ended_notice
+       FROM "${q(TEST_SCHEMA)}"."lifecycle_repair" WHERE id=$1`,
+    [repairId],
+  );
+  return r.rows[0] as Record<string, string | null>;
 }
 
 async function runStatus(runId: string): Promise<string | undefined> {
@@ -320,15 +395,12 @@ describe.skipIf(!HAS_DB)("cinatra#5959 — a repair run finishes and its work go
     expect(await runStatus(ctx.repairRunId)).toBe("completed");
   });
 
-  it("SIBLING: a repair run that writes two outputs: the latest is the repair's successor, the other gets an ordinary review, the run does not end before that review is decided, and a rejection of it fails the run", async () => {
+  it("SIBLING: a repair run that writes two outputs: the one on the reviewed artifact is the repair's successor, the other gets an ordinary review, the run does not end before that review is decided, and a rejection of it fails the run", async () => {
     const ctx = await driveToRunningRepairRun();
     const sibling = await writeRunAnswer(ctx.repairRunId);
-    await writeRunAnswer(ctx.repairRunId);
-    // The sibling was written first, so the other write is the run's latest.
-    await pool(
-      `UPDATE "${q(TEST_SCHEMA)}"."artifact_produced_outbox" SET created_at = created_at - interval '1 minute' WHERE event_id=$1`,
-      [producedEventId(sibling.artifactId, sibling.representationRevisionId)],
-    );
+    // The other write is the answer: the next revision of the reviewed artifact (cinatra#6861).
+    await reviseAsRun(ctx.repairRunId, ctx.baseArtifactId);
+    await writtenEarlier(sibling);
 
     expect((await finishLikeTheExecutor(ctx.repairRunId)).held).toBe(true);
     await completion.completeDispatchedProducerRepairs({ limit: 50 });
@@ -380,5 +452,109 @@ describe.skipIf(!HAS_DB)("cinatra#5959 — a repair run finishes and its work go
 
     expect(outcome).toEqual({ held: true, reason: "awaiting-orchestration" });
     expect(await runStatus(runId)).toBe("pending_approval");
+  });
+});
+
+// The answer of a repair is the run's write for the REVIEWED artifact, never
+// simply the run's last write.
+describe.skipIf(!HAS_DB)("cinatra#6861 — which write of a repair run answers the repair", () => {
+  const NOT_TIED = /nothing that answers for the reviewed artifact/;
+
+  it("the reviewed artifact written FIRST and another artifact after it: the reviewed artifact's own revision is the answer", async () => {
+    const ctx = await driveToRunningRepairRun();
+    const own = await reviseAsRun(ctx.repairRunId, ctx.baseArtifactId);
+    await writeRunAnswer(ctx.repairRunId);
+    await writtenEarlier(own);
+
+    await endRunAndComplete(ctx.repairRunId);
+
+    // The other artifact's content is not a revision of the reviewed one.
+    // red-first-expect: to have a length of 1 but got 2
+    expect(await substancesOf(ctx.baseArtifactId)).toHaveLength(1);
+    expect(await answerRow(ctx.repairId)).toMatchObject({
+      status: "repaired",
+      successor_artifact_id: ctx.baseArtifactId,
+      successor_representation_revision_id: own.representationRevisionId,
+    });
+  });
+
+  // red-first-pin: the reviewed artifact written LAST: its own revision is the answer
+  it("the reviewed artifact written LAST: its own revision is the answer", async () => {
+    const ctx = await driveToRunningRepairRun();
+    const other = await writeRunAnswer(ctx.repairRunId);
+    const own = await reviseAsRun(ctx.repairRunId, ctx.baseArtifactId);
+    await writtenEarlier(other);
+
+    await endRunAndComplete(ctx.repairRunId);
+
+    expect(await substancesOf(ctx.baseArtifactId)).toHaveLength(1);
+    expect(await answerRow(ctx.repairId)).toMatchObject({
+      status: "repaired",
+      successor_artifact_id: ctx.baseArtifactId,
+      successor_representation_revision_id: own.representationRevisionId,
+    });
+  });
+
+  it("NO write for the reviewed artifact but two others: nothing is filed onto it, the repair ends as not repaired and its notice is owed", async () => {
+    const ctx = await driveToRunningRepairRun();
+    await writtenEarlier(await writeRunAnswer(ctx.repairRunId));
+    await writeRunAnswer(ctx.repairRunId);
+
+    const summary = await endRunAndComplete(ctx.repairRunId);
+
+    // red-first-expect: to deeply equal []
+    expect(await substancesOf(ctx.baseArtifactId)).toEqual([]);
+    expect(summary).toEqual({ scanned: 1, completed: 0, pending: 0, unresolved: 0, escalated: 1, failed: 0 });
+    expect(await answerRow(ctx.repairId)).toMatchObject({
+      status: "escalated",
+      successor_artifact_id: null,
+      change_summary: expect.stringMatching(NOT_TIED),
+      ended_notice: "owed",
+    });
+  });
+
+  it("the run's only write revises ANOTHER artifact that existed before it: that content is not filed onto the reviewed one", async () => {
+    const ctx = await driveToRunningRepairRun();
+    // An artifact another run made.
+    const existing = await writeRunAnswer(`run-${randomUUID()}`);
+    await reviseAsRun(ctx.repairRunId, existing.artifactId);
+
+    await endRunAndComplete(ctx.repairRunId);
+
+    // red-first-expect: to deeply equal []
+    expect(await substancesOf(ctx.baseArtifactId)).toEqual([]);
+    expect(await answerRow(ctx.repairId)).toMatchObject({
+      status: "escalated",
+      change_summary: expect.stringMatching(NOT_TIED),
+    });
+  });
+
+  // red-first-pin: ONE new artifact of an accepted type is still filed onto the reviewed artifact, by its latest revision
+  it("ONE new artifact of an accepted type is still filed onto the reviewed artifact, by its latest revision", async () => {
+    const ctx = await driveToRunningRepairRun();
+    const draft = await writeRunAnswer(ctx.repairRunId);
+    await reviseAsRun(ctx.repairRunId, draft.artifactId);
+    await writtenEarlier(draft);
+
+    await endRunAndComplete(ctx.repairRunId);
+
+    expect(await answerRow(ctx.repairId)).toMatchObject({
+      status: "repaired",
+      successor_artifact_id: ctx.baseArtifactId,
+    });
+    expect(await substancesOf(ctx.baseArtifactId)).toEqual([(await substancesOf(draft.artifactId))[1]]);
+  });
+
+  it("one new artifact of an accepted type and a later one of a type the reviewed artifact refuses: the accepted one is filed", async () => {
+    const ctx = await driveToRunningRepairRun();
+    const accepted = await writeRunAnswer(ctx.repairRunId);
+    await writeRunAnswer(ctx.repairRunId, "image/png");
+    await writtenEarlier(accepted);
+
+    await endRunAndComplete(ctx.repairRunId);
+
+    // red-first-expect: to deeply equal
+    expect(await substancesOf(ctx.baseArtifactId)).toEqual(await substancesOf(accepted.artifactId));
+    expect((await answerRow(ctx.repairId)).status).toBe("repaired");
   });
 });
