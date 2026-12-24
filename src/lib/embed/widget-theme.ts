@@ -38,15 +38,20 @@
 // token does not resolve to a colour this module can read is left out; the
 // consumer keeps its own fallback for that role.
 //
-// THE RING ROLE (format 2 only). `--cinatra-widget-ring` is the `--ring`
-// token of the pack, at its own alpha: an opaque ring is written as it is, a
-// translucent ring is composited over the surface like every other role. The
-// focus style of the application (Input and Button) draws its edge in the ring
-// colour and a 3px halo of the ring at 30% (`focus-visible:border-ring
-// focus-visible:ring-3 focus-visible:ring-ring/30`). The chrome draws one 3px
-// outline, so it takes the ring at full strength: the ring at 30% over the
-// card is below 3:1 against the card in the stock packs. Format 1 has no ring
-// role, so its body stays byte for byte as before.
+// THE FOCUS AND EDGE ROLES (format 2 only). The focus style of Input and
+// Button is `focus-visible:border-ring focus-visible:ring-3
+// focus-visible:ring-ring/30`: a border in the ring colour and a 3px halo of
+// the ring at 30%. Two roles give it to the chrome:
+//
+//   - `--cinatra-widget-ring`: the `--ring` token at its own alpha (the
+//     border of a focused control);
+//   - `--cinatra-widget-ring-halo`: the ring at 30% (RING_HALO_ALPHA),
+//     composited over the surface (the 3px halo).
+//
+// The Popover draws its edge as a 1px ring of the foreground at 5% and no
+// border. `--cinatra-widget-edge` is the foreground at 5% (EDGE_ALPHA),
+// composited over the surface; the chrome uses it for the panel edge only.
+// Format 1 has none of these roles, so its body stays byte for byte as before.
 //
 // The dark values are the pack's dark block with the operator's shared and
 // dark overrides on top, as the instance composes its own dark mode. The host
@@ -63,7 +68,7 @@ import { packValues, resolveTokenValue } from "@/lib/theme/theme-pack-values";
  * The newest version of the format. A consumer refuses a version it does not
  * know. A new role needs no new version: a consumer leaves out a name it does
  * not know. A change of the grammar, or of the meaning of a name, raises it.
- * Format 2 added the dark rule and the ring role.
+ * Format 2 added the dark rule and the ring, ring-halo and edge roles.
  */
 export const WIDGET_THEME_FORMAT = 2;
 
@@ -86,6 +91,18 @@ export function negotiateWidgetThemeFormat(param: string | null | undefined): Wi
   return digits.length > 1 || Number(digits) >= 2 ? WIDGET_THEME_FORMAT : WIDGET_THEME_DEFAULT_FORMAT;
 }
 
+/**
+ * The alpha of the 3px halo of the focus ring: `focus-visible:ring-ring/30`
+ * of Input and Button.
+ */
+export const RING_HALO_ALPHA = 0.3;
+
+/**
+ * The alpha of the edge of the panel: the Popover draws a 1px ring of the
+ * foreground at 5% (`ring-1 ring-foreground/5`) and no border.
+ */
+export const EDGE_ALPHA = 0.05;
+
 /** The ground a role is composited over when its token is translucent. */
 type Ground = "page" | "surface";
 
@@ -95,6 +112,8 @@ type Role = {
   readonly ground: Ground;
   /** The first format version that writes the role. Absent: every version. */
   readonly since?: WidgetThemeFormat;
+  /** A factor on the alpha of the token before it is composited. Absent: 1. */
+  readonly alpha?: number;
 };
 
 /**
@@ -115,6 +134,8 @@ export const WIDGET_THEME_ROLES: readonly Role[] = [
   { property: "--cinatra-widget-launcher-border", token: "--border", ground: "surface" },
   { property: "--cinatra-widget-logo", token: "--foreground", ground: "surface" },
   { property: "--cinatra-widget-ring", token: "--ring", ground: "surface", since: 2 },
+  { property: "--cinatra-widget-ring-halo", token: "--ring", ground: "surface", since: 2, alpha: RING_HALO_ALPHA },
+  { property: "--cinatra-widget-edge", token: "--foreground", ground: "surface", since: 2, alpha: EDGE_ALPHA },
 ];
 
 /** The roles that one format version writes, in the order of WIDGET_THEME_ROLES. */
@@ -159,8 +180,9 @@ export function widgetThemeValues(
 
   const out: Array<[string, string]> = [];
   for (const role of widgetThemeRolesOf(format)) {
-    const colour = read(role.token);
-    if (colour === null) continue;
+    const token = read(role.token);
+    if (token === null) continue;
+    const colour = role.alpha === undefined ? token : { ...token, a: token.a * role.alpha };
     out.push([role.property, toHex(opaque(colour, role.ground === "page" ? page : surface))]);
   }
   return out;
