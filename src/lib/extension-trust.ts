@@ -140,6 +140,23 @@ function registryHostOf(registryUrl: string | null | undefined): string | null {
   }
 }
 
+/**
+ * Whether an address names a registry a package can be served from: http or
+ * https, with a host that has no empty label. `file:///packages` and `npm:name`
+ * parse but have no host, and `https://.` names none. One trailing dot (the
+ * fully qualified spelling) is a real host.
+ */
+function namesRegistryHost(registryUrl: string | null | undefined): boolean {
+  if (!registryUrl) return false;
+  try {
+    const { protocol, hostname } = new URL(registryUrl);
+    if (protocol !== "https:" && protocol !== "http:") return false;
+    return hostname.replace(/\.$/, "").split(".").every((label) => label !== "");
+  } catch {
+    return false;
+  }
+}
+
 const untrusted = (reason: string): TrustVerdict => ({ tier: "untrusted", trusted: false, reason });
 
 /**
@@ -200,8 +217,10 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
   const onActivationHost = host !== null && allow.includes(host);
   // cinatra#5565: a signature verified against a host-trusted key answers the
   // origin for a package from any other KNOWN registry, on a host that names a
-  // trusted activation host. An unknown host and an empty allowlist stay refused.
-  const signedByTrustedKey = input.signatureVerified === true && host !== null && allow.length > 0;
+  // trusted activation host. An address that names no registry host and an empty
+  // allowlist stay refused.
+  const signedByTrustedKey =
+    input.signatureVerified === true && namesRegistryHost(input.registryUrl) && allow.length > 0;
   if (!operatorSupplied && !instanceLocal && !signedByTrustedKey && !onActivationHost) {
     return untrusted(
       `registry ${host ?? "(unknown)"} is not a trusted activation host (${allow.join(", ") || "none configured"})`,

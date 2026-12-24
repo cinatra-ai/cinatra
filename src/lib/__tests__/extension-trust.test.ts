@@ -86,6 +86,42 @@ describe("classifyExtensionTrust — vendor-agnostic, fail-closed", () => {
     expect(v.reason).toMatch(reason);
   });
 
+  // A signature does not make up for an address that names no registry host.
+  it.each([
+    ["only a path (file)", "file:///packages"],
+    ["only a path (other scheme)", "registry:///packages"],
+    ["no host at all", "npm:widget"],
+    ["a host name read as the scheme, then a port", "localhost:4873"],
+    ["a scheme and a port", "https://:4873"],
+    ["only a port", ":4873"],
+    ["only a path", "/packages"],
+    ["whitespace", " "],
+    ["a blank host", "https:// /packages"],
+    ["a single dot", "https://./packages"],
+    ["a single dot and a port", "https://.:4873"],
+    ["an empty label", "https://packages..example"],
+    ["a file share", "file://share/packages"],
+  ])("signed, but the address names no registry host stays refused: %s", (_name, registryUrl) => {
+    const v = classifyExtensionTrust(base({ packageName: "@acme/widget", registryUrl, signatureVerified: true }));
+    expect(v.tier).toBe("untrusted");
+    expect(v.trusted).toBe(false);
+    expect(v.reason).toMatch(/not a trusted activation host/);
+  });
+
+  it.each(["http://localhost:4873", "http://127.0.0.1:4873", "http://[::1]:4873", "https://packages.acme.example./npm/"])(
+    "signed, and %s names a real registry host: trusted-signed",
+    (registryUrl) => {
+      const v = classifyExtensionTrust(base({ packageName: "@acme/widget", registryUrl, signatureVerified: true }));
+      expect(v.tier).toBe("trusted-signed");
+    },
+  );
+
+  it("the marketplace host with a trailing dot is not the allowlisted spelling: unsigned stays refused", () => {
+    const v = classifyExtensionTrust(base({ registryUrl: "https://registry.cinatra.ai./" }));
+    expect(v.trusted).toBe(false);
+    expect(v.reason).toMatch(/not a trusted activation host/);
+  });
+
   it("fail-closed default: empty trustedActivationHosts → everything untrusted (a future 5th caller forgets to pass)", () => {
     const v = classifyExtensionTrust(base({ trustedActivationHosts: [], signatureVerified: true }));
     expect(v.trusted).toBe(false);

@@ -17,8 +17,9 @@ import "server-only";
 // TRUST ROOT (vendor-agnostic): a package is activated in-process
 // ONLY when a TRUSTED install record (the installer flow's DB record — OUTSIDE the
 // writable store) resolves for it AND the vendor-agnostic classifier passes
-// (integrity verified + persisted decision + resolved host ∈ trustedActivationHosts
-// + a verified signature OR marketplace-bootstrap during the transition). Scope is
+// (integrity verified + persisted decision + a signature verified against a
+// host-trusted key, whichever known registry served the package (cinatra#5565), OR
+// an unsigned package the classifier admits by its origin). Scope is
 // NEVER a trust factor. Without a trusted record the loader FAILS CLOSED — the
 // in-store sidecar is informational, never the root of trust. the runtime loader
 // ships the seam with a deny-all default; the installer flow injects the DB-backed
