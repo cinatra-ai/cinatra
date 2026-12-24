@@ -13,8 +13,7 @@
  * scan and tarball.
  *
  * These tests invoke walkPackageFiles directly and verify the file-set shape.
- * Full end-to-end tarball construction is covered by publish-vendor-guard.test.ts;
- * here we lock the invariant.
+ * They lock the invariant.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as path from "node:path";
