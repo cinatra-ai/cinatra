@@ -3,7 +3,7 @@
  *
  * The epic's rule in one line: **every route under `/configuration` requires the
  * platform-admin session.** This file is the enumerated fixture that holds it —
- * all 37 page routes and all 6 route-handler methods, named one by one.
+ * all 36 page routes and all 6 route-handler methods, named one by one.
  *
  * Two properties are asserted together, and the pairing is the point:
  *
@@ -70,8 +70,8 @@ type RouteEntry = {
 };
 
 /**
- * All 37 page routes, keyed by their path under `src/app/configuration`.
- * The 12 entries cinatra#2700 changed are marked SWEPT.
+ * All 36 page routes, keyed by their path under `src/app/configuration`.
+ * The entries cinatra#2700 changed are marked SWEPT.
  */
 const PAGE_ROUTES: Record<string, RouteEntry> = {
   "page.tsx": { gateFile: "src/app/configuration/page.tsx", gate: "requireAdminSession" },
@@ -93,12 +93,8 @@ const PAGE_ROUTES: Record<string, RouteEntry> = {
     gateFile: "src/app/configuration/agents/approvals/[id]/page.tsx",
     gate: "requireAdminSession",
   },
-  // SWEPT ×5 — the redirect shims had no gate of their own.
+  // SWEPT ×4 — the redirect shims had no gate of their own.
   "apps/page.tsx": { gateFile: "src/app/configuration/apps/page.tsx", gate: "requireAdminSession" },
-  "apps/apollo/page.tsx": {
-    gateFile: "src/app/configuration/apps/apollo/page.tsx",
-    gate: "requireAdminSession",
-  },
   "apps/gmail/page.tsx": {
     gateFile: "src/app/configuration/apps/gmail/page.tsx",
     gate: "requireAdminSession",
@@ -338,8 +334,8 @@ describe("cinatra#2700 — the /configuration route table is complete", () => {
     expect(discovered.handlers.sort()).toEqual(Object.keys(ROUTE_HANDLERS).sort());
   });
 
-  it("covers the 37 page routes and the 6 handler methods the epic enumerates", () => {
-    expect(Object.keys(PAGE_ROUTES)).toHaveLength(37);
+  it("covers the 36 page routes and the 6 handler methods of the table", () => {
+    expect(Object.keys(PAGE_ROUTES)).toHaveLength(36);
     const methodCount = Object.values(ROUTE_HANDLERS).reduce(
       (total, handler) => total + handler.methods.length,
       0,

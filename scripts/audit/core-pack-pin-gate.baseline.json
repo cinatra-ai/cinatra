@@ -171,10 +171,6 @@
     "packages/agents/src/__tests__/build-agent-template-seed.test.ts": {
       "@cinatra-ai/wordpress-agent": 2
     },
-    "packages/agents/src/__tests__/campaign-test-send-plan-4150.test.ts": {
-      "@cinatra-ai/email-artifacts": 2,
-      "@cinatra-ai/email-test-delivery-agent": 3
-    },
     "packages/agents/src/__tests__/chat-origin-recommendation-hold.test.ts": {
       "@cinatra-ai/blog-draft-writer-agent": 1
     },
@@ -213,12 +209,6 @@
     "packages/agents/src/__tests__/default-road-terminal-seam.test.ts": {
       "@cinatra-ai/markdown-artifact": 1
     },
-    "packages/agents/src/__tests__/drafts-persist-primitive.test.ts": {
-      "@cinatra-ai/email-artifacts": 2,
-      "@cinatra-ai/email-drafting-agent": 2,
-      "@cinatra-ai/email-follow-up-agent": 2,
-      "@cinatra-ai/web-research-agent": 2
-    },
     "packages/agents/src/__tests__/drafts-review-gate-resolution.test.ts": {
       "@cinatra-ai/email-drafting-agent": 1,
       "@cinatra-ai/email-follow-up-agent": 1
@@ -233,10 +223,6 @@
     "packages/agents/src/__tests__/email-recipient-selection-list-only.test.ts": {
       "@cinatra-ai/email-outreach-agent": 1,
       "@cinatra-ai/email-recipient-selection-agent": 2
-    },
-    "packages/agents/src/__tests__/email-test-delivery-run-send-primitive.test.ts": {
-      "@cinatra-ai/email-artifacts": 3,
-      "@cinatra-ai/email-test-delivery-agent": 3
     },
     "packages/agents/src/__tests__/enabler-0-16-undeclared-type-saves.test.ts": {
       "@cinatra-ai/blog-idea-artifact": 2,
@@ -787,13 +773,6 @@
       "@cinatra-ai/slide-deck-artifact": 1,
       "@cinatra-ai/web-research-agent": 1,
       "@cinatra-ai/web-research-skill": 1
-    },
-    "packages/agents/src/__tests__/test-delivery-resume-idempotency.integration.test.ts": {
-      "@cinatra-ai/email-test-delivery-agent": 1
-    },
-    "packages/agents/src/__tests__/test-delivery-send-authz-relocation.integration.test.ts": {
-      "@cinatra-ai/email-artifacts": 1,
-      "@cinatra-ai/email-test-delivery-agent": 1
     },
     "packages/agents/src/__tests__/trigger-infer-side-effects.test.ts": {
       "@cinatra-ai/email-outreach-agent": 2
@@ -2436,51 +2415,6 @@
     },
     "src/lib/dev-instance-provisioning/__tests__/dev-instance-provisioning.integration.test.ts": {
       "@cinatra-ai/nango-connector": 2
-    },
-    "src/lib/generated/__tests__/guarded-optional-loaders.test.ts": {
-      "@cinatra-ai/anthropic-connector": 1,
-      "@cinatra-ai/apify-connector": 1,
-      "@cinatra-ai/apollo-connector": 3,
-      "@cinatra-ai/audio-artifact": 2,
-      "@cinatra-ai/binary-artifact": 2,
-      "@cinatra-ai/blog-connector": 1,
-      "@cinatra-ai/cms-snapshot-artifact": 2,
-      "@cinatra-ai/crm-connector": 3,
-      "@cinatra-ai/dashboard-artifact": 1,
-      "@cinatra-ai/document-artifact": 2,
-      "@cinatra-ai/drupal-assistant-connector": 1,
-      "@cinatra-ai/drupal-mcp-connector": 2,
-      "@cinatra-ai/email-artifacts": 2,
-      "@cinatra-ai/email-connector": 1,
-      "@cinatra-ai/gemini-connector": 1,
-      "@cinatra-ai/github-connector": 1,
-      "@cinatra-ai/gmail-connector": 1,
-      "@cinatra-ai/google-appointment-schedules-connector": 1,
-      "@cinatra-ai/google-calendar-connector": 1,
-      "@cinatra-ai/image-artifact": 3,
-      "@cinatra-ai/json-artifact": 3,
-      "@cinatra-ai/linkedin-connector": 1,
-      "@cinatra-ai/markdown-artifact": 3,
-      "@cinatra-ai/mcp-server-connector": 1,
-      "@cinatra-ai/media-feeds-connector": 1,
-      "@cinatra-ai/nango-connector": 1,
-      "@cinatra-ai/openai-connector": 1,
-      "@cinatra-ai/pdf-artifact": 3,
-      "@cinatra-ai/plane-connector": 2,
-      "@cinatra-ai/podcast-artifacts": 3,
-      "@cinatra-ai/resend-connector": 1,
-      "@cinatra-ai/screenshot-artifact": 2,
-      "@cinatra-ai/slide-deck-artifact": 2,
-      "@cinatra-ai/social-media-connector": 1,
-      "@cinatra-ai/tailscale-connector": 1,
-      "@cinatra-ai/text-artifact": 2,
-      "@cinatra-ai/twenty-connector": 2,
-      "@cinatra-ai/video-artifact": 2,
-      "@cinatra-ai/website-artifacts": 2,
-      "@cinatra-ai/wordpress-assistant-connector": 1,
-      "@cinatra-ai/wordpress-mcp-connector": 2,
-      "@cinatra-ai/youtube-connector": 1,
-      "@cinatra-ai/zip-artifact": 2
     },
     "src/lib/lifecycle/__tests__/enabler-0-15-suggestion-projector-by-kind.test.ts": {
       "@cinatra-ai/blog-image-artifact": 2,

@@ -49,14 +49,8 @@ import {
 } from "../store";
 import { startKeyFlow, startKeyInputRefusal } from "../run-start-creation-preflight";
 import { resumeMessageFromInput } from "./resume-message";
-// Run-scoped test-delivery send + parse primitives (#1625): the two handlers
-// live in ./test-delivery-handlers (extracted to keep this primitive hub under
-// the file-size ratchet). The send PORT, ledger store, and port types are
-// imported by that module, not here.
-import { handleEmailTestDeliveryRunSend, handleEmailTestDeliveryParseAction, handleCampaignTestSendPlan } from "./test-delivery-handlers";
 // The `agent_run` create → decide → dispatch sequence (chat-hitl S9b).
 import { createAgentRunForLaunchFrame } from "../actions";
-import { handleEmailOutreachInitialDraftsUpdate } from "./drafts-persist-handler";
 import { handleEmailOutreachRecipientsUpdate } from "./recipients-persist-handler";
 import { enqueueBackgroundJob } from "@/lib/background-jobs";
 import { enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
@@ -102,7 +96,7 @@ import { AGENT_TEMPLATE_TYPE_ID } from "../agent-builder-ids";
 // surface). Used by agent_run to tag the new agent_runs row's projectId
 // at insert time. Project-context propagation re-establishes the frame in the run-worker
 // entry for every artifact/object write.
-import { markUsesPublishReleaseItself, mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { starterRunCeiling, oboCeilingStartFailure } from "../agent-run-serde";
 import {
   validateOasAgentJson,
@@ -5724,20 +5718,6 @@ export function createAgentBuilderPrimitiveHandlers(): Record<
       handleAgentRunHitlPromptsList(req as Parameters<typeof handleAgentRunHitlPromptsList>[0]),
     agent_run_hitl_prompts_exclude: (req) =>
       handleAgentRunHitlPromptsExclude(req as Parameters<typeof handleAgentRunHitlPromptsExclude>[0]),
-    // run-scoped test-delivery send + parse primitives (#1625) — run,
-    // declaring package, campaign, and submission id all context-derived.
-    // cinatra#5196: it uses up its release itself, after its own replay and checks, just before it sends.
-    email_test_delivery_run_send: markUsesPublishReleaseItself((req: unknown) =>
-      handleEmailTestDeliveryRunSend(req as Parameters<typeof handleEmailTestDeliveryRunSend>[0])),
-    email_test_delivery_parse_action: (req) =>
-      handleEmailTestDeliveryParseAction(req as Parameters<typeof handleEmailTestDeliveryParseAction>[0]),
-    // cinatra#4150: the pinned plan of a test send (what its publish card shows and its send mails).
-    campaign_test_send_plan: (req) => handleCampaignTestSendPlan(req as Parameters<typeof handleCampaignTestSendPlan>[0]),
-    // run-scoped drafts-review PERSIST primitive (#1959) — run, declaring
-    // package, and actor context-derived; writes the reviewed per-recipient
-    // edits onto the run's own draft-bundle object (the drafts _list read's row).
-    email_outreach_initial_drafts_update: (req) =>
-      handleEmailOutreachInitialDraftsUpdate(req as Parameters<typeof handleEmailOutreachInitialDraftsUpdate>[0]),
     // run-scoped campaign-recipients-review PERSIST primitive (#1960) — run,
     // declaring package, and actor context-derived; persists the operator's
     // reviewed (kept) recipient set onto the run's own recipients bundle object.
