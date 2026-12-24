@@ -53,6 +53,9 @@
 // composited over the surface; the chrome uses it for the panel edge only.
 // `--cinatra-widget-ring-halo-header` is the ring at 30% over the header
 // ground: the halo of the header close, which sits on the header.
+// `--cinatra-widget-hover-header` is the header ground mixed with 5% of the
+// foreground in oklch (MUTED_HOVER_MIX): the hover of the header close, since
+// the ghost hover ground equals the header ground in the stock packs.
 //
 // THE LAUNCHER EDGE. The launcher is the outline Button, which draws its
 // border over the background. From format 2 on, `--cinatra-widget-launcher-
@@ -67,7 +70,7 @@
 import type { Mode } from "@cinatra-ai/sdk-ui/use-mode";
 
 import { compositeOver, parseCssColor, type Rgba } from "@/lib/color-contrast";
-import { toHex } from "@/lib/theme/oklch";
+import { oklchToSrgb, srgbToOklch, toHex } from "@/lib/theme/oklch";
 import { packOfOperatorTheme, type OperatorThemeSet } from "@/lib/theme/operator-theme";
 import { packValues, resolveTokenValue } from "@/lib/theme/theme-pack-values";
 
@@ -110,6 +113,15 @@ export const RING_HALO_ALPHA = 0.3;
  */
 export const EDGE_ALPHA = 0.05;
 
+/**
+ * The share of foreground in the hover of a control on a muted ground: the
+ * stock secondary Button hovers to `color-mix(in oklch, var(--secondary),
+ * var(--foreground) 5%)`. The header close sits on the muted header, where
+ * the ghost hover (the accent token, equal to muted in the stock packs) would
+ * not show.
+ */
+export const MUTED_HOVER_MIX = 0.05;
+
 /** The ground a role is composited over when its token is translucent. */
 type Ground = "page" | "surface" | "header";
 
@@ -123,6 +135,11 @@ type Role = {
   readonly alpha?: number;
   /** The ground from format 2 on, when it differs from `ground` (format 1 keeps its bytes). */
   readonly ground2?: Ground;
+  /**
+   * When set, the opaque token is mixed with this share of the opaque
+   * foreground in oklch, as `color-mix(in oklch, token, foreground N%)`.
+   */
+  readonly mixForeground?: number;
 };
 
 /**
@@ -152,6 +169,13 @@ export const WIDGET_THEME_ROLES: readonly Role[] = [
     since: 2,
     alpha: RING_HALO_ALPHA,
   },
+  {
+    property: "--cinatra-widget-hover-header",
+    token: "--muted",
+    ground: "surface",
+    since: 2,
+    mixForeground: MUTED_HOVER_MIX,
+  },
 ];
 
 /** The roles that one format version writes, in the order of WIDGET_THEME_ROLES. */
@@ -165,6 +189,27 @@ const BLACK: Rgba = { r: 0, g: 0, b: 0, a: 1 };
 function colourOf(values: Readonly<Record<string, string>>, token: string): Rgba | null {
   const resolved = resolveTokenValue(values, token);
   return resolved === null ? null : parseCssColor(resolved);
+}
+
+/**
+ * `color-mix(in oklch, a, b t)` of two opaque colours: lightness, chroma and
+ * hue are interpolated, the hue along the shorter arc. A grey has no hue, so
+ * it takes the hue of the other colour, as CSS treats a powerless hue.
+ */
+function mixOklch(a: Rgba, b: Rgba, t: number): Rgba {
+  const from = srgbToOklch(a);
+  const to = srgbToOklch(b);
+  const grey = 1e-4;
+  const h1 = from.c < grey ? to.h : from.h;
+  const h2 = to.c < grey ? h1 : to.h;
+  let delta = h2 - h1;
+  if (delta > 180) delta -= 360;
+  if (delta < -180) delta += 360;
+  return oklchToSrgb({
+    l: from.l + (to.l - from.l) * t,
+    c: from.c + (to.c - from.c) * t,
+    h: (((h1 + delta * t) % 360) + 360) % 360,
+  });
 }
 
 function opaque(colour: Rgba, ground: Rgba): Rgba {
@@ -202,7 +247,11 @@ export function widgetThemeValues(
     if (token === null) continue;
     const colour = role.alpha === undefined ? token : { ...token, a: token.a * role.alpha };
     const ground = format >= 2 && role.ground2 !== undefined ? role.ground2 : role.ground;
-    out.push([role.property, toHex(opaque(colour, grounds[ground]))]);
+    const flat = opaque(colour, grounds[ground]);
+    const share = role.mixForeground;
+    const ink = share === undefined ? null : read("--foreground");
+    const value = share === undefined || ink === null ? flat : mixOklch(flat, opaque(ink, surface), share);
+    out.push([role.property, toHex(value)]);
   }
   return out;
 }

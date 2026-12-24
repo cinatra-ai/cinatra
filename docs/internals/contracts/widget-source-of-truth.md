@@ -180,6 +180,7 @@ fallback button and notice) takes them from the theme of the instance.
   | `--cinatra-widget-ring-halo` | the ring at 30%, composited over the surface: the 3px focus halo | `#c7d1d9` / `#3b454d` |
   | `--cinatra-widget-edge` | the foreground at 5%, composited over the surface: the panel edge only | `#f3f3f3` / `#222222` |
   | `--cinatra-widget-ring-halo-header` | the ring at 30%, composited over the header ground: the halo of the header close | `#c0cad2` / `#464f58` |
+  | `--cinatra-widget-hover-header` | the header ground mixed with 5% foreground in oklch (the stock secondary hover): the hover of the header close, whose ghost hover would equal the header | `#e7e7e7` / `#2f2f2f` |
 
   The ring and the halos give the chrome the focus style of Input and Button
   (`focus-visible:border-ring focus-visible:ring-3
