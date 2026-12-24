@@ -66,7 +66,7 @@ export interface MarketplaceCardData {
    * icon chain, aligned with `/connectors` (cinatra#1325): resolving the card
    * from the extension's own logo makes a connector card render the identical
    * connector identity `/connectors` resolves for the same package — instead
-   * of degrading to the generic kind emblem. Same source `/connectors` reads
+   * of degrading to the first letter of the name. Same source `/connectors` reads
    * (`STATIC_EXTENSION_MANIFEST[pkg].logo`), injected by the browse loader.
    */
   manifestLogoUrl: string | null;
@@ -88,7 +88,7 @@ export interface MarketplaceCardData {
   iconUrl: string | null;
   /**
    * Sanitized hosted URL for the vendor brand logo, or null. FOURTH tier of
-   * the card icon chain (before the kind emblem).
+   * the card icon chain (before the first letter of the name).
    */
   vendorLogoUrl: string | null;
   /**
@@ -600,20 +600,21 @@ export interface CardIconChain {
   /**
    * The terminal NODE tier, rendered after every `imageSrcs` candidate is
    * absent or fails to load: the host client-icon-map brand mark
-   * (`"client-icon"`) or the generic kind emblem (`"kind-emblem"`). A React
+   * (`"client-icon"`) or the first letter of the name (`"first-letter"`,
+   * cinatra#4517, design `specs/app-extensions.html` §I.2). A React
    * node always renders, so it is the guaranteed tail of the chain — never a
    * blank tile (issue AC#4).
    */
-  emblem: "client-icon" | "kind-emblem";
+  emblem: "client-icon" | "first-letter";
 }
 
 /**
  * Resolve the card-icon fallback chain in the explicit order the design spec
  * (§IV) + `/connectors` share — cinatra#1325:
  *
- *   manifest.logo → client icon map → catalog icon_url → vendor logo → kind emblem
+ *   manifest.logo → client icon map → catalog icon_url → vendor logo → first letter
  *
- * A React SVG node (the client-icon-map brand mark, the kind emblem) ALWAYS
+ * A React node (the client-icon-map brand mark, the first letter) ALWAYS
  * renders — it can never fail to load — so the FIRST node tier reached
  * terminates the chain. That is why, when the slug HAS a client-icon
  * (`hasClientIcon`), the catalog-icon + vendor-logo `<img>` tiers are dropped:
@@ -623,7 +624,7 @@ export interface CardIconChain {
  *   - hasClientIcon:  [manifest.logo?] then terminal client-icon
  *       (manifest.logo shows if present + decodes; on load-failure or absence
  *        it degrades to the client-icon brand mark — order tiers 1 → 2).
- *   - else:           [manifest.logo?, catalog?, vendor?] then terminal kind-emblem
+ *   - else:           [manifest.logo?, catalog?, vendor?] then terminal first letter
  *       (the legacy chain, now with manifest.logo prepended — tiers 1,3,4 → 5).
  *
  * PURE + React-free (the client-safe model): `hasClientIcon` is supplied by the
@@ -646,7 +647,7 @@ export function resolveCardIconChain(
   // vendor logo can be the SAME URL (or equal manifest.logo). The render keys
   // each `<img>` by its src, so a repeated src → same key + same src → React
   // reuses the node on advance and the `onError` never re-fires — the chain
-  // would STALL on a shared dead URL and never reach the kind emblem (AC#4). A
+  // would STALL on a shared dead URL and never reach the first letter (AC#4). A
   // deduplicated chain guarantees every advance is a genuinely new `<img>`.
   const seen = new Set<string>();
   const imageSrcs: string[] = [];
@@ -660,7 +661,7 @@ export function resolveCardIconChain(
       imageSrcs.push(src);
     }
   }
-  return { imageSrcs, emblem: "kind-emblem" };
+  return { imageSrcs, emblem: "first-letter" };
 }
 
 /**

@@ -293,7 +293,7 @@ export function ExtensionCardListingBanner({
    * Fully-resolved icon-tile content (cinatra#1325). When provided it renders
    * inside the 46×46 tile INSTEAD of the `iconUrl ? <img> : emblem` block — the
    * caller owns the whole fallback chain (the marketplace card threads its
-   * `manifest.logo → client-icon-map → catalog → vendor → kind-emblem` resolver
+   * `manifest.logo → client-icon-map → catalog → vendor → first letter` resolver
    * through here via `<MarketplaceCardIcon>`). Every other caller omits it and
    * keeps the single-`iconUrl` path, byte-identical.
    */
@@ -396,7 +396,7 @@ export function ExtensionCardListingBanner({
       >
         {iconRender != null ? (
           // Caller-owned full icon chain (cinatra#1325: the marketplace card's
-          // manifest.logo → client-icon-map → catalog → vendor → kind-emblem
+          // manifest.logo → client-icon-map → catalog → vendor → first-letter
           // resolver). The tile styling is unchanged; only the resolution moves
           // to the caller.
           iconRender

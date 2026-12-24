@@ -11,6 +11,7 @@ import {
   resolveCardIconChain,
   safeManifestLogoSrc,
 } from "@cinatra-ai/extensions/screens/marketplace-card-model";
+import { firstLetterOf } from "@cinatra-ai/sdk-ui/lib/user-avatar";
 import { connectorBrandIcon } from "@/components/connector-brand-icons";
 
 /**
@@ -24,7 +25,7 @@ import { connectorBrandIcon } from "@/components/connector-brand-icons";
  * cinatra#1325: the tile now walks an ORDERED chain of image srcs (`srcs`) —
  * `manifest.logo` → catalog `icon_url` → vendor logo — advancing to the next on
  * each load failure, and only then rendering the terminal `emblem` node (the
- * client-icon-map brand mark or the kind emblem). The single-`src` form is
+ * client-icon-map brand mark or the first letter of the name). The single-`src` form is
  * kept for the existing installed-extension / §V callers (byte-identical).
  */
 export function ExtensionCardIconImage({
@@ -96,10 +97,33 @@ export function ExtensionCardIconImage({
 }
 
 /**
+ * The tile of an extension that declares no logo (cinatra#4517, design
+ * `specs/app-extensions.html` §I.2): the first letter of its name as a capital
+ * letter, for every kind. A name without a letter draws its first character, and
+ * an empty name a question mark, so the tile is never blank.
+ *
+ * The colour is the tile's (the one a kind glyph took). The type is that of the
+ * avatar tile, scaled to 46px: the classes hold the default theme, and one rule of
+ * the retro stylesheet holds the retro type. It is decoration: the name stands
+ * beside the tile.
+ */
+export function ExtensionCardLetter({ name }: { name: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-slot="extension-card-letter"
+      className="font-sans text-xl leading-none font-semibold"
+    >
+      {firstLetterOf(name) || Array.from(name.trim())[0] || "?"}
+    </span>
+  );
+}
+
+/**
  * Resolve + render the marketplace extension card's icon (cinatra#1325), in the
  * explicit order `/connectors` shares:
  *
- *   manifest.logo → client icon map → catalog icon_url → vendor logo → kind emblem
+ *   manifest.logo → client icon map → catalog icon_url → vendor logo → first letter
  *
  * The pure `resolveCardIconChain` (client-safe model) owns the ORDER; this
  * client component owns the two NODE tiers, which cannot live in the model:
@@ -107,29 +131,29 @@ export function ExtensionCardIconImage({
  *     `connectorBrandIcon` leaf (the SAME map `/connectors` reads), gated to
  *     `kind === "connector"` so a non-connector package that happens to share a
  *     slug basename can never borrow a brand mark (codex round-0);
- *   - the generic kind emblem — supplied by the caller as `kindEmblem`.
+ *   - the first letter of the extension's name (`ExtensionCardLetter`,
+ *     cinatra#4517): a card without a logo, of any kind.
  *
  * A connector with a mapped brand mark drops the catalog/vendor `<img>` tiers
  * (the brand node always renders and sits above them in the order), so the card
- * resolves the identical connector identity `/connectors` does — never the
- * generic kind emblem.
+ * resolves the identical connector identity `/connectors` does — never
+ * the letter.
  */
 export function MarketplaceCardIcon({
   card,
-  kindEmblem,
 }: {
   card: Pick<
     MarketplaceCardData,
-    "manifestLogoUrl" | "iconUrl" | "vendorLogoUrl" | "iconSlug" | "kindSlug"
+    "displayName" | "manifestLogoUrl" | "iconUrl" | "vendorLogoUrl" | "iconSlug" | "kindSlug"
   >;
-  kindEmblem: React.ReactNode;
 }) {
   const brand =
     card.kindSlug === "connector" && card.iconSlug
       ? connectorBrandIcon(card.iconSlug)
       : null;
   const chain = resolveCardIconChain(card, { hasClientIcon: brand !== null });
-  const emblem = chain.emblem === "client-icon" ? brand : kindEmblem;
+  const emblem =
+    chain.emblem === "client-icon" ? brand : <ExtensionCardLetter name={card.displayName} />;
   return (
     <ExtensionCardIconImage
       srcs={chain.imageSrcs}

@@ -931,7 +931,7 @@ describe("resolveCardIconChain — the explicit fallback order (cinatra#1325)", 
       "https://a.example/catalog.png",
       "https://a.example/vendor.png",
     ]);
-    expect(chain.emblem).toBe("kind-emblem");
+    expect(chain.emblem).toBe("first-letter");
   });
 
   // TIER 2: client icon map — BEATS catalog icon_url + vendor logo.
@@ -958,7 +958,7 @@ describe("resolveCardIconChain — the explicit fallback order (cinatra#1325)", 
   });
 
   // TIER 3/4: catalog icon → vendor logo (legacy chain), guarded to http(s).
-  it("falls to catalog icon then vendor logo, http(s)-guarded, then the kind emblem", () => {
+  it("falls to catalog icon then vendor logo, http(s)-guarded, then the first letter", () => {
     const chain = resolveCardIconChain(
       card({
         manifestLogoUrl: null,
@@ -968,17 +968,17 @@ describe("resolveCardIconChain — the explicit fallback order (cinatra#1325)", 
       { hasClientIcon: false },
     );
     expect(chain.imageSrcs).toEqual(["https://a.example/catalog.png"]); // non-http(s) vendor dropped
-    expect(chain.emblem).toBe("kind-emblem");
+    expect(chain.emblem).toBe("first-letter");
   });
 
-  // TIER 5: kind emblem — the guaranteed tail when nothing else resolves.
-  it("degrades to the kind emblem with no img candidates when every URL tier is empty (AC#4)", () => {
+  // TIER 5: the first letter of the name (cinatra#4517) — the guaranteed tail when nothing else resolves.
+  it("degrades to the first letter with no img candidates when every URL tier is empty (AC#4)", () => {
     const chain = resolveCardIconChain(
       card({ manifestLogoUrl: null, iconUrl: null, vendorLogoUrl: null }),
       { hasClientIcon: false },
     );
     expect(chain.imageSrcs).toEqual([]);
-    expect(chain.emblem).toBe("kind-emblem");
+    expect(chain.emblem).toBe("first-letter");
   });
 
   it("re-guards manifest.logo inside the resolver (a fixture-supplied bad value is dropped)", () => {
@@ -993,7 +993,7 @@ describe("resolveCardIconChain — the explicit fallback order (cinatra#1325)", 
     // catalog icon_url === vendor_logo_url (a common storefront shape): a naive
     // chain would be [X, X] and the second onError could never fire (same key +
     // src → node reused), stalling on a dead image. The chain must be [X] so the
-    // single failure advances straight to the kind emblem.
+    // single failure advances straight to the first letter.
     const chain = resolveCardIconChain(
       card({
         manifestLogoUrl: null,
@@ -1003,7 +1003,7 @@ describe("resolveCardIconChain — the explicit fallback order (cinatra#1325)", 
       { hasClientIcon: false },
     );
     expect(chain.imageSrcs).toEqual(["https://a.example/same.png"]);
-    expect(chain.emblem).toBe("kind-emblem");
+    expect(chain.emblem).toBe("first-letter");
   });
 });
 

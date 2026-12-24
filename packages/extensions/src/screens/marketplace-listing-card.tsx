@@ -334,12 +334,7 @@ export function MarketplaceListingCardInstallFace({
           name={card.displayName}
           accentColor={accentColor}
           emblem={extensionKindEmblem(card.kindSlug)}
-          iconRender={
-            <MarketplaceCardIcon
-              card={card}
-              kindEmblem={extensionKindEmblem(card.kindSlug)}
-            />
-          }
+          iconRender={<MarketplaceCardIcon card={card} />}
           byline={<PublisherLine card={card} />}
           nameTrailingReserve={CLOSE_CONTROL_NAME_RESERVE_PX}
         />
@@ -415,16 +410,11 @@ export function MarketplaceListingCard({
         emblem={extensionKindEmblem(card.kindSlug)}
         // cinatra#1325: the card icon resolves the SAME chain `/connectors`
         // uses — manifest.logo (cinatra.logo) → client icon map → catalog
-        // icon_url → vendor logo → kind emblem — so a connector card shows the
-        // connector's real logo, not the generic kind emblem. The order lives
+        // icon_url → vendor logo → first letter of the name (cinatra#4517) — so a
+        // connector card shows the connector's real logo. The order lives
         // in the pure `resolveCardIconChain`; the node tiers resolve in the
         // client `MarketplaceCardIcon`.
-        iconRender={
-          <MarketplaceCardIcon
-            card={card}
-            kindEmblem={extensionKindEmblem(card.kindSlug)}
-          />
-        }
+        iconRender={<MarketplaceCardIcon card={card} />}
         byline={<PublisherLine card={card} />}
       />
       <div className="flex flex-1 flex-col px-[14px] py-3">
