@@ -82,6 +82,17 @@ describe("the stock form of the toolbar", () => {
     expect(getByRole("toolbar", { name: "Mine" }).getAttribute("data-level")).toBe("3");
   });
 
+  it("the bar and each child bar have the 2xl radius of the components drawing", () => {
+    // The components drawing gives the toolbar "2xl radius" (18px in the
+    // default pack). rounded-2xl is the stock class of that radius.
+    const { getByRole } = bar();
+    for (const name of ["Library", "Drafts", "Mine"]) {
+      const el = getByRole("toolbar", { name });
+      expect(tokens(el), name).toContain("rounded-2xl");
+      expect(tokens(el), name).not.toContain("rounded-lg");
+    }
+  });
+
   it("a child bar sits below its parent, one step in for each level", () => {
     const { getByRole } = bar();
     expect(tokens(getByRole("toolbar", { name: "Drafts" }))).toEqual(expect.arrayContaining(["mt-1.5", "ml-5"]));
@@ -159,7 +170,7 @@ describe("the retro form of the toolbar", () => {
   it("the bar is the toolbar ground with no border, 48px high, 7px inside", () => {
     expect(retroRemap("toolbar", "bg-background")).toBe("background-color: var(--toolbar);");
     expect(retroRemap("toolbar", "border")).toBe("border-width: 0;");
-    expect(retroRemap("toolbar", "rounded-lg")).toBe("border-radius: var(--radius-chip);");
+    expect(retroRemap("toolbar", "rounded-2xl")).toBe("border-radius: var(--radius-chip);");
     expect(retroRemap("toolbar", "min-h-10")).toBe("min-height: calc(var(--spacing) * 12);");
     expect(retroRemap("toolbar", "p-1")).toBe("padding: 7px;");
   });
@@ -173,6 +184,7 @@ describe("the retro form of the toolbar", () => {
     expect(retroRemapOn(level(3), "min-h-9")).toBe("min-height: calc(var(--spacing) * 10);");
     expect(retroRemapOn(level(3), "p-1")).toBe("padding: 5px;");
     expect(retroRemap("toolbar-child", "border")).toBe("border-width: 0;");
+    expect(retroRemap("toolbar-child", "rounded-2xl")).toBe("border-radius: var(--radius-chip);");
   });
 
   it("a control is 34px high (30px in a child bar), 7px round, 12.5px on the line height of the face", () => {

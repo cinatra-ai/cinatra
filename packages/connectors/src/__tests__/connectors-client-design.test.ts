@@ -129,6 +129,18 @@ const BADGE_SRC = readFileSync(
   "utf8",
 );
 
+describe("the connectors page head draws the page-header hairline", () => {
+  // The page header draws a hairline rule below it. The connectors page
+  // keeps the default divider, so it does not pass divider={false}.
+  const PAGES = readFileSync(join(__dirname, "..", "pages.tsx"), "utf8");
+  it("does not opt the connectors page head out of its divider", () => {
+    const head = PAGES.match(/<PageHeader\b[\s\S]*?\/>/);
+    expect(head).not.toBeNull();
+    expect(head![0]).toContain('title="Connectors"');
+    expect(head![0]).not.toMatch(/divider=\{false\}/);
+  });
+});
+
 describe("ConnectorsClient design-system contract", () => {
   it("is a client component", () => {
     expect(SRC.startsWith('"use client"')).toBe(true);
@@ -145,8 +157,14 @@ describe("ConnectorsClient design-system contract", () => {
       expect(openTag![0]).not.toMatch(/variant\s*=\s*"outline"/);
     });
 
-    it("composes a single outer hairline border with 7px radius and no gaps", () => {
-      expect(SRC).toContain("rounded-[7px]");
+    it("composes a single outer hairline border and no gaps; the radius is the 2xl radius in the default pack, 7px in retro", () => {
+      // The default-theme toolbar draws the filter group with the 2xl
+      // radius (18px). The retro pack rule sets --connector-filter-radius
+      // to its 7px.
+      expect(SRC).toContain("rounded-[var(--connector-filter-radius,var(--radius-2xl))]");
+      expect(SRC).not.toContain("rounded-[7px]");
+      const retro = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8");
+      expect(retro).toMatch(/\[data-theme="retro"\] \{\s*--connector-filter-radius: 7px;\s*\}/);
       expect(SRC).toContain("border border-line");
       // hairline dividers between segments (every item after the first)
       expect(SRC).toContain("[&>*:not(:first-child)]:border-l");

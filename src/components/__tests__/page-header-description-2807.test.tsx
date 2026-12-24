@@ -9,6 +9,8 @@
 // shortening its own string.
 
 import * as React from "react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
@@ -23,7 +25,7 @@ const LONG =
   "Project in Northwind Analytics — the dashboards, assistants, agents, artifacts and skills that live in this project.";
 
 function descriptionClasses(html: string): string {
-  const match = html.match(/<p class="([^"]*text-muted-foreground[^"]*)">Project in/);
+  const match = html.match(/<p data-slot="page-description" class="([^"]*)">Project in/);
   if (!match) throw new Error(`no description paragraph in: ${html}`);
   return match[1];
 }
@@ -52,5 +54,31 @@ describe("PageHeader description (#2807 — the drawing's one-line description)"
     expect(withDesc).toContain("Project in Northwind Analytics");
     const without = renderToStaticMarkup(<PageHeader title="Q3 Outbound" />);
     expect(without).not.toContain("line-clamp-1");
+  });
+});
+
+// The page header of the default theme draws the description in the
+// foreground colour (the components drawing: "color: var(--foreground)"). The
+// retro pack keeps the muted description: retro.css holds that rule on the
+// `page-description` slot.
+describe("PageHeader description colour", () => {
+  it("draws the description in the foreground colour, on the page-description slot", () => {
+    const html = renderToStaticMarkup(<PageHeader title="Connectors" description={LONG} />);
+    const classes = descriptionClasses(html).split(/\s+/);
+    expect(classes).toContain("text-foreground");
+    expect(classes).not.toContain("text-muted-foreground");
+  });
+
+  it("keeps the muted description in the retro pack", () => {
+    const retro = readFileSync(resolve(process.cwd(), "packages/design/src/retro.css"), "utf8");
+    expect(retro).toMatch(/\[data-theme="retro"\] \[data-slot="page-description"\] \{\s*color: var\(--muted-foreground\);\s*\}/);
+  });
+
+  it("the package PageHeader draws the same description", () => {
+    const sdk = readFileSync(resolve(process.cwd(), "packages/sdk-ui/src/page-header.tsx"), "utf8");
+    const p = sdk.match(/<p data-slot="page-description" className="([^"]+)">/);
+    expect(p).not.toBeNull();
+    expect(p![1].split(/\s+/)).toContain("text-foreground");
+    expect(p![1].split(/\s+/)).not.toContain("text-muted-foreground");
   });
 });
