@@ -517,7 +517,17 @@ export interface EvaluatePolicyInput {
   changesRequestedOccurred?: boolean;
   orgRule: OrgPolicyRule;
   manifest?: CompiledManifestLifecycle;
+  /** A person's standing REVIEW waiver that fits this work and holds for it
+   * (cinatra#6436), resolved by the caller. It has a manifest skip's reach and no
+   * more: the REVIEW checkpoint only, where the org is silent and the class is not
+   * external. */
+  waiver?: ReviewWaiverInForce;
   elevation?: RunElevation;
+}
+
+/** The waiver a caller found in force, by its id. */
+export interface ReviewWaiverInForce {
+  readonly waiverId: string;
 }
 
 /** The lattice verdict. `fired` is the single boolean every emitter branches on;
@@ -544,7 +554,7 @@ export interface PolicyDecision {
   /** A stable, human-readable reason for the run-timeline record. */
   reason: string;
   /** Which lattice layer produced the outcome (for observability). */
-  decidedBy: "org-bound" | "core-default" | "manifest" | "elevation" | "fail-closed";
+  decidedBy: "org-bound" | "core-default" | "manifest" | "waiver" | "elevation" | "fail-closed";
 }
 
 // ---------------------------------------------------------------------------
@@ -602,10 +612,11 @@ export function coreDefault(input: {
 // ---------------------------------------------------------------------------
 
 /**
- * Evaluate the four-layer lattice for one checkpoint. Total + deterministic.
+ * Evaluate the policy lattice for one checkpoint. Total + deterministic.
  *
  * Precedence: org bound (required/forbidden are absolute) → core default (silent
- * region) → manifest skip (silent, non-external only) → per-run elevation
+ * region) → manifest skip (silent, non-external only) → a person's review waiver
+ * (review only; silent, non-external only) → per-run elevation
  * (force-on only) → external-effect fail-closed for an indeterminate default.
  */
 export function evaluatePolicy(input: EvaluatePolicyInput): PolicyDecision {
@@ -617,6 +628,7 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyDecision {
     changesRequestedOccurred,
     orgRule,
     manifest,
+    waiver,
     elevation,
   } = input;
 
@@ -696,6 +708,15 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyDecision {
     outcome = "skip";
     decidedBy = "manifest";
     reason = `agent manifest requested ${checkpoint} skipped (org silent, non-external)`;
+  }
+
+  // Layer 3b — A PERSON'S REVIEW WAIVER (cinatra#6436), under the limits of a
+  // manifest skip. An org bound already returned above, so a required review is
+  // asked whatever was waived.
+  if (waiver && checkpoint === "review" && outcome === "fire" && !isExternalEffectClass(destinationClass)) {
+    outcome = "skip";
+    decidedBy = "waiver";
+    reason = `a person waived ${checkpoint} for the scope of this run (org silent, non-external)`;
   }
 
   // Layer 4 — PER-RUN ELEVATION (force-on only; strengthens, never weakens).
