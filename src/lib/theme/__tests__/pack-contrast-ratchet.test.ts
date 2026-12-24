@@ -43,7 +43,7 @@ const RATCHET: Record<ThemePack, Record<string, Record<Mode, number>>> = {
   // except two roles: the Steel ring reads higher than the shadcn one, and
   // the Steel primary is further from the status colours than the shadcn
   // primary (status-separation). The body text, status ink and status text
-  // values follow the design-system build v0.4.0 of the pack.
+  // values follow the 0.4.0 build of the pack.
   neutral: {
     text: { light: 16.42, dark: 14.47 },
     "muted-text": { light: 4.53, dark: 6.9 },
