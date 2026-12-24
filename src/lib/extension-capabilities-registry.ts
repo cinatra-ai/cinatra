@@ -448,8 +448,14 @@ export function __resetServingRecords(): void {
 // loaded: the package, its version, the canonical install row and the digest
 // of the verified bytes, plus a generation the host assigns. Only the loader
 // stamps one, from a trusted install anchor that carries an install id and a
-// digest, for a record whose bytes were verified against that anchor. A legacy,
-// dev or bundled load has no install id or digest, so it has no loaded identity.
+// digest, for a record whose bytes were verified against that anchor. A legacy
+// or dev load has no install id or digest, so it has no loaded identity.
+//
+// An extension that is part of the image (cinatra#6880) has one too, stamped by
+// the static bundle loader: its version and digest are the ones the image build
+// recorded over the sealed payload, its install id is the package's own live
+// bundled install row. It is marked as bundled, so an install that takes the
+// package over retires it (`retireBundledLoadedExtensionIdentities`).
 //
 // One identity is current per (package, version). Each stamp mints a new frozen
 // object and replaces the current one. The loader stamps PENDING: the stamp
@@ -480,6 +486,8 @@ type LoadedIdentityRegistry = {
   /** The newest stamp per (package, version); only this one may be promoted. */
   latest: Map<string, LoadedExtensionIdentity>;
   minted: WeakSet<LoadedExtensionIdentity>;
+  /** The minted identities of loads that are part of the image (cinatra#6880). */
+  bundled: WeakSet<LoadedExtensionIdentity>;
 };
 const loadedIdentityHolder = globalThis as unknown as {
   [LOADED_IDENTITIES_KEY]?: LoadedIdentityRegistry;
@@ -489,9 +497,11 @@ const loadedIdentities: LoadedIdentityRegistry = (loadedIdentityHolder[LOADED_ID
   current: new Map<string, LoadedExtensionIdentity>(),
   latest: new Map<string, LoadedExtensionIdentity>(),
   minted: new WeakSet<LoadedExtensionIdentity>(),
+  bundled: new WeakSet<LoadedExtensionIdentity>(),
 });
-// A registry from an older module copy on the same global has no `latest`.
+// A registry from an older module copy on the same global has no `latest` or `bundled`.
 loadedIdentities.latest ??= new Map<string, LoadedExtensionIdentity>();
+loadedIdentities.bundled ??= new WeakSet<LoadedExtensionIdentity>();
 
 function loadedIdentityKey(packageName: string, version: string): string {
   return `${packageName}\u0000${version}`;
@@ -507,6 +517,7 @@ function loadedIdentityFieldValid(value: unknown): value is string {
  * when a field is missing or malformed, so no identity exists without an
  * install id and a digest. With `pending`, the stamp retires the current
  * identity and its own is not current until `promoteLoadedExtensionIdentity`.
+ * `bundled` marks the identity of a load that is part of the image.
  */
 export function recordLoadedExtensionIdentity(
   input: {
@@ -515,7 +526,7 @@ export function recordLoadedExtensionIdentity(
     installId: unknown;
     digest: unknown;
   },
-  opts: { pending?: boolean } = {},
+  opts: { pending?: boolean; bundled?: boolean } = {},
 ): LoadedExtensionIdentity {
   const { packageName, version, installId, digest } = input;
   if (
@@ -534,6 +545,7 @@ export function recordLoadedExtensionIdentity(
     generation: ++loadedIdentities.next,
   });
   loadedIdentities.minted.add(identity);
+  if (opts.bundled) loadedIdentities.bundled.add(identity);
   const key = loadedIdentityKey(packageName, version);
   if (opts.pending) {
     retireLoadedExtensionIdentity(packageName, version);
@@ -597,6 +609,21 @@ export function retireLoadedExtensionIdentity(
   const key = loadedIdentityKey(packageName, version);
   for (const map of [loadedIdentities.current, loadedIdentities.latest]) {
     if (expected === undefined || map.get(key) === expected) map.delete(key);
+  }
+}
+
+/**
+ * Retire the identity of a package's image copy, at whatever version it has
+ * (cinatra#6880): an install of the package took over as its default version.
+ * The identities of installs, side-by-side versions included, stay as they are.
+ */
+export function retireBundledLoadedExtensionIdentities(packageName: string): void {
+  for (const map of [loadedIdentities.current, loadedIdentities.latest]) {
+    for (const identity of [...map.values()]) {
+      if (identity.packageName === packageName && loadedIdentities.bundled.has(identity)) {
+        retireLoadedExtensionIdentity(packageName, identity.version, identity);
+      }
+    }
   }
 }
 

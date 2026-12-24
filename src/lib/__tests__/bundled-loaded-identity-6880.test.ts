@@ -1,0 +1,322 @@
+/**
+ * The loaded identity of a connector that is part of the image (cinatra#6880).
+ *
+ * The static bundle loader stamps one from what the image build recorded (the
+ * version and the digest of the sealed payload) and the package's own live
+ * bundled install row, so an outward tool such a connector registers passes the
+ * loaded-identity step of the outward admission. Everything else stays refused:
+ * an identity the extension builds itself, a load the image recorded nothing
+ * for, and an identity that an install replaced or a teardown retired.
+ *
+ * These cases drive the REAL static bundle loader, the REAL shared activation
+ * driver, the REAL host context, registries, runtime server and boundary. The
+ * generated records, the install rows, the run store, the audit writer and the
+ * package store of the overriding install are test doubles.
+ */
+import "server-only";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const PACKAGE = "@acme/bundled-outreach";
+const OUTWARD = "bundled_outreach_send";
+const VERSION = "1.4.0";
+const DIGEST = "ab".repeat(64);
+const REASON = "outward_effect_requires_recorded_decision";
+
+const h = vi.hoisted(() => ({
+  rows: [] as Array<Record<string, unknown>>,
+  rowsFail: false,
+  register: null as null | ((ctx: never) => void),
+  bootstrap: null as null | (() => void),
+  consume: vi.fn(),
+  storeRecords: [] as unknown[],
+  drive: null as null | ((deps: Record<string, unknown>) => Promise<unknown[]>),
+}));
+
+vi.mock(import("@/lib/generated/extensions.server"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    STATIC_EXTENSION_RECORDS: [{
+      packageName: "@acme/bundled-outreach", version: "1.4.0", kind: "connector", serverEntry: "./register",
+      requestedHostPorts: ["mcp"], sdkAbiRange: null, envOverrides: null, resolution: "guardedOptional",
+    }] as never,
+    GENERATED_EXTENSION_SERVER_ENTRIES: {
+      "@acme/bundled-outreach": { load: async () => ({
+        register: (ctx: never) => h.register?.(ctx),
+        bootstrap: () => h.bootstrap?.(),
+      }) },
+    } as never,
+  };
+});
+vi.mock("@/lib/static-bundle-lifecycle", () => ({
+  ensureStaticBundleLifecycleAnchors: async () => ({}),
+  loadInstalledConnectorView: async () => undefined,
+}));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionById: async () => null,
+  readInstalledExtensionsByPackageName: async () => {
+    if (h.rowsFail) throw new Error("database unavailable");
+    return h.rows;
+  },
+  listInstalledExtensions: async () => [],
+}));
+vi.mock("@cinatra-ai/extensions", () => ({
+  readEffectiveStatusByPackageNames: async (names: string[]) => new Map(names.map((n) => [n, "active"])),
+  // The in-memory part of the real capability teardown that this subject needs.
+  fireExtensionCapabilityTeardown: async (packageName: string) => {
+    (await import("@/lib/extension-mcp-registry")).removeExtensionMcpToolsForPackage(packageName);
+    (await import("@/lib/extension-capabilities-registry")).invalidateProvidersForPackage(packageName);
+  },
+}));
+vi.mock("@cinatra-ai/agents", () => ({
+  withInstallLock: async (_p: string, fn: () => Promise<unknown>) => fn(),
+}));
+vi.mock("@cinatra-ai/agents/store", () => ({
+  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
+  RunStepToolPolicyRefusal: class extends Error {
+    constructor(readonly code: string) { super(code); }
+  },
+  consumeRunActionDecision: (...args: unknown[]) => h.consume(...args),
+}));
+
+// The overriding install: the real runtime loader over a fake package store and driver.
+vi.mock(import("@cinatra-ai/sdk-extensions"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  runRuntimePackageActivation: ((_root: string, deps: Record<string, unknown>) => h.drive!(deps)) as never,
+  recordDeclaresHostMigrations: (() => false) as never,
+}));
+vi.mock(import("@/lib/extension-store-io"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  discoverStoreRecordsV2: (async () => h.storeRecords) as never,
+}));
+vi.mock(import("@/lib/extension-signature"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  resolveSignatureVerdict: () => undefined,
+  signaturesRequired: () => false,
+}));
+vi.mock(import("@/lib/extension-trust"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  classifyExtensionTrust: (() => ({ trusted: true, tier: "trusted-bootstrap", reason: "ok" })) as never,
+}));
+vi.mock(import("@/lib/extension-migration-host"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  applyMigrationsForTrustedRecords: (async () => ({ applied: [], refused: [] })) as never,
+  applyMigrationUnionForTrustedRecords: (async () => ({ applied: [], refused: [] })) as never,
+}));
+
+import * as auditModule from "@/lib/authz/audit";
+import * as augmentModule from "@/lib/authz/inventory-augment";
+import * as mcpRegistry from "@/lib/extension-mcp-registry";
+import * as identities from "@/lib/extension-capabilities-registry";
+import { assertOutwardActionLoadedIdentity } from "@/lib/extension-host-context";
+import { dispatchPlannedExtensionMcpTool, wrapExtensionToolResult } from "@/lib/extension-edge-bound-serving";
+import { loadRuntimePackageExtensions } from "@/lib/runtime-package-loader";
+import { loadStaticBundleExtensions, reactivateBundledFallbackInProcess } from "@/lib/static-bundle-loader";
+import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime-server";
+import { mcpRequestContextStorage, type McpRequestContext } from "../../../packages/mcp-server/src/request-context";
+
+type ToolResult = { content?: Array<{ text?: string }>; isError?: boolean };
+type RegisterCtx = { mcp: { registerTool: (tool: Record<string, unknown>) => void } };
+
+const frame = {
+  orgId: "org-1", userId: "user-1", runId: "run-1", verifiedStepId: "step-1",
+  verifiedExecutedSource: { contextId: "ctx-1", stepId: "step-1", executionAttemptId: "attempt-1",
+    sourceSha256: "a".repeat(64), executedSourceSha256: "b".repeat(64), declarationSourceSha256: "c".repeat(64) },
+  orgWriteAuthority: { orgId: "org-1", lease: "run-lease" },
+} as unknown as McpRequestContext;
+
+const bundledRow = (over: Record<string, unknown> = {}) => ({
+  id: "iext_bundled", packageName: PACKAGE, status: "active", ownerLevel: "platform",
+  source: { type: "bundled", packageName: PACKAGE, version: VERSION, digest: DIGEST }, ...over,
+});
+
+let dir: string;
+let ran: string[];
+
+/** What the image build recorded; no call = a dev boot, whose file does not exist. */
+function imageRecords(over: Record<string, unknown> = {}) {
+  writeFileSync(join(dir, "digests.json"), JSON.stringify({ formatVersion: 1,
+    packages: { [PACKAGE]: { version: VERSION, kind: "connector", digest: DIGEST, ...over } } }));
+}
+
+const registered = () => {
+  const tool = mcpRegistry.listExtensionMcpTools().find((t) => t.name === OUTWARD);
+  if (!tool) throw new Error(`"${OUTWARD}" is not registered`);
+  return tool;
+};
+
+/** The call an agent run makes, planned now from the registration as the host replays it. */
+async function plannedCall(): Promise<() => Promise<ToolResult>> {
+  const tool = registered();
+  const version = tool.resolvedVersion ?? mcpRegistry.UNRESOLVED_EXTENSION_VERSION;
+  const runtime = await createMcpRuntimeServer({
+    name: "bundled-identity-test", version: "0.0.0",
+    registerCapabilities: (server) => {
+      (server.registerTool as unknown as (n: string, c: unknown, f: (input: unknown) => unknown) => unknown)(
+        OUTWARD,
+        mcpRegistry.buildReplayedExtensionToolConfig(OUTWARD, tool, {
+          ownerPackage: PACKAGE, resolvedVersion: tool.resolvedVersion,
+          dispatchTarget: { kind: "extension-default", packageName: PACKAGE, version, name: OUTWARD },
+        }),
+        async (input: unknown) =>
+          wrapExtensionToolResult(await dispatchPlannedExtensionMcpTool({ expected: "default", tool }, input)),
+      );
+    },
+  });
+  const tools = (runtime as unknown as {
+    _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }>;
+  })._registeredTools;
+  return () => mcpRequestContextStorage.run(frame, () => tools[OUTWARD]!.handler({}, {})) as Promise<ToolResult>;
+}
+const callOutward = async () => (await plannedCall())();
+
+/** An install of PACKAGE activates through the real runtime loader and registers `toolName`. */
+async function installOverride(version: string, toolName: string) {
+  const digest = "e".repeat(64);
+  h.storeRecords = [{ packageName: PACKAGE, version, serverEntry: "./register", requestedHostPorts: ["mcp"],
+    sdkAbiRange: "^2", storeDir: `/store/connector/outreach/${digest}`, declaredDigest: digest, kind: "connector" }];
+  h.drive = async (rawDeps) => {
+    const deps = rawDeps as { records: Array<Record<string, unknown>>;
+      makeContext: (p: string, ports: string[], r: unknown) => RegisterCtx;
+      onRegisterSettled: (r: unknown, ok: boolean) => void };
+    const record = deps.records[0]!;
+    deps.makeContext(PACKAGE, ["mcp"], record).mcp.registerTool({ name: toolName, description: toolName, outward: {},
+      handler: async () => { ran.push("install"); return {}; } });
+    deps.onRegisterSettled(record, true);
+    return [{ packageName: PACKAGE, status: "registered" }, { packageName: PACKAGE, status: "bootstrapped" }];
+  };
+  await loadRuntimePackageExtensions("/store", { resolveInstallAnchors: async () => [{
+    installId: "install-1", integrity: "sha512-a", contentHash: "ch-a", registryUrl: "https://registry.cinatra.ai",
+    trustDecision: true, approvedPorts: ["mcp"], version, isDefault: true, signature: null, digest, kind: "connector",
+  }] as never });
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "bundled-identity-"));
+  vi.stubEnv("CINATRA_BUNDLED_DIGESTS_PATH", join(dir, "digests.json"));
+  ran = [];
+  h.rows = [bundledRow()];
+  h.rowsFail = false;
+  h.bootstrap = null;
+  h.register = (ctx) => (ctx as unknown as RegisterCtx).mcp.registerTool({ name: OUTWARD, description: OUTWARD,
+    outward: {}, handler: async () => { ran.push("bundled"); return {}; } });
+  h.consume.mockReset().mockImplementation(async (input: { action: unknown; proof: { stepId: string } }) =>
+    ({ consumptionKey: "publish_decision:d-1", decisionId: "d-1", decidedBy: "person-1",
+      stepId: input.proof.stepId, action: input.action }));
+  identities.__resetCapabilityRegistry();
+  vi.spyOn(auditModule, "logAuditEvent").mockResolvedValue(undefined);
+  const realLookup = augmentModule.lookupPrimitiveClassification;
+  vi.spyOn(augmentModule, "lookupPrimitiveClassification").mockImplementation((name: string) =>
+    name === OUTWARD ? { resourceType: "agent_run", action: "execute", status: "enforced" } : realLookup(name));
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.spyOn(console, "info").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  mcpRegistry.removeExtensionMcpToolsForPackage(PACKAGE);
+  identities.__resetCapabilityRegistry();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("an outward tool of a connector that is part of the image", () => {
+  // Before the change the load stamps no identity, so the call is refused:
+  // red-first-expect: expected true to be falsy
+  it("is admitted in an agent run under the identity the loader stamped from the image's record", async () => {
+    imageRecords();
+    await loadStaticBundleExtensions();
+    const result = await callOutward();
+    expect(result.isError).toBeFalsy();
+    expect(ran).toEqual(["bundled"]);
+    expect((h.consume.mock.calls[0]![0] as { action: unknown }).action).toEqual({ toolName: OUTWARD,
+      packageName: PACKAGE, version: VERSION, installId: "iext_bundled", digest: DIGEST });
+  });
+
+  // Before the change the registration carries no identity at all:
+  // red-first-expect: expected null to match object
+  it("carries the loader's identity whatever the registration names, and a copy with equal fields is refused", async () => {
+    imageRecords();
+    const plain = h.register!;
+    h.register = (ctx) => plain({ mcp: { registerTool: (tool: Record<string, unknown>) =>
+      (ctx as unknown as RegisterCtx).mcp.registerTool({ ...tool, resolvedVersion: "9.9.9",
+        loadedIdentity: { packageName: PACKAGE, version: VERSION, installId: "own", digest: "own", generation: 1 } }) } } as never);
+    await loadStaticBundleExtensions();
+    const { loadedIdentity, resolvedVersion } = registered();
+    expect(loadedIdentity).toMatchObject({ packageName: PACKAGE, version: VERSION, installId: "iext_bundled", digest: DIGEST });
+    expect(resolvedVersion).toBe(VERSION);
+    expect(assertOutwardActionLoadedIdentity(loadedIdentity)).toBe(loadedIdentity);
+    expect(() => assertOutwardActionLoadedIdentity({ ...loadedIdentity }))
+      .toThrow("action_loaded_identity_missing_or_stale");
+  });
+
+  it.each([
+    ["the image recorded nothing (a dev boot)", () => undefined],
+    ["the recorded version is not the loaded one", () => imageRecords({ version: "1.3.9" })],
+    ["the recorded kind is not the loaded one", () => imageRecords({ kind: "agent" })],
+    ["its bundled install row is archived", () => { imageRecords(); h.rows = [bundledRow({ status: "archived" })]; }],
+    ["only a marketplace row exists", () => { imageRecords(); h.rows = [bundledRow({ source: { type: "verdaccio" } })]; }],
+    ["the install rows cannot be read", () => { imageRecords(); h.rowsFail = true; }],
+  ])("stays refused, with the tool loaded, when %s", async (_label, arrange) => {
+    arrange();
+    const plain = h.register!;
+    // The identity the tool names itself changes nothing.
+    h.register = (ctx) => plain({ mcp: { registerTool: (tool: Record<string, unknown>) =>
+      (ctx as unknown as RegisterCtx).mcp.registerTool({ ...tool,
+        loadedIdentity: { packageName: PACKAGE, version: VERSION, installId: "own", digest: "own", generation: 1 } }) } } as never);
+    const results = await loadStaticBundleExtensions();
+    expect(results.map((r) => r.status)).toContain("registered");
+    expect(registered()).toMatchObject({ loadedIdentity: null, resolvedVersion: null });
+    expect((await callOutward()).content?.[0]?.text).toContain(`${REASON}:action_loaded_identity_missing_or_stale`);
+    expect(h.consume).not.toHaveBeenCalled();
+    expect(ran).toEqual([]);
+  });
+
+  // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
+  it("is refused as stale when its bootstrap threw", async () => {
+    imageRecords();
+    h.bootstrap = () => { throw new Error("bootstrap failed"); };
+    await loadStaticBundleExtensions();
+    expect((await callOutward()).content?.[0]?.text).toContain(`${REASON}:action_loaded_identity_stale`);
+    expect(ran).toEqual([]);
+  });
+
+  // The install has another version and does not register this tool, so the image's registration is still listed.
+  // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
+  it.each([["another version", "2.0.0"], ["the same version", VERSION]])(
+    "is refused as stale after an install of %s took the package over", async (_label, version) => {
+      imageRecords();
+      await loadStaticBundleExtensions();
+      const call = await plannedCall();
+      await installOverride(version, "bundled_outreach_other");
+      for (const attempt of [call, await plannedCall()]) {
+        expect((await attempt()).content?.[0]?.text).toContain(`${REASON}:action_loaded_identity_stale`);
+      }
+      expect(h.consume).not.toHaveBeenCalled();
+      expect(ran).toEqual([]);
+      // The install's own identity is current.
+      expect(identities.currentLoadedExtensionIdentity(PACKAGE, version)).toMatchObject({ installId: "install-1" });
+    });
+
+  // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
+  it("is refused as stale after a teardown, and a reactivation of the image's copy stamps a new identity", async () => {
+    imageRecords();
+    await loadStaticBundleExtensions();
+    const call = await plannedCall();
+    const first = registered().loadedIdentity;
+    await expect(reactivateBundledFallbackInProcess(PACKAGE)).resolves.toEqual({ ok: true });
+    expect((await call()).content?.[0]?.text).toContain(`${REASON}:action_loaded_identity_stale`);
+    expect(ran).toEqual([]);
+    expect(registered().loadedIdentity).not.toBe(first);
+    expect((await callOutward()).isError).toBeFalsy();
+    expect(ran).toEqual(["bundled"]);
+    // An uninstall or an archive fires the same teardown.
+    const last = registered().loadedIdentity;
+    identities.invalidateProvidersForPackage(PACKAGE);
+    expect(() => assertOutwardActionLoadedIdentity(last)).toThrow("action_loaded_identity_stale");
+  });
+});

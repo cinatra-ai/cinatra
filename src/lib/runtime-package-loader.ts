@@ -60,6 +60,7 @@ import {
   // cinatra#3745: the loaded identity of a verified install.
   promoteLoadedExtensionIdentity,
   recordLoadedExtensionIdentity,
+  retireBundledLoadedExtensionIdentities,
   retireLoadedExtensionIdentity,
   type LoadedExtensionIdentity,
 } from "@/lib/extension-capabilities-registry";
@@ -759,8 +760,12 @@ export async function loadRuntimePackageExtensions(
         if (stamped) retireAttemptIdentity(record, stamped);
       } else {
         if (!stamped) retireLoadedExtensionIdentity(record.packageName, record.version);
-        if (record.isDefault !== false) bootstrapOrder.push({ record, stamped: stamped ?? null });
-        else if (stamped) promoteLoadedExtensionIdentity(stamped);
+        if (record.isDefault !== false) {
+          bootstrapOrder.push({ record, stamped: stamped ?? null });
+          // cinatra#6880: this install now owns the package's global names, so the
+          // identity of the copy in the image is stale, whatever its version was.
+          retireBundledLoadedExtensionIdentities(record.packageName);
+        } else if (stamped) promoteLoadedExtensionIdentity(stamped);
       }
       const sink = pendingSinks.get(record);
       if (!sink) return;
