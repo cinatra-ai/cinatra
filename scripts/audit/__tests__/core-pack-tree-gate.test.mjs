@@ -54,40 +54,76 @@ const PATH = `import * as path from "node:path";\nimport { join, resolve, dirnam
 const PACK = "extensions/example-org/demo-agent";
 
 describe("(A) a core test that builds a path into the extensions tree, in every form core's tests use", () => {
+  // One pair per form: what builds the path, and the same form where it leads elsewhere.
+  const ROOT = `const ROOT = resolve(__dirname, "../../../..");`;
   const forms = {
-    "one string below a root constant": `const ROOT = path.resolve(__dirname, "../../../.."); readFileSync(path.join(ROOT, "extensions/example-org/demo-agent/cinatra/oas.json"));`,
-    "separate segments": `const ROOT = path.resolve(__dirname, "..", "..", "..", ".."); readFileSync(join(ROOT, "extensions", "example-org", "demo-agent", "package.json"));`,
-    "one call from __dirname": `const PACK = join(__dirname, "..", "..", "..", "..", "extensions", "example-org", "demo-agent"); readFileSync(join(PACK, "package.json"));`,
-    "import.meta.url through dirname": `const HERE = dirname(fileURLToPath(import.meta.url)); readFileSync(resolve(HERE, "../../../../extensions/example-org/demo-agent/package.json"));`,
-    "import.meta.dirname": `readFileSync(join(import.meta.dirname, "../../../../extensions/example-org/demo-agent/package.json"));`,
-    "new URL": `readFileSync(new URL("../../../../extensions/example-org/demo-agent/package.json", import.meta.url));`,
-    "new URL of the root": `const ROOT = fileURLToPath(new URL("../../../../", import.meta.url)); readFileSync(join(ROOT, "extensions/example-org/demo-agent/package.json"));`,
-    "a template": "const ROOT = resolve(__dirname, '../../../..'); readFileSync(`${ROOT}/extensions/example-org/demo-agent/package.json`);",
-    "a sum of strings": `const ROOT = resolve(__dirname, "../../../.."); readFileSync(ROOT + "/extensions/" + "example-org/demo-agent" + "/package.json");`,
-    "a joined array": `const ROOT = resolve(__dirname, "../../../.."); readFileSync([ROOT, "extensions", "example-org", "demo-agent"].join("/"));`,
-    "the working directory at the root": `readFileSync(join(process.cwd(), "extensions/example-org/demo-agent/package.json"));`,
-    "the working directory at the package": `readFileSync(join(process.cwd(), "..", "..", "extensions", "example-org", "demo-agent"));`,
-    "a path relative to the working directory": `readFileSync("extensions/example-org/demo-agent/package.json");`,
-    "a path from a cwd option": `import { globSync } from "node:fs"; const ROOT = resolve(__dirname, "../../../.."); globSync("extensions/example-org/demo-agent/**", { cwd: ROOT });`,
-    "an import": `import { x } from "../../../../extensions/example-org/demo-agent/src/index";`,
-    "a type import": `type X = typeof import("../../../../extensions/example-org/demo-agent/src/index");`,
-    "a dynamic import": `await import("../../../../extensions/example-org/demo-agent/src/index");`,
-    "an import through the source alias": `import x from "@/../extensions/example-org/demo-agent/src/index";`,
+    "__dirname, one string": [`${ROOT} readFileSync(path.join(ROOT, "extensions/example-org/demo-agent/cinatra/oas.json"));`, `${ROOT} readFileSync(path.join(ROOT, "src/lib/extensions/index.ts"));`],
+    "__dirname, separate segments": [`readFileSync(join(__dirname, "..", "..", "..", "..", "extensions", "example-org", "demo-agent"));`, `readFileSync(join(__dirname, "..", "..", "..", "extensions", "example-org", "demo-agent"));`],
+    "__filename": [`readFileSync(join(__filename, "../../../../../extensions/example-org/demo-agent"));`, `readFileSync(join(__filename, "../../../../extensions/example-org/demo-agent"));`],
+    "import.meta.url": [`const HERE = dirname(fileURLToPath(import.meta.url)); readFileSync(resolve(HERE, "../../../../extensions/example-org/demo-agent/a"));`, `const HERE = dirname(fileURLToPath(import.meta.url)); readFileSync(resolve(HERE, "../../../extensions/example-org/demo-agent/a"));`],
+    "import.meta.dirname and import.meta.filename": [`readFileSync(join(import.meta.dirname, "../../../../extensions/example-org/demo-agent"));`, `readFileSync(join(import.meta.filename, "../../../../extensions/example-org/demo-agent"));`],
+    "process.cwd() at the root": [`readFileSync(join(process.cwd(), "extensions/example-org/demo-agent"));`, `readFileSync(join(process.cwd(), "packages/extensions/example-org/demo-agent"));`],
+    "process.cwd() at the package": [`readFileSync(join(process.cwd(), "..", "..", "extensions", "example-org", "demo-agent"));`, `readFileSync(join(process.cwd(), "..", "extensions", "example-org", "demo-agent"));`],
+    "resolve of a relative path": [`readFileSync(resolve("extensions", "example-org", "demo-agent"));`, `readFileSync(resolve("/srv", "extensions", "example-org", "demo-agent"));`],
+    "normalize": [`readFileSync(path.normalize(__dirname + "/../../../../extensions/example-org/demo-agent"));`, `readFileSync(path.normalize(__dirname + "/../../../extensions/example-org/demo-agent"));`],
+    "dirname of a path": [`readdirSync(dirname(join(process.cwd(), "extensions/example-org/demo-agent/package.json")));`, `readdirSync(dirname(join(process.cwd(), "src/extensions/example-org/demo-agent")));`],
+    "new URL on the file": [`readFileSync(new URL("../../../../extensions/example-org/demo-agent/package.json", import.meta.url));`, `readFileSync(new URL("../../../extensions/example-org/demo-agent/package.json", import.meta.url));`],
+    "new URL on a folder's address": [`readFileSync(new URL("extensions/example-org/demo-agent", new URL("../../../../", import.meta.url)));`, `readFileSync(new URL("extensions/example-org/demo-agent", new URL("../../../../src/", import.meta.url)));`],
+    "text after a folder's address": [`readFileSync(fileURLToPath(new URL("../../../../", import.meta.url)) + "extensions/example-org/demo-agent");`, `readFileSync(fileURLToPath(new URL("../../../", import.meta.url)) + "extensions/example-org/demo-agent");`],
+    "a template": ["const ROOT = resolve(__dirname, '../../../..'); readFileSync(`${ROOT}/extensions/example-org/demo-agent/package.json`);", "const ROOT = resolve(__dirname, '../../../..'); readFileSync(`${ROOT}/src/extensions/example-org/demo-agent/package.json`);"],
+    "a sum of strings and concat": [`${ROOT} readFileSync(ROOT + "/extensions/".concat("example-org", "/demo-agent"));`, `${ROOT} readFileSync(ROOT + "/src/extensions/".concat("example-org", "/demo-agent"));`],
+    "a joined array, with a spread": [`${ROOT} const T = ["extensions", "example-org"]; readFileSync([ROOT, ...T, "demo-agent"].join("/"));`, `${ROOT} readdirSync([ROOT, ...["src", "extensions"]].join("/"));`],
+    "trim": [`readFileSync(" extensions/example-org/demo-agent ".trim());`, `readFileSync(" src/extensions/example-org/demo-agent ".trim());`],
+    "replace": [`${ROOT} readFileSync(join(ROOT, "extensions", "@example-org/demo-agent".replace("@", "")));`, `${ROOT} readFileSync(join(ROOT, "extensions/example-org/demo-agent".replace(/^extensions/, "src")));`],
+    "a variable set later": [`let dir; dir = join(process.cwd(), "extensions/example-org/demo-agent"); readdirSync(dir);`, `${ROOT} let r = ROOT; beforeEach(() => { r = makeTemp(); }); it("x", () => { readdirSync(join(r, "extensions/example-org/demo-agent")); });`],
+    "an object by name and by a listed key": [`${ROOT} const D = { a: "src", b: "extensions/example-org/demo-agent" }; for (const k of ["a", "b"]) readdirSync(join(ROOT, D[k]));`, `${ROOT} const D = { a: "src", b: "extensions/example-org/demo-agent" }; readdirSync(join(ROOT, D.a)); readdirSync(join(ROOT, D["a"]));`],
+    "an array by number": [`${ROOT} readdirSync(join(ROOT, ["extensions/example-org/demo-agent", "src"][0]));`, `${ROOT} readdirSync(join(ROOT, ["extensions/example-org/demo-agent", "src"][1]));`],
+    "destructuring": [`${ROOT} const { dir } = { dir: "extensions/example-org/demo-agent" }; const [a] = [dir]; readdirSync(join(ROOT, a));`, `${ROOT} const [, b] = ["extensions/example-org/demo-agent", "src"]; readdirSync(join(ROOT, b));`],
+    "a choice": [`${ROOT} readdirSync(join(ROOT, process.env.X ? "src" : "extensions/example-org/demo-agent"));`, `${ROOT} readdirSync(join(ROOT, process.env.X ? "src" : "packages")); readdirSync(join(ROOT, "extensions" && "src"));`],
+    "?? and ||": [`readdirSync(process.env.A ?? join(process.cwd(), "extensions/example-org/demo-agent")); readdirSync(process.env.B || "src");`, `readdirSync(process.env.A ?? join(process.cwd(), "src/extensions")); readdirSync(process.env.B || "src");`],
+    "realpathSync": [`import { realpathSync } from "node:fs"; readdirSync(join(realpathSync("."), "extensions", "example-org", "demo-agent"));`, `import { realpathSync } from "node:fs"; readdirSync(join(realpathSync("src"), "extensions", "example-org", "demo-agent"));`],
+    "Object.keys": [`${ROOT} for (const rel of Object.keys({ "extensions/example-org/demo-agent": 1 })) readFileSync(join(ROOT, rel));`, `${ROOT} for (const rel of Object.keys({ src: "extensions" })) readFileSync(join(ROOT, rel));`],
+    "for ... of": [`${ROOT} for (const slug of new Set(["demo-agent"])) readFileSync(join(ROOT, "extensions/example-org", slug));`, `${ROOT} for (const dir of ["src", "packages"]) readFileSync(join(ROOT, dir, "extensions"));`],
+    "map and forEach": [`${ROOT} ["demo-agent"].map((s) => "extensions/example-org/" + s).forEach((rel) => readFileSync(join(ROOT, rel)));`, `${ROOT} ["src", "extensions"].filter((d) => d !== "extensions").forEach((d) => readdirSync(join(ROOT, d)));`],
+    "a named function handed to forEach": [`["extensions/example-org/demo-agent/file"].forEach(read); function read(p) { readFileSync(p); }`, `["src/extensions/example-org/demo-agent/file"].forEach(read); function read(p) { readFileSync(p); }`],
+    "Object.entries and values": [`${ROOT} const F = { "extensions/example-org/demo-agent": 1 }; for (const [rel] of Object.entries(F)) readFileSync(join(ROOT, rel));`, `${ROOT} const F = { "extensions/example-org/demo-agent": "src" }; for (const rel of Object.values(F)) readFileSync(join(ROOT, rel));`],
+    "it.each and describe.each": [`${ROOT} describe.each([{ slug: "demo-agent" }])("$slug", ({ slug }) => { it.each([[slug, 1]])("%s", (s) => { readFileSync(resolve(ROOT, "extensions", "example-org", s)); }); });`, `${ROOT} it.each([["src", "extensions"]])("%s", (dir) => { readdirSync(join(ROOT, dir)); });`],
+    "a named function handed to it.each": [`it.each([["extensions/example-org/demo-agent", 1]])("%s", read); function read(p) { readFileSync(p); }`, `it.each([["src", "extensions/example-org/demo-agent"]])("%s", read); function read(p) { readFileSync(p); }`],
+    "a function's parameter": [`${ROOT} const read = (rel) => readFileSync(join(ROOT, rel), "utf8"); read("extensions/example-org/demo-agent/package.json");`, `const scan = (root) => readdirSync(join(root, "extensions", "example-org", "demo-agent")); scan(makeTemp());`],
+    "a function's result": [`${ROOT} function dirOf(name) { return join(ROOT, "extensions", name.replace(/^@/, "")); } readdirSync(dirOf("@example-org/demo-agent"));`, `${ROOT} function dirOf(name) { return join(ROOT, "src", name.replace(/^@/, "")); } readdirSync(dirOf("@extensions/demo-agent"));`],
+    "a default in a pattern": [`const TREE = join(process.cwd(), "extensions/example-org/demo-agent"); const scan = ({ dir = TREE }) => readdirSync(dir);`, `const TREE = join(process.cwd(), "src/extensions"); const scan = ({ dir = TREE }) => readdirSync(dir);`],
+    "node:path imported at run time, not another module's join": [`const { join: j } = await import("node:path"); readFileSync(j(process.cwd(), "extensions", "example-org", "demo-agent"));`, `import { join as gather } from "some-list-library"; gather(process.cwd(), "extensions", "example-org", "demo-agent");`],
+    "an import": [`import { x } from "../../../../extensions/example-org/demo-agent/src/index";`, `import { x } from "../../../extensions/example-org/demo-agent/src/index";`],
+    "a re-export": [`export * from "../../../../extensions/example-org/demo-agent/src/index";`, `export * from "../../../extensions/src/index";`],
+    "a type import": [`import type { Y } from "../../../../extensions/example-org/demo-agent/src/y";`, `import type { Y } from "@/lib/extensions";`],
+    "typeof import()": [`type X = typeof import("../../../../extensions/example-org/demo-agent/src/index");`, `type X = typeof import("../../../extensions/src/index");`],
+    "import()": [`await import("../../../../extensions/example-org/demo-agent/src/index");`, `await import("../../../extensions/src/index");`],
+    "the source alias": [`import x from "@/../extensions/example-org/demo-agent/src/index";`, `import x from "@/extensions/example-org/demo-agent/src/index";`],
     // `vi` is spliced in: see the note on the same splice in core-pack-pin-gate.test.mjs.
-    "a module mock": `${"vi"}.mock("../../../../extensions/example-org/demo-agent/src/deps", () => ({}));`,
-    "a created require": `import { createRequire } from "node:module"; const req = createRequire(import.meta.url); req("../../../../extensions/example-org/demo-agent/package.json");`,
-    "a loop over names": `const ROOT = resolve(__dirname, "../../../.."); for (const slug of ["demo-agent"]) readFileSync(join(ROOT, "extensions/example-org", slug));`,
-    "a table of paths": `const ROOT = resolve(__dirname, "../../../.."); const FILES = { a: "extensions/example-org/demo-agent/a.ts" }; it.each(Object.values(FILES))("%s", (rel) => { readFileSync(join(ROOT, rel)); });`,
-    "a table of rows": `const ROOT = resolve(__dirname, "../../../.."); describe.each([{ slug: "demo-agent" }])("$slug", ({ slug }) => { readFileSync(resolve(ROOT, "extensions", "example-org", slug)); });`,
-    "a function that takes the relative path": `const ROOT = resolve(__dirname, "../../../.."); const read = (rel) => readFileSync(join(ROOT, rel), "utf8"); read("extensions/example-org/demo-agent/package.json");`,
-    "a function that takes the pack's name": `const ROOT = resolve(__dirname, "../../../.."); function dirOf(name) { return join(ROOT, "extensions", name.replace(/^@/, "")); } const DIR = dirOf("@example-org/demo-agent"); readdirSync(DIR);`,
-    "a function that takes the root": `const scan = (root) => readdirSync(join(root, "extensions", "example-org", "demo-agent")); scan(resolve(__dirname, "../../../.."));`,
-    "a loop that walks up to the root": `function rootOf() { let dir = __dirname; while (!existsSync(join(dir, "pnpm-workspace.yaml"))) dir = dirname(dir); return dir; } readFileSync(join(rootOf(), "extensions", "example-org", "demo-agent"));`,
-    "node:path imported at run time": `const p = await import("node:path"); readFileSync(p.join(process.cwd(), "extensions", "example-org", "demo-agent"));`,
+    "a module mock": [`${"vi"}.mock("../../../../extensions/example-org/demo-agent/src/deps", () => ({}));`, `${"vi"}.mock("../../../extensions/src/deps", () => ({}));`],
+    "require": [`require("../../../../extensions/example-org/demo-agent/package.json");`, `const load = (require) => require("../../../../extensions/example-org/demo-agent");`],
+    "require.resolve": [`require.resolve("../../../../extensions/example-org/demo-agent");`, `require.resolve("../../../extensions/package.json");`],
+    "a created require, from the file": [`import { createRequire } from "node:module"; const req = createRequire(import.meta.url); req.resolve("../../../../extensions/example-org/demo-agent/package.json");`, `import { createRequire } from "node:module"; const req = createRequire(import.meta.url); req("../../../extensions/package.json");`],
+    "a created require, from the root's package.json": [`import { createRequire } from "node:module"; ${ROOT} const req = createRequire(join(ROOT, "package.json")); req("./extensions/example-org/demo-agent/package.json");`, `import { createRequire } from "node:module"; ${ROOT} const req = createRequire(join(ROOT, "src/package.json")); req("./extensions/example-org/demo-agent/package.json");`],
+    "a relative path given to node:fs": [`import fs from "node:fs"; fs.promises.readFile("extensions/example-org/demo-agent/package.json");`, `const readFile = (p) => api.get(p); readFile("extensions/example-org/demo-agent");`],
+    "the path arguments of node:fs, not its contents and options": [`import { cpSync } from "node:fs"; cpSync("src/a", "extensions/example-org/demo-agent");`, `import { writeFileSync } from "node:fs"; writeFileSync(tmpFile, "extensions/example-org/demo-agent"); readFileSync("src/a", "extensions/example-org/demo-agent");`],
   };
 
-  it.each(Object.entries(forms))("%s", (_, src) => {
-    expect(places(`${T}form.test.ts`, PATH + src)).toContain(PACK);
+  it.each(Object.entries(forms))("%s", (_, [enters, elsewhere]) => {
+    expect(places(`${T}form.test.ts`, PATH + enters)).toContain(PACK);
+    expect(places(`${T}form.test.ts`, PATH + elsewhere)).toEqual([]);
+  });
+
+  // Forms the check does not read. Each is a stated limit of the documentation section, not a promise.
+  const unread = {
+    "a constant of a core module that is no test helper": [`import { PACK_DIR } from "@/lib/paths"; readFileSync(PACK_DIR);`, { "src/lib/paths.ts": `import { join } from "node:path";\nexport const PACK_DIR = join(process.cwd(), "extensions/example-org/demo-agent");` }],
+    "a relative glob and its cwd option": [`import { globSync } from "node:fs"; globSync("extensions/example-org/*", { cwd: "." });`],
+    "a relative path given to a command": [`import { execFileSync } from "node:child_process"; execFileSync("git", ["ls-files", "extensions/example-org"], { cwd: process.cwd() });`],
+    "a loop that walks up to the root": [`let dir = __dirname; while (!existsSync(join(dir, "pnpm-workspace.yaml"))) dir = dirname(dir); readdirSync(join(dir, "extensions"));`],
+    "a filtered, sorted, sliced or changed list": [`const L = ["extensions"]; L.push("src"); for (const d of [...L, ...["extensions"].filter(Boolean), ...["extensions"].toSorted(), ...["extensions"].slice(0)]) readdirSync(join(process.cwd(), d));`],
+  };
+  it.each(Object.entries(unread))("does not read %s", (_, [src, files]) => {
+    expect(places(`${S}limit.test.ts`, PATH + src, files)).toEqual([]);
   });
 
   it("is a finding by its structure: a pack's name is not needed, an unknown part is `*`", () => {
@@ -119,6 +155,13 @@ describe("(A) a core test that builds a path into the extensions tree, in every 
       expect(from(`expect(readFlow("demo-agent").id).toBe("x");`)).toEqual([PACK]);
       expect(from(`expect(hello()).toBe("hello");`)).toEqual([]);
     });
+
+    it("that builds on the working directory is not read for a test that moves it", () => {
+      const at = `${T}helpers/at.ts`;
+      const user = (body) => places(`${T}user.test.ts`, `import { at } from "./helpers/at";\nimport { readdirSync } from "node:fs";\n${body}`, { [at]: `import { join } from "node:path";\nexport const at = (name) => join(process.cwd(), name);` });
+      expect(user(`readdirSync(at("extensions"));`)).toEqual(["extensions"]);
+      expect(user(`process.chdir(makeTemp()); readdirSync(at("extensions"));`)).toEqual([]);
+    });
   });
 });
 
@@ -131,6 +174,10 @@ describe("(A) work that is fine is no finding", () => {
     "a tree of its own in a temporary folder": `import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; const root = mkdtempSync(join(tmpdir(), "x-")); mkdirSync(join(root, "extensions", "example-org", "demo-agent"), { recursive: true }); writeFileSync(join(root, "extensions/example-org/demo-agent/package.json"), "{}");`,
     "a temporary folder set before each test": `import { mkdtempSync } from "node:fs"; import { tmpdir } from "node:os"; let root = ""; beforeEach(() => { root = mkdtempSync(join(tmpdir(), "x-")); }); it("x", () => { readFileSync(join(root, "extensions", "example-org", "demo-agent")); });`,
     "a made-up tree given as a table of files": `import { mkdtempSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; const tree = (files) => { const root = mkdtempSync(join(tmpdir(), "x-")); for (const [rel, text] of Object.entries(files)) writeFileSync(join(root, rel), text); return root; }; tree({ "extensions/example-org/demo-agent/package.json": "{}" });`,
+    "a relative path after the working directory moved": `process.chdir(tmp); path.resolve("extensions/demo"); readFileSync("extensions/demo/file");`,
+    "a relative path given to a replaced node:fs": `${"vi"}.mock("node:fs", () => ({ readFileSync: () => "{}" })); readFileSync("extensions/example-org/demo-agent");`,
+    "one step up, that is not the root": `let d = __dirname; d = dirname(d); readdirSync(join(d, "extensions"));`,
+    "a root made longer, and its name used for another value": `const R = resolve(__dirname, "../../../.."); let p = R; p += "/src"; readdirSync(join(p, "extensions")); const parts = [R]; parts.push("src"); readdirSync(join(...parts, "extensions")); class A { constructor(R) { join(R, "extensions"); } }`,
     "the working directory moved into a temporary folder": `import { mkdtempSync } from "node:fs"; import { tmpdir } from "node:os"; process.chdir(mkdtempSync(join(tmpdir(), "x-"))); readFileSync(join(process.cwd(), "extensions", "example-org", "demo-agent"));`,
     "the working directory replaced": `${"vi"}.spyOn(process, "cwd").mockReturnValue("/x"); readFileSync(join(process.cwd(), "extensions", "example-org", "demo-agent"));`,
     "an address": `const at = "https://example.org/api/a2a/extensions/example-org/demo-agent"; new URL("/extensions/example-org/demo-agent", "https://example.org"); fetch(at);`,

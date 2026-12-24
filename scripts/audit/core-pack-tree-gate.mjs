@@ -87,7 +87,7 @@ const flowKey = (file) => `unmarkedFlows :: ${file}`;
 
 /** The live findings: per test file the places it enters, sorted, and per fixture the count of unmarked flows. */
 export function readFindings(root = REPO_ROOT, files = listCoreTestFiles(root)) {
-  const reader = createPathReader({ root, folder: TREE, parse: parseScript, isHelper: isCoreTestPath, isOpaque: isGeneratedFile });
+  const reader = createPathReader({ root, folder: TREE, parse: parseScript, isHelper: isCoreTestPath });
   const places = {};
   const flows = {};
   for (const { rel, link } of files) {
@@ -103,7 +103,7 @@ export function readFindings(root = REPO_ROOT, files = listCoreTestFiles(root)) 
       }
       const unmarked = flowsOf(document).filter((flow) => !isMarked(flow)).length;
       if (unmarked) flows[rel] = unmarked;
-    } else if (TREE_WORD.test(text) || reader.usesHelperNaming(rel, TREE_WORD)) {
+    } else if (reader.usesText(rel, TREE_WORD)) {
       const entered = [...reader.placesBuilt(rel)].sort();
       if (entered.length) places[rel] = entered;
     }

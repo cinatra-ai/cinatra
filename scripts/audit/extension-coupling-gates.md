@@ -1361,23 +1361,29 @@ top-level `extensions/` folder that a test file builds a path to, loads a
 module from or opens a file in: `extensions`, `extensions/<scope>` or
 `extensions/<scope>/<name>`, with `*` for a part that cannot be known. It is
 a finding whether or not the file names a pack, and also when the path only
-serves to skip the folder. `lib/static-path-values.mjs` works the paths out:
+serves to skip the folder. `lib/static-path-values.mjs` works the paths out. It
+reads the forms of this table and no others; the test holds them in pairs, a path
+that enters the folder and the same form where it leads elsewhere:
 
 | Read | Forms |
 | --- | --- |
-| Where a path starts | `__dirname`, `__filename`, `import.meta.url`, `.filename` and `.dirname`; `process.cwd()` (the repository root, or `packages/<name>` when two `..` follow); a loop that walks up from one of these |
-| How it is put together | `join`, `resolve`, `dirname`, `normalize` and `basename` of `node:path`, imported in any way; `new URL(path, base)`, `fileURLToPath`, `pathToFileURL`; templates, `+`, `concat`, `[...].join("/")`, and `replace`, `split`, `slice` and `trim` on known text |
-| What carries it | constants, variables with every value they are given, objects, arrays, destructuring, `a ? b : c`, `??`, `\|\|`; the elements of a known list in `for ... of`, `map`, `forEach`, `it.each` and the like; parameters and results of the file's own functions |
-| Another file | an exported constant of any core file it imports by a relative or `@/` name; the functions of a test helper. The helper that hands out the path is a finding, and so is the test that uses it |
-| A module name | `import`, `export ... from`, `import type`, `import()`, `typeof import()`, `require`, `createRequire`, and `vi.mock` and its siblings, relative to the file or through `@/` |
-| A relative path | the arguments of file system calls and of `execFile` and `spawn`, from the working directory or the call's `cwd` option |
+| Where a path starts | `__dirname`, `__filename`, `import.meta.url`, `.filename` and `.dirname`; `process.cwd()` and `resolve` of a relative path (the repository root, or `packages/<name>` when two `..` follow) |
+| How it is put together | `join`, `resolve`, `dirname` and `normalize` of `node:path`; `new URL(path, base)`, `fileURLToPath`, `pathToFileURL`, `realpathSync`; templates, `+`, `concat`, `trim`, `[...].join(...)`, and `replace` with literal arguments on known text of one line |
+| What carries it | constants; variables, with every value they are given, unless one of them is unknown; object and array literals that the file does not change, by name, by number and as a whole; destructuring; `a ? b : c`, `??` and `\|\|`, with both sides |
+| Lists and functions | the elements of a known list or `Set` in `for ... of`, `map`, `forEach`, `it.each` and `describe.each`, also with a named function; `Object.keys`, `values` and `entries`; parameters and results of the file's own functions, through at most six calls |
+| Another file | the exported constants and functions of a TEST HELPER (a file of the test locations above) imported by a relative or `@/` name. The helper that hands out the path is a finding, and so is the test that uses it |
+| A module name | `import`, `export ... from`, `import type`, `import()`, `typeof import()`, `require`, `require.resolve`, and `vi.mock` and its siblings, relative to the file or through `@/`; a require made by `createRequire`, relative to what it was made for |
+| A relative path | the first argument of a file call of `node:fs` or `node:fs/promises`, and the second of `copyFile`, `cp` and `rename`, from the working directory |
 
 No finding: the word in a label, a list or an address; a path given as data
 that no call of the file joins to the root or opens (`sourceDir:
-"extensions/x/y"`); `src/lib/extensions/`, `packages/extensions/` and every
-other folder of that name; an absolute path elsewhere (`/data/extensions`); a
-tree the test builds under a temporary folder; the working directory of a file
-that moves or replaces it (`process.chdir`, a spy on `process.cwd`).
+"extensions/x/y"`); what a file call writes, and its options;
+`src/lib/extensions/`, `packages/extensions/` and every other folder of that
+name; an absolute path elsewhere (`/data/extensions`); a tree the test builds
+under a temporary folder. In a file that moves or replaces the working
+directory (`process.chdir`, a spy on `process.cwd`), itself or in a test helper
+it uses, no path from the working directory is read. In a file that replaces
+`node:fs` with a mock, no relative path given to it is read.
 
 **(B) A flow without the marker.** A flow is a JSON object, at any depth of a
 fixture, whose `component_type` is `Flow` or that has a `start_node` object, a
@@ -1409,11 +1415,15 @@ suite of the job "Perpetual core invariants".
 
 **Limits.** The check does not see:
 
-- a path whose start or whose `extensions` part cannot be worked out: a value
-  from the environment, a file's content, a class member, a `switch`, a
-  function of a file that is no test helper, a call chain deeper than six;
-- a walk over the whole repository, a glob from a configuration file or a
-  shell command text that reaches the folder without naming it in a path;
+- a path in any form the table does not name. What tests of this kind may use:
+  a constant or function of a core module that is no test helper; a loop that
+  walks up to the root; a list that is filtered, sorted, sliced or changed
+  after it was made; a class member; a value from the environment or from a
+  file's content;
+- a relative glob, its `cwd` option, and a relative path or a text given to a
+  command (`execFile`, `spawn`, `git ls-files`); an absolute path built for one
+  of them is read as every built path is;
+- a walk over the whole repository that reaches the folder without naming it;
 - a read by package name (`@scope/name`; `core-pack-pin-gate.mjs` counts the
   name) and a pack reached through core's generated maps or through a core
   module that opens the folder itself;
