@@ -138,12 +138,6 @@ const pageHeaders = [
       pathname === "/configuration/apps/gmail",
     title: "Google OAuth",
   },
-  {
-    match: (pathname: string) =>
-      pathname === "/configuration/llm/apollo" ||
-      pathname === "/configuration/apps/apollo",
-    title: "Apollo API",
-  },
 ];
 
 /**
