@@ -440,6 +440,17 @@ fi
 info "Installing dependencies..."
 pnpm install
 
+# ── Development services of the connectors (cinatra#5374) ────────────────────
+# A connector may name a compose file in `cinatra.devServices`. A demo install
+# starts each of them here: after the clone (the files come with the connectors)
+# and the install (the check reads YAML), and before the first `pnpm dev`, whose
+# dev-setup hooks connect to them. Non-fatal, like the demo profiles above.
+if [ "$DEMO" = "1" ] && [ "$RESOLVED_MODE" != "production" ]; then
+  info "Starting the development services the connectors declare..."
+  node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/dev-services.mjs \
+    || warn "Some connector development services were refused or are not healthy (see the [dev-services] lines above) — continuing. Re-run \`node scripts/dev-services.mjs\` once that is fixed."
+fi
+
 if [ "$RESOLVED_MODE" = "production" ]; then
   # Production extension acquisition: the first `pnpm install` above provided
   # the root `tar` dependency + the published `cinatra` CLI (@cinatra-ai/cinatra,

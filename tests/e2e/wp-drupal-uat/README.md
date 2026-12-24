@@ -104,7 +104,7 @@ CMS-origin shell contract is `#cinatra-root` + the `.cw-*` launcher/panel chrome
 live INSIDE the iframe (`[data-embed-state="signin"]`, `[data-embed-signin]`,
 `[data-embed-assistant]`, `[data-embed-content]`) — drive them via
 `page.frameLocator(SEL.frame)`. The sign-in popup is a separate top-level page on
-the Cinatra origin; it is driven with the seeded actor from `.uat/dev-actor.json`
+the Cinatra origin; it is driven with the seeded actor from `data/dev-fixture-account/identity.json`
 and that boot's password from `CINATRA_DEV_FIXTURE_PASSWORD`, or from the 0600
 file the boot writes it to — the handoff file carries the account's identity
 only — typed key-by-key (`fill()` does not
