@@ -9,12 +9,8 @@
       "count": 15,
       "owner": "@cinatra-ai/email-delivery-agent (sent-email and received-reply records) and @cinatra-ai/email-connector (routing)"
     },
-    "src/lib/test-delivery-send-port-impl.ts": {
-      "count": 4,
-      "owner": "@cinatra-ai/email-test-delivery-agent"
-    },
     "src/lib/trigger-email-send-use-cases.ts": {
-      "count": 25,
+      "count": 20,
       "owner": "@cinatra-ai/email-delivery-agent"
     }
   },
