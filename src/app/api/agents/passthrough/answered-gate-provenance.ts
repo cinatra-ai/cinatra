@@ -32,9 +32,6 @@ import "server-only";
 // A future #1946-template persist member is bound the instant it is added HERE —
 // the route gates on set membership, so the binding is inherited by construction.
 export const RUN_SCOPED_PERSIST_TOOLS: ReadonlySet<string> = new Set<string>([
-  // #1959 — persists the operator's reviewed per-recipient subject/body edits
-  // (RECOVERABLE draft edit).
-  "email_outreach_initial_drafts_update",
   // #1960 — removes exactly the recipients the operator explicitly removed
   // (DESTRUCTIVE recipient removal — the higher-stakes write).
   "email_outreach_recipients_update",
