@@ -44,6 +44,11 @@
 //   - a top-level `scripts/` directory — dev/bootstrap tooling (e.g. a
 //     connector's local database-seed script), never on the host's
 //     `register(ctx)`/serverEntry import graph.
+//   - the `cinatra/dev/` directory (cinatra#5374) — the development services an
+//     extension declares (`cinatra.devServices`): compose file, image folders and
+//     the scripts that run INSIDE those demo containers. The same class as
+//     `scripts/`: it never runs in the host. Only this directory at the package
+//     root is exempt, and only while nothing reaches it, see REACH below.
 //   - a TEST-RUNNER CONFIG (`vitest.config.*`, `vitest.workspace.*`) — the test
 //     tooling's own configuration, in the same non-hazardous class as the
 //     `__tests__` carve-out below: it is excluded from the packages' `files`
@@ -58,6 +63,19 @@
 //     extension-import-ban.mjs) excludes nothing there for the opposite
 //     reason (their dimension IS meaningful in tests) — fs access in tests is
 //     a different, non-hazardous class.
+//
+// REACH INTO `cinatra/dev/` (cinatra#5374): a source file this gate reads that
+// imports a path under an extension's `cinatra/dev/` is a finding, so that
+// directory cannot hold code the host runs. Read are the literal specifiers of
+// `from`, `import`, `import()` and `require()`: a relative path, and a package
+// subpath (`<package>/cinatra/dev/…`). A `package.json` that publishes the
+// directory as code (`main`, `module`, `exports`, `imports`, `bin`,
+// `cinatra.serverEntry`) is a finding too; `cinatra.devServices` is not read,
+// because it names the compose file on purpose. No baseline or allowlist entry
+// tolerates such a finding.
+// STATED LIMITS: a computed specifier, a `tsconfig` path alias and an `exports`
+// pattern that spans more than the directory (`"./*": "./*"`) are not resolved;
+// the files out of scope above (tests, `scripts/`) may import the directory.
 //
 // FLOOR COMPARED WITH THE BASE (cinatra#3832): the committed baseline may not
 // record a hit the base branch's baseline does not, so a pull request cannot
@@ -80,7 +98,7 @@
 //   EXTENSION_FS_IMPORT_BAN_BASE=origin/main node ...   # compare the baseline with that revision (default: the pull request's base branch)
 
 import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripComments } from "../extensions/inventory.mjs";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
@@ -107,17 +125,18 @@ export function isBannedFsSpecifier(spec) {
   return /^(?:node:)?fs(?:\/promises)?$/.test(spec);
 }
 
-/** Distinct banned fs specifiers referenced in `rawText` (`from`/bare
+/** Distinct literal specifiers referenced in `rawText` (`from`/bare
  *  `import`/`require`/dynamic `import(`, incl. backtick specifiers). */
-export function scanFsImportsInText(rawText) {
+function specifiersInText(rawText) {
   const text = stripComments(rawText);
-  const hits = new Set();
-  const re = /(?:from|import|require)\s*\(?\s*["'`]([^"'`]+)["'`]/g;
-  let m;
-  while ((m = re.exec(text))) {
-    if (isBannedFsSpecifier(m[1])) hits.add(m[1]);
-  }
-  return hits;
+  return new Set(
+    [...text.matchAll(/(?:from|import|require)\s*\(?\s*["'`]([^"'`]+)["'`]/g)].map((m) => m[1]),
+  );
+}
+
+/** Distinct banned fs specifiers referenced in `rawText`. */
+export function scanFsImportsInText(rawText) {
+  return new Set([...specifiersInText(rawText)].filter(isBannedFsSpecifier));
 }
 
 // OWNER-RULED PERMANENT edge-level carve-out (add ONLY with an inline
@@ -192,18 +211,70 @@ function listExtensionDirs() {
   return out;
 }
 
+/** The development-only directories at an extension's root (see SCOPE). */
+const DEV_SERVICES_DIR = "cinatra/dev";
+const DEV_ONLY_DIRS = ["scripts", DEV_SERVICES_DIR];
+
+const isInside = (dir, file) => file === dir || file.startsWith(dir + sep);
+
+/** The source files of one extension that this gate reads. */
+function readSourceFiles(dir) {
+  const devOnly = DEV_ONLY_DIRS.map((d) => join(dir, d));
+  return walkSourceFiles(dir).filter((f) => !devOnly.some((d) => isInside(d, f)));
+}
+
+/** Every string inside a JSON value (the targets of `exports` and `imports`). */
+function stringsIn(value) {
+  if (typeof value === "string") return [value];
+  return value && typeof value === "object" ? Object.values(value).flatMap(stringsIn) : [];
+}
+
+/**
+ * The references that reach into an extension's `cinatra/dev/` directory from
+ * outside it (see REACH in the header). Returns sorted
+ * `<extension>::<file> -> <specifier>` lines.
+ */
+export function scanExtensionsForDevDirImports(extensions) {
+  const devDirs = extensions.map(({ dir }) => join(dir, DEV_SERVICES_DIR));
+  const reaches = (fromDir, spec) => {
+    const target = spec.replace(/[?#].*$/, "");
+    if (/^\.{1,2}(?:\/|$)/.test(target)) {
+      const file = resolve(fromDir, target);
+      return devDirs.some((d) => isInside(d, file));
+    }
+    return /^(?:@[^/]+\/)?[^/@.][^/]*\/cinatra\/dev(?:\/|$)/.test(target);
+  };
+  const found = [];
+  for (const { name, dir } of extensions) {
+    const key = name ?? relative(EXT_ROOT, dir);
+    const add = (file, spec) => found.push(`${key}::${file} -> ${spec}`);
+    for (const f of readSourceFiles(dir)) {
+      for (const spec of specifiersInText(readFileSync(f, "utf8"))) {
+        if (reaches(dirname(f), spec)) add(relative(dir, f).split(sep).join("/"), spec);
+      }
+    }
+    const manifestPath = join(dir, "package.json");
+    if (!existsSync(manifestPath)) continue;
+    const pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
+    const targets = stringsIn([pkg.main, pkg.module, pkg.exports, pkg.imports, pkg.bin, pkg.cinatra?.serverEntry]);
+    for (const target of new Set(targets)) {
+      // npm reads `main` and `bin` relative to the package root without a "./".
+      if (isInside(join(dir, DEV_SERVICES_DIR), resolve(dir, target))) add("package.json", target);
+    }
+  }
+  return found.sort();
+}
+
 /** Pure scan over an already-listed extension set — exported for unit tests
  *  (fixture dirs) without touching the real `extensions/` tree. Skips the
- *  `scripts/` top-level dev-tooling directory per-extension. Returns
+ *  development-only directories (`scripts/`, `cinatra/dev/`) per extension. Returns
  *  `{ [extensionNameOrDir]: string[] (sorted relative POSIX paths) }`. */
 export function scanExtensionsForFsImports(extensions) {
   const hits = {};
   for (const { name, dir } of extensions) {
     const key = name ?? relative(EXT_ROOT, dir);
-    const scriptsDir = join(dir, "scripts");
-    const files = walkSourceFiles(dir).filter((f) => !f.startsWith(scriptsDir + sep));
     const found = [];
-    for (const f of files) {
+    for (const f of readSourceFiles(dir)) {
       const specs = scanFsImportsInText(readFileSync(f, "utf8"));
       if (specs.size) found.push(relative(dir, f).split(sep).join("/"));
     }
@@ -276,7 +347,18 @@ async function main() {
     process.exit(1);
   }
   assertExtensionsPresent(REPO_ROOT, "extension-fs-import-ban");
-  const hits = scanExtensionsForFsImports(listExtensionDirs());
+  const extensions = listExtensionDirs();
+  const devDirImports = scanExtensionsForDevDirImports(extensions);
+  if (devDirImports.length) {
+    console.error(
+      "[extension-fs-import-ban] FAIL — extension source reaches into a `cinatra/dev/` directory. That " +
+        "directory holds development services only and is exempt from this gate; code the host runs must " +
+        "live outside it:",
+    );
+    for (const i of devDirImports) console.error("  + " + i);
+    process.exit(1);
+  }
+  const hits = scanExtensionsForFsImports(extensions);
 
   if (args.includes("--write-baseline")) {
     // Regenerate the shrink-only ratchet baseline from CURRENT hits, minus

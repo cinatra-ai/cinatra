@@ -6,6 +6,7 @@ import {
   isBannedFsSpecifier,
   scanFsImportsInText,
   scanExtensionsForFsImports,
+  scanExtensionsForDevDirImports,
   violationsOf,
   staleAllowlistEntries,
   staleBaselineEntries,
@@ -123,6 +124,97 @@ describe("scanExtensionsForFsImports (fixture tree)", () => {
     expect(keys).toHaveLength(1);
     expect(keys[0]).toContain("unnamed");
     expect(hits[keys[0]]).toEqual(["src/index.ts"]);
+  });
+});
+
+// cinatra#5374: the development services of an extension live in `cinatra/dev/`.
+// Their scripts run inside demo containers, so node:fs is fine there, as long as
+// no code outside that directory reaches them.
+describe("the cinatra/dev/ directory of an extension (fixture tree)", () => {
+  const name = "@acme/demo-connector";
+  const BOOTSTRAP = 'import { mkdirSync, readFileSync } from "node:fs";\nexport const run = () => mkdirSync("x");\n';
+  let dir;
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), "fs-ban-dev-dir-"));
+    await put("package.json", JSON.stringify({ name, cinatra: { devServices: "./cinatra/dev/services/compose.yml" } }));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  async function put(file, text) {
+    await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+    await writeFile(path.join(dir, file), text, "utf8");
+  }
+  const fsHits = () => scanExtensionsForFsImports([{ name, dir }]);
+  const reach = () => scanExtensionsForDevDirImports([{ name, dir }]);
+
+  it("a bootstrap script of a development service may use node:fs", async () => {
+    await put("cinatra/dev/services/demo-bootstrap/bootstrap.mjs", BOOTSTRAP);
+    await put("src/index.ts", 'import path from "node:path";\n');
+    expect(fsHits()).toEqual({});
+    expect(reach()).toEqual([]);
+  });
+
+  it("the same script outside that directory still fails: one level up, a nested one, a similar name", async () => {
+    await put("cinatra/bootstrap.mjs", BOOTSTRAP);
+    await put("cinatra/dev-tools/bootstrap.mjs", BOOTSTRAP);
+    await put("dev/bootstrap.mjs", BOOTSTRAP);
+    await put("src/cinatra/dev/bootstrap.mjs", BOOTSTRAP);
+    expect(fsHits()).toEqual({
+      [name]: [
+        "cinatra/bootstrap.mjs",
+        "cinatra/dev-tools/bootstrap.mjs",
+        "dev/bootstrap.mjs",
+        "src/cinatra/dev/bootstrap.mjs",
+      ],
+    });
+  });
+
+  it("a relative import from the server entry graph into that directory is a finding, in every form", async () => {
+    await put("cinatra/dev/services/demo-bootstrap/bootstrap.mjs", BOOTSTRAP);
+    await put("src/register.ts", 'import { log } from "./log";\n');
+    await put("src/log.ts", 'export { run } from "../cinatra/dev/services/demo-bootstrap/bootstrap.mjs";\n');
+    await put("src/lazy.ts", 'const a = await import("../cinatra/dev/x.mjs?raw");\nconst b = require("./../cinatra/dev");\n');
+    await put("cinatra/entry.mjs", 'import "./dev/x.mjs";\n');
+    expect(reach()).toEqual([
+      `${name}::cinatra/entry.mjs -> ./dev/x.mjs`,
+      `${name}::src/lazy.ts -> ../cinatra/dev/x.mjs?raw`,
+      `${name}::src/lazy.ts -> ./../cinatra/dev`,
+      `${name}::src/log.ts -> ../cinatra/dev/services/demo-bootstrap/bootstrap.mjs`,
+    ]);
+  });
+
+  it("an import of that directory by a package subpath is a finding", async () => {
+    await put("src/register.ts", `import { run } from "${name}/cinatra/dev/services/x.mjs";\n`);
+    await put("src/other.ts", 'import { run } from "plain-connector/cinatra/dev/x.mjs";\n');
+    expect(reach()).toEqual([
+      `${name}::src/other.ts -> plain-connector/cinatra/dev/x.mjs`,
+      `${name}::src/register.ts -> ${name}/cinatra/dev/services/x.mjs`,
+    ]);
+  });
+
+  it("a package.json that publishes that directory as code is a finding; the declared compose file is not", async () => {
+    await put(
+      "package.json",
+      JSON.stringify({
+        name,
+        main: "cinatra/dev/main.mjs",
+        exports: { ".": "./src/index.ts", "./tools": { import: "./cinatra/dev/tools.mjs" } },
+        cinatra: { serverEntry: "./cinatra/dev/entry.mjs", devServices: "./cinatra/dev/services/compose.yml" },
+      }),
+    );
+    expect(reach()).toEqual([
+      `${name}::package.json -> ./cinatra/dev/entry.mjs`,
+      `${name}::package.json -> ./cinatra/dev/tools.mjs`,
+      `${name}::package.json -> cinatra/dev/main.mjs`,
+    ]);
+  });
+
+  it("imports inside that directory, imports of other folders, comments and tests are no finding", async () => {
+    await put("cinatra/dev/services/a.mjs", 'import "./b.mjs";\n');
+    await put("src/index.ts", '// from "../cinatra/dev/a.mjs"\nimport "../cinatra/dev-fixtures.mjs";\nimport "./dev/x";\n');
+    await put("src/__tests__/a.test.ts", 'import "../../cinatra/dev/services/a.mjs";\n');
+    expect(reach()).toEqual([]);
   });
 });
 
