@@ -5795,11 +5795,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-name",
-      "key": "src/app/configuration/apps/apollo::route apollo carries apollo",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-name",
       "key": "src/app/configuration/apps/openai-skills::route openai-skills carries openai",
       "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
     },
