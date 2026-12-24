@@ -124,6 +124,7 @@ describe("the read-only compositions hand drizzle-cube an eager configuration", 
     expect(onSave).not.toHaveBeenCalled();
     // The caller's authored flags are unchanged.
     expect(authored.eagerLoad).toBe(false);
-    expect(authored.portlets[0].eagerLoad).toBe(false);
+    const authoredPortlets: Array<{ id: string; eagerLoad?: unknown }> = authored.portlets;
+    expect(authoredPortlets[0].eagerLoad).toBe(false);
   });
 });
