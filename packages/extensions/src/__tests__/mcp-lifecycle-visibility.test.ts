@@ -56,7 +56,11 @@ describe("the lifecycle tools outside the batch keep the visibility refusal", ()
     "%s refuses a package private to another vendor",
     async (tool) => {
       seams.identity.mockReturnValue({ vendorState: "approved", vendorScope: "@example-org" });
-      await expect(calls[tool]()).rejects.toMatchObject({
+      const refusal = await calls[tool]().then(
+        () => undefined,
+        (err: Error & { code?: string }) => ({ code: err.code, message: err.message }),
+      );
+      expect(refusal).toEqual({
         code: "PACKAGE_NOT_VISIBLE",
         message: "Package @other-vendor/tool is private and not accessible from this instance.",
       });
