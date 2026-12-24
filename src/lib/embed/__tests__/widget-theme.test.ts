@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import { emptyOperatorTheme, type OperatorThemeSet } from "@/lib/theme/operator-theme";
 import {
+  WIDGET_THEME_DEFAULT_FORMAT,
   WIDGET_THEME_FORMAT,
   WIDGET_THEME_ROLES,
+  negotiateWidgetThemeFormat,
   renderWidgetThemeCss,
   widgetThemeValues,
 } from "../widget-theme";
@@ -12,6 +14,22 @@ import {
 // this grammar and refuses anything else.
 const BODY_RE =
   /^\/\* cinatra-widget-theme format=(\d+) pack=(neutral|retro) mode=light \*\/\n:root\{(--cinatra-widget-[a-z-]+:#[0-9a-f]{6}(?:;--cinatra-widget-[a-z-]+:#[0-9a-f]{6})*)\}\n$/;
+
+// Format 2: the same light rule, then one dark rule in a media query.
+const DECLS = "(--cinatra-widget-[a-z-]+:#[0-9a-f]{6}(?:;--cinatra-widget-[a-z-]+:#[0-9a-f]{6})*)";
+const BODY_2_RE = new RegExp(
+  "^\\/\\* cinatra-widget-theme format=2 pack=(neutral|retro) mode=light,dark \\*\\/\\n" +
+    ":root\\{" + DECLS + "\\}\\n" +
+    "@media \\(prefers-color-scheme: dark\\)\\{:root\\{" + DECLS + "\\}\\}\\n$",
+);
+
+function namesOf(declarations: string): string[] {
+  return declarations.split(";").map((declaration) => declaration.split(":")[0]);
+}
+
+function darkValuesOf(set: OperatorThemeSet | null): Record<string, string> {
+  return Object.fromEntries(widgetThemeValues(set, "dark"));
+}
 
 function valuesOf(set: OperatorThemeSet | null): Record<string, string> {
   return Object.fromEntries(widgetThemeValues(set));
@@ -35,7 +53,7 @@ describe("the widget theme", () => {
       const body = renderWidgetThemeCss(set);
       const match = body.match(BODY_RE);
       expect(match).not.toBeNull();
-      expect(Number(match![1])).toBe(WIDGET_THEME_FORMAT);
+      expect(Number(match![1])).toBe(WIDGET_THEME_DEFAULT_FORMAT);
       expect(match![2]).toBe(set?.pack ?? "neutral");
       const names = match![3].split(";").map((declaration) => declaration.split(":")[0]);
       expect(names).toEqual(WIDGET_THEME_ROLES.map((role) => role.property));
@@ -84,5 +102,76 @@ describe("the widget theme", () => {
   it("never writes a character outside the format, whatever an override holds", () => {
     const body = renderWidgetThemeCss(withLight("neutral", { "--card": "red}</style><script>" }));
     expect(body).toMatch(BODY_RE);
+  });
+
+  it("keeps format 1 as the default, so an older plugin reads what it read before", () => {
+    expect(WIDGET_THEME_DEFAULT_FORMAT).toBe(1);
+    for (const set of [null, emptyOperatorTheme("neutral"), emptyOperatorTheme("retro")]) {
+      expect(renderWidgetThemeCss(set, 1)).toBe(renderWidgetThemeCss(set));
+      expect(renderWidgetThemeCss(set)).toMatch(BODY_RE);
+    }
+  });
+
+  it("negotiates the format: none or unknown gives 1, 2 and above give the newest", () => {
+    expect(WIDGET_THEME_FORMAT).toBe(2);
+    expect(negotiateWidgetThemeFormat(null)).toBe(1);
+    expect(negotiateWidgetThemeFormat("")).toBe(1);
+    expect(negotiateWidgetThemeFormat("1")).toBe(1);
+    expect(negotiateWidgetThemeFormat("x")).toBe(1);
+    expect(negotiateWidgetThemeFormat("0")).toBe(1);
+    expect(negotiateWidgetThemeFormat("2.5")).toBe(1);
+    expect(negotiateWidgetThemeFormat("2")).toBe(2);
+    expect(negotiateWidgetThemeFormat("7")).toBe(2);
+  });
+
+  it.each([null, emptyOperatorTheme("neutral"), emptyOperatorTheme("retro")])(
+    "writes format 2 with a light rule and a dark rule, each with every role (%#)",
+    (set) => {
+      const body = renderWidgetThemeCss(set, 2);
+      const match = body.match(BODY_2_RE);
+      expect(match).not.toBeNull();
+      expect(match![1]).toBe(set?.pack ?? "neutral");
+      const roles = WIDGET_THEME_ROLES.map((role) => role.property);
+      expect(namesOf(match![2])).toEqual(roles);
+      expect(namesOf(match![3])).toEqual(roles);
+      // The light rule of format 2 is the rule of format 1.
+      expect(body).toContain(renderWidgetThemeCss(set, 1).split("\n")[1]);
+    },
+  );
+
+  it("gives the default pack the stock neutral dark values", () => {
+    expect(darkValuesOf(null)).toEqual({
+      "--cinatra-widget-surface": "#171717",
+      "--cinatra-widget-foreground": "#fafafa",
+      "--cinatra-widget-border": "#2e2e2e",
+      "--cinatra-widget-header": "#262626",
+      "--cinatra-widget-muted-foreground": "#a1a1a1",
+      "--cinatra-widget-hover": "#262626",
+      "--cinatra-widget-hover-foreground": "#fafafa",
+      "--cinatra-widget-frame": "#0a0a0a",
+      "--cinatra-widget-launcher": "#171717",
+      "--cinatra-widget-launcher-border": "#2e2e2e",
+      "--cinatra-widget-logo": "#fafafa",
+    });
+  });
+
+  it("takes an operator override for dark, and a shared one, in the dark values", () => {
+    const set = emptyOperatorTheme("neutral");
+    const dark = { ...set, overrides: { ...set.overrides, dark: { "--card": "#102030" } } };
+    expect(darkValuesOf(dark)["--cinatra-widget-surface"]).toBe("#102030");
+    expect(darkValuesOf(dark)["--cinatra-widget-launcher"]).toBe("#102030");
+    const shared = { ...set, overrides: { ...set.overrides, shared: { "--foreground": "#223344" } } };
+    expect(darkValuesOf(shared)["--cinatra-widget-foreground"]).toBe("#223344");
+  });
+
+  it("does not take a light override in the dark values", () => {
+    expect(darkValuesOf(withLight("neutral", { "--card": "#102030" }))["--cinatra-widget-surface"]).toBe("#171717");
+  });
+
+  it("never writes a character outside format 2, whatever a dark override holds", () => {
+    const set = emptyOperatorTheme("neutral");
+    const dark = { ...set, overrides: { ...set.overrides, dark: { "--card": "red}</style><script>" } } };
+    expect(renderWidgetThemeCss(dark, 2)).toMatch(BODY_2_RE);
+    expect(darkValuesOf(dark)["--cinatra-widget-surface"]).toBe("#171717");
   });
 });

@@ -12,7 +12,7 @@ describe("GET /embed/widget-theme.css", () => {
 
   it("serves the widget theme as a style sheet that a shared cache can keep", async () => {
     readOperatorTheme.mockReturnValue(null);
-    const response = GET();
+    const response = GET(new Request("https://cinatra.example/embed/widget-theme.css"));
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toBe("text/css; charset=utf-8");
     expect(response.headers.get("Cache-Control")).toBe("public, max-age=300");
@@ -25,12 +25,32 @@ describe("GET /embed/widget-theme.css", () => {
 
   it("follows the pack the instance stores", async () => {
     readOperatorTheme.mockReturnValue(emptyOperatorTheme("retro"));
-    const body = await GET().text();
+    const body = await GET(new Request("https://cinatra.example/embed/widget-theme.css")).text();
     expect(body).toContain("pack=retro");
     expect(body).toContain("--cinatra-widget-surface:#f7f7f3");
   });
 
-  it("takes no request: the body cannot differ by caller", () => {
-    expect(GET.length).toBe(0);
+  it("serves format 2, with the dark values, only when the request asks for it", async () => {
+    readOperatorTheme.mockReturnValue(null);
+    const body = await GET(new Request("https://cinatra.example/embed/widget-theme.css?format=2")).text();
+    expect(body.startsWith("/* cinatra-widget-theme format=2 pack=neutral mode=light,dark */\n:root{")).toBe(true);
+    expect(body).toContain("@media (prefers-color-scheme: dark){:root{--cinatra-widget-surface:#171717;");
+  });
+
+  it("serves format 1 for a format it does not know", async () => {
+    readOperatorTheme.mockReturnValue(null);
+    const body = await GET(new Request("https://cinatra.example/embed/widget-theme.css?format=abc")).text();
+    expect(body.startsWith("/* cinatra-widget-theme format=1 pack=neutral mode=light */\n")).toBe(true);
+  });
+
+  it("reads only the format parameter: a cookie or a header does not change the body", async () => {
+    readOperatorTheme.mockReturnValue(null);
+    const plain = await GET(new Request("https://cinatra.example/embed/widget-theme.css?format=2")).text();
+    const other = await GET(
+      new Request("https://cinatra.example/embed/widget-theme.css?format=2", {
+        headers: { Cookie: "a=b", "Accept-Language": "de", "Sec-CH-Prefers-Color-Scheme": "dark" },
+      }),
+    ).text();
+    expect(other).toBe(plain);
   });
 });
