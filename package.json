@@ -70,6 +70,7 @@
       "@cinatra-ai/context-selection-agent": "https://github.com/cinatra-ai/context-selection-agent.git",
       "@cinatra-ai/contract-artifact": "https://github.com/cinatra-ai/contract-artifact.git",
       "@cinatra-ai/contract-matcher-skill": "https://github.com/cinatra-ai/contract-matcher-skill.git",
+      "@cinatra-ai/crm-artifacts": "https://github.com/cinatra-ai/crm-artifacts.git",
       "@cinatra-ai/crm-connector": "https://github.com/cinatra-ai/crm-connector.git",
       "@cinatra-ai/dashboard-artifact": "https://github.com/cinatra-ai/dashboard-artifact.git",
       "@cinatra-ai/document-artifact": "https://github.com/cinatra-ai/document-artifact.git",

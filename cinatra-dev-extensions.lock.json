@@ -163,6 +163,11 @@
       "resolvedSha": "330935adfb838b9fc703ff9108430059f012024e"
     },
     {
+      "packageName": "@cinatra-ai/crm-artifacts",
+      "repo": "cinatra-ai/crm-artifacts",
+      "resolvedSha": "25da1e58996eb53c6866248e2f81222c7d53b596"
+    },
+    {
       "packageName": "@cinatra-ai/crm-connector",
       "repo": "cinatra-ai/crm-connector",
       "resolvedSha": "3b03fb4b68182ff6a43e1dff7d39649a27a52d12"
