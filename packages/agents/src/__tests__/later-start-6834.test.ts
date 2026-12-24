@@ -12,8 +12,10 @@ const h = vi.hoisted(() => ({
   trigger: null as null | Record<string, unknown>,
   readRun: vi.fn(),
   set: vi.fn(),
+  ceiling: vi.fn(),
 }));
 
+vi.mock("../agent-run-serde", () => ({ starterRunCeiling: vi.fn(async () => null), deriveRunOboCeilingJson: h.ceiling }));
 vi.mock("../store", () => ({ readAgentRunById: h.readRun }));
 vi.mock("../trigger-store", () => ({ readRunTriggerByRunId: vi.fn(async () => (h.trigger ? { ...h.trigger } : null)) }));
 vi.mock("../trigger-service", () => ({ setRunTriggerForActor: h.set }));
@@ -21,16 +23,21 @@ vi.mock("../trigger-service", () => ({ setRunTriggerForActor: h.set }));
 const RUN = "run-later";
 const AT = "2999-03-01T09:00:00.250Z";
 const PAST = "2020-03-01T09:00:00.000Z";
+const CEILING = [{ tier: "team", id: "team-1" }, { tier: "organization", id: "org-1" }];
 const laterStart = () => import("../later-start");
 const inAnHour = () => new Date(Date.now() + 60 * 60 * 1000).toISOString();
 const row = (over: Record<string, unknown> = {}) => ({
-  id: RUN, orgId: "org-1", runBy: "user-1", projectId: null, status: "pending_input", inputParams: { a: 1, b: { c: 2 } }, ...over,
+  id: RUN, orgId: "org-1", runBy: "user-1", projectId: null, status: "pending_input", inputParams: { a: 1, b: { c: 2 } },
+  timeoutSeconds: null, oboCeiling: CEILING, ...over,
 });
 const trigger = (over: Record<string, unknown> = {}) => ({
   triggerType: "scheduled", scheduledAt: new Date(AT), jobSchedulerId: "trigger-release-run-later",
   enabled: true, releasedAt: null, stoppedAt: null, ...over,
 });
-const input = (over: Record<string, unknown> = {}) => ({ startAt: AT, inputParams: { b: { c: 2 }, a: 1 }, userId: "user-1", ...over });
+const input = (over: Record<string, unknown> = {}) => ({
+  startAt: AT, inputParams: { b: { c: 2 }, a: 1 }, userId: "user-1",
+  timeoutSeconds: null, orgId: "org-1", templateId: "tpl-1", projectId: null, starterRunId: null, frameCeiling: null, ...over,
+} as never);
 const created = { runId: RUN, status: "pending_input", message: "" };
 const found = { runId: RUN, status: "armed", alreadyStarted: true, message: "Already started" };
 type Answer = { error?: string; message?: string; status?: string; startAt?: string | null; alreadyStarted?: boolean };
@@ -43,6 +50,7 @@ async function repeat(over: Record<string, unknown> = {}) {
 beforeEach(() => {
   h.row = row();
   h.trigger = null;
+  h.ceiling.mockReset().mockResolvedValue(JSON.stringify([...CEILING].reverse()));
   h.readRun.mockReset().mockImplementation(async () => (h.row ? { ...h.row } : null));
   h.set.mockReset().mockImplementation(async (_actor: unknown, args: { scheduledAt: string }) => {
     h.row = { ...h.row, status: "armed" };
@@ -235,8 +243,35 @@ describe("a call whose key already names a run", () => {
     expect(h.trigger).toEqual(trigger());
   });
 
-  it("does not call it a success when the run cannot be read", async () => {
+  it("refuses another timeout, and an absent one is another one than ten seconds", async () => {
+    h.row = row({ status: "armed", timeoutSeconds: 10 });
+    h.trigger = trigger();
+    expect((await repeat({ timeoutSeconds: 10 })).error).toBeUndefined();
+    for (const timeoutSeconds of [600, null]) {
+      expect((await repeat({ timeoutSeconds })).error).toContain("This call asked for another timeout; that was not taken.");
+    }
+  });
+
+  it("shows nothing of a run in another project or with another scope limit, whatever its state", async () => {
+    for (const status of ["armed", "stopped", "running"]) {
+      h.trigger = trigger();
+      h.row = row({ status, projectId: "project-1" });
+      const project = await repeat({ projectId: "project-2" });
+      expect(project).toEqual({ error: "This key already names a run in another project. Nothing was started or changed. Use another key for this project." });
+      expect(await repeat({ projectId: null })).toEqual(project);
+      h.row = row({ status, oboCeiling: null });
+      expect(await repeat()).toEqual({ error: "This key already names a run with another scope limit. Nothing was started or changed. Use another key for this scope." });
+    }
+    expect(h.set).not.toHaveBeenCalled();
+  });
+
+  it("is refused without a word about the run when the run or the scope limit cannot be read", async () => {
+    const refused = { error: "This key already names a run that could not be compared with this call. Nothing was started or changed." };
+    h.row = row({ status: "armed" });
+    h.trigger = trigger();
+    h.ceiling.mockRejectedValueOnce(new Error("down"));
+    expect(await repeat()).toEqual(refused);
     h.readRun.mockRejectedValue(new Error("down"));
-    expect((await repeat()).error).toContain(`Run ${RUN} could not be read, so its state is not known`);
+    expect(await repeat()).toEqual(refused);
   });
 });

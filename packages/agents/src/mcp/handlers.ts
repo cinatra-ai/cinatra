@@ -969,10 +969,12 @@ async function handleAgentBuilderRun(
   // the project the frame names, or for a start at a later time its starter's
   // own (../later-start): inherited is asked exactly as named. A deny is audited.
   let laterProject: Awaited<ReturnType<typeof starterProjectForLaterStart>> | null = null;
+  let laterStarterRunId: string | null = null;
   if (startAt !== undefined) {
     try {
       const { runStartedByFromFrame } = await import("../agent-run-serde");
-      laterProject = await starterProjectForLaterStart(runStartedByFromFrame(mcpRequestContextStorage.getStore()), { userId: actor.userId, orgId: organizationId });
+      laterStarterRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
+      laterProject = await starterProjectForLaterStart(laterStarterRunId, { userId: actor.userId, orgId: organizationId });
     } catch (err) {
       return startFailureAnswer(err, identifierForError);
     }
@@ -1017,7 +1019,10 @@ async function handleAgentBuilderRun(
   }
 
   // THE START KEY, after the access gates above (the rules: ../run-start-creation-preflight).
-  const laterStart = startAt !== undefined && actor.userId ? { startAt, inputParams: inputParamsParsed, userId: actor.userId } : null;
+  const laterStart = startAt !== undefined && actor.userId ? {
+    startAt, inputParams: inputParamsParsed, timeoutSeconds: timeoutSeconds ?? null, userId: actor.userId, orgId: organizationId,
+    templateId: resolvedTemplateId, projectId: projectIdForRun, starterRunId: laterStarterRunId, frameCeiling: actor.oboCeiling,
+  } : null;
   const settleLater = async (answer: object) => (laterStart ? answerLaterStart(answer, laterStart) : answer);
   const startFlow = startKeyFlow({
     orgId: organizationId, runId, templateId: resolvedTemplateId, packageName: template.packageName ?? identifierForError,
@@ -1116,6 +1121,8 @@ async function handleAgentBuilderRun(
     // SERVER-DERIVED from this frame, never from the primitive's input.
     const { runStartedByFromFrame } = await import("../agent-run-serde");
     const starterRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
+    // The gates above take time: a start time that came too near meanwhile is refused before a run exists.
+    const tooLate = startAtPastRefusal(startAt); if (tooLate) return settleLater(await startFlow.refuse(tooLate));
     const launched = await createAgentRunForLaunchFrame({
       frame: request.actor,
       waitsForItsTime: laterStart !== null,

@@ -81,9 +81,12 @@ const SCHEMA = process.env.SUPABASE_SCHEMA ?? "cinatra";
 const dbUrl = process.env.SUPABASE_DB_URL;
 const hasDb = typeof dbUrl === "string" && dbUrl.length > 0 && !isPlaceholderDbUrl(dbUrl);
 
-const ORG = "org-later-start-6834";
-const PERSON = "user-later-start-6834";
-const PROJECT = `project-${randomUUID()}`;
+// Every id is new for this run of the suite, so it can remove its rows and no other's.
+const SUITE = randomUUID();
+const ORG = `org-later-start-${SUITE}`;
+const PERSON = `user-later-start-${SUITE}`;
+const PROJECT = `project-${SUITE}`;
+const OTHER_PROJECT = `project-other-${SUITE}`;
 const LATER_AGENT = `@example-org/later-agent-${randomUUID().slice(0, 8)}`;
 const HOUR = 60 * 60 * 1000;
 const authority = { orgId: ORG, can: () => true } as never;
@@ -101,36 +104,42 @@ async function sql(text: string, values: unknown[] = []) {
 beforeAll(async () => {
   if (!hasDb) return;
   await sql(
-    `INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now()) ON CONFLICT (id) DO NOTHING`,
+    `INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now())`,
     [ORG],
   );
   await sql(
     `INSERT INTO public."user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
-     VALUES ($1, 'Example Person', $2, true, now(), now()) ON CONFLICT (id) DO NOTHING`,
+     VALUES ($1, 'Example Person', $2, true, now(), now())`,
     [PERSON, `${PERSON}@example.com`],
   );
   await sql(
-    `INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, 'member', now()) ON CONFLICT (id) DO NOTHING`,
+    `INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, 'member', now())`,
     [`m-${PERSON}`, ORG, PERSON],
   );
-  await sql(
-    `INSERT INTO "${SCHEMA}"."projects" (id, name, slug, owner_level, owner_id, organization_id) VALUES ($1, 'Example project', $1, 'user', 'someone-else', $2)`,
-    [PROJECT, ORG],
-  );
+  for (const project of [PROJECT, OTHER_PROJECT]) {
+    await sql(
+      `INSERT INTO "${SCHEMA}"."projects" (id, name, slug, owner_level, owner_id, organization_id) VALUES ($1, 'Example project', $1, 'user', 'someone-else', $2)`,
+      [project, ORG],
+    );
+  }
 }, 30_000);
 
 afterAll(async () => {
   if (!hasDb) return;
-  await sql(`DELETE FROM "${SCHEMA}"."projects" WHERE id = $1`, [PROJECT]);
+  await sql(`DELETE FROM "${SCHEMA}"."agent_run_triggers" WHERE run_id IN (SELECT id FROM "${SCHEMA}"."agent_runs" WHERE org_id = $1)`, [ORG]);
+  await sql(`DELETE FROM "${SCHEMA}"."agent_runs" WHERE org_id = $1`, [ORG]);
+  await sql(`DELETE FROM "${SCHEMA}"."agent_templates" WHERE org_id = $1`, [ORG]);
+  await sql(`DELETE FROM "${SCHEMA}"."project_access" WHERE project_id = ANY($1)`, [[PROJECT, OTHER_PROJECT]]);
+  await sql(`DELETE FROM "${SCHEMA}"."projects" WHERE organization_id = $1`, [ORG]);
   await sql(`DELETE FROM public."organization" WHERE id = $1`, [ORG]);
   await sql(`DELETE FROM public."user" WHERE id = $1`, [PERSON]);
 });
 
-async function grantProject() {
+async function grantProject(project = PROJECT) {
   await sql(
     `INSERT INTO "${SCHEMA}"."project_access" (project_id, principal_level, principal_id, role, granted_by)
      VALUES ($1, 'user', $2, 'write', 'someone-else') ON CONFLICT DO NOTHING`,
-    [PROJECT, PERSON],
+    [project, PERSON],
   );
 }
 
@@ -159,12 +168,12 @@ async function makeTemplate(packageName: string): Promise<string> {
 }
 
 /** The run whose flow step makes the later starts. */
-async function makeStarter(): Promise<string> {
+async function makeStarter(projectId = PROJECT): Promise<string> {
   const { createAgentRun } = await import("../store");
   const templateId = await makeTemplate(`@example-org/starter-agent-${randomUUID().slice(0, 8)}`);
   const id = `r_${randomUUID()}`;
   await createAgentRun(
-    { id, templateId, inputParams: {}, orgId: ORG, runBy: PERSON, projectId: PROJECT } as never,
+    { id, templateId, inputParams: {}, orgId: ORG, runBy: PERSON, projectId } as never,
     authority,
   );
   return id;
@@ -173,7 +182,7 @@ async function makeStarter(): Promise<string> {
 type Answer = { runId?: string; status?: string; startAt?: string | null; alreadyStarted?: boolean; error?: string; message?: string };
 
 /** What the starter's own call of `agent_run` gives, with the person's role and grants read live. */
-async function start(starterId: string, input: { packageName: string; startAt: string; inputParams?: object; key?: string }): Promise<Answer> {
+async function start(starterId: string, input: { packageName: string; startAt: string; inputParams?: object; timeoutSeconds?: number; key?: string }): Promise<Answer> {
   const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
   const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
   const { buildActorContextFromRun, resolveRunOwnerMembershipOrgRole } = await import("@/lib/authz/build-actor-context-from-run");
@@ -186,6 +195,7 @@ async function start(starterId: string, input: { packageName: string; startAt: s
         packageName: input.packageName,
         startAt: input.startAt,
         ...(input.inputParams ? { inputParams: JSON.stringify(input.inputParams) } : {}),
+        ...(input.timeoutSeconds ? { timeoutSeconds: input.timeoutSeconds } : {}),
         ...(input.key ? { idempotencyKey: input.key } : {}),
       },
       actor: {
@@ -204,8 +214,9 @@ async function scene(name: string) {
   const starter = await makeStarter();
   return {
     starter,
+    packageName,
     // A key belongs to the person, not to the agent: each scene has keys of its own.
-    call: (startAt: number, { key = "task", ...over }: { inputParams?: object; key?: string } = {}) =>
+    call: (startAt: number, { key = "task", ...over }: { inputParams?: object; timeoutSeconds?: number; key?: string } = {}) =>
       start(starter, { packageName, startAt: iso(startAt), key: `${starter}:${key}`, ...over }),
     runs: () => sql(`SELECT id, status FROM "${SCHEMA}"."agent_runs" WHERE started_by_run_id = $1`, [starter]),
   };
@@ -333,6 +344,60 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
     expect((await runOf(runId!)).inputParams).toEqual({ note: "a", n: 1 });
     await reach(at + 1_000);
     expect(h.executed).toEqual([runId]);
+  }, 120_000);
+
+  it("the same key from a starter in another project is refused without a word about the first project's run", async () => {
+    const { starter, packageName, call } = await scene("projects");
+    const at = Date.now() + HOUR;
+    const first = await call(at);
+    await grantProject(OTHER_PROJECT);
+    const other = await makeStarter(OTHER_PROJECT);
+    const same = { packageName, startAt: iso(at), key: `${starter}:task` };
+    expect(await start(other, same)).toEqual({ error: expect.stringContaining("names a run in another project. Nothing was started or changed.") });
+    expect(await sql(`SELECT id FROM "${SCHEMA}"."agent_runs" WHERE started_by_run_id = $1`, [other])).toEqual([]);
+    expect(h.jobs.size).toBe(1);
+    // Another starter in the first project is the same caller: it finds the run.
+    expect(await start(await makeStarter(), same)).toMatchObject({ runId: first.runId, alreadyStarted: true, message: expect.any(String) });
+    // Another key starts a run in the other project.
+    expect((await runOf((await start(other, { ...same, key: `${other}:task` })).runId!)).projectId).toBe(OTHER_PROJECT);
+  }, 120_000);
+
+  it("the same key from a starter with another scope limit is refused without a word about the run", async () => {
+    const { starter, packageName, call } = await scene("scopes");
+    const at = Date.now() + HOUR;
+    const first = await call(at);
+    const narrow = await makeStarter();
+    // The starter's stored limit, with its project part as the run creator derives it.
+    const own = (await runOf(narrow)).oboCeiling ?? [];
+    await sql(`UPDATE "${SCHEMA}"."agent_runs" SET obo_ceiling = $2 WHERE id = $1`, [narrow, JSON.stringify([...own, { tier: "team", id: "team-made-up" }])]);
+    const same = { packageName, startAt: iso(at), key: `${starter}:task` };
+    expect(await start(narrow, same)).toEqual({ error: expect.stringContaining("names a run with another scope limit. Nothing was started or changed.") });
+    expect(await call(at)).toMatchObject({ runId: first.runId, alreadyStarted: true, message: expect.any(String) });
+  }, 120_000);
+
+  it("a repeat with another timeout is refused, and the stored one stays", async () => {
+    const { call } = await scene("timeout");
+    const at = Date.now() + HOUR;
+    const { runId } = await call(at, { timeoutSeconds: 10 });
+    expect(await call(at, { timeoutSeconds: 10 })).toMatchObject({ runId, message: expect.any(String) });
+    expect(await call(at, { timeoutSeconds: 600 })).toMatchObject({ runId, startAt: iso(at), error: expect.stringContaining("another timeout") });
+    expect(await call(at)).toMatchObject({ runId, error: expect.stringContaining("another timeout") });
+    expect((await runOf(runId!)).timeoutSeconds).toBe(10);
+  }, 120_000);
+
+  it("a time that comes too near while the gates run is refused before a run exists", async () => {
+    const { call, runs } = await scene("near");
+    const at = Date.now() + HOUR;
+    let clock: { mockRestore: () => void } | undefined;
+    h.duringPreflight = async () => {
+      clock = vi.spyOn(Date, "now").mockReturnValue(at - 500);
+    };
+    try {
+      expect(await call(at)).toEqual({ error: expect.stringContaining("less than a second away") });
+    } finally {
+      clock?.mockRestore();
+    }
+    expect(await runs()).toEqual([]);
   }, 120_000);
 
   it("six calls at once with one key make one run and one schedule, and each says only what it read", async () => {

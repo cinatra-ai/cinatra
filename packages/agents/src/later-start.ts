@@ -15,6 +15,8 @@ import "server-only";
 
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
+import { deriveRunOboCeilingJson, starterRunCeiling } from "./agent-run-serde";
 import { readAgentRunById } from "./store";
 import { setRunTriggerForActor } from "./trigger-service";
 import { readRunTriggerByRunId } from "./trigger-store";
@@ -78,6 +80,8 @@ export async function starterProjectForLaterStart(
 /** The run statuses in which nothing has let a run go yet. */
 const NOT_LET_GO: ReadonlySet<string> = new Set(["pending_input", "pending_trigger", "armed"]);
 
+type Run = NonNullable<Awaited<ReturnType<typeof readAgentRunById>>>;
+
 /**
  * waits: armed, its time is ahead and its schedule exists. overdue: the same, but
  * its time is over and nothing let it go yet. unscheduled: nothing is set to
@@ -85,12 +89,26 @@ const NOT_LET_GO: ReadonlySet<string> = new Set(["pending_input", "pending_trigg
  */
 type StartState = "waits" | "overdue" | "unscheduled" | "letGo" | "ended";
 
+/** What a call asks for, as far as the run keeps it. */
+export type LaterStart = {
+  startAt: string;
+  inputParams: Record<string, unknown>;
+  timeoutSeconds: number | null;
+  userId: string;
+  orgId: string;
+  templateId: string;
+  /** The project whose access was asked for this call. */
+  projectId: string | null;
+  starterRunId: string | null;
+  frameCeiling: OboCeilingChain | null | undefined;
+};
+
 type StoredStart = {
   runId: string;
   status: string;
   /** The stored start time, never the asked one; null when none is stored. */
   startAt: string | null;
-  inputParams: Record<string, unknown>;
+  run: Run;
   state: StartState;
   /** The stored state in one sentence. */
   says: string;
@@ -113,7 +131,7 @@ async function readStoredStart(runId: string): Promise<StoredStart | null> {
   const at = trigger?.triggerType === "scheduled" ? trigger.scheduledAt : null;
   const startAt = at?.toISOString() ?? null;
   const time = startAt ? `its start time is ${startAt}` : "it has no start time";
-  const answer = (state: StartState, says: string): StoredStart => ({ runId, status, startAt, inputParams: run.inputParams, state, says });
+  const answer = (state: StartState, says: string): StoredStart => ({ runId, status, startAt, run, state, says });
 
   if (status === "stopped" || status === "failed") return answer("ended", `Run ${runId} is ${status} and will not start; ${time}.`);
   if (!NOT_LET_GO.has(status) || trigger?.releasedAt) return answer("letGo", `Run ${runId} was already let go (status: ${status}); ${time}.`);
@@ -139,13 +157,13 @@ type StartAnswer = { readonly runId?: unknown; readonly alreadyStarted?: unknown
  */
 export async function answerLaterStart(
   answer: object,
-  input: { startAt: string; inputParams: Record<string, unknown>; userId: string },
+  input: LaterStart,
 ): Promise<object> {
   const start = answer as StartAnswer;
   const asked = readStartAt(input.startAt);
   if (typeof start.runId !== "string" || !asked) return answer;
   const runId = start.runId;
-  if (start.alreadyStarted) return answerRepeat(runId, asked, input.inputParams);
+  if (start.alreadyStarted) return answerRepeat(runId, asked, input);
 
   let failure: string | null = null;
   try {
@@ -163,8 +181,10 @@ export async function answerLaterStart(
     console.warn("[agent_run] the schedule of a later start could not be set, for run", runId, failure);
   }
   const stored = await read(runId);
-  if (!stored) return unread(runId, failure === null ? "Run" : "The schedule could not be set. Run");
-  const { says, state, inputParams: _inputs, ...facts } = stored;
+  if (!stored) {
+    return { error: `${failure === null ? "" : "The schedule could not be set. "}Run ${runId} could not be read, so its state is not known. Check that run before you start it again.`, runId };
+  }
+  const { says, state, run: _run, ...facts } = stored;
   if (failure !== null) {
     // This call has ended its one attempt, so nothing is still setting a schedule here.
     const exists = state === "unscheduled" ? `Run ${runId} exists without a schedule, so it will not start; it can be stopped.` : says;
@@ -173,22 +193,56 @@ export async function answerLaterStart(
   return state === "unscheduled" || state === "ended" ? { error: says, ...facts } : { ...facts, message: says };
 }
 
+/** The scope limit a run of this call would get, as the run creator derives it. */
+async function askedCeiling(asked: LaterStart): Promise<string> {
+  const parentOboCeiling = await starterRunCeiling(asked.starterRunId, asked.orgId, asked.frameCeiling);
+  const json = await deriveRunOboCeilingJson({ templateId: asked.templateId, orgId: asked.orgId, projectId: asked.projectId, parentOboCeiling });
+  return ceilingText(json === null ? null : (JSON.parse(json) as OboCeilingChain));
+}
+
+/** A scope limit is a set: its order does not count. */
+const ceilingText = (chain: OboCeilingChain | null) =>
+  JSON.stringify((chain ?? []).map(({ tier, id }) => JSON.stringify([tier, id])).sort());
+
+const KEY_TAKEN = "This key already names a run";
+const UNCHANGED = "Nothing was started or changed.";
+
 /**
  * A REPEATED start: the run its key already names, read and never written. It
- * succeeds only when that run waits for the asked time with the asked inputs.
- * Everything else is refused with what is stored.
+ * succeeds only when that run waits for the asked time with the asked inputs and
+ * the asked timeout. Everything else is refused with what is stored.
+ *
+ * THE PROJECT AND THE SCOPE LIMIT COME FIRST. The key is bound to the person and
+ * to the caller's own limit, not to the project or to the starter's stored limit,
+ * so it can name a run outside of both. Such a run is not this caller's to hear
+ * about: the refusal shows no id, no status, no time and no inputs.
  */
-async function answerRepeat(runId: string, asked: Date, inputParams: Record<string, unknown>): Promise<object> {
+async function answerRepeat(runId: string, at: Date, asked: LaterStart): Promise<object> {
   const stored = await read(runId);
-  if (!stored) return unread(runId, "This key already names a run. Nothing was started or changed. Run");
-  const { says, state, inputParams: storedInputs, ...facts } = stored;
+  let ceiling: string;
+  try {
+    if (!stored) throw new Error("the run could not be read");
+    if ((stored.run.projectId ?? null) !== asked.projectId) {
+      return { error: `${KEY_TAKEN} in another project. ${UNCHANGED} Use another key for this project.` };
+    }
+    ceiling = await askedCeiling(asked);
+  } catch (err) {
+    console.warn("[agent_run] a repeated later start could not be compared with its first run", runId, err);
+    return { error: `${KEY_TAKEN} that could not be compared with this call. ${UNCHANGED}` };
+  }
+  if (ceilingText(stored.run.oboCeiling) !== ceiling) {
+    return { error: `${KEY_TAKEN} with another scope limit. ${UNCHANGED} Use another key for this scope.` };
+  }
+
+  const { says, state, run, ...facts } = stored;
   const repeat = { ...facts, alreadyStarted: true as const };
   const differs = [
-    ...(facts.startAt === asked.toISOString() ? [] : ["another start time"]),
+    ...(facts.startAt === at.toISOString() ? [] : ["another start time"]),
+    ...((run.timeoutSeconds ?? null) === asked.timeoutSeconds ? [] : ["another timeout"]),
     // A run that was let go can have changed its own stored inputs since.
-    ...(state === "letGo" || state === "ended" || isDeepStrictEqual(storedInputs, inputParams) ? [] : ["other inputs"]),
+    ...(state === "letGo" || state === "ended" || isDeepStrictEqual(run.inputParams, asked.inputParams) ? [] : ["other inputs"]),
   ];
-  const said = `This key already names a run. Nothing was started or changed. ${says}`;
+  const said = `${KEY_TAKEN}. ${UNCHANGED} ${says}`;
   if (differs.length > 0) return { error: `${said} This call asked for ${differs.join(" and ")}; that was not taken.`, ...repeat };
   return state === "waits" ? { ...repeat, message: said } : { error: said, ...repeat };
 }
@@ -201,8 +255,3 @@ async function read(runId: string): Promise<StoredStart | null> {
     return null;
   }
 }
-
-const unread = (runId: string, before: string) => ({
-  error: `${before} ${runId} could not be read, so its state is not known. Check that run before you start it again.`,
-  runId,
-});
