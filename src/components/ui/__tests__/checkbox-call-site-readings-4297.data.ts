@@ -882,6 +882,28 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     sites: [{ anchor: 'role="status"', tag: "Loader2Icon", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
   },
   {
+    file: "packages/sdk-ui/src/ui/spinner.tsx",
+    tokens: 0,
+    sites: [{ anchor: 'role="status"', tag: "Loader2Icon", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
+  },
+  {
+    file: "packages/sdk-ui/src/setup-page-tree.tsx",
+    tokens: 0,
+    sites: [
+      {
+        anchor: "type={props.kind}",
+        tag: "Input",
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "a text or url field of a connector setup page: the node types close its kind to text, url and select, and select draws the Select, so the type is text or url and it is no checkbox",
+        tagIncludes: ["name={props.name}", "defaultValue={props.defaultValue}"],
+        fileIncludes: ['{props.kind === "select" ? ('],
+        evidence: [{ file: "packages/sdk-ui/src/setup-page-nodes.ts", text: 'kind: oneOf("text", "url", "select")' }],
+      },
+    ],
+  },
+  {
     file: "src/components/ui/pagination.tsx",
     tokens: 0,
     sites: [{ anchor: 'data-slot="pagination"', tag: "nav", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],

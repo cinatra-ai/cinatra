@@ -13,6 +13,7 @@ Cinatra-design-strict React composition primitives — the page-chrome layer tha
 - ✓ HITL assist field, prompt field, inline page title
 - ✓ Widget shell + data hooks
 - ✓ `<Tabs>` — the shared, accessible design-system underline tablist for connector setup pages (Setup / custom / always-last Help), exported from its own `/tabs` subpath
+- ✓ Setup page set as data: node types and a checker (`/setup-page-nodes`, no React) and a drawer (`/setup-page-tree`) for a connector setup page given as a tree of plain nodes. The application does not read such a page yet
 
 ## Works with
 

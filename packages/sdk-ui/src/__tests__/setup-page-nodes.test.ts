@@ -1,0 +1,213 @@
+// The checker of a setup page given as data (cinatra#6005): what it accepts,
+// and one test for each form it refuses.
+//
+// red-first-expect: setup-page-nodes
+
+import { createElement } from "react";
+import { describe, expect, it } from "vitest";
+
+import {
+  checkSetupPage,
+  SETUP_PAGE_COMPONENTS,
+  SETUP_PAGE_LIMITS,
+  type SetupPageNode,
+} from "../setup-page-nodes";
+
+const PAGE: SetupPageNode = {
+  component: "page",
+  props: { title: "Made-up", description: "Connector setup" },
+  children: [
+    {
+      component: "tabs",
+      children: [
+        {
+          component: "tab",
+          props: { id: "setup", label: "Setup" },
+          children: [
+            {
+              component: "columns",
+              children: [
+                { component: "field", props: { kind: "url", name: "siteUrl", label: "Site address", required: true } },
+                { component: "field", props: { kind: "text", name: "userName", label: "User", defaultValue: "ada" } },
+                {
+                  component: "field",
+                  props: {
+                    kind: "select",
+                    name: "region",
+                    label: "Region",
+                    options: [
+                      { value: "eu", label: "Europe" },
+                      { value: "us", label: "America" },
+                    ],
+                    defaultValue: "us",
+                  },
+                },
+                { component: "secret-field", props: { name: "password", label: "Password" } },
+                { component: "action-button", props: { actionId: "connect", label: "Connect", role: "connect" } },
+                { component: "status-card", props: { status: "disconnected", checkActionId: "check" } },
+              ],
+            },
+          ],
+        },
+        {
+          component: "tab",
+          props: { id: "help", label: "Help" },
+          children: [{ component: "text", props: { title: "Where", text: "Look at 1 < 2 <b>here</b>." } }],
+        },
+      ],
+    },
+  ],
+};
+
+/** A page that holds one node, untyped so that a test can break it. */
+const withNode = (node: unknown) => ({ component: "page", props: { title: "T" }, children: [node] });
+
+function refusalsOf(raw: unknown) {
+  const result = checkSetupPage(raw);
+  if (result.ok) throw new Error("the page was accepted");
+  for (const refusal of result.refusals) expect(refusal.message.length).toBeGreaterThan(10);
+  return result.refusals;
+}
+const codesOf = (raw: unknown) => refusalsOf(raw).map((refusal) => refusal.code);
+
+const text = { component: "text", props: { text: "a" } };
+const button = { actionId: "save", label: "Save" };
+const secret = { name: "password", label: "Password" };
+const select = { kind: "select", name: "s", label: "S", options: [{ value: "a", label: "A" }] };
+const optionList = (length: number) => Array.from({ length }, (_, i) => ({ value: `v${i}`, label: "L" }));
+
+describe("checkSetupPage accepts", () => {
+  it("a page with every component of the list, as a new plain copy", () => {
+    const used = new Set<string>();
+    JSON.stringify(PAGE, (key, value) => {
+      if (key === "component") used.add(value);
+      return value;
+    });
+    expect([...used].sort()).toEqual([...SETUP_PAGE_COMPONENTS].sort());
+
+    const result = checkSetupPage(PAGE);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.page).not.toBe(PAGE);
+    expect(result.page).toMatchObject(PAGE);
+    // It crosses a build border as JSON without a loss.
+    expect(JSON.parse(JSON.stringify(result.page))).toEqual(result.page);
+  });
+
+  it("a prop that is undefined as an absent prop", () => {
+    const result = checkSetupPage(withNode({ component: "text", props: { text: "a", title: undefined } }));
+    expect(result.ok && result.page.children[0]).toEqual({ component: "text", props: { text: "a" } });
+  });
+
+  it("a page exactly at the node, option and character limits", () => {
+    const { nodes, options, characters } = SETUP_PAGE_LIMITS;
+    expect(checkSetupPage({ ...withNode(text), children: Array(nodes - 1).fill(text) }).ok).toBe(true);
+    const field = { component: "field", props: { ...select, options: optionList(options) } };
+    expect(checkSetupPage(withNode(field)).ok).toBe(true);
+    const long = { component: "text", props: { text: "a".repeat(characters - 1) } };
+    expect(checkSetupPage(withNode(long)).ok).toBe(true);
+  });
+});
+
+describe("checkSetupPage refuses", () => {
+  it.each<[string, unknown, string]>([
+    ["an unknown component name", { component: "marquee", props: {} }, "unknown-component"],
+    ["an HTML element name", { component: "div", props: {} }, "unknown-component"],
+    ["a name of Object.prototype", { component: "constructor", props: {} }, "unknown-component"],
+    ["a function as a node", () => text, "function"],
+    ["a function as a component", { component: () => null, props: {} }, "function"],
+    ["a function as a prop", { component: "action-button", props: { ...button, onClick: () => {} } }, "function"],
+    ["a function deep in a prop", { component: "field", props: { ...select, options: [{ value: "a", label: () => "A" }] } }, "function"],
+    ["a function as children", { component: "columns", children: () => [] }, "function"],
+    ["a React element as a node", createElement("b"), "react-element"],
+    ["a React element as a prop", { component: "text", props: { text: createElement("b") } }, "react-element"],
+    ["a React element as children", { component: "columns", children: createElement("b") }, "react-element"],
+    ["dangerouslySetInnerHTML", { component: "text", props: { text: "a", dangerouslySetInnerHTML: { __html: "x" } } }, "raw-html"],
+    ["html on the node", { ...text, html: "x" }, "raw-html"],
+    ["className", { component: "text", props: { text: "a", className: "p-4" } }, "class-or-style"],
+    ["class", { component: "text", props: { text: "a", class: "p-4" } }, "class-or-style"],
+    ["style on the node", { ...text, style: { color: "red" } }, "class-or-style"],
+    ["className in an option", { component: "field", props: { ...select, options: [{ value: "a", label: "A", className: "x" }] } }, "class-or-style"],
+    ["value on a secret field", { component: "secret-field", props: { ...secret, value: "s3cret" } }, "secret-value"],
+    ["defaultValue on a secret field", { component: "secret-field", props: { ...secret, defaultValue: "s3cret" } }, "secret-value"],
+    ["an empty value on a secret field", { component: "secret-field", props: { ...secret, value: "" } }, "secret-value"],
+    ["an action button without an action id", { component: "action-button", props: { label: "Save" } }, "action-without-id"],
+    ["an empty action id", { component: "action-button", props: { ...button, actionId: "" } }, "action-without-id"],
+    ["an action id that is a path", { component: "action-button", props: { ...button, actionId: "../other" } }, "action-without-id"],
+    ["a class instance", { component: "text", props: { text: new Date() } }, "not-plain-data"],
+    ["a symbol", { component: "text", props: { text: Symbol("a") } }, "not-plain-data"],
+    ["a string as a node", "hello", "invalid-node"],
+    ["a node without a component", { props: {} }, "invalid-node"],
+    ["an unknown node key", { ...text, key: "a" }, "invalid-node"],
+    ["children that are no list", { component: "columns", children: { 0: text } }, "invalid-node"],
+    ["an unknown prop", { component: "text", props: { text: "a", adminOnly: true } }, "unknown-prop"],
+    ["a missing prop", { component: "text", props: {} }, "invalid-prop"],
+    ["an unknown field kind", { component: "field", props: { kind: "password", name: "p", label: "P" } }, "invalid-prop"],
+    ["a select without options", { component: "field", props: { kind: "select", name: "s", label: "S" } }, "invalid-prop"],
+    ["a default that is no option", { component: "field", props: { ...select, defaultValue: "z" } }, "invalid-prop"],
+    ["an option with a key it does not have", { component: "field", props: { ...select, options: [{ value: "a", label: "A", adminOnly: true }] } }, "invalid-prop"],
+    ["a confirm text on a Disconnect button", { component: "action-button", props: { ...button, role: "disconnect", confirm: "Sure?" } }, "invalid-prop"],
+    ["columns without a status card", { component: "columns", children: [text] }, "wrong-children"],
+    ["tabs without a tab", { component: "tabs", children: [] }, "wrong-children"],
+    ["a status card outside columns", { component: "status-card", props: { status: "connected" } }, "wrong-children"],
+    ["children of a text", { ...text, children: [text] }, "wrong-children"],
+  ])("%s", (_name, node, code) => {
+    expect(codesOf(withNode(node))).toEqual([code]);
+  });
+
+  it("a tree that does not start with a page", () => {
+    for (const raw of [text, null, undefined]) expect(codesOf(raw)).toEqual(["invalid-node"]);
+  });
+
+  it("two fields with one name, a secret field included", () => {
+    const field = { component: "field", props: { kind: "text", name: "password", label: "A" } };
+    const page = { ...withNode(field), children: [field, { component: "secret-field", props: secret }] };
+    expect(codesOf(page)).toEqual(["duplicate-name"]);
+  });
+
+  it("a tree that is too deep, also one that holds itself", () => {
+    let node: unknown = text;
+    for (let i = 0; i < SETUP_PAGE_LIMITS.depth; i += 1) node = { component: "columns", children: [node] };
+    expect(codesOf(withNode(node))).toEqual(["too-deep"]);
+    const loop: { component: string; children: unknown[] } = { component: "columns", children: [] };
+    loop.children.push(loop);
+    expect(codesOf(withNode(loop))).toEqual(["too-deep"]);
+    const prop: Record<string, unknown> = {};
+    prop.self = prop;
+    expect(codesOf(withNode({ component: "text", props: { text: prop } }))).toEqual(["too-deep"]);
+  });
+
+  it("a tree that is too large", () => {
+    const { nodes, options, characters, values } = SETUP_PAGE_LIMITS;
+    const tooLarge = [
+      { ...withNode(text), children: Array(nodes).fill(text) },
+      { ...withNode(text), children: new Array(2 ** 31) },
+      withNode({ component: "field", props: { ...select, options: optionList(options + 1) } }),
+      withNode({ component: "text", props: { text: "a".repeat(characters + 1) } }),
+      withNode({ component: "text", props: { text: Array(values).fill(1) } }),
+    ];
+    for (const raw of tooLarge) expect(codesOf(raw)).toEqual(["too-large"]);
+  });
+
+  it("every fault of a page at once, each with its place", () => {
+    const page = { ...withNode(text), children: [{ component: "marquee" }, { component: "action-button", props: { label: "Save" } }] };
+    expect(refusalsOf(page).map(({ code, path }) => [code, path])).toEqual([
+      ["unknown-component", "page.children[0]"],
+      ["action-without-id", "page.children[1]"],
+    ]);
+  });
+
+  it("a secret value without repeating it", () => {
+    const refusals = refusalsOf(withNode({ component: "secret-field", props: { ...secret, value: "s3cret" } }));
+    expect(JSON.stringify(refusals)).not.toContain("s3cret");
+  });
+
+  it("an object that throws while it is read, without throwing", () => {
+    const hostile = new Proxy({}, {
+      ownKeys: () => {
+        throw new Error("no");
+      },
+    });
+    expect(codesOf(withNode(hostile))).toEqual(["not-plain-data"]);
+  });
+});
