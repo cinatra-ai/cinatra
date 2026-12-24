@@ -147,8 +147,10 @@ export function ExtensionCard({
           // border-line, no ring, no shadow). rounded-[var(--radius-card)]
           // (not the rounded-card class) so tailwind-merge drops the Button
           // base's rounded-2xl; the edge width drops its `border`.
+          // The ground stays bg-surface-strong: it equals --card in the
+          // default pack, and it keeps the retro ground.
           "block h-auto p-0 text-sm font-normal whitespace-normal hover:bg-transparent hover:text-inherit",
-          "group/extension relative w-full overflow-hidden rounded-[var(--radius-card)] bg-card text-left border-[length:var(--card-border-width,0px)] border-line ring-[length:var(--card-ring-width,1px)] ring-foreground/5 shadow-sm/[var(--card-shadow-alpha,10%)] transition-all hover:-translate-y-px hover:shadow-strong focus-visible:ring-3 focus-visible:ring-ring/40 outline-none",
+          "group/extension relative w-full overflow-hidden rounded-[var(--radius-card)] bg-surface-strong text-left border-[length:var(--card-border-width,0px)] border-line ring-[length:var(--card-ring-width,1px)] ring-foreground/5 shadow-sm/[var(--card-shadow-alpha,10%)] transition-all hover:-translate-y-px hover:shadow-strong focus-visible:ring-3 focus-visible:ring-ring/40 outline-none",
           className,
         )}
       >
