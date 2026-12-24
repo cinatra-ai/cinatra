@@ -130,14 +130,6 @@ const BADGE_SRC = readFileSync(
   "utf8",
 );
 
-// The app stylesheet, read for the ONE cross-file invariant this suite owns:
-// the `.faded-bottom` overlay's height and the list's trailing gutter are a
-// single decision split across two files (cinatra#2357 scope 3).
-const GLOBALS = readFileSync(
-  join(__dirname, "..", "..", "..", "..", "src", "app", "globals.css"),
-  "utf8",
-);
-
 describe("ConnectorsClient design-system contract", () => {
   it("is a client component", () => {
     expect(SRC.startsWith('"use client"')).toBe(true);
@@ -618,63 +610,34 @@ describe("ConnectorsClient design-system contract", () => {
     });
   });
 
-  describe("cinatra#2357 fade containment", () => {
-    // The live overlap proof is the Playwright viewport check on the running
-    // page; these are the STRUCTURAL facts that make the overlap impossible,
-    // each of which a refactor could silently undo.
-    // The fade, its positioning and its gutter are ONE conditional class
-    // group — they must never be separable, which is what these read.
-    const fadeGroup = () => {
-      const m = SRC.match(/"(faded-bottom[^"]*)"/);
+  describe("the spec's 24px clearance above the closing CTA", () => {
+    // The spec draws the grid with no bottom padding and the CTA row with
+    // `margin: 24px 0 4px`, so the CTA sits 24px below the last card row.
+    // The grid does not scroll (it has no bounded height), so a fade band
+    // over its bottom gutter draws nothing and the gutter is only empty
+    // space. The list has no fade and no bottom gutter.
+    const listClass = () => {
+      const m = SRC.match(/data-conformance-id="connector-grid"[\s\S]*?className=\{cn\(([\s\S]*?)\)\}/);
       expect(m).not.toBeNull();
       return m![1];
     };
 
-    it("makes the faded list its OWN positioned containing block", () => {
-      // `after:absolute` resolves against the nearest positioned ancestor —
-      // without `relative` on the same element the band escapes the list.
-      expect(fadeGroup()).toContain("relative");
+    it("gives the list no fade band and no bottom gutter", () => {
+      expect(listClass()).not.toContain("faded-bottom");
+      expect(listClass()).not.toMatch(/\b(md:)?pb-\d+/);
     });
 
-    it("gives the fade a trailing gutter AT LEAST as tall as the band itself", () => {
-      // The rework that matters: a contained band is anchored to this
-      // element's bottom, so anything shorter than the band's own height gets
-      // washed. Read the utility's height out of globals.css rather than
-      // restating it — the two are ONE decision, and a future change to either
-      // side alone is exactly the regression this guards.
-      const utility = GLOBALS.match(/@utility faded-bottom \{[\s\S]*?\n\}/);
-      expect(utility).not.toBeNull();
-      const bandHeight = Number(utility![0].match(/after:h-(\d+)\b/)![1]);
-      // The band is `md:after:block` — hidden below `md` — so the 128px gutter
-      // must be `md:`-scoped too, or it is dead space on a phone.
-      expect(utility![0]).toContain("md:after:block");
-      const gutter = fadeGroup().match(/\bmd:pb-(\d+)\b/);
-      expect(gutter).not.toBeNull();
-      expect(Number(gutter![1])).toBeGreaterThanOrEqual(bandHeight);
-      // …and it is genuinely a rework of the old value, not the old value.
-      expect(fadeGroup()).not.toContain("pb-16");
+    it("puts the CTA 24px below the list and 4px above the page end", () => {
+      expect(SRC).toContain('<div className="mt-6 flex justify-center mb-1">');
     });
 
-    it("reserves the fade and its gutter ONLY when there are cards to fade", () => {
-      // An empty grid (Disconnected+0, or a search that matches nothing) has
-      // nothing to fade, so it must not reserve the band's gutter above the
-      // CTA either.
-      expect(SRC).toMatch(
-        /filteredConnectors\.length > 0 && "faded-bottom relative pb-\d+ md:pb-\d+"/,
-      );
-    });
-
-    it("places the CTA OUTSIDE that block, and wraps neither in a positioned parent", () => {
+    it("places the CTA OUTSIDE the list, and wraps neither in a positioned parent", () => {
       const ulClose = SRC.indexOf("</ul>");
       const ctaIdx = SRC.indexOf('data-testid="connectors-install-cta"');
       expect(ulClose).toBeGreaterThan(-1);
       expect(ctaIdx).toBeGreaterThan(ulClose);
-      // Between the list's close and the CTA there is no positioned wrapper —
-      // the two are siblings under the component's bare fragment, so nothing
-      // can establish a shared containing block for the overlay.
       const between = SRC.slice(ulClose, ctaIdx);
       expect(between).not.toMatch(/className="[^"]*\b(relative|absolute|fixed|sticky)\b/);
-      expect(SRC).not.toMatch(/<div className="[^"]*relative[^"]*">\s*<ul className="[^"]*faded-bottom/);
     });
   });
 
