@@ -170,91 +170,9 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     }),
     annotations: { title: "Exclude a run's captured prompts", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
-  // Run-scoped test-delivery send + parse primitives (#1625). Both are
-  // invoked as deterministic run-bound nodes from the email-test-delivery agent's
-  // OWN workflow via the #1794 pre-interrupt seam; the run + declaring package +
-  // submission id are derived from the run-bound invocation context, never from
-  // caller input. A bare chat/session call fails closed.
-  "email_test_delivery_run_send": {
-    description:
-      "Run-scoped test-delivery send. Performs a REAL server-side test email send under the run OWNER's authority (the run round-trip pattern, epic #1620) and returns a typed discriminated result the workflow routes back into the gate as an honest banner. The run, its declaring agent package, the campaign (pinned from run.inputParams — a caller campaign is IGNORED), and the submission id (the ledger dedupe identity) all come from the run-bound context. Idempotent per (run, submission): a transport retry of the same gate resume returns the prior result; a genuine second send is a new gate re-entry with a new submission id. Only the send input (recipientEmail, selectionMode, specific draft ids) crosses in. Returns { ok, seq, ... } | { ok:false, seq, reason, message }.",
-    inputSchema: z.object({
-      recipientEmail: z.string().min(1).max(320).describe("Recipient address for the test send."),
-      selectionMode: z
-        .enum(["random_initial", "specific_initial", "all_initial"])
-        .describe("Which campaign drafts to send: one random initial, an explicit set, or all initials."),
-      specificInitialDraftIds: z
-        .array(z.string().min(1))
-        .max(500)
-        .optional()
-        .describe("Explicit initial draft ids (specific_initial mode). Membership-checked against the campaign; unknown ids dropped. Bounded at 500."),
-      specificFollowUpDraftIds: z
-        .array(z.string().min(1))
-        .max(500)
-        .optional()
-        .describe("Explicit follow-up draft ids. Membership-checked against the campaign; unknown ids dropped. Bounded at 500."),
-      pinnedPlanJson: z
-        .string()
-        .max(20000)
-        .optional()
-        .describe("cinatra#4150: the `planJson` that campaign_test_send_plan answered. When present the call sends exactly that plan (its sender, its recipient, its drafts at their revisions), refuses anything that changed since, and ignores the selection fields."),
-    }),
-    annotations: { title: "Send test emails", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-  },
-  // cinatra#4150: the pinned plan of a test send. Sends nothing; answers what the
-  // run's publish card shows and the pinned plan the send takes.
-  "campaign_test_send_plan": {
-    description:
-      "Run-scoped plan of a campaign test send. Sends nothing and changes no draft. Resolves the recipient (as typed and validated) and the draft selection ONCE (a random pick is made here and pinned), under the same run checks as email_test_delivery_run_send. Returns { ok:true, sender, recipient, drafts:[{subject, preview, draftId, revision}] (at most 50), draftCount, planJson } for a publish card's rows and the pinned send, or { ok:false, reason, message, lastSendResult, gateCycle } for a refusal the gate shows. The run, campaign and submission come from the run-bound context.",
-    inputSchema: z.object({
-      recipientEmail: z.string().min(1).max(320).describe("Recipient address for the test send."),
-      selectionMode: z
-        .enum(["random_initial", "specific_initial", "all_initial"])
-        .describe("Which campaign drafts to plan: one random initial, an explicit set, or all initials."),
-      specificInitialDraftIds: z.array(z.string().min(1)).max(500).optional().describe("Explicit initial draft ids (specific_initial mode). Bounded at 500."),
-      specificFollowUpDraftIds: z.array(z.string().min(1)).max(500).optional().describe("Explicit follow-up draft ids. Bounded at 500."),
-    }),
-    annotations: { title: "Plan a test send", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  },
-  "email_test_delivery_parse_action": {
-    description:
-      "Deterministic parse of the test-delivery gate's userResponse envelope into a typed, branch-readable action. Returns { action: 'send' | 'continue' | 'halt', recipientEmail?, selectionMode?, specificInitialDraftIds?, specificFollowUpDraftIds? }. `halt` when the run's ledger performed-send count has reached the template-trusted maxGateVisits cap (server-read, never caller input); a malformed/absent envelope defaults to `continue` (never crashes the run). The run comes from the run-bound context; the only caller input is the userResponse string.",
-    inputSchema: z.object({
-      userResponse: z
-        .string()
-        .max(20000)
-        .optional()
-        .describe("The gate's resolved userResponse envelope (a JSON string). Malformed/absent → action:'continue'."),
-    }),
-    annotations: { title: "Read a test send answer", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  },
-  "email_outreach_initial_drafts_update": {
-    description:
-      "Run-scoped persist of the operator's reviewed per-recipient draft edits (subject/body) onto THIS run's own draft-bundle object — the write the re-entrant drafts / follow-ups review gate's post-resume apply node dispatches. UPDATE-ONLY: the draft node pre-persists the generated bundle before the gate (design (a)), so a missing bundle at apply time is genuine corruption and fails closed. The run, its declaring agent package (restricted to packages that serve a mid-run drafts review gate, resolved from the manifest), and the actor all come from the run-bound invocation context; a caller runId/campaign is ignored. Only callable from inside such a run (the deterministic pre-interrupt seam or an agent-run OBO frame); a bare chat/session call fails closed. On success returns { ok:true, runId, agentPackageName, objectId, matched, updated, reviewedBundle, reviewedDocument } (the authoritative reviewed content the EndNode terminal output/artifact is sourced from); a genuine persist gap (missing bundle, partial/unmatched edits) returns an { error } the passthrough surfaces as a non-2xx so the apply node fails the run.",
-    inputSchema: z.object({
-      drafts: z
-        .array(
-          z.object({
-            id: z.string().optional(),
-            recipientId: z.string().optional(),
-            recipientEmail: z.string().nullable().optional(),
-            subject: z.string().optional(),
-            body: z.string().optional(),
-            status: z.string().optional(),
-            followUpDay: z.number().optional(),
-          }),
-        )
-        .max(2000)
-        .optional()
-        .describe(
-          "Per-recipient edit rows matched to the run's draft-bundle rows by id then recipient email. Empty/absent = a benign no-op (operator approved with no edits).",
-        ),
-    }),
-    annotations: { title: "Save reviewed email drafts", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-  },
   "email_outreach_recipients_update": {
     description:
-      "Run-scoped persist of the operator's reviewed recipient set onto THIS run's own recipients bundle object (@cinatra-ai/campaigns:recipients) — the write the re-entrant campaign-recipients review gate's post-resume apply node dispatches. UPDATE-ONLY: the generate node pre-persists the recipient bundle before the gate (design (a)), so a missing bundle at apply time is genuine corruption and fails closed. EXPLICIT-REMOVAL, NON-DESTRUCTIVE (codex #1960 findings 1+2): the payload carries the operator's EXPLICIT removals in `removedRecipients`, each matched one-to-one onto a stored row by its UNIQUE contactId (accountId and email can collide across rows and are NOT match keys); ONLY the matched rows are removed and every other stored row is KEPT. So an empty/absent `removedRecipients` is a benign no-op (parity with the #1959 drafts primitive), a stray self-MCP call cannot erase the bundle before approval, and a stored row the operator never saw is never silently deleted. The run, its declaring agent package (restricted to packages that serve a mid-run recipients review gate, resolved from the manifest), and the actor all come from the run-bound invocation context; a caller runId/campaign is ignored. Only callable from inside such a run (the deterministic pre-interrupt seam or an agent-run OBO frame); a bare chat/session call fails closed. On success returns { ok:true, runId, agentPackageName, objectId, matched, removed, reviewedRecipients, reviewedCount } (the authoritative KEPT set the EndNode confirmedRecipients/recipientCount outputs are sourced from); a genuine persist gap (missing bundle with removals, or a partial/unmatched removal) returns an { error } the passthrough surfaces as a non-2xx so the apply node fails the run.",
+      "Run-scoped persist of the operator's reviewed recipient set onto THIS run's own recipients bundle object (@cinatra-ai/campaigns:recipients) — the write the re-entrant campaign-recipients review gate's post-resume apply node dispatches. UPDATE-ONLY: the generate node pre-persists the recipient bundle before the gate (design (a)), so a missing bundle at apply time is genuine corruption and fails closed. EXPLICIT-REMOVAL, NON-DESTRUCTIVE (codex #1960 findings 1+2): the payload carries the operator's EXPLICIT removals in `removedRecipients`, each matched one-to-one onto a stored row by its UNIQUE contactId (accountId and email can collide across rows and are NOT match keys); ONLY the matched rows are removed and every other stored row is KEPT. So an empty/absent `removedRecipients` is a benign no-op, a stray self-MCP call cannot erase the bundle before approval, and a stored row the operator never saw is never silently deleted. The run, its declaring agent package (restricted to packages that serve a mid-run recipients review gate, resolved from the manifest), and the actor all come from the run-bound invocation context; a caller runId/campaign is ignored. Only callable from inside such a run (the deterministic pre-interrupt seam or an agent-run OBO frame); a bare chat/session call fails closed. On success returns { ok:true, runId, agentPackageName, objectId, matched, removed, reviewedRecipients, reviewedCount } (the authoritative KEPT set the EndNode confirmedRecipients/recipientCount outputs are sourced from); a genuine persist gap (missing bundle with removals, or a partial/unmatched removal) returns an { error } the passthrough surfaces as a non-2xx so the apply node fails the run.",
     inputSchema: z.object({
       removedRecipients: z
         .array(

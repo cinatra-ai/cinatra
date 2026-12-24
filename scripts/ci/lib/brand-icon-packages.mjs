@@ -17,12 +17,15 @@ const MARK_ENTRIES = new Set(["react-icons/si"]);
 /** The entries of react-icons that hold Font Awesome: brand icons beside generic ones. */
 const MIXED_ENTRIES = new Set(["react-icons/fa", "react-icons/fa6"]);
 
+/** The entry of react-icons that draws Font Awesome again, its names with `Lia` for `Fa`. */
+const LINE_AWESOME_ENTRY = "react-icons/lia";
+
 /** What a specifier names, or null when it is no brand icon package: `set`, the package or entry;
  *  `mark`, the one icon a per-icon path names (`<package>/icons/SiGithub.mjs`), else null; `mixed`,
  *  whether the set also holds generic icons. */
 export function brandIconSource(specifier) {
   if (MARK_ENTRIES.has(specifier)) return { set: specifier, mark: null, mixed: false };
-  if (MIXED_ENTRIES.has(specifier)) return { set: specifier, mark: null, mixed: true };
+  if (MIXED_ENTRIES.has(specifier) || specifier === LINE_AWESOME_ENTRY) return { set: specifier, mark: null, mixed: true };
   const set = MARK_PACKAGES.find((p) => specifier === p || specifier.startsWith(`${p}/`));
   if (!set) return null;
   const icon = /^\/icons\/([^/]+?)(?:\.[a-z]+)?$/.exec(specifier.slice(set.length));
@@ -80,8 +83,12 @@ function installedNames(entry) {
 
 const brandsByEntry = new Map();
 
-/** The brand icons of one Font Awesome entry of the installed react-icons, checked against the other. */
+/** The brand icons of one Font Awesome entry of the installed react-icons, checked against the other;
+ *  of Line Awesome, the names of the brands of both. */
 export function installedFontAwesomeBrands(entry) {
+  if (entry === LINE_AWESOME_ENTRY) {
+    return new Set([...MIXED_ENTRIES].flatMap((fa) => [...installedFontAwesomeBrands(fa)].map((n) => `Lia${n.slice(2)}`)));
+  }
   if (!brandsByEntry.has(entry)) {
     const [other] = [...MIXED_ENTRIES].filter((e) => e !== entry);
     brandsByEntry.set(entry, fontAwesomeBrands(installedNames(entry), entry, installedNames(other)));

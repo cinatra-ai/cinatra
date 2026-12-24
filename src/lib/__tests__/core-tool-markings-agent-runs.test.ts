@@ -60,10 +60,6 @@ const TRIGGERS = {
   agent_run_trigger_delete: writes("Delete an agent run's trigger", "destructiveHint", "idempotentHint", "openWorldHint"),
 };
 const EMAIL = {
-  email_test_delivery_parse_action: reads("Read a test send answer"),
-  campaign_test_send_plan: writes("Plan a test send"),
-  email_test_delivery_run_send: writes("Send test emails", "destructiveHint", "openWorldHint"),
-  email_outreach_initial_drafts_update: writes("Save reviewed email drafts", "destructiveHint", "idempotentHint"),
   email_outreach_recipients_update: writes("Save reviewed recipients", "destructiveHint", "idempotentHint"),
 };
 
@@ -83,13 +79,13 @@ describe("the markings of core's agent run, trigger and run-scoped email tools",
     expect(declared(TRIGGERS)).toStrictEqual(TRIGGERS);
   });
 
-  it("the run-scoped email tools; only the send reaches an outside system", () => {
+  it("the run-scoped email tool; saving reviewed recipients reaches no outside system", () => {
     expect(declared(EMAIL)).toStrictEqual(EMAIL);
   });
 
   it("a core tool's plan, and so its chat class, is the same with and without the markings", () => {
     const names = Object.keys({ ...RUNS, ...TRIGGERS, ...EMAIL });
-    expect(names).toHaveLength(19);
+    expect(names).toHaveLength(15);
     const host = { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION };
     for (const name of names) {
       const config = seen.get(name);
