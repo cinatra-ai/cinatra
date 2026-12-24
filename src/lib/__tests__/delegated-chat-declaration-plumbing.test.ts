@@ -314,8 +314,8 @@ describe("hop 3 — the REPLAY's freshly constructed registerTool config", () =>
     expect(source).toContain("createSelfPrimitiveRecordingServer(handlers)");
   });
 
-  it("the retained-version self-invoker replay names the outward declaration next to the delegated-chat one", () => {
-    expect(source).toContain("{ delegatedChat: entry.delegatedChat, outward: entry.outward }");
+  it("the retained-version self-invoker replay names the outward declaration and the tool markings next to the delegated-chat one", () => {
+    expect(source).toContain("{ delegatedChat: entry.delegatedChat, outward: entry.outward, annotations: entry.annotations }");
   });
 
   it("the default self-invoker replay passes the registry entry as it stands", () => {
