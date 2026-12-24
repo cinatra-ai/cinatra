@@ -20,6 +20,8 @@ import { Toaster } from "@/components/ui/sonner";
 import { toast } from "@/lib/cinatra-toast";
 import { UndoToastHost } from "@/components/data-safety/undo-toast";
 import { ThemeProvider } from "next-themes";
+import { MODE_THEME_PROVIDER_PROPS } from "@/lib/mode";
+import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
 import { AuthUIProvider } from "@daveyplate/better-auth-ui";
 import { ImpersonationBanner } from "@cinatra-ai/permissions";
 import { authClient } from "@/lib/auth-client";
@@ -43,11 +45,19 @@ export function Providers({
   signUpEnabled?: boolean;
 }) {
   const router = useRouter();
+  // The toaster follows the MODE (cinatra#4727): the resolved "light" or
+  // "dark" that the document root declares. The toast library knows these two
+  // names and "system" only, and the mode is resolved already.
+  const mode = useMode();
 
   return (
-    <ThemeProvider attribute="class" defaultTheme="cinatra" themes={["cinatra", "dark"]} disableTransitionOnChange>
+    // Mode and theme are two axes (cinatra#4727): next-themes owns the MODE only
+    // and writes it as `data-mode` on the root; the theme pack is `data-theme`,
+    // set by the layout (cinatra#4728). No class on the root follows the mode
+    // any more: the token blocks and the structural rules read the attributes.
+    <ThemeProvider {...MODE_THEME_PROVIDER_PROPS} disableTransitionOnChange>
     <FieldRendererInit />
-    <TooltipProvider>
+    <TooltipProvider delayDuration={200}>
     <SearchProvider>
     <AuthUIProvider
       authClient={authClient}
@@ -87,7 +97,10 @@ export function Providers({
     >
       <ImpersonationBanner />
       {children}
-      <Toaster richColors position="top-right" closeButton duration={8000} />
+      {/* The toaster is the stock component. The toast wrapper
+          (packages/sdk-ui/src/toast.ts) makes Copy and Close, and a rule in
+          src/app/globals.css puts the Close control into the row of the toast. */}
+      <Toaster theme={mode} position="top-right" closeButton duration={8000} />
       {/* app-shell host so the data-safety "Saved … [Undo]" toast is
           available app-wide. */}
       <UndoToastHost />

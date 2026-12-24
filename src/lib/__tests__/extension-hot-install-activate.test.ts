@@ -13,9 +13,12 @@ import {
   makeTestInstallPipelineDeps,
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
+import { isStoreDirInUse } from "@/lib/extension-install-pipeline-deps";
 import { applyExtensionMigrationsFromStore } from "@/lib/extension-migration-host";
 
 const REGISTRY = "https://registry.cinatra.ai";
+// The access declaration a connector ships (cinatra#5421: the install runs the manifest rules, which ask for it).
+const ACCESS_DECLARATION = JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } });
 
 // ===========================================================================
 // 1. ANCHOR accept/refuse (DI-unit, no DB)
@@ -383,6 +386,18 @@ function trustAnchorFor(name: string, mat: MaterializedPackage) {
       : null;
 }
 
+// cinatra#6094: the live install rows, for the tests that run the real
+// `isStoreDirInUse`. null = the real reader, as for every other test.
+const installRows = vi.hoisted(() => ({ current: null as unknown[] | null }));
+vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@cinatra-ai/extensions/canonical-store")>();
+  return {
+    ...actual,
+    readInstalledExtensionsByPackageName: async (pkg: string) =>
+      installRows.current ?? actual.readInstalledExtensionsByPackageName(pkg),
+  };
+});
+
 // Replace the DB-backed default anchor resolver with the DI fake; keep
 // pickSingleActiveRow real (the activate path uses it too).
 let currentAnchorResolver: (pkg: string) => Promise<unknown> = async () => null;
@@ -395,6 +410,12 @@ vi.mock("@/lib/extension-install-anchor", async (importOriginal) => {
 });
 
 let workDir: string;
+
+/** What the pipeline's default `gcStoreDir` does. */
+async function removeStoreDir(storeDir: string): Promise<void> {
+  await rm(storeDir, { recursive: true, force: true });
+  await rm(`${storeDir}.tgz`, { force: true });
+}
 
 async function buildTarball(marker: string, digestSuffix: string): Promise<Buffer> {
   // `digestSuffix` is embedded as a comment so two markers produce DIFFERENT
@@ -415,6 +436,8 @@ async function buildTarball(marker: string, digestSuffix: string): Promise<Buffe
     }),
   );
   await writeFile(path.join(src, "register.mjs"), REGISTER_MJS(marker) + `\n// digest:${digestSuffix}\n`);
+  await mkdir(path.join(src, "cinatra"), { recursive: true });
+  await writeFile(path.join(src, "cinatra", "config.json"), ACCESS_DECLARATION);
   const out = path.join(workDir, `fixture-${marker}.tgz`);
   await tar.c({ gzip: true, cwd: path.join(workDir, `src-${marker}`), file: out }, ["package"]);
   return readFile(out);
@@ -664,6 +687,8 @@ export function destroy(ctx) {
         }),
       );
       await writeFile(path.join(src, "register.mjs"), SETTINGS_FIXTURE(marker) + `\n// digest:${digestSuffix}\n`);
+      await mkdir(path.join(src, "cinatra"), { recursive: true });
+      await writeFile(path.join(src, "cinatra", "config.json"), ACCESS_DECLARATION);
       const tgz = path.join(workDir, `fixture-settings-${marker}.tgz`);
       await tar.c({ gzip: true, cwd: path.join(workDir, `src-settings-${marker}`), file: tgz }, ["package"]);
       const bytes = await readFile(tgz);
@@ -707,7 +732,7 @@ export function destroy(ctx) {
       PKG,
       null,
       newMat.storeDir,
-      { restoreDurableAnchor: async () => ({ complete: true }) },
+      { restoreDurableAnchor: async () => ({ complete: true }), discardNewStoreDir: () => removeStoreDir(newMat.storeDir) },
       { storeRoot, priorDigest: oldMat.digest },
     );
 
@@ -782,6 +807,8 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
       }),
     );
     await writeFile(path.join(src, "register.mjs"), NEW_REGISTER_THROWS);
+    await mkdir(path.join(src, "cinatra"), { recursive: true });
+    await writeFile(path.join(src, "cinatra", "config.json"), ACCESS_DECLARATION);
     const tgz = path.join(workDir, "fixture-newreg-throws.tgz");
     await tar.c({ gzip: true, cwd: path.join(workDir, "src-newreg-throws"), file: tgz }, ["package"]);
     const bytes = await readFile(tgz);
@@ -847,6 +874,8 @@ export function register(ctx) {
       }),
     );
     await writeFile(path.join(src, "register.mjs"), BAD_REGISTER);
+    await mkdir(path.join(src, "cinatra"), { recursive: true });
+    await writeFile(path.join(src, "cinatra", "config.json"), ACCESS_DECLARATION);
     const tgz = path.join(workDir, "fixture-badreg.tgz");
     await tar.c({ gzip: true, cwd: path.join(workDir, "src-badreg"), file: tgz }, ["package"]);
     const bytes = await readFile(tgz);
@@ -956,8 +985,11 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
       }),
     );
     await writeFile(path.join(src, "register.mjs"), registerSrc + `\n// digest:${digestSuffix}\n`);
+    await mkdir(path.join(src, "cinatra"), { recursive: true });
+    await writeFile(path.join(src, "cinatra", "config.json"), ACCESS_DECLARATION);
     const tgz = path.join(workDir, `fixture-designb-${marker}-${digestSuffix}.tgz`);
-    await tar.c({ gzip: true, cwd: path.join(workDir, `src-designb-${marker}-${digestSuffix}`), file: tgz }, ["package"]);
+    // Fixed times: the same content gives the same bytes, so the same digest.
+    await tar.c({ gzip: true, portable: true, mtime: new Date(0), cwd: path.join(workDir, `src-designb-${marker}-${digestSuffix}`), file: tgz }, ["package"]);
     const bytes = await readFile(tgz);
     const integrity = sriForBytes(bytes, "sha512");
     return materializePackageToStore(
@@ -965,6 +997,93 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
       { fetchTarball: async () => ({ bytes, integrity }), now: () => "2026-06-04T00:00:00.000Z" },
     );
   }
+
+  // cinatra#6094: org A updates OLD → NEW through the pipeline, and NEW fails its
+  // live activation. `orgBUsesIt` says how org B came to use the same directory.
+  // The real `isStoreDirInUse` reads the rows, so org A's own row counts too: it
+  // names NEW until the old version is restored, and OLD after that.
+  async function failedUpdateOfOrgA(store: string, orgBUsesIt: "before" | "meanwhile" | "never") {
+    const storeRoot = path.join(workDir, store);
+    const oldMat = await materialize(storeRoot, "v1", "old-bytes");
+    const oldAnchor = trustAnchorFor(PKG, oldMat);
+    currentAnchorResolver = oldAnchor as never;
+    await activateInstalledPackageInProcess(PKG, "org-a", { currentStoreDir: oldMat.storeDir, storeRoot });
+
+    const row = (organizationId: string, digest: string) => ({
+      packageName: PKG,
+      kind: "connector",
+      status: "active",
+      organizationId,
+      source: { activeDigest: digest },
+    });
+    const rowsWithOrgAOn = (digest: string) => [
+      row("org-a", digest),
+      ...(orgBUsesIt === "never" ? [] : [row("org-b", newMat.digest)]),
+    ];
+    const place = () => materializeWithRegister(storeRoot, "v2", store, NEW_LIVE_THROWS);
+    if (orgBUsesIt === "before") expect((await place()).reused, "org B placed the directory").toBe(false);
+    let newMat!: MaterializedPackage;
+    const result = await installExtensionFromRegistry(
+      { packageName: PKG, version: VERSION, orgId: "org-a" },
+      {
+        ...makeTestInstallPipelineDeps(),
+        resolveIntegrity: async () => ({ integrity: "sha512-x", registryUrl: REGISTRY }),
+        materialize: async () => {
+          newMat = await place();
+          currentAnchorResolver = trustAnchorFor(PKG, newMat) as never;
+          return newMat;
+        },
+        readInstallOp: async () => ({ installOpId: "op-old", phase: "finalized", digest: oldMat.digest }) as never,
+        recordProvenance: async (p) => {
+          installRows.current = rowsWithOrgAOn(p.digest!);
+        },
+        isStoreDirInUse,
+        gcStoreDir: removeStoreDir,
+        activateUpdateWithRollback: async (i) =>
+          hotUpdateWithDurableRollback(
+            i.packageName,
+            i.orgId,
+            i.storeDir,
+            {
+              restoreDurableAnchor: async () => {
+                currentAnchorResolver = oldAnchor as never;
+                expect(await isStoreDirInUse({ ...i, storeDir: newMat.storeDir }), "org A's own row still names NEW").toBe(true);
+                installRows.current = rowsWithOrgAOn(oldMat.digest);
+                return { complete: true };
+              },
+              discardNewStoreDir: i.discardNewStoreDir,
+            },
+            { storeRoot, priorDigest: i.priorDigest },
+          ),
+      },
+    );
+    installRows.current = null;
+    expect(result).toMatchObject({ activated: false, rolledBack: true, rollbackComplete: true });
+    expect(newMat.reused).toBe(orgBUsesIt === "before");
+    // In every case OLD serves again and the failed version is not loaded.
+    expect(await pathExists(oldMat.storeDir)).toBe(true);
+    const provider = resolveCapabilityProviders("hot-cap").filter((p) => p.packageName === PKG);
+    expect(provider.map((p) => (p.impl as { marker?: string }).marker)).toEqual(["v1"]);
+    expect(globalThis.__hotFixtureEvents!.filter((e) => e === "register:v2-enter")).toHaveLength(1);
+    return newMat;
+  }
+
+  it("cinatra#6094: a rolled-back update keeps the directory another organization installed before", async () => {
+    const newMat = await failedUpdateOfOrgA("store-6094-before", "before");
+    expect(await pathExists(newMat.storeDir), "org B's payload").toBe(true);
+    expect(await pathExists(`${newMat.storeDir}.tgz`), "org B's verified tarball").toBe(true);
+  });
+
+  it("cinatra#6094: a rolled-back update keeps a directory it placed when another organization installed from it meanwhile", async () => {
+    const newMat = await failedUpdateOfOrgA("store-6094-meanwhile", "meanwhile");
+    expect(await pathExists(newMat.storeDir), "org B's payload").toBe(true);
+  });
+
+  it("cinatra#6094: a rolled-back update deletes the directory it placed itself and nobody else uses", async () => {
+    const newMat = await failedUpdateOfOrgA("store-6094-never", "never");
+    expect(await pathExists(newMat.storeDir)).toBe(false);
+    expect(await pathExists(`${newMat.storeDir}.tgz`)).toBe(false);
+  });
 
   it("UPDATE whose NEW digest FAILS live activation → DURABLE ROLLBACK: OLD store restored from quarantine, partial NEW torn down, OLD re-activated, result rolledBack:true/activated:false (NOT success); OLD is anchorable", async () => {
     const storeRoot = path.join(workDir, "store-designb-rollback");
@@ -994,7 +1113,7 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
     };
 
     globalThis.__hotFixtureEvents = [];
-    const res = await hotUpdateWithDurableRollback(PKG, null, newMat.storeDir, { restoreDurableAnchor }, { storeRoot });
+    const res = await hotUpdateWithDurableRollback(PKG, null, newMat.storeDir, { restoreDurableAnchor, discardNewStoreDir: () => removeStoreDir(newMat.storeDir) }, { storeRoot });
 
     // The update did NOT take: rolled back, not activated, NOT success.
     expect(res.activated).toBe(false);
@@ -1057,7 +1176,7 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
     };
 
     globalThis.__hotFixtureEvents = [];
-    const res = await hotUpdateWithDurableRollback(PKG, null, newMat.storeDir, { restoreDurableAnchor }, { storeRoot });
+    const res = await hotUpdateWithDurableRollback(PKG, null, newMat.storeDir, { restoreDurableAnchor, discardNewStoreDir: () => removeStoreDir(newMat.storeDir) }, { storeRoot });
 
     // The NEW digest registered but its bootstrap threw → it is NOT a clean
     // success. The verdict must be a rollback, NOT activated:true.
@@ -1101,7 +1220,7 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
     const restoreDurableAnchor = async () => { restoreRan = true; return { complete: true }; };
 
     globalThis.__hotFixtureEvents = [];
-    const res = await hotUpdateWithDurableRollback(PKG, null, newMat.storeDir, { restoreDurableAnchor }, { storeRoot, priorDigest: oldMat.digest });
+    const res = await hotUpdateWithDurableRollback(PKG, null, newMat.storeDir, { restoreDurableAnchor, discardNewStoreDir: () => removeStoreDir(newMat.storeDir) }, { storeRoot, priorDigest: oldMat.digest });
 
     expect(res.activated).toBe(true);
     expect(res.rolledBack).toBeUndefined();
@@ -1152,7 +1271,7 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
     };
 
     globalThis.__hotFixtureEvents = [];
-    const res = await hotUpdateWithDurableRollback(PKG, null, newMat.storeDir, { restoreDurableAnchor }, { storeRoot });
+    const res = await hotUpdateWithDurableRollback(PKG, null, newMat.storeDir, { restoreDurableAnchor, discardNewStoreDir: () => removeStoreDir(newMat.storeDir) }, { storeRoot });
 
     // Even though OLD could not re-activate in-process, the verdict is unchanged.
     expect(res.activated).toBe(false);
@@ -1181,7 +1300,7 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
     // generation-keyed self-MCP cache stays stale and the newly-registered
     // primitives are invisible until an unrelated lifecycle bump).
     const genBefore = getActivationGeneration();
-    const res = await hotUpdateWithDurableRollback(PKG, null, mat.storeDir, { restoreDurableAnchor }, { storeRoot });
+    const res = await hotUpdateWithDurableRollback(PKG, null, mat.storeDir, { restoreDurableAnchor, discardNewStoreDir: () => removeStoreDir(mat.storeDir) }, { storeRoot });
     expect(res.activated).toBe(true);
     expect(res.rolledBack).toBeUndefined();
     expect(restoreRan, "no rollback on a fresh activate").toBe(false);

@@ -35,10 +35,20 @@ function allZIndexes(source: string): number[] {
   return [...source.matchAll(/z-\[(\d+)\]/g)].map((m) => Number(m[1]));
 }
 
-const tooltipZ = zIndexNear(
-  read("src/components/ui/tooltip.tsx"),
-  "data-[side=bottom]:slide-in-from-top-2",
-);
+/**
+ * The layer that the host stylesheet states for one overlay slot. The overlay
+ * files are the stock shadcn files (cinatra#5902) and hold the stock layer
+ * `z-50`. The host rule is outside the cascade layers, so it wins against the
+ * stock class.
+ */
+function hostLayer(slot: string): number {
+  const css = read("src/app/globals.css");
+  const match = new RegExp(`\\[data-slot="${slot}"\\][^{}]*\\{\\s*z-index:\\s*(\\d+);`).exec(css);
+  if (!match) throw new Error(`no host layer for: ${slot}`);
+  return Number(match[1]);
+}
+
+const tooltipZ = hostLayer("tooltip-content");
 
 describe("tooltip stacking (#2546)", () => {
   it("outranks the sticky app-shell header that used to clip it", () => {
@@ -58,11 +68,11 @@ describe("tooltip stacking (#2546)", () => {
 
   it("outranks every other surface that can host a tooltip trigger", () => {
     const layers: Array<[string, number]> = [
-      ["dialog overlay", zIndexNear(read("src/components/ui/dialog.tsx"), "fixed inset-x-0 bottom-0 top-16")],
-      ["dialog content", zIndexNear(read("src/components/ui/dialog.tsx"), "fixed top-1/2 left-1/2")],
-      ["popover content", zIndexNear(read("src/components/ui/popover.tsx"), "origin-(--radix-popover-content-transform-origin)")],
-      ["dropdown content", zIndexNear(read("src/components/ui/dropdown-menu.tsx"), "origin-(--radix-dropdown-menu-content-transform-origin)")],
-      ["select content", zIndexNear(read("src/components/ui/select.tsx"), "origin-(--radix-select-content-transform-origin)")],
+      ["dialog overlay", hostLayer("dialog-overlay")],
+      ["dialog content", hostLayer("dialog-content")],
+      ["popover content", hostLayer("popover-content")],
+      ["dropdown content", hostLayer("dropdown-menu-content")],
+      ["select content", hostLayer("select-content")],
     ];
     for (const [name, z] of layers) {
       expect({ layer: name, z, tooltipZ, above: tooltipZ > z }).toMatchObject({
@@ -71,10 +81,12 @@ describe("tooltip stacking (#2546)", () => {
     }
   });
 
-  it("stays a plain integer band value (no z-auto / no bare z-50 regression)", () => {
+  it("the host layer is above the stock layer of the tooltip file", () => {
+    // The stock file holds `z-50`. The host layer must be a plain integer
+    // above it: a tooltip on the stock layer is under the header again.
     const source = read("src/components/ui/tooltip.tsx");
-    // The content class must not carry the old out-of-band `z-50`.
-    expect(/"z-50 inline-flex/.test(source)).toBe(false);
+    expect(/"z-50 inline-flex/.test(source)).toBe(true);
     expect(Number.isInteger(tooltipZ)).toBe(true);
+    expect(tooltipZ).toBeGreaterThan(50);
   });
 });

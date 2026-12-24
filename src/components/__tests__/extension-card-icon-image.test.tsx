@@ -136,7 +136,7 @@ describe("MarketplaceCardIcon — the /connectors-aligned chain (cinatra#1325)",
     act(() => {
       root.render(
         <MarketplaceCardIcon
-          card={iconCard({ kindSlug: "connector", iconSlug: "youtube-connector" })}
+          card={iconCard({ kindSlug: "connector", iconSlug: "mcp-server-connector" })}
           kindEmblem={<Emblem />}
         />,
       );
@@ -153,7 +153,7 @@ describe("MarketplaceCardIcon — the /connectors-aligned chain (cinatra#1325)",
         <MarketplaceCardIcon
           card={iconCard({
             kindSlug: "connector",
-            iconSlug: "youtube-connector",
+            iconSlug: "mcp-server-connector",
             manifestLogoUrl: LOGO_DATA_URI,
             iconUrl: "https://a/catalog.png",
           })}
@@ -195,8 +195,8 @@ describe("MarketplaceCardIcon — the /connectors-aligned chain (cinatra#1325)",
     act(() => {
       root.render(
         <MarketplaceCardIcon
-          // A skill that happens to share the youtube-connector slug basename.
-          card={iconCard({ kindSlug: "skill", iconSlug: "youtube-connector" })}
+          // A skill that happens to share the mcp-server-connector slug basename.
+          card={iconCard({ kindSlug: "skill", iconSlug: "mcp-server-connector" })}
           kindEmblem={<Emblem />}
         />,
       );

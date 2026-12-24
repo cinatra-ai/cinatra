@@ -29,7 +29,7 @@ import {
 import { Loader2, Trash2 } from "lucide-react";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { userAvatarAccent, userInitials } from "@/lib/user-avatar";
+import { avatarAccentProps, userAvatarAccent, userInitials } from "@/lib/user-avatar";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -39,11 +39,8 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Input } from "@/components/ui/input";
-import {
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
-} from "@/components/ui/popover";
+import { BoundedPopoverContent } from "@/components/bounded-overlays";
+import { Popover, PopoverAnchor } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
 import {
@@ -259,7 +256,7 @@ export function PermissionsFormDraft({
                   className="bg-surface-strong"
                 />
               </PopoverAnchor>
-              <PopoverContent
+              <BoundedPopoverContent
                 align="start"
                 sideOffset={4}
                 onOpenAutoFocus={(e) => e.preventDefault()}
@@ -308,7 +305,7 @@ export function PermissionsFormDraft({
                     )}
                   </CommandList>
                 </Command>
-              </PopoverContent>
+              </BoundedPopoverContent>
             </Popover>
             <p className="text-xs text-muted-foreground">
               Owners have full rights such as view, edit, delete, manage permissions.
@@ -317,7 +314,7 @@ export function PermissionsFormDraft({
         )}
 
         {coOwners.length > 0 && (
-          <ScrollArea className={coOwners.length > 6 ? "max-h-[280px]" : undefined}>
+          <ScrollArea type="scroll" className={coOwners.length > 6 ? "max-h-[280px]" : undefined}>
             <ul className="flex flex-col">
               {coOwners.map((c) => (
                 <li
@@ -326,7 +323,7 @@ export function PermissionsFormDraft({
                 >
                   <Avatar className="h-8 w-8">
                     <AvatarImage src={c.image ?? undefined} alt={c.name} />
-                    <AvatarFallback accent={userAvatarAccent({ id: c.userId })}>
+                    <AvatarFallback {...avatarAccentProps(userAvatarAccent({ id: c.userId }))}>
                       {userInitials(c)}
                     </AvatarFallback>
                   </Avatar>

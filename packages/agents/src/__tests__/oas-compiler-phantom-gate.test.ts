@@ -59,6 +59,12 @@ function flowNode(id: string, name: string, subflowRef: string, pkg: string) {
   };
 }
 
+// The context marker: the one sign that a step wraps the host's context step (cinatra#5996).
+function contextStep(slotId: string, node: ReturnType<typeof flowNode>) {
+  const purpose = `author-placed-context-resolution-for-${slotId}`;
+  return { ...node, metadata: { cinatra: { ...node.metadata.cinatra, purpose } } };
+}
+
 function buildAgentJson(): Record<string, unknown> {
   const CTX = "@cinatra-ai/context-selection-agent:context-selector";
   return {
@@ -92,7 +98,7 @@ function buildAgentJson(): Record<string, unknown> {
         metadata: { cinatra: { required: ["brief"] } },
       },
       // phantom: subflow only has a context-selector gate → gateStep is phantom
-      phantom_flow: flowNode("phantom_flow", "Phantom review", "phantom_subflow", "@test/phantom-child"),
+      phantom_flow: contextStep("foo", flowNode("phantom_flow", "Phantom review", "phantom_subflow", "@test/phantom-child")),
       phantom_subflow: subflow("phantom_subflow", inputMessageNode("ctx-foo-context_select_gate", CTX)),
       // real self InputMessageNode (idea_selection_gate analogue)
       select_gate: {

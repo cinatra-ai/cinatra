@@ -34,7 +34,6 @@ import "server-only";
 
 import { spawnSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
-import { writeFileSync, mkdirSync, chmodSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -70,11 +69,11 @@ import { auth } from "@/lib/auth";
 import { ensureBetterAuthMembershipRow } from "@/lib/better-auth-membership-bootstrap";
 import { DEV_UAT_FIXTURE_USER_TYPE } from "@/lib/initial-admin-bootstrap-policy";
 import {
-  DEV_UAT_ACTOR_FILE_RELATIVE,
   devFixtureSeedingAllowed,
   printDevFixtureSecretOnce,
   removeDevFixturePasswordFile,
   resolveDevFixturePassword,
+  writeDevFixtureIdentityFile,
   retireDevFixturePassword,
   rotateDevFixturePassword,
   type DevFixtureCredentialStore,
@@ -675,6 +674,31 @@ async function autoSeedConnectorPolicyFixture(): Promise<Status> {
       continue;
     }
 
+    // The declared connection fields of the connector (cinatra#5317, step 1),
+    // stamped on the same row as its access declaration. Best-effort: a failure
+    // is logged and the seed goes on (no reader uses the column yet); the next
+    // dev boot stamps again.
+    try {
+      const { readConnectorConnectionDeclarationFromStore } = await import(
+        "@/lib/extension-install-canonical-row-deps"
+      );
+      const connection = await readConnectorConnectionDeclarationFromStore(storeDir);
+      if (connection !== undefined) {
+        const { recordExtensionConnectorConnectionDeclaration } = await import(
+          "@cinatra-ai/extensions/lifecycle-primitive"
+        );
+        await recordExtensionConnectorConnectionDeclaration(installedExtensionId, connection, {
+          actor: { source: "scheduler" },
+          reason: "dev connector fixture seed — declared connection fields (cinatra#5317)",
+        });
+      }
+    } catch (err) {
+      console.error(
+        `${tag} could not stamp the declared connection fields of ${d.packageId}:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+
     // Only seed when NO access policy exists yet — never clobber a policy edited
     // in the UI after the first seed (setExtensionInstallAccess is ON CONFLICT
     // DO UPDATE, so an unconditional call would overwrite manual edits).
@@ -744,11 +768,6 @@ const DEV_UAT_USER = {
   email: "cinatra-uat@example.com",
   name: "Cinatra UAT",
 } as const;
-
-// Handoff file the Playwright globalSetup reads (gitignored, in the e2e UAT
-// suite's folder: `DEV_UAT_ACTOR_FILE_RELATIVE` of `@/lib/dev-fixture-secret`).
-// It carries the fixture's IDENTITY only — never its password.
-const DEV_UAT_ACTOR_FILE = path.join(process.cwd(), DEV_UAT_ACTOR_FILE_RELATIVE);
 
 type DevConnectActor = { userId: string; orgId: string; email: string };
 
@@ -1089,17 +1108,10 @@ export async function ensureDevConnectActor(): Promise<DevConnectActor | null> {
   }
 
   const actor: DevConnectActor = { userId, orgId, email: DEV_UAT_USER.email };
-  try {
-    mkdirSync(path.dirname(DEV_UAT_ACTOR_FILE), { recursive: true });
-    writeFileSync(
-      DEV_UAT_ACTOR_FILE,
-      JSON.stringify({ userId, orgId, email: DEV_UAT_USER.email }, null, 2),
-    );
-    // Restrict perms — the file names the fixture account (never its password).
-    try { chmodSync(DEV_UAT_ACTOR_FILE, 0o600); } catch { /* best-effort on non-POSIX */ }
-  } catch {
-    // Non-fatal: the mint still works; the suite just won't find the handoff.
-  }
+  // The handoff a harness reads (gitignored, never in the image): the
+  // fixture's IDENTITY only, never its password. A refused write is non-fatal:
+  // the mint still works; the suite just won't find the handoff.
+  writeDevFixtureIdentityFile({ userId, orgId, email: DEV_UAT_USER.email });
   cachedDevActor = actor;
   // Push the seeded owner into the external-MCP registry's dev-actor holder so
   // the connector hooks' dev-attach writer can seed the connection identity WITHOUT that

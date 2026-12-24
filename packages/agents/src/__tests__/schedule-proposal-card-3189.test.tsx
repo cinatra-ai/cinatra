@@ -425,8 +425,10 @@ describe("the pressed half of a segmented pair draws as the scheduling step draw
       const { rows } = await renderCard(PENDING, proposal(pair.schedule));
       const pressed = rows.querySelector(`[data-field="${pair.field}"][aria-pressed="true"]`);
       expect(pressed, "no pressed half").not.toBeNull();
-      expect(fills(pressed!)).toEqual(["bg-indigo-ink"]);
-      expect(pressed!.getAttribute("class")).toMatch(/(^|\s)text-white(\s|$)/);
+      // The stock default variant has a hover fill of its own. The pressed
+      // half names the same indigo under `hover:`, so nothing paints over it.
+      expect(fills(pressed!)).toEqual(["bg-indigo-ink", "hover:bg-indigo-ink"]);
+      expect(pressed!.getAttribute("class")).toMatch(/(^|\s)text-indigo-ink-foreground(\s|$)/);
       expect(modifiedInks(pressed!)).toEqual([]);
     });
 
@@ -462,7 +464,7 @@ describe("the pressed half of a segmented pair draws as the scheduling step draw
     await waitFor(() =>
       expect(
         fills(rows.querySelector('[data-field="recurring-quarter-anchor"][data-anchor="end"]')!),
-      ).toEqual(["bg-indigo-ink"]),
+      ).toEqual(["bg-indigo-ink", "hover:bg-indigo-ink"]),
     );
     expect(
       fills(rows.querySelector('[data-field="recurring-quarter-anchor"][data-anchor="start"]')!),

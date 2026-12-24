@@ -1,13 +1,20 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { LinkIcon } from "lucide-react";
 import { TailscaleLogo } from "@/components/tailscale-logo";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/lib/cinatra-toast";
 import { CardContent, CardFooter } from "@/components/ui/card";
-import { Field, FieldDescription } from "@/components/ui/field";
+import { Command, CommandItem, CommandList } from "@/components/ui/command";
+import { Field, FieldDescription, FieldError } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import {
+  Popover,
+  PopoverAnchor,
+  PopoverContent,
+  PopoverDescription,
+} from "@/components/ui/popover";
 import { setMcpPublicBaseUrlAction } from "./actions";
 import { selectFunnelPreviewNotice } from "./funnel-preview-notice";
 
@@ -48,18 +55,6 @@ export function PublicBaseUrlForm({
     /^https?:\/\/[a-z0-9.\-]+(?::\d+)?\/?$/i.test(trimmed);
   const dirty = trimmed !== savedUrl.trim();
 
-  // Close the flyout when the user clicks anywhere outside the field+flyout.
-  useEffect(() => {
-    if (!flyoutOpen) return;
-    function onPointerDown(e: PointerEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setFlyoutOpen(false);
-      }
-    }
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [flyoutOpen]);
-
   function handleSave() {
     startTransition(async () => {
       const result = await setMcpPublicBaseUrlAction({ url: trimmed.length > 0 ? trimmed : null });
@@ -98,64 +93,70 @@ export function PublicBaseUrlForm({
         <Field>
           {/* No visible FieldLabel — the CardTitle already heads this card;
               aria-label keeps the input accessibly named. */}
-          <div ref={containerRef} className="relative max-w-xl">
-            <InputGroup>
-              <InputGroupAddon>
-                <LinkIcon aria-hidden="true" />
-              </InputGroupAddon>
-              <InputGroupInput
-                id="publicBaseUrl"
-                name="publicBaseUrl"
-                type="text"
-                aria-label="Public base URL"
-                placeholder="https://my-tunnel.example.ts.net"
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                onFocus={() => setFlyoutOpen(true)}
-                spellCheck={false}
-                autoComplete="off"
-              />
-            </InputGroup>
-            {showFlyout ? (
-              <div
-                className="absolute left-0 right-0 top-[calc(100%+0.25rem)] z-50 overflow-hidden rounded-control border border-line bg-surface shadow-md"
-                role="listbox"
-              >
-                {tailscaleUrl ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    role="option"
-                    aria-selected={trimmed === tailscaleUrl}
-                    // onMouseDown (not onClick) so it fires before the input
-                    // blur — keeps the pick from being swallowed.
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      pickTailscale();
-                    }}
-                    className="flex h-auto w-full items-center justify-start gap-2 rounded-none border-0 px-3 py-2 text-left text-sm font-normal whitespace-normal hover:bg-surface-muted"
-                  >
-                    <TailscaleLogo className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    <span className="font-mono text-xs">
-                      <span className="font-semibold text-muted-foreground">TAILSCALE: </span>
-                      <span className="break-all">{tailscaleUrl}</span>
-                    </span>
-                  </Button>
-                ) : (
-                  <div
-                    className="flex items-start gap-2 px-3 py-2 text-sm text-muted-foreground"
-                    data-funnel-preview-state={previewNotice?.state}
-                  >
-                    <TailscaleLogo className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span className="text-xs leading-5">
-                      <span className="font-semibold">TAILSCALE: </span>
-                      {previewNotice?.message}
-                    </span>
-                  </div>
-                )}
+          <Popover open={showFlyout} onOpenChange={setFlyoutOpen}>
+            <PopoverAnchor asChild>
+              <div ref={containerRef} className="max-w-xl">
+                <InputGroup>
+                  <InputGroupAddon>
+                    <LinkIcon aria-hidden="true" />
+                  </InputGroupAddon>
+                  <InputGroupInput
+                    id="publicBaseUrl"
+                    name="publicBaseUrl"
+                    type="text"
+                    aria-label="Public base URL"
+                    placeholder="https://my-host.example.com"
+                    value={url}
+                    onChange={(e) => setUrl(e.target.value)}
+                    onFocus={() => setFlyoutOpen(true)}
+                    spellCheck={false}
+                    autoComplete="off"
+                  />
+                </InputGroup>
               </div>
-            ) : null}
-          </div>
+            </PopoverAnchor>
+            <PopoverContent
+              align="start"
+              className="w-[var(--radix-popover-trigger-width)] p-1"
+              // The field keeps the focus: the person types while the list shows.
+              onOpenAutoFocus={(e) => e.preventDefault()}
+              onCloseAutoFocus={(e) => e.preventDefault()}
+              // A press on the field itself is not a press outside the list.
+              onInteractOutside={(e) => {
+                if (containerRef.current?.contains(e.target as Node)) e.preventDefault();
+              }}
+            >
+              {tailscaleUrl ? (
+                <Command shouldFilter={false}>
+                  <CommandList>
+                    <CommandItem
+                      value={tailscaleUrl}
+                      // The press must not take the focus from the field.
+                      onMouseDown={(e) => e.preventDefault()}
+                      onSelect={pickTailscale}
+                    >
+                      <TailscaleLogo className="text-muted-foreground" />
+                      <span className="font-mono text-xs">
+                        <span className="font-semibold text-muted-foreground">TAILSCALE: </span>
+                        <span className="break-all">{tailscaleUrl}</span>
+                      </span>
+                    </CommandItem>
+                  </CommandList>
+                </Command>
+              ) : (
+                <PopoverDescription
+                  className="flex items-start gap-2 px-2 py-1.5 text-xs"
+                  data-funnel-preview-state={previewNotice?.state}
+                >
+                  <TailscaleLogo className="mt-0.5 size-4 shrink-0" />
+                  <span>
+                    <span className="font-semibold">TAILSCALE: </span>
+                    {previewNotice?.message}
+                  </span>
+                </PopoverDescription>
+              )}
+            </PopoverContent>
+          </Popover>
           <FieldDescription>
             Must start with https:// (or http:// for local proxies) and
             point at this dev server. Leave empty to disable external
@@ -169,10 +170,10 @@ export function PublicBaseUrlForm({
         </Field>
 
         {!valid && (
-          <span className="text-sm text-destructive">
+          <FieldError>
             URL must be origin-only — protocol + host (no path, query, or fragment).
-            Example: <code>https://my-tunnel.example.ts.net</code>.
-          </span>
+            Example: <code>https://my-host.example.com</code>.
+          </FieldError>
         )}
       </CardContent>
 

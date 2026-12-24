@@ -35,9 +35,18 @@ import {
   MarketplaceMcpError,
 } from "@/lib/gatekept-install";
 import type { Actor } from "@cinatra-ai/extension-types";
+import { agentRuntimeNotLoaded } from "../../../packages/agents/src/wayflow-preflight";
 
 const actor: Actor = { actorType: "human", source: "ui", userId: "u1", orgId: null };
 const ROOT = "@cinatra-ai/root";
+const EMPTY_RELOAD_REPORT = {
+  added: [],
+  changed: [],
+  removed: [],
+  failed: [],
+  agents: 1,
+  last_reload_at: null,
+};
 
 function member(packageName: string, over: Partial<PlannedMember> = {}): PlannedMember {
   return {
@@ -190,8 +199,11 @@ function makeHarness(opts: {
     },
     triggerAgentRuntimeReload: vi.fn(async () => {
       events.push("agent-reload");
-      return { ok: true as const };
+      return { ok: true as const, report: EMPTY_RELOAD_REPORT };
     }),
+    // cinatra#5586: the report reading is a seam; the cases below that measure
+    // it install the real shared reading.
+    agentRuntimeNotLoaded: vi.fn(async () => null),
     plan: async () => {
       events.push("plan");
       const plan: DependencyInstallPlan = {
@@ -688,6 +700,187 @@ describe("installExtensionWithDependencies — #157 saga owns fan-out + single a
     // Batch finalized + returned despite the reload throw.
     expect(res.batchId).not.toBeNull();
     expect(h.events).toContain("ledger:phase:finalized");
+  });
+});
+
+describe("installExtensionWithDependencies — cinatra#5586 an agent the runtime could not mount is reported", () => {
+  const DEMO = "@example-org/demo-agent";
+  const SECOND = "@example-org/second-agent";
+  const plan = () => [
+    member(DEMO, { typeId: "agent" }),
+    member(SECOND, { typeId: "agent" }),
+    member(ROOT, { typeId: "connector" }),
+  ];
+
+  it("reads the reload report for each installed agent and warns with the runtime's reason for the one it could not mount", async () => {
+    const h = makeHarness({ plan: plan() });
+    h.deps.triggerAgentRuntimeReload = vi.fn(async () => ({
+      ok: true as const,
+      report: {
+        ...EMPTY_RELOAD_REPORT,
+        added: ["example-org/second-agent"],
+        failed: [
+          {
+            label: "example-org/demo-agent",
+            kind: "agent",
+            error: "ValueError: unknown component type 'NoSuchNode'",
+          },
+        ],
+        agents: 4,
+      },
+    }));
+    h.deps.agentRuntimeNotLoaded = agentRuntimeNotLoaded;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const res = await installExtensionWithDependencies(
+      { packageName: ROOT, version: "1.0.0", actor },
+      h.deps,
+    );
+    warn.mockRestore();
+    // The install stands: every member is installed and the batch finalized.
+    expect(res.installed.map((m) => m.packageName)).toEqual([DEMO, SECOND, ROOT]);
+    expect(h.events).toContain("ledger:phase:finalized");
+    expect(res.warnings).toEqual([
+      "The agent is installed, but the flow runtime has not loaded it (the runtime refused to mount example-org/demo-agent: ValueError: unknown component type 'NoSuchNode'), so it may not run until the runtime reloads or restarts.",
+    ]);
+  });
+
+  // This case passes before cinatra#5586 too (no warning was ever given), so it
+  // is declared for the red-first check.
+  // red-first-pin: gives no warning when the report names every installed agent as mounted
+  it("gives no warning when the report names every installed agent as mounted", async () => {
+    const h = makeHarness({ plan: plan() });
+    h.deps.triggerAgentRuntimeReload = vi.fn(async () => ({
+      ok: true as const,
+      report: {
+        ...EMPTY_RELOAD_REPORT,
+        added: ["example-org/demo-agent"],
+        changed: ["example-org/second-agent"],
+        agents: 4,
+      },
+    }));
+    h.deps.agentRuntimeNotLoaded = agentRuntimeNotLoaded;
+    const res = await installExtensionWithDependencies(
+      { packageName: ROOT, version: "1.0.0", actor },
+      h.deps,
+    );
+    expect(res.warnings).toBeUndefined();
+  });
+
+  it("a reload that was not delivered gives ONE warning for the whole batch, and the install stands", async () => {
+    const h = makeHarness({ plan: plan() });
+    h.deps.triggerAgentRuntimeReload = vi.fn(async () => ({
+      ok: false as const,
+      reason: "timeout" as const,
+      detail: "aborted after 10000ms",
+    }));
+    h.deps.agentRuntimeNotLoaded = agentRuntimeNotLoaded;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const res = await installExtensionWithDependencies(
+      { packageName: ROOT, version: "1.0.0", actor },
+      h.deps,
+    );
+    warn.mockRestore();
+    expect(res.batchId).not.toBeNull();
+    expect(res.warnings).toHaveLength(1);
+    expect(res.warnings?.[0]).toContain("the runtime reload did not succeed: timeout");
+  });
+
+  it("a report read that throws is a warning, never a failed install", async () => {
+    const h = makeHarness({ plan: plan() });
+    h.deps.agentRuntimeNotLoaded = vi.fn(async () => {
+      throw new Error("card read exploded");
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const res = await installExtensionWithDependencies(
+      { packageName: ROOT, version: "1.0.0", actor },
+      h.deps,
+    );
+    warn.mockRestore();
+    expect(res.installed.map((m) => m.packageName)).toEqual([DEMO, SECOND, ROOT]);
+    expect(res.warnings).toEqual([
+      "The agent is installed, but the flow runtime's report on it could not be read, so it may not run until the runtime reloads or restarts.",
+    ]);
+  });
+
+  // The install screens redirect on success, so the batch itself sends each
+  // warning to the person who installed, by the actor's own id.
+  const UNLOADED = "The agent is installed, but the flow runtime has not loaded it (x).";
+
+  it("sends the warnings to the installing person (the actor's id)", async () => {
+    const h = makeHarness({ plan: plan() });
+    h.deps.agentRuntimeNotLoaded = vi.fn(async (_r, pkg: string) =>
+      pkg === DEMO ? { reason: "x", warning: UNLOADED } : null,
+    );
+    const notify = vi.fn(async () => undefined);
+    h.deps.notifyRuntimeWarnings = notify;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor }, h.deps);
+    warn.mockRestore();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith({ userId: "u1", rootPackage: ROOT, warnings: [UNLOADED] });
+  });
+
+  it("a notification that cannot be written never fails the install", async () => {
+    const h = makeHarness({ plan: plan() });
+    h.deps.agentRuntimeNotLoaded = vi.fn(async () => ({ reason: "x", warning: UNLOADED }));
+    const notify = vi.fn(async () => {
+      throw new Error("notifications store down");
+    });
+    h.deps.notifyRuntimeWarnings = notify;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const res = await installExtensionWithDependencies(
+      { packageName: ROOT, version: "1.0.0", actor },
+      h.deps,
+    );
+    warn.mockRestore();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(res.installed.map((m) => m.packageName)).toEqual([DEMO, SECOND, ROOT]);
+  });
+
+  // The three cases below pass before cinatra#5586 too (nothing was ever
+  // sent), so they are declared for the red-first check.
+  // red-first-pin: sends nothing for an actor that is not a person
+  it("sends nothing for an actor that is not a person", async () => {
+    const h = makeHarness({ plan: plan() });
+    h.deps.agentRuntimeNotLoaded = vi.fn(async () => ({ reason: "x", warning: UNLOADED }));
+    const notify = vi.fn(async () => undefined);
+    h.deps.notifyRuntimeWarnings = notify;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await installExtensionWithDependencies(
+      {
+        packageName: ROOT,
+        version: "1.0.0",
+        actor: { actorType: "system", source: "worker", orgId: null } as Actor,
+      },
+      h.deps,
+    );
+    warn.mockRestore();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: sends nothing when every installed agent is loaded
+  it("sends nothing when every installed agent is loaded", async () => {
+    const h = makeHarness({ plan: plan() });
+    const notify = vi.fn(async () => undefined);
+    h.deps.notifyRuntimeWarnings = notify;
+    await installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor }, h.deps);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: sends nothing for an install that failed and was compensated
+  it("sends nothing for an install that failed and was compensated", async () => {
+    const h = makeHarness({ plan: plan(), installFail: ROOT });
+    h.deps.agentRuntimeNotLoaded = vi.fn(async () => ({ reason: "x", warning: UNLOADED }));
+    const notify = vi.fn(async () => undefined);
+    h.deps.notifyRuntimeWarnings = notify;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(
+      installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor }, h.deps),
+    ).rejects.toThrow();
+    warn.mockRestore();
+    err.mockRestore();
+    expect(notify).not.toHaveBeenCalled();
   });
 });
 

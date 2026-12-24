@@ -17,10 +17,10 @@ import "server-only";
  *  - For "call N things and aggregate" with no HITL surface, a deterministic
  *    MCP primitive is strictly simpler than a Flow: no ParallelFlowNode
  *    ordering risk, no Verdaccio publish churn, no BullMQ queueing tax.
- *  - The reviewer lanes themselves remain independently runnable as the
- *    standalone agents `@cinatra-ai/lint-policy-agent`,
- *    `@cinatra-ai/security-reviewer-agent`, `@cinatra-ai/code-reviewer-agent`,
- *    `@cinatra-ai/planner-agent` — this primitive just orchestrates them.
+ *  - The reviewer lanes themselves remain independently runnable agents.
+ *    Each LLM reviewer declares itself in its own manifest
+ *    (`cinatra.newAgentReview`, cinatra#5378); this primitive names none of
+ *    them and just orchestrates the declared ones.
  *
  * Trust boundaries preserved:
  *  - `OAS-RUNTIME-008` blocker still enforces "no A2A
@@ -34,27 +34,32 @@ import "server-only";
  */
 
 import { readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 
+import { runLintPolicyScan } from "./validate-agent-json";
+import { probeInstalledOasPathForRead } from "./installed-oas-path";
 import {
-  scanOasForLiteralSecrets,
-  scanOasForUntrustedUrls,
-  scanOasForLlmBridgeWiring,
-  scanOasForLlmMetadata,
-  scanOasForStartNodeInputsWithoutRequired,
-  scanOasForPackageVersionSync,
-  scanAgentForRequiredLicense,
-} from "./validate-agent-json";
-import { scanOasForRuntimeInvariantFindings } from "./validate-oas-runtime-invariants";
-import { resolveDevExtensionSourceRoot } from "./agent-runtime-mount";
-import { requireAgentRole, agentRoleDirSlug, type KnownAgentRole } from "./agent-roles";
+  embeddedCopyFinding,
+  installedAgentFlowReader,
+  recognizeEmbeddedCopies,
+  type EmbeddedCopyReport,
+  type ReadInstalledAgentFlow,
+} from "./embedded-agent-copy";
+import {
+  declaredNewAgentReviewers,
+  findAgentRole,
+  type NewAgentReviewer,
+} from "./agent-roles";
 import {
   mergeReviewLanes,
   restampLaneSource,
+  reviewerLaneSource,
   type MergedReviewReport,
 } from "./review-merge";
-import type { ReviewFinding } from "./validate-agent-json";
+import {
+  BLOCKER_AUTHORIZED_SOURCES,
+  type ReviewFinding,
+  type ReviewFindingSource,
+} from "./validate-agent-json";
 // Static import for vitest interception (vi.mock intercepts hoisted static
 // imports; the dynamic-import shape didn't always
 // receive the mock when the mock was registered after agent-creation-review.ts
@@ -90,6 +95,13 @@ import {
 // Hard pre-enqueue preflight + strict catalog resolver.
 import { preflightAgentCreation } from "./preflight-agent-creation";
 import { resolveRequiredCreationSkillIds } from "./resolve-required-creation-skill-ids";
+// The reviewers declared for the kind of the proposal (cinatra#6305).
+import {
+  CREATION_REVIEW_KINDS,
+  declaredCreationReviewers,
+  type CreationReviewKind,
+  type CreationReviewer,
+} from "./agent-roles";
 // Strict typed-artifact extractor sentinel (re-thrown
 // from author-agent dispatch so the deterministic merge layer surfaces a
 // blocker rather than a downgraded warning).
@@ -109,9 +121,7 @@ import { isAnthropicSkillDeliveryError } from "@cinatra-ai/llm";
 type AgentCreationProgressMilestone =
   | "queued"
   | "syncing_skills"
-  | "planner_running"
-  | "code_review_running"
-  | "security_review_running"
+  | `${string}_running`
   | "validating"
   | "writing_files"
   | "review_started"
@@ -148,27 +158,41 @@ async function emitMilestoneIfThreaded(
   }
 }
 
-// The 3 reviewer agent packages whose per-agent methodology skills are
-// required catalog entries for dispatch. The author-agent is NOT dispatched
+// The agents that review a newly created agent: every present agent that
+// declares `cinatra.newAgentReview` in its manifest (cinatra#5378), as the
+// generator emitted them (sorted by lane). The author-agent is NOT dispatched
 // from this primitive; it's the typed-artifact emitter for the chat-side flow.
 //
 // EXPORTED as the canonical reviewer-lane definition: the write preflight
 // (mcp/handlers.ts) and the chat-dispatch creation-flow set
-// (creation-flow-packages.ts) derive from THIS constant instead of carrying
-// their own copies of the package names.
-// Role-resolved (cinatra#151 Stage 5b): the lane agents advertise their roles
-// in their manifests; resolution is FAIL-LOUD because all three are
-// cinatra.systemExtensions (present in every universe by the required lock).
-// Lane order is the canonical dispatch order (security, code, planner).
-export const REVIEWER_LANE_ROLES = [
-  "agent-security-reviewer",
-  "agent-code-reviewer",
-  "agent-planner",
-] as const;
-
-export const REVIEWER_LANE_PACKAGES = REVIEWER_LANE_ROLES.map((role) =>
-  requireAgentRole(role),
+// (creation-flow-packages.ts) derive from THIS constant.
+export const REVIEWER_LANE_PACKAGES: string[] = declaredNewAgentReviewers().map(
+  (r) => r.packageName,
 );
+
+export { reviewerLaneSource };
+
+/**
+ * The progress milestone of a declared reviewer lane while it runs: the lane
+ * id in snake case, a trailing `-reviewer` read as `-review`, then `_running`.
+ */
+export function reviewerLaneMilestone(lane: string): `${string}_running` {
+  return `${lane.replace(/-reviewer$/, "-review").replace(/-/g, "_")}_running`;
+}
+
+/**
+ * The reviewers that run on a proposal of `kind` (cinatra#6305): exactly the
+ * declared reviewers whose kinds include it (a declaration without kinds
+ * reviews agents only), less one that declares `skipOneStepFlow` when the
+ * flow is a one-step flow. Order is kept.
+ */
+export function selectCreationReviewers(
+  kind: CreationReviewKind,
+  isOneStepFlow: boolean,
+  declared: ReadonlyArray<CreationReviewer> = declaredCreationReviewers(kind),
+): CreationReviewer[] {
+  return declared.filter((r) => r.kinds.includes(kind) && !(r.skipOneStepFlow && isOneStepFlow));
+}
 
 export const AGENT_CREATION_REVIEW_PRIMITIVE_NAME = "agent_creation_review";
 
@@ -203,52 +227,224 @@ export type AgentCreationReviewInput = {
 export type AgentCreationReviewResult = MergedReviewReport & {
   /** True when blockers.length === 0 — convenience flag for callers. */
   ok: boolean;
+  /** The proposal kind whose declared reviewers ran (cinatra#6305); with
+   *  `ranAdvisoryAgents`, the report names which reviewers ran for which
+   *  kind. Absent when the review stopped before its reviewers ran. */
+  reviewedKind?: CreationReviewKind;
   /** Names of the LLM advisory lanes that actually ran (after the trivial-OAS
    *  + short-circuit guards). Mirror of the prior `handleAgentSourceReview`
    *  shape so chat consumers don't need to branch. */
   ranAdvisoryAgents: string[];
+  /** The agent whose rule-check step ran the fixed rule check (the claimant of
+   *  the `agent-lint-policy` role, cinatra#6323), or null when the check ran
+   *  without it or the review stopped before it. */
+  ranPolicyAgent: string | null;
+  /** cinatra#6408: each subflow copied from an installed agent, unchanged
+   *  (not reviewed again) or differing (reviewed as the agent's own steps).
+   *  Absent when the flow holds no such copy. */
+  embeddedCopies?: EmbeddedCopyReport[];
 };
 
+/** What the review reads besides its input (cinatra#6408). */
+export type AgentCreationReviewDeps = {
+  /** Reads an installed agent's flow at its installed version, for the copies
+   *  the flow holds. Default: the installed package of an agent installed here
+   *  at an approved version, for the organization of the actor (none: every
+   *  copy is reviewed as the agent's own steps). */
+  readInstalledAgentFlow?: ReadInstalledAgentFlow;
+};
+
+function actorOrgIdOf(actor: unknown): string | null {
+  const a = actor as { orgId?: unknown; organizationId?: unknown } | undefined;
+  const orgId = a?.orgId ?? a?.organizationId;
+  return typeof orgId === "string" && orgId !== "" ? orgId : null;
+}
+
 // ---------------------------------------------------------------------------
-// Deterministic lint lane — direct scanner calls (no HTTP self-call).
+// Lane 1 — the fixed rule check, through the lint policy agent (cinatra#6323).
+//
+// The check runs THROUGH the agent that claims the `agent-lint-policy` role:
+// that agent's flow is one step that calls the host's lint scan tool
+// (`/api/oas-lint/scan-all`) with the flow's `oasJson` and `packageJson`
+// inputs. The review runs that step in-process, the same way it runs each
+// declared reviewer's `review` step in-process (no A2A, no HTTP self-call):
+// it resolves the agent by its role, reads its flow, finds the scan step, and
+// calls `runLintPolicyScan`, the one function the scan route's handler calls,
+// with the step's inputs (the step must pass the flow's oasJson and
+// packageJson through unchanged, so those are the review's own inputs). The
+// scanners stay generic host code; core names no extension.
+//
+// Trust: the findings are the scanners' own output. No other step of the
+// agent's flow runs here, so no model step can rewrite or drop a blocker.
+// Fail-closed: when no present agent claims the role, or its flow has no such
+// scan step, the same scanners still run (so the blockers are the same) and
+// the report carries a warning that names the gap.
 // ---------------------------------------------------------------------------
 
+/** The host tool the policy agent's scan step calls. */
+const LINT_POLICY_SCAN_TOOL_PATH = "/api/oas-lint/scan-all";
+
+type LintPolicyLaneResult = {
+  findings: ReviewFinding[];
+  /** The agent whose scan step ran, or null when the check ran without it. */
+  policyAgent: string | null;
+};
+
+type ScanStep = { ok: true; packageName: string } | { ok: false; reason: string };
+
+const isPlaceholder = (value: unknown, name: string): boolean =>
+  typeof value === "string" &&
+  new RegExp(`^\\{\\{\\s*${name}\\s*\\}\\}$`).test(value);
+
+function isScanToolUrl(url: unknown): boolean {
+  if (typeof url !== "string") return false;
+  const path = url.replace(/^\{\{\s*CINATRA_BASE_URL\s*\}\}/, "");
+  return path === LINT_POLICY_SCAN_TOOL_PATH;
+}
+
+const componentRef = (value: unknown): string | null => {
+  const ref = value && typeof value === "object" ? (value as { $component_ref?: unknown }).$component_ref : null;
+  return typeof ref === "string" ? ref : null;
+};
+
 /**
- * Run every deterministic scanner relevant for the publish gate. Mirrors
- * `runDeterministicReview` (handlers.ts) but ADDS:
- *   - the runtime-invariants scanner family (OAS-RUNTIME-001 …
- *     OAS-RUNTIME-008) — those weren't in `runDeterministicReview`
- *     historically and the agent-creation-finalizer's lint lane (via
- *     `/api/oas-lint/scan-all`) called them separately.
- *   - package-adjacent scanners (`scanOasForPackageVersionSync` +
- *     `scanAgentForRequiredLicense`) — only when `parsedPackageJson` is
- *     provided. Mirrors the package-aware path of `/api/oas-lint/scan-all`
- *     (route.ts:143). Without this, `agent_creation_review` would return
- *     ok=true on version drift or missing-required-license that the
- *     finalizer + scan-all pipeline would surface as blockers.
- *
- * Source stamping happens via `restampLaneSource` at the call site — every
- * finding here is authored as `source: "agent-lint-policy"` (or
- * `source: "deterministic"` from the runtime invariants — both forms are
- * trusted blocker sources per `BLOCKER_AUTHORIZED_SOURCES`).
+ * True when the flow is ONE straight line from its start node to an EndNode
+ * that passes the scan step and every node the flow lists: no node with two
+ * outgoing or two incoming control edges (no branch, no join), no cycle, no
+ * listed node off the line. Anything else cannot be read as "the scan step
+ * always runs", so it falls to the fail-closed road.
  */
-function runDeterministicLintLane(
+function isOnTheOnlyPath(
+  flow: Record<string, unknown>,
+  scanKey: string,
+  refs: Record<string, unknown>,
+): boolean {
+  const listed = (Array.isArray(flow.nodes) ? flow.nodes : []).map(componentRef);
+  if (listed.some((r) => r === null)) return false;
+  const edges = Array.isArray(flow.control_flow_connections) ? flow.control_flow_connections : [];
+  const next = new Map<string, string>();
+  const incoming = new Set<string>();
+  for (const edge of edges) {
+    const from = componentRef((edge as { from_node?: unknown })?.from_node);
+    const to = componentRef((edge as { to_node?: unknown })?.to_node);
+    if (!from || !to || next.has(from) || incoming.has(to)) return false;
+    next.set(from, to);
+    incoming.add(to);
+  }
+  const start = componentRef(flow.start_node);
+  if (!start) return false;
+  const path = [start];
+  for (let at = start; next.has(at); ) {
+    at = next.get(at)!;
+    if (path.includes(at)) return false;
+    path.push(at);
+  }
+  const last = refs[path[path.length - 1]!] as { component_type?: unknown } | undefined;
+  return (
+    last?.component_type === "EndNode" &&
+    path.includes(scanKey) &&
+    path.length === new Set(listed).size &&
+    listed.every((r) => path.includes(r!))
+  );
+}
+
+/**
+ * Find the policy agent's scan step: exactly one ApiNode on the flow's node
+ * list that POSTs to the host scan tool, passes the flow's own `oasJson` and
+ * `packageJson` inputs through unchanged, and lies on the flow's one straight
+ * path from start to end.
+ */
+async function findScanStep(): Promise<ScanStep> {
+  const packageName = findAgentRole("agent-lint-policy");
+  if (!packageName) {
+    return { ok: false, reason: 'no present agent claims the role "agent-lint-policy"' };
+  }
+  // The installed flow: the runtime mount first (where a production image
+  // materialises its agents), the dev source tree second in strict development
+  // only — the shared resolver the run road's trust root uses.
+  const probe = probeInstalledOasPathForRead(packageName);
+  if (!probe.path) {
+    return {
+      ok: false,
+      reason: `no installed flow of ${packageName} under ${probe.roots.map((r) => r.label).join(", ")}`,
+    };
+  }
+  const flowPath = probe.path;
+  let flow: Record<string, unknown>;
+  try {
+    flow = JSON.parse(await readFile(flowPath, "utf8")) as Record<string, unknown>;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: `the flow of ${packageName} could not be read: ${message}` };
+  }
+  const refs = flow.$referenced_components;
+  const nodes = Array.isArray(flow.nodes) ? flow.nodes : [];
+  const onFlow = new Set(
+    nodes
+      .map((n) => (n && typeof n === "object" ? (n as { $component_ref?: unknown }).$component_ref : null))
+      .filter((r): r is string => typeof r === "string"),
+  );
+  const steps = Object.entries(refs && typeof refs === "object" ? refs : {}).filter(
+    ([key, value]) => {
+      if (!onFlow.has(key) || !value || typeof value !== "object") return false;
+      const node = value as Record<string, unknown>;
+      return node.component_type === "ApiNode" && isScanToolUrl(node.url);
+    },
+  );
+  if (steps.length !== 1) {
+    return {
+      ok: false,
+      reason: `the flow of ${packageName} has ${steps.length} steps that call ${LINT_POLICY_SCAN_TOOL_PATH}, not one`,
+    };
+  }
+  if (!isOnTheOnlyPath(flow, steps[0]![0], refs as Record<string, unknown>)) {
+    return {
+      ok: false,
+      reason: `the scan step of ${packageName} is not on the flow's one path from start to end`,
+    };
+  }
+  const step = steps[0]![1] as Record<string, unknown>;
+  const data = (step.data ?? {}) as Record<string, unknown>;
+  if (
+    String(step.http_method ?? "").toUpperCase() !== "POST" ||
+    !isPlaceholder(data.oasJson, "oasJson") ||
+    !isPlaceholder(data.packageJson, "packageJson")
+  ) {
+    return {
+      ok: false,
+      reason: `the scan step of ${packageName} does not POST the flow's oasJson and packageJson unchanged`,
+    };
+  }
+  return { ok: true, packageName };
+}
+
+/**
+ * Run the fixed rule check through the policy agent's scan step. Never a
+ * silent pass: without the step, the same scanners run and a warning says so.
+ */
+async function runLintPolicyLane(
   parsedOas: Record<string, unknown>,
   parsedPackageJson: Record<string, unknown> | null,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [
-    ...scanOasForLiteralSecrets(parsedOas),
-    ...scanOasForUntrustedUrls(parsedOas),
-    ...scanOasForLlmBridgeWiring(parsedOas),
-    ...scanOasForLlmMetadata(parsedOas),
-    ...scanOasForStartNodeInputsWithoutRequired(parsedOas),
-    ...scanOasForRuntimeInvariantFindings(parsedOas),
-  ];
-  if (parsedPackageJson) {
-    findings.push(...scanOasForPackageVersionSync(parsedOas, parsedPackageJson));
-    findings.push(...scanAgentForRequiredLicense(parsedPackageJson));
-  }
-  return findings;
+): Promise<LintPolicyLaneResult> {
+  const step = await findScanStep();
+  // The agent's scan step, run in-process: the same function its tool (the
+  // host scan route) runs. Without the step, the same function still runs.
+  const findings = runLintPolicyScan(parsedOas, parsedPackageJson);
+  if (step.ok) return { findings, policyAgent: step.packageName };
+  console.warn(`[agent_creation_review] lint_policy_agent_not_dispatched: ${step.reason}`);
+  return {
+    findings: [
+      {
+        code: "lint_policy_agent_not_dispatched",
+        severity: "warning",
+        message:
+          "The fixed rule check ran without the lint policy agent (no installed agent with that role and its rule-check step was found). The same rules ran, so its blockers are unchanged.",
+        source: "agent-lint-policy",
+      },
+      ...findings,
+    ],
+    policyAgent: null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -280,35 +476,24 @@ type ReviewerPromptTemplate = {
    *  then runs on the now-thin OAS `system` alone (no inline methodology
    *  fallback). */
   skillIds: string[];
+  /** What kept the lane from running on its own prompt and skills (cinatra#6314).
+   *  `dispatchLlmReviewer` turns each entry into a warning of the report and a
+   *  server log line. Empty when the lane runs as declared. */
+  degradations: ReviewerDegradation[];
 };
 
-/**
- * Map lane label → owning agent package name so
- * the catalog (`skills_installed_resolve_for_agent`) can locate the per-agent
- * methodology skills co-located inside each agent's extension package
- * under the thin-OAS package layout.
- */
-// Lane label == role name (the lane labels are the stable security-semantic
-// identities; the role bindings resolve them to packages).
-/**
- * The REVIEW lane slug (this module's stable security-semantic identity) mapped
- * onto the injection contract's closed `ReviewerLane` enum.
- */
-const LANE_SLUG_TO_REVIEWER_LANE: Record<
-  "agent-security-reviewer" | "agent-code-reviewer" | "agent-planner",
-  ReviewerLane
-> = {
-  "agent-security-reviewer": "security-reviewer",
-  "agent-code-reviewer": "code-reviewer",
-  "agent-planner": "planner",
+export type ReviewerDegradation = {
+  code: "review_lane_skills_unavailable" | "review_lane_fallback_prompt";
+  /** For the server log only; it never reaches the report. */
+  reason: string;
 };
 
-const REVIEWER_LANE_TO_PACKAGE: Record<string, string> = Object.fromEntries(
-  REVIEWER_LANE_ROLES.map((role) => [role, requireAgentRole(role)]),
-);
+function errorReason(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 async function loadReviewerPrompt(
-  slug: "agent-security-reviewer" | "agent-code-reviewer" | "agent-planner",
+  reviewer: NewAgentReviewer,
   fallbackSystem: string,
   actorContext: ReturnType<typeof buildActorContextFromPrimitive>,
   /** Pre-resolved per-lane skill ids from the strict
@@ -327,6 +512,7 @@ async function loadReviewerPrompt(
   // / dev-fresh DB) — the lane runs on the thin OAS `system` alone, NO inline
   // methodology fallback.
   let skillIds: string[] = preResolvedSkillIds ?? [];
+  const degradations: ReviewerDegradation[] = [];
   // When called from `handleAgentCreationReview`, the strict
   // catalog resolver already ran ONCE before the fanout — reuse its result
   // to avoid per-lane `await import("@cinatra-ai/skills")` (which serializes
@@ -346,7 +532,7 @@ async function loadReviewerPrompt(
     const skillsClient = createDeterministicSkillsClient({
       actor: { actorType: "system", source: "worker" },
     });
-    const agentPackage = REVIEWER_LANE_TO_PACKAGE[slug];
+    const agentPackage = reviewer.packageName;
     if (agentPackage) {
       const resolved = await skillsClient.installed.resolveForAgent({
         agentId: agentPackage,
@@ -355,47 +541,58 @@ async function loadReviewerPrompt(
         skillIds = resolved.skillIds;
       }
     }
-  } catch {
+  } catch (err) {
     skillIds = [];
+    degradations.push({
+      code: "review_lane_skills_unavailable",
+      reason: `skill catalog read failed: ${errorReason(err)}`,
+    });
   }
   } // end if preResolvedSkillIds === undefined
-  const installRoot = resolveDevExtensionSourceRoot();
-  // Lane labels are stable security-semantic identities (wired into
-  // normalizeReviewFindings + spoof-downgrade + tests) AND the role names —
-  // the on-disk dir slug derives from the role-bound package name
-  // (cinatra#151 Stage 5b), replacing the retired hand-maintained slug map.
-  const dirSlug = agentRoleDirSlug(slug);
-  const oasPath = join(installRoot, "cinatra-ai", dirSlug, "cinatra", "oas.json");
-  if (!existsSync(oasPath)) {
-    return {
-      system: fallbackSystem,
-      user:
-        "packageSlug: {{ packageSlug }}\n\nreviewContext: {{ reviewContext }}\n\noasJson:\n{{ oasJson }}",
-      skillIds,
-    };
+  // The installed flow, read as the fixed rule check reads the policy agent's:
+  // the runtime mount first (where a production image materialises its
+  // agents), the dev source tree second in strict development only
+  // (cinatra#6386).
+  const probe = probeInstalledOasPathForRead(reviewer.packageName);
+  const oasPath = probe.path;
+  const withFallbackPrompt = (reason: string): ReviewerPromptTemplate => ({
+    system: fallbackSystem,
+    user: defaultUserTemplate(),
+    skillIds,
+    degradations: [
+      ...degradations,
+      { code: "review_lane_fallback_prompt", reason },
+    ],
+  });
+  if (!oasPath) {
+    return withFallbackPrompt(
+      `flow file not found for ${reviewer.packageName} under ${probe.roots.map((r) => r.label).join(", ")}`,
+    );
   }
   try {
     const raw = await readFile(oasPath, "utf8");
     const oas = JSON.parse(raw) as Record<string, unknown>;
     const refs = oas.$referenced_components;
     if (!refs || typeof refs !== "object") {
-      return { system: fallbackSystem, user: defaultUserTemplate(), skillIds };
+      return withFallbackPrompt("flow file has no $referenced_components");
     }
-    // Reviewer agents use a `review` ApiNode (sec/code/planner). The
-    // lint-policy agent uses `scan_all` instead and we don't dispatch it via
-    // this loader — it's covered by the deterministic lint lane above.
+    // Reviewer agents use a `review` ApiNode. The
+    // lint-policy agent has a scan step instead; the review runs it through
+    // `runLintPolicyLane` above, not through this loader.
     const reviewNode = (refs as Record<string, unknown>).review as
       | Record<string, unknown>
       | undefined;
     if (!reviewNode || reviewNode.component_type !== "ApiNode") {
-      return { system: fallbackSystem, user: defaultUserTemplate(), skillIds };
+      return withFallbackPrompt("flow file has no review ApiNode");
     }
     const data = reviewNode.data as Record<string, unknown> | undefined;
-    const system = typeof data?.system === "string" ? data.system : fallbackSystem;
     const user = typeof data?.user === "string" ? data.user : defaultUserTemplate();
-    return { system, user, skillIds };
-  } catch {
-    return { system: fallbackSystem, user: defaultUserTemplate(), skillIds };
+    if (typeof data?.system !== "string") {
+      return { ...withFallbackPrompt("review ApiNode has no system prompt"), user };
+    }
+    return { system: data.system, user, skillIds, degradations };
+  } catch (err) {
+    return withFallbackPrompt(`flow file could not be read: ${errorReason(err)}`);
   }
 }
 
@@ -423,12 +620,11 @@ function substituteUserTemplate(
 // LLM reviewer dispatch
 // ---------------------------------------------------------------------------
 
-const FALLBACK_SECURITY_PROMPT =
-  "You are a security-review agent for Cinatra OAS Flow 26.1.0 agents. Surface fuzzy security risks the deterministic lint cannot see. Output a JSON array of ReviewFinding objects with severity 'warning' or 'suggestion'. Return ONLY a JSON array.";
-const FALLBACK_CODE_PROMPT =
-  "You are a code-quality review agent for Cinatra OAS Flow 26.1.0 agents. Output a JSON array of ReviewFinding objects with severity 'suggestion' or 'warning'. Return ONLY a JSON array.";
-const FALLBACK_PLANNER_PROMPT =
-  "You are a design-review agent for Cinatra OAS Flow 26.1.0 agents. Output a JSON array of ReviewFinding objects with severity 'suggestion'. Return ONLY a JSON array.";
+/** The minimal prompt a declared reviewer runs on when its own OAS is not
+ * installed locally; the reviewer's OAS stays the source of truth. */
+function fallbackReviewerPrompt(lane: string): string {
+  return `You are the "${lane}" review agent for Cinatra OAS Flow 26.1.0 agents. Output a JSON array of ReviewFinding objects with severity 'warning' or 'suggestion'. Return ONLY a JSON array.`;
+}
 
 /**
  * Wrapper around `runDeterministicLlmTask` from `@cinatra-ai/llm`.
@@ -535,7 +731,7 @@ async function runLlmTask(input: {
  */
 function parseReviewerResponse(
   raw: string,
-  laneSource: "agent-security-reviewer" | "agent-code-reviewer" | "agent-planner",
+  laneSource: ReviewFindingSource,
 ): ReviewFinding[] {
   const trimmed = (raw ?? "").trim();
   // First, strip fenced code blocks. Greedy match on ``` ... ```.
@@ -603,23 +799,15 @@ function toRefs(skillIds: readonly string[]): InjectionSkillRef[] {
   return skillIds.map((skillId) => ({ skillId }));
 }
 
-/**
- * The reviewer LANE (host-neutral vocabulary) mapped onto the agent ROLE that
- * owns its methodology skills. Host code never names a concrete package for a
- * lane — the role registry resolves it fail-loud from the generated bindings
- * (cinatra#151 Stage 5b), so this module stays free of extension instance
- * names.
- */
-const REVIEWER_LANE_ROLE: Readonly<Record<ReviewerLane, KnownAgentRole>> =
-  Object.freeze({
-    "security-reviewer": "agent-security-reviewer",
-    "code-reviewer": "agent-code-reviewer",
-    planner: "agent-planner",
-  });
-
-/** Resolve a lane's methodology-owning package through the role registry. */
+/** Resolve a declared lane's methodology-owning package from the declarations. */
 export function reviewerLaneMethodologyPackage(lane: ReviewerLane): string {
-  return requireAgentRole(REVIEWER_LANE_ROLE[lane]);
+  const reviewer = declaredNewAgentReviewers().find((r) => r.lane === lane);
+  if (!reviewer) {
+    throw new Error(
+      `[agent-creation-review] no present agent declares the new-agent review lane "${lane}" (cinatra.newAgentReview)`,
+    );
+  }
+  return reviewer.packageName;
 }
 
 export function buildCreationReviewInjectionPorts(input: {
@@ -670,8 +858,7 @@ export function buildCreationReviewInjectionPorts(input: {
 }
 
 async function dispatchLlmReviewer(
-  slug: "agent-security-reviewer" | "agent-code-reviewer" | "agent-planner",
-  fallbackSystem: string,
+  reviewer: NewAgentReviewer,
   vars: { packageSlug: string; reviewContext: string; oasJson: string },
   actorContext: ReturnType<typeof buildActorContextFromPrimitive>,
   /** Per-lane skill ids pre-resolved by `handleAgentCreationReview`'s
@@ -679,14 +866,35 @@ async function dispatchLlmReviewer(
    *  per-lane `await import("@cinatra-ai/skills")` is skipped (preserves
    *  parallel dispatch timing). */
   preResolvedSkillIds?: string[],
+  /** Set when the fan-out's catalog read failed (pin inactive): the lane then
+   *  got no skill ids, and the report says so (cinatra#6314). */
+  catalogReadFailure?: string,
 ): Promise<ReviewFinding[]> {
-  const prompt = await loadReviewerPrompt(slug, fallbackSystem, actorContext, preResolvedSkillIds);
+  const slug = reviewerLaneSource(reviewer.lane);
+  const prompt = await loadReviewerPrompt(
+    reviewer,
+    fallbackReviewerPrompt(reviewer.lane),
+    actorContext,
+    preResolvedSkillIds,
+  );
+  const degradations: ReviewerDegradation[] = [
+    ...(catalogReadFailure !== undefined
+      ? [
+          {
+            code: "review_lane_skills_unavailable" as const,
+            reason: `skill catalog read failed: ${catalogReadFailure}`,
+          },
+        ]
+      : []),
+    ...prompt.degradations,
+  ];
+  const degradationWarnings = reviewerDegradationWarnings(slug, degradations);
   const userPrompt = substituteUserTemplate(prompt.user, vars);
   // cinatra#2091 S4 — the lane declares the `agent-creation-review` PURPOSE
   // with its OWN lane identity bound here, server-side. The resolver derives
   // THAT LANE's pinned methodology skills; the candidate under review can never
   // influence which methodology its reviewer reads.
-  const reviewerLane = LANE_SLUG_TO_REVIEWER_LANE[slug];
+  const reviewerLane: ReviewerLane = reviewer.lane;
   const injectedSkills = await resolveInjectedSkillSet(
     {
       kind: "explicit-purpose",
@@ -709,7 +917,7 @@ async function dispatchLlmReviewer(
       // prose and never a caller-supplied skill-id list.
       injectedSkills,
     });
-    return parseReviewerResponse(result.content, slug);
+    return [...degradationWarnings, ...parseReviewerResponse(result.content, slug)];
   } catch (err) {
     // Rethrow config/sync/typed-artifact
     // sentinels so `handleAgentCreationReview`'s top-level try/catch converts
@@ -730,6 +938,7 @@ async function dispatchLlmReviewer(
     }
     const message = err instanceof Error ? err.message : String(err);
     return [
+      ...degradationWarnings,
       {
         code: "review_dispatch_failed",
         severity: "warning",
@@ -740,8 +949,30 @@ async function dispatchLlmReviewer(
   }
 }
 
+/** One warning per way a lane ran short of its own prompt or skills; the
+ *  reason goes to the server log, the report names the lane. A warning never
+ *  blocks (`ok` follows the blockers only). */
+function reviewerDegradationWarnings(
+  slug: ReviewFindingSource,
+  degradations: readonly ReviewerDegradation[],
+): ReviewFinding[] {
+  return degradations.map((d) => {
+    console.warn(`[agent_creation_review] ${slug} ${d.code}: ${d.reason}`);
+    return {
+      code: d.code,
+      severity: "warning" as const,
+      message:
+        d.code === "review_lane_skills_unavailable"
+          ? `Reviewer "${slug}" ran without its methodology skills (the skill catalog could not be read); its findings may be incomplete.`
+          : `Reviewer "${slug}" ran on the built-in fallback prompt (its own flow prompt could not be loaded); its findings may be incomplete.`,
+      source: slug,
+    };
+  });
+}
+
 // ---------------------------------------------------------------------------
-// Trivial-OAS short-circuit. Skip the planner advisory dispatch for a trivial
+// Trivial-OAS short-circuit. Skip each reviewer that declares
+// `skipOneStepFlow` for a trivial (one-step)
 // OAS — same gate as `handleAgentSourceReview` so chat behavior stays
 // consistent. Logic is COPIED EXACTLY from `handlers.ts:isTrivialOas`:
 // external MCPToolBox is
@@ -796,12 +1027,32 @@ function isTrivialOas(parsedOas: Record<string, unknown>): boolean {
 // Public handler — used by the MCP registry loop.
 // ---------------------------------------------------------------------------
 
+/**
+ * `kind` is the kind of the proposed package (cinatra#6305): the review runs
+ * exactly the reviewer agents that declare it. It is NOT part of the tool
+ * input: the MCP registry passes only `request`, so every caller of the tool
+ * reviews an agent, and a `proposalKind` key in the input is ignored. A later
+ * step passes the kind of the STORED proposal row here, never a kind chosen
+ * by the caller of the tool.
+ */
 export async function handleAgentCreationReview(
   request: { input: AgentCreationReviewInput; actor?: PrimitiveActorContext },
+  kind: CreationReviewKind = "agent",
+  deps: AgentCreationReviewDeps = {},
 ): Promise<AgentCreationReviewResult> {
   const { oasJson, packageJson, packageSlug, reviewContext, progressContext } =
     request.input ?? {};
   const progressPackageName = packageSlug ?? "agent_creation_review";
+  if (!CREATION_REVIEW_KINDS.includes(kind)) {
+    return errorResult(
+      "unknown_proposal_kind",
+      `agent_creation_review: proposal kind ${JSON.stringify(kind)} is not one of ${CREATION_REVIEW_KINDS.join(", ")}.`,
+    );
+  }
+  // The reviewers declared for this kind; their packages are the lanes whose
+  // skills the preflight resolves (for "agent", REVIEWER_LANE_PACKAGES).
+  const kindReviewers = declaredCreationReviewers(kind);
+  const lanePackages = kindReviewers.map((r) => r.packageName);
 
   // ---- Validate inputs. ---------------------------------------------------
   if (!oasJson || typeof oasJson !== "string") {
@@ -856,9 +1107,12 @@ export async function handleAgentCreationReview(
   const { isAgentCreationPinActive: pinActiveCheck } = await import("@/lib/database");
   const pinActive = pinActiveCheck();
   let laneSkillSets: Awaited<ReturnType<typeof resolveRequiredCreationSkillIds>>;
+  // Set when the tolerant (pin inactive) catalog read fails: each lane then
+  // runs without its skills, and its report section says so (cinatra#6314).
+  let catalogReadFailure: string | undefined;
   if (pinActive) {
     try {
-      laneSkillSets = await resolveRequiredCreationSkillIds(REVIEWER_LANE_PACKAGES);
+      laneSkillSets = await resolveRequiredCreationSkillIds(lanePackages);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return errorResult(
@@ -891,11 +1145,9 @@ export async function handleAgentCreationReview(
       }));
       const merged = mergeReviewLanes({
         lintFindings: findings,
-        securityFindings: [],
-        codeFindings: [],
-        plannerFindings: [],
+        advisoryFindings: [],
       });
-      return { ok: false, ...merged, ranAdvisoryAgents: [] };
+      return { ok: false, ...merged, ranAdvisoryAgents: [], ranPolicyAgent: null };
     }
     // Preflight passed under an ACTIVE Anthropic pin —
     // emit syncing_skills milestone for the chat-side timeline.
@@ -906,34 +1158,44 @@ export async function handleAgentCreationReview(
     // behaviour AND keeps `loadReviewerPrompt` from doing per-lane
     // resolution that would serialize the parallel dispatch).
     try {
-      laneSkillSets = await resolveRequiredCreationSkillIds(REVIEWER_LANE_PACKAGES);
-    } catch {
-      laneSkillSets = REVIEWER_LANE_PACKAGES.map((agentPackageName) => ({
+      laneSkillSets = await resolveRequiredCreationSkillIds(lanePackages);
+    } catch (err) {
+      catalogReadFailure = errorReason(err);
+      laneSkillSets = lanePackages.map((agentPackageName) => ({
         agentPackageName,
         skillIds: [],
       }));
     }
   }
 
-  // ---- Lane 1 — deterministic lint (direct scanner calls). ----------------
+  // ---- cinatra#6408 — the copies of installed agents. ---------------------
+  // A copy equal to the installed agent at the version it records is named as
+  // unchanged, and the rule check and the reviewer agents read only its
+  // interface; every other step, a differing copy included, is reviewed.
+  const orgIdForCopies = actorOrgIdOf(request.actor);
+  const readInstalled: ReadInstalledAgentFlow =
+    deps.readInstalledAgentFlow ?? (orgIdForCopies ? installedAgentFlowReader(orgIdForCopies) : async () => null);
+  const { copies: embeddedCopies, reviewed: reviewedOas } = await recognizeEmbeddedCopies(parsedOas, readInstalled);
+  const copyFindings: ReviewFinding[] = embeddedCopies.map((c) => ({ ...embeddedCopyFinding(c), source: "deterministic" as const }));
+  const copyReport = embeddedCopies.length > 0 ? { embeddedCopies } : {};
+  const someUnchanged = embeddedCopies.some((c) => c.state === "unchanged");
+
+  // ---- Lane 1 — the fixed rule check, through the lint policy agent. ------
   // Validating milestone (always emitted when progressContext threaded).
   await emitMilestoneIfThreaded(progressContext, request.actor, progressPackageName, "validating");
-  const lintFindings = restampLaneSource(
-    runDeterministicLintLane(parsedOas, parsedPackageJson),
-    "agent-lint-policy",
-  );
+  const policyLane = await runLintPolicyLane(reviewedOas, parsedPackageJson);
+  const ranPolicyAgent = policyLane.policyAgent;
+  const lintFindings = restampLaneSource(policyLane.findings, "agent-lint-policy");
 
   // Early-exit on lint blockers (matches handleAgentSourceReview behavior —
   // no point running LLM advisors when the OAS is structurally unfit).
   const lintBlockerCount = lintFindings.filter((f) => f.severity === "blocker").length;
   if (lintBlockerCount > 0) {
     const merged = mergeReviewLanes({
-      lintFindings,
-      securityFindings: [],
-      codeFindings: [],
-      plannerFindings: [],
+      lintFindings: [...lintFindings, ...copyFindings],
+      advisoryFindings: [],
     });
-    return { ok: false, ...merged, ranAdvisoryAgents: [] };
+    return { ok: false, ...merged, ranAdvisoryAgents: [], ranPolicyAgent, ...copyReport };
   }
 
   // ---- Derive actor context for the LLM orchestration ALS frame. ---------
@@ -948,14 +1210,43 @@ export async function handleAgentCreationReview(
   // ---- Lanes 2-4 — LLM advisors in parallel. ------------------------------
   const slugForVars = packageSlug ?? "(unknown)";
   const contextForVars = reviewContext ?? "{}";
-  const vars = { packageSlug: slugForVars, reviewContext: contextForVars, oasJson };
+  const vars = {
+    packageSlug: slugForVars,
+    reviewContext: contextForVars,
+    oasJson: someUnchanged ? JSON.stringify(reviewedOas) : oasJson,
+  };
 
-  const ranAdvisoryAgents: string[] = [
-    "agent-security-reviewer",
-    "agent-code-reviewer",
-  ];
-  const planneIsApplicable = !isTrivialOas(parsedOas);
-  if (planneIsApplicable) ranAdvisoryAgents.push("agent-planner");
+  // Every reviewer declared for the proposal's kind runs, except one that
+  // declares `skipOneStepFlow` when the OAS is trivial. Dispatch is parallel
+  // (Promise.all below), so the order of the declarations has no effect on
+  // what runs; it orders only the advisory findings, the `ranAdvisoryAgents`
+  // list and the progress rows.
+  const isOneStepFlow = isTrivialOas(parsedOas);
+  const applicableReviewers = selectCreationReviewers(kind, isOneStepFlow, kindReviewers);
+  // Fail-closed for a kind other than "agent": no reviewer to run (none
+  // declares the kind, or every one was skipped) is a blocker, never a clean
+  // report. The agent road keeps its behaviour (no reviewer: the rule check
+  // alone decides).
+  if (kind !== "agent" && applicableReviewers.length === 0) {
+    return errorResult(
+      "no_reviewer_for_kind",
+      `agent_creation_review: no reviewer agent runs on this ${kind} proposal (none declares the kind "${kind}" in cinatra.newAgentReview, or every one was skipped).`,
+    );
+  }
+  // A declared lane can never take a blocker-authorized source identity: its
+  // findings would then survive the advisory blocker downgrade.
+  const reservedLane = applicableReviewers.find((r) =>
+    BLOCKER_AUTHORIZED_SOURCES.has(reviewerLaneSource(r.lane)),
+  );
+  if (reservedLane) {
+    return errorResult(
+      "reviewer_lane_reserved",
+      `agent_creation_review: ${reservedLane.packageName} declares the new-agent review lane "${reservedLane.lane}", whose source identity is reserved for the deterministic policy lane.`,
+    );
+  }
+  const ranAdvisoryAgents: string[] = applicableReviewers.map((r) =>
+    reviewerLaneSource(r.lane),
+  );
 
   // Pre-warm the dispatch resolver's dynamic-import cache BEFORE
   // the parallel fanout. Without this, all 3 lanes race to import `@/lib/database`
@@ -976,8 +1267,8 @@ export async function handleAgentCreationReview(
   const skillsByLanePackage = new Map(
     laneSkillSets.map((l) => [l.agentPackageName, l.skillIds]),
   );
-  const skillsForLane = (slug: "agent-security-reviewer" | "agent-code-reviewer" | "agent-planner") =>
-    skillsByLanePackage.get(REVIEWER_LANE_TO_PACKAGE[slug] ?? "");
+  const skillsForReviewer = (reviewer: NewAgentReviewer) =>
+    skillsByLanePackage.get(reviewer.packageName);
 
   // Sentinel rethrow catch. `dispatchLlmReviewer`
   // rethrows config/sync sentinels (AgentCreationDispatchAbortError,
@@ -997,23 +1288,28 @@ export async function handleAgentCreationReview(
   // (the others hit an unresolved-import error swallowed by the helper).
   // Sequential awaits stay cheap (recipient guard is sync) and the actual
   // LLM advisor dispatch below remains fully parallel.
-  await emitMilestoneIfThreaded(progressContext, request.actor, progressPackageName, "security_review_running");
-  await emitMilestoneIfThreaded(progressContext, request.actor, progressPackageName, "code_review_running");
-  if (planneIsApplicable) {
-    await emitMilestoneIfThreaded(progressContext, request.actor, progressPackageName, "planner_running");
+  for (const reviewer of applicableReviewers) {
+    await emitMilestoneIfThreaded(
+      progressContext,
+      request.actor,
+      progressPackageName,
+      reviewerLaneMilestone(reviewer.lane),
+    );
   }
 
-  let securityFindings: ReviewFinding[];
-  let codeFindings: ReviewFinding[];
-  let plannerFindings: ReviewFinding[];
+  let advisoryFindings: ReviewFinding[][];
   try {
-    [securityFindings, codeFindings, plannerFindings] = await Promise.all([
-      dispatchLlmReviewer("agent-security-reviewer", FALLBACK_SECURITY_PROMPT, vars, llmActorContext, skillsForLane("agent-security-reviewer")),
-      dispatchLlmReviewer("agent-code-reviewer", FALLBACK_CODE_PROMPT, vars, llmActorContext, skillsForLane("agent-code-reviewer")),
-      planneIsApplicable
-        ? dispatchLlmReviewer("agent-planner", FALLBACK_PLANNER_PROMPT, vars, llmActorContext, skillsForLane("agent-planner"))
-        : Promise.resolve<ReviewFinding[]>([]),
-    ]);
+    advisoryFindings = await Promise.all(
+      applicableReviewers.map((reviewer) =>
+        dispatchLlmReviewer(
+          reviewer,
+          vars,
+          llmActorContext,
+          skillsForReviewer(reviewer),
+          catalogReadFailure,
+        ),
+      ),
+    );
   } catch (err) {
     // Sentinel rethrow path — config/sync/typed-artifact failure.
     if (
@@ -1038,17 +1334,28 @@ export async function handleAgentCreationReview(
   // review_done milestone after all lanes resolve.
   await emitMilestoneIfThreaded(progressContext, request.actor, progressPackageName, "review_done");
 
-  const merged = mergeReviewLanes({
-    lintFindings,
-    securityFindings,
-    codeFindings,
-    plannerFindings,
-  });
+  // The fixed rule check reads an agent flow; on a proposal of another kind
+  // the report says so instead of reading as a check of that package.
+  const ruleCheckScope: ReviewFinding[] =
+    kind === "agent"
+      ? []
+      : [
+          {
+            code: "rule_check_reads_agent_flows_only",
+            severity: "warning",
+            message: `The fixed rule check reads agent flows only: it checked the flow given with this ${kind} proposal, not the ${kind}'s own files. Only the reviewer agents declared for "${kind}" reviewed it.`,
+            source: "deterministic",
+          },
+        ];
+  const merged = mergeReviewLanes({ lintFindings: [...lintFindings, ...ruleCheckScope, ...copyFindings], advisoryFindings });
 
   return {
     ok: merged.blockers.length === 0,
     ...merged,
+    reviewedKind: kind,
     ranAdvisoryAgents,
+    ranPolicyAgent,
+    ...copyReport,
   };
 }
 
@@ -1061,11 +1368,9 @@ function errorResult(code: string, message: string): AgentCreationReviewResult {
   };
   const merged = mergeReviewLanes({
     lintFindings: [finding],
-    securityFindings: [],
-    codeFindings: [],
-    plannerFindings: [],
+    advisoryFindings: [],
   });
-  return { ok: false, ...merged, ranAdvisoryAgents: [] };
+  return { ok: false, ...merged, ranAdvisoryAgents: [], ranPolicyAgent: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -1074,7 +1379,6 @@ function errorResult(code: string, message: string): AgentCreationReviewResult {
 // ---------------------------------------------------------------------------
 
 export const __testOnly = {
-  runDeterministicLintLane,
   loadReviewerPrompt,
   substituteUserTemplate,
   parseReviewerResponse,

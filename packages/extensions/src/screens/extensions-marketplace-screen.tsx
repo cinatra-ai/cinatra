@@ -43,7 +43,8 @@ import {
   type WorkspaceReachAudience,
 } from "../lifecycle-target-resolver";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Main } from "@/components/layout/main";
 import { PageHeader } from "@/components/page-header";
 import { PageContent } from "@/components/page-content";
@@ -316,13 +317,13 @@ export async function ExtensionsMarketplaceScreen({
       />
       <PageContent className="flex flex-col gap-6 pb-8">
         {registryPolicy.temporary && (
-          <Alert variant="warning">
+          <StatusAlert tone="warning">
             <AlertTitle>Temporary registry policy</AlertTitle>
             <AlertDescription>{registryPolicy.notice}</AlertDescription>
-          </Alert>
+          </StatusAlert>
         )}
         {!registryConnected && (
-          <Alert variant="info">
+          <StatusAlert tone="info">
             <AlertTitle>Installing requires the package registry</AlertTitle>
             <AlertDescription className="flex flex-col items-start gap-3">
               <span>
@@ -336,7 +337,7 @@ export async function ExtensionsMarketplaceScreen({
                 <Link href="/configuration/environment?tab=registries">Registry settings</Link>
               </Button>
             </AlertDescription>
-          </Alert>
+          </StatusAlert>
         )}
         {/* The card-invariant install context travels ONCE for the whole grid
             (cinatra#2539) instead of once per install-capable card. The

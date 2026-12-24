@@ -79,6 +79,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
 import { Badge } from "@/components/ui/badge";
+import { STATUS_BADGE_TONE, StatusBadge } from "@/components/status-badge";
+
+import { retroRemapOn } from "./retro-stylesheet-rules";
 
 afterEach(cleanup);
 
@@ -93,8 +96,13 @@ function renderBadge(
 // Resolved from the vitest root (the repository root), not from
 // import.meta.url: the file is transformed, so its module URL is not a file URL
 // and cannot be turned into a path.
+// The HOST rules of the retro stylesheet hold the seam of the retro badge
+// (cinatra#5875); the host loads that file before its own rules. Both sit
+// outside every layer.
 function globals(): string {
-  return readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+  return ["packages/design/src/retro.css", "src/app/globals.css"]
+    .map((rel) => readFileSync(join(process.cwd(), rel), "utf8"))
+    .join("\n");
 }
 
 /**
@@ -130,7 +138,13 @@ describe('clause: "9999px radius"', () => {
     // ("badge capsule", primitive-wave-leg1.spec.ts), which measures the box
     // and the resolved radius together rather than the token alone.
     const el = renderBadge();
-    expect(el.className).toMatch(/(^|\s)rounded-(4xl|full)(\s|$)/);
+    // The badge is the stock shadcn file now (cinatra#5902). Its corner class
+    // is `rounded-2xl`, and the retro stylesheet gives that class the corner
+    // of the old `rounded-4xl`. A call site with the chip corner keeps it.
+    expect(el.className.split(/\s+/)).toContain("rounded-2xl");
+    expect(retroRemapOn('[data-slot="badge"]:not([class*="rounded-chip"])', "rounded-2xl")).toBe(
+      "border-radius: var(--radius-4xl);",
+    );
     expect(el.className).toContain("h-5");
   });
 
@@ -296,8 +310,13 @@ describe('clause: "Status pills (see V) ... never just dots"', () => {
     // mistaken for status pills. They carry no icon requirement and no stroke,
     // and the product's status surfaces use StatusPill. This pins that the
     // badge does not grow a competing implementation of the same clause.
-    const el = renderBadge("success" as React.ComponentProps<typeof Badge>["variant"]);
+    // The three status tones are host classes of `StatusBadge` on the stock
+    // badge. The stock badge has no such variant.
+    const { container } = render(<StatusBadge variant="success">Approved</StatusBadge>);
+    const el = container.querySelector('[data-slot="badge"]') as HTMLElement;
     expect(el.getAttribute("data-variant")).toBe("success");
+    expect(el.className).not.toContain("bg-primary");
+    expect(STATUS_BADGE_TONE.success).toContain("bg-success/10");
     expect(el.className).toContain("bg-success/10");
     expect(el.className).toContain("text-success");
   });

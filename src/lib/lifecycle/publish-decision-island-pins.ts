@@ -60,8 +60,11 @@ export async function readPublishDecisionIslandPinnedTargets(input: {
     });
     if (!subject || subject.runId !== input.runId || subject.orgId !== input.orgId) return null;
     if (subject.targets.length === 0) return null;
-    const made = await readRevisionsMadeByRun({ orgId: subject.orgId, runId: subject.runId, targets: subject.targets });
-    if (made !== true) return null;
+    // cinatra#5649: or the subject read admitted them as items a person approved in an earlier run (see the loader).
+    if (subject.itemsFrom !== "earlier-reviews") {
+      const made = await readRevisionsMadeByRun({ orgId: subject.orgId, runId: subject.runId, targets: subject.targets });
+      if (made !== true) return null;
+    }
     const readable = await readIslandTargetsReadableBy({
       targets: subject.targets,
       userId: input.userId,

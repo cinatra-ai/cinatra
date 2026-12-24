@@ -8,6 +8,11 @@ import {
   RUN_STEP_RAIL_CONFORMANCE_SETTLED_POSITION,
   RUN_STEP_RAIL_CONFORMANCE_UPCOMING_POSITIONS,
 } from "../../../../src/app/design-fixtures/conformance/run-step-rail-conformance-data";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const PALETTES = [
   { name: "light", theme: "cinatra" },
@@ -27,8 +32,7 @@ async function openRail(page: Page, theme: string): Promise<void> {
   await page.goto("/design-fixtures/conformance", { waitUntil: "domcontentloaded" });
   await expect(page.locator(`${FIXTURE} ${RAIL}`)).toBeVisible();
   await expect.poll(() => page.evaluate(
-    (value) => document.documentElement.classList.contains(value)
-      && !document.documentElement.classList.contains(value === "dark" ? "cinatra" : "dark"),
+    (value) => document.documentElement.getAttribute("data-mode") === (value === "dark" ? "dark" : "light"),
     theme,
   )).toBe(true);
   await page.evaluate(async () => { await document.fonts.ready; });
@@ -85,9 +89,9 @@ for (const palette of PALETTES) {
         }
       };
       return {
-        rawMuted: scopeStyle.getPropertyValue("--muted").trim(),
+        rawMuted: scopeStyle.getPropertyValue("--muted-foreground").trim(),
         rawForeground: scopeStyle.getPropertyValue("--foreground").trim(),
-        muted: resolveColor("--muted"),
+        muted: resolveColor("--muted-foreground"),
         foreground: resolveColor("--foreground"),
         titles: Array.from(element.querySelectorAll(selectors.row), (row) => {
           const title = row.querySelector(selectors.title);

@@ -26,9 +26,16 @@ import {
 } from "@cinatra-ai/llm/mcp-materializer";
 import { checkMcpApprovalVocabulary } from "@/lib/mcp-approval-vocabulary";
 import {
-  BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS,
   declarationSatisfiesCapability,
 } from "@cinatra-ai/agents/llm-provider-policy";
+import { generatedLlmProviderDeclarationEntries } from "../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
+
+// cinatra#5115: core keeps no hand-written copy of the provider declarations.
+// The build-known declarations are the generated map (written from the
+// connectors' manifests at build time), by provider.
+const BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS = Object.fromEntries(
+  (await generatedLlmProviderDeclarationEntries()).map((e) => [e.declaration.provider, e.declaration]),
+);
 
 // cinatra#2019 — the LIVE half of the provider-scale proof harness. Runs ONLY
 // against a booted pinned WordPress fixture (docker/wordpress, `wordpress`
@@ -359,3 +366,13 @@ describe.skipIf(!LIVE)(
     );
   },
 );
+
+// Runs without the live fixture: this file's provider facts come from the
+// generated map, because the host model keeps no hand-written copy (cinatra#5115).
+describe("provider facts of the live smoke harness", () => {
+  it("come from the connectors' generated declarations, not from a copy in the host model", async () => {
+    const policy: Record<string, unknown> = await import("@cinatra-ai/agents/llm-provider-policy");
+    expect(Object.keys(policy)).not.toContain("BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS");
+    expect(Object.keys(BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS).length).toBeGreaterThan(0);
+  });
+});

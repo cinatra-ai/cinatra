@@ -42,7 +42,8 @@ import { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog";
 //
 // What this handler DOES:
 //   - validate(spec): confirms package.json declares `cinatra.kind ===
-//     "connector"` + the generic-vendor kind-at-end name convention.
+//     "connector"` and a well-formed scoped name `@<vendor>/<slug>`. The kind
+//     comes from the manifest only; the ending of the name decides nothing.
 //   - install/update: model-B → clean audit no-op (the dispatcher pipeline owns
 //     the real materialize/activate); bundled-react → ConnectorRequiresRebuildError.
 //   - uninstall: clean audit no-op — the dispatcher owns canonical-row teardown +
@@ -162,21 +163,19 @@ export function createConnectorExtensionHandler(
     },
 
     /**
-     * Real validation for the connector spec. Confirms the package
-     * conforms to the kind-at-end convention:
-     *   - has `cinatra.kind === "connector"` in package.json
-     *   - package name matches the generic-vendor pattern
-     *     `@<vendor>/<slug>-connector`
+     * Real validation for the connector spec:
+     *   - `cinatra.kind === "connector"` in package.json — the manifest is
+     *     the only source of the kind (cinatra#5466); the ending of the
+     *     package name decides nothing
+     *   - the package name is a well-formed scoped name `@<vendor>/<slug>`
+     *     (`SCOPED_PACKAGE_NAME_RE`), which maps it to exactly one directory
+     *     `<vendor>/<slug>` under the extensions root
      *   - `cinatra.visibility` is ABSENT (cinatra#955: the manifest
      *     visibility axis is deleted for kind=connector — scope is declared
      *     in `cinatra/config.json` only; presence is a validation error)
      *
-     * Vendor-agnosticism note: this handler, and the catalog-descriptor /
-     * connector-policy-preflight / publish-purge validation surfaces it
-     * backs, key exclusively on `cinatra.kind` + the generic-vendor name
-     * regex. None hard-code the `@cinatra-ai` scope, so they admit any
-     * `@<vendor>/<slug>-connector` package without further change. The
-     * only `@cinatra-ai` token in this file is the
+     * Vendor-agnosticism note: none of these rules hard-codes the
+     * `@cinatra-ai` scope. The only `@cinatra-ai` token in this file is the
      * `@cinatra-ai/extension-types` type import, which is vendor-neutral
      * infrastructure.
      */
@@ -191,18 +190,15 @@ export function createConnectorExtensionHandler(
       }
       if (typeof s.name !== "string") {
         errors.push("package.json is missing `name`");
-      } else if (!GENERIC_VENDOR_CONNECTOR_NAME_RE.test(s.name)) {
-        // Generic-vendor regex with a strict policy boundary: any
-        // `@<vendor>/<slug>-connector` package is admissible, but the
-        // boundary (kind:"connector" + package-name-to-realpath match under
-        // extensions/<vendor>/<slug>-connector + the cinatra/config.json
-        // access declaration + static loader entries only) is enforced
-        // unchanged. Generic
-        // vendor scopes widen the namespace, while this boundary prevents
-        // the widening from becoming a permissive wildcard.
+      } else if (!SCOPED_PACKAGE_NAME_RE.test(s.name)) {
+        // The boundary (kind:"connector" from the manifest + package-name-to-
+        // realpath match under extensions/<vendor>/<slug> + the
+        // cinatra/config.json access declaration + static loader entries
+        // only) holds for every vendor scope; the strict name shape keeps it
+        // from becoming a permissive wildcard.
         errors.push(
-          `package name "${s.name}" does not match the kind-at-end convention ` +
-            `(expected @<vendor>/<slug>-connector generic-vendor rule)`,
+          `package name "${s.name}" is not a well-formed scoped package name ` +
+            `(expected @<vendor>/<slug>)`,
         );
       }
       const kind = s.cinatra?.kind;
@@ -255,25 +251,29 @@ export function createConnectorExtensionHandler(
 }
 
 /**
- * Generic-vendor regex for `@<vendor>/<slug>-connector`.
+ * The shape of a scoped package name `@<vendor>/<slug>`.
  *
- * Vendor segment: `^@[a-z0-9][a-z0-9-]*` - npm namespace, must start with
- *   lowercase alphanumeric, hyphens allowed after.
- * Slug segment: `[a-z0-9][a-z0-9-]*-connector$` - kind-at-end convention.
+ * Vendor and slug segments: `[a-z0-9][a-z0-9-]*` - each must start with a
+ *   lowercase alphanumeric, hyphens allowed after. No `.`, no `/` inside a
+ *   segment, no uppercase: a name of this shape maps to exactly one directory
+ *   `<vendor>/<slug>` and can never name `.`, `..` or a nested path.
  *
- * The kind:"connector" semantic gate enforces that non-connector packages
- * (-agent / -skill / -artifact) routed to this handler are rejected, even
- * when the suffix portion happens to match.
+ * The shape says nothing about the kind. The kind is the manifest's
+ * `cinatra.kind`, checked by `validate()` and by every caller of
+ * `checkConnectorRealpathMatch`.
  */
-export const GENERIC_VENDOR_CONNECTOR_NAME_RE =
-  /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*-connector$/;
+const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 
 /**
  * Package-name-to-realpath match.
  *
- * Confirms `@<vendor>/<slug>-connector` lives at
- * `<extensionsRoot>/<vendor>/<slug>-connector/` AFTER `realpath` resolution.
- * Rejects symlink escape: the resolved path MUST start with `realpath(extensionsRoot)`.
+ * Confirms `@<vendor>/<slug>` lives at `<extensionsRoot>/<vendor>/<slug>/`
+ * AFTER `realpath` resolution. Rejects symlink escape: the resolved path MUST
+ * start with `realpath(extensionsRoot)`. The name must have the strict scoped
+ * shape (`SCOPED_PACKAGE_NAME_RE`), so neither segment can be `.`, `..` or a
+ * nested path. This is a path check only: the caller has already read the kind
+ * from the package's manifest (`cinatra.kind === "connector"`); the ending of
+ * the name decides nothing.
  *
  * Returns `{valid: true}` on match; otherwise `{valid: false, reason}`.
  *
@@ -286,11 +286,10 @@ export function checkConnectorRealpathMatch(input: {
   packageRealpath: string;
   extensionsRootRealpath: string;
 }): { valid: true } | { valid: false; reason: string } {
-  const match = input.packageName.match(GENERIC_VENDOR_CONNECTOR_NAME_RE);
-  if (!match) {
+  if (!SCOPED_PACKAGE_NAME_RE.test(input.packageName)) {
     return {
       valid: false,
-      reason: `package name "${input.packageName}" does not match the generic-vendor connector regex`,
+      reason: `package name "${input.packageName}" is not a well-formed scoped package name`,
     };
   }
   // Strip leading `@`, split on `/`.

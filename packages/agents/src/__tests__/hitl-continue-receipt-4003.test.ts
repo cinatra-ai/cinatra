@@ -28,6 +28,8 @@ vi.mock("../store", async () => ({
   readAgentRunByTaskId: async () => ({...run, status:ports.status}),
   readAgentTemplateById: async () => ({packageName:"@cinatra-ai/blog-draft-writer", sourceType:"internal"}),
   readRunCoOwners: async () => [],
+  // cinatra#5290: the choice check reads the steps bound to the run; none here.
+  readRunPauseSteps: async () => null,
   writeHitlPrompt: async (input: never) => (await import("../agent-run-hitl-prompts")).writeHitlPrompt(input),
   transitionRunStatus: async (_id: string, _from: string, to: string) => {ports.status=to;},
 }));
@@ -41,7 +43,7 @@ vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient:async()=>({sendTask:ports.send,getTask:ports.get}),
   rememberAnsweredGateSubmission:async()=>{},rememberLatestWayflowGateTask:async()=>{},resolveRunIdByWayflowTaskId:async()=>null,
 }));
-vi.mock("../execution", () => ({handleWayflowTaskState:(...args:unknown[])=>ports.handle(...args)}));
+vi.mock("../execution", () => ({handleWayflowTaskState:(...args:unknown[])=>ports.handle(...args),handleResumedLegTaskState:(...args:unknown[])=>ports.handle(...args)}));
 import { approveReviewTaskInternal } from "../review-task-actions";
 const answer = {slotId:"draftContext",resolutionMode:"accumulate",selectedRefs:[]};
 const task = (state:string,id="next-task",contextId="context") => ({id,contextId,kind:"task",status:{state}});

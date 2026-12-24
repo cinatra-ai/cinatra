@@ -76,6 +76,7 @@ import {
   gunzipBounded,
   inspectTarball,
 } from "../../packages/cli/src/prod-extension-acquisition.mjs";
+import { archiveUrlFor, sourceHostDefect } from "../../packages/cli/src/extension-source-hosts.mjs";
 import {
   DEV_EXTENSIONS_LOCK_FILENAME,
   REQUIRED_EXTENSIONS_LOCK_FILENAME,
@@ -156,6 +157,10 @@ export function readDevFleetLock(lockPath) {
     }
     if (typeof p.resolvedSha !== "string" || !COMMIT_SHA_RE.test(p.resolvedSha)) {
       defects.push(`${tag}: resolvedSha must be a 40-hex lowercase commit SHA`);
+    }
+    if (p.archiveHost !== undefined) {
+      const defect = sourceHostDefect(p.archiveHost);
+      if (defect) defects.push(`${tag}: archiveHost ${defect}`);
     }
   }
   if (defects.length > 0) {
@@ -285,7 +290,7 @@ export async function acquireDevFleetExtensions({
       // The stale tree stays in place until the replacement is verified.
     }
 
-    const url = `https://codeload.github.com/${entry.repo}/tar.gz/${entry.resolvedSha}`;
+    const url = archiveUrlFor(entry);
     log(`  - ${label}: downloading…`);
     const gzBuffer = await downloadBounded(url, { fetchImpl });
     const tarBuffer = await gunzipBounded(gzBuffer);

@@ -39,11 +39,14 @@ import * as tar from "tar";
 
 import {
   LOCK_FILENAME,
+  checkSkillFolderArchive,
   downloadBounded,
   foldTreeHash,
   gunzipBounded,
   inspectTarball,
+  skillFolderDefect,
 } from "../../packages/cli/src/prod-extension-acquisition.mjs";
+import { archiveUrlFor } from "../../packages/cli/src/extension-source-hosts.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const LOCK_PATH = path.join(REPO_ROOT, LOCK_FILENAME);
@@ -169,7 +172,8 @@ for (const entry of entries) {
     keptCount += 1;
     continue;
   }
-  const repoUrl = devExtensions[entry.packageName];
+  const spec = devExtensions[entry.packageName];
+  const repoUrl = spec && typeof spec === "object" ? spec.url : spec;
   if (typeof repoUrl !== "string" || repoUrl.length === 0) {
     fail(
       `no cinatra.devExtensions repo mapping for required extension ${entry.packageName} — every ` +
@@ -178,13 +182,47 @@ for (const entry of entries) {
   }
   const repo = repoSlugFromUrl(repoUrl);
   const resolvedSha = lsRemoteMainSha(repoUrl);
-  const url = `https://codeload.github.com/${repo}/tar.gz/${resolvedSha}`;
+  // An entry's own archive host (extension-source-hosts.mjs) is kept across a
+  // regeneration: the generator never drops it and never invents one.
+  const archiveHost = existingByName.get(entry.packageName)?.archiveHost;
+  const url = archiveUrlFor({ repo, resolvedSha, archiveHost });
   console.log(`[update-required-extension-lock] ${entry.packageName}: ${repo}#${resolvedSha.slice(0, 12)}`);
 
+  // A pinned skill folder (cinatra#5320): `cinatra.devExtensions` names ONE
+  // folder of the repository; the folder carries no version, so the declared
+  // range must be a concrete x.y.z, which becomes the packageVersion.
+  const skillFolder = spec && typeof spec === "object" ? spec.skillFolder : undefined;
+  if (skillFolder !== undefined) {
+    const defect = skillFolderDefect(skillFolder);
+    if (defect) fail(`${entry.packageName}: ${defect}`);
+    if (entry.versionRange === null || !/^\d+\.\d+\.\d+$/.test(entry.versionRange)) {
+      fail(`${entry.packageName}: a skill folder entry must declare a concrete x.y.z version in cinatra.extensions`);
+    }
+  }
+
   const tarBuffer = await gunzipBounded(await downloadBounded(url));
-  const { records, packageJsonRaw, violations } = await inspectTarball(tarBuffer, { tar });
+  const inspected = await inspectTarball(tarBuffer, { tar, skillFolder: skillFolder ?? null });
+  const { records, packageJsonRaw, violations } = inspected;
   if (violations.length > 0) {
     fail(`${entry.packageName}: unsafe archive from ${url}:\n  - ${violations.join("\n  - ")}`);
+  }
+  if (skillFolder !== undefined) {
+    try {
+      checkSkillFolderArchive(inspected, { skillFolder }, entry.packageName);
+    } catch (err) {
+      fail(err.message);
+    }
+    locked.push({
+      packageName: entry.packageName,
+      repo,
+      resolvedSha,
+      packageVersion: entry.versionRange,
+      skillFolder,
+      ...(archiveHost === undefined ? {} : { archiveHost }),
+      treeSha256: foldTreeHash(records),
+    });
+    refreshedCount += 1;
+    continue;
   }
   if (!packageJsonRaw) fail(`${entry.packageName}: archive carries no root package.json`);
   const manifest = JSON.parse(packageJsonRaw);
@@ -215,6 +253,7 @@ for (const entry of entries) {
     repo,
     resolvedSha,
     packageVersion: manifest.version,
+    ...(archiveHost === undefined ? {} : { archiveHost }),
     treeSha256: foldTreeHash(records),
   });
   refreshedCount += 1;

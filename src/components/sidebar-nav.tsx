@@ -7,9 +7,9 @@ import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { buttonVariants } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -42,7 +42,7 @@ export function SidebarNav({ className, items, ...props }: SidebarNavProps) {
           <SelectTrigger className="h-12 sm:w-48">
             <SelectValue placeholder="Section" />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             {items.map((item) => (
               <SelectItem key={item.href} value={item.href}>
                 <div className="flex gap-x-4 px-2 py-1">
@@ -51,11 +51,11 @@ export function SidebarNav({ className, items, ...props }: SidebarNavProps) {
                 </div>
               </SelectItem>
             ))}
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       </div>
 
-      <ScrollArea
+      <ScrollArea type="scroll"
         className="hidden w-full min-w-40 bg-background px-1 py-2 md:block"
       >
         <nav

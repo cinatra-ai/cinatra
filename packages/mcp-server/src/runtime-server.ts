@@ -377,9 +377,12 @@ export async function createMcpRuntimeServer(input: {
         // cinatra#3745: a run frame's call first proves the run's verified executing
         // source and the step's declared tools, and the handler gets the frozen copy
         // of its arguments. Prepared inside this frame, never one an await dropped.
+        // cinatra#4860: the planned outward declaration, so a tool that declares
+        // `bind` gets its arguments filled from the released decision.
         if (ctx?.runId) {
           const { prepareDeclaredRunToolArguments } = await import("@/lib/extension-host-context");
-          cbArgs[0] = await mcpRequestContextStorage.run(ctx, () => prepareDeclaredRunToolArguments(name, cbArgs[0]));
+          cbArgs[0] = await mcpRequestContextStorage.run(ctx, () =>
+            prepareDeclaredRunToolArguments(name, cbArgs[0], { outward: planned.declaredOutward }));
         }
         const decision = await enforceMcpBoundary({
           primitiveName: name,
@@ -390,6 +393,12 @@ export async function createMcpRuntimeServer(input: {
           // cinatra#3745: the planned owner, so an outward call on a run frame takes
           // the guarded outward run action (null when the identity failed: refused).
           outwardOwner: planned.identityFailure === null ? planned.dispatchTarget : null,
+          // cinatra#5365: where the call goes and this request's one admission
+          // snapshot, so an extension tool is classified off the registration
+          // of exactly that version, and on the delegated-chat perimeter only
+          // when that version is admitted.
+          dispatchTarget: planned.identityFailure === null ? planned.dispatchTarget : null,
+          delegatedChatAdmissionSnapshot: admissionSnapshot,
           // cinatra#3745: the planned subject fields and the prepared arguments, so
           // a released decision is used only for the item and revision it named.
           outwardSubject: planned.declaredOutward?.subject ?? null,

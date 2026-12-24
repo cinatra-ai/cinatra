@@ -133,7 +133,7 @@ export function changedFilesInRange({ base, head, git = defaultGit }) {
         git(["fetch", "--no-tags", "origin", sha]);
       }
     }
-    return git(["diff", "--name-only", base, head])
+    return git(["diff", "--name-only", "--no-renames", base, head])
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean);

@@ -1,0 +1,314 @@
+{
+  "flow": {
+    "agentspec_version": "26.1.0",
+    "component_type": "Flow",
+    "id": "quill_flow",
+    "name": "Quill picker",
+    "metadata": {
+      "madeUpFlow": true,
+      "cinatra": {
+        "type": "flow",
+        "packageName": "@example-org/quill-agent"
+      }
+    },
+    "inputs": [],
+    "outputs": [
+      {
+        "title": "picked",
+        "type": "string"
+      }
+    ],
+    "start_node": {
+      "$component_ref": "start"
+    },
+    "nodes": [
+      {
+        "$component_ref": "start"
+      },
+      {
+        "$component_ref": "read_quills"
+      },
+      {
+        "$component_ref": "pick_quill"
+      },
+      {
+        "$component_ref": "route_pick"
+      },
+      {
+        "$component_ref": "end"
+      }
+    ],
+    "control_flow_connections": [
+      {
+        "component_type": "ControlFlowEdge",
+        "name": "start_to_read",
+        "from_node": {
+          "$component_ref": "start"
+        },
+        "to_node": {
+          "$component_ref": "read_quills"
+        }
+      },
+      {
+        "component_type": "ControlFlowEdge",
+        "name": "read_to_pick",
+        "from_node": {
+          "$component_ref": "read_quills"
+        },
+        "to_node": {
+          "$component_ref": "pick_quill"
+        }
+      },
+      {
+        "component_type": "ControlFlowEdge",
+        "name": "pick_to_route",
+        "from_node": {
+          "$component_ref": "pick_quill"
+        },
+        "to_node": {
+          "$component_ref": "route_pick"
+        }
+      },
+      {
+        "component_type": "ControlFlowEdge",
+        "name": "route_again",
+        "from_node": {
+          "$component_ref": "route_pick"
+        },
+        "to_node": {
+          "$component_ref": "read_quills"
+        },
+        "from_branch": "again"
+      },
+      {
+        "component_type": "ControlFlowEdge",
+        "name": "route_on",
+        "from_node": {
+          "$component_ref": "route_pick"
+        },
+        "to_node": {
+          "$component_ref": "end"
+        },
+        "from_branch": "default"
+      }
+    ],
+    "data_flow_connections": [
+      {
+        "component_type": "DataFlowEdge",
+        "name": "rows_to_pick",
+        "source_node": {
+          "$component_ref": "read_quills"
+        },
+        "source_output": "rows",
+        "destination_node": {
+          "$component_ref": "pick_quill"
+        },
+        "destination_input": "candidates"
+      },
+      {
+        "component_type": "DataFlowEdge",
+        "name": "picked_to_route",
+        "source_node": {
+          "$component_ref": "pick_quill"
+        },
+        "source_output": "picked",
+        "destination_node": {
+          "$component_ref": "route_pick"
+        },
+        "destination_input": "picked"
+      },
+      {
+        "component_type": "DataFlowEdge",
+        "name": "picked_to_end",
+        "source_node": {
+          "$component_ref": "pick_quill"
+        },
+        "source_output": "picked",
+        "destination_node": {
+          "$component_ref": "end"
+        },
+        "destination_input": "picked"
+      }
+    ],
+    "$referenced_components": {
+      "start": {
+        "component_type": "StartNode",
+        "id": "start",
+        "name": "Start",
+        "inputs": []
+      },
+      "read_quills": {
+        "component_type": "ApiNode",
+        "id": "read_quills",
+        "name": "Read the quills",
+        "url": "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+        "http_method": "POST",
+        "data": {
+          "tool": "quill_list"
+        },
+        "inputs": [],
+        "outputs": [
+          {
+            "title": "rows",
+            "description": "The list the service answers, or its own word for a list it could not read.",
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              {
+                "type": "string"
+              }
+            ]
+          }
+        ],
+        "metadata": {
+          "cinatra": {
+            "riskClass": "read_only"
+          }
+        }
+      },
+      "pick_quill": {
+        "component_type": "InputMessageNode",
+        "id": "pick_quill",
+        "name": "Pick a quill",
+        "inputs": [
+          {
+            "title": "candidates",
+            "description": "The list the service answers, or its own word for a list it could not read.",
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              {
+                "type": "string"
+              }
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "title": "picked",
+            "type": "string"
+          }
+        ],
+        "metadata": {
+          "cinatra": {
+            "requiresApproval": true,
+            "surfaceGateInputs": true,
+            "choice": {
+              "rowsFrom": "candidates",
+              "selection": "one",
+              "minSelected": 1,
+              "question": "Which quill?",
+              "submitLabel": "Use it",
+              "emptyText": "No quill yet.",
+              "errorText": "The quills could not be read.",
+              "retryValue": "read the quills again"
+            }
+          }
+        }
+      },
+      "route_pick": {
+        "component_type": "BranchingNode",
+        "id": "route_pick",
+        "name": "Read again or go on",
+        "inputs": [
+          {
+            "title": "picked",
+            "type": "string"
+          }
+        ],
+        "outputs": [],
+        "branches": [
+          "default",
+          "again"
+        ],
+        "mapping": {
+          "read the quills again": "again"
+        }
+      },
+      "end": {
+        "component_type": "EndNode",
+        "id": "end",
+        "name": "End",
+        "outputs": [
+          {
+            "title": "picked",
+            "type": "string"
+          }
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "rows",
+      "reads": [
+        "unreadable",
+        [
+          {
+            "id": "q-1",
+            "title": "Goose"
+          },
+          {
+            "id": "q-2",
+            "title": "Swan"
+          }
+        ]
+      ],
+      "pauses": [
+        {
+          "candidates": "unreadable"
+        },
+        {
+          "candidates": [
+            {
+              "id": "q-1",
+              "title": "Goose"
+            },
+            {
+              "id": "q-2",
+              "title": "Swan"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "empty",
+      "reads": [
+        "unreadable",
+        []
+      ],
+      "pauses": [
+        {
+          "candidates": "unreadable"
+        },
+        {
+          "candidates": null
+        }
+      ]
+    },
+    {
+      "name": "failed again",
+      "reads": [
+        "unreadable",
+        "unreadable"
+      ],
+      "pauses": [
+        {
+          "candidates": "unreadable"
+        },
+        {
+          "candidates": "unreadable"
+        }
+      ]
+    }
+  ]
+}

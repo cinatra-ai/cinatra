@@ -31,7 +31,15 @@ import { parseCssColor } from "@/lib/color-contrast";
 const read = (p: string) => readFileSync(path.join(process.cwd(), p), "utf8");
 
 const SHELL = read("src/components/app-shell.tsx");
-const GLOBALS = read("src/app/globals.css");
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const GLOBALS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map(read)
+  .join("\n");
 
 /** The class string the shell's sticky header band is drawn with. */
 function headerClasses(): string {
@@ -85,7 +93,7 @@ describe("the shell's sticky header band is an opaque ground", () => {
     expect(headerClasses()).toContain("sticky");
   });
 
-  for (const palette of [":root", ".cinatra", ".dark"]) {
+  for (const palette of [".cinatra", ".dark"]) {
     it(`the ground token the band draws from is fully opaque in the ${palette} palette`, () => {
       const raw = declaration(GLOBALS, palette, "--background");
       const parsed = parseCssColor(raw);

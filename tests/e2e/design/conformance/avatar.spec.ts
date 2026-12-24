@@ -10,6 +10,11 @@
  *   --project design-conformance-functional tests/e2e/design/conformance/avatar.spec.ts
  */
 import { expect, test } from "@playwright/test";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 for (const theme of ["cinatra", "dark"] as const) {
   test(`specs/app-components.html#Avatar ${theme}: actual fallback and pseudo border share the approved 8px corners`, async ({ page }) => {
@@ -18,7 +23,7 @@ for (const theme of ["cinatra", "dark"] as const) {
     await page.evaluate(async () => { await document.fonts.ready; });
     const seam = page.locator('[data-wave-seam="avatar"]');
     await expect(seam).toBeVisible();
-    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("dark"))).toBe(theme === "dark");
+    await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute("data-mode") === "dark")).toBe(theme === "dark");
     for (const [size, pixels] of [["default", 36], ["lg", 40], ["sm", 24]] as const) {
       // sm24 remains an existing product extension, not a drawn size clause.
       const avatar = seam.locator(`[data-wave-size="${size}"]`);

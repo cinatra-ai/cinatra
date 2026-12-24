@@ -56,10 +56,14 @@ export function ApprovalDecisionForm({
   requestId,
   snapshotHash,
   stuckApproved = false,
+  approveRefusal,
 }: {
   requestId: string;
   snapshotHash: string;
   stuckApproved?: boolean;
+  /** Why the stored review report refuses the approval (cinatra#6309, the
+   *  server's own refusal text), or absent when it allows it. */
+  approveRefusal?: string;
 }) {
   // Access-scope picker context — computed on the SERVER with the real session
   // (orgRole-aware enabled/disabled rows), never client-derived. Hooks run
@@ -126,6 +130,7 @@ export function ApprovalDecisionForm({
   // model-layer committability gate (the same one both install dialogs read)
   // is ANDed in — cinatra#2372.
   const canApprove =
+    !approveRefusal &&
     !!scopeCtx &&
     !!picker &&
     !picker.noInstallableScope &&
@@ -195,6 +200,7 @@ export function ApprovalDecisionForm({
             Approve &amp; publish
           </Button>
         </div>
+        {approveRefusal ? <p className="text-sm text-destructive">{approveRefusal}</p> : null}
       </form>
 
       <form action={rejectAgentCreationRequest} className="flex flex-col gap-3">

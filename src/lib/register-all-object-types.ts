@@ -10,8 +10,9 @@ import { runExtensionObjectTypeRegistrars } from "@/lib/extension-object-type-re
 import { registerBlogObjectTypes } from "@/lib/blog-project-store";
 import { registerAgentBuilderObjectTypes } from "@cinatra-ai/agents/integration/register-object-types";
 import path from "node:path";
-// Object-registry descriptor bridge: scans extensions/cinatra-ai/*-artifact
-// and registers each as a generic artifact-bearing object type, consumed
+// Object-registry descriptor bridge: scans the extensions tree for packages
+// whose manifest declares `cinatra.kind: "artifact"` (never by the ending of
+// the name) and registers each as a generic artifact-bearing object type, consumed
 // generically via objectTypeRegistry.listArtifacts().
 import { registerArtifactExtensions } from "@cinatra-ai/objects/register-artifact-extensions";
 // Host CLAIM object types shipped by the objects package (@cinatra-ai/email:body,
@@ -86,8 +87,9 @@ export function registerAllObjectTypes(): void {
   registerAgentBuilderObjectTypes();
   // Bridge built-in + any added kind:"artifact" extensions into the object
   // registry as generic artifact-bearing types. Pass the extensions ROOT (not
-  // a single vendor dir): the bridge scans `<root>/*-artifact` AND
-  // `<root>/<vendor>/*-artifact`, so a THIRD-VENDOR `kind:"artifact"` package
+  // a single vendor dir): the bridge scans the package dirs at `<root>/<pkg>`
+  // AND `<root>/<vendor>/<pkg>` and keeps those whose manifest declares
+  // `kind:"artifact"`, whatever their name ends in, so a THIRD-VENDOR package
   // registers exactly like a first-party one (cinatra#1425 multi-vendor fix —
   // passing `extensions/cinatra-ai` here silently skipped every other vendor
   // root). Ids keep their vendor scope (`@<vendor>/<pkg>:artifact`).

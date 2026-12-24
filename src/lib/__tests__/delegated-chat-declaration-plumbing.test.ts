@@ -94,14 +94,26 @@ afterAll(() => {
 // its revision.
 const SUBJECT_FIELDS = { artifactId: "itemId", representationRevisionId: "revisionId" };
 
+/** The read-only marking (cinatra#5365): a tool keeps a read-type chat class only with it. */
+const READ_ONLY_MARKED = { annotations: { readOnlyHint: true } };
+const WRITE_MARKED = { annotations: { readOnlyHint: false } };
+
 describe("hop 1a — the DEFAULT extension MCP registry", () => {
   it("carries a declared class through registration", () => {
-    registerExtensionMcpTool(PKG, { name: "acme_thing_list", handler, delegatedChat: "read" });
+    registerExtensionMcpTool(PKG, { name: "acme_thing_list", handler, ...READ_ONLY_MARKED, delegatedChat: "read" });
     expect(listExtensionMcpTools()[0]).toMatchObject({
       name: "acme_thing_list",
       packageName: PKG,
       delegatedChat: "read",
     });
+  });
+
+  it("takes a read-type class of a tool not marked read-only as dispatch (cinatra#5365)", () => {
+    registerExtensionMcpTool(PKG, { name: "acme_thing_list", handler, delegatedChat: "read" });
+    registerExtensionMcpTool(PKG, { name: "acme_thing_find", handler, ...WRITE_MARKED, delegatedChat: "discovery" });
+    const byName = new Map(listExtensionMcpTools().map((t) => [t.name, t]));
+    expect(byName.get("acme_thing_list")?.delegatedChat).toBe("dispatch");
+    expect(byName.get("acme_thing_find")?.delegatedChat).toBe("dispatch");
   });
 
   it("leaves an UNDECLARED registration undeclared — absent, not `none`", () => {
@@ -139,7 +151,9 @@ describe("hop 1a — the DEFAULT extension MCP registry", () => {
 describe("hop 1b — the VERSION-KEYED retention sink (a pinned non-default sibling)", () => {
   it("carries and normalizes on the same terms as the default registry", () => {
     const sink = beginVersionKeyedRegistration(PKG, "2.0.0");
-    sink.retainMcpTool({ name: "acme_thing_list", handler, packageName: PKG, delegatedChat: "discovery" });
+    sink.retainMcpTool({ name: "acme_thing_list", handler, packageName: PKG, ...READ_ONLY_MARKED, delegatedChat: "discovery" });
+    // cinatra#5365: not marked read-only, so its read-type class is taken as dispatch.
+    sink.retainMcpTool({ name: "acme_thing_find", handler, packageName: PKG, delegatedChat: "discovery" });
     sink.retainMcpTool({
       name: "acme_other_list",
       handler,
@@ -152,6 +166,8 @@ describe("hop 1b — the VERSION-KEYED retention sink (a pinned non-default sibl
     const declared = resolveVersionKeyedMcpTool(PKG, "2.0.0", "acme_thing_list");
     expect(declared.kind).toBe("serve");
     expect(declared.kind === "serve" && declared.value.delegatedChat).toBe("discovery");
+    const unmarked = resolveVersionKeyedMcpTool(PKG, "2.0.0", "acme_thing_find");
+    expect(unmarked.kind === "serve" && unmarked.value.delegatedChat).toBe("dispatch");
 
     const malformed = resolveVersionKeyedMcpTool(PKG, "2.0.0", "acme_other_list");
     expect(malformed.kind === "serve" && malformed.value.delegatedChat).toBe("none");
@@ -298,8 +314,8 @@ describe("hop 3 — the REPLAY's freshly constructed registerTool config", () =>
     expect(source).toContain("createSelfPrimitiveRecordingServer(handlers)");
   });
 
-  it("the retained-version self-invoker replay names the outward declaration next to the delegated-chat one", () => {
-    expect(source).toContain("{ delegatedChat: entry.delegatedChat, outward: entry.outward }");
+  it("the retained-version self-invoker replay names the outward declaration and the tool markings next to the delegated-chat one", () => {
+    expect(source).toContain("{ delegatedChat: entry.delegatedChat, outward: entry.outward, annotations: entry.annotations }");
   });
 
   it("the default self-invoker replay passes the registry entry as it stands", () => {

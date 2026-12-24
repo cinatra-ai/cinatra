@@ -479,7 +479,8 @@ describe("acceptance (a)–(c) — the page's window drives the screen's own roa
     expect(sent.turns[0]).toMatchObject({ runId: "run-3487", surface: "schedule", prompt: "every weekday at 9, Berlin time" });
     expect(calls.filter((c) => c.url.includes("/hitl-assist"))).toEqual([]);
     // The same actual form reflects the returned fill, without submitting.
-    await waitFor(() => expect(screen.getAllByText("Europe/Berlin").length).toBeGreaterThan(0));
+    // The time zone field is the registry combobox, a text field: it shows the zone as its value.
+    await waitFor(() => expect(screen.getAllByDisplayValue("Europe/Berlin").length).toBeGreaterThan(0));
     const { setRunTrigger } = await import("../run-actions");
     expect(vi.mocked(setRunTrigger)).not.toHaveBeenCalled();
   });
@@ -605,5 +606,60 @@ describe("E4 (client half) — the request carries screen context and nothing na
       shapes.push(Object.keys(payload!).sort());
     }
     for (const shape of shapes) expect(shape).toEqual(shapes[0]);
+  });
+});
+
+// cinatra#6583 — specs/app-lifecycle-cards.html §I: "Exactly one primary input is
+// drawn per conversation, and it is the chat box. Any field a card carries is
+// drawn subordinate to it. Where there is no chat box to be subordinate to — the
+// run page and the review page — the card's field is the only input there is and
+// takes the primary treatment instead."
+describe("§I on the run page — the step card's fields follow the page's chat box", () => {
+  const fieldsRegion = (root: ParentNode) =>
+    root.querySelector('[data-conformance-id="hitl-screen-fields"]');
+
+  async function renderPanel(opts: { chrome: boolean; canRespondInWindow: boolean }) {
+    const { AgenticRunPanel } = await import("../agentic-run-panel");
+    const panel = (
+      <AgenticRunPanel
+        runId="run-3487"
+        initialStatus="pending_approval"
+        initialError={null}
+        initialMessages={[]}
+        agUiEnabled={true}
+        templateId="tmpl-3487"
+        canRespondInWindow={opts.canRespondInWindow}
+      />
+    );
+    const view = render(opts.chrome ? <RunPageChrome>{panel}</RunPageChrome> : panel);
+    await settle();
+    return view.container;
+  }
+
+  it("a chat box under the card: the fields region is subordinate", async () => {
+    const container = await renderPanel({ chrome: true, canRespondInWindow: true });
+    expect(windows(container)).toHaveLength(1);
+    const region = fieldsRegion(container);
+    expect(region).not.toBeNull();
+    expect(region!.getAttribute("data-field-presentation")).toBe("subordinate");
+    expect(region!.className).toContain("lifecycle-fields-subordinate");
+  });
+
+  it("no chat box under the card: the fields region keeps the primary treatment", async () => {
+    const container = await renderPanel({ chrome: true, canRespondInWindow: false });
+    expect(windows(container)).toHaveLength(0);
+    const region = fieldsRegion(container);
+    expect(region).not.toBeNull();
+    expect(region!.getAttribute("data-field-presentation")).toBe("primary");
+    expect(region!.className).not.toContain("lifecycle-fields-subordinate");
+  });
+
+  it("no page chrome at all: the fields region keeps the primary treatment", async () => {
+    const container = await renderPanel({ chrome: false, canRespondInWindow: true });
+    expect(windows(container)).toHaveLength(0);
+    const region = fieldsRegion(container);
+    expect(region).not.toBeNull();
+    expect(region!.getAttribute("data-field-presentation")).toBe("primary");
+    expect(region!.className).not.toContain("lifecycle-fields-subordinate");
   });
 });

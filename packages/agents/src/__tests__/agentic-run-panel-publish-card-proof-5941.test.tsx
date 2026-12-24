@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+/**
+ * This file proves that the run panel reads a run's parked publish decision and
+ * mounts core's publish card from it, in place of the generic approval banner.
+ * It is one of the proofs for cinatra#5941 that a lifecycle card stays raised by
+ * core.
+ *
+ * The real `AgenticRunPanel` renders for a made-up run; only the server action
+ * that returns the decision record and the run stream are replaced.
+ */
+import React from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+
+vi.mock("@cinatra-ai/sdk-ui", () => ({
+  LoadingSpinner: () => null,
+  PromptField: ({ placeholder }: { placeholder?: string }) => <div data-testid="field-assist-prompt-stub">{placeholder}</div>,
+}));
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock("lucide-react", () => {
+  const StubIcon = () => null;
+  return new Proxy({} as Record<string, () => null>, {
+    get: (_t, prop) => {
+      if (prop === "__esModule") return true;
+      if (prop === "then") return undefined;
+      if (typeof prop === "symbol") return undefined;
+      return StubIcon;
+    },
+    has: () => true,
+    ownKeys: () => ["ArrowRight", "Check", "CheckCircle2", "ChevronDown", "Circle", "CircleDot", "ClipboardList", "ExternalLink", "Loader2", "XCircle", "default"],
+    getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true, value: StubIcon }),
+  });
+});
+vi.mock("../hitl-actions", () => ({
+  approveReviewTask: vi.fn(async () => undefined),
+  rejectReviewTask: vi.fn(async () => undefined),
+}));
+vi.mock("../a2a-actions", () => ({ getAgentBuilderTask: vi.fn(async () => null) }));
+vi.mock("../server-actions", () => ({
+  getFieldRendererContextForAgentBuilderAction: vi.fn(async () => ({ connectedApps: [], gmailAliases: [], runId: "run-made-up-publish" })),
+  getAuditAvailabilityAction: vi.fn(async () => ({ visible: false, promptCount: 0, skillCount: 0 })),
+  getSkillsForAgentAction: vi.fn(async () => []),
+}));
+vi.mock("../agent-ui-override-registry", () => ({ agentUIOverrideRegistry: { resolve: () => null } }));
+
+// The decision record, as the server action reads it for the run.
+const publishStateMock = vi.hoisted(() => vi.fn());
+vi.mock("../publish-decision-card-actions", () => ({
+  getPublishDecisionCardStateAction: (input: { runId: string }) => publishStateMock(input),
+  decidePublishDecisionCardAction: vi.fn(),
+}));
+vi.mock("../use-ag-ui-run-stream", () => ({
+  useAgUiRunStream: vi.fn(() => ({
+    status: "pending_approval",
+    error: null,
+    presentationHint: null,
+    isLive: true,
+    interruptContext: null,
+    streamedText: "",
+  })),
+}));
+
+const RUN_ID = "run-made-up-publish";
+const PARKED = {
+  state: "pending",
+  runId: RUN_ID,
+  agentName: "Made-up publisher",
+  rows: [{ label: "Title", value: "A made-up post" }],
+  decisionId: "decision-made-up",
+  mayDecide: true,
+};
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    await Promise.resolve();
+  });
+}
+
+async function mountPanel() {
+  const { AgenticRunPanel } = await import("../agentic-run-panel");
+  const mounted = render(
+    <AgenticRunPanel
+      runId={RUN_ID}
+      initialStatus={"pending_approval"}
+      initialError={null}
+      initialMessages={[]}
+      agUiEnabled={true}
+    />,
+  );
+  await flush();
+  return mounted;
+}
+
+beforeEach(() => {
+  cleanup();
+  publishStateMock.mockReset();
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe("the run panel raises core's publish card (cinatra#5941)", () => {
+  // red-first-pin: the run panel reads the parked decision and mounts core's publish card on the run card
+  it("the run panel reads the parked decision and mounts core's publish card on the run card", async () => {
+    publishStateMock.mockImplementation(async () => PARKED);
+
+    const mounted = await mountPanel();
+
+    // The panel read the run's decision record...
+    expect(publishStateMock).toHaveBeenCalled();
+    expect((publishStateMock.mock.calls[0] as unknown as [{ runId: string }])[0].runId).toBe(RUN_ID);
+    // ...and mounted core's publish card from it, once, on the run card host.
+    const cards = mounted.container.querySelectorAll('[data-lifecycle-card="publish_decision"]');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.getAttribute("data-lifecycle-card-host")).toBe("run_card");
+    expect(mounted.container.textContent).toContain("A made-up post");
+    // The card takes the place of the generic approval banner, which is not drawn.
+    expect(screen.queryByRole("link", { name: "Review approval" })).toBeNull();
+  });
+
+  // red-first-pin: a run with no parked decision gets no publish card
+  it("a run with no parked decision gets no publish card", async () => {
+    publishStateMock.mockImplementation(async () => ({ state: "none" }));
+
+    const mounted = await mountPanel();
+
+    expect(publishStateMock).toHaveBeenCalled();
+    expect(mounted.container.querySelector('[data-lifecycle-card="publish_decision"]')).toBeNull();
+    expect(await screen.findByRole("link", { name: "Review approval" })).not.toBeNull();
+  });
+});

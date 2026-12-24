@@ -178,9 +178,8 @@ export class AgUiAdapter implements AgentUIAdapter {
     reviewTaskId: string,
     fieldName?: string,
   ): void {
-    // `values` is forwarded by reference — any `presentation` key inside
-    // survives JSON.stringify in publishAgUiEvent and xaddRunEvent (no field
-    // filter anywhere). No code change needed here.
+    // `schema` and `values` are forwarded whole: a drawing hint rides in the
+    // schema under GATE_DRAWING_HINT (cinatra#5951), never in `values`.
     void this.publish({
       type: "INTERRUPT",
       threadId: this.threadId,

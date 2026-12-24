@@ -23,9 +23,22 @@
 //      itself leaves on the boot it runs, before that backfill has seen the row.
 //      Denies as `unknown_scope` with a null level.
 //
+// OWN SCHEMA (cinatra#5001). The reconcile is an INSTANCE-WIDE pass by design:
+// it reads and writes every ownerless row of `agent_templates`. In the shared
+// schema the CI job's test files reach at the same time, that is two races, both
+// seen on main: this file's pass anchored another file's freshly seeded org-less
+// row to this file's org (agent-template-identity, "an ORG-LESS row is
+// unclaimed"), and another worker's `ensurePostgresSchema` backfill
+// (`SET owner_level = 'organization' ... WHERE owner_level IS NULL`) stamped this
+// file's shape-B row between its seed and the pass, so the pass had no level left
+// to stamp (`levelStamped` 0). So this file replays the store DDL into a schema of
+// its own, exactly as the sibling store suites do: its passes see only its rows,
+// and no other file's bootstrap writes here.
+//
 // Skips when no DB is configured (same pattern as the sibling integration suites).
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { randomUUID } from "node:crypto";
+import { Client } from "pg";
 
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
@@ -35,6 +48,42 @@ const hasDb =
   typeof dbUrl === "string" &&
   dbUrl.length > 0 &&
   !isPlaceholderDbUrl(dbUrl);
+
+const TEST_SCHEMA = `cinatra_test_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+const q = (s: string) => s.replaceAll('"', '""');
+
+beforeAll(async () => {
+  if (!hasDb) return;
+  // MUST precede every store import: each store binds its pgSchema at load, and
+  // the reconcile resolves `path_relocations`' schema the same way.
+  process.env.SUPABASE_SCHEMA = TEST_SCHEMA;
+  const admin = new Client({ connectionString: dbUrl });
+  await admin.connect();
+  try {
+    await admin.query(`DROP SCHEMA IF EXISTS "${q(TEST_SCHEMA)}" CASCADE`);
+    await admin.query(`CREATE SCHEMA "${q(TEST_SCHEMA)}"`);
+    const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+    const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
+    await replayStoreSchema(admin, buildCreateStoreSchemaQueries(TEST_SCHEMA));
+  } finally {
+    await admin.end();
+  }
+  (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
+}, 120_000);
+
+afterAll(async () => {
+  if (!hasDb) return;
+  const { agentBuilderPool } = await import("../db");
+  await agentBuilderPool.end().catch(() => {});
+  const admin = new Client({ connectionString: dbUrl });
+  await admin.connect();
+  try {
+    await admin.query(`DROP SCHEMA IF EXISTS "${q(TEST_SCHEMA)}" CASCADE`).catch(() => {});
+  } finally {
+    await admin.end().catch(() => {});
+    delete (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized;
+  }
+});
 
 const ORG = `org_${randomUUID().slice(0, 8)}`;
 const OTHER_ORG = `org_${randomUUID().slice(0, 8)}`;

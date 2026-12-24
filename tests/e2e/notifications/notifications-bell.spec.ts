@@ -60,8 +60,8 @@ test.describe("notifications bell (badge + link, spec §IV)", () => {
     // 4 unread notifications + 1 Inbox-actionable approval = 5.
     await expect(badge).toBeVisible();
     await expect(badge).toContainText("5");
-    // The spec's single badge treatment (§IV `.bell .badge`: solid red,
-    // always-white text). The seed contains an unread kind=error
+    // The spec's single badge treatment (§IV `.bell .badge`: solid red, the
+    // digit in the attention foreground). The seed contains an unread kind=error
     // notification; the retired error-tinted branch must NOT resurface as a
     // different treatment.
     await expect(badge).toHaveClass(/bg-destructive/);
@@ -71,25 +71,60 @@ test.describe("notifications bell (badge + link, spec §IV)", () => {
     // The count is carried in the accessible name (§IV — "what needs the viewer").
     await expect(bell).toHaveAttribute("aria-label", "Notifications, 5 need your attention");
 
-    // COMPUTED colors, not class names (PR #2472 review): the digit is WHITE
-    // and the fill is the spec red (#a6384f = rgb(166, 56, 79)) in BOTH
-    // themes — the pill never flips with the theme. Theme forcing mirrors
-    // design-fixtures.spec.ts (next-themes localStorage key + reload).
-    for (const theme of ["cinatra", "dark"] as const) {
+    // COMPUTED colors, not class names (PR #2472 review): the fill is the
+    // solid red of the mode, and the digit is the raised ground of the mode.
+    // The page opens in the default pack, which holds the stock shadcn neutral
+    // values (cinatra#5902): `--destructive` is `oklch(0.577 0.245 27.325)` in
+    // light and `oklch(0.704 0.191 22.216)` in dark, and the digit reads
+    // `--popover`, so it is white on the light fill and `oklch(0.205 0 0)` on
+    // the lighter red of the dark mode (packages/design/src/tokens.css). The
+    // retro pack keeps one red and a white digit in both modes. Mode forcing:
+    // the next-themes localStorage key + reload.
+    //
+    // The browser paints each colour on a canvas, so that each way to write a
+    // colour (`rgb(255, 255, 255)`, `lab(100 0 0)` from `oklch(1 0 0)`) reads
+    // as the same pixel.
+    const STOCK_DESTRUCTIVE_PIXEL = {
+      light: [231, 0, 11, 255],
+      dark: [255, 100, 103, 255],
+    } as const;
+    const STOCK_DIGIT_PIXEL = {
+      light: [255, 255, 255, 255],
+      dark: [23, 23, 23, 255],
+    } as const;
+    // One step of rounding for each of the two conversions (oklch to lab in
+    // the computed style, lab to sRGB on the canvas).
+    const PIXEL_TOLERANCE = 2;
+    const paintedPixel = (el: Element, property: "color" | "backgroundColor") => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext("2d")!;
+      context.fillStyle = getComputedStyle(el)[property];
+      context.fillRect(0, 0, 1, 1);
+      return Array.from(context.getImageData(0, 0, 1, 1).data);
+    };
+    for (const theme of ["light", "dark"] as const) {
       await page.evaluate((t) => window.localStorage.setItem("theme", t), theme);
       await page.reload({ waitUntil: "domcontentloaded" });
       const themedBadge = page
         .getByRole("link", { name: /^Notifications/ })
         .locator(".absolute");
       await expect(themedBadge, `${theme}: badge visible`).toBeVisible();
-      await expect(themedBadge, `${theme}: digit always white`).toHaveCSS(
-        "color",
-        "rgb(255, 255, 255)",
-      );
-      await expect(themedBadge, `${theme}: solid spec red fill`).toHaveCSS(
-        "background-color",
-        "rgb(166, 56, 79)",
-      );
+      // The mode change is done when the digit holds the colour of the mode.
+      await expect
+        .poll(() => themedBadge.evaluate(paintedPixel, "color" as const), {
+          message: `${theme}: digit in the raised ground of the mode`,
+        })
+        .toEqual([...STOCK_DIGIT_PIXEL[theme]]);
+      const fill = await themedBadge.evaluate(paintedPixel, "backgroundColor" as const);
+      const expectedFill = STOCK_DESTRUCTIVE_PIXEL[theme];
+      expect(fill, `${theme}: solid fill, four channels`).toHaveLength(4);
+      fill.forEach((channel, index) => {
+        expect(
+          Math.abs(channel - expectedFill[index]),
+          `${theme}: solid stock red fill, channel ${index} (${fill.join(", ")})`,
+        ).toBeLessThanOrEqual(PIXEL_TOLERANCE);
+      });
     }
   });
 

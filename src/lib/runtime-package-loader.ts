@@ -22,7 +22,7 @@ import "server-only";
 // NEVER a trust factor. Without a trusted record the loader FAILS CLOSED — the
 // in-store sidecar is informational, never the root of trust. the runtime loader
 // ships the seam with a deny-all default; the installer flow injects the DB-backed
-// resolver. Untrusted isolation (subprocess/container) is untrusted isolation.
+// resolver. There is no sandbox: admitted code runs in the application process.
 
 import { pathToFileURL } from "node:url";
 import { realpath } from "node:fs/promises";
@@ -36,6 +36,7 @@ import {
 import { discoverStoreRecordsV2, realStoreFs, type PackageStoreRecordV2 } from "@/lib/extension-store-io";
 import { isExtensionStoreKind } from "@/lib/extension-package-store-core";
 import { createExtensionHostContext, createNonDefaultVersionHostContext } from "@/lib/extension-host-context";
+import { consumesDeclarationOfStoreRecord } from "@/lib/extension-declared-consumes";
 // TYPE-ONLY (erased): the version-keyed sink handle threaded from makeContext to
 // the per-record settle hook. The VALUE import is dynamic (see the wiring below)
 // so the serving registry stays off the locked routes' static graphs.
@@ -689,6 +690,15 @@ export async function loadRuntimePackageExtensions(
       // cinatra#3745: the stamp rides into the ctx, so each MCP tool this attempt
       // registers carries it beside its handler (never looked up again later).
       const loadedIdentity = stampedIdentities.get(record) ?? null;
+      // cinatra#4894: this record's own manifest `cinatra.consumes` (read at
+      // discovery), so `ctx.mcp.callPrimitive` refuses what this version does
+      // not declare. A record without the reading hands over `null`: refused.
+      const consumesDeclaration = consumesDeclarationOfStoreRecord(record);
+      // cinatra#5115: this record's own manifest `cinatra.llmProvider` block
+      // (read at discovery; `null` = the manifest declares none), so the host
+      // records the declaration of the connector this version activates.
+      const llmProviderDeclaration =
+        (record as { llmProviderDeclaration?: unknown }).llmProviderDeclaration ?? null;
       if (record.isDefault === false) {
         let sink: VersionKeyedRegistrationSink | undefined;
         if (record.version) {
@@ -700,14 +710,28 @@ export async function loadRuntimePackageExtensions(
           grantedPorts,
           { envOverrides: record.envOverrides },
           sink,
-          { installId, version: record.version ?? null, isDefault: false, loadedIdentity },
+          {
+            installId,
+            version: record.version ?? null,
+            isDefault: false,
+            loadedIdentity,
+            consumesDeclaration,
+            llmProviderDeclaration,
+          },
         );
       }
       return createExtensionHostContext(
         packageName,
         grantedPorts,
         { envOverrides: record.envOverrides },
-        { installId, version: record.version ?? null, isDefault: true, loadedIdentity },
+        {
+          installId,
+          version: record.version ?? null,
+          isDefault: true,
+          loadedIdentity,
+          consumesDeclaration,
+          llmProviderDeclaration,
+        },
       );
     },
     // Per-record settle (cinatra#1392 Gap 1 / S8): commit a fully-successful

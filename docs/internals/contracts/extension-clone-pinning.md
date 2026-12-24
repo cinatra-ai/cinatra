@@ -54,6 +54,34 @@ closed on overlap, on a missing pin, and on a stale pin).
   repo slug is validated against the *committed* config URL, not the
   override. An override never unpins.
 
+## Where the source comes from (cinatra#5070)
+
+The two modules that fetch extension source name no host. A lock entry MAY carry
+`archiveHost`: the bare host name (with an optional port) of the server that
+serves the entry's archive, requested over https at
+`https://<archiveHost>/<repo>/tar.gz/<resolvedSha>`. An entry without it uses
+the default archive host written in `packages/cli/src/extension-source-hosts.mjs`,
+so a lock written before the field existed reads as it did. Both lock generators
+keep a field an entry already has. The dev sync accepts the git hosts of the same
+file and the comma-separated names in `CINATRA_EXTENSION_GIT_HOSTS`. The tree hash
+and the pinned commit, not the host, pin the content.
+
+## Every pin is on its repository's `main`
+
+The step `Extension Pins On Main` in `.github/workflows/gates.yml` fails when a
+commit pinned in one of the two locks is not on the `main` branch of its `repo`.
+A pin may be behind `main`. A commit that is only on another branch, or on no
+branch, is refused, and there is no exception list.
+
+A pull request reads only the pins it changes. A push to `main` that changes a
+pin reads all of them, and so does a manual run. An answer GitHub does not give
+(network, request limit, missing repository) also fails the step, but with its
+own message and exit code: it says nothing about the pin, so run it again.
+
+```sh
+node scripts/ci/extension-pin-divergence-report.mjs --pins-on-main
+```
+
 ## The floating-HEAD canary (non-gating)
 
 `.github/workflows/extension-head-canary.yml` runs daily (and on dispatch)
@@ -148,6 +176,9 @@ judgment.
 - **Unreachable pin** (companion force-push/GC): the pinned fetch fails loud
   → regenerate that entry (`--select`) in a bump PR. Never weaken to
   tip-tracking to "fix" this.
+- **Pin not on `main`** (a branch commit was pinned, or a pull request's head
+  instead of its squash commit): merge the work to the extension's `main` and
+  pin a commit of `main`.
 - **Pin/lockfile skew** (lock bumped without `pnpm install`, or vice versa):
   the frozen install fails on the PR that introduced the skew — keep them in
   one commit (recipe above).

@@ -4,7 +4,7 @@
 // shared helpers are hoisted function declarations referenced only at call time.
 
 import { relative } from "node:path";
-import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { AuthzError, can } from "@/lib/authz";
 import {
@@ -179,6 +179,25 @@ function resolveMaxGateVisits(template: AgentTemplateRecord | null): number {
     }
   }
   return DEFAULT_MAX_GATE_VISITS;
+}
+
+/** The limit of test sends per run, held by the send itself. The count is the run's own performed sends in the durable
+ *  ledger (readSentCountForRun: the run id comes from the verified frame, a caller field cannot reset it), and the limit
+ *  is the one parse_action halts on (resolveMaxGateVisits). A run that has made that many test sends is refused here,
+ *  before the claim and before anything is sent, so a step that calls the send without the form step is held too.
+ *  Answers the refusal to record, or null when the run may send. */
+async function testSendLimitRefusal(
+  runId: string,
+  template: AgentTemplateRecord | null,
+): Promise<Record<string, unknown> | null> {
+  const maxGateVisits = resolveMaxGateVisits(template);
+  const sentCount = await readSentCountForRun(runId);
+  if (sentCount < maxGateVisits) return null;
+  return {
+    ok: false,
+    reason: "send_limit_reached",
+    message: `This run has already made the limit of ${maxGateVisits} test sends. Nothing was sent.`,
+  };
 }
 
 // Reads run.inputParams.campaignId as a non-empty string. The campaign is PINNED
@@ -419,7 +438,7 @@ export async function handleEmailTestDeliveryRunSend(
 
     if (pinned) {
       return await performPinnedTestSend({
-        run, campaignId, submissionId, plan: pinnedPlan, planJson: pinnedPlanJson, preClaimFail,
+        run, campaignId, submissionId, plan: pinnedPlan, planJson: pinnedPlanJson, template, preClaimFail,
       });
     }
     // cinatra#4150: a call the passthrough road let through with a claimed publish decision comes from a step a
@@ -475,6 +494,9 @@ export async function handleEmailTestDeliveryRunSend(
     // ---- Idempotency: is there already a claim for this (run, submission)? ----
     const replayed = await replayExistingSubmission({ runId, submissionId, campaignId, recipientEmail, port, portRun });
     if (replayed) return replayed;
+    // The send's own limit per run (after the replay, so a retry of a send that was made still gets its recorded result).
+    const limitRefusal = await testSendLimitRefusal(runId, template);
+    if (limitRefusal) return preClaimFail(limitRefusal);
 
     // ---- Phase 1 (no side-effects): plan + pin the batch under owner authz. ----
     const prepared = await port.prepareSend({
@@ -541,6 +563,8 @@ export async function handleEmailTestDeliveryRunSend(
       });
     }
 
+    // cinatra#5196: the call's release is used up here, after every check, before the ledger claim and the send.
+    await spendPublishReleaseOfCall();
     // ---- Claim: the atomic exactly-once fence on (run, submission). Pins EXACTLY
     // the not-yet-delivered ids as the durable expected batch. ----
     const claim = await claimTestSend({
@@ -731,6 +755,46 @@ async function approvedCardOfCall(runId: string, plan: TestDeliveryPinnedPlan, p
   return { ok: true, shownDrafts: shown.map(({ subject, preview }) => ({ subject, preview })) };
 }
 
+/**
+ * cinatra#5196: use up the release of this call, once, through the frame's `spendPublishRelease`, which only the
+ * passthrough route writes, for a call it claimed under a released decision (the consumption is the shared one of the
+ * model road). With no such function the call has no release to use here: no publishing step governs it, or the
+ * model road's boundary used it before the handler ran. Called after the replay of a finished submission and every
+ * check, right before the ledger claim; a refusal throws, so nothing is claimed or sent. The order is consumption, then
+ * claim, then send: a stop between them leaves the release used and nothing sent, never a send without a used release.
+ */
+async function spendPublishReleaseOfCall(): Promise<void> {
+  const spend = mcpRequestContextStorage.getStore()?.spendPublishRelease;
+  if (spend !== undefined) await spend();
+}
+
+/**
+ * cinatra#5196: the use of the release for the pinned send, with the identical retry handled. Two identical retries of
+ * one submission can both pass the replay before either claims; one uses the release, the other's use is refused as
+ * already made. That one then reads the record of its own submission: if the winner's claim is there, it answers from
+ * it, as the claim's existing-row answer does (the recorded result, or send in progress), and the refusal is not the
+ * call's answer. Null when the release was used (the caller claims and sends); a refusal with no record of this
+ * submission throws, so nothing is claimed or sent.
+ */
+async function spendPublishReleaseOfPinnedSend(runId: string, submissionId: string): Promise<Record<string, unknown> | null> {
+  const spend = mcpRequestContextStorage.getStore()?.spendPublishRelease;
+  if (spend === undefined) return null;
+  const own: { row: TestSendRecord | null } = { row: null };
+  try {
+    await spend({ answeredFromRecord: async () => (own.row = await readTestSendBySubmission(runId, submissionId)) !== null });
+  } catch (err) {
+    if (own.row !== null) return claimedRowAnswer(own.row);
+    throw err;
+  }
+  return null;
+}
+
+/** The answer for an existing claim of the submission: its recorded result, or send in progress while it sends. */
+function claimedRowAnswer(row: TestSendRecord): Record<string, unknown> {
+  if (row.status === "sent" || row.status === "failed") return ledgerRowToResult(row);
+  return { ok: false, seq: row.seq, reason: "send_in_progress", message: "Your previous test send is still in progress. Please wait." };
+}
+
 type PreClaimFail = (result: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
 /** The pinned send, after the run, its authz, its gate owner, its campaign and its owner were proven by the caller. */
@@ -740,9 +804,10 @@ async function performPinnedTestSend(args: {
   submissionId: string;
   plan: TestDeliveryPinnedPlan | null;
   planJson: string;
+  template: AgentTemplateRecord | null;
   preClaimFail: PreClaimFail;
 }): Promise<Record<string, unknown>> {
-  const { run, campaignId, submissionId, plan, planJson, preClaimFail } = args;
+  const { run, campaignId, submissionId, plan, planJson, template, preClaimFail } = args;
   const runId = run.id;
   if (!plan || plan.campaignId !== campaignId) {
     return preClaimFail({ ok: false, reason: "plan_invalid", message: "This test send carries no valid plan. Nothing was sent." });
@@ -756,6 +821,8 @@ async function performPinnedTestSend(args: {
     runId, submissionId, campaignId, recipientEmail: plan.recipientEmail, port, portRun,
   });
   if (replayed) return replayed;
+  const limitRefusal = await testSendLimitRefusal(runId, template);
+  if (limitRefusal) return preClaimFail(limitRefusal);
   const approved = await approvedCardOfCall(runId, plan, planJson);
   if (!approved.ok) {
     return preClaimFail({
@@ -775,6 +842,11 @@ async function performPinnedTestSend(args: {
     });
   }
   const selectedDraftIds = plan.drafts.map((d) => d.id);
+  // cinatra#5196: the call's release is used up here, after the replay of a finished submission and every check above
+  // (card, limit, plan), before the ledger claim and the send. A refusal throws: nothing is claimed or sent. An identical
+  // retry that lost the use to its twin is answered from its submission's record instead (see the function).
+  const answeredFromRecord = await spendPublishReleaseOfPinnedSend(runId, submissionId);
+  if (answeredFromRecord) return answeredFromRecord;
   const claim = await claimTestSend({
     runId,
     submissionId,
@@ -782,11 +854,7 @@ async function performPinnedTestSend(args: {
     recipientEmail: plan.recipientEmail,
     leaseSeconds: TEST_SEND_LEASE_SECONDS,
   });
-  if (claim.kind === "existing") {
-    const row = claim.row;
-    if (row.status === "sent" || row.status === "failed") return ledgerRowToResult(row);
-    return { ok: false, seq: row.seq, reason: "send_in_progress", message: "Your previous test send is still in progress. Please wait." };
-  }
+  if (claim.kind === "existing") return claimedRowAnswer(claim.row);
   const result = await port.performPinnedSend({
     run: portRun,
     submissionId,

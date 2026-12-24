@@ -45,6 +45,7 @@ export type {
   HostRuntimePort,
   HostDevInstanceIsolation,
   HostCapabilitiesPort,
+  HostChosenCapabilityProvider,
   HostTelemetryPort,
   HostUsageEvent,
   HostLlmUsageEvent,
@@ -169,7 +170,7 @@ export type { CrmRequestActor, CrmRequestActorResolver } from "./crm-request-act
 
 // PM (project-management) connector→SDK decouple (cinatra#317): provider-agnostic
 // PM contract types + the host-shared provider registry, so the host PM bridge
-// and PM provider extensions (plane-connector) depend only on the SDK, not on
+// and PM provider extensions (a PM provider extension) depend only on the SDK, not on
 // each other. Same shape as the CRM provider registry above.
 export type {
   PmConnector,
@@ -477,6 +478,8 @@ export type {
   // The typed delegated-chat declaration carried by BOTH registration paths
   // (cinatra#2771). Narrow-only; never authorization on its own.
   DelegatedChatToolClass,
+  // How the chat shows a call of a tool as a step (cinatra#5102). Presentation only.
+  ExtensionToolChatStep,
 } from "./mcp-connector-contract";
 
 // The SEMANTIC-ARTIFACT manifest contract (the `./artifact-contract` subpath) so
@@ -538,6 +541,7 @@ export {
   LLM_CAPABILITIES,
   NATIVE_MCP_STATUSES,
   MCP_APPROVAL_MODES,
+  LLM_SKILL_DELIVERY_TRANSPORTS,
   LlmProviderNativeMcpSchema,
   LlmProviderCapabilitiesSchema,
   LlmProviderModelsSchema,
@@ -551,6 +555,7 @@ export type {
   LlmCapability,
   NativeMcpStatus,
   McpApprovalMode,
+  LlmSkillDeliveryTransport,
   LlmProviderNativeMcp,
   LlmProviderCapabilities,
   LlmProviderModels,
@@ -702,7 +707,6 @@ export type {
   LlmToolboxProvider,
   HostObjectsIntegrationService,
   ObjectTypeRegistrarProvider,
-  CrmSyncBootstrapProvider,
   CrmPointerWritePayload,
   CrmPointerWriterProvider,
   DevTunnelStatusProvider,
@@ -734,6 +738,7 @@ export type {
   InstanceToolPolicyMode,
   InstanceToolPolicyRecord,
   SiteToolCallInput,
+  GuardedSiteToolCallInput,
   SiteToolsListInput,
   SiteToolDerivedClass,
   SiteToolPolicyStatus,
@@ -779,6 +784,15 @@ export type {
   AppointmentScheduleEntry,
   AppointmentSchedulesProvider,
 } from "./appointment-schedules-contract";
+
+// Provider shapes for four capability ids (SDK ABI 2.13.0, cinatra#5329 S1,
+// S2, S3, S5): `connector-readiness`, `connection-service-setup`,
+// `sign-in-client` and `source-repository`. TYPES ONLY; an extension inlines
+// the capability-id literal when it registers.
+export type { ConnectorReadinessProvider } from "./connector-readiness-contract";
+export type { ConnectionServiceSetupProvider } from "./connection-service-setup-contract";
+export type { SignInClientProvider } from "./sign-in-client-contract";
+export type { SourceRepositoryProvider } from "./source-repository-contract";
 
 // The nango-system capability contract (the nango serverEntry cutover): the
 // nango gateway registers its full host-facing surface from `register(ctx)`;

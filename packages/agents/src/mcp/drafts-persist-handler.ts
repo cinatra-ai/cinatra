@@ -364,7 +364,7 @@ export async function handleEmailOutreachInitialDraftsUpdate(
       return {
         error:
           "email_outreach_initial_drafts_update is only callable by a run whose declaring " +
-          "package serves an email-drafts-review mid-run HITL gate.",
+          "package serves a mid-run HITL drafts review gate.",
       };
     }
 

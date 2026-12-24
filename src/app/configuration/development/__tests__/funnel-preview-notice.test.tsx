@@ -200,6 +200,19 @@ describe("the unregistered-identity remediation", () => {
   });
 });
 
+// The stock command list (cmdk) measures its rows and scrolls the highlighted
+// row into view. jsdom has neither API.
+if (typeof globalThis.ResizeObserver === "undefined") {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+}
+if (typeof Element.prototype.scrollIntoView !== "function") {
+  Element.prototype.scrollIntoView = () => {};
+}
+
 describe("PublicBaseUrlForm flyout copy (#2534)", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const mounted: Root[] = [];
@@ -235,11 +248,41 @@ describe("PublicBaseUrlForm flyout copy (#2534)", () => {
     const input = host.querySelector<HTMLInputElement>("#publicBaseUrl");
     if (!input) throw new Error("public base URL field did not render");
     act(() => input.focus());
-    return host;
+    // The stock popover draws the list in a portal of the page body, so the
+    // page is what a person reads. Each test starts with an empty body.
+    return document.body;
   }
 
-  it("renders the matching notice for each no-preview reason", () => {
-    for (const [reason, state] of NO_PREVIEW_REASONS) {
+  it("shows a reserved documentation host as the example, in the placeholder and in the hint", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    mounted.push(root);
+    // A path makes the value invalid, which is when the hint shows its example.
+    act(() => {
+      root.render(
+        <PublicBaseUrlForm
+          initialUrl="https://h/with-a-path"
+          tailscaleConnected
+          tailscaleUrl={null}
+        />,
+      );
+    });
+    const placeholder =
+      host.querySelector<HTMLInputElement>("#publicBaseUrl")?.getAttribute("placeholder") ?? "";
+    const hint = host.querySelector("code")?.textContent ?? "";
+    // example.com, example.org, example.net or a name under the `.example`
+    // top-level domain (RFC 2606); never a real service's domain.
+    const reserved = /^https:\/\/([a-z0-9-]+\.)*example(\.(com|org|net))?$/;
+    expect(placeholder).toMatch(reserved);
+    expect(hint).toMatch(reserved);
+  });
+
+  // One form for each reason: a page holds one such form, and each test
+  // starts with an empty body.
+  it.each(NO_PREVIEW_REASONS)(
+    "renders the matching notice for the no-preview reason %s",
+    (reason, state) => {
       const host = openFlyout({ tailscaleUrl: null, tailscaleUrlReason: reason });
       const notice = host.querySelector("[data-funnel-preview-state]");
       expect(notice).not.toBeNull();
@@ -247,8 +290,8 @@ describe("PublicBaseUrlForm flyout copy (#2534)", () => {
       expect(notice!.textContent).toContain(
         selectFunnelPreviewNotice({ funnelUrlPreview: null, reason })!.message,
       );
-    }
-  });
+    },
+  );
 
   it("no longer paints the blanket 'tailnet not resolved — reconnect' sentence", () => {
     const host = openFlyout({

@@ -242,6 +242,48 @@ entry to aspects, and removing entries/aspects, always passes. To cover a
 surface (or aspect): add the driver + harness mount + testid contract, and
 REMOVE the corresponding exemption in the same PR.
 
+## Packs (cinatra#4728, cinatra#5614)
+
+A manifest names the theme pack its drawing is graded in: a `1.0.0` manifest
+carries no `pack` and reads as retro, a `1.1.0` manifest names its pack. The
+committed copies mirror the design source's `conformance/` folder, so a drawing
+of another pack sits in that pack's folder. The design source names the default
+theme `shadcn-neutral`; the application ships it as `neutral`
+(`scripts/design/pack-map.json`), and `MANIFEST_PACK_IDS` in `manifest-loader.ts`
+maps the one to the other. The design source's older pack `neutral` is not the
+default theme, and a manifest that names it is refused.
+`manifests/shadcn-neutral/<page>.json` is the copy of
+`conformance/shadcn-neutral/<page>.json`, one for each retro drawing committed
+here. A pin or a STAGED record names it by that path.
+
+The suite opens every page in the default pack, `neutral` (the cookie in
+`tests/e2e/config/design.config.ts`). The retro pack stays graded:
+
+- `functional-acceptance.spec.ts` grades the default pack's manifests under the
+  project's own state, and generates the batteries of every other pack (retro)
+  inside one `pack:<pack>` describe whose `test.use` swaps the cookie for that
+  pack (`tests/e2e/design/pack-state.ts`, the one function the configuration
+  uses too). Each pack's group first proves that the harness opens in that pack
+  (`<html data-theme>`).
+- A spec whose readings were drawn from a retro page names that pack with
+  `openInPack(test, "retro")` until it has a reading in the default pack.
+- `design-fixtures.spec.ts` takes its pixel baselines in both packs.
+
+A surface id is unique within one pack, so the same id may be graded once in
+retro and once in the default pack; the drivers in `contract.ts` are shared,
+since the application emits the same `data-conformance-id` whichever pack is on.
+The pack-independent checks (allowlist, composer family, pin integrity,
+duplicate surfaces) run once.
+
+The default pack's manifests are **staged, not pinned**: the design source has
+not published them, the pin follows publication (the ratified order of the
+conformance lifecycle: publish, drive, pin), and the `design-pin-drift` job
+fetches the published copy of every pin, so it is red for a pin it cannot fetch.
+Their bytes are locked by the STAGED record in
+`scripts/design/__tests__/conformance-manifest-staging.test.mjs`. A staged
+manifest generates a test only for an aspect a driver declares; the ratchet that
+makes every declared aspect a test starts with the pin.
+
 ## Workers per family (cinatra#3770)
 
 The functional-acceptance family (`functional-acceptance.spec.ts`) runs with

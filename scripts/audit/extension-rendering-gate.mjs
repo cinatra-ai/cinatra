@@ -6,9 +6,10 @@
 //    included, whose display is the download card."
 //
 // WHAT IT COUNTS. The unit is the EXTENSION. A CLAIMING extension is an
-// artifact extension of the materialized tree (a directory named `*-artifact`
-// or `*-artifacts` at the root of the tree or one vendor level below it, whose
-// manifest says `cinatra.kind === "artifact"`) that declares AT LEAST ONE
+// artifact extension of the materialized tree (a package directory at the root
+// of the tree or one vendor level below it whose manifest says
+// `cinatra.kind === "artifact"`; the ending of its name decides nothing,
+// cinatra#5466) that declares AT LEAST ONE
 // artifact-writable claim in `cinatra.artifact.objectTypes[]`: a claim whose
 // type id is well formed AND that is either self-namespaced (the bridge
 // registers it as an artifact type) or declares
@@ -87,9 +88,8 @@ import {
   CANONICAL_SOURCES,
   InfraError,
   declaredFormMimes,
-  discoverArtifactPackNames,
+  discoverPackNames,
   expectedArtifactPackNames,
-  isArtifactExtensionDirName,
   missingArtifactPacks,
   readDashboardMime,
   readGeneratedRendererEntries,
@@ -133,6 +133,12 @@ const CONTRACT_FORM_KEYS = new Set(["file", "connectorRef", "dashboard"]);
 // Discovery.
 // ---------------------------------------------------------------------------
 
+// A package directory holds a `package.json`; whether it is an artifact
+// extension is decided by its manifest's `cinatra.kind` (readClaimingExtensions),
+// never by the ending of its name (cinatra#5466). A directory without one is a
+// vendor directory and is scanned one level down.
+const isPackageDir = (dir) => existsSync(join(dir, "package.json"));
+
 function artifactExtensionDirs(root) {
   if (!existsSync(root)) return [];
   const dirs = [];
@@ -144,7 +150,7 @@ function artifactExtensionDirs(root) {
       return;
     }
     for (const e of entries) {
-      if (e.isDirectory() && isArtifactExtensionDirName(e.name)) dirs.push(join(dir, e.name));
+      if (e.isDirectory() && isPackageDir(join(dir, e.name))) dirs.push(join(dir, e.name));
     }
   };
   let top;
@@ -155,7 +161,7 @@ function artifactExtensionDirs(root) {
   }
   scan(root);
   for (const e of top) {
-    if (e.isDirectory() && !isArtifactExtensionDirName(e.name)) scan(join(root, e.name));
+    if (e.isDirectory() && !isPackageDir(join(root, e.name))) scan(join(root, e.name));
   }
   return dirs;
 }
@@ -469,10 +475,10 @@ function scan({ repoRoot, extensionsRoot, allowPartialFleet }) {
     );
   }
   if (!allowPartialFleet) {
-    const missing = missingArtifactPacks(expectedArtifactPackNames(repoRoot), discoverArtifactPackNames(extensionsRoot));
+    const missing = missingArtifactPacks(expectedArtifactPackNames(repoRoot), discoverPackNames(extensionsRoot));
     if (missing.length > 0) {
       throw new InfraError(
-        `the companion extension tree is PARTIALLY materialized — ${missing.length} pinned artifact pack(s) are absent ` +
+        `the companion extension tree is PARTIALLY materialized — ${missing.length} pinned pack(s) are absent ` +
           `(${missing.join(", ")}). Run node scripts/ci/sync-dev-extensions.mjs --pinned first.`,
       );
     }

@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "1.1.0",
+  "pack": "shadcn-neutral",
+  "spec": "specs/shadcn-neutral/app.html",
+  "contentHash": "sha256:b75b0040852c25242b61cfda75f2c531723da719c229d45d2a6f8748f5307ce4",
+  "surfaces": [
+    {
+      "id": "status-pills",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "button-variants",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "sidebar-assistants-entry",
+      "fields": [],
+      "actions": [
+        {
+          "action": "open-assistants",
+          "outcome": "assistants"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "sidebar-workspace-entry",
+      "fields": [
+        {
+          "field": "title",
+          "source": "nav.title"
+        }
+      ],
+      "actions": [
+        {
+          "action": "open-workspace",
+          "outcome": "workspace"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "workspace-scope-page",
+      "fields": [
+        {
+          "field": "name",
+          "source": "identity.displayName"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "empty",
+        "error",
+        "loading"
+      ]
+    },
+    {
+      "id": "workspace-scope-empty-tab",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "empty"
+      ]
+    }
+  ]
+}

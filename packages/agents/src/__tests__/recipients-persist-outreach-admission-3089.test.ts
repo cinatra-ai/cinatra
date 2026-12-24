@@ -11,6 +11,11 @@
  * set from it. A run whose template is @cinatra-ai/email-outreach-agent must pass the declaring-package restriction
  * and remove a recipient; an unrelated package must still be refused. Without the generated line the outreach case is
  * refused (red first).
+ *
+ * Since the outreach agent's pin at 4840232a (cinatra#3828) the outreach agent reviews its recipients on its own
+ * generic step and no longer declares the campaign-recipients-review binding, so this file now asserts that the
+ * generated map carries no outreach binding of that kind; the recipient-selection admission and the refusal of an
+ * unrelated package are unchanged.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
@@ -248,35 +253,18 @@ beforeEach(() => {
 // The real generated map.
 // ===========================================================================
 const OUTREACH = "@cinatra-ai/email-outreach-agent";
-const OUTREACH_ID = `${OUTREACH}:campaign-recipients-review`;
 const removalInput = { removedRecipients: [{ contactId: "c-1", recipientEmail: "ada@x.com" }] };
 
-describe("the generated binding map carries the outreach agent's recipients-review gate", () => {
-  it("has the outreach entry as a mid-run HITL binding of kind campaign-recipients-review", () => {
-    expect(GENERATED_FIELD_RENDERER_BINDINGS).toContainEqual(
-      expect.objectContaining({ id: OUTREACH_ID, kind: "campaign-recipients-review", midRunHitl: true, declaredBy: OUTREACH }),
-    );
-  });
-  it("reaches the merged snapshot the handler reads", () => {
-    expect(getMergedFieldRendererBindings()).toContainEqual(
-      expect.objectContaining({ id: OUTREACH_ID, kind: "campaign-recipients-review", midRunHitl: true }),
-    );
+describe("the generated binding map no longer carries an outreach recipients-review gate", () => {
+  it("has no outreach entry of kind campaign-recipients-review, in the map or in the merged snapshot", () => {
+    const outreachReviews = (bindings: ReadonlyArray<{ id: string; kind: string }>) =>
+      bindings.filter((b) => b.id.startsWith(`${OUTREACH}:`) && b.kind === "campaign-recipients-review");
+    expect(outreachReviews(GENERATED_FIELD_RENDERER_BINDINGS)).toEqual([]);
+    expect(outreachReviews(getMergedFieldRendererBindings())).toEqual([]);
   });
 });
 
 describe("handleEmailOutreachRecipientsUpdate with the REAL generated binding map", () => {
-  it("admits an outreach-owned run and removes the named recipient", async () => {
-    storeMock.readAgentTemplateById.mockResolvedValue({ packageName: OUTREACH, agentAuthPolicy: null });
-    objectsMock.client.list.mockResolvedValue({ items: [bundleItem()] });
-    const res = await withVerifiedRun(RUN_ID, () => invoke(removalInput));
-    expect(res.error).toBeUndefined();
-    expect(res).toMatchObject({ ok: true, runId: RUN_ID, objectId: "obj-r", matched: 1, removed: 1, reviewedCount: 1 });
-    expect(objectsMock.client.update).toHaveBeenCalledWith({
-      objectId: "obj-r",
-      data: { confirmedRecipients: [STORED_RECIPIENTS[1]], recipientCount: 1 },
-    });
-  });
-
   it("still admits a recipient-selection-owned run", async () => {
     storeMock.readAgentTemplateById.mockResolvedValue({ packageName: "@cinatra-ai/email-recipient-selection-agent", agentAuthPolicy: null });
     objectsMock.client.list.mockResolvedValue({ items: [bundleItem()] });
@@ -287,7 +275,7 @@ describe("handleEmailOutreachRecipientsUpdate with the REAL generated binding ma
   it("still refuses a run whose package declares no recipients-review mid-run gate", async () => {
     storeMock.readAgentTemplateById.mockResolvedValue({ packageName: "@cinatra-ai/web-research-agent", agentAuthPolicy: null });
     const res = await withVerifiedRun(RUN_ID, () => invoke(removalInput));
-    expect(res.error).toMatch(/serves a campaign-recipients-review mid-run HITL gate/);
+    expect(res.error).toMatch(/serves a mid-run HITL recipients review gate\./);
     expect(objectsMock.client.update).not.toHaveBeenCalled();
   });
 });

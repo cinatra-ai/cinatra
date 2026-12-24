@@ -88,7 +88,12 @@ export type DefaultRoadSkip =
   /** cinatra#3030: the file was gone by the time the pickup read the folder. */
   | "file_missing"
   /** cinatra#3030: the run folder refused the read (a link, a cap, an escape). */
-  | "file_refused";
+  | "file_refused"
+  /** cinatra#5629: the run binds nothing and the registry definitively cannot
+   *  say what the package declares (no registry identity, or the package is not
+   *  in the registry), so no write target can be chosen and the whole road
+   *  writes nothing for the run. One outcome for the run, never a failure. */
+  | "declaration_unknown";
 
 /** One visible outcome per end-node output the pickup looked at. */
 export type DefaultRoadPickupOutcome = {

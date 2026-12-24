@@ -70,7 +70,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { LoadingSpinner } from "@cinatra-ai/sdk-ui";
 
-import { classifyMidRunHitl } from "./orchestrator-mid-run-hitl";
+import { classifyMidRunHitl, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { useRunWindowScreen } from "./run-window-screen-context";
 import { useRunWindowConversation } from "./use-run-window-conversation";
@@ -115,7 +115,9 @@ import {
 } from "./review-gate-card";
 import { ensureOrCheckRunNameAction } from "./run-name-actions";
 import { approveReviewTask } from "./hitl-actions";
-import { GateContinueHoldContext, RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
+// cinatra#6267: the one mount of a paused step's A2UI choice surface.
+import { GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
+import { GateBoxContext, GateContinueHoldContext, readGateBox, RendererFloorReportContext, SchemaOnlyFloorRenderer, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
 // Wrap the legacy `userResponse` text with the WayFlow `user_envelope`
 // shape when paperclip attachments are pending. Refs persist attachments
 // captured at Suggest time; consumed at gate Continue.
@@ -128,11 +130,17 @@ import {
   applyRendererApprovalNote,
   createGateValidityStore,
   buildSchemaFieldGatePayload,
+  carryGateAnswer,
+  GATE_ANSWER_MISSING_TEXT,
+  withGateBoxAnswer,
+  gateSubmitFailureText,
+  readApproveOutcome,
   gateAwaitsRendererValue,
   hitlRendererFieldName,
   isAlreadyResolvedError,
   hitlGateIdentityKey,
   isGroupedSetupRenderer,
+  fallbackGateFieldsSchema,
   isSetupGateTaskId,
   liftRendererApprovalNote,
   midRunBooleanFieldHidesSubmit,
@@ -567,11 +575,12 @@ function setupGateIdentity(gate: {
 // The same control the HITL screen card draws for the same moment — the same
 // anchor `data-action="submit-hitl-screen"`, the same copy and the same
 // chrome — drawn HERE rather than imported from `agent-hitl-screen-card`.
-// WHY IT IS NOT THE IMPORT: this panel is reachable from locked server route
-// entries, and importing that card pulls its whole first-party graph (the
-// lifecycle-card runtime, the screen actions, the result renderers) onto
-// `/api/a2a`, `/api/llm-bridge` and `/api/mcp` — +8 modules over each route's
-// dev-perf ceiling, which `scripts/audit/route-graph-ratchet.mjs` refuses. The
+// WHY IT WAS NOT THE IMPORT: this panel was reachable from locked server route
+// entries through the package's bare barrel, and importing that card pulled its
+// first-party graph onto `/api/a2a`, `/api/llm-bridge` and `/api/mcp`, which
+// `scripts/audit/route-graph-ratchet.mjs` refuses. The barrel no longer
+// re-exports this panel (cinatra#6267), and the panel imports the card's step
+// surface mount; this control was left as it is. The
 // send itself is not restated: the press below runs the one submit core this
 // surface's own change road uses, exactly as the card's control runs the
 // card's.
@@ -697,9 +706,12 @@ function HitlApprovalCard({
   onApprovalSubmitted,
   onSetupAnswerAccepted,
   embedMode = false,
+  surfaces,
 }: {
   interruptContext: InterruptCtx;
   runId: string;
+  /** The run's A2UI surfaces by surface id (the stream's `a2uiSurfaces`). */
+  surfaces?: Readonly<Record<string, unknown>>;
   /** May this person type in the run's prompt window (cinatra#2933)? */
   canRespondInWindow?: boolean;
   inputParams: Record<string, unknown> | undefined;
@@ -855,7 +867,19 @@ function HitlApprovalCard({
   // fallback "[Approved by operator]" mirrors the server default. Returns the
   // possibly modified payload; passes through primitive/array payloads unchanged
   // because those paths emit no userResponse.
-  const withAttachmentEnvelope = (payload: unknown): unknown => {
+  // The person's answer goes into the text the run resumes with first
+  // (cinatra#5649), so the envelope is wrapped around it and not the marker.
+  const withAnswer = (payload: unknown): unknown =>
+    interruptContext
+      ? carryGateAnswer({
+          reviewTaskId: interruptContext.reviewTaskId,
+          xRenderer: interruptContext.xRenderer,
+          schema: interruptContext.schema,
+          payload,
+        })
+      : payload;
+  const withAttachmentEnvelope = (handedOver: unknown): unknown => {
+    const payload = withAnswer(handedOver);
     if (pendingAttachmentsRef.current.length === 0) return payload;
     if (!interruptContext) return payload;
     if (isSetupGateTaskId(interruptContext.reviewTaskId)) return payload;
@@ -930,12 +954,9 @@ function HitlApprovalCard({
     xRenderer: interruptContext.xRenderer,
   };
   // RENDERER SELECTION stays on the placeholder key (cinatra#2541). Which
-  // renderer a gate resolves to is decided by its `x-renderer` id (and, for the
-  // host's heuristic kinds, by the schema + context) — never by the interrupt's
-  // field name. Feeding the real name in here would let a field-name heuristic
-  // (e.g. the gmail-sender whitelist) start CHANGING which component renders a
-  // gate, which is a different behaviour change than fixing a label. Only the
-  // rendered field IDENTITY below carries the real name.
+  // renderer a gate resolves to is decided by its `x-renderer` id (and, for a
+  // kind with a condition of its own, by the context) — never by the interrupt's
+  // field name. Only the rendered field IDENTITY below carries the real name.
   const entry = fieldRendererRegistry.resolve(
     HITL_PLACEHOLDER_FIELD_NAME,
     fieldSchema,
@@ -949,9 +970,9 @@ function HitlApprovalCard({
   // excluding input forms. Drives the `data-hitl-output` attribute on the
   // HitlApprovalCard root Card element, which AgentPageLayout's outer wrapper
   // matches via `:has()` to widen the shell symmetrically.
-  const isOutputHitl =
-    interruptContext.xRenderer.endsWith(":output") ||
-    interruptContext.xRenderer.endsWith("-output");
+  // cinatra#5444: read off the binding's declared A2UI output translator, not
+  // an id suffix.
+  const isOutputHitl = hasMidRunOutputBinding(interruptContext.xRenderer);
   const isGroupedSetup = isGroupedSetupRenderer(interruptContext.xRenderer, {
     includeSetupFormSuffix: true,
   });
@@ -1056,10 +1077,23 @@ function HitlApprovalCard({
     () => false,
   );
 
+  // cinatra#6168: the form drawn for the gate answers the mid-run Continue here.
+  const [gateBoxRef, putGateBox] = useGateBoxSlot();
+
   const handleContinue = async () => {
     // Reported unsendable (see `gateValidity`): the press sends nothing, before
     // the run-name check and the optimistic spinner below.
     if (gateValidity.isHeld(setupGateKey)) return;
+    // What stands in the drawn form goes with this press (cinatra#6168).
+    let answered = bufferedHitlValue;
+    if (gateBoxRef.current !== null) {
+      const box = await readGateBox(gateBoxRef);
+      if (box.kind === "unsendable") {
+        toast.error(GATE_ANSWER_MISSING_TEXT);
+        return;
+      }
+      answered = withGateBoxAnswer(bufferedHitlValue, box);
+    }
     if (!(await checkRunName())) return;
     // …and again after the run-name check: a report made while it was pending
     // holds this press too. Nothing below awaits before the send.
@@ -1073,10 +1107,11 @@ function HitlApprovalCard({
     // because React batches updates. handleContinue is terminal (renderer unmounts on success),
     // so no setState is needed here — just capture the merged object as a local.
     let nextBuffered: Record<string, unknown> = {
-      ...bufferedHitlValue,
+      ...answered,
       approved: true,
       approvedAt: new Date().toISOString(),
     };
+    nextBuffered = withAnswer(nextBuffered) as Record<string, unknown>;
     // Renderer-specific approvalNote lifts (list-picker / setup-form /
     // scrape-schema-review / final-list-review) — snapshot exactly what was
     // approved at this gate for the downstream continuation. Shared with
@@ -1087,7 +1122,7 @@ function HitlApprovalCard({
     // envelope below wraps the note (`applyAttachmentEnvelope`).
     const approvalNoteLift = liftRendererApprovalNote(
       interruptContext.xRenderer,
-      bufferedHitlValue,
+      answered,
     );
     nextBuffered = applyRendererApprovalNote(
       interruptContext.xRenderer,
@@ -1125,11 +1160,11 @@ function HitlApprovalCard({
     // wrote is sent as the renderer wrote it, over approved, approvedAt and every
     // lift and wrap above.
     if (isMidRunHitl) {
-      nextBuffered = withDeclaredRendererValues(renderSchema, bufferedHitlValue, nextBuffered);
+      nextBuffered = withDeclaredRendererValues(renderSchema, answered, nextBuffered);
     }
     let didApprove = false;
     try {
-      const outcome = await approveReviewTask(interruptContext.reviewTaskId, nextBuffered, undefined, interruptContext.schema as Record<string, unknown> | undefined);
+      const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, nextBuffered, undefined, interruptContext.schema as Record<string, unknown> | undefined));
       if (!outcome.ok) {
         // The run moved on before the click landed. Draw the blocked state and
         // stop: the submitted values were never recorded, so nothing is
@@ -1157,7 +1192,37 @@ function HitlApprovalCard({
         onApprovalSubmitted?.(nextBuffered, interruptContext.schema as Record<string, unknown> | undefined, interruptContext.xRenderer);
       } else {
         onApproveRejected?.();
-        toast.error("Could not continue this run.");
+        toast.error(gateSubmitFailureText(err));
+      }
+    } finally {
+      setIsApproving(false);
+    }
+  };
+
+  // A STEP THAT DECLARES A CHOICE (cinatra#6267): the surface the run published
+  // for this step is drawn by the shared mount in place of the fields and their
+  // Continue, and its answer goes through the same approval as the Continue.
+  const gateSurface = selectGateSurface({ runId, gate: interruptContext, surfaces });
+  const sendGateSurfaceAnswer = async (send: GateSurfaceSend) => {
+    if (!(await checkRunName())) return;
+    onApproved?.();
+    setIsApproving(true);
+    const schema = interruptContext.schema as Record<string, unknown> | undefined;
+    try {
+      const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, send.payload, undefined, schema));
+      if (!outcome.ok) {
+        onApproveRejected?.();
+        setGateBlocked(outcome.blocked);
+        return;
+      }
+      if (send.clearAttachmentsOnSuccess) pendingAttachmentsRef.current = [];
+      onApprovalSubmitted?.(send.payload, schema, interruptContext.xRenderer);
+    } catch (err) {
+      if (isAlreadyResolvedError(err instanceof Error ? err.message : "unknown")) {
+        onApprovalSubmitted?.(send.payload, schema, interruptContext.xRenderer);
+      } else {
+        onApproveRejected?.();
+        toast.error(gateSubmitFailureText(err));
       }
     } finally {
       setIsApproving(false);
@@ -1207,10 +1272,14 @@ function HitlApprovalCard({
     (interruptContext.schema as { type?: string })?.type === "object" &&
     !isSetupGateTaskId(interruptContext.reviewTaskId) &&
     gateReading.kind === "bare";
-  const fallbackGateAsksForFields = onNonSetupFallbackGate && gateReading.kind === "fields";
+  // The run card and the conversation card read the same helper (cinatra#6168).
+  const fallbackGateRenderSchema = fallbackGateFieldsSchema({
+    xRenderer: interruptContext.xRenderer,
+    reviewTaskId: interruptContext.reviewTaskId,
+    schema: interruptContext.schema,
+  });
+  const fallbackGateAsksForFields = fallbackGateRenderSchema !== null;
   const fallbackGateIsMalformed = onNonSetupFallbackGate && gateReading.kind === "malformed";
-  const fallbackGateRenderSchema =
-    fallbackGateAsksForFields && gateReading.kind === "fields" ? gateReading.renderSchema : null;
   // Keep the outer Continue button for last-step gates whose renderer doesn't
   // own a button, including the text-envelope branch in ReviewerAgentOutputRenderer
   // and schema-field-fallback when no renderer matches. The outer Continue is
@@ -1304,11 +1373,13 @@ function HitlApprovalCard({
     // pending chat-prompt attachment.
     const wrappedPayload = withAttachmentEnvelope(payload);
     try {
-      const outcome = await approveReviewTask(
-        interruptContext.reviewTaskId,
-        wrappedPayload,
-        payloadFieldName,
-        interruptContext.schema as Record<string, unknown> | undefined,
+      const outcome = readApproveOutcome(
+        await approveReviewTask(
+          interruptContext.reviewTaskId,
+          wrappedPayload,
+          payloadFieldName,
+          interruptContext.schema as Record<string, unknown> | undefined,
+        ),
       );
       if (!outcome.ok) {
         // The setup loop had already moved past this field.
@@ -1352,8 +1423,8 @@ function HitlApprovalCard({
       let gatePayload: Record<string, unknown>;
       try {
         gatePayload = buildSchemaFieldGatePayload({ schema: interruptContext.schema, next });
-      } catch {
-        toast.error("Could not continue this run.");
+      } catch (err) {
+        toast.error(gateSubmitFailureText(err));
         return;
       }
       if (!(await checkRunName())) return;
@@ -1361,9 +1432,9 @@ function HitlApprovalCard({
       try {
         const outcome = await submitSetupFieldPayload(gatePayload, undefined);
         if (outcome === "blocked") onApproveRejected?.();
-      } catch {
+      } catch (err) {
         onApproveRejected?.();
-        toast.error("Could not continue this run.");
+        toast.error(gateSubmitFailureText(err));
       }
     } finally {
       if (schemaGateSendRef.current === gateKey) schemaGateSendRef.current = null;
@@ -1450,7 +1521,7 @@ function HitlApprovalCard({
             value: recorded,
           });
         }
-      } catch {
+      } catch (err) {
         // The next press asks the field for its value again, so a correction a
         // buffering renderer never handed over is the one that gets sent.
         setupRetryRef.current = key;
@@ -1458,7 +1529,7 @@ function HitlApprovalCard({
         // own input, so the next press must be able to send it rather than
         // making them retype. It belongs to this gate alone — the key check
         // above is what keeps it off the next one.
-        toast.error("Could not continue this run.");
+        toast.error(gateSubmitFailureText(err));
       }
     } finally {
       setupPressRef.current = false;
@@ -1493,11 +1564,20 @@ function HitlApprovalCard({
     onSubmit: handlePromptSubmit,
   });
 
-  const cardBody = (
+  const cardBody = gateSurface !== undefined ? (
+    <GateSurfaceMount
+      surface={gateSurface}
+      gate={interruptContext}
+      submitting={isApproving}
+      readPendingAttachments={() => pendingAttachmentsRef.current}
+      onSend={sendGateSurfaceAnswer}
+    />
+  ) : (
     <>
         {/* The renderer reports this gate's validity as its own. */}
         {RendererComponent && !isGenericObjectSchema && !fallbackGateIsMalformed ? (
           <GateContinueHoldContext.Provider value={fallbackGateAsksForFields}>
+          <GateBoxContext.Provider value={isSetupGateTaskId(interruptContext.reviewTaskId) ? null : putGateBox}>
           <RendererFloorReportContext.Provider value={setRendererFloored}>
           <GateValidityOwner
             renderer={RendererComponent}
@@ -1584,6 +1664,7 @@ function HitlApprovalCard({
                           interruptContext.xRenderer,
                           nextBuffered,
                         );
+                        approvalPayload = withAnswer(approvalPayload) as Record<string, unknown>;
                         if (groupedLift) {
                           approvalPayload = { ...approvalPayload, ...groupedLift };
                         }
@@ -1594,7 +1675,7 @@ function HitlApprovalCard({
                         // chat-prompt attachment could otherwise be dropped.
                         const wrappedApprovalPayload =
                           withAttachmentEnvelope(approvalPayload) as Record<string, unknown>;
-                        const outcome = await approveReviewTask(interruptContext.reviewTaskId, wrappedApprovalPayload, undefined, interruptContext.schema as Record<string, unknown> | undefined);
+                        const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, wrappedApprovalPayload, undefined, interruptContext.schema as Record<string, unknown> | undefined));
                         if (!outcome.ok) {
                           // Same rollback as handleContinue: this path called
                           // `onApproved?.()` above, so the card is unmounted
@@ -1695,6 +1776,7 @@ function HitlApprovalCard({
             }
           />
           </RendererFloorReportContext.Provider>
+          </GateBoxContext.Provider>
           </GateContinueHoldContext.Provider>
         ) : !isGenericObjectSchema ? (
           <p className="text-sm text-muted-foreground">
@@ -1961,7 +2043,7 @@ function StepperColumn({
   const { onSpine, trailing } = splitRailExtrasAtSpine(railExtras);
 
   return (
-    <TooltipProvider>
+    <TooltipProvider delayDuration={200}>
       <div
         data-run-step-rail=""
         data-conformance-id="run-step-rail"
@@ -2213,8 +2295,15 @@ function ReadOnlyHitlReplay(props: {
       ctx,
     );
     const RendererComponent = entry?.renderer;
-    if (RendererComponent) {
-      const { "x-renderer": _xr, ...renderSchema } = fieldSchema;
+    // Where the generic form draws the question, its schema is read as the live
+    // gate reads it (cinatra#4244, cinatra#5988): only the fields the agent
+    // declared. A step that declared none has nothing to draw as a form, and a
+    // bare value is not told apart in the stored answer: both take the
+    // key-value road below.
+    const asked = RendererComponent === SchemaOnlyFloorRenderer ? readSchemaFieldGate(props.schema) : null;
+    if (RendererComponent && (asked === null || asked.kind === "fields")) {
+      const { "x-renderer": _xr, ...renderSchema } =
+        asked !== null ? { "x-renderer": undefined, ...asked.renderSchema } : fieldSchema;
       void _xr;
       return (
         <Card>
@@ -2234,6 +2323,9 @@ function ReadOnlyHitlReplay(props: {
                 value={props.submittedValues}
                 disabled={true}
                 mode="view"
+                // Nothing is sent from an answered question, so no renderer
+                // draws a Continue here (design: a resolved gate is read-only).
+                hideSubmit
                 onChange={() => undefined}
                 context={ctx}
               />
@@ -3360,6 +3452,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
         canRespondInWindow={canRespondInWindow}
         interruptContext={effectiveInterruptContext}
         runId={runId}
+        surfaces={stream.a2uiSurfaces}
         inputParams={inputParams}
         isLastStep={isLastHitlStep}
         isFirstStep={isFirstHitlStep}
@@ -3635,10 +3728,16 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     // interrupt arrives, so replay can coexist with pending_approval status.
     const entry = liveSubmissionMap.get(replayStepIndex);
     const stepperEntry = stepperSteps.find((s) => s.index === replayStepIndex);
+    // A question the run drew with another renderer than its step names says so
+    // in its stored schema (cinatra#5988, `asOrdinaryQuestion`); the step's
+    // policy entry still names the one the agent asked for.
+    const drawnWith = entry?.schemaSnapshot?.["x-renderer"];
     rightColumn = (
       <ReadOnlyHitlReplay
+        // One step's answer never stands in the fields of another's.
+        key={replayStepIndex}
         submittedValues={entry?.submittedValues ?? null}
-        xRenderer={stepperEntry?.xRenderer}
+        xRenderer={typeof drawnWith === "string" ? drawnWith : stepperEntry?.xRenderer}
         schema={entry?.schemaSnapshot ?? undefined}
         isLoading={replayLoading && !liveSubmissionMap.has(replayStepIndex)}
         error={replayError}

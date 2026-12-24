@@ -1,14 +1,26 @@
-/* Cinatra Design — fonts.
+/* Cinatra Design: fonts.
  *
- * Loads Inter (body), Archivo (display), and JetBrains Mono (microcopy) from
- * Google Fonts. Sets the `--font-inter` / `--font-archivo` /
- * `--font-jetbrains-mono` CSS variables that `theme.css` references.
+ * This file loads no font. It does two things:
  *
- * Pragmatic v1: uses Google Fonts CDN with display=swap. Consumers that need
- * self-hosted fonts (e.g. for offline deployment or stricter perf budgets)
- * should NOT import this file and instead self-host the same font families
- * via `next/font` or `@fontsource/*`. The `theme.css` mapping reads the
- * `--font-*` variables either way.
+ * 1. It names the five families behind the variables `--font-geist`,
+ *    `--font-geist-mono`, `--font-inter`, `--font-archivo` and
+ *    `--font-jetbrains-mono`, each with a system fallback. The selector is
+ *    `:where(:root)`, so it has no specificity: a variable that the consumer
+ *    sets on the root (for example the class of `next/font/local`) wins.
+ *
+ * 2. It lets the pack pick the faces. `theme.css` binds the roles
+ *    `--font-sans`, `--font-display` and `--font-mono` to
+ *    `--font-pack-sans`, `--font-pack-display` and `--font-pack-mono`, and
+ *    this file sets those three per pack:
+ *      neutral (the default pack, and any other pack): Geist for text and
+ *        display, Geist Mono for code, as in stock shadcn.
+ *      retro: Inter for text, Archivo for display, JetBrains Mono for code.
+ *    A component names a role, never a face.
+ *
+ * The package makes no request to a third party (cinatra-ai/cinatra#4729).
+ * The consumer serves the font files from its own origin, for example with
+ * `next/font/local` or its own `@font-face` rules. Without the files, the
+ * fallback of each variable is drawn.
  *
  * Consumer usage:
  *   @import "@cinatra-ai/design/fonts.css";
@@ -16,10 +28,22 @@
  * Or import via `index.css` for the full bundle.
  */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Archivo:ital,wght@0,400;0,500;0,600;0,700;0,800;1,800&family=JetBrains+Mono:wght@400;500;600&display=swap');
-
-:root {
+:where(:root) {
+  --font-geist: 'Geist', ui-sans-serif, system-ui, sans-serif;
+  --font-geist-mono: 'Geist Mono', ui-monospace, 'SFMono-Regular', 'Menlo', monospace;
   --font-inter: 'Inter', ui-sans-serif, system-ui, sans-serif;
   --font-archivo: 'Archivo', ui-sans-serif, system-ui, sans-serif;
   --font-jetbrains-mono: 'JetBrains Mono', 'SFMono-Regular', 'IBM Plex Mono', 'Menlo', monospace;
+}
+
+:root {
+  --font-pack-sans: var(--font-geist);
+  --font-pack-display: var(--font-geist);
+  --font-pack-mono: var(--font-geist-mono);
+}
+
+:root[data-theme="retro"] {
+  --font-pack-sans: var(--font-inter);
+  --font-pack-display: var(--font-archivo);
+  --font-pack-mono: var(--font-jetbrains-mono);
 }

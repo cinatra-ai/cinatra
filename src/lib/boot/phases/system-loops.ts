@@ -48,6 +48,12 @@ export function systemLoopPhases(): BootPhase[] {
           auditFrameAnomaly,
         });
         console.log("[background-jobs-system-frame] job-system runtime registered at boot");
+        // cinatra#5075 — the extension package-job dispatcher and its
+        // per-organisation check, by the same slot pattern (boot-only modules).
+        const { registerExtensionJobAccess } = await import("@/lib/extension-job-access");
+        registerExtensionJobAccess();
+        const { registerExtensionJobDispatch } = await import("@/lib/extension-job-dispatch");
+        registerExtensionJobDispatch();
       },
     },
     {
@@ -471,15 +477,21 @@ export function systemLoopPhases(): BootPhase[] {
         const { registerArtifactReviewResumeDeliveryRunner } = await import(
           "@/lib/background-jobs-registry"
         );
-        const { sweepArtifactReviewResumeIntents, sweepExpiredPublishDecisionsOnce } = await import(
+        const { sweepArtifactReviewResumeIntents, sweepPublishDecisionsOnce, sweepDeadSendersOnce } = await import(
           "@cinatra-ai/agents/artifact-review-resume-delivery"
         );
-        // cinatra#4150: the publish-decision expiry rides this UNFENCED loop, first in
-        // each cycle; its fault is logged and never stops the resume drain.
+        // cinatra#4150: the publish-decision sweep rides this UNFENCED loop, first in each
+        // cycle; its fault is logged and never stops the resume drain. It closes the open
+        // decisions of ended runs and finishes unmade stops; since cinatra#6437 it ends no
+        // decision because of its age. cinatra#5983: the dead-sender sweep rides it the same way: a run
+        // whose sender of a person's answer died leaves `running` with a reason a person can read.
         registerArtifactReviewResumeDeliveryRunner({
           sweep: async () => {
-            await sweepExpiredPublishDecisionsOnce().catch((err: unknown) => {
-              console.error("[publish-decision-expiry] pass failed:", err instanceof Error ? err.name : "error");
+            await sweepPublishDecisionsOnce().catch((err: unknown) => {
+              console.error("[publish-decision-sweep] pass failed:", err instanceof Error ? err.name : "error");
+            });
+            await sweepDeadSendersOnce().catch((err: unknown) => {
+              console.error("[dead-sender-sweep] pass failed:", err instanceof Error ? err.name : "error");
             });
             return sweepArtifactReviewResumeIntents();
           },

@@ -15,7 +15,8 @@
 //   http-failure   network error, or a non-2xx status
 //   invalid-json   a body that does not parse as JSON (an HTML error page)
 //   schema-failure parses, but is not a conformance manifest: schemaVersion is
-//                  not "1.0.0", or contentHash is missing/not sha256:<64 hex>
+//                  not "1.0.0" or "1.1.0", a 1.1.0 names no pack (or a 1.0.0
+//                  names one), or contentHash is missing/not sha256:<64 hex>
 //   drift          the published bytes do not hash to manifestSha256, or the
 //                  published contentHash differs from specContentHash — BOTH
 //                  compared unconditionally, so neither hash can hide behind
@@ -129,7 +130,30 @@ export const MOVE_RULE =
   "accepted: the functional-acceptance suite's driver/allowlist ratchet is what " +
   "turns a blind re-pin red.";
 
-const SUPPORTED_SCHEMA_VERSION = "1.0.0";
+// The two manifest shapes the design source emits (design#277, cinatra#4728):
+// a 1.0.0 manifest carries no `pack` and reads as the retro pack; a 1.1.0
+// manifest names its pack, a kebab-case id. Any other combination is not a
+// conformance manifest.
+const SUPPORTED_SCHEMA_VERSIONS = Object.freeze(["1.0.0", "1.1.0"]);
+const PACK_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * The schema-failure detail for a parsed manifest's version/pack shape, or
+ * null when the shape is one the design source emits. The malformed value is
+ * never echoed: it is remote text.
+ */
+export function manifestShapeFailure(parsed) {
+  if (!SUPPORTED_SCHEMA_VERSIONS.includes(parsed.schemaVersion)) {
+    return `schemaVersion is not one of ${SUPPORTED_SCHEMA_VERSIONS.map((v) => `"${v}"`).join(", ")}`;
+  }
+  if (parsed.schemaVersion === "1.0.0") {
+    return "pack" in parsed ? 'a "1.0.0" manifest must not carry pack' : null;
+  }
+  if (typeof parsed.pack !== "string" || !PACK_ID.test(parsed.pack)) {
+    return 'a "1.1.0" manifest must name its pack as a kebab-case id';
+  }
+  return null;
+}
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const PREFIXED_SHA256 = /^sha256:[0-9a-f]{64}$/;
 
@@ -291,12 +315,13 @@ export function classifyPin({ pin, url, fetched }) {
       detail: "the body is not a JSON object",
     };
   }
-  if (parsed.schemaVersion !== SUPPORTED_SCHEMA_VERSION) {
+  const shapeFailure = manifestShapeFailure(parsed);
+  if (shapeFailure !== null) {
     return {
       ...base,
       publishedManifestSha256,
       outcome: "schema-failure",
-      detail: `schemaVersion is not "${SUPPORTED_SCHEMA_VERSION}"`,
+      detail: shapeFailure,
     };
   }
   if (typeof parsed.contentHash !== "string" || !PREFIXED_SHA256.test(parsed.contentHash)) {

@@ -9,14 +9,8 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { BoundedDropdownMenuContent } from "@/components/bounded-overlays";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   SidebarGroup,
   SidebarGroupLabel,
@@ -197,7 +191,7 @@ function SidebarMenuCollapsedDropdown({ item, href }: { item: NavCollapsible; hr
             <ChevronRight className="ms-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
           </SidebarMenuButton>
         </DropdownMenuTrigger>
-        <DropdownMenuContent side="right" align="start" sideOffset={4}>
+        <BoundedDropdownMenuContent side="right" align="start" sideOffset={4}>
           <DropdownMenuLabel>
             {item.title} {item.badge ? `(${item.badge})` : ""}
           </DropdownMenuLabel>
@@ -214,7 +208,7 @@ function SidebarMenuCollapsedDropdown({ item, href }: { item: NavCollapsible; hr
               </Link>
             </DropdownMenuItem>
           ))}
-        </DropdownMenuContent>
+        </BoundedDropdownMenuContent>
       </DropdownMenu>
     </SidebarMenuItem>
   );

@@ -36,7 +36,7 @@ import {
   PENDING_CONFIRMATION_RESULT_PREFIX,
 } from "./pending-tool-confirmation-card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { userAvatarAccent, userInitials } from "@cinatra-ai/sdk-ui/lib/user-avatar";
+import { avatarAccentProps, userAvatarAccent, userInitials } from "@cinatra-ai/sdk-ui/lib/user-avatar";
 // Direct per-icon imports — avoid Turbopack processing the full simple-icons barrel (see apis-page.tsx note)
 import SiAnthropic from "@icons-pack/react-simple-icons/icons/SiAnthropic.mjs";
 import SiGooglegemini from "@icons-pack/react-simple-icons/icons/SiGooglegemini.mjs";
@@ -172,10 +172,7 @@ function IconCheck() {
 
 function IconAgent() {
   return (
-    <svg viewBox={CINATRA_LOGO.fullViewBox} fill="none" aria-hidden="true" style={{ height: "0.75rem", width: "auto", flexShrink: 0 }}>
-      <path d={CINATRA_LOGO.brim} fill="currentColor" />
-      <path d={CINATRA_LOGO.crown} fill="currentColor" />
-    </svg>
+    <CinatraMark decorative className="size-3 shrink-0" />
   );
 }
 
@@ -1244,7 +1241,7 @@ function StandingScheduleLine({
       // Passive: it names WHICH reading drew the line, for a test and for
       // a rendered reading of the screen. The words are what is drawn.
       data-schedule-standing-line={reading}
-      className="-mb-1 max-w-none text-[15px] leading-relaxed text-foreground"
+      className="-mb-1 max-w-none text-message leading-relaxed text-foreground"
     >
       {line}
     </p>
@@ -1593,7 +1590,7 @@ function OrderedPartsSection({
               key={`text-${idx}`}
               data-embed-content
               data-transcript-slot={idx}
-              className="max-w-none text-[15px] leading-relaxed text-foreground [&_table]:my-0"
+              className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
               dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
             />
           );
@@ -1838,7 +1835,7 @@ function ChatWidget({
                   const ok = await ownRef.current?.submit();
                   setStatus(ok ? "saved" : "idle");
                 }}
-                className="h-auto rounded-lg px-3 py-1 text-xs font-medium text-muted-foreground transition hover:bg-surface-muted hover:text-muted-foreground"
+                className="h-auto rounded-lg px-[0.75rem] py-1 text-xs font-medium text-muted-foreground transition hover:bg-surface-muted hover:text-muted-foreground"
               >
                 Save
               </Button>
@@ -1859,7 +1856,7 @@ function MentionBadge({ m }: { m: Mentionable }) {
     <span
       className="mention-chip inline-flex items-center gap-1 align-middle bg-surface-muted border border-line rounded-full pl-0.5 pr-1.5 py-0.5 text-xs leading-none select-none mx-1"
     >
-      <span className="size-[1.1rem] rounded-full overflow-hidden inline-flex shrink-0 items-center justify-center bg-muted text-muted-foreground text-[8px] font-semibold">
+      <span className="size-[1.1rem] rounded-full overflow-hidden inline-flex shrink-0 items-center justify-center bg-muted text-muted-foreground text-badge-xs font-semibold">
         {m.image ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={m.image} alt="" className="size-full object-cover" />
@@ -1965,7 +1962,7 @@ function UserMessageBubble({
             }
           }}
           style={{ boxShadow: "none" }}
-          className="min-h-0 w-full resize-none border-0 bg-transparent px-3 py-2 text-sm text-foreground shadow-none outline-none focus-visible:ring-0"
+          className="min-h-0 w-full resize-none! border-0 bg-transparent px-3 py-2 text-sm text-foreground shadow-none outline-none focus-visible:ring-0"
           rows={1}
         />
         <div className="mt-3 flex justify-end gap-2">
@@ -1973,7 +1970,7 @@ function UserMessageBubble({
             type="button"
             variant="ghost"
             onClick={() => { setEditing(false); setDraft(message.content); }}
-            className="h-auto rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-muted"
+            className="h-auto rounded-lg px-[0.75rem] py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-muted"
           >
             Cancel
           </Button>
@@ -1985,7 +1982,7 @@ function UserMessageBubble({
                 onEdit(message.id, draft);
               }
             }}
-            className="h-auto rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition hover:bg-primary/80"
+            className="h-auto rounded-lg bg-primary px-[0.75rem] py-1.5 text-xs font-medium text-primary-foreground transition hover:bg-primary/[0.8]"
           >
             Send
           </Button>
@@ -2052,15 +2049,25 @@ function OpenAIChatIcon({ size = 12 }: { size?: number }) {
 }
 
 function CinatraAvatarIcon() {
-  // The Cinatra mark is wide (fullViewBox 512×320, ~1.6:1). Forcing it into a
-  // square (h-3 w-3) made preserveAspectRatio shrink it to ~7.5px tall, so it
-  // looked shrunken next to the square 12px provider glyphs (#502). Keep the
-  // 12px height and let width follow the aspect ratio (matching the same logo's
-  // other render at the response-header), so it reads at the sibling icons' size.
+  // The Cinatra mark is square, so it sits at the 12px size of the sibling
+  // provider glyphs (#502).
+  return <CinatraMark ariaLabel="Cinatra" className="size-3" />;
+}
+
+// The square mark, drawn here from the shared logo data rather than through
+// src/app/cinatra-logo.tsx: importing that component adds one core module to
+// the /chat route graph, which the route-graph ratchet refuses. Same markup.
+function CinatraMark({ className, ariaLabel, decorative = false }: { className?: string; ariaLabel?: string; decorative?: boolean }) {
   return (
-    <svg viewBox={CINATRA_LOGO.fullViewBox} xmlns="http://www.w3.org/2000/svg" fill="none" aria-label="Cinatra" className="h-3 w-auto">
-      <path d={CINATRA_LOGO.brim} fill="currentColor" />
-      <path d={CINATRA_LOGO.crown} fill="currentColor" />
+    <svg
+      viewBox={CINATRA_LOGO.viewBox}
+      xmlns="http://www.w3.org/2000/svg"
+      fill="currentColor"
+      fillRule={CINATRA_LOGO.fillRule}
+      {...(decorative ? { "aria-hidden": true } : { "aria-label": ariaLabel })}
+      className={className}
+    >
+      <path d={CINATRA_LOGO.mark} />
     </svg>
   );
 }
@@ -2566,7 +2573,7 @@ function FlatAssistantContent({
   return (
     <div
       data-embed-content
-      className="max-w-none text-[15px] leading-relaxed text-foreground [&_table]:my-0"
+      className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
       dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
       /* renderMarkdown strips mermaid blocks; they are rendered separately below */
       onClick={onMarkdownClick}
@@ -2772,7 +2779,7 @@ export function ChatMessagesView({
         const shikiPre = temp.querySelector("pre");
         if (shikiPre) {
           // Preserve our layout classes on the <pre> element.
-          shikiPre.classList.add("overflow-x-auto", "whitespace-pre", "p-4", "text-[0.8rem]", "leading-relaxed", "font-mono");
+          shikiPre.classList.add("overflow-x-auto", "whitespace-pre", "p-4", "text-reading", "leading-relaxed", "font-mono");
           pre.replaceWith(shikiPre);
         }
         el.removeAttribute("data-shiki-code");
@@ -2870,7 +2877,7 @@ export function ChatMessagesView({
                   const avatarEl = (
                     <Avatar size="sm">
                       {isUser && sessionUser?.image && <AvatarImage src={sessionUser.image} />}
-                      <AvatarFallback accent={isUser ? sessionUserAccent : undefined}>{assistantIcon ?? initials}</AvatarFallback>
+                      <AvatarFallback {...avatarAccentProps(isUser ? sessionUserAccent : undefined)}>{assistantIcon ?? initials}</AvatarFallback>
                     </Avatar>
                   );
                   return (
@@ -3110,7 +3117,7 @@ export function ChatMessagesView({
                   <span className="text-xs font-medium text-muted-foreground">{nmUserName}</span>
                   <Avatar size="sm">
                     {sessionUser?.image && <AvatarImage src={sessionUser.image} />}
-                    <AvatarFallback accent={sessionUserAccent}>{nmUserInitials}</AvatarFallback>
+                    <AvatarFallback {...avatarAccentProps(sessionUserAccent)}>{nmUserInitials}</AvatarFallback>
                   </Avatar>
                 </div>
               ) : (
@@ -3241,7 +3248,7 @@ export function ChatMessagesView({
                             type="button"
                             onClick={() => onActivateResource(resourceType, resourceId)}
                             disabled={hasActiveStream}
-                            className="h-auto rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition hover:bg-primary/80 disabled:opacity-50"
+                            className="h-auto rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition hover:bg-primary/[0.8] disabled:opacity-50"
                           >
                             {manifest.wizard.confirmation.buttonLabel}
                           </Button>

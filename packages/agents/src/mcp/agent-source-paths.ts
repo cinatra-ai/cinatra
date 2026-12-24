@@ -6,28 +6,19 @@ import "server-only";
 // path-safety guard CALLS live both here (helper definitions) and at every
 // join site in handlers.ts; only the definitions moved.
 
-import { existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
+import { findAgentDefinition } from "../agent-definition-order";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
-import { isSafePathSegment, assertSafePathSegment } from "@cinatra-ai/registries";
-
-// ---------------------------------------------------------------------------
-// 4-rung agent definition path resolution.
-// New canonical layout: <installDir>/cinatra/<slug>-agent/cinatra/oas.json
-// the resolver introduces a 4-rung probe so legacy installs still resolve
-// while we migrate forward:
-//   1. <installDir>/cinatra/<slug>/cinatra/oas.json    — NEW canonical
-//   2. <installDir>/cinatra/<slug>/cinatra/agent.json  — transitional (same dir, old filename)
-//   3. <installDir>/<legacySlug>/cinatra/agent.json    — legacy
-//   4. <installDir>/<legacySlug>/agent.json            — legacy (older layout)
-// LEGACY_SLUG_MAP handles the two slugs whose legacy directory names differed from the slug.
-// ---------------------------------------------------------------------------
-
-export const LEGACY_SLUG_MAP: Record<string, string> = {
-  "drupal-agent": "drupal-content-editor",
-  "wordpress-agent": "wordpress-content-editor",
-};
+import {
+  isSafePathSegment,
+  assertSafePathSegment,
+  InstanceNamespaceNotConfiguredError,
+  type VerdaccioConfig,
+} from "@cinatra-ai/registries";
+import { readEffectivePublishScopeOverride } from "@/lib/dev-extensions";
+import { loadVerdaccioConfigForServer } from "@/lib/verdaccio-config";
+import { resolvePublishDestination, PublishDestinationNotConfiguredError } from "@cinatra-ai/extensions/destination-resolver";
 
 // Default on-disk vendor segment when no instance identity is configured.
 // This is the first-party scope (`@cinatra-ai`) WITHOUT npm's leading "@" —
@@ -71,6 +62,22 @@ export function resolveInstanceVendorSegment(): string {
 }
 
 /**
+ * The scope to record as the origin of a published agent (cinatra#6177).
+ *
+ * The instance identity is the one source of an agent's package name: the file
+ * writer puts it in `package.json` and the publisher sends that name unchanged.
+ * The scope of the registry config can differ, because an operator can set
+ * `CINATRA_AGENT_REGISTRY_SCOPE` (or leave the build default), and no package
+ * stands under it. The private-visibility check compares the recorded scope
+ * with the instance's own, so a package of this instance records that one. Any
+ * other package keeps the scope of the config.
+ */
+export function originScopeOfPublishedAgent(packageName: string, configScope: string): string {
+  const ownScope = `@${resolveInstanceVendorSegment()}`;
+  return packageName.startsWith(`${ownScope}/`) ? ownScope : configScope;
+}
+
+/**
  * The deduped, FILESYSTEM-SAFE vendor-segment candidates for READ probes
  * (operator vendor first, then first-party). Unsafe identity-derived segments
  * are dropped (not thrown) here because the read resolvers return `null` on a
@@ -91,51 +98,40 @@ export function safeVendorSegmentsForRead(): string[] {
   return out;
 }
 
-export function resolveAgentJsonPathForRead(packageSlug: string): {
-  path: string;
-  relPath: string;
-  /** Agent package root dir (parent of cinatra/ for rungs 1–3; the file's own
-   *  dir for the flat rung-4 layout). Sibling reads (package.json, LICENSE,
-   *  skills/) resolve against this so they cannot disagree with `path`. */
-  rootDir: string;
-} | null {
+export type AgentOasRead = { path: string; relPath: string; rootDir: string };
+
+/**
+ * By-slug read of an agent definition (cinatra#4920): `cinatra/oas.json` only.
+ * The directory order and the old-layout error live in findAgentDefinition
+ * (../agent-definition-order), shared with the compiler: the first directory
+ * that holds ANY definition file decides (the operator's vendor segment, then
+ * first-party, then the flat `<root>/<slug>/` directory). Returns `null`
+ * when nothing is there, and `{ error }` when that directory holds only an old
+ * definition file. Never reads an old file.
+ */
+export function resolveAgentOasPathForRead(packageSlug: string): AgentOasRead | { error: string } | null {
   const root = resolveDevExtensionSourceRoot();
-  // Fail-closed: never probe with a slug that isn't a single safe segment
-  // (cinatra#537 hardening — a `..`/separator slug must not reach path.join).
   if (!isSafePathSegment(packageSlug)) return null;
-  // Rungs 1–2 probe the NEW canonical `<root>/<vendor>/<slug>/cinatra/` layout.
-  // We probe the operator's OWN vendor segment FIRST (where agents authored on
-  // this instance are now written — cinatra#537), then fall back to the
-  // first-party "cinatra-ai" segment so bundled/installed first-party agents
-  // still resolve. Only filesystem-safe vendor segments are probed.
-  for (const vendor of safeVendorSegmentsForRead()) {
-    const newRoot = join(root, vendor, packageSlug);
-    // Rung 1 — NEW canonical
-    const rung1 = join(newRoot, "cinatra", "oas.json");
-    if (existsSync(rung1)) return { path: rung1, relPath: relative(process.cwd(), rung1), rootDir: newRoot };
-    // Rung 2 — transitional (same dir, old filename)
-    const rung2 = join(newRoot, "cinatra", "agent.json");
-    if (existsSync(rung2)) return { path: rung2, relPath: relative(process.cwd(), rung2), rootDir: newRoot };
-  }
-  // Rung 3 — legacy: explicit map for renamed slugs, otherwise keep slug as-is
-  const legacySlug = LEGACY_SLUG_MAP[packageSlug] ?? packageSlug;
-  const legacyRoot = join(/* turbopackIgnore: true */ root, legacySlug);
-  const rung3 = join(legacyRoot, "cinatra", "agent.json");
-  if (existsSync(rung3)) return { path: rung3, relPath: relative(process.cwd(), rung3), rootDir: legacyRoot };
-  // Rung 4 — legacy (older layout)
-  const rung4 = join(legacyRoot, "agent.json");
-  if (existsSync(rung4)) return { path: rung4, relPath: relative(process.cwd(), rung4), rootDir: legacyRoot };
-  return null;
+  const found = findAgentDefinition({
+    root,
+    vendors: safeVendorSegmentsForRead(),
+    slug: packageSlug,
+  });
+  if (!found) return null;
+  if (found.kind === "old") return { error: found.message };
+  return { path: found.path, relPath: relative(process.cwd(), found.path), rootDir: found.rootDir };
 }
 
 // Resolves the on-disk directory that contains the agent (for sibling reads
-// like package.json, skills/). Delegates to resolveAgentJsonPathForRead so
-// the two resolvers can never disagree about which package a slug maps to.
+// like package.json, skills/). Delegates to resolveAgentOasPathForRead so the
+// two resolvers can never disagree about which package a slug maps to. An
+// old-layout directory has no root here (null), like an absent one.
 export function resolveAgentRootDirForRead(packageSlug: string): string | null {
-  return resolveAgentJsonPathForRead(packageSlug)?.rootDir ?? null;
+  const resolved = resolveAgentOasPathForRead(packageSlug);
+  return resolved && "rootDir" in resolved ? resolved.rootDir : null;
 }
 
-export function resolveAgentJsonPathForWrite(packageSlug: string): {
+export function resolveAgentOasPathForWrite(packageSlug: string): {
   dir: string;
   path: string;
   relPath: string;
@@ -148,11 +144,11 @@ export function resolveAgentJsonPathForWrite(packageSlug: string): {
   // OAS always writes to `<installDir>/<vendor>/<slug>/cinatra/oas.json` under
   // the operator's OWN vendor segment — the SAME `<vendor>/<slug>/` dir that
   // handleAgentBuilderGitWriteFiles writes package.json + skills/ into. We do
-  // NOT honor a pre-existing legacy-flat `<installDir>/<legacySlug>/agent.json`
+  // NOT honor a pre-existing legacy-flat `<installDir>/<slug>/agent.json`
   // for WRITES: doing so split the agent's identity (oas.json under the legacy
   // root, package.json under the canonical vendor root) and broke the read-side
-  // sibling lookup, which is exactly what #602 removes. Legacy installs stay
-  // READABLE via resolveAgentJsonPathForRead's rungs 3–4; only writes converge.
+  // sibling lookup, which is exactly what #602 removes. An old-layout file is
+  // not read (resolveAgentOasPathForRead); writes converge on the canonical file.
   const root = resolveDevExtensionSourceRoot();
   const canonicalDir = join(root, resolveInstanceVendorSegment(), packageSlug, "cinatra");
   const canonicalPath = join(canonicalDir, "oas.json");
@@ -161,4 +157,128 @@ export function resolveAgentJsonPathForWrite(packageSlug: string): {
     path: canonicalPath,
     relPath: relative(process.cwd(), canonicalPath),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Declarative package `cinatra.kind` normalization (SDK-P5).
+//
+// The four canonical kinds. This pipeline writes `agent`, `artifact` and
+// `skill` packages; it refuses `connector` (see the refusal in
+// handleAgentBuilderGitWriteFiles). `agent` remains the historical default.
+// ---------------------------------------------------------------------------
+export const CANONICAL_EXTENSION_KINDS = ["agent", "connector", "artifact", "skill"] as const;
+export type CanonicalExtensionKind = (typeof CANONICAL_EXTENSION_KINDS)[number];
+
+export function isCanonicalExtensionKind(value: unknown): value is CanonicalExtensionKind {
+  return typeof value === "string" && (CANONICAL_EXTENSION_KINDS as readonly string[]).includes(value);
+}
+
+/**
+ * Normalize a package.json `cinatra` block's `kind` + `apiVersion` for a write.
+ *
+ * `expectedKind` is the kind THIS authoring path is materializing (the agent
+ * pipeline passes the historical "agent"; the artifact/skill source
+ * tools pass their own kind). Behavior:
+ *   - When the incoming `cinatra.kind` already equals `expectedKind`, it is
+ *     left untouched (the common case for a correctly-emitted package).
+ *   - Otherwise it is COERCED to `expectedKind` — covering the missing-kind
+ *     case AND a stale/wrong kind the LLM emitted — so the marketplace
+ *     `?tab=<kind>` filter and the runtime kind-dispatch can never drift from
+ *     the directory the files actually landed in. This is the SAME
+ *     defend-the-kind behavior the agent path always had, now PARAMETRIC over
+ *     the kind instead of hard-wired to "agent".
+ *   - `apiVersion` is always forced to "cinatra.ai/v1".
+ * Returns the normalized block plus a `from→to` diff (or null when nothing
+ * changed) so the caller can surface the rescope to the chat assistant.
+ */
+export function normalizeCinatraBlockForKind(
+  incomingCinatra: unknown,
+  expectedKind: CanonicalExtensionKind,
+): {
+  block: Record<string, unknown>;
+  normalized: { kind?: { from: unknown; to: string }; apiVersion?: { from: unknown; to: string } } | null;
+} {
+  const block: Record<string, unknown> =
+    incomingCinatra && typeof incomingCinatra === "object" && !Array.isArray(incomingCinatra)
+      ? { ...(incomingCinatra as Record<string, unknown>) }
+      : {};
+  let normalized: { kind?: { from: unknown; to: string }; apiVersion?: { from: unknown; to: string } } | null = null;
+  if (block.kind !== expectedKind) {
+    normalized = normalized ?? {};
+    normalized.kind = { from: block.kind ?? null, to: expectedKind };
+    block.kind = expectedKind;
+  }
+  if (block.apiVersion !== "cinatra.ai/v1") {
+    normalized = normalized ?? {};
+    normalized.apiVersion = { from: block.apiVersion ?? null, to: "cinatra.ai/v1" };
+    block.apiVersion = "cinatra.ai/v1";
+  }
+  return { block, normalized };
+}
+
+/** Legacy `metadata.cinatra` keys that never belong in a compact OAS Flow
+ *  document. Stripped before a definition is written (defense in depth: the
+ *  validator rejects them too). Top-level `id` is REQUIRED by the Flow schema
+ *  and is kept. Moved from handlers.ts; the proposal build applies it too. */
+export function stripLegacyOasCinatraKeys(parsed: Record<string, unknown>): void {
+  delete parsed.componentType;
+  const metaCinatra = (parsed.metadata as Record<string, unknown> | undefined)?.cinatra as
+    | Record<string, unknown>
+    | undefined;
+  if (!metaCinatra) return;
+  for (const legacy of [
+    "formatVersion",
+    "executionMode",
+    "executionProvider",
+    "lgGraphCode",
+    "lgGraphId",
+    "packageName",
+    "packageVersion",
+    "agentDependencies",
+    "approvalPolicy",
+    "inputSchema",
+    "outputSchema",
+    "prompt",
+    "taskSpec",
+    "compiledPlan",
+  ]) {
+    delete metaCinatra[legacy];
+  }
+}
+
+const INSTANCE_UNNAMED_ERROR =
+  "Instance vendor name is not configured. Visit /setup/name to provision a registry identity before publishing.";
+
+/**
+ * The registry config an agent package is published with: the destination
+ * resolver (resolvePublishDestination) for `destination`, and, for the private
+ * destination when the deployment names none, the instance's own local registry
+ * (`loadVerdaccioConfigForServer({ write: true })`). The dev-mode publish-scope
+ * override (hard-ignored in production) is carried into the config. Moved from
+ * agent_source_publish so the proposal build (cinatra#6332) publishes through
+ * the same resolution.
+ */
+export async function resolveAgentPublishConfig(
+  destination: "private" | "public",
+): Promise<{ config: VerdaccioConfig; scopeOverride: string | null } | { error: string }> {
+  const scopeOverride = readEffectivePublishScopeOverride();
+  try {
+    const config = await resolvePublishDestination(destination, { vendorScopeOverride: scopeOverride });
+    return { config, scopeOverride };
+  } catch (e) {
+    if (e instanceof InstanceNamespaceNotConfiguredError) return { error: INSTANCE_UNNAMED_ERROR };
+    if (!(e instanceof PublishDestinationNotConfiguredError && destination === "private")) {
+      return { error: e instanceof Error ? e.message : "Failed to resolve publish destination." };
+    }
+    try {
+      const fallback = await loadVerdaccioConfigForServer({ write: true });
+      // The override still propagates when the destination resolver is not available.
+      const config = scopeOverride ? { ...fallback, packageScope: `@${scopeOverride}` } : fallback;
+      return { config, scopeOverride };
+    } catch (fallbackErr) {
+      if (fallbackErr instanceof InstanceNamespaceNotConfiguredError) return { error: INSTANCE_UNNAMED_ERROR };
+      const msg = fallbackErr instanceof Error ? fallbackErr.message : "Failed to resolve publish destination.";
+      return { error: `No private publish destination is configured (${e.message}); local Verdaccio fallback also failed: ${msg}.` };
+    }
+  }
 }

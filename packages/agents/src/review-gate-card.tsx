@@ -2295,6 +2295,7 @@ function ReviewTargetIsland({
   onRetryResolve,
   inPanel = false,
   onSettledEmpty,
+  onLoadState,
 }: {
   src: string;
   /** True when this `src` carries a server-minted, expiring credential. */
@@ -2315,6 +2316,8 @@ function ReviewTargetIsland({
   /** See `ReviewTargetFrame`: the host draws the island's empty document as
    *  an empty panel, and is told when the island settles that way. */
   onSettledEmpty?: (empty: boolean) => void;
+  /** Told the island's reading each time it changes (the publish card's Allow waits for it, cinatra#5203). */
+  onLoadState?: (state: "loading" | "loaded" | "timed-out" | "empty") => void;
 }): ReactElement {
   // One state bag KEYED BY `src`, reset IN-RENDER rather than in an effect —
   // the same shape `useLifecycleCardState` uses above for the identical
@@ -2547,7 +2550,13 @@ function ReviewTargetIsland({
   // Read after every hook of this component, so the hook order is the same
   // on every render.
   const cookieSession = useCookieSessionSurface();
-  if (!credentialed && !cookieSession && !refused && !awaiting) {
+  // What is DRAWN is what the host is told: an address with no credential off a cookie session draws the empty region.
+  const unframed = !credentialed && !cookieSession && !refused && !awaiting;
+  const drawnState: IslandLoadState = unframed ? "empty" : state;
+  useEffect(() => {
+    onLoadState?.(drawnState);
+  }, [onLoadState, drawnState]);
+  if (unframed) {
     return (
       <div
         data-conformance-id="review-target-island"
@@ -2982,6 +2991,7 @@ export function ReviewTargetFrame({
   awaiting = false,
   paired = false,
   onSettledEmpty,
+  onLoadState,
 }: {
   headers: readonly LifecycleTargetHeader[] | null;
   islandSrc: string;
@@ -2993,6 +3003,8 @@ export function ReviewTargetFrame({
    *  island currently stands settled empty. Absent (the review gate), that
    *  document stays a preview that did not arrive, as it always was. */
   onSettledEmpty?: (empty: boolean) => void;
+  /** Told the island's reading as it changes (loading, loaded, timed-out, empty). */
+  onLoadState?: (state: "loading" | "loaded" | "timed-out" | "empty") => void;
   /** This pair's own address is missing, failed or bound to another target
    *  (cinatra#4129): its island draws the failed state and frames nothing. */
   refused?: boolean;
@@ -3036,6 +3048,7 @@ export function ReviewTargetFrame({
         onRetryResolve={onRetryResolve}
         inPanel={Boolean(only)}
         onSettledEmpty={onSettledEmpty}
+        onLoadState={onLoadState}
       />
     </div>
   );

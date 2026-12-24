@@ -46,7 +46,7 @@ const {
   // Typed input (unlike the sibling multi-vendor suite's bare stub) so the
   // MOUNTED bundle path is assertable — that path is the whole point here.
   createLocalSkillShellToolMock: vi.fn(
-    (_input: { mountedSkills?: Array<{ sourcePath?: string }> }) => ({
+    (_input: { mountedSkills?: Array<{ sourcePath?: string; id?: string; slug?: string }> }) => ({
       type: "function",
       name: "local_skill_tool",
     }),
@@ -223,6 +223,18 @@ describe("declared-edge skill mount (cinatra#2090 S3)", () => {
     expect(createLocalSkillShellToolMock.mock.calls[0]?.[0]?.mountedSkills?.[0]?.sourcePath).toBe(
       PROVIDER_BUNDLE,
     );
+  });
+
+  it("mounts the skill under its catalog id, not its folder slug (cinatra#6456)", async () => {
+    mountVendors(["cinatra-ai"]);
+    existOnly([PROVIDER_BUNDLE]);
+    resolveDeclaredSkillEdgeMock.mockResolvedValue(PROVIDER_EDGE);
+
+    await post({ agent_id: "web-research-agent" });
+    // The mounted skill's id is what its exposure and its reads are recorded under.
+    const mounted = createLocalSkillShellToolMock.mock.calls[0]?.[0]?.mountedSkills?.[0];
+    expect(mounted?.slug).toBe(PROVIDER_EDGE.slug);
+    expect(mounted?.id).toBe(PROVIDER_EDGE.skillId);
   });
 
   it("registers under the PROVIDER's catalog id, not a path-derived name", async () => {

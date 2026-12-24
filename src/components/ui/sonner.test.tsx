@@ -27,59 +27,62 @@ import path from "node:path";
 //      (`"light" | "dark" | "system"`), so Sonner's own theme-scoped
 //      variable rules apply as a defense-in-depth fallback.
 
-describe("Sonner Toaster wrapper — opacity contract", () => {
-  const src = readFileSync(
-    path.join(__dirname, "sonner.tsx"),
+// THE STOCK TOASTER (cinatra#5902). The component is the stock file now. It
+// sets `--normal-bg` only, and the application mounts it with no rich colours.
+// The library then paints each type from `--normal-bg`, so no `--<type>-bg`
+// can be undefined. The host hands the library the mode of the document root,
+// which is "light" or "dark" always. The retro pack colours the border and the
+// text of a typed toast in packages/design/src/retro.css and sets no ground.
+
+const TYPES = ["info", "success", "warning", "error"] as const;
+
+describe("Sonner Toaster: opacity contract", () => {
+  const src = readFileSync(path.join(__dirname, "sonner.tsx"), "utf8");
+  const providers = readFileSync(
+    path.join(__dirname, "..", "..", "app", "providers.tsx"),
     "utf8",
   );
+  const mount = providers.match(/<Toaster\b[^>]*\/>/)?.[0] ?? "";
+  const retro = readFileSync(
+    path.join(__dirname, "..", "..", "..", "packages", "design", "src", "retro.css"),
+    "utf8",
+  ).replace(/\/\*[\s\S]*?\*\//g, "");
 
   it("sets --normal-bg to var(--popover)", () => {
-    expect(src).toMatch(/'--normal-bg':\s*'var\(--popover\)'/);
+    expect(src).toMatch(/"--normal-bg":\s*"var\(--popover\)"/);
   });
 
-  it("sets --info-bg to var(--popover) — fixes the transparent-info-toast bug", () => {
-    expect(src).toMatch(/'--info-bg':\s*'var\(--popover\)'/);
+  it.each(TYPES)(
+    "paints the %s toast from --normal-bg: no rich colours at the mount, no ground of its own",
+    (type) => {
+      expect(mount, "providers.tsx mounts no Toaster").not.toBe("");
+      expect(mount).not.toMatch(/richColors/);
+      expect(src).not.toContain(`--${type}-bg`);
+      expect(retro).not.toContain(`--${type}-bg`);
+    },
+  );
+
+  it("no retro rule sets a ground on a toast", () => {
+    const rules = [...retro.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((rule) =>
+      rule[1].includes("[data-sonner-toast"),
+    );
+    expect(rules.length).toBeGreaterThan(0);
+    for (const rule of rules) expect(rule[2]).not.toMatch(/background|--normal-bg/);
   });
 
-  it("sets --success-bg to var(--popover)", () => {
-    expect(src).toMatch(/'--success-bg':\s*'var\(--popover\)'/);
-  });
-
-  it("sets --warning-bg to var(--popover)", () => {
-    expect(src).toMatch(/'--warning-bg':\s*'var\(--popover\)'/);
-  });
-
-  it("sets --error-bg to var(--popover)", () => {
-    expect(src).toMatch(/'--error-bg':\s*'var\(--popover\)'/);
-  });
-
-  it("does not pass raw color tokens (bg-white, #fff, hsl(...)) for toast surfaces — semantic tokens only", () => {
-    // Project styling rule: never raw colors for surfaces.
-    // The wrapper must drive backgrounds via the popover token.
-    const surfaceLines = src
-      .split("\n")
-      .filter((line) => /-bg':/.test(line) && !/info-text|warning-text|error-text|success-text/.test(line));
+  it("does not pass raw color tokens (bg-white, #fff, hsl(...)) for toast surfaces: semantic tokens only", () => {
+    const surfaceLines = src.split("\n").filter((line) => /-bg":/.test(line));
+    expect(surfaceLines.length).toBeGreaterThan(0);
     for (const line of surfaceLines) {
       expect(line).toMatch(/var\(--popover\)/);
       expect(line).not.toMatch(/#fff|#FFF|bg-white|hsl\(/);
     }
   });
 
-  it("normalizes the project theme name onto Sonner's accepted theme set ('light' | 'dark' | 'system')", () => {
-    // Sonner's ToasterProps.theme is exactly 'light' | 'dark' | 'system'.
-    // The project's next-themes ThemeProvider uses 'cinatra' and 'dark'.
-    // The wrapper must map 'cinatra' (and any unknown value) to a Sonner-
-    // understood theme, otherwise data-sonner-theme="cinatra" leaves
-    // Sonner's built-in --info-bg / --normal-bg variables undefined.
-    // Accept any branching on the resolved theme that yields one of the
-    // three allowed values.
-    expect(src).toMatch(/['"]light['"]/);
-    expect(src).toMatch(/['"]dark['"]/);
-    // The cast `as ToasterProps['theme']` is no longer sufficient on its own.
-    // Require an explicit normalization step — either a ternary, a switch,
-    // or a helper — before the value reaches the <Sonner theme={...}> prop.
-    // We assert the wrapper does NOT pass the raw next-themes value through.
-    expect(src).not.toMatch(/theme=\{theme as ToasterProps\['theme'\]\}/);
+  it("hands the library a theme it knows ('light' | 'dark'): the mode of the document root", () => {
+    expect(providers).toMatch(/import \{[^}]*\buseMode\b[^}]*\} from ['"]@cinatra-ai\/sdk-ui\/use-mode['"]/);
+    expect(providers).toMatch(/const mode = useMode\(\)/);
+    expect(mount).toMatch(/theme=\{mode\}/);
   });
 });
 
@@ -119,6 +122,10 @@ describe("Sonner Toaster wrapper — opacity contract", () => {
  */
 describe("the toast's Close sits beside Copy, in the toast's own row", () => {
   const src = readFileSync(path.join(__dirname, "sonner.tsx"), "utf8");
+  const host = readFileSync(
+    path.join(__dirname, "..", "..", "app", "providers.tsx"),
+    "utf8",
+  );
   const css = readFileSync(
     path.join(__dirname, "..", "..", "app", "globals.css"),
     "utf8",
@@ -192,8 +199,10 @@ describe("the toast's Close sits beside Copy, in the toast's own row", () => {
   it("states, where the chrome is wired, where the control is drawn", () => {
     // A reader who changes the wrapper must find the placement note beside it,
     // not in a review thread.
-    expect(src).toMatch(/close/i);
-    expect(src).toMatch(/globals\.css/);
+    // The component is the stock file. The host mounts it, and the note is at
+    // the mount.
+    expect(host).toMatch(/close/i);
+    expect(host).toMatch(/globals\.css/);
   });
 
   it("is direction-neutral — nothing here reads as physical left or right", () => {

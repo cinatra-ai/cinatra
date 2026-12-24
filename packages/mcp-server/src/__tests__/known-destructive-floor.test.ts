@@ -1,23 +1,71 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import {
-  isKnownDestructiveToolName,
-  KNOWN_DESTRUCTIVE_TOOL_NAMES,
-} from "../known-destructive-floor";
+import * as floor from "../known-destructive-floor";
+import { isKnownDestructiveToolName } from "../known-destructive-floor";
 
 // cinatra#2020 S5 — known-destructive floor (design §2.3 / D9). Pure predicate
 // over a resolved tool name; OR'd into the invoker step-3 trigger (PR-3).
 
-describe("isKnownDestructiveToolName — curated exact set", () => {
-  it("every curated known-destructive ability id hits", () => {
-    expect(KNOWN_DESTRUCTIVE_TOOL_NAMES.size).toBeGreaterThan(0);
-    for (const name of KNOWN_DESTRUCTIVE_TOOL_NAMES) {
-      expect(isKnownDestructiveToolName(name)).toBe(true);
+// The seven ability ids an exact-name set named before cinatra#5365. The verb
+// pattern alone must keep each of them destructive.
+const FORMER_SET_IDS = [
+  "core/delete-post",
+  "core/delete-page",
+  "core/delete-user",
+  "core/delete-comment",
+  "core/delete-term",
+  "core/delete-media",
+  "core/delete-revision",
+];
+
+describe("isKnownDestructiveToolName — names no tool of an outside system (cinatra#5365)", () => {
+  it("the module exports only the predicate and holds no name set", () => {
+    expect(Object.keys(floor).sort()).toEqual(["isKnownDestructiveToolName"]);
+    const source = readFileSync(new URL("../known-destructive-floor.ts", import.meta.url), "utf8");
+    expect(source).not.toMatch(/new Set\(/);
+    for (const id of FORMER_SET_IDS) expect(source).not.toContain(`"${id}"`);
+  });
+});
+
+describe("isKnownDestructiveToolName — the former set ids stay destructive through the pattern", () => {
+  it("every former set id hits", () => {
+    for (const name of FORMER_SET_IDS) {
+      expect(isKnownDestructiveToolName(name), name).toBe(true);
     }
   });
 
-  it("matches the exact set case-insensitively", () => {
-    expect(isKnownDestructiveToolName("CORE/DELETE-POST")).toBe(true);
-    expect(isKnownDestructiveToolName("  core/delete-user  ")).toBe(true);
+  it("matches them case-insensitively and trimmed", () => {
+    for (const name of FORMER_SET_IDS) {
+      expect(isKnownDestructiveToolName(name.toUpperCase()), name).toBe(true);
+      expect(isKnownDestructiveToolName(`  ${name}  `), name).toBe(true);
+      expect(isKnownDestructiveToolName(`\t${name.toUpperCase()}\n`), name).toBe(true);
+    }
+  });
+
+  it("hits them in every separator and prefix form a site catalog name can take", () => {
+    // Callers pass the raw catalog row name unchanged (invoker, trusted-read
+    // verifier, read injection). A site may publish the ability id as is, with
+    // the slash turned into a hyphen or `__`, or under a server prefix.
+    for (const id of FORMER_SET_IDS) {
+      const [ns, op] = id.split("/") as [string, string];
+      const forms = [
+        id,
+        `${ns}-${op}`,
+        `${ns}__${op}`,
+        `${ns}_${op}`,
+        `${ns}__${op.replace(/-/g, "_")}`,
+        `${ns}/${op.replace(/-/g, "_")}`,
+        op,
+        op.replace(/-/g, "_"),
+        `mcp-adapter/${id}`,
+        `wordpress__${ns}__${op}`,
+        `wp-${ns}-${op}`,
+      ];
+      for (const form of forms) {
+        expect(isKnownDestructiveToolName(form), form).toBe(true);
+        expect(isKnownDestructiveToolName(form.toUpperCase()), form).toBe(true);
+      }
+    }
   });
 });
 
@@ -62,7 +110,7 @@ describe("isKnownDestructiveToolName — verb-boundary pattern", () => {
   });
 
   it("treats camelCase as out of scope (only /, _, - and ends are boundaries)", () => {
-    // A camelCase destructive name still parks via annotations or the exact set;
+    // A camelCase destructive name still parks via annotations;
     // a miss here only forgoes an EXTRA confirmation, never loosens one.
     expect(isKnownDestructiveToolName("deletePost")).toBe(false);
   });

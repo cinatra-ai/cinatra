@@ -1710,9 +1710,9 @@ export class PageDouble {
     }
     if (op.theme) {
       const root = document.documentElement;
-      const next = root.classList.contains(op.theme.dark) ? "light" : "dark";
-      root.classList.remove(op.theme.dark, op.theme.light);
-      root.classList.add(op.theme[next]);
+      // The app's provider writes the mode on the root as `data-mode` (cinatra#4728).
+      const next = root.getAttribute("data-mode") === "dark" ? "light" : "dark";
+      root.setAttribute("data-mode", next);
       if (op.theme.islands) {
         this.#later(() => {
           if (this.#dom !== dom) return;

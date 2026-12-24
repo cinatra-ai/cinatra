@@ -15,7 +15,8 @@ import {
 import { ThemeSwitch } from "@/components/theme-switch";
 import { IconButton } from "@/components/icon-button";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { BoundedDropdownMenuContent, BoundedPopoverContent } from "@/components/bounded-overlays";
+import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
 import {
   Breadcrumb,
@@ -46,12 +47,7 @@ import {
 } from "@/lib/breadcrumb-contributions";
 import { Building2, FolderKanban, MessageSquare, Play, Plus, TriangleAlert, UsersRound, Wrench } from "lucide-react";
 import { toast } from "@/lib/cinatra-toast";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -141,12 +137,6 @@ const pageHeaders = [
       pathname === "/configuration/llm/gmail" ||
       pathname === "/configuration/apps/gmail",
     title: "Google OAuth",
-  },
-  {
-    match: (pathname: string) =>
-      pathname === "/configuration/llm/apollo" ||
-      pathname === "/configuration/apps/apollo",
-    title: "Apollo API",
   },
 ];
 
@@ -438,6 +428,12 @@ export function bypassesAppShellForPathname(pathname: string): boolean {
     // nonsense. It is NOT public — the bypass is presentation only; the island's
     // own session + per-row access checks are what authorize it.
     pathname === "/lifecycle/review-island" ||
+    // cinatra#4731. The theme builder's PREVIEW FRAME is the design fixtures
+    // page as a same-origin document inside the appearance screen, which paints
+    // the draft palette into it. A sidebar inside that frame would be a second
+    // app inside the first. NOT public: the page carries its own
+    // requireAdminSession gate, and the bypass is presentation only.
+    pathname === "/configuration/appearance/preview" ||
     // OWNER RULING 2026-08-13 — the widget sign-in popup shows the sign-in form
     // and nothing else. A sidebar, a breadcrumb bar and a notifications bell
     // inside a login window are chrome for an app the person is not in yet, and
@@ -911,7 +907,7 @@ export function AppShell({
         singleOrg={singleOrg}
         hiddenNavTitles={hiddenNavTitles}
       />
-      <SidebarInset>
+      <SidebarInset className="min-w-0">
         {/* Spacer: pushes the sticky header (and all page content) into normal flow
             below the impersonation banner so the flow position matches the visual sticky position. */}
         <div aria-hidden style={{ height: "var(--banner-height, 0px)" }} className="shrink-0" />
@@ -1006,7 +1002,7 @@ export function AppShell({
                   <Wrench className="h-5 w-5 fill-warning/10" />
                 </IconButton>
               </PopoverTrigger>
-              <PopoverContent align="end" className="z-[200] w-[20rem] rounded-control border border-warning/30 bg-warning/10 p-2 shadow-[0_24px_48px_rgba(15,23,42,0.16)] backdrop-blur-xl">
+              <BoundedPopoverContent align="end" className="z-[200] w-[20rem] rounded-control border border-warning/30 bg-warning/10 p-2 shadow-[0_24px_48px_rgba(15,23,42,0.16)] backdrop-blur-xl">
                 <div className="px-3 py-2">
                   <p className="text-sm font-semibold text-warning">Development tools</p>
                 </div>
@@ -1022,7 +1018,7 @@ export function AppShell({
                         disabled={llmProviderPending}
                         onClick={() => void handleSwitchProvider(id)}
                         className={cn(
-                          "flex-1 rounded-control border px-3 py-2 text-sm font-medium transition",
+                          "flex-1 rounded-control border px-[0.75rem] py-2 text-sm font-medium transition",
                           defaultLlmProvider === id
                             ? "border-foreground bg-foreground text-background"
                             : "border-line bg-surface-muted text-foreground hover:bg-surface-strong",
@@ -1091,7 +1087,7 @@ export function AppShell({
                   </Link>
                 </div>
                 ) : null}
-              </PopoverContent>
+              </BoundedPopoverContent>
             </Popover>}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -1099,7 +1095,7 @@ export function AppShell({
                   <Plus className="h-5 w-5" />
                 </IconButton>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="z-[200] w-44">
+              <BoundedDropdownMenuContent align="end" className="z-[200] w-44">
                 <DropdownMenuItem asChild>
                   <Link href="/chat" className="flex items-center gap-2">
                     <MessageSquare className="h-4 w-4" />
@@ -1152,7 +1148,7 @@ export function AppShell({
                     Create organization
                   </DropdownMenuItem>
                 ) : null}
-              </DropdownMenuContent>
+              </BoundedDropdownMenuContent>
             </DropdownMenu>
             <CreateOrganizationDialog
               open={createOrganizationOpen}

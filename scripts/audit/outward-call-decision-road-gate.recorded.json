@@ -1,0 +1,7 @@
+{
+  "note": "The calls in core that reach an outward tool without the one decision road (the MCP boundary's recorded-decision road), on main when the check landed (cinatra#6424; see scripts/audit/extension-coupling-gates.md). Both are server actions of the agent creation approval page that call a tool of the agent builder's handler map by name, outside the MCP boundary. This list only shrinks: a reach not on it fails, a listed reach that is gone fails until its entry is removed, and against the base branch a new entry fails.",
+  "reaches": [
+    {"file": "src/app/configuration/agents/approvals/[id]/actions.ts", "unit": "retryPublishAgentCreationRequest", "road": "handler map", "tool": "agent_creation_request_retry_publish", "issue": "cinatra#6424"},
+    {"file": "src/lib/approvals/decision-helpers.ts", "unit": "decideAgentCreationRequest", "road": "handler map", "tool": "agent_creation_request_decide", "issue": "cinatra#6424"}
+  ]
+}

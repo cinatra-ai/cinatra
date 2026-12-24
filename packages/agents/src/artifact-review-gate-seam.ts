@@ -25,6 +25,7 @@ import {
   hasPendingProducedEventForAttempt,
   listReviewGatesForRun,
   listReviewLineageForRun,
+  listReviewsOfRevisionsInOrg,
   readReviewGate,
   ArtifactReviewGateError,
   type GateStoreExecutor,
@@ -56,6 +57,9 @@ export type ArtifactReviewGateSeam = {
     /** cinatra#4762 — the reset generation of the attempt raising the gate, as the run record the executor read for
      *  the attempt names it. Required, so every raise names its attempt; null stamps -1, which never counts. */
     runGeneration: number | null;
+    /** cinatra#5983: the gate was reached in a sender's reply: it is written only while the run still holds that
+     *  sender's token, else nothing is written and the emit throws (SendFenceLostError). */
+    sendFence?: import("./run-status").SendFence;
   }): Promise<
     | { ok: true }
     | { ok: false; code: "invalid-targets" | "pin-conflict"; message: string }
@@ -86,7 +90,41 @@ export type ArtifactReviewGateSeam = {
    *  is not settled yet)? An event with no generation (written before the column existed) counts for every attempt.
    *  `executor`: as for listReviews. */
   hasPendingProducedReview(input: { orgId: string; runId: string; generation: number }, executor?: unknown): Promise<boolean>;
+  /** cinatra#5649 — the reviews of exactly these revisions in one organization, in any of its runs
+   *  (listReviewsOfRevisionsInOrg). `executor`: as for listReviews. */
+  listReviewsOfRevisions(
+    input: { orgId: string; targets: ReadonlyArray<{ artifactId: string; representationRevisionId: string }> },
+    executor?: unknown,
+  ): Promise<Array<{
+    artifactId: string; representationRevisionId: string;
+    reviews: Array<{ status: string; disposition: string | null; fingerprint: string | null; resolvedBy: string | null }>;
+  }>>;
+  /** cinatra#5649 — may the person `userId` read every one of these artifacts in the run's organization? Read as that
+   *  person in that organization (the run-row actor builder with the person as its runner) through the canonical
+   *  artifact read; false for any artifact that is missing, deleted, of another type or not readable. */
+  releaserMayReadArtifacts(input: { orgId: string; runId: string; userId: string; artifactIds: readonly string[] }): Promise<boolean>;
 };
+
+/**
+ * cinatra#5649 — may the person `userId` read every one of these artifacts in the run's organization? The actor is the
+ * one the run-row builder makes for a runner in that organization (its org role, teams and project grants, read live),
+ * here with the releasing person as the runner; each artifact goes through the canonical read (the row with the actor's
+ * ownership filter, the artifact type, `object.read`). Both modules are loaded at call time, so neither joins the boot
+ * graph. No id, an empty list, or any artifact that is not readable answers false.
+ */
+export async function releaserMayReadArtifacts(input: {
+  orgId: string; runId: string; userId: string; artifactIds: readonly string[];
+}): Promise<boolean> {
+  const { orgId, runId, userId } = input;
+  const ids = [...new Set(input.artifactIds)];
+  if (!orgId || !runId || !userId || ids.length === 0 || ids.some((id) => typeof id !== "string" || id.length === 0)) return false;
+  const [{ buildActorContextFromRun }, { readArtifactRowForActor }] = await Promise.all([
+    import("@/lib/authz/build-actor-context-from-run"),
+    import("@/lib/artifacts/artifact-read"),
+  ]);
+  const actor = await buildActorContextFromRun({ id: runId, runBy: userId, orgId });
+  return ids.every((artifactId) => readArtifactRowForActor({ artifactId, orgId, actor }) !== null);
+}
 
 /** Boot-time binding (idempotent, last write wins). Binds the run executor's
  * gate seam to the live #2009 store. Call once, early in boot, before any run
@@ -142,6 +180,14 @@ export function bindArtifactReviewGateSeam(): void {
       return executor === undefined
         ? hasPendingProducedEventForAttempt(input)
         : hasPendingProducedEventForAttempt(input, executor as GateStoreExecutor);
+    },
+    async listReviewsOfRevisions(input, executor) {
+      return executor === undefined
+        ? listReviewsOfRevisionsInOrg(input)
+        : listReviewsOfRevisionsInOrg(input, executor as GateStoreExecutor);
+    },
+    async releaserMayReadArtifacts(input) {
+      return releaserMayReadArtifacts(input);
     },
   };
   (

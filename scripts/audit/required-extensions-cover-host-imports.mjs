@@ -94,6 +94,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
+import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
 import { compareFloorWithBase, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 import { discoverExtensionNames } from "./core-extension-import-ban.mjs";
 import { GENERATED_MANIFEST_FILES } from "../extensions/generated-manifest-files.mjs";
@@ -170,6 +171,8 @@ const PKG_IMPORT_RE = /(?:from|import|require)\s*\(?\s*["'](@[a-z0-9-]+\/[a-z0-9
 const FULL_SPEC_IMPORT_RE = /(?:from|import|require)\s*\(?\s*["'](@[a-z0-9-]+\/[a-z0-9-]+(?:\/[^"']*)?)["']/g;
 
 function isTestPath(rel) {
+  const entry = appEntryReading(rel);
+  if (entry) return entry === "left-out";
   return (
     /\.(test|spec)\.m?[tj]sx?$/.test(rel) ||
     /(^|\/)__tests__(\/|$)/.test(rel) ||
@@ -178,14 +181,17 @@ function isTestPath(rel) {
   );
 }
 
-function walk(dir, acc) {
+// `rel` is the repo-relative path of `dir`; the shared folder rule decides under src/app (cinatra#5363).
+function walk(dir, acc, rel, entriesOnly = false) {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
+    const relPath = `${rel}/${entry}`;
     const st = statSync(full);
     if (st.isDirectory()) {
-      if (entry === "node_modules" || entry === ".next" || entry === "dist" || entry === "vendor") continue;
-      walk(full, acc);
-    } else if (/\.(ts|tsx|mts|js|mjs|jsx)$/.test(entry)) {
+      const how = appDirWalk(relPath, entry === "node_modules" || entry === ".next" || entry === "dist" || entry === "vendor");
+      if (how === "skip") continue;
+      walk(full, acc, relPath, entriesOnly || how === "entries-only");
+    } else if (/\.(ts|tsx|mts|js|mjs|jsx)$/.test(entry) && (!entriesOnly || appEntryReading(relPath) === "read")) {
       acc.push(full);
     }
   }
@@ -210,7 +216,7 @@ export function scanHostImportedExtensions(
   for (const root of roots) {
     const abs = join(repoRoot, root);
     if (!existsSync(abs)) continue;
-    for (const file of walk(abs, [])) {
+    for (const file of walk(abs, [], root)) {
       const rel = relative(repoRoot, file).split("\\").join("/");
       if (isTestPath(rel)) continue;
       if (excludeGenerated && rel.startsWith(GENERATED_TREE_PREFIX)) continue;

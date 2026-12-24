@@ -18,7 +18,18 @@ import "server-only";
 
 import { lookupPrimitiveClassification, type EnforcementStatus, type PrimitiveClassification } from "./inventory-augment";
 import { lookupClassification } from "./registry";
-import { getEffectiveExtensionMcpTool } from "@/lib/extension-mcp-registry";
+import {
+  effectiveExtensionToolAccessClass,
+  extensionToolChatClass,
+  extensionToolRegistrationFor,
+  getEffectiveExtensionMcpTool,
+  type ExtensionToolTarget,
+} from "@/lib/extension-mcp-registry";
+import {
+  evaluateDelegatedChatAdmission,
+  type DelegatedChatAdmissionSnapshot,
+} from "@cinatra-ai/mcp-server/delegated-chat-admission";
+import type { PlannedPrimitive } from "@cinatra-ai/mcp-server/capability-plan";
 import { findCarveOut, type BoundaryPerimeter } from "./carve-out";
 import { logAuditEvent } from "./audit";
 import { can } from "./enforce";
@@ -158,9 +169,7 @@ export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "email_test_delivery_run_send",
   "permissions_members_invite",
   // Publishing: posts and packages.
-  "social_media_publish",
   "linkedin_post_publish",
-  "blog_post_publish_linkedin_publish",
   "agent_registry_publish",
   "agent_source_publish",
   "artifact_source_publish",
@@ -275,8 +284,30 @@ export type McpBoundaryRequest = {
    * guarded outward run action only.
    */
   outwardSubject?: Readonly<{ artifactId: string; representationRevisionId: string }> | "malformed" | null;
+  /**
+   * cinatra#3745: a flow step calls a tool whose registration declares
+   * `passthroughStep`, without a model. Set by the host's own invoker of that
+   * road only. A tool the host inventory does not classify is then judged as an
+   * extension's tool (`platform/execute`), so core names no such tool; a
+   * classified one keeps its own row.
+   */
+  declaredPassthroughStep?: boolean;
   /** cinatra#3745: the call's prepared arguments, read only for the subject fields. */
   toolArguments?: unknown;
+  /**
+   * cinatra#5365: where the call goes, as its planned entry resolved it (the
+   * dispatch target: kind, owner package, exact version), or null when the
+   * entry's identity failed. An extension tool's class is read off the
+   * registration of exactly this version; on the delegated-chat perimeter its
+   * admission is looked up for exactly this version. Absent: the default
+   * version's registration, and nothing is admitted on that perimeter.
+   */
+  dispatchTarget?: ExtensionToolTarget | null;
+  /**
+   * cinatra#5365: the one admission snapshot the delegated-chat request decides
+   * against. Read only on that perimeter; absent there, nothing is admitted.
+   */
+  delegatedChatAdmissionSnapshot?: DelegatedChatAdmissionSnapshot;
 };
 
 function statusShouldBlock(status: EnforcementStatus): boolean {
@@ -326,6 +357,10 @@ function synthActor(ctx: McpBoundaryRequest["ctx"], extraRoles?: string[]): Acto
  * refused.
  */
 export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBoundaryDecision> {
+  // cinatra#6459: a package job queued from an agent run runs later, on no run
+  // frame; its outward call is decided on the decision the job carries.
+  const jobRun = req.ctx?.runId ? undefined : packageJobAgentRun();
+  if (jobRun !== undefined) return decideJobCarriedDecision(req, jobRun);
   if (req.outwardOwner === undefined || NEVER_ADMITTED_ON_RUN_FRAME.has(req.primitiveName) ||
       !needsRecordedDecision(req.primitiveName, req.ctx, req.declaresOutward === true)) {
     return decideMcpBoundary(req, false);
@@ -361,13 +396,110 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
   }
 }
 
+type PackageJobAgentRun = Readonly<{ runId: string; orgId: string; publishDecisionId: string | null }>;
+
+/**
+ * cinatra#6459: the agent run the running package job was queued from, read
+ * from the package-job worker frame (`extension-job-dispatch.ts`) by its
+ * globalThis key, with no import edge; undefined when no package job runs or
+ * the job was not queued from a run.
+ */
+function packageJobAgentRun(): PackageJobAgentRun | undefined {
+  const frame = (globalThis as unknown as Record<symbol, { getStore(): unknown } | undefined>)[
+    Symbol.for("@cinatra-ai/host:package-job-worker-frame")
+  ]?.getStore() as { agentRun?: PackageJobAgentRun } | undefined;
+  return frame?.agentRun;
+}
+
+/**
+ * cinatra#6459 (maintainer decision of 2026-12-22): a call of a package job
+ * queued from an agent run. A call that is not outward keeps today's decision.
+ * An outward call is admitted only on the person's decision the
+ * job carries (`assertJobCarriedDecision`: of the run's visit when the job was
+ * queued, released, of the run's current attempt and organisation), and then
+ * takes the boundary's other rules. Without such a decision, and for a tool that
+ * a run never gets (`NEVER_ADMITTED_ON_RUN_FRAME`), it is refused with
+ * `outward_effect_requires_recorded_decision:<code>` and the refusal is audited
+ * with the run. The decision is not used up: the run's own calls keep it.
+ */
+async function decideJobCarriedDecision(req: McpBoundaryRequest, jobRun: PackageJobAgentRun): Promise<McpBoundaryDecision> {
+  const auditReq: McpBoundaryRequest = { ...req, ctx: { ...req.ctx, runId: jobRun.runId } };
+  // A call that the job's run would not need a decision for keeps today's decision.
+  if (!needsRecordedDecision(req.primitiveName, auditReq.ctx, req.declaresOutward === true)) {
+    return decideMcpBoundary(req, false);
+  }
+  const refuse = async (code: string): Promise<McpBoundaryDecision> => {
+    const reason = `${RECORDED_DECISION_REQUIRED_REASON}:${code}`;
+    await audit(auditReq, "agent_run", "denied", { mode: "enforced", boundary: "package_job", reason });
+    return { allowed: false, reason, shouldBlock: true };
+  };
+  if (NEVER_ADMITTED_ON_RUN_FRAME.has(req.primitiveName)) return refuse("job_tool_never_admitted");
+  if (!jobRun.publishDecisionId) return refuse("job_decision_missing");
+  const code = await (async (): Promise<string | null> => {
+    let host: typeof import("@/lib/extension-host-context");
+    try {
+      host = await import("@/lib/extension-host-context");
+    } catch {
+      return "action_admission_unavailable";
+    }
+    try {
+      await host.assertJobCarriedDecision(jobRun);
+      return null;
+    } catch (err) {
+      return host.runActionRefusalClassCode(err) ?? "action_admission_unavailable";
+    }
+  })();
+  if (code !== null) return refuse(code);
+  const decision = await decideMcpBoundary(req, false);
+  if (decision.allowed) {
+    await audit(auditReq, "agent_run", "allowed", {
+      mode: "enforced", boundary: "package_job", via: "job_carried_decision",
+      publishDecisionId: jobRun.publishDecisionId,
+    });
+  }
+  return decision;
+}
+
+/**
+ * cinatra#5365: on the delegated-chat perimeter, is the effective extension tool
+ * of `packageName` admitted to chat at exactly the version the call runs? The
+ * call names its target (owner package and version), the registration of that
+ * version gives the chat class (`extensionToolChatClass`, never looser than its
+ * markings, as the install wrote it), and the request's admission snapshot
+ * must hold the record for that tuple: the same evaluator, with the same rules,
+ * as the transport's registration filter. Anything missing (no target, another
+ * owner, no registration, no snapshot) is not admitted.
+ */
+function admittedToDelegatedChat(req: McpBoundaryRequest, packageName: string): boolean {
+  const target = req.dispatchTarget;
+  const snapshot = req.delegatedChatAdmissionSnapshot;
+  if (!target || target.kind === "host" || target.packageName !== packageName || !snapshot) return false;
+  // The transport's canonical-name rule: a name served unlike its normalized form is refused.
+  if (req.primitiveName !== req.primitiveName.toLowerCase()) return false;
+  const registration = extensionToolRegistrationFor(req.primitiveName, packageName, target);
+  if (!registration) return false;
+  const planned = {
+    name: req.primitiveName,
+    registeredName: req.primitiveName,
+    declarationMalformed: false,
+    // The class the install admitted: never looser than the markings (a tool
+    // not marked read-only that declares `read` or `discovery` is `dispatch`).
+    declaredClass: extensionToolChatClass(registration),
+    identityFailure: null,
+    ownerPackage: packageName,
+    resolvedVersion: target.version,
+  } as unknown as PlannedPrimitive;
+  return evaluateDelegatedChatAdmission(planned, snapshot).allowed;
+}
+
 async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boolean): Promise<McpBoundaryDecision> {
   let classification = lookupPrimitiveClassification(req.primitiveName);
 
   // Extension-registered MCP tools (register(ctx) → ctx.mcp.registerTool) are not
   // in the host's static PRIMITIVE_CLASSIFICATIONS inventory. When the host has NO
   // classification AND the name is an EFFECTIVELY-registered extension tool,
-  // synthesize an ENFORCED `platform/execute` classification so the coarse
+  // synthesize an ENFORCED `platform/<class>` classification, the class read off
+  // the registration (cinatra#5365, below; `execute` unless marked read-only), so the coarse
   // deny-by-default boundary applies (platform_admin allowed; an unauthenticated /
   // org-less caller is blocked; an authenticated org member is allowed through with
   // the fine-grained permission audited-but-deferred to the extension's own
@@ -378,15 +510,25 @@ async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boole
   // the server build actually replayed, EXCLUDING names skipped due to a
   // static/reserved host collision), so an extension cannot unlock a host tool
   // (e.g. an unclassified built-in like `system_screen_lookup`) by registering its
-  // name. Host classifications always win (the static lookup above); NEVER
-  // synthesized on the delegated-chat perimeter (extension tools aren't on that
-  // allowlist).
+  // name. Host classifications always win (the static lookup above). On the
+  // delegated-chat perimeter it is synthesized only for a tool admitted to chat
+  // at exactly the version the call runs (cinatra#5365, `admittedToDelegatedChat`).
   let extensionClassificationPackage: string | undefined;
-  if (!classification && !req.delegatedRestricted) {
+  if (!classification) {
     const effTool = getEffectiveExtensionMcpTool(req.primitiveName);
-    if (effTool) {
-      classification = { resourceType: "platform", action: "execute", status: "enforced" } satisfies PrimitiveClassification;
+    if (effTool && (!req.delegatedRestricted || admittedToDelegatedChat(req, effTool.packageName))) {
+      // cinatra#5365: the class comes from the markings and declared class of
+      // the registration the call runs (`effectiveExtensionToolAccessClass`):
+      // `read` for a read-only-marked tool, `execute` otherwise, a stricter
+      // declared class wins. A read or list class hard-enforces its permission below.
+      classification = {
+        resourceType: "platform",
+        action: effectiveExtensionToolAccessClass(req.primitiveName, effTool.packageName, req.dispatchTarget),
+        status: "enforced",
+      } satisfies PrimitiveClassification;
       extensionClassificationPackage = effTool.packageName;
+    } else if (!req.delegatedRestricted && req.declaredPassthroughStep === true) {
+      classification = { resourceType: "platform", action: "execute", status: "enforced" };
     }
   }
   // Owning-package provenance for extension-tool audit rows, threaded into the

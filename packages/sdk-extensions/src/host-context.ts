@@ -41,7 +41,7 @@ import type {
   KnownCapabilityId,
   ResolvedCapabilityProvider,
 } from "./capability-contract-map";
-import type { DelegatedChatToolClass, ExtensionToolOutwardDeclaration } from "./mcp-connector-contract";
+import type { DelegatedChatToolClass, ExtensionToolAnnotations, ExtensionToolOutwardDeclaration } from "./mcp-connector-contract";
 
 /**
  * Opaque scoped DB handle. Least-privilege; most extensions never need it.
@@ -350,6 +350,15 @@ export type HostMcpToolRegistration = {
    * never remove it.
    */
   outward?: ExtensionToolOutwardDeclaration;
+  /**
+   * The five tool markings of the MCP standard (revision 2026-07-28):
+   * `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint` and
+   * `openWorldHint` (ABI 2.14.0, cinatra#6423): the same type and meaning as
+   * `ExtensionMcpToolConfig.annotations`. The host passes them to `tools/list`
+   * unchanged. Declare all five on every tool; core's border check fails a new
+   * tool without them.
+   */
+  annotations?: ExtensionToolAnnotations;
 };
 
 /** MCP tool registration + self-client + external-server registry. */
@@ -526,7 +535,26 @@ export type HostCapabilitiesPort = {
     capability: Id,
   ): ResolvedCapabilityProvider<Id>[];
   resolveProviders(capability: string): { packageName: string; impl: unknown }[];
+  /**
+   * The provider the host chooses for a capability: the provider configured
+   * for it on this instance when that provider is registered, else the only
+   * registered provider. The answer names the provider by the package name it
+   * registered under (the `packageName` of a `resolveProviders` entry); it
+   * carries nothing else about the instance. Several registered providers and
+   * no valid configured choice is `ambiguous`; none registered is `none`. It
+   * does not throw for these cases. Capability ids are opaque to the host.
+   *
+   * ADDITIVE, OPTIONAL port method (ABI 2.6.0): a host without it is an older
+   * host; a caller feature-detects it.
+   */
+  resolveChosenProvider?(capability: string): HostChosenCapabilityProvider;
 };
+
+/** The answer of `capabilities.resolveChosenProvider`. */
+export type HostChosenCapabilityProvider =
+  | { kind: "chosen"; providerId: string }
+  | { kind: "none" }
+  | { kind: "ambiguous" };
 
 /**
  * A usage/cost telemetry event a connector emits through `ctx.telemetry`. This

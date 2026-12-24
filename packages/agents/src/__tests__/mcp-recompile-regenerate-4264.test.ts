@@ -360,6 +360,8 @@ describe("cinatra#4264 A1b review 1 — agent_source_compile works on one snapsh
     const before = await fs.readFile(oasPath, "utf-8");
     const result = await runCompile();
     expect(result.error).toMatch(/package\.json/);
+    // cinatra#4920: the message names the definition file, cinatra/oas.json.
+    expect(result.error).toMatch(/^cinatra\/oas\.json could not be compiled: the package\.json beside /);
     expect(mockReadTemplate).not.toHaveBeenCalled();
     expect(mockCompile).not.toHaveBeenCalled();
     expect(mockSync).not.toHaveBeenCalled();
@@ -530,7 +532,7 @@ describe("cinatra#4264 A1b: the atomic source write goes through the same-direct
     const before = await fs.readFile(oasPath, "utf-8");
     replaceFailure.error = Object.assign(new Error("EIO: i/o error, rename"), { code: "EIO" });
     const result = await runCompile();
-    expect(result.error).toMatch(/^Failed to write updated agent\.json: EIO/);
+    expect(result.error).toMatch(/^Failed to write updated cinatra\/oas\.json: EIO/);
     expect(replaceCalls).toHaveLength(1);
     expect(await fs.readFile(oasPath, "utf-8")).toBe(before);
     expect((await fs.readdir(path.dirname(oasPath))).sort()).toEqual(["oas.json"]);

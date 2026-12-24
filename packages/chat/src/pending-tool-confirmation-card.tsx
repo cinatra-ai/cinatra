@@ -294,7 +294,7 @@ export function PendingToolConfirmationCards({
             key={row.id}
             className={cn(
               "w-full rounded-control border px-4 py-3 shadow-sm",
-              pending ? "border-amber-500/40 bg-surface-muted/70" : "border-border bg-surface-muted/40",
+              pending ? "border-warning/40 bg-surface-muted/70" : "border-border bg-surface-muted/40",
             )}
           >
             <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">

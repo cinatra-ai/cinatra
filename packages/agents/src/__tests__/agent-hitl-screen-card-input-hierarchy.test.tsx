@@ -48,6 +48,11 @@ import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 import type { LifecycleCardHost } from "@cinatra-ai/agent-ui-protocol/renderable-views";
+import * as protocol from "@cinatra-ai/agent-ui-protocol";
+
+// The pause's own road for a drawing hint (cinatra#5951); read off the module so
+// the file loads where the export does not exist yet.
+const GATE_DRAWING_HINT = (protocol as Record<string, unknown>).GATE_DRAWING_HINT as string;
 
 const screenStateMock = vi.fn();
 vi.mock("../agent-hitl-screen-actions", () => ({
@@ -85,12 +90,28 @@ const ASKING = {
   screenRef: "hitl-screen-ref-2930",
   gate: {
     reviewTaskId: "task-2930",
-    xRenderer: "cinatra.schema-field:output",
+    xRenderer: "@cinatra-test/output-agent:review",
     inputSchema: { type: "object", properties: { idea: { type: "string" } } },
     currentValues: {},
     fieldName: undefined,
   },
 };
+
+/**
+ * The mid-run gate's DECLARATION (cinatra#5444): its binding declares an A2UI
+ * mid-run translator, which is what makes it an output step. The id carries no
+ * `:output` suffix on purpose; the suffix no longer decides. Registered after
+ * every registry clear, beside the entry that draws the gate.
+ */
+function declareAskingOutputStep(): void {
+  fieldRendererRegistry.register({
+    id: ASKING.gate.xRenderer,
+    priority: 0,
+    condition: () => false,
+    renderer: () => null,
+    a2uiTranslator: "drafts-output",
+  });
+}
 
 /** A SETUP-LOOP gate on the shipped fallback — the exact pairing the graded
  *  pictures caught: the `idea` field, drawn by the component this slice does not
@@ -120,6 +141,7 @@ const PRIMARY_HOSTS: LifecycleCardHost[] = ["run_card", "page_gate_region"];
  */
 function registerFieldFixture(): void {
   fieldRendererRegistry.clear();
+  declareAskingOutputStep();
   fieldRendererRegistry.register({
     id: "@cinatra-ai/test:boxed-field",
     priority: 90,
@@ -249,13 +271,14 @@ describe("§I — inside a conversation the card's fields are subordinate", () =
 // ---------------------------------------------------------------------------
 
 describe("§I — with no chat box to be subordinate to, the field takes the primary treatment", () => {
-  it.each(PRIMARY_HOSTS)("%s: the region says primary and keeps its box, ground and inset", async (host) => {
+  it.each(PRIMARY_HOSTS)("%s: the region says primary and draws no second outer box (§V.1)", async (host) => {
     const region = await fieldsRegionOn(host);
     expect(region.getAttribute("data-field-presentation")).toBe("primary");
     const classes = classesOf(region);
-    expect(classes, "its own box").toContain("soft-panel");
-    expect(classes, "its own radius").toContain("rounded-panel");
-    expect(classes, "the ground").toContain("bg-surface-muted");
+    expect(classes, "no box of its own").not.toContain("soft-panel");
+    expect(classes, "no radius of its own").not.toContain("rounded-panel");
+    expect(classes, "no ground of its own").not.toContain("bg-surface-muted");
+    expect(classes, "no inset of its own").not.toContain("p-4");
     expect(classes, "the subordinate scope must NOT reach a page host").not.toContain(
       "lifecycle-fields-subordinate",
     );
@@ -370,6 +393,7 @@ describe("§I — the subordinate scope declares the drawing's own treatment", (
 describe("§I — the shipped fallback renderer, drawn inside the region", () => {
   function registerShippedFallback(): void {
     fieldRendererRegistry.clear();
+    declareAskingOutputStep();
     fieldRendererRegistry.register({
       id: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
       priority: 1,
@@ -505,6 +529,7 @@ describe("§I — the mid-run gate keeps the shape it already had, on every host
    *  have noticed. */
   function registerMidRunWithItsOwnControl(): void {
     fieldRendererRegistry.clear();
+    declareAskingOutputStep();
     fieldRendererRegistry.register({
       id: "@cinatra-ai/test:mid-run-with-control",
       priority: 90,
@@ -522,6 +547,7 @@ describe("§I — the mid-run gate keeps the shape it already had, on every host
     });
   }
 
+  // red-first-expect: the mid-run renderer is not told to hide its submit: expected 'true' to be 'false'
   it.each([...SUBORDINATE_HOSTS, ...PRIMARY_HOSTS])(
     "%s: the renderer keeps its own control and the card keeps its own Continue",
     async (host) => {
@@ -563,6 +589,7 @@ describe("§I — the setup takeover only happens where the card can answer", ()
    *  already handed to it before asking again. */
   function registerKeystrokeRenderer(): void {
     fieldRendererRegistry.clear();
+    declareAskingOutputStep();
     fieldRendererRegistry.register({
       id: "@cinatra-ai/test:keystroke",
       priority: 90,
@@ -644,6 +671,7 @@ describe("§I — the setup takeover only happens where the card can answer", ()
     // Nothing to hand the card an answer through, so nothing is taken away and
     // no control is drawn that could not deliver one.
     fieldRendererRegistry.clear();
+    declareAskingOutputStep();
     screenStateMock.mockImplementation(async () => SHIPPED_GATE);
     const region = await fieldsRegionOn("chat_thread");
     expect(region.getAttribute("data-send-affordance"), "no takeover").toBeNull();
@@ -658,12 +686,19 @@ describe("§I — the setup takeover only happens where the card can answer", ()
     // handed neither `onChange` nor a flush — so the card has no way to answer
     // and does not pretend to. A renderer IS registered and would otherwise
     // resolve, so this can only pass through the short-circuit.
+    // A step during the run whose own message carries the hint, as the host
+    // hands it on (cinatra#5951): the message in the values, the hint on its
+    // own road in the schema. A setup question has no hint (below).
     registerKeystrokeRenderer();
+    const hint = { type: "text", text: "Look at this" };
     screenStateMock.mockImplementation(async () => ({
       ...SHIPPED_GATE,
       gate: {
         ...SHIPPED_GATE.gate,
-        currentValues: { presentation: { type: "text", text: "Look at this" } },
+        reviewTaskId: "wayflow-task-2930",
+        fieldName: undefined,
+        inputSchema: { ...SHIPPED_GATE.gate.inputSchema, [GATE_DRAWING_HINT]: hint },
+        currentValues: { presentation: hint },
       },
     }));
     const region = await fieldsRegionOn("chat_thread");
@@ -676,8 +711,57 @@ describe("§I — the setup takeover only happens where the card can answer", ()
     expect(card.querySelectorAll(CONTINUE)).toHaveLength(0);
   });
 
+  // cinatra#5951: a question about one of the outer agent's inputs, asked after
+  // an answered run input named like the hint (an object with a text `type`),
+  // draws its field and is answered. The run's inputs are its current values:
+  // data, not an instruction.
+  it("a setup question after an answered run input named like the hint draws its field and is answered", async () => {
+    registerKeystrokeRenderer();
+    screenStateMock.mockImplementation(async () => ({
+      ...SHIPPED_GATE,
+      gate: {
+        ...SHIPPED_GATE.gate,
+        currentValues: { presentation: { type: "text", text: "A run input" } },
+      },
+    }));
+    const mounted = mountOn("chat_thread");
+    await settle();
+    const card = mounted.container.querySelector<HTMLElement>(
+      '[data-lifecycle-card="agent_hitl_screen"]',
+    )!;
+    expect(card.querySelector('[data-testid="keystroke-field"]'), "the question's own field").not.toBeNull();
+    await act(async () => {
+      fireEvent.change(card.querySelector('[data-testid="keystroke-field"]')!, {
+        target: { value: "an answer" },
+      });
+    });
+    await act(async () => {
+      fireEvent.click(card.querySelector<HTMLButtonElement>(CONTINUE)!);
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(approveReviewTask).toHaveBeenCalledWith("setup-run-2930", { idea: "an answer" }, "idea");
+  });
+
+  it("a step during the run whose values hold a run input named like the hint draws its own screen", async () => {
+    registerKeystrokeRenderer();
+    screenStateMock.mockImplementation(async () => ({
+      ...SHIPPED_GATE,
+      gate: {
+        ...SHIPPED_GATE.gate,
+        reviewTaskId: "wayflow-task-5951",
+        fieldName: undefined,
+        // A pause the current host wrote: the key is there, null (no hint).
+        inputSchema: { ...SHIPPED_GATE.gate.inputSchema, [GATE_DRAWING_HINT]: null },
+        currentValues: { presentation: { type: "text", text: "A run input" } },
+      },
+    }));
+    const region = await fieldsRegionOn("chat_thread");
+    expect(region.querySelector('[data-testid="keystroke-field"]'), "the step's own renderer").not.toBeNull();
+  });
+
   it("an OBJECT-typed setup field travels under its own field name, unchanged", async () => {
     fieldRendererRegistry.clear();
+    declareAskingOutputStep();
     fieldRendererRegistry.register({
       id: "@cinatra-ai/test:object-field",
       priority: 90,

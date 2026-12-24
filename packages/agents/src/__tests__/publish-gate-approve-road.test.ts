@@ -18,6 +18,8 @@ const storeMock = vi.hoisted(() => ({
   readAgentRunByTaskId: vi.fn(),
   readAgentTemplateById: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
+  // cinatra#5290: the choice check reads the steps bound to the run; none here.
+  readRunPauseSteps: vi.fn(async () => null),
   writeHitlPrompt: vi.fn(async () => undefined),
   transitionRunStatus: vi.fn(),
 }));
@@ -85,7 +87,7 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
   resolveLatestWayflowGateTaskId: vi.fn(async () => null),
 }));
 const handleWayflowTaskState = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock("../execution", () => ({ handleWayflowTaskState }));
+vi.mock("../execution", () => ({ handleWayflowTaskState, handleResumedLegTaskState: handleWayflowTaskState }));
 
 import { approveReviewTaskInternal } from "../review-task-actions";
 

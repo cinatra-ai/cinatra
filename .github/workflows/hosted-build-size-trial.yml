@@ -595,7 +595,7 @@ jobs:
           TRIAL_JOB_STATUS: ${{ job.status }}
         run: node scripts/ci/hosted-build-size-trial.mjs finish
 
-  # Source job SHA256: fbb7895e8c735441aefc5179ac014009108e7befacd5d570c2ca562cff0e798f
+  # Source job SHA256: 618c3367c24af265606efa52676dd44852b7063da54e5e11110e24090d67eeef
   dashboard:
     name: trial / dashboard / ${{ inputs.cohort }}
     if: ${{ github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && inputs.workload == 'dashboard' && (inputs.cohort == 'standard' || inputs.cohort == 'large') }}
@@ -620,6 +620,9 @@ jobs:
       # stub path needs no Postgres/Redis, so they don't spin up.
       postgres:
         image: postgres:18
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_USER: postgres
@@ -637,6 +640,9 @@ jobs:
           --health-retries 10
       redis:
         image: redis:8
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
         ports:
           # Container port only: the runner publishes it on a RANDOM free
           # host port, read back from `job.services.redis.ports` in this
@@ -779,6 +785,11 @@ jobs:
             echo "::warning::CI build swap setup failed — proceeding without extra swap (today's behavior)"
           fi
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       - name: Build app (production)
         id: trial_build
         # Run the smoke against a production build, NOT `pnpm dev`. Turbopack dev
@@ -836,6 +847,12 @@ jobs:
           bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
 
           kill "$SAMPLER_PID" 2>/dev/null || true
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
       - name: Boot the app and run the dashboard live-verify smoke (memory sampled)
         id: e2e
@@ -961,7 +978,7 @@ jobs:
           TRIAL_JOB_STATUS: ${{ job.status }}
         run: node scripts/ci/hosted-build-size-trial.mjs finish
 
-  # Source job SHA256: 82b67d8b3bb92936dd87daceb30be74c063466d5a4651a7e095dea4897fb158a
+  # Source job SHA256: aedb389d9e18ad336a70a10a0c26d8577d4fbd9736d18db20b754aa651cafdd0
   image:
     name: trial / image / ${{ inputs.cohort }}
     if: ${{ github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && inputs.workload == 'image' && (inputs.cohort == 'standard' || inputs.cohort == 'large') }}
@@ -1100,6 +1117,11 @@ jobs:
           fi
           exit 0
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       - name: Login to Docker Hub (pulls)
         if: ${{ env.DOCKERHUB_AUTH_AVAILABLE == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -1155,6 +1177,12 @@ jobs:
           build-args: |
             CI=true
             CINATRA_BUILD_CPUS=1
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
       # Boot the image WITHOUT private extensions cloned (the checkout above
       # has no extensions/ tree at all): fresh Postgres + Redis on an isolated

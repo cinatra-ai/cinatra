@@ -205,14 +205,22 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
   });
 
   it("cinatra#4245: an importer allowlisted for a pause claim writer really imports it", () => {
-    // The same ratchet for the five writers of run-pause-claim.ts: the release and
+    // The same ratchet for the seven writers of run-pause-claim.ts (cinatra#5983 adds
+    // the keeper of a send's alive time, imported by Publish, the ordinary approve and the resume tool,
+    // and the dead-sender sweep's take-over, imported by the sweep alone): the release and
     // the settle moved into run-resume-under-claim.ts, so a road that no longer
     // imports one of them must not stay allowed to (a direct import there would
     // pass the import ban unseen). Only the import specifiers from the claim module
     // count, never a mention in prose.
     const CLAIM_MODULE = "packages/agents/src/run-pause-claim.ts";
     const rows = ORG_WRITE_REGISTRY.filter((r) => r.module === CLAIM_MODULE);
-    expect(rows.map((r) => r.exportName).sort()).toEqual(["claimPause", "fencePauseInPlace", "markPauseChangesRequestedInTx", "releasePauseClaim", "settlePauseSend"]);
+    expect(rows.map((r) => r.exportName).sort()).toEqual(["claimPause", "fencePauseInPlace", "keepSenderAlive", "markPauseChangesRequestedInTx", "releasePauseClaim", "settlePauseSend", "takeOverDeadSend"]);
+    expect(rows.find((r) => r.exportName === "keepSenderAlive")?.allowedImporters).toEqual([
+      "packages/agents/src/publish-decision-actions.ts",
+      "packages/agents/src/review-task-actions.ts",
+      "packages/agents/src/run-resume-under-claim.ts",
+    ]);
+    expect(rows.find((r) => r.exportName === "takeOverDeadSend")?.allowedImporters).toEqual(["packages/agents/src/run-dead-sender-sweep.ts"]);
     for (const r of rows) {
       for (const f of r.allowedImporters ?? []) {
         const imported = new Set<string>();
@@ -339,6 +347,12 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       "claimPause", "fencePauseInPlace", "releasePauseClaim", "settlePauseSend",
       // the change request's end mark (cinatra#4245 D1), banned to its one caller
       "markPauseChangesRequestedInTx",
+      // the first leg's end record (cinatra#5961), banned to its one caller, the worker's first dispatch
+      "recordExecutionLegEnded",
+      // the keeper of a send's alive time (cinatra#5983), banned to the publish card's Allow, the ordinary approve and the resume tool
+      "keepSenderAlive",
+      // the dead-sender sweep's take-over of a dead send (cinatra#5983), banned to the sweep
+      "takeOverDeadSend",
     ]) {
       expect(banned.has(w), `${w} must be import-banned`).toBe(true);
     }
@@ -360,8 +374,13 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     // cinatra#4245 A2 added 4 (the pause claim writers claimPause,
     // fencePauseInPlace, releasePauseClaim and settlePauseSend, enumerated
     // above); cinatra#4245 D1 added 1 (the change request's end mark
-    // markPauseChangesRequestedInTx). 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 = 45.
-    expect(banned.size).toBe(45);
+    // markPauseChangesRequestedInTx); cinatra#5961 added 1 (the first leg's end
+    // record recordExecutionLegEnded); cinatra#5983 added 1 (keepSenderAlive,
+    // the keeper of a send's alive time, banned to the publish card's Allow);
+    // cinatra#5983 added 1 more (takeOverDeadSend, the dead-sender sweep's
+    // take-over of a dead send, banned to the sweep).
+    // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 + 1 = 48.
+    expect(banned.size).toBe(48);
   });
 });
 

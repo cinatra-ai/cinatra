@@ -108,7 +108,7 @@ vi.mock("@cinatra-ai/agents/auth-policy", () => ({
   }),
 }));
 
-import { libraryListSchema, createSkillsPrimitiveHandlers } from "./handlers";
+import { libraryListSchema, createSkillsPrimitiveHandlers, recommendForTaskSchema } from "./handlers";
 
 describe("libraryListSchema — agent-level regression", () => {
   it("accepts level: 'agent'", () => {
@@ -389,5 +389,16 @@ describe("skills_personal_skill_create_or_update — owner userId forwarding (#1
       userId?: string;
     };
     expect(arg.userId).toBeUndefined();
+  });
+});
+
+// cinatra#5375: the recommendation tool's description of the target artifact
+// kind gives no example kind of an extension; the scorer reads the field as
+// free text, and the description says so.
+describe("skills_recommend_for_task targetArtifactKind description", () => {
+  it("names no example artifact kind", () => {
+    const description = recommendForTaskSchema.shape.targetArtifactKind.description ?? "";
+    expect(description).not.toMatch(/\b[a-z][\w-]*:[a-z][\w-]*\b/i);
+    expect(description).toContain("free text");
   });
 });

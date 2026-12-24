@@ -392,29 +392,6 @@ export function lifecycleInterceptionsSchemaQueries(schemaName: string): QueryIn
     },
 
     // -----------------------------------------------------------------------
-    // DECIDED SCHEMA — CMS snapshot-as-target + apply binding (S5).
-    // -----------------------------------------------------------------------
-    {
-      text: `CREATE TABLE IF NOT EXISTS "${q}"."cms_snapshot_targets" (
-  id                     text PRIMARY KEY,
-  artifact_id            text NOT NULL,
-  snapshot_revision_id   text NOT NULL,
-  scope_manifest         jsonb NOT NULL DEFAULT '{"paths":[]}'::jsonb,
-  connector_instance     text NOT NULL,
-  resource_type          text NOT NULL,
-  resource_id            text,
-  base_remote_revision_ref text,
-  operation_id           text NOT NULL,
-  created_at             timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT cms_snapshot_targets_operation_uniq UNIQUE (operation_id)
-)`,
-    },
-    {
-      text: `CREATE INDEX IF NOT EXISTS cms_snapshot_targets_artifact_idx
-  ON "${q}"."cms_snapshot_targets" (artifact_id)`,
-    },
-
-    // -----------------------------------------------------------------------
     // DECIDED SCHEMA — gate-bound suggestion snapshots + decision ledger (S4).
     // -----------------------------------------------------------------------
     {
@@ -871,6 +848,10 @@ export function lifecycleRepairSchemaQueries(schemaName: string): QueryInput[] {
     { text: `ALTER TABLE "${q}"."lifecycle_repair" ADD COLUMN IF NOT EXISTS regenerate_node_id text` },
     { text: `ALTER TABLE "${q}"."lifecycle_repair" ADD COLUMN IF NOT EXISTS source_artifact_id text` },
     { text: `ALTER TABLE "${q}"."lifecycle_repair" ADD COLUMN IF NOT EXISTS source_representation_revision_id text` },
+    // cinatra#5961 (migration twin core__0143): the notice of a repair escalated
+    // because its run ended with nothing ('owed', 'sent' or 'none'). Nullable,
+    // no backfill. Its own NEW line.
+    { text: `ALTER TABLE "${q}"."lifecycle_repair" ADD COLUMN IF NOT EXISTS ended_notice text` },
     // The provenance reader walks a refiled successor back to its base.
     {
       text: `CREATE INDEX IF NOT EXISTS lifecycle_repair_successor_idx

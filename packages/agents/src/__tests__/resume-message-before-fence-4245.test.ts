@@ -34,6 +34,8 @@ const storeMock = vi.hoisted(() => ({
   readAgentRunByTaskId: vi.fn(),
   readAgentTemplateById: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
+  // cinatra#5290: the choice check reads the steps bound to the run; none here.
+  readRunPauseSteps: vi.fn(async () => null),
   writeHitlPrompt: vi.fn(async () => undefined),
   transitionRunStatus: vi.fn(),
 }));
@@ -96,7 +98,7 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
   resolveLatestWayflowGateTaskId: vi.fn(async () => null),
 }));
 const handleWayflowTaskState = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock("../execution", () => ({ handleWayflowTaskState }));
+vi.mock("../execution", () => ({ handleWayflowTaskState, handleResumedLegTaskState: handleWayflowTaskState }));
 
 import { approveReviewTaskInternal } from "../review-task-actions";
 import { resumeWayflowUnderPauseClaim } from "../run-resume-under-claim";
@@ -232,4 +234,33 @@ describe("cinatra#4245 — a failed prompt capture after the fence", () => {
     expect(pauseClaimFake.settlePauseSend).toHaveBeenCalledTimes(1);
     expect(pauseClaimFake.releasePauseClaim).not.toHaveBeenCalled();
   });
+});
+
+describe("cinatra#6074 — the two roads hand the handler the leg their fence started", () => {
+  // red-first-expect: to match object
+  it.each([["the resume tool", true], ["the resume tool", false], ["Continue", true], ["Continue", false]] as const)(
+    "%s, with what its claim read of the leg before it (ended: %s)",
+    async (road, previousLegEnded) => {
+      vi.mocked(claimModule.claimPause).mockResolvedValueOnce({
+        kind: "claimed", token: "tok-fake", generation: 1, expiresAt: new Date(0), previousLegEnded,
+      });
+      storeMock.transitionRunStatus.mockImplementation(async (...args: unknown[]) => {
+        row.status = args[2] as string;
+        (args[3] as { onLegStarted?: (leg: number) => void } | undefined)?.onLegStarted?.(4);
+      });
+      if (road === "Continue") await approveReviewTaskInternal("wayflow-gate-msg-4245", RUN.runBy);
+      else {
+        await resumeWayflowUnderPauseClaim({
+          run: { ...RUN, status: "pending_approval" } as never,
+          client: { sendTask } as never,
+          resumeText: "go on",
+          prompt: { agentId: "@cinatra-ai/blog-idea-generator", message: "go on", submittedValues: null },
+          authority: { orgId: RUN.orgId } as never,
+          readRun: async () => liveRun(),
+        });
+      }
+      expect(handleWayflowTaskState).toHaveBeenCalledTimes(1);
+      expect((handleWayflowTaskState.mock.calls[0] as unknown[])[0]).toMatchObject({ resumed: { leg: 4, previousLegEnded } });
+    },
+  );
 });

@@ -146,6 +146,18 @@ export function publishDecisionSchemaQueries(schemaName: string): { text: string
       // none. Operator-upgrade twin in migrations/core/core__0135.
       text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS calls_in_flight integer`,
     },
+    {
+      // release_basis (cinatra#5649): the rule of the review fence the release passed on ('own_review' or
+      // 'earlier_reviews'), written in the releasing UPDATE. NULLABLE, no default, no backfill: null = not released, or
+      // released by older code. Operator-upgrade twin in migrations/core/core__0138.
+      text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS release_basis text`,
+    },
+    {
+      // first_call_at (cinatra#5983): when the first publishing call under the released decision was started, stamped
+      // once by the call's claim and never cleared. It does not prove the action outside completed. NULLABLE, no
+      // default, no backfill: null = no call was ever started. Operator-upgrade twin in migrations/core/core__0141.
+      text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS first_call_at timestamptz`,
+    },
   ];
 }
 
