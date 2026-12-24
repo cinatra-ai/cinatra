@@ -36,6 +36,7 @@ import {
 } from "@/lib/lifecycle/lifecycle-produced-event";
 import { autoReviewTaskId } from "@/lib/lifecycle/lifecycle-orchestration";
 import { LIFECYCLE_REVIEW_ORCHESTRATION_ENV } from "@/lib/lifecycle/lifecycle-activation";
+import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 // The dispatch queues the repair run's job; no worker runs here, so nothing is queued.
@@ -43,6 +44,20 @@ vi.mock("@/lib/background-jobs", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   enqueueBackgroundJob: vi.fn(async () => undefined),
 }));
+
+// The real re-file door, with a step a test may put right before it: what another
+// writer does after the completer has read the reviewed artifact.
+const refileDoor = vi.hoisted(() => ({ before: null as (() => void) | null }));
+vi.mock("@/lib/artifacts/artifact-revision-append", async (orig) => {
+  const real = await orig<typeof import("@/lib/artifacts/artifact-revision-append")>();
+  return {
+    ...real,
+    refileRevisionOntoArtifact: (input: Parameters<typeof real.refileRevisionOntoArtifact>[0]) => {
+      refileDoor.before?.();
+      return real.refileRevisionOntoArtifact(input);
+    },
+  };
+});
 
 const TEST_SCHEMA = "cinatra_test_repair_run_finishes_5959";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -127,8 +142,8 @@ async function writeRunAnswer(
 async function reviseAsRun(
   runId: string,
   artifactId: string,
+  revisionId = `rev-${randomUUID()}`,
 ): Promise<{ artifactId: string; representationRevisionId: string }> {
-  const revisionId = `rev-${randomUUID()}`;
   const resourceId = `res-${randomUUID()}`;
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."resource" (id, org_id, kind, substance_key, mime, size_bytes, created_by, metadata)
@@ -595,20 +610,88 @@ describe.skipIf(!HAS_DB)("cinatra#6861 — which write of a repair run answers t
     const ctx = await driveToRunningRepairRun();
     const answer = await writeRunAnswer(ctx.repairRunId);
     await pool(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by_run_id)
+       SELECT id || '-' || n, org_id, artifact_id, resource_id, 1 + n, form, created_by_run_id
+         FROM "${q(TEST_SCHEMA)}"."representation", generate_series(1, 498) AS n WHERE artifact_id = $1`,
+      [answer.artifactId],
+    );
+    await pool(
       `INSERT INTO "${q(TEST_SCHEMA)}"."artifact_produced_outbox"
          (event_id, org_id, artifact_id, representation_revision_id, emitter, producer_run_id, origin_kind,
           destination_class, continuation_mode, status, created_at)
-       SELECT event_id || '-' || n, org_id, artifact_id, representation_revision_id || '-' || n, emitter, producer_run_id,
-              origin_kind, destination_class, continuation_mode, 'processed', created_at - interval '1 hour'
-         FROM "${q(TEST_SCHEMA)}"."artifact_produced_outbox", generate_series(1, 499) AS n
+       SELECT event_id || '-' || n, org_id, artifact_id, representation_revision_id || '-' || n, 'artifact_revision_append',
+              producer_run_id, origin_kind, destination_class, continuation_mode, 'processed', created_at
+         FROM "${q(TEST_SCHEMA)}"."artifact_produced_outbox", generate_series(1, 498) AS n
         WHERE artifact_id = $1`,
       [answer.artifactId],
     );
+    await reviseAsRun(ctx.repairRunId, answer.artifactId);
+    const written = await substancesOf(answer.artifactId);
+    expect(written).toHaveLength(500);
 
     await endRunAndComplete(ctx.repairRunId);
 
     expect((await answerRow(ctx.repairId)).status).toBe("repaired");
-    expect(await substancesOf(ctx.baseArtifactId)).toEqual(await substancesOf(answer.artifactId));
+    expect(await substancesOf(ctx.baseArtifactId)).toEqual([written[499]]);
+  });
+
+  it("an artifact that existed WITHOUT a revision and got its first one from this run is not this run's new artifact", async () => {
+    const ctx = await driveToRunningRepairRun();
+    const existing = `art-${randomUUID()}`;
+    await pool(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."objects" (id, type, data, org_id) VALUES ($1, $2, '{"artifactType":"file"}'::jsonb, $3)`,
+      [existing, CMS_SNAPSHOT_TYPE, ORG],
+    );
+    await reviseAsRun(ctx.repairRunId, existing);
+
+    await endRunAndComplete(ctx.repairRunId);
+
+    // red-first-expect: to deeply equal []
+    expect(await substancesOf(ctx.baseArtifactId)).toEqual([]);
+    expect(await answerRow(ctx.repairId)).toMatchObject({
+      status: "escalated",
+      change_summary: expect.stringMatching(NOT_TIED),
+      ended_notice: "owed",
+    });
+  });
+
+  it.each([
+    ["at the same time as", "0 seconds"],
+    ["a minute before", "1 minute"],
+  ])("the final revision's event, dated %s the draft's and with a smaller id: the final revision is filed", async (_, behind) => {
+    const ctx = await driveToRunningRepairRun();
+    const draft = await writeRunAnswer(ctx.repairRunId);
+    const draftEvent = producedEventId(draft.artifactId, draft.representationRevisionId);
+    let finalId = `rev-${randomUUID()}`;
+    while (producedEventId(draft.artifactId, finalId) >= draftEvent) finalId = `rev-${randomUUID()}`;
+    await reviseAsRun(ctx.repairRunId, draft.artifactId, finalId);
+    await pool(
+      `UPDATE "${q(TEST_SCHEMA)}"."artifact_produced_outbox"
+          SET created_at = date_trunc('second', now()) - CASE WHEN event_id = $2 THEN interval '0' ELSE $3::interval END
+        WHERE artifact_id = $1`,
+      [draft.artifactId, draftEvent, behind],
+    );
+
+    await endRunAndComplete(ctx.repairRunId);
+
+    // red-first-expect: to deeply equal
+    expect(await substancesOf(ctx.baseArtifactId)).toEqual([(await substancesOf(draft.artifactId))[1]]);
+    expect((await answerRow(ctx.repairId)).status).toBe("repaired");
+  });
+
+  it("a write whose revision cannot be read is no answer: the repair ends as not repaired", async () => {
+    const ctx = await driveToRunningRepairRun();
+    await writeRunAnswer(ctx.repairRunId);
+    await outboxStore.emitArtifactProduced(producedEvent({ producerRunId: ctx.repairRunId }), dbMod.db);
+
+    await endRunAndComplete(ctx.repairRunId);
+
+    // red-first-expect: to match object
+    expect(await answerRow(ctx.repairId)).toMatchObject({
+      status: "escalated",
+      change_summary: expect.stringMatching(NOT_TIED),
+    });
+    expect(await substancesOf(ctx.baseArtifactId)).toEqual([]);
   });
 
   // red-first-pin: a reviewed artifact that has a revision keeps it below the run's own write to it
@@ -668,6 +751,7 @@ describe.skipIf(!HAS_DB)("cinatra#6861 — an ended run whose answer can never b
 
   it("the run's write IS the reviewed revision: the repair ends with that reason and its notice is owed", async () => {
     const ctx = await driveToRunningRepairRun();
+    await seedReviewedRevision(ctx);
     await pool(
       `UPDATE "${q(TEST_SCHEMA)}"."artifact_produced_outbox"
           SET producer_run_id=$2, emitter='createSemanticArtifact' WHERE artifact_id=$1`,
@@ -693,6 +777,28 @@ describe.skipIf(!HAS_DB)("cinatra#6861 — an ended run whose answer can never b
 
     // red-first-expect: to be 'stale'
     expect((await answerRow(ctx.repairId)).status).toBe("stale");
+    expect(await substancesOf(ctx.baseArtifactId)).toEqual([]);
+  });
+
+  it("the reviewed artifact is deleted after the completer read it and before the re-file: the repair ends as stale, without a notice", async () => {
+    const ctx = await driveToRunningRepairRun();
+    await writeRunAnswer(ctx.repairRunId);
+    refileDoor.before = () => {
+      runPostgresQueriesSync({
+        connectionString: DB_URL,
+        queries: [
+          { text: `UPDATE "${q(TEST_SCHEMA)}"."objects" SET deleted_at=now() WHERE id=$1`, values: [ctx.baseArtifactId] },
+        ],
+      });
+    };
+    try {
+      await endRunAndComplete(ctx.repairRunId);
+    } finally {
+      refileDoor.before = null;
+    }
+
+    // red-first-expect: to match object
+    expect(await answerRow(ctx.repairId)).toMatchObject({ status: "stale", ended_notice: null });
     expect(await substancesOf(ctx.baseArtifactId)).toEqual([]);
   });
 });

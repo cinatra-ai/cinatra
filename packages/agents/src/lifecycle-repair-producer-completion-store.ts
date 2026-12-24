@@ -146,7 +146,12 @@ const materializationLedgerRef = appSchema.table("artifact_materializations", {
   verifiedStepId: text("verified_step_id"),
 });
 
-/** The revisions table, read only for which run wrote an artifact's first revision. */
+/** The emitter of the one writer that CREATES an artifact: it mints the id, inserts the row and its
+ * first revision and announces them in one transaction. Every other emitter writes onto a row that may
+ * have existed. */
+const CREATING_EMITTER = "createSemanticArtifact";
+
+/** The revisions table, read only for a revision's number and for the run that wrote it. */
 const representationRef = appSchema.table("representation", { id: text("id").primaryKey() });
 
 /** The reads a Regenerate segment run's claim needs (cinatra#4264 B1b). */
@@ -260,6 +265,27 @@ const ANSWER_NOT_TIED = "answer-not-tied";
 const MAX_CLAIM_ARTIFACTS = 500;
 
 /**
+ * What each refusal of the re-file means for the repair (cinatra#6861). The type
+ * makes the table complete: a new code of the writer does not compile until it
+ * is named here.
+ *   stale    the reviewed artifact is gone: the repair ends the way the store
+ *            ends one whose base is gone;
+ *   escalate the answer can never be a revision of it (`endOnUnfileableAnswer`);
+ *   retry    nothing lasting was found: the next pass reads everything again.
+ */
+const REFILE_REFUSAL_OUTCOME: Record<
+  SemanticArtifactRevisionAppendRefusal["code"],
+  "stale" | "escalate" | "retry"
+> = {
+  "artifact-absent": "stale",
+  "artifact-tombstoned": "stale",
+  "artifact-not-file-backed": "escalate",
+  "accepts-mismatch": "escalate",
+  "source-absent": "escalate",
+  "nothing-written": "retry",
+};
+
+/**
  * The production this repair run answered with, read from the produced-event
  * outbox, excluding the CMS-snapshot emitter this drain does not claim.
  *
@@ -268,14 +294,22 @@ const MAX_CLAIM_ARTIFACTS = 500;
  *   1. a write to the reviewed artifact itself is the answer, whatever else the
  *      run wrote and in whatever order;
  *   2. otherwise the one artifact among the run's writes that the reviewed
- *      artifact's type accepts is the answer, when this run made that artifact.
- *      The completer files it onto the reviewed one;
+ *      artifact's type accepts is the answer, when this run CREATED that
+ *      artifact. The completer files it onto the reviewed one;
  *   3. otherwise nothing is claimed (`ANSWER_NOT_TIED`): several artifacts could
- *      be the answer, none could, or the one there is existed before this run
- *      and is another work. Neither the outbox nor the revisions record that a
- *      new artifact replaces another, so there is nothing else to read.
+ *      be the answer, none could, or the one there is not shown to be this run's
+ *      own new artifact. Neither the outbox nor the revisions record that a new
+ *      artifact replaces another, so there is nothing else to read.
  *
- * Of ONE artifact the LATEST write counts, not the first: a producing step that
+ * CREATED is read from the creating writer's own event (`CREATING_EMITTER`). A
+ * first revision by this run does not show it: an artifact that existed without
+ * a revision gets its first one from whoever appends to it. `objects.run_id`
+ * does not either: that writer leaves it empty and later writes replace it.
+ *
+ * Of ONE artifact the LATEST write counts, by its REVISION NUMBER and never by
+ * the event's time or id: two events can carry one time, and an id is a hash. A
+ * write whose revision cannot be read has no place in that order and is never
+ * an answer. The latest counts, not the first: a producing step that
  * wrote it more than once has answered with what it ended on, and pinning an
  * intermediate write into the successor gate would ask a reviewer to decide on
  * a draft the producer had already moved past.
@@ -289,15 +323,25 @@ async function claimProduction(
     .select({
       artifactId: artifactProducedOutbox.artifactId,
       representationRevisionId: artifactProducedOutbox.representationRevisionId,
-      // The artifact's first revision was not written by this run. The outer
-      // column is named through its table: a bare column of a one-table select is
-      // rendered without it, and would read the subquery's own.
-      madeElsewhere: sql<boolean>`EXISTS (
-        SELECT 1 FROM ${representationRef} first_revision
-         WHERE first_revision.org_id = ${orgId}
-           AND first_revision.artifact_id = ${artifactProducedOutbox}.artifact_id
+      // The outer columns are named through their table: a bare column of a
+      // one-table select is rendered without it, and would read the subquery's own.
+      notCreatedHere: sql<boolean>`NOT EXISTS (
+        SELECT 1 FROM ${artifactProducedOutbox} creation
+          JOIN ${representationRef} first_revision
+            ON first_revision.id = creation.representation_revision_id
+           AND first_revision.org_id = creation.org_id
+           AND first_revision.artifact_id = creation.artifact_id
+         WHERE creation.org_id = ${orgId}
+           AND creation.producer_run_id = ${producerRunId}
+           AND creation.emitter = ${CREATING_EMITTER}
+           AND creation.artifact_id = ${artifactProducedOutbox}.artifact_id
            AND first_revision.revision = 1
-           AND first_revision.created_by_run_id IS DISTINCT FROM ${producerRunId})`,
+           AND first_revision.created_by_run_id = ${producerRunId})`,
+      revisionUnread: sql<boolean>`NOT EXISTS (
+        SELECT 1 FROM ${representationRef} own_revision
+         WHERE own_revision.id = ${artifactProducedOutbox}.representation_revision_id
+           AND own_revision.org_id = ${orgId}
+           AND own_revision.artifact_id = ${artifactProducedOutbox}.artifact_id)`,
     })
     .from(artifactProducedOutbox)
     .where(
@@ -310,16 +354,20 @@ async function claimProduction(
         eq(artifactProducedOutbox.orgId, orgId),
         eq(artifactProducedOutbox.producerRunId, producerRunId),
         ne(artifactProducedOutbox.emitter, CMS_SNAPSHOT_EMITTER),
-        // ONE ROW PER ARTIFACT, its latest write: however often the run wrote
-        // an artifact, it counts once.
-        sql`NOT EXISTS (
-          SELECT 1 FROM ${artifactProducedOutbox} later_write
-           WHERE later_write.org_id = ${orgId}
-             AND later_write.producer_run_id = ${producerRunId}
-             AND later_write.emitter <> ${CMS_SNAPSHOT_EMITTER}
-             AND later_write.artifact_id = ${artifactProducedOutbox}.artifact_id
-             AND (later_write.created_at, later_write.event_id)
-               > (${artifactProducedOutbox}.created_at, ${artifactProducedOutbox}.event_id))`,
+        // ONE ROW PER ARTIFACT, its write of the highest revision: however often
+        // the run wrote an artifact, it counts once. A write whose revision
+        // cannot be read stands first, so its artifact is never an answer.
+        sql`${artifactProducedOutbox.eventId} IN (
+          SELECT DISTINCT ON (written.artifact_id) written.event_id
+            FROM ${artifactProducedOutbox} written
+            LEFT JOIN ${representationRef} written_revision
+              ON written_revision.id = written.representation_revision_id
+             AND written_revision.org_id = written.org_id
+             AND written_revision.artifact_id = written.artifact_id
+           WHERE written.org_id = ${orgId}
+             AND written.producer_run_id = ${producerRunId}
+             AND written.emitter <> ${CMS_SNAPSHOT_EMITTER}
+           ORDER BY written.artifact_id, written_revision.revision DESC NULLS FIRST)`,
       ),
     )
     // The reviewed artifact first, so the bound never cuts it off.
@@ -333,8 +381,8 @@ async function claimProduction(
   });
 
   const own = rows.find((row) => row.artifactId === baseArtifactId);
-  if (own) return claimed(own);
-  if (rows.length > MAX_CLAIM_ARTIFACTS) return ANSWER_NOT_TIED;
+  if (own) return own.revisionUnread ? ANSWER_NOT_TIED : claimed(own);
+  if (rows.length > MAX_CLAIM_ARTIFACTS || rows.some((row) => row.revisionUnread)) return ANSWER_NOT_TIED;
 
   // A run's ONLY artifact is not asked for its type here: the re-file refuses a
   // type the reviewed artifact does not accept and names the refusal, and the
@@ -351,7 +399,7 @@ async function claimProduction(
           }),
         );
   const [only] = candidates;
-  return only && candidates.length === 1 && !only.madeElsewhere ? claimed(only) : ANSWER_NOT_TIED;
+  return only && candidates.length === 1 && !only.notCreatedHere ? claimed(only) : ANSWER_NOT_TIED;
 }
 
 /**
@@ -810,7 +858,7 @@ export async function completeDispatchedProducerRepairs(opts?: {
       // finishes.
       budget -= 1;
 
-      const currentBaseRevisionId = await resolveCurrentBaseRevisionId(
+      let currentBaseRevisionId = await resolveCurrentBaseRevisionId(
         repair.orgId,
         repair.baseArtifactId,
         repair.expectedBaseRevisionId,
@@ -860,13 +908,14 @@ export async function completeDispatchedProducerRepairs(opts?: {
       //
       // A run answer whose type the reviewed artifact does not accept is
       // refused by the door before anything is written, and the repair ends on it
-      // (`endOnUnfileableAnswer`). A reviewed artifact that is gone takes no
-      // re-file: the response below is refused `tombstoned-base` before its
-      // successor is read, which marks the repair stale.
+      // (`endOnUnfileableAnswer`). A reviewed artifact that is gone, now or by
+      // the time the re-file locks it, takes no re-file: the response below is
+      // refused `tombstoned-base` before its successor is read, which marks the
+      // repair stale. `REFILE_REFUSAL_OUTCOME` names every refusal.
       let successorTarget = production;
       let refiledOntoBase = false;
       if (production.artifactId !== repair.baseArtifactId && currentBaseRevisionId !== null) {
-        let refiled: ReturnType<typeof refileRevisionOntoArtifact>;
+        let refiled: ReturnType<typeof refileRevisionOntoArtifact> | null = null;
         try {
           refiled = refileRevisionOntoArtifact({
             orgId: repair.orgId,
@@ -879,18 +928,25 @@ export async function completeDispatchedProducerRepairs(opts?: {
           });
         } catch (err) {
           if (!(err instanceof SemanticArtifactRevisionAppendRefusal)) throw err;
-          await endOnUnfileableAnswer(err.code);
           console.error(
             `[lifecycle-repair-producer-completion-store] the answer of repair ${repair.id} was not ` +
               `re-filed onto artifact ${repair.baseArtifactId} (${err.code}): ${err.message}`,
           );
-          continue;
+          const outcome = REFILE_REFUSAL_OUTCOME[err.code];
+          if (outcome !== "stale") {
+            if (outcome === "escalate") await endOnUnfileableAnswer(err.code);
+            else summary.unresolved += 1;
+            continue;
+          }
+          currentBaseRevisionId = null;
         }
-        successorTarget = {
-          artifactId: refiled.artifactId,
-          representationRevisionId: refiled.representationRevisionId,
-        };
-        refiledOntoBase = true;
+        if (refiled) {
+          successorTarget = {
+            artifactId: refiled.artifactId,
+            representationRevisionId: refiled.representationRevisionId,
+          };
+          refiledOntoBase = true;
+        }
       }
 
       // The producing step carries no per-finding "which one did I fix"

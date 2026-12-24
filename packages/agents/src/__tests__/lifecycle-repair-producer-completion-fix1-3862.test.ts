@@ -235,6 +235,37 @@ describe("cinatra#3862 leg 1, review findings on the generic repair completer", 
     expect(ports.advanceArtifactPointerOntoRevision).not.toHaveBeenCalled();
   });
 
+  // Every refusal the re-file writer names, for a run that is over.
+  it.each([
+    ["artifact-absent", "stale"],
+    ["artifact-tombstoned", "stale"],
+    ["artifact-not-file-backed", "escalated"],
+    ["accepts-mismatch", "escalated"],
+    ["source-absent", "escalated"],
+    ["nothing-written", "retried"],
+  ])("(3) the re-file is refused `%s`: the repair is %s", async (code, outcome) => {
+    oneFinishedRepair();
+    fake.pointer = "rev-base";
+    ports.escalateRepairOfEndedRun.mockResolvedValue(true);
+    ports.submitRepairResponse.mockResolvedValue({ ok: false, code: "tombstoned-base", error: "gone" });
+    ports.refileRevisionOntoArtifact.mockImplementation(() => {
+      throw new FakeRefusal(code, "refused");
+    });
+
+    const { completeDispatchedProducerRepairs } = await import("../lifecycle-repair-producer-completion-store");
+    const summary = await completeDispatchedProducerRepairs();
+
+    // red-first-expect: to be called
+    // The store marks a repair stale when the response carries no live base revision.
+    expect(ports.submitRepairResponse).toHaveBeenCalledTimes(outcome === "stale" ? 1 : 0);
+    if (outcome === "stale") {
+      expect(ports.submitRepairResponse).toHaveBeenCalledWith(expect.objectContaining({ currentBaseRevisionId: null }));
+    }
+    expect(ports.escalateRepairOfEndedRun).toHaveBeenCalledTimes(outcome === "escalated" ? 1 : 0);
+    expect(summary).toMatchObject({ completed: 0, failed: 0, escalated: outcome === "escalated" ? 1 : 0 });
+    expect(ports.advanceArtifactPointerOntoRevision).not.toHaveBeenCalled();
+  });
+
   it("(4) a full window of repairs that cannot finish does not hide the completable repair behind it", async () => {
     // limit 1 => a window of 8; eight wedged repairs at the head, one finished behind them
     for (let i = 1; i <= 9; i += 1) {
