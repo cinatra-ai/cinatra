@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { expect, type FrameLocator, type Page } from "@playwright/test";
 
-import { readDevActorPassword } from "./global-setup";
+import { DEV_ACTOR_FILE, readDevActorPassword } from "./global-setup";
 import type { DevActor, UatSeed } from "./global-setup";
 import { allIslandsLoaded, pollIslandPaint } from "./island-paint";
 
@@ -168,12 +168,11 @@ export function readSeed(): UatSeed {
  * the CMS page is not a party to it.
  */
 export function readDevActor(): DevActor {
-  const file = path.join(__dirname, ".uat", "dev-actor.json");
   try {
-    return JSON.parse(readFileSync(file, "utf8")) as DevActor;
+    return JSON.parse(readFileSync(DEV_ACTOR_FILE, "utf8")) as DevActor;
   } catch (error) {
     throw new Error(
-      `[wp-drupal-uat] dev UAT actor not found at ${file} — the protocol-2 sign-in ` +
+      `[wp-drupal-uat] dev UAT actor not found at ${DEV_ACTOR_FILE} — the protocol-2 sign-in ` +
         `popup has no credentials to type. dev-auto-setup (ensureDevConnectActor) ` +
         `writes it on the dev-server boot; global-setup reads it too, so if this ` +
         `throws the setup did not run. Cause: ` +
