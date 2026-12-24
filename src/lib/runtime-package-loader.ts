@@ -46,7 +46,12 @@ import {
   type InstallTrustAnchor,
 } from "@/lib/extension-package-store";
 import { isContainedRealpath } from "@/lib/fs-safety";
-import { classifyExtensionTrust, untrustedActivationMode } from "@/lib/extension-trust";
+import {
+  classifyExtensionTrust,
+  untrustedActivationMode,
+  type ExtensionCodeOrigin,
+  type TrustVerdict,
+} from "@/lib/extension-trust";
 import { resolveSignatureVerdict } from "@/lib/extension-signature";
 import {
   trustedActivationHosts,
@@ -185,6 +190,47 @@ export async function importFileFromPackageDirRealpathBound(
   return import(/* webpackIgnore: true */ /* @vite-ignore */ pathToFileURL(realAbs).href);
 }
 
+/**
+ * The trust verdict on one installed record against its trusted anchor. The one
+ * place that turns an anchor into the classifier's input, so the activation pass
+ * and the update probe and teardown contexts (`extension-runtime-activate`)
+ * cannot reach two verdicts about the same install.
+ */
+export function classifyInstallAnchor(
+  packageName: string,
+  anchor: InstallTrustAnchor,
+  integrityVerified: boolean,
+): TrustVerdict {
+  // The additive signature factor. resolveSignatureVerdict returns
+  // true (verified against a trusted key), false (present-but-invalid, OR
+  // required-but-missing → REFUSE), or undefined (no signing configured →
+  // no-op, today's behavior). The signed payload binds packageName+version+
+  // the recorded tarball integrity.
+  const signatureVerified = resolveSignatureVerdict({
+    packageName,
+    version: anchor.version ?? "",
+    integrity: anchor.integrity,
+    signature: anchor.signature,
+    // cinatra#181: a closure package (recorded closureHash) re-verifies ONLY
+    // against a v2 signature binding that hash — never a v1/absent one.
+    closureHash: anchor.closureHash ?? null,
+  });
+  return classifyExtensionTrust({
+    packageName,
+    registryUrl: anchor.registryUrl,
+    integrityVerified,
+    persistedTrustDecision: anchor.trustDecision,
+    signatureVerified,
+    // The ORIGIN factor for a package the operator supplied: the anchor
+    // carries the road's own activation standing, exactly as the install
+    // pipeline passes it at install time, so boot and install cannot reach
+    // two different verdicts about the same row.
+    ...(anchor.operatorSuppliedOrigin ? { operatorSuppliedOrigin: true } : {}),
+    trustedActivationHosts: trustedActivationHosts(),
+    allowMarketplaceBootstrapTrust: allowMarketplaceBootstrapTrust(),
+  });
+}
+
 export async function loadRuntimePackageExtensions(
   storeRoot?: string,
   hostDeps: RuntimeLoaderHostDeps = {},
@@ -272,8 +318,8 @@ export async function loadRuntimePackageExtensions(
   // separate name-keyed set gated on the DEFAULT version's own signed tier.
   const signedIdentities = new Set<string>();
   const signedDefaultNames = new Set<string>();
-  const activationHosts = trustedActivationHosts();
-  const bootstrapTrust = allowMarketplaceBootstrapTrust();
+  // cinatra#6790: the origin each trusted verdict proved, per (name, version).
+  const originByIdentity = new Map<string, ExtensionCodeOrigin | null>();
   const refused: string[] = [];
   for (const [packageName, recs] of byName) {
     const anchors = await resolveAnchors(packageName);
@@ -337,34 +383,7 @@ export async function loadRuntimePackageExtensions(
         trustedIntegrity: anchor.integrity,
         trustedContentHash: anchor.contentHash,
       });
-      // The additive signature factor. resolveSignatureVerdict returns
-      // true (verified against a trusted key), false (present-but-invalid, OR
-      // required-but-missing → REFUSE), or undefined (no signing configured →
-      // no-op, today's behavior). The signed payload binds packageName+version+
-      // the recorded tarball integrity.
-      const signatureVerified = resolveSignatureVerdict({
-        packageName: rec.packageName,
-        version: anchor.version ?? "",
-        integrity: anchor.integrity,
-        signature: anchor.signature,
-        // cinatra#181: a closure package (recorded closureHash) re-verifies ONLY
-        // against a v2 signature binding that hash — never a v1/absent one.
-        closureHash: anchor.closureHash ?? null,
-      });
-      const verdict = classifyExtensionTrust({
-        packageName: rec.packageName,
-        registryUrl: anchor.registryUrl,
-        integrityVerified: integrityOk,
-        persistedTrustDecision: anchor.trustDecision,
-        signatureVerified,
-        // The ORIGIN factor for a package the operator supplied: the anchor
-        // carries the road's own activation standing, exactly as the install
-        // pipeline passes it at install time, so boot and install cannot reach
-        // two different verdicts about the same row.
-        ...(anchor.operatorSuppliedOrigin ? { operatorSuppliedOrigin: true } : {}),
-        trustedActivationHosts: activationHosts,
-        allowMarketplaceBootstrapTrust: bootstrapTrust,
-      });
+      const verdict = classifyInstallAnchor(rec.packageName, anchor, integrityOk);
       if (verdict.trusted) {
         // Grant ONLY the admin-approved port subset — NOT the raw manifest's
         // requestedHostPorts. cinatra#1040 S4: the host-port grant is per
@@ -386,6 +405,7 @@ export async function loadRuntimePackageExtensions(
           requestedHostPorts: intersectedPorts as typeof rec.requestedHostPorts,
         });
         anchorByIdentity.set(identityKey(rec.packageName, anchor.version), anchor);
+        originByIdentity.set(identityKey(rec.packageName, anchor.version), verdict.origin ?? null);
         if (verdict.tier === "trusted-signed") {
           // Per-identity: THIS version's own signed tier authorizes ITS OWN
           // migrations (never a sibling's).
@@ -664,6 +684,7 @@ export async function loadRuntimePackageExtensions(
       // consult semantics (composite alias / package-level derivation).
       const anchor = anchorByIdentity.get(identityKey(packageName, record.version));
       const installId = anchor?.installId ?? null;
+      const codeOrigin = originByIdentity.get(identityKey(packageName, record.version)) ?? null;
       // cinatra#3745: the loaded identity of this verified install (the driver
       // verified the bytes against this anchor before the import). Only an
       // anchor with an install id and a digest stamps one; any other load keeps
@@ -717,6 +738,7 @@ export async function loadRuntimePackageExtensions(
             loadedIdentity,
             consumesDeclaration,
             llmProviderDeclaration,
+            codeOrigin,
           },
         );
       }
@@ -731,6 +753,7 @@ export async function loadRuntimePackageExtensions(
           loadedIdentity,
           consumesDeclaration,
           llmProviderDeclaration,
+          codeOrigin,
         },
       );
     },

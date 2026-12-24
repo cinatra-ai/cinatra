@@ -48,6 +48,8 @@ import {
 } from "@cinatra-ai/sdk-extensions";
 import type { ExtensionActivateAnchor, ExtensionActivateResult } from "@cinatra-ai/extensions";
 import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
+import type { InstallTrustAnchor } from "@/lib/extension-package-store";
+import type { ExtensionCodeOrigin } from "@/lib/extension-trust";
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 import { isContainedRealpath } from "@/lib/fs-safety";
 
@@ -176,6 +178,45 @@ export async function activateInstalledPackageInProcess(
 }
 
 /**
+ * cinatra#6790: the origin the trusted anchor proves for bytes that verified
+ * against it, or null. Never throws: what cannot be judged proves nothing.
+ */
+async function provenCodeOrigin(
+  packageName: string,
+  anchor: InstallTrustAnchor | null,
+): Promise<ExtensionCodeOrigin | null> {
+  if (!anchor) return null;
+  try {
+    const { classifyInstallAnchor } = await import("@/lib/runtime-package-loader");
+    return classifyInstallAnchor(packageName, anchor, true).origin ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The same for a store record a teardown imports: its bytes are verified against
+ * the anchor first, so a digest the current anchor does not name (a superseded
+ * one) proves nothing and is torn down as not first-party.
+ */
+async function provenRecordOrigin(
+  rec: PackageStoreRecord,
+  anchor: InstallTrustAnchor | null,
+): Promise<ExtensionCodeOrigin | null> {
+  if (!anchor) return null;
+  try {
+    const { verifyMaterializedPackageIntegrity } = await import("@/lib/extension-package-store");
+    const verified = await verifyMaterializedPackageIntegrity(rec, {
+      trustedIntegrity: anchor.integrity,
+      trustedContentHash: anchor.contentHash,
+    });
+    return verified ? await provenCodeOrigin(rec.packageName, anchor) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Pre-verify the NEW digest (the just-installed `currentStoreDir`) is safe to
  * activate BEFORE tearing the old digest down: its trusted anchor must resolve,
  * its materialized integrity must verify against THAT anchor, and its server
@@ -200,6 +241,7 @@ async function verifyNewDigestActivatable(
     integrity: anchor.integrity,
     contentHash: anchor.contentHash,
     approvedPorts: anchor.approvedPorts ?? [],
+    codeOrigin: await provenCodeOrigin(packageName, anchor),
   });
 }
 
@@ -223,7 +265,13 @@ export async function verifyDigestImportsAndRegisters(
   packageName: string,
   storeRoot: string,
   currentStoreDir: string | undefined,
-  trusted: { integrity: string; contentHash: string; approvedPorts: readonly string[] },
+  trusted: {
+    integrity: string;
+    contentHash: string;
+    approvedPorts: readonly string[];
+    /** cinatra#6790: the origin proven for these bytes; absent = none (not first-party). */
+    codeOrigin?: ExtensionCodeOrigin | null;
+  },
   opts: {
     /**
      * cinatra#793: when true, a NEW digest whose manifest declares NO
@@ -292,6 +340,7 @@ export async function verifyDigestImportsAndRegisters(
         packageName,
         trusted.approvedPorts as import("@cinatra-ai/sdk-extensions").HostPortName[],
         { envOverrides: rec.envOverrides },
+        { codeOrigin: trusted.codeOrigin ?? null },
       );
       await server.register(ctx);
     } catch (err) {
@@ -447,8 +496,10 @@ export async function hotUpdateWithDurableRollback(
   // applies to the old digest too.
   const newResolver = await makeDefaultInstallAnchorResolver(orgId);
   let grantedPorts: readonly import("@cinatra-ai/sdk-extensions").HostPortName[] = [];
+  let newAnchor: InstallTrustAnchor | null = null;
   try {
     const anchor = await newResolver(packageName);
+    newAnchor = anchor;
     grantedPorts = (anchor?.approvedPorts ?? []) as readonly import("@cinatra-ai/sdk-extensions").HostPortName[];
   } catch {
     grantedPorts = [];
@@ -468,7 +519,7 @@ export async function hotUpdateWithDurableRollback(
     newStoreDir,
     superseded,
     grantedPorts,
-    { quarantine: true, priorDigest: opts.priorDigest },
+    { quarantine: true, priorDigest: opts.priorDigest, anchor: newAnchor },
   );
   const quarantined = await readQuarantineManifest(storeRoot, packageName);
 
@@ -540,7 +591,7 @@ export async function hotUpdateWithDurableRollback(
   // for the package + destroy the new module if it loaded). The new digest may have
   // registered SOME capabilities before failing; clear them so the re-activated OLD
   // digest is the sole live registration.
-  await teardownPartialNewRegistration(packageName, storeRoot, newStoreDir, grantedPorts);
+  await teardownPartialNewRegistration(packageName, storeRoot, newStoreDir, grantedPorts, newAnchor);
 
   // (d-iii) restore the OLD store dir(s) from quarantine AND discard the failed NEW
   // digest dir this attempt placed: beside the OLD one it would confuse the run
@@ -771,6 +822,7 @@ async function teardownPartialNewRegistration(
   storeRoot: string,
   newStoreDir: string,
   grantedPorts: readonly import("@cinatra-ai/sdk-extensions").HostPortName[],
+  anchor: InstallTrustAnchor | null,
 ): Promise<void> {
   try {
     const { fireExtensionCapabilityTeardown } = await import("@cinatra-ai/extensions");
@@ -799,7 +851,10 @@ async function teardownPartialNewRegistration(
           rec.packageName,
           grantedPorts,
           { envOverrides: rec.envOverrides },
-          { consumesDeclaration: consumesDeclarationOfStoreRecord(rec) },
+          {
+            consumesDeclaration: consumesDeclarationOfStoreRecord(rec),
+            codeOrigin: await provenRecordOrigin(rec, anchor),
+          },
         );
         await destroyExtensionModule(mod, ctx);
       }
@@ -1523,6 +1578,8 @@ async function teardownSupersededDigests(
     priorDigest?: string | null;
     /** false → skip module destroy entirely (fresh-install path). Default true. */
     destroyModules?: boolean;
+    /** The trusted anchor in force: proves the origin of a digest it names (cinatra#6790). */
+    anchor?: InstallTrustAnchor | null;
   } = {},
 ): Promise<void> {
   const superseded =
@@ -1570,7 +1627,10 @@ async function teardownSupersededDigests(
           rec.packageName,
           destroyPorts,
           { envOverrides: rec.envOverrides },
-          { consumesDeclaration: consumesDeclarationOfStoreRecord(rec) },
+          {
+            consumesDeclaration: consumesDeclarationOfStoreRecord(rec),
+            codeOrigin: await provenRecordOrigin(rec, opts.anchor ?? null),
+          },
         );
         const res = await destroyExtensionModule(mod, ctx);
         if (res.status === "failed") {
@@ -1646,6 +1706,7 @@ export async function probeUpdateActivatableBeforeFinalize(i: {
   integrity: string;
   contentHash: string;
   approvedPorts: readonly string[];
+  codeOrigin?: ExtensionCodeOrigin | null;
   storeRoot?: string;
 }): Promise<{ supersedes: boolean; ok: boolean; reason?: string }> {
   const storeRoot =
@@ -1659,6 +1720,7 @@ export async function probeUpdateActivatableBeforeFinalize(i: {
       integrity: i.integrity,
       contentHash: i.contentHash,
       approvedPorts: i.approvedPorts,
+      codeOrigin: i.codeOrigin ?? null,
     },
     { metadataOnlyOk: true },
   );
@@ -1820,6 +1882,7 @@ export async function reelectDefaultVersion(
           integrity: anchor.integrity,
           contentHash: anchor.contentHash,
           approvedPorts: anchor.approvedPorts ?? [],
+          codeOrigin: await provenCodeOrigin(pkg, anchor),
         },
         { metadataOnlyOk: true },
       );

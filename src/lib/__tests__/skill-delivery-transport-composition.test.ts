@@ -36,6 +36,15 @@ const MADE_UP = [UNKNOWN_TRANSPORT, VALID_TRANSPORT, NO_KEY, KEY_OTHER_FAULT, NO
 
 const [FIRST, SECOND] = LLM_PROVIDERS;
 
+// The made-up connectors count as listed names; the origin rule stays the real one.
+vi.mock("@/lib/extension-first-party", async (importOriginal) => {
+  const { default: requiredLock } = await import("../../../cinatra-required-extensions.lock.json");
+  const { isFirstPartyExtension } = await importOriginal<typeof import("@/lib/extension-first-party")>();
+  return {
+    isFirstPartyExtension: (...[name, origin]: Parameters<typeof isFirstPartyExtension>) =>
+      isFirstPartyExtension(name.startsWith("@example-org/") ? requiredLock.packages[0].packageName : name, origin),
+  };
+});
 vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
   const actual = await importOriginal<Record<string, Record<string, unknown>>>();
   const { LLM_PROVIDERS: providers } = await import("@cinatra-ai/sdk-extensions/llm-provider-contract");
@@ -48,18 +57,8 @@ vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
     wizardEligible: false,
     ...extra,
   });
-  const madeUp = (packageName: string) => ({ packageName, kind: "connector" });
   return {
     ...actual,
-    STATIC_EXTENSION_MANIFEST: {
-      ...actual.STATIC_EXTENSION_MANIFEST,
-      "@example-org/kilo-llm-connector": madeUp("@example-org/kilo-llm-connector"),
-      "@example-org/lima-llm-connector": madeUp("@example-org/lima-llm-connector"),
-      "@example-org/mike-llm-connector": madeUp("@example-org/mike-llm-connector"),
-      "@example-org/november-llm-connector": madeUp("@example-org/november-llm-connector"),
-      "@example-org/oscar-llm-connector": madeUp("@example-org/oscar-llm-connector"),
-      "@example-org/papa-llm-connector": madeUp("@example-org/papa-llm-connector"),
-    },
     GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: {
       ...actual.GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS,
       "@example-org/kilo-llm-connector": block(providers[0], { skillDeliveryTransport: "made_up_transport" }),
@@ -81,7 +80,7 @@ function adapter(providerId: string) {
 
 /** Activate `packageName` through the real live port: register its adapter (the host parses its block). */
 function activate(packageName: string, providerId: string) {
-  const ctx = createExtensionHostContext(packageName, ["capabilities"], {}, undefined);
+  const ctx = createExtensionHostContext(packageName, ["capabilities"], {}, { codeOrigin: "image" });
   ctx.capabilities.registerProvider(LLM_PROVIDER_ADAPTER_CAPABILITY, { packageName, impl: adapter(providerId) });
 }
 

@@ -116,9 +116,22 @@ export type TrustInput = {
   instanceLocalRegistry?: { host: string; scope: string; publishedByThisInstance?: boolean } | null;
 };
 
+/**
+ * Where an extension's running code is PROVEN to come from (cinatra#6790):
+ * compiled into the host image, or installed from the deployment's marketplace
+ * under a trusted verdict. No other origin is a proof, so none is named here.
+ */
+export type ExtensionCodeOrigin = "image" | "marketplace";
+
 export type TrustVerdict = {
   tier: ExtensionTrustTier;
   trusted: boolean;
+  /**
+   * "marketplace" on a trusted verdict whose bytes came from a trusted
+   * activation host (the marketplace, which reserves the first-party names).
+   * Absent on every other verdict: nothing is proven about who made the bytes.
+   */
+  origin?: Extract<ExtensionCodeOrigin, "marketplace">;
   /** Human-readable reason, surfaced in logs + the install UI. */
   reason: string;
 };
@@ -193,6 +206,9 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
       `registry ${host ?? "(unknown)"} is not a trusted activation host (${allow.join(", ") || "none configured"})`,
     );
   }
+  // Stated only on a verdict that trusts, below. Operator-supplied bytes were not
+  // fetched from a host, so a host recorded beside them proves nothing.
+  const origin = !operatorSupplied && host !== null && allow.includes(host) ? { origin: "marketplace" as const } : {};
   // A producer attested a signature and it did NOT verify against any host-trusted
   // key (tamper / wrong key) — REFUSE, even when signatures are not required.
   if (input.signatureVerified === false) {
@@ -205,6 +221,7 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
       tier: "trusted-signed",
       trusted: true,
       reason: "verified signature from a trusted activation host (integrity + persisted decision)",
+      ...origin,
     };
   }
   // No signature present, and the bytes came from the operator-supplied road: the
@@ -236,6 +253,7 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
       tier: "trusted-bootstrap",
       trusted: true,
       reason: "marketplace-bootstrap trust (trusted activation host + integrity + persisted decision; signature pending — transition window)",
+      ...origin,
     };
   }
   return untrusted("signature required (no verified signature, and marketplace-bootstrap trust is disabled)");

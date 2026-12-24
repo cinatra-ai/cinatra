@@ -10,9 +10,9 @@
 // A NON-first-party (third-party marketplace) extension is now fail-closed for
 // the reserved system credential capabilities: RESOLVE → [] (never obtains the
 // surface) and REGISTER → throw (cannot poison the id with a shadow provider).
-// FIRST-PARTY extensions (compiled into the host build, in
-// STATIC_EXTENSION_MANIFEST — regardless of whether they activate via the static
-// bundle OR the runtime package store) and HOST-INTERNAL resolution (which does
+// FIRST-PARTY extensions (a listed name with a proven origin, here the image; see
+// extension-first-party-origin.test.ts for each origin) and HOST-INTERNAL
+// resolution (which does
 // not go through the port) are unaffected.
 
 import { describe, it, expect, afterEach, vi } from "vitest";
@@ -32,12 +32,11 @@ import {
 } from "@cinatra-ai/sdk-extensions/internal";
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 
-// Real first-party host-build packages (the gate is keyed on package identity,
-// not the activation loader). `nango-connector` REGISTERS the surface;
+// Real first-party packages (listed names). `nango-connector` REGISTERS the surface;
 // `apollo-connector` RESOLVES it to build its deps.
 const FIRST_PARTY_REGISTRAR = "@cinatra-ai/nango-connector";
 const FIRST_PARTY_CONSUMER = "@cinatra-ai/apollo-connector";
-// A package NOT compiled into the host build → third-party / marketplace.
+// A name that is not listed → third-party / marketplace.
 const THIRD_PARTY = "@cinatra-ai/some-marketplace-connector";
 
 // A minimal stand-in for the nango-system surface. `getNangoCredentials` returns
@@ -60,6 +59,8 @@ function fakeNangoSystemSurface() {
 }
 
 const CAP = "capabilities" as const;
+// Stated for every package here, so the NAME decides each case.
+const FROM_IMAGE = { codeOrigin: "image" } as const;
 
 describe("extension-facing capability port — reserved system credential capabilities", () => {
   // The capability registry is module-global; isolate tests that register.
@@ -82,7 +83,7 @@ describe("extension-facing capability port — reserved system credential capabi
     });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-    const thirdPartyCtx = createExtensionHostContext(THIRD_PARTY, [CAP]);
+    const thirdPartyCtx = createExtensionHostContext(THIRD_PARTY, [CAP], {}, FROM_IMAGE);
 
     const resolved = thirdPartyCtx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY);
     // Fail-closed: the third-party connector never obtains the surface...
@@ -107,7 +108,7 @@ describe("extension-facing capability port — reserved system credential capabi
       impl: fakeNangoSystemSurface(),
     });
 
-    const ctx = createExtensionHostContext(FIRST_PARTY_CONSUMER, [CAP]);
+    const ctx = createExtensionHostContext(FIRST_PARTY_CONSUMER, [CAP], {}, FROM_IMAGE);
     const resolved = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY);
     expect(resolved).toHaveLength(1);
     const surface = resolved[0].impl as unknown as ReturnType<typeof fakeNangoSystemSurface>;
@@ -122,7 +123,7 @@ describe("extension-facing capability port — reserved system credential capabi
       impl: fakeNangoSystemSurface(),
     });
 
-    const thirdPartyCtx = createExtensionHostContext(THIRD_PARTY, [CAP]);
+    const thirdPartyCtx = createExtensionHostContext(THIRD_PARTY, [CAP], {}, FROM_IMAGE);
 
     expect(() =>
       thirdPartyCtx.capabilities.registerProvider(NANGO_SYSTEM_CAPABILITY, {
@@ -139,7 +140,7 @@ describe("extension-facing capability port — reserved system credential capabi
   });
 
   it("FIRST-PARTY registrar: registerProvider('nango-system') succeeds (the real nango gateway path — activated via the runtime store too — is unaffected)", () => {
-    const firstPartyCtx = createExtensionHostContext(FIRST_PARTY_REGISTRAR, [CAP]);
+    const firstPartyCtx = createExtensionHostContext(FIRST_PARTY_REGISTRAR, [CAP], {}, FROM_IMAGE);
     expect(() =>
       firstPartyCtx.capabilities.registerProvider(NANGO_SYSTEM_CAPABILITY, {
         packageName: FIRST_PARTY_REGISTRAR,
@@ -152,7 +153,7 @@ describe("extension-facing capability port — reserved system credential capabi
   it("NON-reserved capabilities (email-send + custom) resolve AND register for BOTH first-party and third-party (the gate is not over-broad)", () => {
     for (const pkg of [FIRST_PARTY_CONSUMER, THIRD_PARTY]) {
       __resetCapabilityRegistry();
-      const ctx = createExtensionHostContext(pkg, [CAP]);
+      const ctx = createExtensionHostContext(pkg, [CAP], {}, FROM_IMAGE);
       // register + resolve a custom capability round-trips.
       ctx.capabilities.registerProvider("my-cap", { packageName: pkg, impl: { hi: true } });
       expect(ctx.capabilities.resolveProviders("my-cap")).toHaveLength(1);
@@ -174,13 +175,13 @@ describe("extension-facing capability port — reserved system credential capabi
 
     // Third-party marketplace code must not ambiently seed identities or
     // probe authorization: fail-closed resolve.
-    const thirdPartyCtx = createExtensionHostContext(THIRD_PARTY, [CAP]);
+    const thirdPartyCtx = createExtensionHostContext(THIRD_PARTY, [CAP], {}, FROM_IMAGE);
     expect(thirdPartyCtx.capabilities.resolveProviders(GATE)).toEqual([]);
     expect(warn).toHaveBeenCalled();
 
     // First-party connectors (the relocated vendor clients) resolve it — the
     // import-era in-process trust boundary, preserved.
-    const firstPartyCtx = createExtensionHostContext(FIRST_PARTY_CONSUMER, [CAP]);
+    const firstPartyCtx = createExtensionHostContext(FIRST_PARTY_CONSUMER, [CAP], {}, FROM_IMAGE);
     expect(firstPartyCtx.capabilities.resolveProviders(GATE)).toHaveLength(1);
 
     // A THIRD-PARTY register attempt is denied fail-loud (anti-poisoning —
@@ -218,7 +219,7 @@ describe("extension-facing capability port — reserved system credential capabi
       createAdapter: async () => ({ provider: "openai" }),
     };
 
-    const firstPartyCtx = createExtensionHostContext(FIRST_PARTY_REGISTRAR, [CAP]);
+    const firstPartyCtx = createExtensionHostContext(FIRST_PARTY_REGISTRAR, [CAP], {}, FROM_IMAGE);
     expect(() =>
       firstPartyCtx.capabilities.registerProvider(CAP_ID, {
         packageName: FIRST_PARTY_REGISTRAR,
@@ -229,7 +230,7 @@ describe("extension-facing capability port — reserved system credential capabi
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     // A THIRD-PARTY marketplace extension must not intercept the LLM data plane:
     // fail-closed resolve.
-    const thirdPartyCtx = createExtensionHostContext(THIRD_PARTY, [CAP]);
+    const thirdPartyCtx = createExtensionHostContext(THIRD_PARTY, [CAP], {}, FROM_IMAGE);
     expect(thirdPartyCtx.capabilities.resolveProviders(CAP_ID)).toEqual([]);
     expect(warn).toHaveBeenCalled();
 
@@ -260,7 +261,7 @@ describe("extension-facing capability port — reserved system credential capabi
       createSkillDeliveryAdapter: () => ({ provider: "openai", deliver: async () => ({ tools: [], systemContext: "", exposure: [] }) }),
     };
 
-    const firstPartyCtx = createExtensionHostContext(FIRST_PARTY_REGISTRAR, [CAP]);
+    const firstPartyCtx = createExtensionHostContext(FIRST_PARTY_REGISTRAR, [CAP], {}, FROM_IMAGE);
     expect(() =>
       firstPartyCtx.capabilities.registerProvider(CAP_ID, {
         packageName: FIRST_PARTY_REGISTRAR,
@@ -271,7 +272,7 @@ describe("extension-facing capability port — reserved system credential capabi
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     // A THIRD-PARTY marketplace extension must not intercept the skill-delivery
     // data plane: fail-closed resolve.
-    const thirdPartyCtx = createExtensionHostContext(THIRD_PARTY, [CAP]);
+    const thirdPartyCtx = createExtensionHostContext(THIRD_PARTY, [CAP], {}, FROM_IMAGE);
     expect(thirdPartyCtx.capabilities.resolveProviders(CAP_ID)).toEqual([]);
     expect(warn).toHaveBeenCalled();
 
@@ -299,7 +300,7 @@ describe("extension-facing capability port — reserved system credential capabi
     ["connection-service-setup", { describe: async () => ({ connected: true, description: "", fields: [] }), save: async () => {} }],
     ["sign-in-client", { signInId: "google", readClient: async () => ({ clientId: "client-id", clientSecret: "client-secret" }) }],
   ] as const)("%s is RESERVED: a third party can neither resolve nor register it; a first party can do both", (capabilityId, impl) => {
-    const firstPartyCtx = createExtensionHostContext(FIRST_PARTY_REGISTRAR, [CAP]);
+    const firstPartyCtx = createExtensionHostContext(FIRST_PARTY_REGISTRAR, [CAP], {}, FROM_IMAGE);
     expect(() =>
       firstPartyCtx.capabilities.registerProvider(capabilityId, {
         packageName: FIRST_PARTY_REGISTRAR,
@@ -310,10 +311,10 @@ describe("extension-facing capability port — reserved system credential capabi
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     // The third party never obtains the provider (the sign-in client's secret,
     // the setup step's save).
-    const thirdPartyCtx = createExtensionHostContext(THIRD_PARTY, [CAP]);
+    const thirdPartyCtx = createExtensionHostContext(THIRD_PARTY, [CAP], {}, FROM_IMAGE);
     expect(thirdPartyCtx.capabilities.resolveProviders(capabilityId)).toEqual([]);
     expect(warn).toHaveBeenCalled();
-    const thirdPartyProbe = createExtensionProbeHostContext(THIRD_PARTY, [CAP]);
+    const thirdPartyProbe = createExtensionProbeHostContext(THIRD_PARTY, [CAP], {}, FROM_IMAGE);
     expect(thirdPartyProbe.ctx.capabilities.resolveProviders(capabilityId)).toEqual([]);
 
     // A third-party REGISTER is denied fail-loud, and the registry keeps only
@@ -329,7 +330,7 @@ describe("extension-facing capability port — reserved system credential capabi
     expect(hostSide[0].packageName).toBe(FIRST_PARTY_REGISTRAR);
 
     // A first-party consumer still resolves it.
-    const firstPartyConsumer = createExtensionHostContext(FIRST_PARTY_CONSUMER, [CAP]);
+    const firstPartyConsumer = createExtensionHostContext(FIRST_PARTY_CONSUMER, [CAP], {}, FROM_IMAGE);
     expect(firstPartyConsumer.capabilities.resolveProviders(capabilityId)).toHaveLength(1);
   });
 
@@ -343,7 +344,7 @@ describe("extension-facing capability port — reserved system credential capabi
       packageName: FIRST_PARTY_REGISTRAR,
       impl: fakeNangoSystemSurface(),
     });
-    const { ctx } = createExtensionProbeHostContext(THIRD_PARTY, [CAP]);
+    const { ctx } = createExtensionProbeHostContext(THIRD_PARTY, [CAP], {}, FROM_IMAGE);
     expect(ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)).toEqual([]);
     expect(() =>
       ctx.capabilities.registerProvider(NANGO_SYSTEM_CAPABILITY, {
@@ -353,7 +354,7 @@ describe("extension-facing capability port — reserved system credential capabi
     ).toThrow(/may not register\b[\s\S]*host-internal system capability/i);
 
     // A first-party probe still resolves it (no regression).
-    const firstParty = createExtensionProbeHostContext(FIRST_PARTY_CONSUMER, [CAP]);
+    const firstParty = createExtensionProbeHostContext(FIRST_PARTY_CONSUMER, [CAP], {}, FROM_IMAGE);
     expect(firstParty.ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)).toHaveLength(1);
   });
 });

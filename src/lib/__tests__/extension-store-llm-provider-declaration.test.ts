@@ -38,7 +38,7 @@ vi.mock("@/lib/extension-signature", () => ({
   signaturesRequired: () => false,
 }));
 vi.mock("@/lib/extension-trust", () => ({
-  classifyExtensionTrust: () => ({ trusted: true, tier: "trusted-bootstrap", reason: "ok" }),
+  classifyExtensionTrust: () => ({ trusted: true, tier: "trusted-bootstrap", reason: "ok", origin: "marketplace" }),
   untrustedActivationMode: () => "refuse",
 }));
 vi.mock("@/lib/extension-migration-host", () => ({
@@ -48,14 +48,19 @@ vi.mock("@/lib/extension-migration-host", () => ({
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   listInstalledExtensions: async () => [],
 }));
+// The made-up connectors count as listed names; the origin rule stays the real one.
+vi.mock("@/lib/extension-first-party", async (importOriginal) => {
+  const { default: requiredLock } = await import("../../../cinatra-required-extensions.lock.json");
+  const { isFirstPartyExtension } = await importOriginal<typeof import("@/lib/extension-first-party")>();
+  return {
+    isFirstPartyExtension: (...[name, origin]: Parameters<typeof isFirstPartyExtension>) =>
+      isFirstPartyExtension(name.startsWith("@example-org/") ? requiredLock.packages[0].packageName : name, origin),
+  };
+});
 vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
   const actual = await importOriginal<Record<string, Record<string, unknown>>>();
   return {
     ...actual,
-    STATIC_EXTENSION_MANIFEST: {
-      ...actual.STATIC_EXTENSION_MANIFEST,
-      "@example-org/foxtrot-llm-connector": { packageName: "@example-org/foxtrot-llm-connector", kind: "connector" },
-    },
     GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: {
       ...actual.GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS,
       "@example-org/foxtrot-llm-connector": {

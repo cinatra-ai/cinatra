@@ -232,7 +232,7 @@ function staticActivationOptions() {
       createExtensionHostContext(packageName, grantedPorts, {
         envOverrides: record.envOverrides,
         resolution: record.resolution,
-      }),
+      }, { codeOrigin: "image" }), // cinatra#6790: compiled into the host image
     // ABI verdict: does the frozen host SDK ABI satisfy the record's declared
     // sdkAbiRange? Unpinned ranges permit; a declared-but-incompatible range
     // (or a host below the range floor) is refused before any extension code runs.

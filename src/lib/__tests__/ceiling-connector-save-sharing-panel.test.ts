@@ -268,7 +268,7 @@ async function renderSharingTab(): Promise<{
 /** The connector's own save road: resolve `nango-system` through the extension
  * capability port (what `register.ts` does) and persist the verified pointer. */
 async function saveThroughTheConnectorsOwnRoad(): Promise<void> {
-  const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"]);
+  const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"], {}, { codeOrigin: "image" });
   const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0]?.impl as {
     saveNangoConnectionRecord: (
       connectorKey: string,
@@ -290,7 +290,7 @@ async function saveThroughTheConnectorsOwnRoadWithRecordScope(
   recordScope: "app" | "user",
   options: { scope?: "app" | "user"; userId?: string; multiple?: boolean },
 ): Promise<void> {
-  const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"]);
+  const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"], {}, { codeOrigin: "image" });
   const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0]?.impl as {
     saveNangoConnectionRecord: (
       connectorKey: string,
@@ -312,7 +312,7 @@ async function saveThroughTheConnectorsOwnRoadWithOptions(options: {
   userId?: string;
   multiple?: boolean;
 }): Promise<void> {
-  const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"]);
+  const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"], {}, { codeOrigin: "image" });
   const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0]?.impl as {
     saveNangoConnectionRecord: (
       connectorKey: string,
@@ -423,7 +423,7 @@ describe("a ceiling connector's own save road registers the connection identity 
 
   it("a connector key with no known connector package never fails the save", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"]);
+    const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"], {}, { codeOrigin: "image" });
     const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0]
       ?.impl as unknown as {
       saveNangoConnectionRecord: (
@@ -539,7 +539,7 @@ describe("a ceiling connector's own save road registers the connection identity 
   // STABLE identity -------------------------------------------------------
 
   it("every other member of the surface is forwarded unchanged, with a stable identity", async () => {
-    const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"]);
+    const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"], {}, { codeOrigin: "image" });
     const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0]
       ?.impl as unknown as Record<string, unknown>;
     // Read twice: a caller that memoizes, compares or de-duplicates a member by

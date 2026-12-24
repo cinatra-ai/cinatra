@@ -442,8 +442,8 @@ const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // Every pattern matches text the PRODUCT produced (a thrown message, a returned
   // reason, a returned value), never the wording of an assertion in this file.
   // The ctx.capabilities port throws its own guard message: the made-up package
-  // is not a first-party host-build extension (src/lib/extension-host-context.ts).
-  "family.llm-provider-adapter": /not a first-party host-build extension\) may not register the host-internal system capability/,
+  // is not a first-party extension (src/lib/extension-first-party.ts).
+  "family.llm-provider-adapter": /not a first-party extension\) may not register the host-internal system capability/,
   // The two setup lists answer from a closed list of three provider ids
   // (packages/sdk-extensions/src/llm-provider-contract.ts `LLM_PROVIDERS` and
   // `BUILD_KNOWN_LLM_PROVIDER_FLAGS`); neither list holds the made-up id.

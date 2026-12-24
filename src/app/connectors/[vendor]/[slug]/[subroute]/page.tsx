@@ -442,7 +442,7 @@ export default async function ConnectorDispatchPage(props: DispatchPageProps) {
   const ctx = createExtensionHostContext(packageId, manifest?.requestedHostPorts ?? [], {
     envOverrides: manifest?.envOverrides,
     resolution: manifest?.resolution,
-  });
+  }, { codeOrigin: "image" }); // cinatra#6790: compiled into the host image
   // The bundled-react setup page renders its OWN chrome (its own
   // PageHeader / `<main>`). Per the owner ruling (wordpress-assistant-connector#36
   // ask-6) and design/specs/app-connectors.html §II, the top-right connection

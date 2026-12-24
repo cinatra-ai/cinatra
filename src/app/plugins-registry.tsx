@@ -118,7 +118,7 @@ export async function getAPIPluginPage(slug: string): Promise<APIPluginPageCompo
         const ctx = createExtensionHostContext(packageId, rec?.requestedHostPorts ?? [], {
           envOverrides: rec?.envOverrides,
           resolution: rec?.resolution,
-        });
+        }, { codeOrigin: "image" }); // cinatra#6790: compiled into the host image
         return mod.YouTubeSettingsPage({ searchParams: props.searchParams, ctx });
       };
     }

@@ -79,5 +79,8 @@ in-process code can reach.
   process's ambient authority. The marketplace review and signature, and the
   admin's own choice to upload, are what make that acceptable.
 - Reserved host capabilities that carry raw tenant credentials stay limited to
-  first-party packages compiled into the host
-  (`src/lib/extension-host-context.ts`). That is a port rule, not isolation.
+  first-party packages. A package is first-party when its name is on the
+  committed list and its bytes are proven to come from Cinatra: compiled into
+  the image, or admitted from the marketplace, which reserves the names
+  (`src/lib/extension-first-party.ts`). Without a proof a package is not
+  first-party, whatever its name. That is a port rule, not isolation.

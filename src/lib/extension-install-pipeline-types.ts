@@ -341,6 +341,8 @@ export type InstallPipelineDeps = {
     integrity: string;
     contentHash: string;
     approvedPorts: readonly string[];
+    /** cinatra#6790: the origin the trust verdict proved for these bytes. */
+    codeOrigin?: import("@/lib/extension-trust").ExtensionCodeOrigin | null;
     storeRoot?: string;
   }) => Promise<{ supersedes: boolean; ok: boolean; reason?: string }>;
   /**

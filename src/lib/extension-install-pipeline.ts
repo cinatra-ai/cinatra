@@ -891,6 +891,7 @@ async function runInstallPipelineCore(
       integrity: mat.integrity,
       contentHash: mat.contentHash,
       approvedPorts: probeApprovedPorts,
+      codeOrigin: verdict.origin ?? null, // cinatra#6790
       ...(input.storeRoot ? { storeRoot: input.storeRoot } : {}),
     });
     if (!gate.ok) {
