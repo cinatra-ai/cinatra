@@ -33,6 +33,10 @@ import { Badge } from "@/components/ui/badge";
 // retro pack the token is the stock tint (10% light, 20% dark), so the badge
 // draws as the stock variant. The retro pack sets --status-chip-* (retro.css)
 // and the badge is the solid chip of the retro drawing.
+//
+// A glyph gets data-icon="inline-start" only when a text follows it, as in
+// stock shadcn. An icon-only badge keeps the even px-2 padding, so the
+// glyph is centred.
 const CONNECTED_CHIP =
   "bg-success-tint! text-success-tint-foreground [font-weight:var(--status-chip-weight,var(--font-weight-medium))]!";
 const DISCONNECTED_CHIP =
@@ -48,7 +52,7 @@ export function ConnectorBadge({ connected, label }: { connected: boolean; label
         className={CONNECTED_CHIP}
         aria-label={label ? `Connected (${label})` : "Connected"}
       >
-        <PlugConnected data-icon="inline-start" aria-hidden="true" />
+        <PlugConnected data-icon={label ? "inline-start" : undefined} aria-hidden="true" />
         {label ? <span aria-hidden="true">{label}</span> : null}
       </StatusBadge>
     );
@@ -60,7 +64,7 @@ export function ConnectorBadge({ connected, label }: { connected: boolean; label
       className={DISCONNECTED_CHIP}
       aria-label="Not connected"
     >
-      <Unplug data-icon="inline-start" aria-hidden="true" />
+      <Unplug aria-hidden="true" />
     </Badge>
   );
 }
