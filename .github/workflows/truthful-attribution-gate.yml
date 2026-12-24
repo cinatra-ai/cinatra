@@ -76,7 +76,7 @@ jobs:
     # run's referenced_workflows[] entry against the suite's pinned SHA
     # EXACTLY, so the caller `uses:@`, the `ref:` below and
     # gate-suite.json requiredContexts[].pinned must move in one commit.
-    uses: cinatra-ai/ci/.github/workflows/truthful-attribution-gate.yml@d32c401a6b13dd2f6b1666f8a7343e35036219b8 # v0.1.4-next.d32c401
+    uses: cinatra-ai/ci/.github/workflows/truthful-attribution-gate.yml@6d3980e9c76112390bb8b181bc16c1bbdeb7dbcd # v0.1.4-next.6d3980e
     with:
       mode: enforce
-      ref: d32c401a6b13dd2f6b1666f8a7343e35036219b8 # same SHA as the workflow @ref
+      ref: 6d3980e9c76112390bb8b181bc16c1bbdeb7dbcd # same SHA as the workflow @ref
