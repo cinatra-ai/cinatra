@@ -210,8 +210,8 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
   async function seedSchedule() {
     const templateId = `${TAG}-tpl-${randomUUID()}`;
     await c.query(
-      `INSERT INTO "${TEST_SCHEMA}"."agent_templates" (id, name, package_name, source_nl, compiled_plan, input_schema, approval_policy, org_id, agent_auth_policy)
-       VALUES ($1, $1, $1, '', '[]', '{}', '{}', $2, $3)`,
+      `INSERT INTO "${TEST_SCHEMA}"."agent_templates" (id, name, package_name, source_nl, compiled_plan, input_schema, approval_policy, org_id, owner_level, owner_id, agent_auth_policy)
+       VALUES ($1, $1, $1, '', '[]', '{}', '{}', $2, 'organization', $2, $3)`,
       [templateId, ORG, SHARING_ON],
     );
     await c.query(
