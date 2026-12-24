@@ -13,7 +13,9 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("@/lib/generated/extensions.server", () => ({
   GENERATED_WIDGET_STREAM_AGENTS: {
     "wordpress-content-editor": {
+      load: async () => ({}),
       packageName: "@cinatra-ai/wordpress-mcp-connector",
+      factory: "createWordPressWidgetChatTool",
       label: "WordPress",
       subjectNoun: "post",
       skillCapability: "widget-chat.wordpress-content-editor",
@@ -22,7 +24,9 @@ vi.mock("@/lib/generated/extensions.server", () => ({
       auth: {},
     },
     "drupal-content-editor": {
+      load: async () => ({}),
       packageName: "@cinatra-ai/drupal-mcp-connector",
+      factory: "createDrupalWidgetChatTool",
       label: "Drupal",
       subjectNoun: "node",
       skillCapability: "widget-chat.drupal-content-editor",
@@ -33,7 +37,9 @@ vi.mock("@/lib/generated/extensions.server", () => ({
     // A widget-stream entry WITHOUT a relayAgentPackage — the host runs the
     // LLM itself (no relay agent), so it contributes no content-editor package.
     "acme-widget": {
+      load: async () => ({}),
       packageName: "@cinatra-ai/acme-connector",
+      factory: "createAcmeWidgetChatTool",
       label: "Acme",
       subjectNoun: "thing",
       skillCapability: "widget-chat.acme-widget",

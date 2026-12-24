@@ -45,7 +45,9 @@ const WP_ORIGIN = "https://wp.test";
 vi.mock("@/lib/generated/extensions.server", () => ({
   GENERATED_WIDGET_STREAM_AGENTS: {
     "wordpress-content-editor": {
+      load: async () => ({}),
       packageName: "@cinatra-ai/wordpress-mcp-connector",
+      factory: "createWordPressWidgetChatTool",
       label: "WordPress",
       subjectNoun: "post",
       skillCapability: "widget-chat.wordpress-content-editor",
