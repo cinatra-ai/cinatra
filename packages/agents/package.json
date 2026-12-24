@@ -39,7 +39,6 @@
     "./run-wait-notifier": "./src/run-wait-notifier.ts",
     "./lifecycle-part-outbox": "./src/lifecycle-part-outbox.ts",
     "./run-surface-status": "./src/run-surface-status.ts",
-    "./test-delivery-send-port": "./src/test-delivery-send-port.ts",
     "./module": "./src/integration/module.ts",
     "./mcp-handlers": "./src/mcp/handlers.ts",
     "./screens": "./src/screens.tsx",
