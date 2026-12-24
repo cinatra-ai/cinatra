@@ -335,8 +335,14 @@ export function resolveAccessLabel(
 // the @theme block): the scale carried no 0.08em lane and this repo's
 // design-system gate refuses the bracket literal (`tracking-[0.08em]` is a
 // no-restricted-syntax ERROR), so the drawing's value is NAMED, never arbitrary.
+//
+// The default theme draws the prefix as a 12px muted label in the face of the
+// value (the picker drawing of the default theme: `.pfx { font-size: 12px;
+// color: var(--muted-foreground) }`). The retro drawing above (mono, 10px,
+// uppercase, 0.08em) is a rule of retro.css on the `access-trigger-prefix`
+// slot, so this class list holds the default-theme values only.
 const TRIGGER_PREFIX_CLASS =
-  "font-mono text-badge-xs uppercase tracking-picker-prefix text-muted-foreground shrink-0";
+  "text-xs text-muted-foreground shrink-0";
 
 export function AccessCombobox(props: AnyAccessComboboxProps) {
   if (props.selectionMode === "multiple") {
@@ -831,7 +837,7 @@ function AccessComboboxSingleSelect({
             <span className="flex items-center min-w-0 gap-1">
               {selected.type && (
                 <>
-                  <span className={TRIGGER_PREFIX_CLASS}>
+                  <span data-slot="access-trigger-prefix" className={TRIGGER_PREFIX_CLASS}>
                     {selected.type}:
                   </span>{" "}
                 </>
@@ -1100,7 +1106,7 @@ function AccessComboboxMultiSelect({
   const renderMultiTriggerLabel = () =>
     multiTriggerParts?.type ? (
       <span className="flex items-center gap-1 truncate">
-        <span className={TRIGGER_PREFIX_CLASS}>{multiTriggerParts.type}:</span>{" "}
+        <span data-slot="access-trigger-prefix" className={TRIGGER_PREFIX_CLASS}>{multiTriggerParts.type}:</span>{" "}
         <span className="text-foreground truncate">{multiTriggerParts.name}</span>
       </span>
     ) : (

@@ -211,7 +211,9 @@ export function ConnectorsClient({
         <ToolbarGroup>
           {/* Design-system Toggle / Toggle-group spec (#604, refined #1014):
               one outer hairline border with hairline dividers between
-              segments, no gaps, 7px radius. Each segment carries its OWN
+              segments, no gaps. The radius is the 2xl radius of the default
+              theme toolbar; the retro pack rule (retro.css) sets
+              --connector-filter-radius to its 7px. Each segment carries its OWN
               semantic status colour at all times — never grey (§VII): the
               idle state is a muted tint of that colour and the selected
               state is the SOLID colour with a white icon + label (replacing
@@ -223,7 +225,7 @@ export function ConnectorsClient({
             value={filterType}
             onValueChange={(v) => v && setFilterType(v as FilterType)}
             aria-label="Filter by connection state"
-            className="overflow-hidden rounded-[7px] border border-line [&>*:not(:first-child)]:border-l [&>*:not(:first-child)]:border-line"
+            className="overflow-hidden rounded-[var(--connector-filter-radius,var(--radius-2xl))] border border-line [&>*:not(:first-child)]:border-l [&>*:not(:first-child)]:border-line"
           >
             {/* Each STATUS item leads with the SAME plug glyph the cards use
                 (#605): connected → PlugConnected (cinatra#2356 — the joined

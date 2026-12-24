@@ -2049,7 +2049,7 @@
   :where([data-theme="retro"] [data-slot="toolbar"]).min-h-10 {
     min-height: calc(var(--spacing) * 12);
   }
-  :where([data-theme="retro"] [data-slot="toolbar"]).rounded-lg {
+  :where([data-theme="retro"] [data-slot="toolbar"]).rounded-2xl {
     border-radius: var(--radius-chip);
   }
   :where([data-theme="retro"] [data-slot="toolbar"]).border {
@@ -2063,7 +2063,7 @@
   }
   /* Child toolbar: each level is lower, and its ground is nearer to the page
      ground. */
-  :where([data-theme="retro"] [data-slot="toolbar-child"]).rounded-lg {
+  :where([data-theme="retro"] [data-slot="toolbar-child"]).rounded-2xl {
     border-radius: var(--radius-chip);
   }
   :where([data-theme="retro"] [data-slot="toolbar-child"]).border {
@@ -2485,6 +2485,28 @@
    and the body cell under it share one edge. */
 [data-theme="retro"] [data-slot="table-head"][class~="px-2"]:has([role="checkbox"]) {
   padding-right: 0;
+}
+
+/* Page-header description: the retro description is muted. The PageHeader
+   files draw the description of the default theme in the foreground colour. */
+[data-theme="retro"] [data-slot="page-description"] {
+  color: var(--muted-foreground);
+}
+
+/* Picker trigger prefix: the retro prefix is the mono 10px uppercase label
+   with the 0.08em tracking. The access picker draws the prefix of the
+   default theme: a 12px muted label in the face of the value. */
+[data-theme="retro"] [data-slot="access-trigger-prefix"] {
+  font-family: var(--font-mono);
+  font-size: var(--badge-text-xs);
+  text-transform: uppercase;
+  letter-spacing: var(--picker-prefix-tracking);
+}
+
+/* Connectors filter group: the retro group has the 7px corner. The
+   connectors page draws the 2xl radius of the default-theme toolbar. */
+[data-theme="retro"] {
+  --connector-filter-radius: 7px;
 }
 
 /* Badge line border: the neutral chip (`secondary`, on the surface-muted

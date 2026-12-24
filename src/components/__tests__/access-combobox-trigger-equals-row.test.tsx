@@ -354,9 +354,9 @@ describe("AccessCombobox: the prefix of the default theme and the retro pack", (
     const rule = retro.match(/\[data-theme="retro"\] \[data-slot="access-trigger-prefix"\] \{([^}]*)\}/);
     expect(rule).not.toBeNull();
     expect(rule![1]).toContain("font-family: var(--font-mono);");
-    expect(rule![1]).toContain("font-size: var(--text-badge-xs);");
+    expect(rule![1]).toContain("font-size: var(--badge-text-xs);");
     expect(rule![1]).toContain("text-transform: uppercase;");
-    expect(rule![1]).toContain("letter-spacing: var(--tracking-picker-prefix);");
+    expect(rule![1]).toContain("letter-spacing: var(--picker-prefix-tracking);");
   });
 });
 

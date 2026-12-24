@@ -49,8 +49,9 @@ function Toolbar({ className, ...props }: React.ComponentProps<"div">) {
         data-slot="toolbar"
         role="toolbar"
         className={cn(
-          // A full toolbar scrolls sideways on a narrow screen.
-          "flex min-h-10 w-full items-center overflow-x-auto rounded-lg border bg-background p-1",
+          // A full toolbar scrolls sideways on a narrow screen. The bar has
+          // the 2xl radius of the components drawing.
+          "flex min-h-10 w-full items-center overflow-x-auto rounded-2xl border bg-background p-1",
           className
         )}
         {...props}
@@ -72,7 +73,7 @@ function ToolbarChild({ className, level, ...props }: ToolbarChildProps) {
         data-level={level}
         role="toolbar"
         className={cn(
-          "mt-1.5 flex min-h-9 items-center overflow-x-auto rounded-lg border bg-background p-1",
+          "mt-1.5 flex min-h-9 items-center overflow-x-auto rounded-2xl border bg-background p-1",
           level === 2 ? "ml-5" : "ml-10",
           className
         )}
