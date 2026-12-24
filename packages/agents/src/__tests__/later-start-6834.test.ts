@@ -10,12 +10,16 @@ import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
 type Row = Record<string, unknown> & { status: string };
 const h = vi.hoisted(() => ({
   row: null as null | Record<string, unknown>,
+  trigger: null as null | Record<string, unknown>,
   set: vi.fn(),
   stop: vi.fn(),
 }));
 
 vi.mock("../store", () => ({
   readAgentRunById: vi.fn(async () => (h.row ? { ...h.row } : null)),
+}));
+vi.mock("../trigger-store", () => ({
+  readRunTriggerByRunId: vi.fn(async () => (h.trigger ? { ...h.trigger } : null)),
 }));
 vi.mock("../run-resume-under-claim", () => ({ stopRunRespectingPauseClaim: h.stop }));
 vi.mock("../trigger-service", () => ({ setRunTriggerForActor: h.set }));
@@ -31,11 +35,17 @@ const input = (over: Record<string, unknown> = {}) => ({
   startAt: inAnHour(), userId: "user-1", packageName: "@example-org/later-agent", keyed: true, ...over,
 });
 const created = { runId: RUN, status: "pending_input", message: "" };
+const scheduled = (over: Record<string, unknown> = {}) => ({
+  triggerType: "scheduled", scheduledAt: new Date("2999-03-01T09:00:00.000Z"), jobSchedulerId: "trigger-release-run-later",
+  releasedAt: null, stoppedAt: null, ...over,
+});
 
 beforeEach(() => {
   h.row = row();
-  h.set.mockReset().mockImplementation(async () => {
+  h.trigger = null;
+  h.set.mockReset().mockImplementation(async (_actor: unknown, args: { scheduledAt: string }) => {
     h.row = { ...h.row, status: "armed" };
+    h.trigger = scheduled({ scheduledAt: new Date(`${args.scheduledAt}Z`) });
     return { ok: true, trigger: null };
   });
   h.stop.mockReset().mockResolvedValue(null);
@@ -89,7 +99,7 @@ describe("the schedule of a run that starts later", () => {
     expect(h.set.mock.calls[0]![1]).toEqual({
       runId: RUN, triggerType: "scheduled", scheduledAt: "2999-03-01T09:00:00", timezone: "UTC",
     });
-    expect(answer).toMatchObject({ runId: RUN, status: "armed" });
+    expect(answer).toMatchObject({ runId: RUN, status: "armed", startAt: "2999-03-01T09:00:00.000Z" });
   });
 
   it("a repeated start sets a schedule its first start did not get to, and never a second one", async () => {
@@ -100,19 +110,73 @@ describe("the schedule of a run that starts later", () => {
     expect(reverify(null)).toBeNull();
     expect(reverify({ jobSchedulerId: null, releasedAt: null })).toBeNull();
     expect(reverify({ jobSchedulerId: "trigger-release-run-later" })).not.toBeNull();
-    // A first run that is past that point is answered as it is.
+    // A first run whose schedule stands, or that was let go, is answered as it is.
     h.set.mockClear();
+    h.trigger = scheduled();
     for (const status of ["armed", "queued", "completed", "stopped"]) {
+      h.row = row({ status });
       const first = { runId: RUN, status, alreadyStarted: true };
-      expect(await scheduleLaterStart(first, input())).toBe(first);
+      expect(await scheduleLaterStart(first, input())).toMatchObject({ runId: RUN, status, alreadyStarted: true });
     }
+    expect(h.set).not.toHaveBeenCalled();
+  });
+
+  it("an armed run whose schedule was never written is a failure, and the repeat with the same key repairs it", async () => {
+    const { scheduleLaterStart } = await laterStart();
+    // The service arms the run, its last write fails, and it takes the job back: the row names none.
+    h.set.mockImplementationOnce(async () => {
+      h.row = { ...h.row, status: "armed" };
+      h.trigger = scheduled({ jobSchedulerId: null });
+      throw new Error("write failed");
+    });
+    expect(await scheduleLaterStart(created, input())).toEqual({
+      error: "The later start could not be scheduled. Nothing will start; start again with the same key to try once more.",
+    });
+    expect(h.stop).not.toHaveBeenCalled();
+    const again = { runId: RUN, status: "armed", alreadyStarted: true };
+    expect(await scheduleLaterStart(again, input())).toMatchObject({ runId: RUN, status: "armed", alreadyStarted: true });
+    expect(h.set).toHaveBeenCalledTimes(2);
+    expect(h.trigger).toMatchObject({ jobSchedulerId: "trigger-release-run-later" });
+  });
+
+  it("a run left armed without a schedule is stopped when nobody can repeat its start, and a cancelled schedule is not set again", async () => {
+    const { scheduleLaterStart, START_AT_PAST } = await laterStart();
+    h.set.mockImplementation(async () => {
+      h.row = { ...h.row, status: "armed" };
+      h.trigger = scheduled({ jobSchedulerId: null });
+      throw new Error("write failed");
+    });
+    expect(await scheduleLaterStart(created, input({ keyed: false }))).toEqual({
+      error: "The later start could not be scheduled. Nothing will start.",
+    });
+    expect(h.stop).toHaveBeenCalledTimes(1);
+    expect(h.stop.mock.calls[0]![0]).toMatchObject({ runId: RUN, fromStatus: "armed" });
+    expect(await scheduleLaterStart({ ...created, alreadyStarted: true }, input({ startAt: "2020-01-01T00:00:00Z" }))).toEqual({ error: START_AT_PAST });
+    expect(h.stop).toHaveBeenCalledTimes(2);
+
+    h.set.mockClear();
+    h.trigger = scheduled({ jobSchedulerId: null, stoppedAt: new Date() });
+    expect(await scheduleLaterStart({ runId: RUN, status: "armed", alreadyStarted: true }, input())).toMatchObject({ startAt: null });
+    expect(h.set).not.toHaveBeenCalled();
+  });
+
+  it("a repeat that asks for another time is told the time that is really set, and that the run existed", async () => {
+    const { scheduleLaterStart } = await laterStart();
+    h.row = row({ status: "armed" });
+    h.trigger = scheduled();
+    const first = { runId: RUN, status: "armed", alreadyStarted: true };
+    const other = (await scheduleLaterStart(first, input({ startAt: "2999-04-01T09:00:00Z" }))) as { message: string };
+    expect(other).toMatchObject({ alreadyStarted: true, startAt: "2999-03-01T09:00:00.000Z" });
+    expect(other.message).toContain("It keeps its start time 2999-03-01T09:00:00.000Z; the start time of this call was not taken.");
+    const same = (await scheduleLaterStart(first, input({ startAt: "2999-03-01T10:00:00+01:00" }))) as { message: string };
+    expect(same.message).not.toContain("was not taken");
     expect(h.set).not.toHaveBeenCalled();
   });
 
   it("never schedules a run that waits for a person's own answer", async () => {
     const { scheduleLaterStart } = await laterStart();
     h.row = row({ humanPresent: true });
-    expect(await scheduleLaterStart(created, input())).toBe(created);
+    expect(await scheduleLaterStart(created, input())).toMatchObject({ runId: RUN, status: "pending_input", startAt: null });
     expect(h.set).not.toHaveBeenCalled();
   });
 

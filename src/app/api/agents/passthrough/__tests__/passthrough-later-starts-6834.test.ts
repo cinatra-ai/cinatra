@@ -22,7 +22,7 @@ const h = vi.hoisted(() => {
     run: {} as Record<string, unknown>,
     verifyRunExecutedSource: vi.fn(),
     starts: [] as Start[],
-    runs: new Map<string, string>(),
+    runs: new Map<string, { runId: string; startAt: string }>(),
     refuse: null as null | string,
     person: true,
   };
@@ -72,9 +72,10 @@ vi.mock("@/lib/primitive-handlers", () => ({
       if (h.refuse === request.input.packageName) return { error: "Template not found: made-up. Nothing was started." };
       const key = request.input.idempotencyKey!;
       const first = h.runs.get(key);
-      if (first) return { runId: first, status: "armed", alreadyStarted: true };
-      h.runs.set(key, `run-later-${h.runs.size + 1}`);
-      return { runId: h.runs.get(key), status: "armed" };
+      // As the real handler: the time it answers is the one the first start set.
+      if (first) return { ...first, status: "armed", alreadyStarted: true };
+      h.runs.set(key, { runId: `run-later-${h.runs.size + 1}`, startAt: request.input.startAt! });
+      return { ...h.runs.get(key), status: "armed" };
     },
   }),
 }));
@@ -121,7 +122,7 @@ const at = (hours: number) => new Date(Date.now() + hours * 60 * 60 * 1000).toIS
 const start = (hours: number, over: Record<string, unknown> = {}) => ({
   packageName: "@example-org/later-agent", startAt: at(hours), inputParams: { recordId: `record-${hours}` }, ...over,
 });
-type Answer = { runs: { runId: string; status: string; startAt: string; alreadyStarted?: true }[]; error?: string };
+type Answer = { runs: { runId: string; status: string; startAt: string | null; alreadyStarted?: true }[]; error?: string };
 
 let POST: typeof import("@/app/api/agents/passthrough/route").POST;
 beforeAll(async () => {
@@ -182,6 +183,13 @@ describe("agent_runs_start_later", () => {
     });
     expect((await POST(other)).status).toBe(200);
     expect(keys).not.toContain(h.starts.at(-1)!.input.idempotencyKey);
+  });
+
+  it("a repeated step that asks for another time is told the time the first call set, and that the run existed", async () => {
+    const [first] = ((await (await POST(later([start(1)]))).json()) as Answer).runs;
+    const [again] = ((await (await POST(later([start(5)]))).json()) as Answer).runs;
+    expect(h.starts[1]!.input.startAt).not.toBe(first!.startAt);
+    expect(again).toEqual({ ...first, alreadyStarted: true });
   });
 
   it("takes the list and the inputs as the JSON text a flow fills in", async () => {

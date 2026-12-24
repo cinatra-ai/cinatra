@@ -913,54 +913,6 @@ async function handleAgentBuilderRun(
   };
   try {
     await enforceRunAccess(probeRun, actor, "execute", roles);
-
-    // Full project binding via the canonical `requireAccess` primitive
-    // (replaces the prior inline grant check). The synthetic-probe above
-    // still enforces the template-level execute power (run.authPolicy);
-    // this check binds the
-    // run to the target project AND emits a structured audit event on deny.
-    //
-    // The contract specifies "explicit grant for the template AND for the
-    // target project". The template grant is enforced by the probeRun
-    // path immediately above; the project grant is enforced here.
-    const probeProjectContext = mcpRequestContextStorage.getStore()?.projectContext;
-    const probeProjectId = probeProjectContext?.projectId;
-    if (probeProjectId && actor.platformRole !== "platform_admin") {
-      const { requireAccess } = await import("@/lib/authz/require-access");
-      const synthActor = {
-        principalType: "HumanUser" as const,
-        principalId: actor.userId ?? "anonymous",
-        authSource: ((actor.source as string) ?? "mcp") as "mcp",
-        policyVersion: POLICY_VERSION,
-        organizationId,
-        orgRole: (actor as { orgRole?: "org_owner" | "org_admin" | "member" }).orgRole,
-        platformRole: (actor as { platformRole?: "platform_admin" | "member" }).platformRole,
-        teamIds: (actor as { teamIds?: string[] }).teamIds ?? [],
-        projectGrants: (actor as { projectGrants?: unknown[] }).projectGrants ?? [],
-        projectIds: (actor as { projectIds?: string[] }).projectIds ?? [],
-        roles: (actor as { roles?: string[] }).roles ?? [],
-      };
-      try {
-        await requireAccess(
-          synthActor as unknown as Parameters<typeof requireAccess>[0],
-          {
-            resourceType: "agent_run",
-            resourceId: runId,
-            organizationId,
-            ownerType: "user",
-            ownerId: actor.userId ?? "anonymous",
-          },
-          "create",
-          {
-            requireProjectGrant: probeProjectId,
-            primitiveName: "agent_run",
-          },
-);
-      } catch {
-        // requireAccess throws AuthzError + already emitted audit event.
-        return { error: "Missing project_access grant for project context." };
-      }
-    }
   } catch (executeErr) {
     if (executeErr instanceof AuthzError) {
       // ADDITIVE project-scoped agent
@@ -1008,6 +960,59 @@ async function handleAgentBuilderRun(
       }
     } else {
       throw executeErr;
+    }
+  }
+
+  // Full project binding via the canonical `requireAccess` primitive: the
+  // contract is an explicit grant for the template (above, by either road) AND
+  // for the project the run is created in, before anything is created. That is
+  // the project the frame names, or for a start at a later time its starter's
+  // own (../later-start): inherited is asked exactly as named. A deny is audited.
+  let laterProject: Awaited<ReturnType<typeof starterProjectForLaterStart>> | null = null;
+  if (startAt !== undefined) {
+    try {
+      const { runStartedByFromFrame } = await import("../agent-run-serde");
+      laterProject = await starterProjectForLaterStart(runStartedByFromFrame(mcpRequestContextStorage.getStore()), { userId: actor.userId, orgId: organizationId });
+    } catch (err) {
+      return startFailureAnswer(err, identifierForError);
+    }
+    if ("error" in laterProject) return laterProject;
+  }
+  const projectIdForRun = laterProject?.projectId ?? mcpRequestContextStorage.getStore()?.projectContext?.projectId ?? null;
+  if (projectIdForRun && actor.platformRole !== "platform_admin") {
+    const { requireAccess } = await import("@/lib/authz/require-access");
+    const synthActor = {
+      principalType: "HumanUser" as const,
+      principalId: actor.userId ?? "anonymous",
+      authSource: ((actor.source as string) ?? "mcp") as "mcp",
+      policyVersion: POLICY_VERSION,
+      organizationId,
+      orgRole: (actor as { orgRole?: "org_owner" | "org_admin" | "member" }).orgRole,
+      platformRole: (actor as { platformRole?: "platform_admin" | "member" }).platformRole,
+      teamIds: (actor as { teamIds?: string[] }).teamIds ?? [],
+      projectGrants: (actor as { projectGrants?: unknown[] }).projectGrants ?? [],
+      projectIds: (actor as { projectIds?: string[] }).projectIds ?? [],
+      roles: (actor as { roles?: string[] }).roles ?? [],
+    };
+    try {
+      await requireAccess(
+        synthActor as unknown as Parameters<typeof requireAccess>[0],
+        {
+          resourceType: "agent_run",
+          resourceId: runId,
+          organizationId,
+          ownerType: "user",
+          ownerId: actor.userId ?? "anonymous",
+        },
+        "create",
+        {
+          requireProjectGrant: projectIdForRun,
+          primitiveName: "agent_run",
+        },
+);
+    } catch {
+      // requireAccess throws AuthzError + already emitted audit event.
+      return { error: "Missing project_access grant for project context." };
     }
   }
 
@@ -1060,9 +1065,8 @@ async function handleAgentBuilderRun(
   // so the agent_runs row gets tagged at insert. The run-worker then reads
   // `run.projectId` and re-establishes the frame for the execution body
   // (Project-context propagation), which is what every artifact/object write actually
-  // reads via mcpRequestContextStorage.
-  const projectContext = mcpRequestContextStorage.getStore()?.projectContext;
-  const projectIdForRun = projectContext?.projectId ?? null;
+  // reads via mcpRequestContextStorage. The id is `projectIdForRun`, whose
+  // grant was asked above.
 
   // capture the requesting user's
   // ActorContext-shaped identity so the run-worker can replay it at
@@ -1112,9 +1116,6 @@ async function handleAgentBuilderRun(
     // SERVER-DERIVED from this frame, never from the primitive's input.
     const { runStartedByFromFrame } = await import("../agent-run-serde");
     const starterRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
-    // A later run stays in its starter's project (../later-start).
-    const laterProject = laterStart ? await starterProjectForLaterStart(starterRunId, { userId: actor.userId, orgId: organizationId }) : null;
-    if (laterProject && "error" in laterProject) return laterProject;
     const launched = await createAgentRunForLaunchFrame({
       frame: request.actor,
       waitsForItsTime: laterStart !== null,
@@ -1127,7 +1128,7 @@ async function handleAgentBuilderRun(
         timeoutSeconds: timeoutSeconds ?? null,
         runBy: request.actor?.userId,
         orgId: organizationId,
-        projectId: laterProject?.projectId ?? projectIdForRun,
+        projectId: projectIdForRun,
         delegatedActorSnapshot: delegatedActorSnapshotJson,
         idempotencyKey: startFlow.key,
         // cinatra#2485 C — install-scope run gate (see scopeActorFromFrame).

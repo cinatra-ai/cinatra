@@ -9,6 +9,9 @@
  * execution queue, the readiness of one made-up connector, and the job queue,
  * which is a clock this file moves: a job runs when its delay is over.
  *
+ * The person's project grant is a real row, read by the resolver the passthrough
+ * uses, and the last write of a schedule can be made to fail once.
+ *
  * DB-gated: skips when SUPABASE_DB_URL is unset (matches agent-run-start-key).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,6 +24,7 @@ const h = vi.hoisted(() => ({
   jobs: new Map<string, { runId: string; due: number }>(),
   executed: [] as string[],
   unconfigured: false,
+  loseLastWrite: false,
 }));
 
 vi.mock("@/lib/auth-session", async (importOriginal) => ({
@@ -53,6 +57,19 @@ vi.mock("@/lib/agent-run-readiness", async (importOriginal) => ({
       : null,
   ),
 }));
+vi.mock("../trigger-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../trigger-store")>();
+  return {
+    ...actual,
+    createOrUpdateRunTrigger: vi.fn(async (input: Parameters<typeof actual.createOrUpdateRunTrigger>[0]) => {
+      if (h.loseLastWrite && input.jobSchedulerId) {
+        h.loseLastWrite = false;
+        throw new Error("the last write of the schedule failed");
+      }
+      return actual.createOrUpdateRunTrigger(input);
+    }),
+  };
+});
 vi.mock("@/lib/background-jobs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/background-jobs")>();
   return {
@@ -104,18 +121,37 @@ beforeAll(async () => {
      VALUES ($1, 'Example Person', $2, true, now(), now()) ON CONFLICT (id) DO NOTHING`,
     [PERSON, `${PERSON}@example.com`],
   );
+  await sql(
+    `INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, 'member', now()) ON CONFLICT (id) DO NOTHING`,
+    [`m-${PERSON}`, ORG, PERSON],
+  );
+  await sql(
+    `INSERT INTO "${SCHEMA}"."projects" (id, name, slug, owner_level, owner_id, organization_id) VALUES ($1, 'Example project', $1, 'user', 'someone-else', $2)`,
+    [PROJECT, ORG],
+  );
 }, 30_000);
 
 afterAll(async () => {
   if (!hasDb) return;
+  await sql(`DELETE FROM "${SCHEMA}"."projects" WHERE id = $1`, [PROJECT]);
   await sql(`DELETE FROM public."organization" WHERE id = $1`, [ORG]);
   await sql(`DELETE FROM public."user" WHERE id = $1`, [PERSON]);
 });
 
-beforeEach(() => {
+async function grantProject() {
+  await sql(
+    `INSERT INTO "${SCHEMA}"."project_access" (project_id, principal_level, principal_id, role, granted_by)
+     VALUES ($1, 'user', $2, 'write', 'someone-else') ON CONFLICT DO NOTHING`,
+    [PROJECT, PERSON],
+  );
+}
+
+beforeEach(async () => {
   h.jobs.clear();
   h.executed.length = 0;
   h.unconfigured = false;
+  h.loseLastWrite = false;
+  if (hasDb) await grantProject();
 });
 
 async function makeTemplate(packageName: string): Promise<string> {
@@ -162,12 +198,17 @@ const actorContext: ActorContext = {
 async function step(starterId: string, starts: unknown) {
   const { startRunsLater } = await import("@/lib/agent-runs-start-later");
   const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
+  const { buildActorContextFromRun, resolveRunOwnerMembershipOrgRole } = await import("@/lib/authz/build-actor-context-from-run");
   return startRunsLater({
     input: { starts },
     run: { id: starterId, orgId: ORG, runBy: PERSON },
     verifiedStepId: STEP,
-    actor: { actorType: "human", source: "a2a", userId: PERSON, orgId: ORG } as never,
-    actorContext,
+    // The role and the grants as the passthrough route reads them, live, for each call.
+    actor: {
+      actorType: "human", source: "a2a", userId: PERSON, orgId: ORG, platformRole: "member",
+      orgRole: await resolveRunOwnerMembershipOrgRole({ orgId: ORG, runBy: PERSON }),
+    } as never,
+    actorContext: await buildActorContextFromRun({ id: starterId, runBy: PERSON, orgId: ORG }),
     agentRun: createAgentBuilderPrimitiveHandlers().agent_run as never,
   });
 }
@@ -256,6 +297,55 @@ describe.skipIf(!hasDb)("a flow step starts later runs without a model (cinatra#
     await expect(read(first!.runId, "record-1")).resolves.toMatchObject({ data: { of: "record-1" } });
     await expect(read(second!.runId, "record-2")).resolves.toMatchObject({ data: { of: "record-2" } });
     await expect(read(first!.runId, "record-2")).rejects.toThrow(/is not an object of this run/);
+  }, 120_000);
+
+  it("a person who lost the access to the starter's project starts nothing in it, and starts again once it is granted", async () => {
+    await makeTemplate(`${LATER_AGENT}-project`);
+    const starter = await makeStarter();
+    const starts = [{ packageName: `${LATER_AGENT}-project`, startAt: iso(Date.now() + HOUR) }];
+    await sql(`DELETE FROM "${SCHEMA}"."project_access" WHERE project_id = $1`, [PROJECT]);
+    expect(await step(starter, starts)).toEqual({
+      ok: false,
+      status: 400,
+      error: "Later start 1 of 1: Missing project_access grant for project context.",
+    });
+    expect(await sql(`SELECT id FROM "${SCHEMA}"."agent_runs" WHERE started_by_run_id = $1`, [starter])).toEqual([]);
+    expect(h.jobs.size).toBe(0);
+    await grantProject();
+    const [run] = await made(starter, starts);
+    expect((await runOf(run!.runId)).projectId).toBe(PROJECT);
+  }, 120_000);
+
+  it("a schedule whose last write failed is a failed start, and the repeated step sets it on the same run", async () => {
+    await makeTemplate(`${LATER_AGENT}-lost`);
+    const starter = await makeStarter();
+    const at = Date.now() + HOUR;
+    const starts = [{ packageName: `${LATER_AGENT}-lost`, startAt: iso(at) }];
+    h.loseLastWrite = true;
+    const failed = await step(starter, starts);
+    expect(failed).toMatchObject({ ok: false, error: expect.stringContaining("could not be scheduled. Nothing will start") });
+    expect(h.jobs.size).toBe(0);
+    const [row] = await sql(`SELECT id, status FROM "${SCHEMA}"."agent_runs" WHERE started_by_run_id = $1`, [starter]);
+    expect(row.status).toBe("armed");
+
+    const [again] = await made(starter, starts);
+    expect(again).toMatchObject({ runId: row.id, status: "armed", alreadyStarted: true });
+    expect(h.jobs.size).toBe(1);
+    await reach(at + 1_000);
+    expect(h.executed).toEqual([row.id]);
+  }, 120_000);
+
+  it("a repeated step that asks for another time is told the time that is set, and the run starts at that one", async () => {
+    await makeTemplate(`${LATER_AGENT}-moved`);
+    const starter = await makeStarter();
+    const at = Math.ceil((Date.now() + HOUR) / 1_000) * 1_000;
+    const start = (ms: number) => [{ packageName: `${LATER_AGENT}-moved`, startAt: iso(ms) }];
+    const [first] = await made(starter, start(at));
+    expect(first).toEqual({ runId: first!.runId, status: "armed", startAt: iso(at) });
+    const [again] = await made(starter, start(at + HOUR));
+    expect(again).toEqual({ ...first, alreadyStarted: true });
+    await reach(at + 1_000);
+    expect(h.executed).toEqual([first!.runId]);
   }, 120_000);
 
   it("refuses a list with a past time with a sentence, before it starts anything", async () => {

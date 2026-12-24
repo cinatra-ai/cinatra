@@ -12,9 +12,10 @@ import { z } from "zod";
 import { verifySessionAuthority } from "@/lib/org-write/authority";
 import { stopRunRespectingPauseClaim } from "./run-resume-under-claim";
 import { describeAlreadyStartedRun } from "./run-start-creation-preflight";
-import { describeStartedRun } from "./run-status";
+import { describeStartedRun, type AgentRunStatus } from "./run-status";
 import { readAgentRunById } from "./store";
 import { setRunTriggerForActor } from "./trigger-service";
+import { readRunTriggerByRunId } from "./trigger-store";
 
 const START_AT = z.string().datetime({ offset: true });
 
@@ -55,7 +56,8 @@ export function startAtPastRefusal(startAt: unknown, now: number = Date.now()): 
 /**
  * The project of a later run: its starter's own, carried as a recurring
  * schedule's copy carries it, and only for the person the starter belongs to.
- * Without a starter there is nothing to carry.
+ * Without a starter there is nothing to carry. This names the project only: the
+ * caller asks the person's access to it, as for a project a start names.
  */
 export async function starterProjectForLaterStart(
   starterRunId: string | null,
@@ -73,17 +75,44 @@ export async function starterProjectForLaterStart(
 const ALREADY_SET = "cinatra:later-start-already-set";
 
 type StartAnswer = { readonly runId?: unknown; readonly status?: unknown; readonly alreadyStarted?: unknown };
+type Trigger = Awaited<ReturnType<typeof readRunTriggerByRunId>>;
+
+/** A run that nothing has let go yet. */
+const WAITS: ReadonlySet<string> = new Set(["pending_input", "pending_trigger", "armed"]);
+
+/** Does this row name a job that will let the run go, or was it let go? An `armed` run alone does not say so. */
+const stands = (trigger: Trigger) => Boolean(trigger && !trigger.stoppedAt && (trigger.jobSchedulerId || trigger.releasedAt));
+
+/** The answer about the run as it is, with the time that is really set for it (null when none is). */
+function answerFor(start: StartAnswer, run: { status: string }, trigger: Trigger, asked: Date, packageName: string): object {
+  const runId = String(start.runId);
+  const said = { packageName, runId, status: run.status };
+  const set = trigger?.triggerType === "scheduled" && !trigger.stoppedAt ? trigger.scheduledAt : null;
+  const kept = !start.alreadyStarted || set?.getTime() === asked.getTime()
+    ? ""
+    : set
+      ? ` It keeps its start time ${set.toISOString()}; the start time of this call was not taken.`
+      : " It has no start time; the start time of this call was not taken.";
+  return {
+    ...start,
+    status: run.status,
+    startAt: set?.toISOString() ?? null,
+    message: `${start.alreadyStarted ? describeAlreadyStartedRun(said) : describeStartedRun(said)}${kept}`,
+  };
+}
 
 /**
  * Set the one-off schedule of a run this start created, and answer with the
- * status the run really has.
+ * status and the start time the run really has.
  *
- * It also repairs a FIRST start that created its run and ended before the
- * schedule stood: the repeated start finds that run still `pending_input`, with
- * no schedule that names a job, and sets it. A run past that point is answered
- * as it is, and nothing is set twice (the re-ask runs under the trigger claim,
- * so two starts at once set one schedule). A run a person's own start parked
- * (`humanPresent`) waits for that person and is never scheduled here.
+ * A start succeeds only when its schedule stands: the row names its job. It also
+ * repairs a FIRST start that created its run and ended before that, wherever it
+ * ended: the run may still be `pending_input`, or already `armed` with a row
+ * that names no job (the service takes the job back when its last write fails).
+ * The repeated start finds that and sets the schedule. Nothing is set twice: the
+ * re-ask runs under the trigger claim, so two starts at once set one schedule.
+ * Left as they are: a run that was let go, a schedule a person cancelled, and a
+ * run a person's own start parked (`humanPresent`).
  *
  * When the schedule cannot be set, the start is refused. A start WITH a key
  * leaves its run as it is, so that the repeat can finish it; without a key, or
@@ -95,10 +124,15 @@ export async function scheduleLaterStart(
 ): Promise<object> {
   const start = answer as StartAnswer;
   const at = readStartAt(input.startAt);
-  if (typeof start.runId !== "string" || start.status !== "pending_input" || !at) return answer;
+  if (typeof start.runId !== "string" || !at) return answer;
   const runId = start.runId;
   const before = await readAgentRunById(runId);
-  if (!before || before.humanPresent) return answer;
+  if (!before) return answer;
+  const found = await readRunTriggerByRunId(runId);
+  const leftAsItIs = !WAITS.has(before.status) || before.humanPresent || found?.stoppedAt;
+  if (leftAsItIs || (before.status === "armed" && stands(found))) {
+    return answerFor(start, before, found, at, input.packageName);
+  }
 
   let refusal: string | null = null;
   try {
@@ -117,10 +151,11 @@ export async function scheduleLaterStart(
   }
 
   const run = await readAgentRunById(runId);
-  if (run && run.status !== "pending_input") {
-    const said = { packageName: input.packageName, runId, status: run.status };
-    const message = start.alreadyStarted ? describeAlreadyStartedRun(said) : describeStartedRun(said);
-    return { ...answer, status: run.status, message };
+  const trigger = await readRunTriggerByRunId(runId);
+  // A refused or failed setting is never a success for a run that still waits, whatever its status says.
+  const isSet = refusal === null || refusal === ALREADY_SET;
+  if (run && (!WAITS.has(run.status) || (isSet && run.status === "armed" && stands(trigger)))) {
+    return answerFor(start, run, trigger, at, input.packageName);
   }
 
   // The reason can carry a store's or a queue's own text: it goes to the log, never into the answer.
@@ -129,12 +164,12 @@ export async function scheduleLaterStart(
   if (input.keyed && !over) {
     return { error: "The later start could not be scheduled. Nothing will start; start again with the same key to try once more." };
   }
-  if (run) {
+  if (run && !stands(trigger)) {
     try {
-      // One attempt, from `pending_input` only: a run another start moved on meanwhile is left alone.
+      // One attempt, from the status just read: a run another start moved on meanwhile is left alone.
       await stopRunRespectingPauseClaim({
         runId,
-        fromStatus: "pending_input",
+        fromStatus: run.status as AgentRunStatus,
         authority: await verifySessionAuthority(input.userId, run.orgId),
         readRun: async () => null,
       });

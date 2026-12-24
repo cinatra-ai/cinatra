@@ -13,6 +13,8 @@ import "server-only";
 // and the start's own `key` (its position in the list when it names none).
 // Repeating the step answers with the runs the first call made and starts
 // nothing twice. A step a flow runs again for ANOTHER list names its own keys.
+// Each answer states the time that is really set for its run: a repeat that asks
+// for another time changes nothing and is told the time the first call set.
 
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -48,7 +50,9 @@ const inputSchema = z.strictObject({
 export type LaterStartedRun = {
   runId: string;
   status: string;
-  startAt: string;
+  /** The time that is really set for the run, never the asked one; null when the run has none. */
+  startAt: string | null;
+  /** The run existed: this call started nothing, and changed no start time. */
   alreadyStarted?: true;
 };
 
@@ -130,7 +134,7 @@ export async function startRunsLater(request: {
         actor,
         mode: "agentic",
       }),
-    )) as { runId?: unknown; status?: unknown; alreadyStarted?: unknown; error?: unknown } | null;
+    )) as { runId?: unknown; status?: unknown; startAt?: unknown; alreadyStarted?: unknown; error?: unknown } | null;
     if (typeof answer?.runId !== "string" || typeof answer.status !== "string") {
       const reason = typeof answer?.error === "string" ? answer.error : "The start was refused.";
       const before = [...runs.values()].filter((made) => !made.alreadyStarted).length;
@@ -143,7 +147,7 @@ export async function startRunsLater(request: {
     runs.set(start.index, {
       runId: answer.runId,
       status: answer.status,
-      startAt: start.startAt,
+      startAt: typeof answer.startAt === "string" ? answer.startAt : null,
       ...(answer.alreadyStarted === true ? { alreadyStarted: true as const } : {}),
     });
   }
