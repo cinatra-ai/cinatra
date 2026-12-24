@@ -939,6 +939,8 @@ export interface MarketplaceVendorApplicationApplyInput {
   /** sha256 hex of the accepted ToS body. */
   terms_digest: string;
   display_name: string;
+  /** The vendor's declaration whether it acts as a trader (marketplace#354). */
+  is_trader?: boolean;
 }
 
 /**

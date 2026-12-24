@@ -23,7 +23,7 @@ import { parseDeclaredTables } from "@cinatra-ai/sdk-extensions/manifest";
 
 // Validate the SEMANTIC artifact manifest. An artifact extension declares a
 // semantic work-product type; representation details live under
-// accepts/templates/skills. It is never an agent (no oas/agent.json).
+// accepts/templates/skills. It is never an agent (no cinatra/oas.json).
 // BYTE-MIRROR of the canonical
 // `packages/objects/src/semantic-manifest.ts semanticArtifactManifestSchema`
 // — an objects↔extensions import cycle forbids sharing, so the two copies
