@@ -28,6 +28,7 @@ vi.mock("@cinatra-ai/agents/mcp-handlers", () => ({
 vi.mock("@/lib/blog/mcp/handlers", () => ({ createBlogContentPrimitiveHandlers: () => ({}) }));
 vi.mock("@cinatra-ai/objects/mcp-handlers", () => ({ createObjectsPrimitiveHandlers: () => ({}) }));
 vi.mock("@/lib/extension-version-keyed-serving", () => ({}));
+vi.mock("@/lib/register-test-delivery-send-port", () => ({}));
 vi.mock("@cinatra-ai/skills/mcp-handlers", () => ({ createSkillsPrimitiveHandlers: () => ({}) }));
 vi.mock("@/lib/connector-mcp-registration.server", () => ({
   loadConnectorPrimitiveHandlers: async () => ({ [TOOL]: madeUpConnectorHandler }),
