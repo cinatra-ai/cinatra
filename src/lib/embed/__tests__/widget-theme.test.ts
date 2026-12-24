@@ -175,11 +175,13 @@ describe("the widget theme", () => {
       "--cinatra-widget-ring-halo": "#3b454d",
       "--cinatra-widget-edge": "#222222",
       "--cinatra-widget-ring-halo-header": "#464f58",
+      "--cinatra-widget-hover-header": "#2f2f2f",
     });
   });
 
   it("adds the halo of the focus ring and the panel edge in format 2 only", () => {
-    const added = ["--cinatra-widget-ring", "--cinatra-widget-ring-halo", "--cinatra-widget-edge", "--cinatra-widget-ring-halo-header"];
+    const added = ["--cinatra-widget-ring", "--cinatra-widget-ring-halo", "--cinatra-widget-edge", "--cinatra-widget-ring-halo-header",
+      "--cinatra-widget-hover-header"];
     const format2Only = WIDGET_THEME_ROLES.filter((role) => role.since === 2).map((role) => role.property);
     expect(format2Only).toEqual(added);
     for (const set of [null, emptyOperatorTheme("retro")]) {
@@ -219,6 +221,16 @@ describe("the widget theme", () => {
     expect(valuesOf(withLight("neutral", { "--muted": "#000000" }))["--cinatra-widget-ring-halo-header"]).toBe("#141e26");
   });
 
+  it("gives the hover of the header close: the header ground mixed with 5% foreground in oklch", () => {
+    // The header ground is the hover ground (muted = accent), so the ghost hover would not show.
+    // The stock secondary Button hovers its muted ground to color-mix(in oklch, ground, foreground 5%).
+    expect(valuesOf(null)["--cinatra-widget-hover-header"]).toBe("#e7e7e7");
+    expect(darkValuesOf(null)["--cinatra-widget-hover-header"]).toBe("#2f2f2f");
+    expect(valuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-hover-header"]).toBe("#dcddd7");
+    expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-hover-header"]).toBe("#253245");
+    for (const name of ["--cinatra-widget-hover-header"]) expect(renderWidgetThemeCss(null, 1)).not.toContain(name);
+  });
+
   it("gives the panel edge as the foreground at 5% over the surface, as the Popover ring", () => {
     expect(valuesOf(null)["--cinatra-widget-edge"]).toBe("#f3f3f3");
     expect(darkValuesOf(null)["--cinatra-widget-edge"]).toBe("#222222");
@@ -246,7 +258,7 @@ describe("the widget theme", () => {
     expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring"]).toBe("#e2e8f0");
     const body = renderWidgetThemeCss(null, 2);
     expect(body).toContain(";--cinatra-widget-ring:#44657f;");
-    expect(body).toContain(";--cinatra-widget-ring-halo-header:#c0cad2}\n");
+    expect(body).toContain(";--cinatra-widget-ring-halo-header:#c0cad2;--cinatra-widget-hover-header:#e7e7e7}\n");
     expect(body).toContain(";--cinatra-widget-ring:#8fb0cc;");
   });
 
