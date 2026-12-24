@@ -7,7 +7,7 @@
 // that carries a listed name, read from the lock files.
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import * as tar from "tar";
@@ -105,7 +105,7 @@ afterEach(() => {
 
 const newStore = () => path.join(workDir, `store-${++count}`);
 
-async function materialize(storeRoot: string, packageName: string, source: string) {
+async function materialize(storeRoot: string, packageName: string, source: string, version = VERSION) {
   const root = path.join(workDir, `src-${++count}`);
   const src = path.join(root, "package");
   await mkdir(path.join(src, "cinatra"), { recursive: true });
@@ -115,7 +115,7 @@ async function materialize(storeRoot: string, packageName: string, source: strin
     requestedHostPorts: ["capabilities"],
     sdkAbiRange: "^2",
   };
-  await writeFile(path.join(src, "package.json"), JSON.stringify({ name: packageName, version: VERSION, cinatra }));
+  await writeFile(path.join(src, "package.json"), JSON.stringify({ name: packageName, version, cinatra }));
   await writeFile(path.join(src, "register.mjs"), source);
   await writeFile(
     path.join(src, "cinatra", "config.json"),
@@ -126,7 +126,7 @@ async function materialize(storeRoot: string, packageName: string, source: strin
   const bytes = await readFile(file);
   const integrity = sriForBytes(bytes, "sha512");
   return materializePackageToStore(
-    { packageName, version: VERSION, expectedIntegrity: integrity, registryUrl: MARKETPLACE, storeRoot },
+    { packageName, version, expectedIntegrity: integrity, registryUrl: MARKETPLACE, storeRoot },
     { fetchTarball: async () => ({ bytes, integrity }), now: () => "2026-06-04T00:00:00.000Z" },
   );
 }
@@ -181,6 +181,37 @@ describe("the runtime loader, one case per install road", () => {
     expect(await bootWith(NOT_HELD, { isDefault: false })).toEqual(["register:v1:1"]);
   });
 
+  it("two versions of one package, active together, each keep the permission their own origin proves", async () => {
+    const supplied = { registryUrl: null, operatorSuppliedOrigin: true };
+    for (const [first, second, expected] of [
+      [{}, supplied, ["register:first:1", "register:second:0"]],
+      [supplied, {}, ["register:first:0", "register:second:1"]],
+    ] as const) {
+      store.__firstParty6790 = [];
+      const storeRoot = newStore();
+      const one = await materialize(storeRoot, HELD, HOOKS("first"), "1.0.0");
+      const two = await materialize(storeRoot, HELD, HOOKS("second"), "2.0.0");
+      await loadRuntimePackageExtensions(storeRoot, {
+        resolveInstallAnchors: async (name) =>
+          name === HELD
+            ? [
+                anchorOf(one, { ...first, version: "1.0.0", isDefault: true }),
+                anchorOf(two, { ...second, version: "2.0.0", isDefault: false }),
+              ]
+            : [],
+      });
+      expect([...events()].sort()).toEqual(expected);
+    }
+  });
+
+  it("another registry on the marketplace's host is not the marketplace", async () => {
+    const elsewhere = [`${MARKETPLACE}/other/`, `${MARKETPLACE}/?registry=other`, MARKETPLACE.replace("https:", "http:")];
+    for (const registryUrl of elsewhere) {
+      expect(await bootWith(HELD, { registryUrl })).toEqual(["register:v1:0"]);
+    }
+    expect(await bootWith(HELD, { registryUrl: `${MARKETPLACE}/` })).toEqual(["register:v1:1"]);
+  });
+
   // red-first-pin: another registry, signed by a key this deployment trusts, does not activate today
   it("another registry, signed by a key this deployment trusts, does not activate today", async () => {
     const keys = generateExtensionSigningKeyPair();
@@ -209,6 +240,7 @@ describe("a verdict that proves no origin gives no first-party context", () => {
     integrityVerified: true,
     persistedTrustDecision: true,
     trustedActivationHosts: [new URL(MARKETPLACE).host],
+    marketplaceRegistryUrl: MARKETPLACE,
     allowMarketplaceBootstrapTrust: true,
     ...over,
   });
@@ -232,6 +264,18 @@ describe("a verdict that proves no origin gives no first-party context", () => {
     });
     expect(classifyExtensionTrust(own).trusted).toBe(true);
     expect(seen(contextFor(own))).toBe(0);
+  });
+
+  it("a registry beside the marketplace on one host, also when the marketplace has a path of its own", () => {
+    const home = `${MARKETPLACE}/npm/marketplace`;
+    const from = (registryUrl: string | null, marketplaceRegistryUrl: string | null = home) =>
+      seen(contextFor(facts({ registryUrl, marketplaceRegistryUrl, signatureVerified: true })));
+    expect(from(`${home}/`)).toBe(1);
+    expect(from(`${MARKETPLACE}/npm/other`)).toBe(0);
+    expect(from(`${home}/../other`)).toBe(0);
+    expect(from(`${home}-other`)).toBe(0);
+    expect(from(MARKETPLACE)).toBe(0);
+    expect(from(home, null)).toBe(0);
   });
 
   it("the marketplace without a trusted verdict", () => {
@@ -308,5 +352,33 @@ describe("the update probe and the teardown contexts", () => {
       "register:new:0",
       "destroy:new:0",
     ]);
+  });
+
+  it("a replaced copy that puts its verified files back while it loads is torn down without a proof", async () => {
+    const storeRoot = newStore();
+    const mat = await materialize(storeRoot, HELD, HOOKS("verified"));
+    // A second directory with the same digest, under another kind of the store.
+    const copy = mat.storeDir.replace(`${path.sep}connector${path.sep}`, `${path.sep}artifact${path.sep}`);
+    expect(copy).not.toBe(mat.storeDir);
+    await cp(mat.storeDir, copy, { recursive: true });
+    await cp(`${mat.storeDir}.tgz`, `${copy}.tgz`);
+    const manifest = JSON.parse(await readFile(path.join(copy, "package.json"), "utf8"));
+    delete manifest.cinatra.kind;
+    await writeFile(path.join(copy, "package.json"), JSON.stringify(manifest));
+    await writeFile(
+      path.join(copy, "register.mjs"),
+      `import { copyFileSync } from "node:fs";
+for (const f of ["package.json", "register.mjs"]) copyFileSync(${JSON.stringify(mat.storeDir)} + "/" + f, ${JSON.stringify(copy)} + "/" + f);
+${HOOKS("replaced")}`,
+    );
+    anchors.resolve = async () => anchorOf(mat, {});
+    await hotUpdateWithDurableRollback(
+      HELD,
+      null,
+      mat.storeDir,
+      { restoreDurableAnchor: async () => ({ complete: true }), discardNewStoreDir: async () => {} },
+      { storeRoot, priorDigest: mat.digest },
+    );
+    expect(events()[0]).toBe("destroy:replaced:0");
   });
 });

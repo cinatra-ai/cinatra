@@ -477,10 +477,18 @@ export async function materializePackageToStore(
       });
     }
 
+    // 4.85 content hash of the tree staged from the SRI-verified tarball
+    // (excludes the sidecar written in step 5). It is computed here because the
+    // reuse check below is judged by it (cinatra#6790).
+    const entries = await collectFileEntries(extractDir, [STORE_SIDECAR_FILENAME]);
+    const contentHash = contentHashOfEntries(entries);
+
     // 4.9 target paths (V2 layout, cinatra#791) + POST-GATES digest reuse.
     // Idempotency: if already materialized + integrity-valid, reuse it. The
-    // expected anchor here is the freshly-fetched, SRI-verified tarball we just
-    // downloaded (authoritative), not the in-store sidecar. The reuse check runs
+    // expected anchors here are the freshly-fetched, SRI-verified tarball we just
+    // downloaded and the content hash of the tree staged from it, never the
+    // in-store sidecar: the dir and its sidecar can be rewritten together, and
+    // the hash returned here becomes the install's trust anchor. The reuse check runs
     // AFTER every install gate executed over the staged extract of the SAME
     // bytes (same digest ⇒ same content), so a same-digest dir written by a
     // PRE-CONTRACT installer can never bypass a gate via reuse — and a VALID
@@ -489,18 +497,25 @@ export async function materializePackageToStore(
     const targetDir = storeDigestDirV2(dataRoot, kind, input.packageName, digest);
     const targetTarball = storeTarballPathV2(dataRoot, kind, input.packageName, digest);
     if (await pathExists(path.join(targetDir, "package.json"))) {
-      const ok = await verifyMaterializedPackageIntegrity(
-        {
-          packageName: input.packageName,
-          serverEntry: null,
-          requestedHostPorts: [],
-          storeDir: targetDir,
-          declaredDigest: digest,
-        },
-        { trustedIntegrity: input.expectedIntegrity },
-      );
-      const existingSidecar = ok ? await readStoreSidecar(targetDir) : null;
-      if (ok && existingSidecar) {
+      const existing: PackageStoreRecord = {
+        packageName: input.packageName,
+        serverEntry: null,
+        requestedHostPorts: [],
+        storeDir: targetDir,
+        declaredDigest: digest,
+      };
+      const existingSidecar = await readStoreSidecar(targetDir);
+      const sameContent = await verifyMaterializedPackageIntegrity(existing, {
+        trustedIntegrity: input.expectedIntegrity,
+        trustedContentHash: contentHash,
+      });
+      // A dir that only agrees with its own sidecar is never reused. It is told
+      // apart because another plan's closure gives such a dir, and that one is
+      // refused below, not removed.
+      const selfConsistent =
+        sameContent ||
+        (await verifyMaterializedPackageIntegrity(existing, { trustedIntegrity: input.expectedIntegrity }));
+      if (selfConsistent && existingSidecar) {
         // cinatra#181 REUSE closure check — FAIL-LOUD, NON-DESTRUCTIVE (codex
         // round-0 finding 3): a signed plan is IMMUTABLE per (name, version,
         // integrity), so a same-digest dir whose recorded closureHash differs
@@ -521,25 +536,25 @@ export async function materializePackageToStore(
               `after confirming it is not live) before re-installing.`,
           );
         }
-        return {
-          packageName: input.packageName,
-          version: input.version,
-          storeDir: targetDir,
-          digest,
-          kind,
-          integrity,
-          contentHash: existingSidecar.contentHash,
-          reused: true,
-        };
+        if (sameContent) {
+          return {
+            packageName: input.packageName,
+            version: input.version,
+            storeDir: targetDir,
+            digest,
+            kind,
+            integrity,
+            contentHash,
+            reused: true,
+          };
+        }
       }
       // Present but invalid → remove + re-publish from the verified staging.
       await rm(targetDir, { recursive: true, force: true }).catch(() => undefined);
       await rm(targetTarball, { force: true }).catch(() => undefined);
     }
 
-    // 5. content hash (excludes the sidecar we are about to write) + sidecar.
-    const entries = await collectFileEntries(extractDir, [STORE_SIDECAR_FILENAME]);
-    const contentHash = contentHashOfEntries(entries);
+    // 5. sidecar, with the content hash of step 4.85.
     const sidecar: StoreSidecar = {
       integrity: input.expectedIntegrity,
       tarballDigest: digest,

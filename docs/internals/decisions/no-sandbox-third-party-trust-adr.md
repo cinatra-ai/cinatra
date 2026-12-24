@@ -81,6 +81,7 @@ in-process code can reach.
 - Reserved host capabilities that carry raw tenant credentials stay limited to
   first-party packages. A package is first-party when its name is on the
   committed list and its bytes are proven to come from Cinatra: compiled into
-  the image, or admitted from the marketplace, which reserves the names
+  the image, or admitted from the marketplace registry itself (its whole
+  address, not only its host), which reserves the names
   (`src/lib/extension-first-party.ts`). Without a proof a package is not
   first-party, whatever its name. That is a port rule, not isolation.

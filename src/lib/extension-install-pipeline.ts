@@ -42,7 +42,7 @@ import { computeRequestedPortsHash } from "@/lib/extension-host-port-grants";
 import { isSuppliedPackageProvenance, type SuppliedPackageProvenance } from "@cinatra-ai/extension-types";
 import { sriForBytes, METADATA_ONLY_STORE_KINDS } from "@/lib/extension-package-store-core";
 import {
-  trustedActivationHosts,
+  trustedActivationHosts, marketplaceRegistryUrl,
   allowMarketplaceBootstrapTrust,
   instanceLocalRegistry,
 } from "@/lib/extension-trust-config";
@@ -732,7 +732,7 @@ async function runInstallPipelineCore(
     // The supplied road's own activation standing (absent on the registry road,
     // where the deployment's host allowlist is the only origin answer).
     ...(operatorSuppliedOrigin ? { operatorSuppliedOrigin: true } : {}),
-    trustedActivationHosts: (deps.trustedActivationHosts ?? trustedActivationHosts)(),
+    trustedActivationHosts: (deps.trustedActivationHosts ?? trustedActivationHosts)(), marketplaceRegistryUrl: marketplaceRegistryUrl(),
     instanceLocalRegistry: await (deps.instanceLocalRegistry ?? instanceLocalRegistry)({ packageName: input.packageName, version: resolvedVersion, integrity, registryUrl }), // cinatra#6316, #6400
     allowMarketplaceBootstrapTrust: (
       deps.allowMarketplaceBootstrapTrust ?? allowMarketplaceBootstrapTrust

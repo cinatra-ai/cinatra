@@ -63,6 +63,20 @@ export function trustedActivationHosts(): string[] {
 }
 
 /**
+ * The deployment's marketplace registry as its whole address (cinatra#6790): what
+ * the trust classifier compares a package's registry with before it states the
+ * marketplace as the origin. Same source, same boot-safety and same fail-closed
+ * rule as `trustedActivationHosts`: an unreadable config yields null.
+ */
+export function marketplaceRegistryUrl(): string | null {
+  try {
+    return loadDeploymentRegistryConfig().publicRegistryUrl;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * What the install pipeline asks about the package it resolved (cinatra#6316):
  * the registry it resolved the package from (cinatra#6400), or, when absent,
  * the instance's own registry.

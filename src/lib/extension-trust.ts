@@ -83,6 +83,15 @@ export type TrustInput = {
    */
   trustedActivationHosts?: readonly string[];
   /**
+   * The deployment's marketplace registry, as its whole address
+   * (`marketplaceRegistryUrl()`). A host alone does not name a registry: one host
+   * can serve several under different paths, ports or schemes. Only a package
+   * resolved from exactly this registry is proven to come from the marketplace
+   * (`TrustVerdict.origin`); it never changes the tier. Omitted / null → no
+   * origin is stated (fail-closed).
+   */
+  marketplaceRegistryUrl?: string | null;
+  /**
    * Whether an integrity-verified, persisted-decision, trusted-host package with
    * NO signature may bootstrap-trust during the transition window
    * (`allowMarketplaceBootstrapTrust()`). Omitted → `false` (fail-closed: only a
@@ -127,8 +136,8 @@ export type TrustVerdict = {
   tier: ExtensionTrustTier;
   trusted: boolean;
   /**
-   * "marketplace" on a trusted verdict whose bytes came from a trusted
-   * activation host (the marketplace, which reserves the first-party names).
+   * "marketplace" on a trusted verdict whose bytes came from exactly the
+   * deployment's marketplace registry, which reserves the first-party names.
    * Absent on every other verdict: nothing is proven about who made the bytes.
    */
   origin?: Extract<ExtensionCodeOrigin, "marketplace">;
@@ -140,6 +149,23 @@ function registryHostOf(registryUrl: string | null | undefined): string | null {
   if (!registryUrl) return null;
   try {
     return new URL(registryUrl).host.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The address that names ONE registry: scheme, host, port and path, without
+ * trailing slashes. An address with credentials, a query or a fragment names
+ * none (null), and neither does anything but http(s).
+ */
+function registryAddressOf(registryUrl: string | null | undefined): string | null {
+  if (!registryUrl) return null;
+  try {
+    const url = new URL(registryUrl);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    if (url.username || url.password || url.search || url.hash) return null;
+    return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
   } catch {
     return null;
   }
@@ -207,8 +233,11 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
     );
   }
   // Stated only on a verdict that trusts, below. Operator-supplied bytes were not
-  // fetched from a host, so a host recorded beside them proves nothing.
-  const origin = !operatorSupplied && host !== null && allow.includes(host) ? { origin: "marketplace" as const } : {};
+  // fetched from a registry, so an address recorded beside them proves nothing.
+  const address = registryAddressOf(input.registryUrl);
+  const fromMarketplace =
+    !operatorSupplied && !instanceLocal && address !== null && address === registryAddressOf(input.marketplaceRegistryUrl);
+  const origin = fromMarketplace ? { origin: "marketplace" as const } : {};
   // A producer attested a signature and it did NOT verify against any host-trusted
   // key (tamper / wrong key) — REFUSE, even when signatures are not required.
   if (input.signatureVerified === false) {

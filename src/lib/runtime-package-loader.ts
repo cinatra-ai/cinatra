@@ -55,6 +55,7 @@ import {
 import { resolveSignatureVerdict } from "@/lib/extension-signature";
 import {
   trustedActivationHosts,
+  marketplaceRegistryUrl,
   allowMarketplaceBootstrapTrust,
 } from "@/lib/extension-trust-config";
 import {
@@ -227,6 +228,7 @@ export function classifyInstallAnchor(
     // two different verdicts about the same row.
     ...(anchor.operatorSuppliedOrigin ? { operatorSuppliedOrigin: true } : {}),
     trustedActivationHosts: trustedActivationHosts(),
+    marketplaceRegistryUrl: marketplaceRegistryUrl(),
     allowMarketplaceBootstrapTrust: allowMarketplaceBootstrapTrust(),
   });
 }

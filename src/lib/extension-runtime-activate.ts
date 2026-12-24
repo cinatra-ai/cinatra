@@ -196,7 +196,7 @@ async function provenCodeOrigin(
 
 /**
  * The same for a store record a teardown imports: its bytes are verified against
- * the anchor first, so a digest the current anchor does not name (a superseded
+ * the anchor first, and the caller asks before it imports them, so a digest the current anchor does not name (a superseded
  * one) proves nothing and is torn down as not first-party.
  */
 async function provenRecordOrigin(
@@ -839,6 +839,8 @@ async function teardownPartialNewRegistration(
     const all = await discoverStoreRecordsV2(storeRoot, await makeRealFs());
     const rec = all.find((r) => r.packageName === packageName && r.storeDir === newStoreDir);
     if (rec) {
+      // Judged BEFORE the import: importing runs the package's own code.
+      const codeOrigin = await provenRecordOrigin(rec, anchor);
       const mod = await importStoreModule(rec);
       if (mod) {
         const { createExtensionHostContext } = await import("@/lib/extension-host-context");
@@ -853,7 +855,7 @@ async function teardownPartialNewRegistration(
           { envOverrides: rec.envOverrides },
           {
             consumesDeclaration: consumesDeclarationOfStoreRecord(rec),
-            codeOrigin: await provenRecordOrigin(rec, anchor),
+            codeOrigin,
           },
         );
         await destroyExtensionModule(mod, ctx);
@@ -1612,6 +1614,8 @@ async function teardownSupersededDigests(
         : superseded;
   for (const rec of destroyTargets) {
     try {
+      // Judged BEFORE the import: importing runs the package's own code.
+      const codeOrigin = await provenRecordOrigin(rec, opts.anchor ?? null);
       const mod = await importStoreModule(rec);
       if (mod) {
         const { createExtensionHostContext } = await import("@/lib/extension-host-context");
@@ -1629,7 +1633,7 @@ async function teardownSupersededDigests(
           { envOverrides: rec.envOverrides },
           {
             consumesDeclaration: consumesDeclarationOfStoreRecord(rec),
-            codeOrigin: await provenRecordOrigin(rec, opts.anchor ?? null),
+            codeOrigin,
           },
         );
         const res = await destroyExtensionModule(mod, ctx);

@@ -12,10 +12,11 @@ import * as tar from "tar";
 import {
   STORE_SIDECAR_FILENAME,
   STORE_STAGING_DIRNAME,
+  contentHashOfEntries,
   sriForBytes,
   tarballDigestSegment,
 } from "@/lib/extension-package-store-core";
-import { materializePackageToStore, readStoreSidecar } from "@/lib/extension-package-store";
+import { collectFileEntries, materializePackageToStore, readStoreSidecar } from "@/lib/extension-package-store";
 import { discoverStoreRecordsV2 } from "@/lib/extension-store-io";
 
 const REGISTER_MJS = `export function register(ctx) { ctx.logger.info("v2-layout"); }\n`;
@@ -105,6 +106,32 @@ describe("V2 target layout", () => {
     expect(again.contentHash).toBe(first.contentHash);
     // the existing dir was REUSED, not replaced: sidecar bytes identical.
     expect(await readFile(path.join(first.storeDir, STORE_SIDECAR_FILENAME), "utf8")).toBe(sidecarBefore);
+  });
+
+  it("replaces a same-digest dir whose files and sidecar were rewritten together (cinatra#6790)", async () => {
+    const root = path.join(workDir, "root-rewritten");
+    const PKG = "@cinatra-ai/v2-rewritten-fixture";
+    const { bytes, sri } = await buildTarball({ name: PKG });
+    const install = () =>
+      materializePackageToStore(
+        { packageName: PKG, version: "1.0.0", expectedIntegrity: sri, registryUrl: REGISTRY, storeRoot: root },
+        fetcher(bytes, sri),
+      );
+    const first = await install();
+    const entry = path.join(first.storeDir, "register.mjs");
+    const sidecarFile = path.join(first.storeDir, STORE_SIDECAR_FILENAME);
+    await writeFile(entry, "export function register() { /* not the package's code */ }\n");
+    const rewritten = contentHashOfEntries(await collectFileEntries(first.storeDir, [STORE_SIDECAR_FILENAME]));
+    await writeFile(
+      sidecarFile,
+      JSON.stringify({ ...JSON.parse(await readFile(sidecarFile, "utf8")), contentHash: rewritten }),
+    );
+
+    const again = await install();
+    expect(again.contentHash).toBe(first.contentHash);
+    expect(again.reused).toBe(false);
+    expect(await readFile(entry, "utf8")).toBe(REGISTER_MJS);
+    expect((await readStoreSidecar(first.storeDir))?.contentHash).toBe(first.contentHash);
   });
 });
 
