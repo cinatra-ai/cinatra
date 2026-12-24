@@ -34,9 +34,10 @@ const pillVariants = cva(
         queued:         "border-primary/30 bg-primary/8 text-primary",
         idle:           "border-line bg-transparent text-muted-foreground",
         archived:       "border-line bg-transparent text-muted-foreground opacity-70",
-        // Failed and Declined use the stock destructive badge tint.
-        failed:         "border-destructive/30 bg-destructive-tint text-destructive",
-        declined:       "border-destructive/30 bg-destructive-tint text-destructive",
+        // Failed and Declined use the stock destructive badge tint. The
+        // retro pack draws them solid (--status-chip-*, retro.css).
+        failed:         "border-[color:var(--status-chip-destructive,color-mix(in_oklab,var(--destructive)_30%,transparent))] bg-destructive-tint text-[color:var(--status-chip-destructive-ink,var(--destructive))]",
+        declined:       "border-[color:var(--status-chip-destructive,color-mix(in_oklab,var(--destructive)_30%,transparent))] bg-destructive-tint text-[color:var(--status-chip-destructive-ink,var(--destructive))]",
       },
     },
     defaultVariants: { status: "idle" },

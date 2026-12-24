@@ -61,6 +61,16 @@
      theme gives the stock shadcn scale. */
   [data-theme="retro"] {
     --retro-radius-scale: 1;
+    /* The retro status chip: the solid tone with its foreground ink. The
+       tint tokens (theme.css) read the ground. The call sites read the ink,
+       the solid border of the Failed and Declined pill and the weight of the
+       connector badge. Outside the retro pack each variable falls back to
+       the stock tint value. */
+    --status-chip-success: var(--success);
+    --status-chip-success-ink: var(--success-foreground);
+    --status-chip-destructive: var(--destructive);
+    --status-chip-destructive-ink: var(--destructive-foreground);
+    --status-chip-weight: var(--font-weight-semibold);
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
      wide tracking. A class that a call site sets wins against each value. */
