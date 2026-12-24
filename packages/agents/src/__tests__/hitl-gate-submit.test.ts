@@ -446,6 +446,51 @@ describe("liftRendererApprovalNote", () => {
     expect(gateSubmit.isMidRunListStepGate(id, "wayflow-task-1")).toBe(false);
   });
 
+  // The server reads the response before a note, and a declared setup form has
+  // no note: its response carries what was cleared too (cinatra#5445).
+  const CLEARABLE = {
+    type: "object",
+    properties: {
+      callToAction: { type: "string" },
+      senderName: { type: "string" },
+      tags: { type: "array", items: { type: "string" } },
+      source: { type: "string", readOnly: true },
+      internal: { type: "string", "x-hidden": true },
+    },
+  };
+  const SENDER = { senderName: { type: "string" } };
+
+  it.each([
+    ["an empty string", CLEARABLE, { senderName: "" }, { senderName: "" }],
+    ["whitespace only", CLEARABLE, { senderName: "  " }, { senderName: "  " }],
+    ["null", CLEARABLE, { senderName: null }, { senderName: null }],
+    ["an empty list", CLEARABLE, { tags: [] }, { tags: [] }],
+    ["every asked field left out", CLEARABLE, { source: "seen", internal: "kept" }, {}],
+    ["a schema without the object type", { properties: SENDER }, { senderName: "Ada" }, { senderName: "Ada" }],
+    [
+      "a required name the schema does not declare",
+      { type: "object", properties: SENDER, required: ["missing"] },
+      { senderName: "Ada" },
+      { senderName: "Ada" },
+    ],
+  ])("a declared setup form is never resumed without its words: %s", (_kind, schema, typed, words) => {
+    const carry = (xRenderer: string) =>
+      gateSubmit.carryGateAnswer({
+        reviewTaskId: "wayflow-task-1",
+        xRenderer,
+        schema,
+        payload: { ...typed, approved: true },
+        now: NOW,
+      }) as Record<string, unknown>;
+    const sent = carry(DECLARED_SETUP);
+    // red-first-expect: expected undefined to be
+    expect(sent.userResponse).toBe(JSON.stringify(words));
+    expect(sent).toMatchObject(typed);
+    expect(gateSubmit.requireGivenAnswer(schema, sent, DECLARED_SETUP)).toBe(sent);
+    // Only a declared setup form: the same submit of any other step is unchanged.
+    expect(carry(UNDECLARED_SUFFIX)).not.toHaveProperty("userResponse");
+  });
+
   it(":scrape-schema-review lifts instructions/outputSchema/seedUrls with defaults", () => {
     const lift = liftRendererApprovalNote("@cinatra-ai/x:scrape-schema-review", {}, NOW);
     expect(JSON.parse(lift!.approvalNote)).toEqual({

@@ -1725,6 +1725,17 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
   return Object.fromEntries([...kept, ...given]);
 }
 
+/** The properties a schema names and a form asks for: not the approval's own keys, not hidden, not a read-only fact. */
+function askedPropertyNames(schema: unknown): string[] {
+  const properties = isPlainSchemaObject(schema) ? ownValue(schema, "properties") : undefined;
+  if (!isPlainSchemaObject(properties)) return [];
+  return Object.keys(properties).filter((name) => {
+    const field = ownValue(properties, name);
+    const hidden = isPlainSchemaObject(field) && ownValue(field, "x-hidden") === true;
+    return !APPROVAL_BOOKKEEPING_KEYS.has(name) && !hidden && !isFactProperty(properties, name);
+  });
+}
+
 /**
  * The payload a run surface sends for a gate, with the person's answer in the
  * text the run resumes with. Every surface passes what it is about to send
@@ -1739,7 +1750,10 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
  *    or declares no field, is the answer itself: a typed text word for word.
  *  - Any other payload keeps its keys and gains the approval with the answer of
  *    the fields the question declares (`buildSchemaFieldGatePayload`).
- *  - Nothing answered: the payload as it is.
+ *  - Nothing answered: the payload as it is. A declared setup form is the
+ *    exception (cinatra#5445): it has no note, so where its schema names fields
+ *    it asks for, the words are what the submit carries under them, a cleared
+ *    one included, and `{}` when it carries none.
  *
  * `attachments` join an answer that is put into words here. A payload that
  * cannot be put into words (a number that is not finite) is returned as it is,
@@ -1763,7 +1777,8 @@ export function carryGateAnswer(args: {
     const lift = hasUsableListPick(given) ? liftRendererApprovalNote(xRenderer, given, args.now) : null;
     return lift === null ? payload : attach(applyRendererApprovalNote(xRenderer, given, lift), lift.approvalNote);
   }
-  if (asksForOneValue(schema) || declaresNoField(schema)) {
+  const setupFields = hasSetupFormBinding(xRenderer) && isPlainSchemaObject(payload) ? askedPropertyNames(schema) : [];
+  if (setupFields.length === 0 && (asksForOneValue(schema) || declaresNoField(schema))) {
     if (isPlainSchemaObject(payload) || isBlankRendererValue(payload) || holdsNonFiniteNumber(payload)) return payload;
     const words = typeof payload === "string" ? payload : JSON.stringify(payload);
     return attach({ approved: true, approvedAt: args.now ?? new Date().toISOString(), userResponse: words }, words);
@@ -1775,6 +1790,10 @@ export function carryGateAnswer(args: {
     built = buildSchemaFieldGatePayload({ schema, next: answer, now: args.now });
   } catch {
     return payload;
+  }
+  if (setupFields.length > 0 && !isText(built.userResponse)) {
+    const carried = setupFields.filter((name) => ownValue(answer, name) !== undefined);
+    built.userResponse = JSON.stringify(Object.fromEntries(carried.map((name) => [name, ownValue(answer, name)])));
   }
   // What the payload already holds is kept, a declared `approved` included.
   return isText(built.userResponse) ? attach({ ...built, ...answer }, built.userResponse) : payload;
