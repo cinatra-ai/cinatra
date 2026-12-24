@@ -46,7 +46,8 @@
     "vendor-short-name-includes-in-core",
     "vendor-short-name-call-in-core",
     "vendor-short-name-key-in-core",
-    "vendor-short-name-type-in-core"
+    "vendor-short-name-type-in-core",
+    "brand-icon-import-in-core"
   ],
   "entries": [
     {
@@ -5794,11 +5795,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-name",
-      "key": "src/app/configuration/apps/apollo::route apollo carries apollo",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-name",
       "key": "src/app/configuration/apps/openai-skills::route openai-skills carries openai",
       "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
     },
@@ -5946,6 +5942,81 @@
       "rule": "vendor-short-name-type-in-core",
       "key": "packages/metric-contracts/src/events.ts::openai vs provider (identity type)",
       "reason": "A core usage event type fixes the provider the knowledge graph service bills against to one LLM provider's short name. cinatra#5372 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "packages/chat/src/chat-messages-view.tsx::SiAnthropic (@icons-pack/react-simple-icons)",
+      "reason": "The chat view imports an LLM provider's mark for the assistant avatar. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "packages/chat/src/chat-messages-view.tsx::SiGooglegemini (@icons-pack/react-simple-icons)",
+      "reason": "The chat view imports an LLM provider's mark for the assistant avatar. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "packages/connectors/src/connectors-client.tsx::SiDrupal (@icons-pack/react-simple-icons)",
+      "reason": "The connectors client imports the vendor's mark for a paired brand. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "packages/connectors/src/connectors-client.tsx::SiWordpress (@icons-pack/react-simple-icons)",
+      "reason": "The connectors client imports the vendor's mark for a paired brand. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::FaLinkedin (react-icons/fa6)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiAnthropic (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiDrupal (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGithub (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGmail (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGoogle (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGooglecalendar (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiGooglegemini (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiPlane (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiWordpress (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "brand-icon-import-in-core",
+      "key": "src/components/connector-brand-icons.tsx::SiYoutube (@icons-pack/react-simple-icons)",
+      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
     }
   ]
 }

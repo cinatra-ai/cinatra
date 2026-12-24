@@ -34,7 +34,6 @@ import "server-only";
 
 import { spawnSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
-import { writeFileSync, mkdirSync, chmodSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -70,11 +69,11 @@ import { auth } from "@/lib/auth";
 import { ensureBetterAuthMembershipRow } from "@/lib/better-auth-membership-bootstrap";
 import { DEV_UAT_FIXTURE_USER_TYPE } from "@/lib/initial-admin-bootstrap-policy";
 import {
-  DEV_UAT_ACTOR_FILE_RELATIVE,
   devFixtureSeedingAllowed,
   printDevFixtureSecretOnce,
   removeDevFixturePasswordFile,
   resolveDevFixturePassword,
+  writeDevFixtureIdentityFile,
   retireDevFixturePassword,
   rotateDevFixturePassword,
   type DevFixtureCredentialStore,
@@ -770,11 +769,6 @@ const DEV_UAT_USER = {
   name: "Cinatra UAT",
 } as const;
 
-// Handoff file the Playwright globalSetup reads (gitignored, in the e2e UAT
-// suite's folder: `DEV_UAT_ACTOR_FILE_RELATIVE` of `@/lib/dev-fixture-secret`).
-// It carries the fixture's IDENTITY only — never its password.
-const DEV_UAT_ACTOR_FILE = path.join(process.cwd(), DEV_UAT_ACTOR_FILE_RELATIVE);
-
 type DevConnectActor = { userId: string; orgId: string; email: string };
 
 let cachedDevActor: DevConnectActor | null = null;
@@ -1114,17 +1108,10 @@ export async function ensureDevConnectActor(): Promise<DevConnectActor | null> {
   }
 
   const actor: DevConnectActor = { userId, orgId, email: DEV_UAT_USER.email };
-  try {
-    mkdirSync(path.dirname(DEV_UAT_ACTOR_FILE), { recursive: true });
-    writeFileSync(
-      DEV_UAT_ACTOR_FILE,
-      JSON.stringify({ userId, orgId, email: DEV_UAT_USER.email }, null, 2),
-    );
-    // Restrict perms — the file names the fixture account (never its password).
-    try { chmodSync(DEV_UAT_ACTOR_FILE, 0o600); } catch { /* best-effort on non-POSIX */ }
-  } catch {
-    // Non-fatal: the mint still works; the suite just won't find the handoff.
-  }
+  // The handoff a harness reads (gitignored, never in the image): the
+  // fixture's IDENTITY only, never its password. A refused write is non-fatal:
+  // the mint still works; the suite just won't find the handoff.
+  writeDevFixtureIdentityFile({ userId, orgId, email: DEV_UAT_USER.email });
   cachedDevActor = actor;
   // Push the seeded owner into the external-MCP registry's dev-actor holder so
   // the connector hooks' dev-attach writer can seed the connection identity WITHOUT that
