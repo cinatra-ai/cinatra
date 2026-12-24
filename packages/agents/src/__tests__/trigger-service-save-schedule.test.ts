@@ -214,6 +214,16 @@ describe("Save changes re-arms (plan (A) §7.2)", () => {
     expect(enqueue.enqueueAgentRun).not.toHaveBeenCalled();
   });
 
+  it("a one-off keeps the milliseconds of its time (cinatra#6834)", async () => {
+    triggerStore.readRunTriggerByRunId.mockResolvedValue(armedOneOff());
+    await updateRunTriggerScheduleForActor(owner, {
+      runId: RUN_ID,
+      schedule: { kind: "scheduled", runAt: "2099-01-01T09:00:00.250", timezone: "UTC" },
+    });
+    const [asked] = schedule.scheduleTrigger.mock.calls[0]! as unknown as [{ scheduledAt: Date }];
+    expect(asked.scheduledAt.toISOString()).toBe("2099-01-01T09:00:00.250Z");
+  });
+
   it("an administrator may re-arm somebody else's run", async () => {
     triggerStore.readRunTriggerByRunId.mockResolvedValue(armedRecurring());
     const result = await updateRunTriggerScheduleForActor(admin, {

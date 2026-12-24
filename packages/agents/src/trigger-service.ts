@@ -311,7 +311,8 @@ function naiveDatetimeToUtcMs(naive: string, timezone: string): number {
   ).getTime();
   // The offset is the difference; adding it back converts the naive input
   // (interpreted as that timezone) to a true UTC epoch.
-  const offsetMs = asUtcMs - inTzMs;
+  // The parts carry whole seconds, so a fraction of a second is no part of it.
+  const offsetMs = Math.floor(asUtcMs / 1000) * 1000 - inTzMs;
   return asUtcMs + offsetMs;
 }
 

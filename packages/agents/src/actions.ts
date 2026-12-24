@@ -90,7 +90,7 @@ import type {
 } from "./store";
 import { launchAgentRun } from "./lifecycle-coordinator";
 import type { AgentRunEnqueueOptions } from "@/lib/agent-run-enqueue";
-import { resolveRunCreationAuthority } from "@/lib/org-write/run-creation-authority";
+import { resolveRunCreationAuthority, type RunCreationFrameHints } from "@/lib/org-write/run-creation-authority";
 import { compileWorkflow } from "./compiler";
 import { collectAllPrimitiveHandlers } from "@/lib/primitive-handlers";
 import { publishAgentPackage } from "./verdaccio/client";
@@ -1639,13 +1639,32 @@ export async function createAgentRunForLaunchFrame(input: {
   create: LaunchFrameCreateInput;
   template: Pick<AgentTemplateRecord, "packageName"> & { lifecycleConfig?: string | null };
   enqueueOptions: AgentRunEnqueueOptions;
+  /**
+   * A start at a later time (cinatra#6834): the run is created pre-dispatch and
+   * its schedule lets it go. HEADLESS, as a schedule's own copy is: nobody is
+   * present when it starts, so no moment opens and no presence is recorded. Only
+   * the frame's authority is taken from it.
+   */
+  waitsForItsTime?: boolean;
 }): Promise<LaunchedRun> {
+  const later = input.waitsForItsTime === true;
+  const frame = (input.frame ?? {}) as RunCreationFrameHints;
   const answer = await launchAgentRun({
     producer: "chat_or_widget_dispatch",
-    frame: input.frame,
+    frame: later ? null : input.frame,
+    ...(later
+      ? {
+          authority: await resolveRunCreationAuthority(input.create.orgId, {
+            orgWriteAuthority: frame.orgWriteAuthority,
+            userId: frame.userId,
+          }),
+        }
+      : {}),
     create: { kind: "full", input: input.create },
     template: input.template,
-    dispatch: { kind: "enqueue", options: input.enqueueOptions },
+    dispatch: later
+      ? { kind: "await_trigger", why: "the one-off schedule set right after the creation lets it go at its time" }
+      : { kind: "enqueue", options: input.enqueueOptions },
   });
   return {
     run: answer.carrier.kind === "run" ? answer.carrier.run : (() => {
