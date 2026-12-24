@@ -10,10 +10,15 @@
 //
 // THE SCAFFOLD is read from GitHub at SCAFFOLD_COMMIT, a commit of cinatra-cli's
 // main branch: no release is needed, and a template change reaches this suite when
-// the commit here is raised. The fetch needs the network.
+// the commit here is raised. The fetch is the one CI puts the pinned companion
+// repositories on disk with (`syncOneRepo`: depth 1, HEAD verified, a transient
+// network failure tried three times). When GitHub still does not answer, this file
+// fails, as that step does: a skip would report a package as installable that
+// nothing looked at.
 //
 // STOOD IN: the registry (the packed bytes are handed over) and every database
-// write or read, the run of a connector's migrations included. So this suite does
+// write or read, the run of a connector's migrations included. The dependency gate
+// is the real one, over a snapshot that holds only the package itself. So this suite does
 // not prove an install on a running instance.
 //
 // REFUSED TODAY, and asserted as refused with the gate's own words: the agent (its
@@ -22,7 +27,7 @@
 // built with the release builder installs.
 
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -30,12 +35,16 @@ import { promisify } from "node:util";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { assertForwardInstallClosureForPackage } from "@cinatra-ai/extensions/dependency-closure";
+import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
 import { objectTypeRegistry } from "@cinatra-ai/objects";
 import { registerArtifactExtensionDir } from "@cinatra-ai/objects/register-artifact-extensions";
 import { buildAgentTemplateInstallSeed } from "../../../packages/agents/src/build-agent-template-seed";
 import { parseAgentPackageManifestForInstall } from "../../../packages/agents/src/verdaccio/package-contract";
+import { defaultRepoSyncDeps, syncOneRepo } from "../../../packages/cli/src/dev-repo-sync.mjs";
 import { scanSkillExtensions } from "../../../packages/skills/src/extension-skill-resolver";
 import { buildServerEntryPack } from "../../../scripts/extensions/build-server-entry.mjs";
+import { readAssistantInstallSignalsFromStore } from "@/lib/assistant-declaration-host";
 import {
   __resetCapabilityRegistry,
   resolveCapabilityProviders,
@@ -70,20 +79,21 @@ let scaffoldCli: string;
 beforeAll(async () => {
   work = await realpath(await mkdtemp(path.join(tmpdir(), "cinatra-scaffold-install-")));
   scaffoldCli = path.join(work, "cli");
-  await mkdir(scaffoldCli);
-  const git = (...args: string[]) =>
-    run("git", ["-C", scaffoldCli, ...args], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
-  await git("init", "-q");
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      await git("fetch", "-q", "--depth", "1", SCAFFOLD_REPOSITORY, SCAFFOLD_COMMIT);
-      break;
-    } catch (error) {
-      if (attempt === 3) throw error;
-      await new Promise((resolve) => setTimeout(resolve, attempt * 5_000));
-    }
-  }
-  await git("checkout", "-q", "FETCH_HEAD");
+  // A stalled transfer fails instead of blocking the worker.
+  vi.stubEnv("GIT_HTTP_LOW_SPEED_LIMIT", "1000");
+  vi.stubEnv("GIT_HTTP_LOW_SPEED_TIME", "60");
+  syncOneRepo({
+    pkgName: "the scaffold",
+    url: SCAFFOLD_REPOSITORY,
+    branch: "main",
+    sha: SCAFFOLD_COMMIT,
+    shallow: true,
+    dest: scaffoldCli,
+    lockSha: undefined,
+    force: false,
+    deps: defaultRepoSyncDeps(),
+    log: console.warn,
+  });
 
   vi.stubEnv("CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS", keys.publicKeyDerB64);
   vi.stubEnv("CINATRA_EXTENSION_REQUIRE_SIGNATURES", "true");
@@ -149,6 +159,7 @@ async function install(packageDir: string) {
   let approvedPorts: string[] | undefined;
   let phase: string | undefined;
   let storeDir = "";
+  let edges: Parameters<InstallPipelineDeps["persistDependencyEdges"]>[0]["dependencies"] = [];
   const migrated: string[] = [];
 
   const deps: InstallPipelineDeps = {
@@ -172,7 +183,9 @@ async function install(packageDir: string) {
       provenance = write;
     },
     readActiveDigest: async () => provenance?.digest ?? null,
-    persistDependencyEdges: async () => {},
+    persistDependencyEdges: async (input) => {
+      edges = input.dependencies;
+    },
     persistAccessDeclaration: async () => {},
     persistWidgetAuthTokenKeys: async () => {},
     persistConnectorConnectionDeclaration: async () => {},
@@ -193,7 +206,24 @@ async function install(packageDir: string) {
     },
     readInstallOp: async () => null,
     isStoreDirInUse: async () => false,
-    assertForwardInstallClosure: async () => {},
+    assertForwardInstallClosure: async ({ packageName, orgId }) => {
+      const self: InstalledExtension = {
+        id: "scaffolded",
+        packageName,
+        ownerLevel: "platform",
+        ownerId: null,
+        organizationId: orgId,
+        kind: pkg.kind,
+        status: "active",
+        source: { type: "local", path: storeDir, resolvedCommitOrTreeHash: "tree" },
+        requiredInProd: false,
+        dependencies: edges,
+        manifestHash: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      assertForwardInstallClosureForPackage(packageName, [self], { organizationId: orgId });
+    },
     admitInstalledChatTools: async () => {},
     activateInProcess: async () => ({ activated: false }),
   };
@@ -245,21 +275,23 @@ async function readAgent(installed: Awaited<ReturnType<typeof install>>) {
 
 describe("a package made by the scaffold installs through the registry road", () => {
   it.each([
-    ["an agent", "agent", []],
-    ["an assistant", "assistant", ["--assistant"]],
-  ])("%s: the pipeline accepts it, the agent install refuses its manifest", async (_, label, flags) => {
+    ["an agent", "agent", [], undefined],
+    ["an assistant", "assistant", ["--assistant"], "sample"],
+  ])("%s: the pipeline accepts it, the agent install refuses its manifest", async (_, label, flags, tag) => {
     const installed = await install(
       await scaffold(label, ["agent", "sample", "--scope", SCOPE, ...flags]),
     );
+    const { declaration } = await readAssistantInstallSignalsFromStore(installed.storeDir);
+    expect(declaration?.block.preferredTag, "only the assistant declares an assistant").toBe(tag);
     await expect(readAgent(installed)).rejects.toThrow(
       /fails the metadata contract — missing or invalid required field\(s\): cinatra\.hasApprovalGates, cinatra\.manifestVersion, cinatra\.ownerOrgId, cinatra\.packageType, cinatra\.riskLevel, cinatra\.sourceTemplateId, cinatra\.sourceVersionId, cinatra\.sourceVersionNumber, cinatra\.toolAccess\./,
     );
   }, 120_000);
 
   it.each([
-    ["an artifact", "artifact", []],
-    ["an artifact with its own renderer", "artifact-ui", ["--with-ui"]],
-  ])("%s: installs, and its declared type is registered", async (_, label, flags) => {
+    ["an artifact", "artifact", [], undefined],
+    ["an artifact with its own renderer", "artifact-ui", ["--with-ui"], "./src/renderers/detail.tsx"],
+  ])("%s: installs, and its declared type is registered", async (_, label, flags, renderer) => {
     const installed = await install(
       await scaffold(label, ["artifact", label, "--scope", SCOPE, ...flags]),
     );
@@ -267,6 +299,9 @@ describe("a package made by the scaffold installs through the registry road", ()
     expect(objectTypeRegistry.getTypesForPackage(installed.name)).toEqual([
       `${installed.name}:${label}`,
     ]);
+    const { cinatra } = JSON.parse(await readFile(path.join(installed.storeDir, "package.json"), "utf8"));
+    expect(cinatra.artifact.ui?.renderers.detail.entry).toBe(renderer);
+    if (renderer) await access(path.join(installed.storeDir, renderer));
   }, 120_000);
 
   // The scaffold makes a skill package only in a first-party scope.
@@ -275,6 +310,23 @@ describe("a package made by the scaffold installs through the registry road", ()
     vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", installed.storeRoot);
     const found = (await scanSkillExtensions()).find((entry) => entry.pkgName === installed.name);
     expect(found).toMatchObject({ kind: "skill", slugs: ["sample"] });
+  }, 120_000);
+
+  it("a package that requires one that is not installed is refused", async () => {
+    const dir = await scaffold("requires", ["artifact", "requires", "--scope", SCOPE]);
+    const file = path.join(dir, "package.json");
+    const manifest = JSON.parse(await readFile(file, "utf8"));
+    manifest.cinatra.dependencies = [
+      {
+        packageName: `@${SCOPE}/absent-artifact`,
+        kind: "artifact",
+        edgeType: "runtime",
+        requirement: "required",
+        versionConstraint: { kind: "semver-range", range: "*" },
+      },
+    ];
+    await writeFile(file, JSON.stringify(manifest));
+    await expect(install(dir)).rejects.toThrow(/requires @example-org\/absent-artifact \(missing\)/);
   }, 120_000);
 
   it("a connector: refused as the scaffold leaves it, installed once the release builder built it", async () => {
