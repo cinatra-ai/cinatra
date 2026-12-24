@@ -874,7 +874,7 @@ export function mergeParentLeafCinatra(
 function readChildOasRendererInfo(
   packageName: string,
 ): { renderer?: string; riskClass?: string } | null {
-  const lookupArgs = resolveAgentJsonPath(packageName);
+  const lookupArgs = definitionLookupByName(packageName);
   if (!lookupArgs) return null;
   // The directory that decides (cinatra#4920): an old-layout file there is not read.
   const found = findAgentDefinition(lookupArgs);
@@ -902,7 +902,7 @@ function readChildOasRendererInfo(
 // Returns the arguments of findAgentDefinition (./agent-definition-order), the
 // one place that holds the directory order: the first directory with ANY
 // definition file decides, and an old-layout file there is the migration error.
-function resolveAgentJsonPath(packageName: string): Parameters<typeof findAgentDefinition>[0] | null {
+function definitionLookupByName(packageName: string): Parameters<typeof findAgentDefinition>[0] | null {
   // Reject anything that contains traversal or NUL at any position in the name.
   if (packageName.includes("..") || packageName.includes("\0")) return null;
   const slug = packageName.split("/").pop();
@@ -1468,7 +1468,7 @@ export type CompiledAgentOas = {
   hitlScreens: string[];
   llmConfig: CompiledAgentOasLlmConfig | null;
   toolboxes: CompiledAgentOasToolbox[];
-  // Open Agent Specification (OAS) format version this agent.json
+  // Open Agent Specification (OAS) format version this definition
   // declares (e.g. "26.1.0"). Surfaced from the top-level `agentspec_version`
   // field so downstream layers can stamp run-context provenance into objects.
   agentSpecVersion: string | null;
@@ -2198,7 +2198,7 @@ export async function compileOasAgentJson(opts: {
     return { ok: false, error: "oasSourcePath is required with oasSource" };
   }
   if (!oasSourcePath) {
-    const lookupArgs = resolveAgentJsonPath(opts.packageName);
+    const lookupArgs = definitionLookupByName(opts.packageName);
     if (!lookupArgs) {
       return {
         ok: false,
@@ -2610,8 +2610,8 @@ export async function compileOasAgentJson(opts: {
       const parentCinatra = node.metadata?.cinatra; // AgentNode's own metadata
       const agentRef = node.agent?.$component_ref;
 
-      // Resolve the referenced Agent/A2AAgent. Leaf agent.json files back their
-      // AgentNode with an Agent (no UI metadata); orchestrator agent.json files
+      // Resolve the referenced Agent/A2AAgent. Leaf cinatra/oas.json files back their
+      // AgentNode with an Agent (no UI metadata); orchestrator cinatra/oas.json files
       // back each AgentNode with an A2AAgent whose metadata.cinatra carries the
       // leaf-default renderer/requiresApproval/riskClass/a2uiSurfaceId/packageName.
       let resolvedAgent: Record<string, unknown> | null = null;
