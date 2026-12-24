@@ -171,13 +171,16 @@ const TEST_AUTHORITY = { orgId: "org-made-up", can: () => true };
 // THE PERSON'S SETTING on the review policy screen, as the organization rule the
 // policy store resolves: `forbidden` is the waiver, `silent` is no rule at all.
 let orgBound: PolicyBound = "silent";
+// The run each decision may look for a person's waiver of (cinatra#6436).
+const askedFor: Array<string | null> = [];
 
 const emitSpy = vi.fn<(input: Record<string, unknown>) => Promise<{ ok: true }>>(async () => ({ ok: true as const }));
 const readGateSpy = vi.fn(async (): Promise<{ orgId: string; status: string; targets?: unknown } | null> => null);
 function bindSeam() {
   (globalThis as { __cinatraArtifactReviewGateSeam?: unknown }).__cinatraArtifactReviewGateSeam = {
     // The real core, over the organization rule this suite sets.
-    async decideDeclaredReview(input: { targets: unknown }) {
+    async decideDeclaredReview(input: { targets: unknown; waivableRunId: string | null }) {
+      askedFor.push(input.waivableRunId);
       const binding = proveReviewBinding({ kind: "declared-targets", targets: input.targets });
       if (!binding.bound || binding.kind !== "declared-targets") {
         return decideDeclaredReview({ binding, perTarget: [] });
@@ -465,6 +468,14 @@ describe("a review waived on the lifecycle screen passes a declared review step 
     expect(sendTaskSpy).not.toHaveBeenCalled();
     expect(onInterruptSpy).toHaveBeenCalledTimes(1);
     expect(parked()).toHaveLength(1);
+  });
+
+  it("a person's own waiver is looked for on the first dispatch, and on no road that cannot pass a waived step (cinatra#6436)", async () => {
+    askedFor.length = 0;
+    await runToTheReviewStep();
+    const run = makeRun({ notes: NOTES });
+    await handleFirstDispatchTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task: REVIEW_PAUSE });
+    expect(askedFor).toEqual(["run-made-up", null]);
   });
 
   it("not waived: the same agent still stops for the review", async () => {

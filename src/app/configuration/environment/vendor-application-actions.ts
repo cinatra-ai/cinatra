@@ -101,6 +101,7 @@ function resolveTokenOrFail(): string {
  *   - terms_version  semver-shaped string (server-validated against cm)
  *   - terms_digest   sha256 hex (server-validated against cm)
  *   - display_name   operator-supplied vendor display name
+ *   - is_trader      "yes" | "no" (required), sent as the boolean `is_trader`
  *
  * On free-tier success, the response carries a `publish_token` — encrypt
  * with AAD "vendor.token" and persist into the vendor token slot
@@ -129,6 +130,13 @@ export async function applyVendorApplicationAction(formData: FormData): Promise<
   if (displayName.length > 190) {
     redirectWithVendorError("display-name-too-long");
   }
+
+  // The trader question is required: "yes" or "no", nothing else.
+  const traderRaw = String(formData.get("is_trader") ?? "").trim();
+  if (traderRaw !== "yes" && traderRaw !== "no") {
+    redirectWithVendorError("trader-required");
+  }
+  const isTrader = traderRaw === "yes";
 
   // terms_version + terms_digest are derived from the marketplace-terms helper
   // (operator-supplied env or sane defaults). cm server-validates these against
@@ -263,6 +271,7 @@ export async function applyVendorApplicationAction(formData: FormData): Promise<
       terms_version: termsVersion,
       terms_digest: termsDigest,
       display_name: displayName,
+      is_trader: isTrader,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

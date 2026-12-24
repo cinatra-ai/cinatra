@@ -721,6 +721,8 @@ export type DiscoveryDefaultTool = {
   delegatedChat?: DelegatedChatToolClass;
   /** The registration's outward declaration (cinatra#3745), as the registration wrote it. */
   outward?: HostMcpToolRegistration["outward"];
+  /** The registration's five MCP tool markings (cinatra#6423), as the registration wrote them. */
+  annotations?: HostMcpToolRegistration["annotations"];
   /**
    * The EXACT version of the record that produced this registration
    * (cinatra#2817 slice 1), or `null`/absent when the host cannot state one.
@@ -957,6 +959,8 @@ export type SelfInvokerRetainedUnionPlan = {
     delegatedChat?: DelegatedChatToolClass;
     /** The retained registration's outward declaration (cinatra#3745), as it wrote it. */
     outward?: HostMcpToolRegistration["outward"];
+    /** The retained registration's five MCP tool markings (cinatra#6423), as it wrote them. */
+    annotations?: HostMcpToolRegistration["annotations"];
   }>;
   /** Effective-set entries for the names actually registered (merge/upsert semantics). */
   effective: Array<{ name: string; packageName: string }>;
@@ -1014,6 +1018,8 @@ export function planSelfInvokerRetainedUnion(
       delegatedChat: r.tool.delegatedChat,
       // The retained registration's outward declaration, only when it states one.
       ...(r.tool.outward !== undefined ? { outward: r.tool.outward } : {}),
+      // Its five MCP tool markings, only when it declares them (cinatra#6423).
+      ...(r.tool.annotations !== undefined ? { annotations: r.tool.annotations } : {}),
     });
     effective.push({ name, packageName: r.packageName });
   }

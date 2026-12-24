@@ -26,6 +26,7 @@ import {
 } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { readOwnerContainmentResolver } from "./owner-containment-port";
 import { db } from "./db";
+import { readAgentRunRowForOrgWriteAuthority } from "./org-write-run-row";
 import { agentTemplates, agentRuns, agentRunOutwardActionPolicies } from "./schema";
 import { AgentAuthPolicySchema } from "./auth-policy";
 // cinatra#2485 C — the pure install-scope evaluator lives with the rest of
@@ -69,6 +70,62 @@ export function runStartedByFromFrame(frame: McpRequestContext | undefined): str
     throw new Error("The verified starter run contexts disagree; no child was started.");
   }
   return signed ?? seam ?? null;
+}
+
+/** Stable code carried by OboCeilingCompositionError: branch on the CODE, not
+ *  `instanceof`, as project dispatch and the A2A executor do. */
+const OBO_CEILING_DISJOINT_CODE = "AGENT_OBO_CEILING_DISJOINT";
+
+/**
+ * The answer for a start that failed because the starter's chain is provably
+ * disjoint from the child's ceiling, else null (the caller then uses its own
+ * failure mapping).
+ */
+export function oboCeilingStartFailure(err: unknown): { error: string; code: string } | null {
+  return (err as { code?: string } | null)?.code === OBO_CEILING_DISJOINT_CODE
+    ? { error: "The starting run's scope does not cover this agent. Nothing was started.", code: OBO_CEILING_DISJOINT_CODE }
+    : null;
+}
+
+/**
+ * The scope ceiling a child run composes onto when another run starts it.
+ *
+ * A run started by another run is never wider than that run. The verified
+ * starter (the signed agent-run delegation or the verified run seam) is read
+ * SERVER-SIDE and its PERSISTED chain is the compose operand, exactly as
+ * project dispatch reads its parent run; createAgentRun derives the child's
+ * own anchor and folds this chain in, and a provably-disjoint chain fails
+ * closed before any insert.
+ *
+ * The stored column is read RAW, because the record reader turns a malformed
+ * chain into null and so cannot tell it from no chain at all:
+ *   - no starter row in this organization: refused, nothing is started;
+ *   - no ceiling recorded (SQL NULL): the meaning project dispatch gave a null
+ *     parent ceiling, nothing to compose; the child keeps its own agent's
+ *     ceiling, narrowed by the frame's own ceiling when the frame has one;
+ *   - a stored value that is not a valid chain (unparseable, empty, wrong
+ *     shape): refused, nothing is started.
+ * Without a starter only the frame's own ceiling is passed (set for agent-run
+ * OBO frames only), so a call outside a run frame carries none and is
+ * unchanged.
+ */
+export async function starterRunCeiling(
+  starterRunId: string | null,
+  organizationId: string,
+  frameCeiling: OboCeilingChain | null | undefined,
+): Promise<OboCeilingChain | null> {
+  if (!starterRunId) return frameCeiling ?? null;
+  const starter = await readAgentRunRowForOrgWriteAuthority(starterRunId);
+  if (!starter || starter.orgId !== organizationId) {
+    throw new Error("The verified starter run could not be read in this organization; no child was started.");
+  }
+  const raw = starter.oboCeiling;
+  if (raw === null || raw === undefined) return frameCeiling ?? null;
+  const chain = typeof raw === "string" ? parseOboCeilingChain(raw) : null;
+  if (!chain) {
+    throw new Error("The verified starter run's stored scope ceiling is not a valid chain; no child was started.");
+  }
+  return chain;
 }
 
 // ---------------------------------------------------------------------------
@@ -714,8 +771,10 @@ export function readTrustedStepToolDeclaration(
       typeof trustedReaders.findStepToolDeclaration !== "function") {
     throw new RunStepToolPolicyRefusal("step_tool_reader_unavailable");
   }
-  const document = parseDocument(source);
-  const value: unknown = trustedReaders.findStepToolDeclaration(document, stepId);
+  return trustedStepToolReading(trustedReaders.findStepToolDeclaration(parseDocument(source), stepId));
+}
+
+function trustedStepToolReading(value: unknown): StepToolReading {
   if (!value || typeof value !== "object") throw new RunStepToolPolicyRefusal("step_tool_reader_incompatible");
   const r = value as { kind?: unknown; tools?: unknown };
   if (r.kind === "undeclared") return Object.freeze({ kind: "undeclared" });
@@ -725,6 +784,24 @@ export function readTrustedStepToolDeclaration(
     throw new RunStepToolPolicyRefusal("step_tool_declaration_invalid");
   }
   return Object.freeze({ kind: "declared", tools: Object.freeze([...r.tools]) });
+}
+
+/**
+ * cinatra#6459: the tool list a run still enforces for its step. Only a model
+ * step inside an optional step (`metadata.cinatra.optional`) keeps one: the
+ * optional-step check admitted it as read-only on exactly that list, so the
+ * model bridge offers and the call preparation admits only the listed tools
+ * (an empty list: none). Every other step reads `undeclared`. Any failure to
+ * read is a refusal, never `undeclared`.
+ */
+export function readTrustedOptionalStepToolLimit(
+  source: string, stepId: string,
+  trustedReaders: { findOptionalStepToolLimit?: unknown } = invariantReaders as { findOptionalStepToolLimit?: unknown },
+): StepToolReading {
+  if (!text(stepId) || typeof trustedReaders.findOptionalStepToolLimit !== "function") {
+    throw new RunStepToolPolicyRefusal("step_tool_reader_unavailable");
+  }
+  return trustedStepToolReading(trustedReaders.findOptionalStepToolLimit(parseDocument(source), stepId));
 }
 
 /** Bind the selected graph before dispatch, not from callback body/header data. */
@@ -1031,14 +1108,13 @@ async function readBoundRunSource(runId: string, orgId: string,
       policy.declarationSourceSha256 !== attestation.declarationSourceSha256) {
     throw new RunStepToolPolicyRefusal("step_tool_executed_source_mismatch");
   }
-  // Proves the selected compiled step exists and its declaration remains valid.
-  // The step exists: an ApiNode of the bound graph carries that id (cinatra#3745).
+  // Proves the selected compiled step exists: an ApiNode of the bound graph carries that id (cinatra#3745).
+  // The step's tool list (`metadata.cinatra.tools`) is not read here (cinatra#6459).
   const readers = invariantReaders as { hasApiNodeStep?: unknown };
   if (typeof readers.hasApiNodeStep !== "function") throw new RunStepToolPolicyRefusal("step_tool_reader_unavailable");
   if (!text(attestation.stepId) || readers.hasApiNodeStep(parseDocument(policy.source), attestation.stepId) !== true) {
     throw new RunStepToolPolicyRefusal("step_tool_step_unknown");
   }
-  readTrustedStepToolDeclaration(policy.source, attestation.stepId);
   const proof = parseVerifiedExecutedRunSource({ ...attestation, executionAttemptId: row.run.executionAttemptId });
   if (!proof) throw new RunStepToolPolicyRefusal("step_tool_source_proof_invalid");
   return { proof, policy };
