@@ -112,10 +112,15 @@ import * as auditModule from "@/lib/authz/audit";
 import * as augmentModule from "@/lib/authz/inventory-augment";
 import * as mcpRegistry from "@/lib/extension-mcp-registry";
 import * as identities from "@/lib/extension-capabilities-registry";
+import { enforceMcpBoundary } from "@/lib/authz/mcp-boundary";
+import { dispatchAuthorizedExtensionPrimitive } from "@/lib/extension-authorized-dispatch";
 import { assertOutwardActionLoadedIdentity } from "@/lib/extension-host-context";
+import { clearVersionKeyedServingForPackage } from "@/lib/extension-version-keyed-serving";
 import { dispatchPlannedExtensionMcpTool, wrapExtensionToolResult } from "@/lib/extension-edge-bound-serving";
 import { loadRuntimePackageExtensions } from "@/lib/runtime-package-loader";
 import { loadStaticBundleExtensions, reactivateBundledFallbackInProcess } from "@/lib/static-bundle-loader";
+import { computeDeclarationDigest, createDelegatedChatAdmissionSnapshot, evaluateDelegatedChatAdmission }
+  from "@cinatra-ai/mcp-server/delegated-chat-admission";
 import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime-server";
 import { mcpRequestContextStorage, type McpRequestContext } from "../../../packages/mcp-server/src/request-context";
 
@@ -172,6 +177,17 @@ async function plannedCall(): Promise<() => Promise<ToolResult>> {
   })._registeredTools;
   return () => mcpRequestContextStorage.run(frame, () => tools[OUTWARD]!.handler({}, {})) as Promise<ToolResult>;
 }
+/** The in-process road's plan of the listed registration, as the host captures it. */
+function plannedNow(name: string) {
+  const tool = mcpRegistry.listExtensionMcpTools().find((t) => t.name === name)!;
+  const captured = new Map<string, mcpRegistry.CapturedHostPrimitive>();
+  const server = mcpRegistry.createSelfPrimitiveRecordingServer(captured);
+  (server.registerTool as unknown as (n: string, c: unknown, f: unknown) => unknown)(name,
+    mcpRegistry.buildReplayedExtensionToolConfig(name, tool, { ownerPackage: PACKAGE, resolvedVersion: tool.resolvedVersion,
+      dispatchTarget: { kind: "extension-default", packageName: PACKAGE,
+        version: tool.resolvedVersion ?? mcpRegistry.UNRESOLVED_EXTENSION_VERSION, name } }), async () => ({}));
+  return captured.get(name)!.planned;
+}
 const callOutward = async () => (await plannedCall())();
 
 /** An install of PACKAGE activates through the real runtime loader and registers `toolName`. */
@@ -218,6 +234,7 @@ beforeEach(() => {
 
 afterEach(() => {
   mcpRegistry.removeExtensionMcpToolsForPackage(PACKAGE);
+  clearVersionKeyedServingForPackage(PACKAGE);
   identities.__resetCapabilityRegistry();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -248,7 +265,8 @@ describe("an outward tool of a connector that is part of the image", () => {
     await loadStaticBundleExtensions();
     const { loadedIdentity, resolvedVersion } = registered();
     expect(loadedIdentity).toMatchObject({ packageName: PACKAGE, version: VERSION, installId: "iext_bundled", digest: DIGEST });
-    expect(resolvedVersion).toBe(VERSION);
+    // No installed version, neither the identity's nor the one the registration names.
+    expect(resolvedVersion).toBeNull();
     expect(assertOutwardActionLoadedIdentity(loadedIdentity)).toBe(loadedIdentity);
     expect(() => assertOutwardActionLoadedIdentity({ ...loadedIdentity }))
       .toThrow("action_loaded_identity_missing_or_stale");
@@ -318,5 +336,115 @@ describe("an outward tool of a connector that is part of the image", () => {
     const last = registered().loadedIdentity;
     identities.invalidateProvidersForPackage(PACKAGE);
     expect(() => assertOutwardActionLoadedIdentity(last)).toThrow("action_loaded_identity_stale");
+  });
+});
+
+// The image ships 1.4.0; the default install is 2.0.0 and does not register the tool, so the image's registration stays
+// listed; an install of 1.4.0 is loaded beside the default and registers the same tool with other markings.
+describe("the image's copy beside an install of the same version", () => {
+  const TOOL = "bundled_outreach_entries";
+  const READ = { annotations: { readOnlyHint: true }, delegatedChat: "read" };
+  const WRITE = { annotations: { readOnlyHint: false }, delegatedChat: "dispatch" };
+  type Marks = typeof READ | typeof WRITE;
+
+  async function loadBoth(bundled: Marks, installed: Marks | null) {
+    imageRecords();
+    h.register = (ctx) => (ctx as unknown as RegisterCtx).mcp.registerTool({ name: TOOL, description: TOOL, ...bundled,
+      handler: async () => { ran.push("bundled"); return {}; } });
+    await loadStaticBundleExtensions();
+    const digestOf = (version: string) => (version === VERSION ? "d" : "e").repeat(64);
+    const versions = ["2.0.0", VERSION];
+    h.storeRecords = versions.map((version) => ({ packageName: PACKAGE, version, serverEntry: "./register",
+      requestedHostPorts: ["mcp"], sdkAbiRange: "^2", storeDir: `/store/connector/outreach/${digestOf(version)}`,
+      declaredDigest: digestOf(version), kind: "connector" }));
+    h.drive = async (rawDeps) => {
+      const deps = rawDeps as { records: Array<{ version: string; isDefault?: boolean }>;
+        makeContext: (p: string, ports: string[], r: unknown) => RegisterCtx;
+        onRegisterSettled: (r: unknown, ok: boolean) => void };
+      for (const record of deps.records) {
+        const ctx = deps.makeContext(PACKAGE, ["mcp"], record);
+        if (record.version === VERSION && installed) {
+          ctx.mcp.registerTool({ name: TOOL, description: TOOL, ...installed,
+            handler: async () => { ran.push("install"); return {}; } });
+        }
+        deps.onRegisterSettled(record, true);
+      }
+      return [...deps.records.map(() => ({ packageName: PACKAGE, status: "registered" })),
+        { packageName: PACKAGE, status: "bootstrapped" }];
+    };
+    await loadRuntimePackageExtensions("/store", { resolveInstallAnchors: async () => versions.map((version) => ({
+      installId: `install-${version}`, integrity: "sha512-a", contentHash: "ch-a",
+      registryUrl: "https://registry.cinatra.ai", trustDecision: true, approvedPorts: ["mcp"], version,
+      isDefault: version === "2.0.0", signature: null, digest: digestOf(version), kind: "connector",
+    })) as never });
+    mcpRegistry.markEffectiveExtensionMcpTools([{ name: TOOL, packageName: PACKAGE }]);
+  }
+
+  /** The boundary's own class of a call to `kind` at 1.4.0, as its audit row states it. */
+  async function classOf(kind: string) {
+    vi.mocked(auditModule.logAuditEvent).mockClear();
+    const decision = await enforceMcpBoundary({ primitiveName: TOOL, delegatedRestricted: false,
+      ctx: { orgId: "org-1", userId: "user-1" } as McpRequestContext,
+      dispatchTarget: { kind, packageName: PACKAGE, version: VERSION } });
+    expect(decision.allowed).toBe(true);
+    const row = vi.mocked(auditModule.logAuditEvent).mock.calls.map((c) => c[0])
+      .find((r) => r.operation === TOOL)!;
+    return (row.metadata as { effect?: string }).effect ?? "read";
+  }
+
+  it.each([
+    ["the image's tool writes and the install's is read-only", WRITE, READ, "execute", "read"],
+    ["the image's tool is read-only and the install's writes", READ, WRITE, "read", "execute"],
+  ])("a call of the installed version is classified off the install's registration when %s",
+    async (_label, bundled, installed, bundledClass, installedClass) => {
+      await loadBoth(bundled, installed);
+      // The premise: the image's registration is still the listed one, and its identity is stale.
+      const listed = mcpRegistry.listExtensionMcpTools().find((t) => t.name === TOOL)!;
+      expect(identities.isLoadedExtensionIdentityMinted(listed.loadedIdentity)).toBe(true);
+      expect(identities.isLoadedExtensionIdentityCurrent(listed.loadedIdentity)).toBe(false);
+      expect(await classOf("extension-versioned")).toBe(installedClass);
+      // The registration read is the very one the versioned dispatch runs.
+      const read = mcpRegistry.extensionToolRegistrationFor(TOOL, PACKAGE,
+        { kind: "extension-versioned", packageName: PACKAGE, version: VERSION })!;
+      await read.handler({});
+      expect(ran).toEqual(["install"]);
+      expect(await classOf("extension-default")).toBe(bundledClass);
+      // What the install recorded for chat is its own declaration.
+      expect(mcpRegistry.installedExtensionChatDeclarations(PACKAGE, VERSION))
+        .toMatchObject([{ primitiveName: TOOL, declaredClass: installed.delegatedChat }]);
+    });
+
+  it("a tool only the image's copy has is never recorded for chat as the installed version's", async () => {
+    await loadBoth(READ, null);
+    expect(mcpRegistry.installedExtensionChatDeclarations(PACKAGE, VERSION)).toEqual([]);
+  });
+
+  it("the record an install of the same version wrote for chat never admits the image's copy", async () => {
+    await loadBoth(READ, READ);
+    const [declared] = mcpRegistry.installedExtensionChatDeclarations(PACKAGE, VERSION);
+    const snapshot = createDelegatedChatAdmissionSnapshot({ activationGeneration: 1, admissionGeneration: 1,
+      rawRecords: [{ ...declared!, admittedClass: "read", revoked: false, declarationDigest: computeDeclarationDigest(declared!) }] });
+    const chat = (kind: string) => enforceMcpBoundary({ primitiveName: TOOL, delegatedRestricted: true,
+      ctx: { orgId: "org-1", userId: "user-1", delegatedRestricted: true } as McpRequestContext,
+      dispatchTarget: { kind, packageName: PACKAGE, version: VERSION }, delegatedChatAdmissionSnapshot: snapshot });
+    expect(await chat("extension-versioned")).toEqual({ allowed: true });
+    expect(await chat("extension-default")).toMatchObject({ allowed: false, reason: "unclassified_primitive" });
+    // Nor on the plan the transport and the in-process road filter with.
+    expect(evaluateDelegatedChatAdmission(plannedNow(TOOL), snapshot).allowed).toBe(false);
+  });
+});
+
+describe("the in-process road to the image's copy", () => {
+  it("runs exactly the registration whose identity the outward check read", async () => {
+    imageRecords();
+    await loadStaticBundleExtensions();
+    const { dispatchTarget } = plannedNow(OUTWARD);
+    expect(dispatchTarget).toMatchObject({ kind: "extension-default", version: VERSION,
+      loadedIdentity: registered().loadedIdentity });
+    await dispatchAuthorizedExtensionPrimitive(dispatchTarget!, {});
+    expect(ran).toEqual(["bundled"]);
+    // Replaced by the reactivation: the registration that was planned never runs.
+    await reactivateBundledFallbackInProcess(PACKAGE);
+    await expect(dispatchAuthorizedExtensionPrimitive(dispatchTarget!, {})).rejects.toThrow(/no longer the registered/);
   });
 });

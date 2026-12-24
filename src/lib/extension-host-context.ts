@@ -908,9 +908,7 @@ function makeMcp(
     // version-bound admission refuses it rather than guessing.
     registerTool: (tool) =>
       registerExtensionMcpTool(packageName, tool, {
-        // A copy that is part of the image states the version of its loaded
-        // identity (cinatra#6880), and only when the loader stamped one.
-        resolvedVersion: identity?.version ?? identity?.loadedIdentity?.version ?? null,
+        resolvedVersion: identity?.version ?? null,
         // cinatra#3745: the loaded identity of this load attempt, beside the handler.
         loadedIdentity: identity?.loadedIdentity ?? null,
       }),
