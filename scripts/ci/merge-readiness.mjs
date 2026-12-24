@@ -276,7 +276,7 @@ export function resolveBaseRef({ eventName, payload }) {
 }
 
 /* Queue authority comes only from the immutable, separately checked-out engine. */
-export const QUEUE_ENGINE_PIN = "d32c401a6b13dd2f6b1666f8a7343e35036219b8";
+export const QUEUE_ENGINE_PIN = "6d3980e9c76112390bb8b181bc16c1bbdeb7dbcd";
 export const QUEUE_ENGINE_DIRECTORY = ".merge-readiness-engine";
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -285,9 +285,20 @@ const object = value => value !== null && typeof value === "object" && !Array.is
 const requireQueue = (condition, message) => { if (!condition) throw new Error(`merge-readiness: queue ${message}`); };
 const exactKeys = (value, keys) => object(value) && JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...keys].sort());
 
+// The engine's enforce verdict is its errors alone: a warning or a notice is reported and never blocks. The severities
+// that pass are named, so an error and a severity this reader does not know refuse. The engine gives every finding a code
+// and a message, so a finding without one of them is malformed and refuses too.
+const text = value => typeof value === "string" && value !== "";
+const NON_BLOCKING_SEVERITIES = ["warning", "notice"];
+const queueFindingsPass = report => Array.isArray(report.findings) && report.findingCount === report.findings.length
+  && report.findings.every(finding => object(finding) && text(finding.code) && text(finding.message)
+    && NON_BLOCKING_SEVERITIES.includes(finding.severity));
+// What the engine bound the queued head on: an approval, a delegated receipt, or the reviewed record's Gate-suite.
+const QUEUE_AUTHORITIES = ["review", "delegated-v1", "gate-suite"];
+
 export function validateQueueBinding(report, expected) {
   requireQueue(object(report) && report.arm === "merge-group" && report.mode === "enforce" && report.repo === expected.repository
-    && report.apiSkippedReason === null && report.findingCount === 0 && Array.isArray(report.findings) && report.findings.length === 0,
+    && report.apiSkippedReason === null && queueFindingsPass(report),
   "engine did not return an authenticated enforce result");
   const q = report.queueBinding;
   requireQueue(exactKeys(q, ["schema", "repository", "repositoryId", "pullRequest", "headSha", "headRepositoryId", "baseRef", "baseSha", "groupHeadSha", "parents", "groupTree", "authority"]), "binding shape is invalid");
@@ -299,7 +310,7 @@ export function validateQueueBinding(report, expected) {
     // group head is one commit on the base, so its only parent is the base.
     && Array.isArray(q.parents) && q.parents[0] === q.baseSha
     && (q.parents.length === 2 ? q.parents[1] === q.headSha : q.parents.length === 1)
-    && ["review", "delegated-v1"].includes(q.authority), "binding does not match the event and exact candidate");
+    && QUEUE_AUTHORITIES.includes(q.authority), "binding does not match the event and exact candidate");
   requireQueue(q.authority !== "delegated-v1" || q.headRepositoryId === q.repositoryId, "delegated head repository differs");
   return Object.fromEntries(["schema", "repository", "repositoryId", "pullRequest", "headSha", "headRepositoryId", "baseRef", "baseSha", "groupHeadSha", "parents", "groupTree", "authority"].map(key => [key, q[key]]));
 }
