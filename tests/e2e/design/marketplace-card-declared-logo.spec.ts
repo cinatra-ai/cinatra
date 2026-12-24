@@ -172,16 +172,53 @@ for (const { displayName, kind, uri } of DECLARED) {
 // ---------------------------------------------------------------------------
 // CONTROL — no declared logo: the first letter of the name (cinatra#4517).
 // ---------------------------------------------------------------------------
+/**
+ * Which mark a tile actually PAINTS. A mark that is in the document but hidden (by
+ * itself or by a parent), without a size, or outside the tile is "hidden-…"; a
+ * picture must also have decoded.
+ */
+async function paintedMark(cardTile: Locator): Promise<string> {
+  await cardTile.scrollIntoViewIfNeeded();
+  return cardTile.evaluate(async (el) => {
+    const mark = el.querySelector('img, svg, [data-slot="extension-card-letter"]');
+    if (!mark) return "empty";
+    const name = mark instanceof HTMLImageElement ? "img" : mark instanceof SVGElement ? "svg" : "letter";
+    const outer = el.getBoundingClientRect();
+    const box = mark.getBoundingClientRect();
+    const shown =
+      mark.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true }) &&
+      box.width > 0 &&
+      box.height > 0 &&
+      box.left >= outer.left - 1 &&
+      box.right <= outer.right + 1 &&
+      box.top >= outer.top - 1 &&
+      box.bottom <= outer.bottom + 1;
+    if (!shown) return `hidden-${name}`;
+    if (mark instanceof HTMLImageElement) {
+      try {
+        await mark.decode();
+      } catch {
+        return "broken-img";
+      }
+      return mark.naturalWidth > 0 ? "img" : "broken-img";
+    }
+    return name === "letter" && !mark.textContent?.trim() ? "empty" : name;
+  });
+}
+
 async function expectLetterTile(
   cardTile: Locator,
   displayName: string,
-  type: { fontSize: string; fontWeight: string; fontStyle: string },
+  type: { fontSize: string; fontWeight: string; fontStyle: string; face: RegExp },
 ) {
   // No hosted-image tier and no kind glyph: the letter, never a blank tile and
   // never a broken <img>.
   await expect(cardTile.locator("img, svg")).toHaveCount(0);
   const letter = cardTile.locator('[data-slot="extension-card-letter"]');
   await expect(letter).toHaveText(displayName[0].toUpperCase());
+  // PAINTED, not only in the document: it is shown, and its box has a size and
+  // lies inside the tile.
+  expect(await paintedMark(cardTile)).toBe("letter");
   // The type of the avatar tile scaled to 46px, in the colour of the tile.
   for (const [property, value] of Object.entries({
     "font-size": type.fontSize,
@@ -190,6 +227,9 @@ async function expectLetterTile(
   })) {
     await expect(letter).toHaveCSS(property, value);
   }
+  // The face the pack loads, first in the list: a fallback behind it would pass a
+  // search of the whole list.
+  expect(await letter.evaluate((el) => getComputedStyle(el).fontFamily.split(",")[0])).toMatch(type.face);
   const colourOf = (node: Locator) => node.evaluate((el) => getComputedStyle(el).color);
   expect(await colourOf(letter)).toBe(await colourOf(cardTile));
   const tileBox = await boxOf(cardTile);
@@ -198,9 +238,9 @@ async function expectLetterTile(
 }
 
 /** The retro letter: Archivo italic 800, 21px (design §I.2). */
-const RETRO_LETTER = { fontSize: "21px", fontWeight: "800", fontStyle: "italic" };
+const RETRO_LETTER = { fontSize: "21px", fontWeight: "800", fontStyle: "italic", face: /archivo/i };
 /** The default theme's letter: Geist 600, 20px (design §I.2). */
-const NEUTRAL_LETTER = { fontSize: "20px", fontWeight: "600", fontStyle: "normal" };
+const NEUTRAL_LETTER = { fontSize: "20px", fontWeight: "600", fontStyle: "normal", face: /geist/i };
 
 test("absent-logo control: a card with no declared logo shows the first letter of its name", async ({
   page,
@@ -289,23 +329,7 @@ test("all four proof cells render together on the seeded grid", async ({ page },
   const tiles = grid.locator('[data-slot="extension-card-icon"]');
   await expect(tiles).toHaveCount(SEEDED_GRID_CARDS.length);
   for (let i = 0; i < SEEDED_GRID_CARDS.length; i += 1) {
-    const t = tiles.nth(i);
-    await t.scrollIntoViewIfNeeded();
-    const painted = await t.evaluate(async (el) => {
-      const img = el.querySelector("img");
-      if (img) {
-        try {
-          await (img as HTMLImageElement).decode();
-        } catch {
-          return "broken-img";
-        }
-        return (img as HTMLImageElement).naturalWidth > 0 ? "decoded-img" : "broken-img";
-      }
-      if (el.querySelector("svg")) return "svg";
-      return el.textContent?.trim() ? "letter" : "empty";
-    });
-    expect(painted, `tile ${i} must paint a mark`).not.toBe("broken-img");
-    expect(painted, `tile ${i} must paint a mark`).not.toBe("empty");
+    expect(await paintedMark(tiles.nth(i)), `tile ${i} must paint a mark`).toMatch(/^(img|svg|letter)$/);
   }
 
   await testInfo.attach("seeded-grid-all-kinds-logo", {

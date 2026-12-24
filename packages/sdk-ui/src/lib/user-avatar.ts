@@ -46,12 +46,8 @@ export function userAvatarAccent(user: UserAvatarSource): ExtensionAccent {
   );
 }
 
-/**
- * The first Unicode letter (\p{L}) of a word or a name, upper-cased to one
- * character; "" when it has none. The tile of an extension without a logo draws
- * it too (`src/components/extension-card-icon-image.tsx`, cinatra#4517).
- */
-export function firstLetterOf(word: string): string {
+/** A word's first Unicode letter (\p{L}), upper-cased to one character; "" when it has none. */
+function firstLetterOf(word: string): string {
   const letter = /\p{L}/u.exec(word)?.[0] ?? "";
   return Array.from(letter.toUpperCase())[0] ?? "";
 }

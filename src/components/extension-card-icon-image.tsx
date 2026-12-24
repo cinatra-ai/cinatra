@@ -11,7 +11,6 @@ import {
   resolveCardIconChain,
   safeManifestLogoSrc,
 } from "@cinatra-ai/extensions/screens/marketplace-card-model";
-import { firstLetterOf } from "@cinatra-ai/sdk-ui/lib/user-avatar";
 import { connectorBrandIcon } from "@/components/connector-brand-icons";
 
 /**
@@ -97,10 +96,29 @@ export function ExtensionCardIconImage({
 }
 
 /**
+ * What draws nothing: spaces, control and format characters, marks without their
+ * letter, the characters Unicode lists as ignorable (a zero-width space, the
+ * Hangul fillers, which count as letters) and the empty Braille pattern.
+ */
+const INVISIBLE = /[\p{Z}\p{C}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+
+/**
+ * The mark of a name: its first visible letter, as a capital, also behind a digit
+ * ("42 tools" draws T). A name without a letter draws its first visible digit, one
+ * with neither its first visible symbol, and a name in which nothing is visible a
+ * question mark, so the tile is never blank.
+ */
+function markOf(name: string): string {
+  const visible = name.replace(INVISIBLE, "");
+  const mark =
+    /\p{L}/u.exec(visible)?.[0] ?? /\p{N}/u.exec(visible)?.[0] ?? Array.from(visible)[0] ?? "?";
+  return Array.from(mark.toUpperCase())[0];
+}
+
+/**
  * The tile of an extension that declares no logo (cinatra#4517, design
  * `specs/app-extensions.html` §I.2): the first letter of its name as a capital
- * letter, for every kind. A name without a letter draws its first character, and
- * an empty name a question mark, so the tile is never blank.
+ * letter, for every kind. `markOf` holds the rule for a name without a letter.
  *
  * The colour is the tile's (the one a kind glyph took). The type is that of the
  * avatar tile, scaled to 46px: the classes hold the default theme, and one rule of
@@ -114,7 +132,7 @@ export function ExtensionCardLetter({ name }: { name: string }) {
       data-slot="extension-card-letter"
       className="font-sans text-xl leading-none font-semibold"
     >
-      {firstLetterOf(name) || Array.from(name.trim())[0] || "?"}
+      {markOf(name)}
     </span>
   );
 }

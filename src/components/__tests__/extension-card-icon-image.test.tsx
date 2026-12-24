@@ -398,9 +398,22 @@ describe("MarketplaceCardIcon — no logo draws the first letter of the name (ci
     ["meeting notes", "M"],
     ["  spaced name", "S"],
     ["écriture", "É"],
+    // A letter wins over a digit in front of it; without a letter, the digit.
     ["3D Viewer", "D"],
+    ["42 tools", "T"],
     ["42", "4"],
+    ["#42", "4"],
+    // Something that draws nothing is never the mark, wherever it stands.
+    ["\u200b42", "4"],
+    ["\u200b\ufeff meeting notes", "M"],
+    ["\u3164Notes", "N"],
+    ["\u0301\u2060\u280042", "4"],
+    // Punctuation in front of a letter is passed over; alone, it is the mark.
+    ["(beta) notes", "B"],
+    ["\u200b #!", "#"],
+    // Nothing visible at all.
     ["", "?"],
+    [" \u200b\u3164\u2800\ufe0f", "?"],
   ])("the name %j draws %j", (name, expected) => {
     renderName(name);
     expect(letter()).toBe(expected);

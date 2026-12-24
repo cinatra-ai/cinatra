@@ -10,7 +10,6 @@
 // packages/chat/src/chat-messages-view.tsx.
 export {
   avatarAccentProps,
-  firstLetterOf,
   userAvatarAccent,
   userInitials,
   type UserAvatarSource,
