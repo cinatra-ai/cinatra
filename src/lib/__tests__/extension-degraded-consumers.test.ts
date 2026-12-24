@@ -137,25 +137,11 @@ describe("external MCP toolboxes (loadExternalMcpToolboxBySlug)", () => {
   });
 });
 
-describe("widget-stream agents (buildWidgetChatTool)", () => {
-  it("throws the TYPED absent error for an absent optional widget module (route degrades to 503, not 500)", async () => {
-    const { buildWidgetChatTool } = await import("@/lib/widget-stream-agents.server");
-    const { ExtensionModuleAbsentError } = await import("@/lib/extension-load-guard");
-    const entry = {
-      resolution: "guardedOptional" as const,
-      load: absentLoader(`${ABSENT_PKG}/widget-chat-tool`),
-      packageName: ABSENT_PKG,
-      factory: "createMediaFeedsWidgetChatTool",
-      label: "Media feeds",
-      subjectNoun: "post",
-      skillCapability: "cap",
-      contextFields: [],
-      auth: { tokenConfigKey: "t", instancesConfigKey: "i", requiredInstanceFields: [] },
-    };
-    await expect(
-      // Build-time-shaped resolution (grant: null) — no runtime grant re-assert.
-      buildWidgetChatTool({ agentSlug: "media-feeds", entry, grant: null }, {}),
-    ).rejects.toBeInstanceOf(ExtensionModuleAbsentError);
+describe("widget-stream agents", () => {
+  it("the widget-stream host exports no widget-chat-tool loader (cinatra#4530)", async () => {
+    const host = await import("@/lib/widget-stream-agents.server");
+    // red-first-expect: to not include 'buildWidgetChatTool'
+    expect(Object.keys(host)).not.toContain("buildWidgetChatTool");
   });
 });
 

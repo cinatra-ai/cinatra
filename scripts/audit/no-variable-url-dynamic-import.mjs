@@ -50,7 +50,6 @@ export const SANCTIONED_VARIABLE_URL_IMPORT_FILES = Object.freeze([
   // Server-side runtime-store loaders (pre-existing sanctioned seam).
   "src/lib/extension-runtime-activate.ts",
   "src/lib/runtime-package-loader.ts",
-  "src/lib/widget-stream-agents.server.ts",
   // The main-realm dynamic renderer client loader (this slice).
   "src/app/artifacts/[id]/dynamic-renderer-loader.tsx",
 ]);
@@ -96,7 +95,10 @@ function isLiteralSpecifier(arg) {
  * `{ line, snippet }` findings (0 = clean). Pure — takes text + a display path.
  */
 export function detectVariableUrlDynamicImports(sourceText, displayPath) {
-  const sf = ts.createSourceFile(displayPath, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  // No ScriptKind argument: TypeScript then picks the parser mode from the file
+  // extension. Forcing TSX on a `.ts` file reads a generic arrow (`<T>(x: T) => x`)
+  // as a JSX element and hides every `import()` after it.
+  const sf = ts.createSourceFile(displayPath, sourceText, ts.ScriptTarget.Latest, true);
   const findings = [];
   const visit = (node) => {
     if (
