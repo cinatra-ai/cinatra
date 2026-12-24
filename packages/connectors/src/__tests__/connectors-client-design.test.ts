@@ -194,15 +194,15 @@ describe("ConnectorsClient design-system contract", () => {
 
     it("renders the connected plug in a success-variant badge (glyph re-specified by #2356)", () => {
       // The connected branch is a <StatusBadge variant="success"> wrapping
-      // <PlugConnected>, in the stock tint (no className override). The
-      // badge lives in the shared connector-badge.tsx.
+      // <PlugConnected>, in the stock tint (the tint token, solid in the
+      // retro pack). The badge lives in the shared connector-badge.tsx.
       expect(BADGE_SRC).toMatch(/variant="success"[\s\S]*?<PlugConnected\b/);
       expect(BADGE_SRC).not.toContain("text-success-foreground");
     });
 
     it("renders the disconnected plug in a destructive-variant badge", () => {
       // The disconnected branch is a <Badge variant="destructive"> wrapping
-      // <Unplug>, in the stock tint (no className override).
+      // <Unplug>, in the stock tint (the tint token, solid in the retro pack).
       expect(BADGE_SRC).toMatch(/variant="destructive"[\s\S]*?<Unplug\b/);
       expect(BADGE_SRC).not.toContain("text-destructive-foreground");
     });
@@ -244,15 +244,16 @@ describe("ConnectorsClient design-system contract", () => {
 
     it("renders the connected state as a stock success-tint badge", () => {
       // The stock badge has no success variant (cinatra#5902): the status
-      // tone comes from the host component StatusBadge. No className
-      // override, so the tone renders unchanged (replaces cinatra#1014).
-      expect(BADGE_SRC).toMatch(/<StatusBadge\s+variant="success"[^>]*>/);
-      expect(BADGE_SRC).not.toMatch(/<StatusBadge[^>]*className=/);
+      // tone comes from the host component StatusBadge. The chip class reads
+      // the tint token, so the default theme draws the stock tint and the
+      // retro pack the solid chip (replaces cinatra#1014).
+      expect(BADGE_SRC).toMatch(/<StatusBadge\s+variant="success"[^>]*className=\{CONNECTED_CHIP\}/);
+      expect(BADGE_SRC).toMatch(/const CONNECTED_CHIP =\s*"bg-success-tint! /);
     });
 
     it("renders the disconnected state as a stock destructive-tint badge", () => {
-      expect(BADGE_SRC).toMatch(/<Badge\s+variant="destructive"[^>]*>/);
-      expect(BADGE_SRC).not.toMatch(/<Badge[^>]*className=/);
+      expect(BADGE_SRC).toMatch(/<Badge\s+variant="destructive"[^>]*className=\{DISCONNECTED_CHIP\}/);
+      expect(BADGE_SRC).toMatch(/const DISCONNECTED_CHIP =\s*"bg-destructive-tint! /);
     });
   });
 

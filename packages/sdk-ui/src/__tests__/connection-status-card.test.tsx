@@ -60,7 +60,9 @@ describe("ConnectionStatusBadge — green/red stock tint + Checking transient (�
     // `ConnectorBadge` must draw the SAME glyph, which is only structurally
     // guaranteed because both import the ONE definition from ./icons.
     // The tint copies the stock success badge tone (replaces cinatra#1014).
-    expect(badgeSrc).toContain("bg-success-tint text-success");
+    // The retro pack sets --status-chip-* (retro.css): there the chip is the
+    // solid green with the foreground ink, as the retro drawing has it.
+    expect(badgeSrc).toContain("bg-success-tint text-[color:var(--status-chip-success-ink,var(--success))]");
     expect(badgeSrc).not.toContain("text-success-foreground");
     expect(badgeSrc).toMatch(/import \{ PlugConnected \} from "\.\/icons"/);
     expect(badgeSrc).toContain("<PlugConnected ");
@@ -69,9 +71,27 @@ describe("ConnectionStatusBadge — green/red stock tint + Checking transient (�
   it("disconnected is a red tint chip with an unplug — byte-parity with ConnectorBadge", () => {
     // Untouched by #2356 — `Unplug` is the mark the connected glyph derives from.
     // The tint copies the stock destructive badge variant.
-    expect(badgeSrc).toContain("bg-destructive-tint text-destructive");
+    expect(badgeSrc).toContain("bg-destructive-tint text-[color:var(--status-chip-destructive-ink,var(--destructive))]");
     expect(badgeSrc).not.toContain("text-destructive-foreground");
     expect(badgeSrc).toContain("Unplug");
+  });
+  it("the chips are the stock tint in the default theme and solid in the retro pack", () => {
+    // The default theme: the tint token falls back to 10% / 20% of the tone,
+    // the ink to the tone. The retro pack: the solid tone, the foreground ink.
+    const design = join(SRC_DIR, "..", "..", "design", "src");
+    const theme = readFileSync(join(design, "theme.css"), "utf8");
+    const retro = readFileSync(join(design, "retro.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const pack = (/\[data-theme="retro"\]\s*\{([^}]*)\}/.exec(retro) ?? [])[1] ?? "";
+    expect(theme).toContain(
+      "--color-success-tint: var(--status-chip-success, color-mix(in oklab, var(--success) var(--status-tint-alpha), transparent));",
+    );
+    expect(theme).toContain(
+      "--color-destructive-tint: var(--status-chip-destructive, color-mix(in oklab, var(--destructive) var(--status-tint-alpha), transparent));",
+    );
+    expect(pack).toMatch(/--status-chip-success:\s*var\(--success\);/);
+    expect(pack).toMatch(/--status-chip-success-ink:\s*var\(--success-foreground\);/);
+    expect(pack).toMatch(/--status-chip-destructive:\s*var\(--destructive\);/);
+    expect(pack).toMatch(/--status-chip-destructive-ink:\s*var\(--destructive-foreground\);/);
   });
   it("checking is the transient indigo-tint chip with a SPINNING loader", () => {
     expect(badgeSrc).toContain("bg-primary/10 text-primary");

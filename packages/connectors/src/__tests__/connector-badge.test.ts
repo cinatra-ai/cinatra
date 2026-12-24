@@ -79,22 +79,60 @@ describe("ConnectorBadge shared component", () => {
     expect(SRC).toContain('aria-label="Not connected"');
   });
 
-  describe("the badge uses the stock variant tint, with no class override (replaces cinatra#1014)", () => {
-    it("gives the connected StatusBadge no className, so the success tone renders unchanged", () => {
+  describe("the stock tint in the default theme, the solid chip in the retro pack (replaces cinatra#1014)", () => {
+    const RETRO_SRC = readFileSync(
+      join(__dirname, "..", "..", "..", "design", "src", "retro.css"),
+      "utf8",
+    );
+    const THEME_SRC = readFileSync(
+      join(__dirname, "..", "..", "..", "design", "src", "theme.css"),
+      "utf8",
+    );
+    // The PACK rule of the retro stylesheet: the values of the retro root.
+    const RETRO_PACK = (/\[data-theme="retro"\]\s*\{([^}]*)\}/.exec(RETRO_SRC.replace(/\/\*[\s\S]*?\*\//g, "")) ?? [])[1] ?? "";
+
+    it("gives the connected StatusBadge the chip class: the tint token, the chip ink, the chip weight", () => {
       const openTag = SRC.match(/<StatusBadge\s+variant="success"[\s\S]*?>/);
       expect(openTag).not.toBeNull();
-      expect(openTag![0]).not.toContain("className");
+      expect(openTag![0]).toContain("className={CONNECTED_CHIP}");
+      expect(SRC).toContain(
+        '"bg-success-tint! text-[color:var(--status-chip-success-ink,var(--success))] [font-weight:var(--status-chip-weight,var(--font-weight-medium))]!"',
+      );
     });
 
-    it("gives the disconnected Badge no className, so the destructive variant renders unchanged", () => {
+    it("gives the disconnected Badge the chip class: the tint token and the chip ink", () => {
       const openTag = SRC.match(/<Badge\s+variant="destructive"[\s\S]*?>/);
       expect(openTag).not.toBeNull();
-      expect(openTag![0]).not.toContain("className");
+      expect(openTag![0]).toContain("className={DISCONNECTED_CHIP}");
+      expect(SRC).toContain(
+        '"bg-destructive-tint! text-[color:var(--status-chip-destructive-ink,var(--destructive))]"',
+      );
     });
 
-    it("draws no solid chip at the call site", () => {
+    it("draws the stock tint in the default theme: each fallback is the stock value", () => {
+      // The tint token is 10% of the tone in light mode and 20% in dark mode,
+      // the values of `bg-<tone>/10 dark:bg-<tone>/20`. The ink is the tone,
+      // the weight is the stock `font-medium`.
+      expect(THEME_SRC).toContain(
+        "--color-success-tint: var(--status-chip-success, color-mix(in oklab, var(--success) var(--status-tint-alpha), transparent));",
+      );
+      expect(THEME_SRC).toContain(
+        "--color-destructive-tint: var(--status-chip-destructive, color-mix(in oklab, var(--destructive) var(--status-tint-alpha), transparent));",
+      );
+      // No `dark:` utility in the code (the comments name the stock one).
+      expect(SRC.replace(/\/\/.*$/gm, "")).not.toMatch(/\bdark:/);
       expect(SRC).not.toContain("text-success-foreground");
       expect(SRC).not.toContain("text-destructive-foreground");
+    });
+
+    it("draws the solid chip of the retro drawing in the retro pack", () => {
+      // The frozen retro drawing: the connected chip is the solid green, the
+      // disconnected chip the solid red, each with the foreground ink.
+      expect(RETRO_PACK).toMatch(/--status-chip-success:\s*var\(--success\);/);
+      expect(RETRO_PACK).toMatch(/--status-chip-success-ink:\s*var\(--success-foreground\);/);
+      expect(RETRO_PACK).toMatch(/--status-chip-destructive:\s*var\(--destructive\);/);
+      expect(RETRO_PACK).toMatch(/--status-chip-destructive-ink:\s*var\(--destructive-foreground\);/);
+      expect(RETRO_PACK).toMatch(/--status-chip-weight:\s*var\(--font-weight-semibold\);/);
     });
 
     it("keeps the stock tint strings in the badge files, with no solid variant", () => {
