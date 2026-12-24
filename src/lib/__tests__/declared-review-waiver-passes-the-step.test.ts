@@ -346,6 +346,8 @@ describe("a review waived on the lifecycle screen passes a declared review step 
         reviewTaskId: "wayflow-task-review",
         comment: null,
         targets: NOTES,
+        // cinatra#6846: the decision on each of the step's artifacts.
+        artifacts: NOTES.map((note) => ({ ...note, decision: "waived", comment: null })),
       },
     });
 

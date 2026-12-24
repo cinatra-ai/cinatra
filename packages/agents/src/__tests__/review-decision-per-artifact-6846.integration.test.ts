@@ -1,0 +1,256 @@
+/**
+ * cinatra#6846 — a flow that pauses for a review of several artifacts receives the
+ * decision on EACH of them, whatever the order and the speed of the decisions.
+ *
+ * Real store, real decision core, real change request and repair, real resume worker
+ * (`sweepArtifactReviewResumeIntents`). Replaced: the WayFlow side (its `sendTask` is
+ * the answer the paused flow receives), the task-state handler, and the worker's
+ * install-scope recheck. The made-up flow's extract step is run as the runtime runs
+ * it, one jq program on the answer it received.
+ *
+ * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with:
+ *   CINATRA_TEST_DB_URL=postgres://… \
+ *     pnpm --filter @cinatra-ai/agents test:integration review-decision-per-artifact-6846
+ */
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { Client } from "pg";
+
+import {
+  ARTIFACT_REVIEW_DECISION_API_VERSION,
+  submitReviewDecisionCore,
+  type SubmitDecisionPorts,
+} from "@/lib/artifacts/artifact-review-decision";
+import { LIFECYCLE_REVIEW_ORCHESTRATION_ENV } from "@/lib/lifecycle/lifecycle-activation";
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+const { sendTaskSpy, handleWayflowTaskStateSpy } = vi.hoisted(() => ({
+  sendTaskSpy: vi.fn(async (_req: unknown) => ({ id: "wf-task", status: { state: "completed" } })),
+  handleWayflowTaskStateSpy: vi.fn(async (_args: unknown) => undefined),
+}));
+vi.mock("@cinatra-ai/a2a", () => ({
+  createExternalA2AClient: vi.fn(async () => ({ sendTask: sendTaskSpy })),
+  resolveRunIdByWayflowTaskId: vi.fn(async () => null),
+  resolveLatestWayflowGateTaskId: vi.fn(async () => null),
+  expireRunStream: vi.fn(async () => undefined),
+}));
+vi.mock("../execution", () => ({ handleWayflowTaskState: handleWayflowTaskStateSpy }));
+vi.mock("../wayflow-url", () => ({
+  WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
+  resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
+  WAYFLOW_A2A_TIMEOUT_MS: 86_400_000,
+  createWayflowFetch: vi.fn(() => globalThis.fetch),
+}));
+vi.mock("../agent-run-serde", async (orig) => ({
+  ...(await orig<typeof import("../agent-run-serde")>()),
+  assertAgentRunDispatchAuthorized: vi.fn(async () => undefined),
+}));
+
+const TEST_SCHEMA = "cinatra_test_review_per_artifact_6846";
+const DB_URL = process.env.SUPABASE_DB_URL ?? "";
+const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
+const q = (s: string) => s.replaceAll('"', '""');
+const ORG = "org-6846";
+const PERSON = "user-6846";
+
+let gateStore: typeof import("../artifact-review-gate-store");
+let repairStore: typeof import("../lifecycle-repair-store");
+let crStore: typeof import("../lifecycle-review-changes-requested-store");
+let resumeDelivery: typeof import("../artifact-review-resume-delivery");
+let dbMod: typeof import("../db");
+
+async function pool(text: string, values: unknown[] = []) {
+  return dbMod.agentBuilderPool.query(text, values);
+}
+
+beforeAll(async () => {
+  if (!HAS_DB) return;
+  process.env.SUPABASE_SCHEMA = TEST_SCHEMA;
+  process.env[LIFECYCLE_REVIEW_ORCHESTRATION_ENV] = "on";
+  const admin = new Client({ connectionString: DB_URL });
+  await admin.connect();
+  await admin.query(`DROP SCHEMA IF EXISTS "${q(TEST_SCHEMA)}" CASCADE`);
+  await admin.query(`CREATE SCHEMA "${q(TEST_SCHEMA)}"`);
+  const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+  const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
+  await replayStoreSchema(admin, buildCreateStoreSchemaQueries(TEST_SCHEMA));
+  await admin.end();
+  (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
+  gateStore = await import("../artifact-review-gate-store");
+  repairStore = await import("../lifecycle-repair-store");
+  crStore = await import("../lifecycle-review-changes-requested-store");
+  resumeDelivery = await import("../artifact-review-resume-delivery");
+  dbMod = await import("../db");
+  await pool(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now()) ON CONFLICT (id) DO NOTHING`, [ORG]);
+}, 90_000);
+
+beforeEach(async () => {
+  if (!HAS_DB) return;
+  sendTaskSpy.mockClear();
+  // The flow goes on to its end, as the real handler lands a completed task.
+  handleWayflowTaskStateSpy.mockReset();
+  handleWayflowTaskStateSpy.mockImplementation(async (args: unknown) => {
+    await pool(
+      `UPDATE "${q(TEST_SCHEMA)}"."agent_runs"
+          SET status='completed', pause_claim_token = NULL, pause_claim_phase = NULL, pause_claim_expires_at = NULL
+        WHERE id=$1 AND status='running'`,
+      [(args as { runId: string }).runId],
+    );
+  });
+  await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET status='failed' WHERE status='pending_approval'`);
+});
+
+afterAll(async () => {
+  if (!HAS_DB) return;
+  delete process.env[LIFECYCLE_REVIEW_ORCHESTRATION_ENV];
+  await dbMod?.agentBuilderPool?.end().catch(() => {});
+  const admin = new Client({ connectionString: DB_URL });
+  await admin.connect();
+  await admin.query(`DROP SCHEMA IF EXISTS "${q(TEST_SCHEMA)}" CASCADE`).catch(() => {});
+  await admin.end().catch(() => {});
+  delete (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized;
+});
+
+type Pin = { artifactId: string; representationRevisionId: string };
+type Paused = { runId: string; contextId: string; first: { task: string; pin: Pin }; second: { task: string; pin: Pin } };
+
+/** A made-up agent's run, paused at a review step that names two mails. */
+async function pausedOnTwo(repairCapable: boolean): Promise<Paused> {
+  const id = randomUUID();
+  const [runId, templateId, taskId, contextId] = [`run-${id}`, `tmpl-${id}`, `task-${id}`, `ctx-${id}`];
+  await pool(
+    `INSERT INTO "${q(TEST_SCHEMA)}"."agent_templates"
+       (id, org_id, owner_level, owner_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name, lifecycle_config)
+     VALUES ($1,$2,'organization',$2,'seed','seed','[]','{}','{}',$3,$4)`,
+    [templateId, ORG, `@made-up/${templateId}`, JSON.stringify({ repairCapable })],
+  );
+  await pool(
+    `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs"
+       (id, template_id, org_id, input_params, status, a2a_task_id, a2a_context_id)
+     VALUES ($1,$2,$3,'{}','pending_approval',$4,$5)`,
+    [runId, templateId, ORG, taskId, contextId],
+  );
+  // The ids sort against the order the step names them, so the order in the answer is the step's.
+  const pins = ["z", "a"].map((n) => ({ artifactId: `mail-${n}-${id}`, representationRevisionId: `rev-${n}-${id}` }));
+  for (const pin of pins) {
+    await pool(`INSERT INTO "${q(TEST_SCHEMA)}"."objects" (id, type, data, org_id) VALUES ($1, 'document', '{}'::jsonb, $2)`, [pin.artifactId, ORG]);
+  }
+  const step = `wayflow-${taskId}`;
+  await gateStore.emitDeclaredReviewGateFamily({ runId, orgId: ORG, reviewTaskId: step, targets: pins });
+  return { runId, contextId, first: { task: step, pin: pins[0] }, second: { task: `${step}#2`, pin: pins[1] } };
+}
+
+/** A person continues, through the real decision core and the real commit. */
+async function continueWith(runId: string, reviewTaskId: string, pin: Pin, note: string | null = null) {
+  const ports: SubmitDecisionPorts = {
+    verifyRunAccess: async () => ({ ok: true }),
+    readGateState: gateStore.readReviewGateState,
+    readSurfacedSuggestions: async () => null,
+    revisionMember: async () => true,
+    deriveProvenance: async () => ({ kind: "floor", packageName: null, digest: null }),
+    actingActorId: () => PERSON,
+    commit: gateStore.commitReviewDecision,
+  } as unknown as SubmitDecisionPorts;
+  const result = await submitReviewDecisionCore({
+    decisionApiVersion: ARTIFACT_REVIEW_DECISION_API_VERSION, runId, reviewTaskId,
+    disposition: "approve", comment: note, reviewedTargets: [pin], suggestionDecisions: null,
+  }, ports);
+  expect(result).toMatchObject({ ok: true });
+}
+
+/** A person's typed words on the second mail, through the real change request road. */
+async function typeOnSecond(p: Paused, words: string) {
+  const cr = await crStore.recordReviewSurfaceChangesRequested({
+    runId: p.runId, reviewTaskId: p.second.task, baseTarget: p.second.pin,
+    currentBaseRevisionId: p.second.pin.representationRevisionId, feedback: words, decidedBy: PERSON,
+  });
+  if (!cr.ok) throw new Error(`change request refused: ${cr.code}`);
+  return cr;
+}
+
+/** The producer answers with the mail made again; its review opens. */
+async function remakeSecond(p: Paused, repairId: string): Promise<{ task: string; pin: Pin }> {
+  const pin = { artifactId: p.second.pin.artifactId, representationRevisionId: `rev-again-${randomUUID()}` };
+  const gate = await gateStore.readReviewGate(p.runId, p.second.task);
+  const rr = await repairStore.submitRepairResponse({
+    repairId, currentBaseRevisionId: p.second.pin.representationRevisionId, reauthorized: true,
+    response: {
+      gateId: gate!.id, baseTarget: p.second.pin, successorTarget: pin,
+      findingOutcomes: [{ findingId: "prompt-window", applied: true }],
+      changeSummary: "shorter", producerProvenance: { runId: p.runId, agentId: null },
+    },
+  });
+  if (!rr.ok) throw new Error(`repair refused: ${rr.code}`);
+  return { task: rr.successorTaskId, pin };
+}
+
+const sweep = () => resumeDelivery.sweepArtifactReviewResumeIntents({ limit: 50 });
+
+/** The one answer the paused flow received. */
+function answerOf(p: Paused): string {
+  const sent = sendTaskSpy.mock.calls
+    .map((c) => c[0] as { message: { contextId: string; parts: { text: string }[] } })
+    .filter((req) => req.message.contextId === p.contextId);
+  expect(sent).toHaveLength(1);
+  return sent[0].message.parts[0].text;
+}
+const reviewedIn = (answer: string) => (JSON.parse(answer) as { review: { artifacts?: unknown } }).review.artifacts;
+
+/** The made-up flow's extract step: hand on only what a person approved. */
+const handedOn = (answer: string): unknown => JSON.parse(execFileSync("jq", ["-c",
+  '.answer | fromjson | [.review.artifacts[] | select(.decision == "approved") | {artifactId, representationRevisionId}]',
+], { input: JSON.stringify({ answer }), encoding: "utf8" }));
+
+// The first mail decided first or last, and the worker's pass after each decision or once at the end.
+const WAYS = [
+  { firstDecided: "first", pace: "far apart" },
+  { firstDecided: "first", pace: "in quick succession" },
+  { firstDecided: "last", pace: "far apart" },
+  { firstDecided: "last", pace: "in quick succession" },
+] as const;
+
+describe.skipIf(!HAS_DB)("cinatra#6846 — the flow receives the decision on each reviewed artifact", () => {
+  it.each(WAYS)("no remake possible, first mail decided $firstDecided, $pace: approved with its revision and note, not approved with the words", async (way) => {
+    const p = await pausedOnTwo(false);
+    const between = async () => { if (way.pace === "far apart") await sweep(); };
+    const first = () => continueWith(p.runId, p.first.task, p.first.pin, "Fine as it is");
+    const second = async () => { expect(await typeOnSecond(p, "Do not send this one")).toMatchObject({ status: "escalated" }); };
+    const steps = way.firstDecided === "first" ? [first, second] : [second, first];
+    await steps[0]();
+    await between();
+    expect(sendTaskSpy).not.toHaveBeenCalled();
+    await steps[1]();
+    await sweep();
+
+    const answer = answerOf(p);
+    expect(reviewedIn(answer)).toEqual([
+      { ...p.first.pin, decision: "approved", comment: "Fine as it is" },
+      { ...p.second.pin, decision: "not_approved", comment: "Do not send this one" },
+    ]);
+    expect(handedOn(answer)).toEqual([p.first.pin]);
+  });
+
+  it.each(WAYS)("the second mail made again and continued, first mail decided $firstDecided, $pace: the flow receives the new revision", async (way) => {
+    const p = await pausedOnTwo(true);
+    const between = async () => { if (way.pace === "far apart") await sweep(); };
+    const cr = await typeOnSecond(p, "Shorter, please");
+    expect(cr.route.kind).toBe("producer_repair");
+    const again = await remakeSecond(p, cr.repairId);
+    const first = () => continueWith(p.runId, p.first.task, p.first.pin);
+    const second = () => continueWith(p.runId, again.task, again.pin, "Better");
+    const steps = way.firstDecided === "first" ? [first, second] : [second, first];
+    await steps[0]();
+    await between();
+    expect(sendTaskSpy).not.toHaveBeenCalled();
+    await steps[1]();
+    await sweep();
+
+    const answer = answerOf(p);
+    expect(reviewedIn(answer)).toEqual([
+      { ...p.first.pin, decision: "approved", comment: null },
+      { ...again.pin, decision: "approved", comment: "Better" },
+    ]);
+    expect(handedOn(answer)).toEqual([p.first.pin, again.pin]);
+  });
+});

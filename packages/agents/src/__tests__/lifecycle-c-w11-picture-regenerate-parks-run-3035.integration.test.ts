@@ -266,11 +266,19 @@ function resumesOf(p: Pipeline) {
     .filter((req) => req.message.contextId === p.contextId);
 }
 
+/** The stored answer in a sent text: the text without the one part the delivery adds
+ * (cinatra#6846). Everything else is compared byte for byte. */
+function storedAnswerIn(text: string): string {
+  const { review: { artifacts, ...review }, ...rest } = JSON.parse(text) as { review: { artifacts: unknown } };
+  expect(Array.isArray(artifacts)).toBe(true);
+  return JSON.stringify({ ...rest, review });
+}
+
 /** The run goes on: exactly one resume into the run's context, carrying `text`. */
 function expectResumedWith(p: Pipeline, text: string) {
   const sent = resumesOf(p);
   expect(sent).toHaveLength(1);
-  expect(sent[0].message.parts[0].text).toBe(text);
+  expect(storedAnswerIn(sent[0].message.parts[0].text)).toBe(text);
   const handled = handleWayflowTaskStateSpy.mock.calls.filter((c) => (c[0] as { runId: string }).runId === p.runId);
   expect(handled).toHaveLength(1);
   // cinatra#3745: the delivery claims the run (pending_approval -> running) before it
@@ -1793,7 +1801,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — plan (b): the carrier of a declared r
         expect(resumesOf(p)).toHaveLength(count(first, "delivered"));
         await reclaimHeld(rows);
         expect(resumesOf(p)).toHaveLength(count(first, "delivered") + count(first, "retryable"));
-        expect(resumesOf(p).every((r) => r.message.parts[0].text === text)).toBe(true);
+        expect(resumesOf(p).every((r) => storedAnswerIn(r.message.parts[0].text) === text)).toBe(true);
       }
       expect(await intentStatusOf(a.pressed.settledGateId)).toBe("done");
       expect(await intentStatusOf(b.pressed.settledGateId)).toBe("done");
@@ -1951,7 +1959,7 @@ describe.skipIf(!HAS_DB)("cinatra#4312 — plan (b): the carrier of a declared r
     expect(summary.failed).toBe(0);
     const sent = resumesOf(p);
     expect(sent).toHaveLength(2);
-    expect(sent[1].message.parts[0].text).toBe(text);
+    expect(storedAnswerIn(sent[1].message.parts[0].text)).toBe(text);
     expect(await intentStatusOf(b.pressed.settledGateId)).toBe("done");
   });
 

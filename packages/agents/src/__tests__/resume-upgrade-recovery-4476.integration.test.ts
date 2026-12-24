@@ -258,11 +258,19 @@ function resumesOf(p: Pipeline) {
     .filter((req) => req.message.contextId === p.contextId);
 }
 
+/** The stored answer in a sent text: the text without the one part the delivery adds
+ * (cinatra#6846). Everything else is compared byte for byte. */
+function storedAnswerIn(text: string): string {
+  const { review: { artifacts, ...review }, ...rest } = JSON.parse(text) as { review: { artifacts: unknown } };
+  expect(Array.isArray(artifacts)).toBe(true);
+  return JSON.stringify({ ...rest, review });
+}
+
 /** The run goes on: exactly one resume into the run's context, carrying `text`. */
 function expectResumedWith(p: Pipeline, text: string) {
   const sent = resumesOf(p);
   expect(sent).toHaveLength(1);
-  expect(sent[0].message.parts[0].text).toBe(text);
+  expect(storedAnswerIn(sent[0].message.parts[0].text)).toBe(text);
   const handled = handleWayflowTaskStateSpy.mock.calls.filter((c) => (c[0] as { runId: string }).runId === p.runId);
   expect(handled).toHaveLength(1);
   // cinatra#3745: the delivery claims the run (pending_approval -> running) before it
@@ -697,7 +705,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 1: the upgrade re-arms the newe
     await upgradeNow();
     await sweep(); // the handler's stand-in pauses the run again on the same base task id
     expect(resumesOf(p)).toHaveLength(1);
-    expect(resumesOf(p)[0].message.parts[0].text).toBe(pictureText);
+    expect(storedAnswerIn(resumesOf(p)[0].message.parts[0].text)).toBe(pictureText);
     expect(await runStatus(p.runId)).toBe("pending_approval");
     expect(await recoverFor(p.runId)).toEqual([]);
     await pool(
@@ -1060,7 +1068,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 2: an old writer's attempt on t
     await upgradeNow();
     await sweep(); // the handler's stand-in pauses the run again on the same base task id
     expect(resumesOf(p)).toHaveLength(1);
-    expect(resumesOf(p)[0].message.parts[0].text).toBe(postText);
+    expect(storedAnswerIn(resumesOf(p)[0].message.parts[0].text)).toBe(postText);
     const intentsAfter = await intentsOfRun(p.runId);
     expect(await recoverFor(p.runId)).toEqual([]);
     await sweep();
@@ -1216,7 +1224,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 2: an old writer's attempt on t
     // it (the handler's stand-in pauses the run again on the same base task id).
     expect((await sweep()).failed).toBe(0);
     expect(resumesOf(p)).toHaveLength(1);
-    expect(resumesOf(p)[0].message.parts[0].text).toBe(postText);
+    expect(storedAnswerIn(resumesOf(p)[0].message.parts[0].text)).toBe(postText);
     expect((await fullIntentOf(await gateIdOf(p.runId, p.step)))?.status).toBe("done");
     expect(await intentOf(reopen)).toBeUndefined();
     const before = await intentsOfRun(p.runId);
@@ -1560,7 +1568,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — what the recovery leaves alone, and w
     const postText = await approve(p.runId, p.step);
     await sweep(); // the handler's stand-in pauses the run again on the same base task id
     expect(resumesOf(p)).toHaveLength(1);
-    expect(resumesOf(p)[0].message.parts[0].text).toBe(postText);
+    expect(storedAnswerIn(resumesOf(p)[0].message.parts[0].text)).toBe(postText);
     expect(await intentOf(pictureGateId)).toBeUndefined();
     const before = await intentsOfRun(p.runId);
     expect(before.every((i) => i.status === "done")).toBe(true);
