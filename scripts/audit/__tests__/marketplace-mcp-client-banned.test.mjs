@@ -257,7 +257,11 @@ describe("scan() — the package name is matched whole", () => {
     ["the package", EXAMPLE, 'import "@cinatra-ai/marketplace-mcp-client";\n'],
     ["a subpath", EXAMPLE, 'import "@cinatra-ai/marketplace-mcp-client/http-client";\n'],
     ["a dependency", "packages/example/package.json", '{ "dependencies": { "@cinatra-ai/marketplace-mcp-client": "workspace:*" } }\n'],
-    ["the end of a sentence", "docs/a.md", "Import it from @cinatra-ai/marketplace-mcp-client.\n"],
+    ["a version", "docs/a.md", "pnpm add @cinatra-ai/marketplace-mcp-client@1.0.0\n"],
+    ["the end of a line", "docs/a.md", "pnpm add @cinatra-ai/marketplace-mcp-client\n"],
+    ["the end of the file", "docs/a.md", "pnpm add @cinatra-ai/marketplace-mcp-client"],
+    ["the end of a sentence (no name ends with a dot)", "docs/a.md", "Import it from @cinatra-ai/marketplace-mcp-client.\n"],
+    ["emphasis (no name ends with an underscore)", "docs/a.md", "Import _@cinatra-ai/marketplace-mcp-client_ here.\n"],
   ])("rejects: %s", (_name, path, content) => {
     expect(hitsFor(path, content)).toHaveLength(1);
   });
@@ -266,6 +270,9 @@ describe("scan() — the package name is matched whole", () => {
     ["an import", EXAMPLE, 'import "@cinatra-ai/marketplace-mcp-client-tools";\n'],
     ["an import of a subpath", EXAMPLE, 'import "@cinatra-ai/marketplace-mcp-client-tools/x";\n'],
     ["a dependency", "packages/example/package.json", '{ "dependencies": { "@cinatra-ai/marketplace-mcp-client-tools": "1.0.0" } }\n'],
+    ["a trailing hyphen", "packages/example/package.json", '{ "dependencies": { "@cinatra-ai/marketplace-mcp-client-": "1.0.0" } }\n'],
+    ["a dot inside the name", EXAMPLE, 'import "@cinatra-ai/marketplace-mcp-client.js";\n'],
+    ["an underscore inside the name", EXAMPLE, 'import "@cinatra-ai/marketplace-mcp-client_v2";\n'],
   ])("passes a distinct package that starts with the name: %s", (_name, path, content) => {
     expect(hitsFor(path, content)).toEqual([]);
   });

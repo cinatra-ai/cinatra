@@ -276,10 +276,12 @@ const VENDORED_DIR = "packages/marketplace-mcp-client";
 
 // The two textual shapes a "vendored import" can take, in any scanned file:
 //   1. the npm-style package name, whole or with a subpath; a name that goes on
-//      (`-tools`, `.js`, `2`) is a distinct package
+//      (`-tools`, `.js`, `2`, a trailing `-`) is a distinct package. The end of
+//      a name follows SAFE_PATH_SEGMENT_RE in packages/registries/src/scope.ts:
+//      a letter, a digit or `-`; a trailing `.` or `_` is punctuation after it
 //   2. a path into the vendored source directory
 const BANNED_PATTERNS = [
-  /@cinatra-ai\/marketplace-mcp-client(?![._~-]*[A-Za-z0-9])/g,
+  /@cinatra-ai\/marketplace-mcp-client(?![._-]*[A-Za-z0-9-])/g,
   /packages\/marketplace-mcp-client(?:\/|$)/g,
 ];
 
