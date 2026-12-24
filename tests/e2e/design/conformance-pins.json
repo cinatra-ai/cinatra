@@ -20,8 +20,8 @@
       "id": "app-extensions",
       "file": "app-extensions.json",
       "source": "published",
-      "manifestSha256": "93bbcf3f652dc0358487afe17964464c637da9ad0c11446c771a86ce1a1ada98",
-      "specContentHash": "sha256:46f6bb2d91f750a15a2c0b4e756ffb8662ba68e91625551f6a52d3d5b8d0e5b7"
+      "manifestSha256": "ff6d8a88640b11775987ae198478422832ac9f8a937817cc47e451559a45f755",
+      "specContentHash": "sha256:ae65659105825fa14424663ab8dd878ac058a58b02701bbdfd8633e54dfab20f"
     },
     {
       "id": "app-connectors",
