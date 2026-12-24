@@ -598,23 +598,8 @@
     },
     {
       "rule": "pack-named-core-tool-table",
-      "key": "packages/agents/src/mcp/schemas.ts::email_outreach_initial_drafts_update",
-      "reason": "Core registers this draft-edit primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-named-core-tool-table",
       "key": "packages/agents/src/mcp/schemas.ts::email_outreach_recipients_update",
       "reason": "Core registers this recipient-set primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-named-core-tool-table",
-      "key": "packages/agents/src/mcp/schemas.ts::email_test_delivery_parse_action",
-      "reason": "Core registers this test-delivery primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-named-core-tool-table",
-      "key": "packages/agents/src/mcp/schemas.ts::email_test_delivery_run_send",
-      "reason": "Core registers this test-delivery primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
     },
     {
       "rule": "pack-named-core-tool-table",
@@ -623,23 +608,8 @@
     },
     {
       "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/answered-gate-provenance.ts::email_outreach_initial_drafts_update",
-      "reason": "A standing run-scoped persist primitive carrying one pack's name. Its write is bound to an answered gate and its scope is derived from the run, so the scope half of the rule already holds and the name is the debt. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/answered-gate-provenance.ts::email_outreach_recipients_update",
       "reason": "A standing run-scoped persist primitive carrying one pack's name. The removal it performs is bound to an answered gate and scoped by the run, so the name is the debt, not the authority. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_outreach_initial_drafts_update",
-      "reason": "The passthrough allowlist admits this standing draft-edit primitive under a pack-shaped name. Run, declaring package and actor come from the run-bound frame and never from the request body. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_outreach_initial_drafts_update (occurrence 2)",
-      "reason": "The same standing draft-edit primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
     },
     {
       "rule": "pack-named-passthrough",
@@ -650,26 +620,6 @@
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/route.ts::email_outreach_recipients_update (occurrence 2)",
       "reason": "The same standing recipient-set primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_test_delivery_parse_action",
-      "reason": "The passthrough allowlist admits this standing test-delivery primitive under a pack-shaped name. Run, declaring package and submission are derived from the run-bound frame, so only the name crosses. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_test_delivery_parse_action (occurrence 2)",
-      "reason": "The same standing test-delivery primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_test_delivery_run_send",
-      "reason": "The passthrough allowlist admits this standing test-delivery primitive under a pack-shaped name. Run, declaring package and submission are derived from the run-bound frame, so only the name crosses. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_test_delivery_run_send (occurrence 2)",
-      "reason": "The same standing test-delivery primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
     },
     {
       "rule": "pack-named-tool-name-set",
@@ -695,11 +645,6 @@
       "rule": "pack-named-tool-name-set",
       "key": "src/lib/authz/mcp-boundary.ts::email_outreach_system_process_due_follow_ups",
       "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
-    },
-    {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/authz/mcp-boundary.ts::email_test_delivery_run_send",
-      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Core registers it in the agents tool table. cinatra#4515 removes it."
     },
     {
       "rule": "pack-shaped-core-domain",
@@ -3568,11 +3513,6 @@
       "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:sent-email",
       "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/test-delivery-send-port-impl.ts::@cinatra-ai/email:sent-email",
-      "reason": "standing debt: the test-delivery port names a pack-declared type id to record what it sent. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
