@@ -24,8 +24,9 @@
 // WHAT INSTALLS: every kind as the scaffold leaves it, once signed. The
 // connector's server entry is JavaScript, so it needs no build step, and the
 // release builder passes it through. REFUSED BY DESIGN, and asserted with the
-// gate's own words: an unsigned connector (by default it is not trusted; where
-// unsigned packages are allowed, its host port is not granted) and a package whose required dependency is not
+// gate's own words, with no durable write: an unsigned connector (under the
+// default settings it is not trusted; where unsigned packages are allowed, its
+// host port is not granted). Also refused: a package whose required dependency is not
 // installed.
 
 import { execFile } from "node:child_process";
@@ -153,8 +154,15 @@ async function packSigned(packageDir: string) {
 
 type Provenance = Parameters<InstallPipelineDeps["recordProvenance"]>[0];
 
-/** Install through the real pipeline; throws what the pipeline throws. */
-async function install(packageDir: string, { signed = true } = {}) {
+/**
+ * Install through the real pipeline; throws what the pipeline throws. `writes`
+ * receives the name of every durable write the pipeline asks for, so a refusal
+ * can be checked to have written nothing.
+ */
+async function install(
+  packageDir: string,
+  { signed = true, writes = [] }: { signed?: boolean; writes?: string[] } = {},
+) {
   const pkg = await packSigned(packageDir);
   const storeRoot = path.join(work, "store", path.basename(path.dirname(packageDir)), path.basename(packageDir));
   let provenance: Provenance | undefined;
@@ -163,6 +171,9 @@ async function install(packageDir: string, { signed = true } = {}) {
   let storeDir = "";
   let edges: Parameters<InstallPipelineDeps["persistDependencyEdges"]>[0]["dependencies"] = [];
   const migrated: string[] = [];
+  const record = (seam: string) => async () => {
+    writes.push(seam);
+  };
 
   const deps: InstallPipelineDeps = {
     ...(await makeDefaultInstallPipelineDeps()),
@@ -182,28 +193,38 @@ async function install(packageDir: string, { signed = true } = {}) {
     },
     // The database.
     recordProvenance: async (write) => {
+      writes.push("recordProvenance");
       provenance = write;
     },
     readActiveDigest: async () => provenance?.digest ?? null,
     persistDependencyEdges: async (input) => {
+      writes.push("persistDependencyEdges");
       edges = input.dependencies;
     },
-    persistAccessDeclaration: async () => {},
-    persistWidgetAuthTokenKeys: async () => {},
-    persistConnectorConnectionDeclaration: async () => {},
-    recordRequestedGrant: async () => {},
+    persistAccessDeclaration: record("persistAccessDeclaration"),
+    persistWidgetAuthTokenKeys: record("persistWidgetAuthTokenKeys"),
+    persistConnectorConnectionDeclaration: record("persistConnectorConnectionDeclaration"),
+    recordRequestedGrant: record("recordRequestedGrant"),
     approveGrant: async (grant) => {
+      writes.push("approveGrant");
       approvedPorts = grant.approvedPorts;
     },
+    restoreGrant: record("restoreGrant"),
+    recordRequestedOwnershipGrant: record("recordRequestedOwnershipGrant"),
+    approveOwnershipGrant: record("approveOwnershipGrant"),
+    recordWidgetStreamMetadataGrant: record("recordWidgetStreamMetadataGrant"),
     readGrantForScope: async () => null,
     applyMigrations: async (input) => {
+      writes.push("applyMigrations");
       migrated.push(input.packageName);
     },
-    beginInstallOp: async () => {},
+    beginInstallOp: record("beginInstallOp"),
     advanceInstallOpPhase: async (op) => {
+      writes.push("advanceInstallOpPhase");
       phase = op.phase;
     },
     finalizeInstallOp: async () => {
+      writes.push("finalizeInstallOp");
       phase = "finalized";
     },
     readInstallOp: async () => null,
@@ -226,7 +247,7 @@ async function install(packageDir: string, { signed = true } = {}) {
       };
       assertForwardInstallClosureForPackage(packageName, [self], { organizationId: orgId });
     },
-    admitInstalledChatTools: async () => {},
+    admitInstalledChatTools: record("admitInstalledChatTools"),
     activateInProcess: async () => ({ activated: false }),
   };
   await installExtensionFromRegistry(
@@ -338,7 +359,11 @@ describe("a package made by the scaffold installs through the registry road", ()
 
     for (const dir of [source, built]) {
       __resetCapabilityRegistry();
-      const installed = await install(dir);
+      const writes: string[] = [];
+      const installed = await install(dir, { writes });
+      expect(writes).toEqual(
+        expect.arrayContaining(["beginInstallOp", "recordRequestedGrant", "approveGrant", "applyMigrations", "recordProvenance", "finalizeInstallOp"]),
+      );
       expect(installed.migrated).toEqual([installed.name]);
       expect(await installed.load()).toContainEqual({ packageName: installed.name, status: "registered" });
       expect(resolveCapabilityProviders("example-capability").map((p) => p.packageName)).toEqual([
@@ -347,23 +372,47 @@ describe("a package made by the scaffold installs through the registry road", ()
     }
   }, 120_000);
 
-  it("an unsigned connector: refused, also where unsigned packages are allowed", async () => {
-    const source = await scaffold("unsigned", ["connector", "sample", "--scope", SCOPE]);
-    await expect(install(source, { signed: false })).rejects.toThrow(
-      /was refused before anything was committed: .*signature/,
-    );
-
-    // The transition setting trusts an unsigned package but grants it no host
-    // port, so its register(ctx) fails the probe before anything is committed.
-    vi.stubEnv("CINATRA_EXTENSION_REQUIRE_SIGNATURES", "false");
-    vi.stubEnv("CINATRA_EXTENSION_ALLOW_UNSIGNED_BOOTSTRAP", "true");
+  /** Run `body` with the named trust settings; `undefined` leaves one unset. */
+  async function withSettings(settings: Record<string, string | undefined>, body: () => Promise<void>) {
+    const before = Object.keys(settings).map((name) => [name, process.env[name]] as const);
+    for (const [name, value] of Object.entries(settings)) vi.stubEnv(name, value);
     try {
-      await expect(install(source, { signed: false })).rejects.toThrow(
-        /could not activate .*host port "capabilities"\.registerProvider accessed but NOT GRANTED/,
-      );
+      await body();
     } finally {
-      vi.stubEnv("CINATRA_EXTENSION_REQUIRE_SIGNATURES", "true");
-      vi.stubEnv("CINATRA_EXTENSION_ALLOW_UNSIGNED_BOOTSTRAP", "");
+      for (const [name, value] of before) vi.stubEnv(name, value);
     }
+  }
+
+  const TRUST_SETTINGS_UNSET = {
+    CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS: undefined,
+    CINATRA_EXTENSION_REQUIRE_SIGNATURES: undefined,
+    CINATRA_EXTENSION_ALLOW_UNSIGNED_BOOTSTRAP: undefined,
+  };
+
+  it("an unsigned connector under the default settings: not trusted, nothing written", async () => {
+    const source = await scaffold("unsigned", ["connector", "sample", "--scope", SCOPE]);
+    await withSettings(TRUST_SETTINGS_UNSET, async () => {
+      const writes: string[] = [];
+      await expect(install(source, { signed: false, writes })).rejects.toThrow(
+        /refused before anything was committed: signature required \(no verified signature, and marketplace-bootstrap trust is disabled\)/,
+      );
+      expect(writes).toEqual([]);
+    });
+  }, 120_000);
+
+  // The transition setting trusts an unsigned package but grants it no host
+  // port, so its register(ctx) fails the probe before anything is committed.
+  it("an unsigned connector where unsigned packages are allowed: fails the probe, nothing written", async () => {
+    const source = await scaffold("unsigned-allowed", ["connector", "sample", "--scope", SCOPE]);
+    await withSettings(
+      { ...TRUST_SETTINGS_UNSET, CINATRA_EXTENSION_ALLOW_UNSIGNED_BOOTSTRAP: "true" },
+      async () => {
+        const writes: string[] = [];
+        await expect(install(source, { signed: false, writes })).rejects.toThrow(
+          /could not activate .*host port "capabilities"\.registerProvider accessed but NOT GRANTED/,
+        );
+        expect(writes).toEqual([]);
+      },
+    );
   }, 120_000);
 });
