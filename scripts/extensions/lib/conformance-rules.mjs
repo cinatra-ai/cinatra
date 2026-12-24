@@ -524,10 +524,7 @@ export const CONNECTOR_OBJECT_WRITE_FLOOR = Object.freeze({
  * `floor.connector-known-finding-stale`, and the change that drops the line
  * turns it green. A test of record pins the exact lines.
  */
-export const CONNECTOR_KNOWN_FINDINGS_FLOOR = Object.freeze({
-  "@cinatra-ai/plane-connector:src/dev-setup.ts:env-ban.direct-process-env-access":
-    "env-ban.direct-process-env-access — removed by cinatra#3828",
-});
+export const CONNECTOR_KNOWN_FINDINGS_FLOOR = Object.freeze({});
 
 /**
  * Non-public org repos: a public extension repo may never reference these.
