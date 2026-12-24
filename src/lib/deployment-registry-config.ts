@@ -40,7 +40,7 @@ import { isAppDevelopmentMode } from "./runtime-mode";
 import {
   DEPLOYMENT_REGISTRY_CONFIG_FIXTURE,
 } from "./__fixtures__/deployment-registry-config.fixture";
-import { registryHostOfAddress } from "@/lib/registry-host";
+import { registryHostOfAddress } from "./registry-host";
 
 // ---------------------------------------------------------------------------
 // Locked shape. Do NOT alter field names or types without updating the fixture
