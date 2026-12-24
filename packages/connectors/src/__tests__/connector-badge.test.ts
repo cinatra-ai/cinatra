@@ -74,6 +74,23 @@ describe("ConnectorBadge shared component", () => {
     expect(PKG.dependencies?.["@cinatra-ai/sdk-ui"]).toBe("workspace:*");
   });
 
+  it("centres the glyph of an icon-only badge: no data-icon without a text", () => {
+    // Stock shadcn sets data-icon on a badge glyph only when a text follows
+    // it. The Badge rule `has-data-[icon=inline-start]:pl-1.5` gives 6px left
+    // padding against the 8px right padding of `px-2`, so an icon-only badge
+    // with data-icon draws its glyph 1px left of the centre.
+    const disconnected = SRC.match(/<Badge\s+variant="destructive"[\s\S]*?<\/Badge>/);
+    expect(disconnected).not.toBeNull();
+    expect(disconnected![0]).toMatch(/<Unplug\b/);
+    expect(disconnected![0]).not.toContain("data-icon");
+    // The connected badge is icon-only when it has no label: the glyph gets
+    // the inline-start slot only when the label text follows.
+    expect(SRC).toContain(
+      '<PlugConnected data-icon={label ? "inline-start" : undefined} aria-hidden="true" />',
+    );
+    expect(SRC).not.toContain('<PlugConnected data-icon="inline-start"');
+  });
+
   it("labels the badge for assistive tech (connected count / not connected)", () => {
     expect(SRC).toMatch(/aria-label=\{label \? `Connected \(\$\{label\}\)` : "Connected"\}/);
     expect(SRC).toContain('aria-label="Not connected"');
