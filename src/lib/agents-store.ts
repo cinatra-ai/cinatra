@@ -981,17 +981,19 @@ type CustomSkillTarget = { id: string; agentId?: string; agentPackageName?: stri
  * The assignment rows of skills that are saved for THIS agent now (cinatra#6807).
  * A row can outlive the move of its skill to another agent, and a slug can
  * outlive the package it named; the skill itself is the authority on both.
- * A row whose skill is gone, or names no agent, has nothing to contradict it.
+ * A row whose skill is gone, or names no agent, has nothing to contradict it,
+ * unless it stands under a slug that two packages share.
  */
 function rowsForPresentAgent(
-  rows: AssignedSkillScopeRow[],
+  rows: Array<AssignedSkillScopeRow & { agentId?: string }>,
   skills: readonly CustomSkillTarget[],
   keys: AgentSkillKeys,
 ): AssignedSkillScopeRow[] {
   const byId = new Map(skills.map((skill) => [skill.id, skill]));
-  return rows.filter(({ skillId }) => {
+  return rows.filter(({ skillId, agentId }) => {
     const skill = byId.get(skillId);
-    return !skill?.agentId || skillTargetsAgent(skill, keys);
+    if (skill?.agentId) return skillTargetsAgent(skill, keys);
+    return !keys.sharedSlug || agentId !== keys.sharedSlug;
   });
 }
 
@@ -1036,7 +1038,7 @@ export async function getAssignedSkillIdsForAgent(
   const scopeChain = resolveAssignmentScopeChain(deliveryScope);
   // The custom rows this run's SCOPES can see, read by the snapshot's ids, not
   // by whatever the confirming actor happens to belong to today.
-  let customScopeRows: AssignedSkillScopeRow[] = [];
+  let customScopeRows: Array<AssignedSkillScopeRow & { agentId?: string }> = [];
   let agentKeys: AgentSkillKeys = { key: agentId, forms: [agentId] };
   let systemGlobalIds: string[] = [];
   // One read of the installed agents for the whole resolution. A rejection is
@@ -1071,6 +1073,7 @@ export async function getAssignedSkillIdsForAgent(
       // the workspace layer is matched by KIND.
       customScopeRows = customRows.map((row) => ({
         skillId: row.skillId,
+        agentId: row.agentId,
         scopeKind: row.ownerType,
         scopeId: row.ownerType === "workspace" ? "" : row.ownerId,
       }));

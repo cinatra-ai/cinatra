@@ -118,7 +118,8 @@ export async function runSkillAutosaveOnRunCompletion(runId: string): Promise<vo
         continue;
       }
 
-      const existing = await listCustomSkillsForCurrentUserAndAgent(agentId, ownerUserId);
+      // Review answers are private: they never go into a skill others can read.
+      const existing = await listCustomSkillsForCurrentUserAndAgent(agentId, ownerUserId, { onlyPrivate: true });
       const existingSkillId = existing[0]?.id;
 
       // The autosave job runs in the background without a live session. Build
@@ -143,6 +144,7 @@ export async function runSkillAutosaveOnRunCompletion(runId: string): Promise<vo
         promptEntries,
         skillName,
         existingSkillId,
+        onlyIfPrivate: true,
         userId: ownerUserId,
         actor,
       });

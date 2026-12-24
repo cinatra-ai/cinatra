@@ -165,12 +165,15 @@ export async function resolveCanonicalAgentPackage(
 // ---------------------------------------------------------------------------
 
 /**
- * The key a person's own skill is stored under for an agent, every form a stored
+ * The key a person's own skill is stored under for an agent, every id a stored
  * row may carry for that agent (`forms[0]` is always `key`), and the package the
  * id names. The key finds a skill; the package decides whether it is delivered,
- * because a slug can later name another vendor's package.
+ * because a slug can name another vendor's package, now or later.
+ *
+ * `sharedSlug` is the bare slug among the forms when it does not name this one
+ * package: a row found under it counts only if its skill records the package.
  */
-export type AgentSkillKeys = { key: string; forms: string[]; packageName?: string };
+export type AgentSkillKeys = { key: string; forms: string[]; packageName?: string; sharedSlug?: string };
 
 /**
  * PURE. A person's own skill and its assignment row are stored under the agent's
@@ -178,41 +181,54 @@ export type AgentSkillKeys = { key: string; forms: string[]; packageName?: strin
  * Rows from before that rule carry the full package name, so a read asks for
  * both, the key first.
  *
- * An id that resolves to no agent keeps its own form. So does an agent whose
- * slug a second installed package shares: the slug would then name both, and one
- * vendor's agent would receive a skill saved for the other's.
+ * An agent whose slug a second installed package shares is keyed by its full
+ * package name: the slug would name both. Its rows from before the second
+ * package came are still under the slug, so a read asks for that too.
  */
 export function agentSkillKeysFrom(
   rawId: string,
   candidates: readonly AgentIdentityCandidate[],
 ): AgentSkillKeys {
-  const own = keysAsGiven(rawId);
-  const resolved = resolveCanonicalAgentPackageFrom(rawId, candidates);
-  if (!resolved.ok) return own;
+  const id = rawId.trim();
+  const resolved = resolveCanonicalAgentPackageFrom(id, candidates);
+  if (!resolved.ok) return { ...keysAsGiven(id), ...(resolved.reason === "ambiguous" ? { sharedSlug: id } : {}) };
   const { packageName } = resolved;
-  const slug = candidates.find((c) => c.packageId.trim() === packageName)?.packageSlug;
-  if (!slug) return { ...own, packageName };
-  const shared = resolveCanonicalAgentPackageFrom(slug, candidates);
-  if (!shared.ok || shared.packageName !== packageName) return { ...own, packageName };
-  return { key: slug, forms: [...new Set([slug, packageName, rawId])], packageName };
+  const slug = candidates.find((c) => c.packageId.trim() === packageName)?.packageSlug || npmSuffix(packageName);
+  const bySlug = resolveCanonicalAgentPackageFrom(slug, candidates);
+  if (bySlug.ok && bySlug.packageName === packageName) {
+    return { key: slug, forms: [...new Set([slug, packageName, id])], packageName };
+  }
+  return { key: packageName, forms: [...new Set([packageName, slug, id])], packageName, sharedSlug: slug };
 }
 
-/** An id no installed agent answers for. A scoped name still names its package. */
-function keysAsGiven(rawId: string): AgentSkillKeys {
-  return { key: rawId, forms: [rawId], ...(rawId.includes("/") ? { packageName: rawId } : {}) };
+/** An id no installed agent answers for. A scoped name still names its package,
+ *  and says nothing about who else has its slug. */
+function keysAsGiven(id: string): AgentSkillKeys {
+  if (!id.includes("/")) return { key: id, forms: [id] };
+  return { key: id, forms: [id, npmSuffix(id)], packageName: id, sharedSlug: npmSuffix(id) };
 }
 
 /**
  * PURE. Is this agent the one the skill is saved for now? The package recorded
- * with the skill answers when there is one; a skill from before it was recorded
- * is matched by the id it carries.
+ * with the skill answers when there is one. A skill from before it was recorded
+ * is matched by the id it carries, unless that id is a slug two packages share.
  */
 export function skillTargetsAgent(
   skill: { agentId?: string; agentPackageName?: string },
   keys: AgentSkillKeys,
 ): boolean {
   if (skill.agentPackageName) return skill.agentPackageName === keys.packageName;
-  return skill.agentId !== undefined && keys.forms.includes(skill.agentId);
+  return skill.agentId !== undefined && skill.agentId !== keys.sharedSlug && keys.forms.includes(skill.agentId);
+}
+
+/** The keys a SAVE uses. A bare slug that two installed packages share names
+ *  neither of them, so nothing is saved under it. */
+export async function resolveAgentSkillKeysForSave(rawId: string): Promise<AgentSkillKeys> {
+  const keys = await resolveAgentSkillKeys(rawId);
+  if (keys.sharedSlug === keys.key) {
+    throw new Error(`More than one installed agent has the id "${keys.key}". Save the skill with the agent's full package name.`);
+  }
+  return keys;
 }
 
 /** `agentSkillKeysFrom` over the installed agents. An unreadable population
@@ -228,7 +244,7 @@ export async function resolveAgentSkillKeys(
       "[skills/agent-package-resolver] installed-agent read failed; the agent id is used as given:",
       err instanceof Error ? err.message : err,
     );
-    return keysAsGiven(rawId);
+    return keysAsGiven(rawId.trim());
   }
 }
 

@@ -17,6 +17,7 @@ type SavedDraftUpdatePrompt = {
   savedAt: string;
 };
 import { getInstalledSkillById, listInstalledSkills } from "./skills-registry";
+import { isPrivateToItsOwner } from "./skill-packages";
 import { getCustomSkillForAgent, listCustomSkills, listCustomSkillsForAgent, upsertCustomSkill, upsertSkill, resolveCustomSkillOwner, getAgentOwnership } from "./skills-store";
 
 // Re-export the dev-bypass constant via the barrel form so static analysis
@@ -182,6 +183,8 @@ export const listPersonalSkillsForCurrentUser = listCustomSkillsForCurrentUser;
 export async function listCustomSkillsForCurrentUserAndAgent(
   agentId: string,
   userId?: string,
+  // `onlyPrivate` leaves out every skill the person has shared (cinatra#6807).
+  options: { onlyPrivate?: boolean } = {},
 ) {
   let resolved = userId;
   if (!resolved) {
@@ -194,10 +197,14 @@ export async function listCustomSkillsForCurrentUserAndAgent(
       );
     }
   }
-  return listCustomSkillsForAgent({
+  const skills = await listCustomSkillsForAgent({
     ownerUserId: resolved,
     agentId,
   });
+  if (!options.onlyPrivate) return skills;
+  const unshared: typeof skills = [];
+  for (const skill of skills) if (await isPrivateToItsOwner(skill)) unshared.push(skill);
+  return unshared;
 }
 
 /** @deprecated Use listCustomSkillsForCurrentUserAndAgent instead. */
@@ -229,6 +236,10 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   promptEntries: SavedDraftUpdatePrompt[];
   skillName: string;
   existingSkillId?: string;
+  // Set by a save nobody asked for (the run-completion autosave): the existing
+  // skill is updated only while it is private. If the person shared it while the
+  // text was being generated, the text goes to a new, private skill.
+  onlyIfPrivate?: boolean;
   connection?: CampaignStore["openAIConnection"];
   userId?: string;
   // Optional run id; when set, the resolver reads run.projectId from the
@@ -458,6 +469,7 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     ownerType: resolvedOwner.ownerType,
     ownerId: resolvedOwner.ownerId,
     createdBy: resolvedOwnerUserId,
+    onlyIfPrivate: input.onlyIfPrivate,
   });
 }
 

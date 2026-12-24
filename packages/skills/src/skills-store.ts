@@ -5,10 +5,10 @@ import path from "path";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase, readSkillCatalogFromDatabase, replaceSkillCatalogInDatabase } from "@/lib/database";
 import { getExtensionStoreSkillRootPath } from "./extension-store-root";
 // installedSkillPackages + canonical access-policy helpers (W4, #1073) live in ./skill-packages (already graph-reachable): 0 route-graph delta, size-ratchet headroom.
-import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillsCatalogSnapshot, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
+import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, privateSkillIdOnly, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillsCatalogSnapshot, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
 export { resolveEffectiveSkillAccessPolicy } from "./skill-packages";
 import { commitSkillChange } from "./storage/git-commit";
-import { resolveAgentSkillKeys, skillTargetsAgent } from "./agent-package-resolver";
+import { resolveAgentSkillKeys, resolveAgentSkillKeysForSave, skillTargetsAgent } from "./agent-package-resolver";
 import { buildSkillSourceForWrite, buildUpsertRevisionWrite, isSkillSource, resolveSkillSource, type RevisionSource, type SkillSource, type UpsertBundleFile } from "./skill-source";
 import { isRedundantSkillBundleWrite } from "@/lib/skill-bundle-store";
 import { assertSafePathSegment } from "@cinatra-ai/registries";
@@ -1109,7 +1109,7 @@ export async function upsertSkill(input: {
   ownerUserId?: string;
   /** Required when type === "personal". */
   agentId?: string;
-  agentPackageName?: string;
+  agentPackageName?: string; onlyIfPrivate?: boolean; // write to `skillId` only while nobody but its owner can read it, else to a new skill
   /**
    * Pre-set the prefillText for this skill. Pass a non-empty string (e.g. "-")
    * to mark the skill as not needing badge generation — useful for agent
@@ -1138,8 +1138,8 @@ export async function upsertSkill(input: {
   extensionRegistered?: boolean;
 }): Promise<PersistedSkill> {
   const existingCatalog = await readSkillsCatalog();
+  if (input.onlyIfPrivate) input = { ...input, skillId: await privateSkillIdOnly(existingCatalog.skills, input.skillId) };
   const updatedAt = new Date().toISOString();
-
   const isPersonal = input.type === "personal";
   const packageSlug = isPersonal
     ? (slugify(DEFAULT_CUSTOM_SKILL_PACKAGE_NAME) || "custom-skills")
@@ -1416,7 +1416,7 @@ export async function upsertCustomSkill(input: {
    */
   ownerType?: "user" | "team" | "project" | "organization" | "workspace";
   ownerId?: string;
-  createdBy?: string | null;
+  createdBy?: string | null; onlyIfPrivate?: boolean;
 }): Promise<PersistedSkill> {
   // Drift guard: when the assignment is user-owned and the legacy
   // catalog `ownerUserId` is also set, both must agree. Catches accidental
@@ -1442,7 +1442,7 @@ export async function upsertCustomSkill(input: {
   // supplied) refuse the write unless the caller owns the existing personal
   // row - see assertPersonalSkillOwnership. Without this a forged `skillId`
   // from another user could replace their personal body + reassign ownership.
-  const { key: agentId, ...agentKeys } = await resolveAgentSkillKeys(input.agentId); // one key per agent (cinatra#6807)
+  const { key: agentId, ...agentKeys } = await resolveAgentSkillKeysForSave(input.agentId); // one key per agent (cinatra#6807)
   let agentPackageName = agentKeys.packageName;
   if (input.skillId && input.ownerUserId) {
     const currentCatalog = await readSkillsCatalog();
@@ -1457,7 +1457,7 @@ export async function upsertCustomSkill(input: {
     skillId: input.skillId,
     ownerUserId: catalogOwnerUserId,
     agentId,
-    agentPackageName,
+    agentPackageName, onlyIfPrivate: input.onlyIfPrivate,
     name: input.name,
     description: input.description,
     content: input.content,

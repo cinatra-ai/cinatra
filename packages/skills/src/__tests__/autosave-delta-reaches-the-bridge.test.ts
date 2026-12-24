@@ -22,6 +22,9 @@ const db = vi.hoisted(() => ({
   rows: [] as Row[],
   runAgent: "",
   installed: [] as string[],
+  coOwners: [] as Array<{ skill_id: string; user_id: string }>,
+  coOwnersReadable: true,
+  duringGeneration: () => {},
 }));
 
 vi.mock("server-only", () => ({}));
@@ -39,10 +42,20 @@ vi.mock("../skill-packages", async (orig) => ({
 }));
 vi.mock("@cinatra-ai/llm", () => ({
   resolveConfiguredLlmRuntime: vi.fn(async () => ({ provider: "openai", connection: { apiKey: "x" } })),
-  runResolvedDeterministicLlmTask: vi.fn(async () => ({
-    text: JSON.stringify({ name: "n", description: "d", content: "---\nidentifier: n\n---\nWrite short sentences." }),
-  })),
+  runResolvedDeterministicLlmTask: vi.fn(async () => {
+    db.duringGeneration();
+    return { text: JSON.stringify({ name: "n", description: "d", content: "---\nidentifier: n\n---\nWrite short sentences." }) };
+  }),
   parseStructuredJson: (t: string) => JSON.parse(t),
+}));
+// Only the co-owner list of a skill is read through this seam here.
+vi.mock("@/lib/postgres-sync", () => ({
+  runPostgresQueriesSync: ({ queries }: { queries: Array<{ text: string; values?: unknown[] }> }) =>
+    queries.map((q) => {
+      if (!q.text.includes("skill_co_owners")) return { rows: [] };
+      if (!db.coOwnersReadable) throw new Error("no connection");
+      return { rows: db.coOwners.filter((c) => c.skill_id === q.values?.[0]).map((c) => ({ ...c, granted_by: USER, granted_at: new Date() })) };
+    }),
 }));
 // The table, in memory: the same condition the statement states (agent_id is one of $1).
 vi.mock("@/lib/database", () => ({
@@ -123,6 +136,9 @@ beforeEach(() => {
   db.runAgent = FULL;
   db.installed = [FULL, OTHER, TWIN_A, TWIN_B];
   db.rows = [];
+  db.coOwners = [];
+  db.coOwnersReadable = true;
+  db.duringGeneration = () => {};
   db.catalog = {
     skillPackages: [{ id: "custom:base", packageId: "custom:base", name: FULL, slug: "base", description: "", isCustom: true }],
     skills: [{
@@ -237,6 +253,7 @@ describe("a package replaced by another vendor's package with the same slug", ()
     db.runAgent = REPLACEMENT;
     await runSkillAutosaveOnRunCompletion("run-2");
     const next = own().find((s) => s.id !== former);
+    expect(next?.agentPackageName).toBe(REPLACEMENT);
     expect(await personalFor(SLUG)).toBe(next?.id);
     expect(own().find((s) => s.id === former)?.content).toContain("Mine.");
     db.installed = [FULL, OTHER];
@@ -247,6 +264,57 @@ describe("a package replaced by another vendor's package with the same slug", ()
     uninstallAndReplace();
     const skill = await getCustomSkillById({ ownerUserId: USER, skillId: String(saved().id) });
     expect((await readAgentsForSkillMatching()).some((a) => a.id === skill?.agentId)).toBe(false);
+  });
+});
+
+describe("a skill its owner has shared", () => {
+  const ANSWER = "Write short sentences.";
+  const only = (field: string, token: string) => ({
+    runListVisibility: ["owner"], runDataVisibility: ["owner"], runExecuteVisibility: ["owner"], allowRunSharing: false, [field]: [token],
+  });
+  const ways: Array<[string, () => void]> = [
+    ["with a team", () => Object.assign(saved(), { level: "team", scope: "t1", accessPolicy: only("runListVisibility", "team:t1") })],
+    ["with an organization", () => Object.assign(saved(), { level: "organization", scope: "org", accessPolicy: only("runListVisibility", "org:org-1") })],
+    ["with the workspace, by its level alone", () => Object.assign(saved(), { level: "workspace", scope: undefined })],
+    ["with a team, for its data only", () => Object.assign(saved(), { accessPolicy: only("runDataVisibility", "team:t1") })],
+    ["with one other person", () => { db.coOwners = [{ skill_id: String(saved().id), user_id: "user-2" }]; }],
+  ];
+  /** The shared skill is as the person left it; the answer is in a new one nobody else can read. */
+  const expectTheAnswerInAPrivateOne = (sharedId: string, contentBefore: unknown) => {
+    expect(own().find((s) => s.id === sharedId)?.content).toBe(contentBefore);
+    const others = own().filter((s) => s.id !== sharedId);
+    expect(others).toHaveLength(1);
+    expect(others[0]).toMatchObject({ level: "personal", content: expect.stringContaining(ANSWER) });
+    expect(others[0].accessPolicy ?? null).toBeNull();
+  };
+
+  it.each(ways)("%s does not receive the review answers", async (_n, share) => {
+    const made = await saveOnThePage(SLUG);
+    share();
+    await runSkillAutosaveOnRunCompletion("run-1");
+    expectTheAnswerInAPrivateOne(made.id, made.content);
+    await runSkillAutosaveOnRunCompletion("run-2");
+    expectTheAnswerInAPrivateOne(made.id, made.content);
+  });
+  it.each(ways)("%s while the text was generated does not receive it", async (_n, share) => {
+    const made = await saveOnThePage(SLUG);
+    db.duringGeneration = share;
+    await runSkillAutosaveOnRunCompletion("run-1");
+    expectTheAnswerInAPrivateOne(made.id, made.content);
+  });
+  it("is assumed when the co-owners cannot be read", async () => {
+    const made = await saveOnThePage(SLUG);
+    db.coOwnersReadable = false;
+    await runSkillAutosaveOnRunCompletion("run-1");
+    expectTheAnswerInAPrivateOne(made.id, made.content);
+  });
+  it("is still private with only its owner in the co-owner list and an owner-only policy", async () => {
+    const made = await saveOnThePage(SLUG);
+    saved().accessPolicy = only("runListVisibility", "owner");
+    db.coOwners = [{ skill_id: made.id, user_id: USER }];
+    await runSkillAutosaveOnRunCompletion("run-1");
+    expect(own().map((s) => s.id)).toEqual([made.id]);
+    expect(saved().content).toContain(ANSWER);
   });
 });
 
@@ -263,11 +331,72 @@ describe("a skill saved with the skills_personal_upsert tool", () => {
 });
 
 describe("two installed packages that share a slug", () => {
+  const SHARED = "twin-agent";
+
   it("keep a skill saved for one of them away from the other", async () => {
     await saveOnThePage(TWIN_A);
     expect(saved().agentId).toBe(TWIN_A);
     expect(await personalFor(TWIN_A)).toBe(saved().id);
     expect(await personalFor(TWIN_B)).toBeUndefined();
-    expect(await personalFor("twin-agent")).toBeUndefined();
+    expect(await personalFor(SHARED)).toBeUndefined();
+  });
+  it("get no skill saved under the slug alone, by the page's save or by the tool", async () => {
+    const { createSkillsPrimitiveHandlers } = await import("../mcp/handlers");
+    const byTheTool = async () => createSkillsPrimitiveHandlers()["skills_personal_upsert"]({
+      input: { agentId: SHARED, name: "Mine", content: "Mine." },
+      actor: { principalId: USER },
+    } as never);
+    await expect(saveOnThePage(SHARED)).rejects.toThrow("full package name");
+    await expect(byTheTool()).rejects.toThrow("full package name");
+    expect([own(), db.rows]).toEqual([[], []]);
+  });
+  it("do not change a stored skill saved under the slug alone", async () => {
+    const made = await saveOnThePage(TWIN_A);
+    await expect(saveOnThePage(SHARED, made.id)).rejects.toThrow("full package name");
+    expect([saved().agentId, saved().agentPackageName]).toEqual([TWIN_A, TWIN_A]);
+  });
+  it.each([TWIN_A, TWIN_B, SHARED])("do not receive a skill that names only the slug, asked by %s", async (id) => {
+    await saveOnThePage(TWIN_A);
+    saved().agentId = SHARED;
+    delete saved().agentPackageName;
+    db.rows = db.rows.map((r) => ({ ...r, agentId: SHARED }));
+    expect(await personalFor(id)).toBeUndefined();
+    expect(await assignedFor(id)).not.toContain(saved().id);
+  });
+});
+
+describe("a second vendor's package with the same slug, installed after the save", () => {
+  beforeEach(async () => {
+    await saveOnThePage(SLUG);
+    db.installed = [FULL, REPLACEMENT, OTHER];
+  });
+
+  it("does not hide the skill from the package it was saved for", async () => {
+    expect(await personalFor(FULL)).toBe(saved().id);
+    expect(await assignedFor(FULL)).toContain(saved().id);
+  });
+  it.each([REPLACEMENT, SLUG])("does not bring the skill to %s", async (id) => {
+    expect(await personalFor(id)).toBeUndefined();
+    expect(await assignedFor(id)).not.toContain(saved().id);
+  });
+  it("leaves one skill and one row after the next save, found by both ids once it is gone", async () => {
+    await runSkillAutosaveOnRunCompletion("run-1");
+    expect([own().length, db.rows.map((r) => r.agentId)]).toEqual([1, [FULL]]);
+    db.installed = [FULL, OTHER];
+    for (const id of [FULL, SLUG]) {
+      expect(await personalFor(id)).toBe(saved().id);
+      expect(await assignedFor(id)).toContain(saved().id);
+    }
+  });
+  it("does not hide the skill by its full name when the installed agents cannot be listed", async () => {
+    db.installed = [];
+    expect(await personalFor(FULL)).toBe(saved().id);
+    expect(await assignedFor(FULL)).toContain(saved().id);
+  });
+  it("is shown in the edit form with the first package still selected", async () => {
+    const { agentOptionValue } = await import("../attachable-agents");
+    const skill = await getCustomSkillById({ ownerUserId: USER, skillId: String(saved().id) });
+    const agents = await readAgentsForSkillMatching();
+    expect(agents.filter((a) => agentOptionValue(a, agents) === skill?.agentId).map((a) => a.packageId)).toEqual([FULL]);
   });
 });

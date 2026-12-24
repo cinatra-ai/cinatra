@@ -7,7 +7,7 @@ import { z } from "zod";
 // `system-*` runtime templates so a directly-POSTed system agentId is rejected
 // the same as it is hidden from the dropdown.
 import { readAgentsForSkillMatching } from "@/lib/agents-store";
-import { selectAttachableAgents } from "./attachable-agents";
+import { agentOptionValue, selectAttachableAgents } from "./attachable-agents";
 // Auth-session is resolved via dynamic import so unit tests can vi.doMock it
 // without dragging in the full app-server module graph (e.g.
 // mcp-client-connector, nango, google-oauth-connection).
@@ -127,7 +127,7 @@ export async function savePersonalSkillAction(formData: FormData) {
   }
 
   const agents = selectAttachableAgents(await readAgentsForSkillMatching());
-  const agent = agents.find((entry) => entry.id === parsed.data.agentId);
+  const agent = agents.find((entry) => agentOptionValue(entry, agents) === parsed.data.agentId);
   if (!agent) {
     redirect(`${editorPath}?error=agent-unavailable`);
   }

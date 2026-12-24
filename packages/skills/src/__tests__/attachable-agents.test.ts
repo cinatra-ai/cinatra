@@ -10,6 +10,7 @@ import { describe, it, expect } from "vitest";
 
 import {
   isSystemAgentId,
+  agentOptionValue,
   selectAttachableAgents,
   SYSTEM_AGENT_ID_PREFIX,
 } from "../attachable-agents";
@@ -63,5 +64,16 @@ describe("selectAttachableAgents", () => {
       { id: "b-agent" },
       { id: "a-agent" },
     ]);
+  });
+});
+
+describe("agentOptionValue", () => {
+  const a = { id: "x", packageId: "@a/x" };
+  const b = { id: "x", packageId: "@b/x" };
+  const y = { id: "y", packageId: "@a/y" };
+
+  it("is the id, or the full package name for each of two packages with one id", () => {
+    expect([a, y].map((agent) => agentOptionValue(agent, [a, y]))).toEqual(["x", "y"]);
+    expect([a, b, y].map((agent) => agentOptionValue(agent, [a, b, y]))).toEqual(["@a/x", "@b/x", "y"]);
   });
 });

@@ -39,3 +39,17 @@ export function selectAttachableAgents<T extends { id: string }>(
 ): T[] {
   return agents.filter((agent) => !isSystemAgentId(agent.id));
 }
+
+/**
+ * The value an agent has in the skill form's list. It is the agent's id, the
+ * bare package slug, unless another vendor's package in the list has the same
+ * one; then it is the full package name, so that the choice names one agent.
+ */
+export function agentOptionValue<T extends { id: string; packageId: string }>(
+  agent: T,
+  agents: ReadonlyArray<T>,
+): string {
+  return agents.some((other) => other.id === agent.id && other.packageId !== agent.packageId)
+    ? agent.packageId
+    : agent.id;
+}

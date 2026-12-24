@@ -944,6 +944,33 @@ export async function readSkillCoOwners(skillId: string): Promise<SkillCoOwnerRo
   }));
 }
 
+/**
+ * Can nobody but its owner read this personal skill (cinatra#6807)? A grant is a
+ * wider level, a visibility token other than the owner's (platform admins read
+ * every skill anyway), or a co-owner. A co-owner list that cannot be read counts
+ * as a grant. A grant on the package all personal skills share is not looked at:
+ * a new skill would have it too.
+ */
+export async function isPrivateToItsOwner(skill: PersistedSkill): Promise<boolean> {
+  if ((skill.level ?? "personal") !== "personal") return false;
+  const policy = skill.accessPolicy;
+  const tokens = policy ? [policy.runListVisibility, policy.runDataVisibility, policy.runExecuteVisibility].flat() : [];
+  if (tokens.some((token) => token !== "owner" && token !== "admin")) return false;
+  try {
+    return (await readSkillCoOwners(skill.id)).every((row) => row.userId === skill.ownerUserId);
+  } catch (err) {
+    console.warn(`[skills] co-owners unreadable; skill ${skill.id} is treated as shared:`, err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
+/** The skill id to write to when only a private skill may be written: none when
+ *  the skill has been shared, so that the write makes a new one. */
+export async function privateSkillIdOnly(skills: readonly PersistedSkill[], skillId: string | undefined): Promise<string | undefined> {
+  const skill = skills.find((entry) => entry.id === skillId);
+  return !skill || (await isPrivateToItsOwner(skill)) ? skillId : undefined;
+}
+
 export async function addSkillCoOwner(
   skillId: string,
   userId: string,
