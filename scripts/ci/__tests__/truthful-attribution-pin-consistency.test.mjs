@@ -1,9 +1,9 @@
-// PIN-CONSISTENCY guard for the truthful-attribution gate's four coupled pins.
+// PIN-CONSISTENCY guard for the truthful-attribution gate's six coupled pins.
 //
 // The reusable engine matches the resolved Actions run's referenced_workflows[]
 // entry against the suite's pinned SHA EXACTLY, so a suite pin that lags the
 // caller `uses:@` (or the reverse) fails the gate arm CLOSED on every merge.
-// Four values must therefore advance in ONE commit:
+// Six values must therefore advance in ONE commit:
 //   1. .github/workflows/truthful-attribution-gate.yml  `uses: ...@<sha>`
 //   2. the same caller's `with.ref` engine-checkout input
 //   3. .github/gate-suite.json requiredContexts[].pinned for the
@@ -11,10 +11,13 @@
 //   4. .github/workflows/attribution-record-reverify.yml's gate-engine checkout
 //      (a re-verification on a different engine than the one the repo gates on
 //      would answer a question nobody asked)
+//   5. .github/workflows/merge-readiness-reusable.yml's gate-engine checkout
+//   6. scripts/ci/merge-readiness.mjs QUEUE_ENGINE_PIN, which refuses any other
+//      engine checkout on a merge group (5 and 6 must name the same commit)
 //
 // EXPECTED_PIN is deliberately a literal, the same pattern the sibling suite
 // gate-suite-highrisk-authz-credential-globs.test.mjs uses for the CalVer: a
-// later advance reds here and sends the editor back to move all four together
+// later advance reds here and sends the editor back to move all of them together
 // rather than discovering the mismatch as a fail-closed gate arm in CI.
 import fs from "node:fs";
 import path from "node:path";
@@ -23,11 +26,14 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
+import { QUEUE_ENGINE_PIN } from "../merge-readiness.mjs";
+
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const EXPECTED_PIN = "d32c401a6b13dd2f6b1666f8a7343e35036219b8";
+const EXPECTED_PIN = "6d3980e9c76112390bb8b181bc16c1bbdeb7dbcd";
 
 const CALLER_PATH = ".github/workflows/truthful-attribution-gate.yml";
 const REVERIFY_PATH = ".github/workflows/attribution-record-reverify.yml";
+const READINESS_PATH = ".github/workflows/merge-readiness-reusable.yml";
 const SUITE_PATH = ".github/gate-suite.json";
 const CONTEXT = "truthful-attribution-gate / truthful-attribution-gate";
 
@@ -75,6 +81,12 @@ describe("truthful-attribution gate engine pins advance together", () => {
   it("pins the record-reverify gate-engine checkout to the same commit", () => {
     expect(engineCheckoutRefs(read(REVERIFY_PATH)), `no single cinatra-ai/ci engine checkout pin in ${REVERIFY_PATH}`)
       .toEqual([EXPECTED_PIN]);
+  });
+
+  it("pins the merge-readiness engine checkout and the evaluator's own engine pin to the same commit", () => {
+    expect(engineCheckoutRefs(read(READINESS_PATH)), `no single cinatra-ai/ci engine checkout pin in ${READINESS_PATH}`)
+      .toEqual([EXPECTED_PIN]);
+    expect(QUEUE_ENGINE_PIN).toBe(EXPECTED_PIN);
   });
 
   it("reads a quoted and an unquoted SHA as the same pin, and an unquoted digits-only SHA as no pin", () => {
