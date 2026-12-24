@@ -129,15 +129,16 @@ const BADGE_SRC = readFileSync(
   "utf8",
 );
 
-describe("the connectors page head draws the page-header hairline", () => {
-  // The page header draws a hairline rule below it. The connectors page
-  // keeps the default divider, so it does not pass divider={false}.
+describe("the toolbar replaces the page-header rule on the connectors page", () => {
+  // The components drawing: "A toolbar replaces the header rule". The
+  // connectors toolbar sits directly below the page head, so the page head
+  // draws no rule (divider={false}).
   const PAGES = readFileSync(join(__dirname, "..", "pages.tsx"), "utf8");
-  it("does not opt the connectors page head out of its divider", () => {
+  it("opts the connectors page head out of its divider", () => {
     const head = PAGES.match(/<PageHeader\b[\s\S]*?\/>/);
     expect(head).not.toBeNull();
     expect(head![0]).toContain('title="Connectors"');
-    expect(head![0]).not.toMatch(/divider=\{false\}/);
+    expect(head![0]).toMatch(/divider=\{false\}/);
   });
 });
 
@@ -166,8 +167,29 @@ describe("ConnectorsClient design-system contract", () => {
       const retro = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8");
       expect(retro).toMatch(/\[data-theme="retro"\] \{\s*--connector-filter-radius: 7px;\s*\}/);
       expect(SRC).toContain("border border-line");
-      // hairline dividers between segments (every item after the first)
-      expect(SRC).toContain("[&>*:not(:first-child)]:border-l");
+      // The connectors drawing has no hairline between the segments
+      // (app-connectors.html: each segment has "border: 0").
+      expect(SRC).not.toContain("[&>*:not(:first-child)]:border-l");
+    });
+
+    it("draws each segment as the connectors drawing: 10px side padding, 6px gap, 13px glyph, tints 15% and 12%", () => {
+      const groupStart = SRC.indexOf("<SegmentedToggleGroup");
+      const groupEnd = SRC.indexOf("</SegmentedToggleGroup>");
+      const block = SRC.slice(groupStart, groupEnd);
+      const items = block.match(/<ToggleGroupItem\b[\s\S]*?<\/ToggleGroupItem>/g) ?? [];
+      expect(items).toHaveLength(3);
+      for (const item of items) {
+        // px-2.5 of the sm toggle, also with a leading glyph; gap-1.5 = 6px.
+        expect(item).toContain("has-data-[icon=inline-start]:pl-2.5");
+        expect(item).toContain("gap-1.5");
+        expect(item).toMatch(/<(LayoutGrid|PlugConnected|Unplug) className="size-\[13px\]"/);
+      }
+      const [all, connected, disconnected] = items;
+      expect(all).toContain("bg-foreground/10");
+      expect(connected).toContain("bg-success/15");
+      expect(connected).not.toContain("bg-success/10");
+      expect(disconnected).toContain("bg-destructive/12");
+      expect(disconnected).not.toContain("bg-destructive/10");
     });
 
     it("cinatra#1014: no longer renders rest (idle) segments in slate — each keeps its own status colour", () => {
@@ -379,17 +401,25 @@ describe("ConnectorsClient design-system contract", () => {
       expect(spacerIdx).toBeLessThan(sortIdx);
     });
 
-    it("flanks the + Connector action with a hairline ToolbarSeparator on both sides", () => {
+    it("puts a hairline ToolbarSeparator between the scope dropdown and + Connector", () => {
       const scopeIdx = SRC.indexOf("<ScopeFilterCombobox");
       const sepBeforeIdx = SRC.indexOf("<ToolbarSeparator />", scopeIdx);
       const connectorIdx = SRC.indexOf('href="/configuration/marketplace?tab=connector"');
-      const sepAfterIdx = SRC.indexOf("<ToolbarSeparator />", connectorIdx);
-      const spacerIdx = SRC.indexOf('<div aria-hidden className="flex-1" />');
 
       expect(sepBeforeIdx).toBeGreaterThan(scopeIdx);
       expect(sepBeforeIdx).toBeLessThan(connectorIdx);
-      expect(sepAfterIdx).toBeGreaterThan(connectorIdx);
-      expect(sepAfterIdx).toBeLessThan(spacerIdx);
+    });
+
+    it("draws ONE divider between + Connector and the sort control, after the spacer", () => {
+      // Two dividers around the flex-1 spacer stand next to each other when
+      // the spacer is narrow and read as a double line. Only the divider
+      // before the sort control stays.
+      const connectorIdx = SRC.indexOf('href="/configuration/marketplace?tab=connector"');
+      const spacerIdx = SRC.indexOf('<div aria-hidden className="flex-1" />');
+      const sortIdx = SRC.indexOf("<SlidersHorizontal");
+      const between = SRC.slice(connectorIdx, sortIdx);
+      expect(between.match(/<ToolbarSeparator \/>/g) ?? []).toHaveLength(1);
+      expect(SRC.indexOf("<ToolbarSeparator />", connectorIdx)).toBeGreaterThan(spacerIdx);
     });
 
     it("also flanks the flex-1 spacer with a hairline ToolbarSeparator before the sort control (§VII)", () => {
@@ -497,6 +527,16 @@ describe("ConnectorsClient design-system contract", () => {
       const allSegment = SRC.slice(allIdx, connectedIdx);
       expect(allSegment).not.toContain("<PlugConnected");
       expect(allSegment).not.toContain("<Unplug");
+    });
+
+    it("gives the connector card the 16px padding of the Card primitive; the retro pack keeps 20px", () => {
+      const card = SRC.match(/data-testid="connector-card"[\s\S]*?className="([^"]+)"/);
+      expect(card).not.toBeNull();
+      const c = card![1].split(/\s+/);
+      expect(c).toContain("p-[var(--connector-card-padding,calc(var(--spacing)*4))]");
+      expect(c).not.toContain("p-5");
+      const retro = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8");
+      expect(retro).toMatch(/\[data-theme="retro"\] \{\s*--connector-card-padding: calc\(var\(--spacing\) \* 5\);\s*\}/);
     });
 
     it("dresses All in the page's own navy — solid selected, soft tint idle", () => {

@@ -129,12 +129,14 @@ describe("the stock form of the toolbar", () => {
     expect(link.hasAttribute("aria-pressed")).toBe(false);
   });
 
-  it("the separator is the stock separator, upright and centred", () => {
+  it("the separator is the stock separator, upright and centred, in the foreground at 22%", () => {
+    // The components drawing draws the toolbar separator in the foreground
+    // colour at 22% ("oklch(0.145 0 0 / .22)"), not in the border colour.
     const { container } = bar();
     const el = container.querySelector('[data-slot="toolbar-separator"]') as HTMLElement;
     expect(el.getAttribute("data-orientation")).toBe("vertical");
-    const base = stock(<Separator orientation="vertical" />).filter((t) => t !== "data-vertical:self-stretch");
-    expect(tokens(el)).toEqual([...base, "mx-2", "data-vertical:h-6", "data-vertical:self-center"].sort());
+    const base = stock(<Separator orientation="vertical" />).filter((t) => t !== "data-vertical:self-stretch" && t !== "bg-border");
+    expect(tokens(el)).toEqual([...base, "bg-foreground/22", "mx-2", "data-vertical:h-6", "data-vertical:self-center"].sort());
   });
 
   it("the search field is the stock input group with a search icon and a named search box", () => {
@@ -144,6 +146,13 @@ describe("the stock form of the toolbar", () => {
     const group = box.closest('[data-slot="input-group"]') as HTMLElement;
     expect(group).not.toBeNull();
     expect(group.querySelector('[data-slot="input-group-addon"] svg.lucide-search')).not.toBeNull();
+    // The components drawing: a 15px magnifier 10px inside the field, the
+    // text 8px after it.
+    const icon = group.querySelector('[data-slot="input-group-addon"] svg.lucide-search') as SVGElement;
+    expect(tokens(icon)).toContain("size-[15px]");
+    expect(tokens(group.querySelector('[data-slot="input-group-addon"]') as HTMLElement)).toContain("pl-2.5");
+    expect(tokens(group)).toContain("has-[>[data-align=inline-start]]:[&>input]:pl-2");
+    expect(tokens(group)).not.toContain("has-[>[data-align=inline-start]]:[&>input]:pl-1.5");
     const wrapper = group.parentElement as HTMLElement;
     expect(wrapper.getAttribute("data-slot")).toBe("toolbar-search");
     expect(tokens(wrapper)).toEqual(["contents"]);
@@ -203,8 +212,8 @@ describe("the retro form of the toolbar", () => {
   });
 
   it("the separator is the strong line at a fifth, and the line in dark mode", () => {
-    expect(retroRemap("toolbar-separator", "bg-border")).toBe(`background-color: ${mix("line-strong", 20)};`);
-    expect(retroRemap("toolbar-separator", "bg-border", RETRO_DARK)).toBe("background-color: var(--line);");
+    expect(retroRemap("toolbar-separator", "bg-foreground/22")).toBe(`background-color: ${mix("line-strong", 20)};`);
+    expect(retroRemap("toolbar-separator", "bg-foreground/22", RETRO_DARK)).toBe("background-color: var(--line);");
     expect(retroRemap("toolbar-separator", "mx-2")).toBe("margin-inline: 7px;");
   });
 
