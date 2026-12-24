@@ -57,11 +57,9 @@ describe("cinatra#2960 — the @dynamic/types:* rule on the passthrough save pat
   });
 
   it("no declaration saves under the tombstone or under the blog pipeline's namespace", () => {
-    for (const d of PASSTHROUGH_SHAPER_DECLARATIONS) {
-      for (const type of d.savesTypes) {
-        expect(type.startsWith("@dynamic/types:")).toBe(false);
-        expect(type.startsWith("@cinatra-ai/blog-pipeline:")).toBe(false);
-      }
-    }
+    const refused = PASSTHROUGH_SHAPER_DECLARATIONS.flatMap((d) => d.savesTypes).filter(
+      (type) => type.startsWith("@dynamic/types:") || type.startsWith("@cinatra-ai/blog-pipeline:"),
+    );
+    expect(refused).toEqual([]);
   });
 });
