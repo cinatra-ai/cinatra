@@ -169,3 +169,59 @@ describe("agent_source_review — deterministic parity across reference agents",
     });
   }
 });
+
+// ---------------------------------------------------------------------------
+// What the host alone can read of a pinned agent's flow (cinatra#4853)
+// ---------------------------------------------------------------------------
+// Each agent's repository proves its own flow. It has no compiler and no
+// install scan of the host, and it cannot see what the host pins. These checks
+// therefore stay here, over every pinned agent, and name none of them.
+
+import { compileOasAgentJson } from "../oas-compiler";
+import { scanOasForInstallFindings } from "../validate-oas-runtime-invariants";
+
+const packageJsonOf = (agent: AgentFixture) =>
+  JSON.parse(fs.readFileSync(agent.packageJsonPath, "utf-8")) as {
+    name: string;
+    cinatra?: { dependencies?: Array<{ packageName: string; kind?: string; requirement?: string }> };
+  };
+
+describe("every pinned agent flow is one the host can install and run", () => {
+  // red-first-pin: every pinned agent flow passes the install scan
+  it("every pinned agent flow passes the install scan", () => {
+    const refused = AGENTS.flatMap((agent) => {
+      const parsed = JSON.parse(fs.readFileSync(agent.oasPath, "utf-8")) as Record<string, unknown>;
+      const findings = scanOasForInstallFindings(parsed, packageJsonOf(agent).name);
+      return findings.length > 0 ? [{ agent: agent.slug, findings }] : [];
+    });
+    expect(refused).toEqual([]);
+  });
+
+  // red-first-pin: every pinned agent flow compiles
+  it("every pinned agent flow compiles", async () => {
+    const refused: Array<{ agent: string; error: string }> = [];
+    for (const agent of AGENTS) {
+      const res = await compileOasAgentJson({
+        packageName: packageJsonOf(agent).name,
+        oasSourcePath: agent.oasPath,
+        registryPath: path.join(path.dirname(agent.oasPath), "no-registry-4853.json"),
+      });
+      if (!res.ok) refused.push({ agent: agent.slug, error: res.error });
+    }
+    expect(refused).toEqual([]);
+  }, 60_000);
+
+  // red-first-pin: every skill that a pinned agent requires is itself pinned
+  it("every skill that a pinned agent requires is itself pinned", () => {
+    const lock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "cinatra-dev-extensions.lock.json"), "utf-8")) as {
+      packages: Array<{ packageName: string }>;
+    };
+    const pinned = new Set(lock.packages.map((p) => p.packageName));
+    const missing = AGENTS.flatMap((agent) =>
+      (packageJsonOf(agent).cinatra?.dependencies ?? [])
+        .filter((d) => d.kind === "skill" && d.requirement === "required" && !pinned.has(d.packageName))
+        .map((d) => ({ agent: agent.slug, skill: d.packageName })),
+    );
+    expect(missing).toEqual([]);
+  });
+});
