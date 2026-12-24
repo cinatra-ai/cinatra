@@ -9,6 +9,7 @@ import {
   renderWidgetThemeCss,
   widgetThemeValues,
 } from "../widget-theme";
+import format1Golden from "./__fixtures__/widget-theme-format1.golden.json";
 
 // The whole body, anchored: a consumer on a CMS server reads the file with
 // this grammar and refuses anything else.
@@ -124,6 +125,18 @@ describe("the widget theme", () => {
     expect(negotiateWidgetThemeFormat("7")).toBe(2);
   });
 
+  it("gives the newest format for every whole number of 2 or more, 1000 and above included", () => {
+    for (const param of ["2", "3", "99", "999", "1000", "1001", "65536", "02", "123456789012345678901234567890"]) {
+      expect(negotiateWidgetThemeFormat(param), `format=${param}`).toBe(WIDGET_THEME_FORMAT);
+    }
+  });
+
+  it("gives format 1 only when the parameter is absent, not a whole number, or 1", () => {
+    for (const param of [null, undefined, "", "1", "01", "0", "-2", "+2", " 2", "2 ", "2.0", "2.5", "1e3", "0x2", "two"]) {
+      expect(negotiateWidgetThemeFormat(param), `format=${String(param)}`).toBe(WIDGET_THEME_DEFAULT_FORMAT);
+    }
+  });
+
   it.each([null, emptyOperatorTheme("neutral"), emptyOperatorTheme("retro")])(
     "writes format 2 with a light rule and a dark rule, each with every role (%#)",
     (set) => {
@@ -173,5 +186,16 @@ describe("the widget theme", () => {
     const dark = { ...set, overrides: { ...set.overrides, dark: { "--card": "red}</style><script>" } } };
     expect(renderWidgetThemeCss(dark, 2)).toMatch(BODY_2_RE);
     expect(darkValuesOf(dark)["--cinatra-widget-surface"]).toBe("#171717");
+  });
+
+  it("writes format 1 byte for byte as the renderer before format 2 did (golden)", () => {
+    const golden = format1Golden as unknown as {
+      cases: Array<{ name: string; set: OperatorThemeSet | null; css: string }>;
+    };
+    expect(golden.cases.length).toBe(9);
+    for (const { name, set, css } of golden.cases) {
+      expect(renderWidgetThemeCss(set), name).toBe(css);
+      expect(renderWidgetThemeCss(set, 1), name).toBe(css);
+    }
   });
 });

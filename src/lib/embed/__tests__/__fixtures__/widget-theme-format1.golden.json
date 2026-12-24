@@ -1,0 +1,129 @@
+{
+  "_doc": "The format 1 body of the widget theme route, written by the renderer of commit b79fa9b33 (before format 2). Format 1 must stay byte for byte the same, so the plugins released before format 2 read the same body. Do not regenerate it from the current renderer: a change of these bytes is a change of the contract.",
+  "renderer": "src/lib/embed/widget-theme.ts at b79fa9b33",
+  "cases": [
+    {
+      "name": "no stored theme",
+      "set": null,
+      "css": "/* cinatra-widget-theme format=1 pack=neutral mode=light */\n:root{--cinatra-widget-surface:#ffffff;--cinatra-widget-foreground:#0a0a0a;--cinatra-widget-border:#e5e5e5;--cinatra-widget-header:#f5f5f5;--cinatra-widget-muted-foreground:#737373;--cinatra-widget-hover:#f5f5f5;--cinatra-widget-hover-foreground:#0a0a0a;--cinatra-widget-frame:#ffffff;--cinatra-widget-launcher:#ffffff;--cinatra-widget-launcher-border:#e5e5e5;--cinatra-widget-logo:#0a0a0a}\n"
+    },
+    {
+      "name": "neutral, no override",
+      "set": {
+        "pack": "neutral",
+        "overrides": {
+          "shared": {},
+          "light": {},
+          "dark": {}
+        },
+        "branding": {}
+      },
+      "css": "/* cinatra-widget-theme format=1 pack=neutral mode=light */\n:root{--cinatra-widget-surface:#ffffff;--cinatra-widget-foreground:#0a0a0a;--cinatra-widget-border:#e5e5e5;--cinatra-widget-header:#f5f5f5;--cinatra-widget-muted-foreground:#737373;--cinatra-widget-hover:#f5f5f5;--cinatra-widget-hover-foreground:#0a0a0a;--cinatra-widget-frame:#ffffff;--cinatra-widget-launcher:#ffffff;--cinatra-widget-launcher-border:#e5e5e5;--cinatra-widget-logo:#0a0a0a}\n"
+    },
+    {
+      "name": "retro, no override",
+      "set": {
+        "pack": "retro",
+        "overrides": {
+          "shared": {},
+          "light": {},
+          "dark": {}
+        },
+        "branding": {}
+      },
+      "css": "/* cinatra-widget-theme format=1 pack=retro mode=light */\n:root{--cinatra-widget-surface:#f7f7f3;--cinatra-widget-foreground:#15213a;--cinatra-widget-border:#d7d9d9;--cinatra-widget-header:#e8e8e3;--cinatra-widget-muted-foreground:#5a6477;--cinatra-widget-hover:#e6ede7;--cinatra-widget-hover-foreground:#15213a;--cinatra-widget-frame:#f1f1ed;--cinatra-widget-launcher:#f7f7f3;--cinatra-widget-launcher-border:#d7d9d9;--cinatra-widget-logo:#15213a}\n"
+    },
+    {
+      "name": "neutral, light override",
+      "set": {
+        "pack": "neutral",
+        "overrides": {
+          "shared": {},
+          "light": {
+            "--card": "#102030",
+            "--accent": "rgba(16, 32, 48, 0.5)"
+          },
+          "dark": {}
+        },
+        "branding": {}
+      },
+      "css": "/* cinatra-widget-theme format=1 pack=neutral mode=light */\n:root{--cinatra-widget-surface:#102030;--cinatra-widget-foreground:#0a0a0a;--cinatra-widget-border:#e5e5e5;--cinatra-widget-header:#f5f5f5;--cinatra-widget-muted-foreground:#737373;--cinatra-widget-hover:#102030;--cinatra-widget-hover-foreground:#0a0a0a;--cinatra-widget-frame:#ffffff;--cinatra-widget-launcher:#102030;--cinatra-widget-launcher-border:#e5e5e5;--cinatra-widget-logo:#0a0a0a}\n"
+    },
+    {
+      "name": "neutral, shared override",
+      "set": {
+        "pack": "neutral",
+        "overrides": {
+          "shared": {
+            "--foreground": "#223344"
+          },
+          "light": {},
+          "dark": {}
+        },
+        "branding": {}
+      },
+      "css": "/* cinatra-widget-theme format=1 pack=neutral mode=light */\n:root{--cinatra-widget-surface:#ffffff;--cinatra-widget-foreground:#223344;--cinatra-widget-border:#e5e5e5;--cinatra-widget-header:#f5f5f5;--cinatra-widget-muted-foreground:#737373;--cinatra-widget-hover:#f5f5f5;--cinatra-widget-hover-foreground:#223344;--cinatra-widget-frame:#ffffff;--cinatra-widget-launcher:#ffffff;--cinatra-widget-launcher-border:#e5e5e5;--cinatra-widget-logo:#223344}\n"
+    },
+    {
+      "name": "neutral, dark override only",
+      "set": {
+        "pack": "neutral",
+        "overrides": {
+          "shared": {},
+          "light": {},
+          "dark": {
+            "--card": "#102030"
+          }
+        },
+        "branding": {}
+      },
+      "css": "/* cinatra-widget-theme format=1 pack=neutral mode=light */\n:root{--cinatra-widget-surface:#ffffff;--cinatra-widget-foreground:#0a0a0a;--cinatra-widget-border:#e5e5e5;--cinatra-widget-header:#f5f5f5;--cinatra-widget-muted-foreground:#737373;--cinatra-widget-hover:#f5f5f5;--cinatra-widget-hover-foreground:#0a0a0a;--cinatra-widget-frame:#ffffff;--cinatra-widget-launcher:#ffffff;--cinatra-widget-launcher-border:#e5e5e5;--cinatra-widget-logo:#0a0a0a}\n"
+    },
+    {
+      "name": "retro, light override",
+      "set": {
+        "pack": "retro",
+        "overrides": {
+          "shared": {},
+          "light": {
+            "--border": "#abcdef",
+            "--muted-foreground": "#445566"
+          },
+          "dark": {}
+        },
+        "branding": {}
+      },
+      "css": "/* cinatra-widget-theme format=1 pack=retro mode=light */\n:root{--cinatra-widget-surface:#f7f7f3;--cinatra-widget-foreground:#15213a;--cinatra-widget-border:#abcdef;--cinatra-widget-header:#e8e8e3;--cinatra-widget-muted-foreground:#445566;--cinatra-widget-hover:#e6ede7;--cinatra-widget-hover-foreground:#15213a;--cinatra-widget-frame:#f1f1ed;--cinatra-widget-launcher:#f7f7f3;--cinatra-widget-launcher-border:#abcdef;--cinatra-widget-logo:#15213a}\n"
+    },
+    {
+      "name": "neutral, unreadable override",
+      "set": {
+        "pack": "neutral",
+        "overrides": {
+          "shared": {},
+          "light": {
+            "--card": "color-mix(in oklch, red, blue)"
+          },
+          "dark": {}
+        },
+        "branding": {}
+      },
+      "css": "/* cinatra-widget-theme format=1 pack=neutral mode=light */\n:root{--cinatra-widget-surface:#ffffff;--cinatra-widget-foreground:#0a0a0a;--cinatra-widget-border:#e5e5e5;--cinatra-widget-header:#f5f5f5;--cinatra-widget-muted-foreground:#737373;--cinatra-widget-hover:#f5f5f5;--cinatra-widget-hover-foreground:#0a0a0a;--cinatra-widget-frame:#ffffff;--cinatra-widget-launcher:#ffffff;--cinatra-widget-launcher-border:#e5e5e5;--cinatra-widget-logo:#0a0a0a}\n"
+    },
+    {
+      "name": "neutral, hostile override",
+      "set": {
+        "pack": "neutral",
+        "overrides": {
+          "shared": {},
+          "light": {
+            "--card": "red}</style><script>"
+          },
+          "dark": {}
+        },
+        "branding": {}
+      },
+      "css": "/* cinatra-widget-theme format=1 pack=neutral mode=light */\n:root{--cinatra-widget-surface:#ffffff;--cinatra-widget-foreground:#0a0a0a;--cinatra-widget-border:#e5e5e5;--cinatra-widget-header:#f5f5f5;--cinatra-widget-muted-foreground:#737373;--cinatra-widget-hover:#f5f5f5;--cinatra-widget-hover-foreground:#0a0a0a;--cinatra-widget-frame:#ffffff;--cinatra-widget-launcher:#ffffff;--cinatra-widget-launcher-border:#e5e5e5;--cinatra-widget-logo:#0a0a0a}\n"
+    }
+  ]
+}
