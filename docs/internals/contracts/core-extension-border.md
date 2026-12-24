@@ -1004,8 +1004,8 @@ What the check reads.
 The key is the file and the value (a repeat in one file carries its ordinal); the users are named in
 the message only, so a user that leaves is a shrink with no new key. The rule landed with two entries,
 `email_outreach_context_setup` (only the email outreach agent's flow names it) and
-`test_delivery_send` (only the email test delivery agent's flow names it), both in the route;
-cinatra#4513 removed both once no pinned flow named them.
+`test_delivery_send` (only the email test delivery agent's flow names it), both in the route and both
+removed by cinatra#4513 with the email family's other passthrough arms.
 
 Fails closed, with the file and the node: a flow file that does not parse, a shape field that is
 present but is not a non-empty string or holds a template (`{{`), and a package of `cinatra.kind`
@@ -1078,8 +1078,9 @@ repository, such as a package or a missing module, a name with no declaration) a
 with the file, the line and the specifier.
 
 The rule landed with six entries: the four email tools of `packages/agents/src/mcp/schemas.ts`
-(the test send, its parse, the drafts update and `email_outreach_recipients_update`; cinatra#4513
-removed the first three with their passthrough admissions and removes the last one the same way) and the two blog tools of
+(`email_test_delivery_run_send`, `email_test_delivery_parse_action`,
+`email_outreach_initial_drafts_update`, `email_outreach_recipients_update`; cinatra#4513 removes
+them, as it removes their passthrough admissions) and the two blog tools of
 `src/lib/blog/mcp/registry.ts` (`blog_post_update`, `blog_wordpress_content_convert`; cinatra#4522
 removes them with the rest of `src/lib/blog`). When the rule landed, 12 registration loops of core
 looked up 13 tables in 12 files, with 154 keys; no other key started with a package's words.
