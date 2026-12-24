@@ -39,9 +39,7 @@ export function registerBlogContentPrimitives(server: McpRuntimeToolServer) {
       name,
       {
         title: name,
-        description: meta.description,
-        inputSchema: meta.inputSchema,
-        annotations: TOOL_META[name]?.annotations,
+        ...meta,
       },
       (async (input: unknown) => {
         const result = await handler({
