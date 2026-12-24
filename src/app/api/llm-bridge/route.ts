@@ -15,6 +15,7 @@ import {
   resolveProviderAdapter,
   createLocalSkillShellTool,
   deliverInjectedSkillsInline,
+  readPinnedSkillBody,
   buildLlmMcpServerToolForAgentRun,
   buildLlmMcpServerTool,
   PreferredProviderUnavailableError,
@@ -43,7 +44,6 @@ import {
   resolveInjectedSkillSet,
   injectedPersonalDelta,
   injectedSkillDrops,
-  injectedSkillMembers,
   isEmptyInjectedSkillSet,
   extractOneHopReferences,
   planInlineExpansion,
@@ -541,8 +541,10 @@ function isBridgeSkillRuntimeDeliverable(skillId: string): boolean {
  * catalog custom skill (extension mount / dev tree) is derived → deliverable.
  * A catalog-read failure fails closed (the path could be a custom skill).
  */
-async function isBridgeSkillPathRuntimeDeliverable(resolvedPath: string): Promise<boolean> {
-  let skillId: string | undefined;
+async function resolveBridgeCatalogSkillAtPath(
+  resolvedPath: string,
+): Promise<{ deliverable: boolean; catalogSkillId: string | null }> {
+  let skillId: string | null = null;
   try {
     const catalog = await readSkillsCatalog();
     // Match the path to ANY catalog skill (personal OR team/org/project custom —
@@ -566,21 +568,48 @@ async function isBridgeSkillPathRuntimeDeliverable(resolvedPath: string): Promis
     }
   } catch {
     // Catalog unreadable ⇒ cannot rule out a non-deliverable skill ⇒ fail closed.
-    return false;
+    return { deliverable: false, catalogSkillId: null };
   }
   // The path is not a catalog skill at all (raw dev-tree file) ⇒ deliverable.
-  if (!skillId) return true;
+  if (!skillId) return { deliverable: true, catalogSkillId: null };
   // Otherwise gate on the owning skill's lifecycle_state (NULL/derived and
   // active/deprecated deliver; draft/archived/unknown are withheld, fail-closed).
-  return isBridgeSkillRuntimeDeliverable(skillId);
+  return { deliverable: isBridgeSkillRuntimeDeliverable(skillId), catalogSkillId: skillId };
+}
+
+/**
+ * Every catalog id the agent's own skill can be assigned or chosen under, the
+ * matched catalog row first: an explicit path can name a catalog skill whose id
+ * is not the one its folder derives.
+ */
+function ownSkillIds(catalogSkillId: string | null, derivedSkillId: string): string[] {
+  return catalogSkillId && catalogSkillId !== derivedSkillId
+    ? [catalogSkillId, derivedSkillId]
+    : [derivedSkillId];
+}
+
+/**
+ * The SKILL.md text of the revision the run chose for the agent's own skill, or
+ * null when it chose none. The route delivers that skill itself and excludes it
+ * from the injected set, so the choice has to be kept here (cinatra#6534). A
+ * chosen revision that cannot be read throws, as it does for an injected skill.
+ */
+async function readChosenOwnSkillBody(
+  run: { id: string } | null,
+  skillIds: readonly string[],
+): Promise<string | null> {
+  if (!run) return null;
+  const chosen = await runSelectedSkills({ runId: run.id });
+  const pick = chosen.find((ref) => skillIds.includes(ref.skillId));
+  return pick ? readPinnedSkillBody(pick.skillId, pick.revisionId) : null;
 }
 
 /** The agent's own skill as the media road carries it. */
 type BridgeOwnSkill = {
   /** The instruction text, "" when none is delivered. */
   content: string;
-  /** Its catalog id, null when no text is delivered. */
-  skillId: string | null;
+  /** The catalog ids it goes by, empty when no text is delivered. */
+  skillIds: readonly string[];
   /** The declared skill edge it was found through, if any. */
   declaredEdgeSkillId: string | null;
 };
@@ -590,7 +619,7 @@ async function resolveBridgeSkillContent(
     agent_id?: string;
     skill_source_path?: string;
   },
-  run: { templateId?: string | null } | null,
+  run: { id: string; templateId?: string | null } | null,
 ): Promise<BridgeOwnSkill> {
   // Resolve a candidate path (explicit input OR conventional auto-discovery).
   const autoDiscoverSkillPath = discoverBridgeSkillPath;
@@ -625,7 +654,7 @@ async function resolveBridgeSkillContent(
   }
   const undelivered: BridgeOwnSkill = {
     content: "",
-    skillId: null,
+    skillIds: [],
     declaredEdgeSkillId: edge?.skillId ?? null,
   };
   if (!candidateSkillPath) return undelivered;
@@ -650,9 +679,14 @@ async function resolveBridgeSkillContent(
   // personal skill's SKILL.md — withhold it when its lifecycle_state is not
   // runtime-deliverable (archived/draft/unknown). Auto-discovered paths resolve
   // only the extension/agent mount (derived) and skip the catalog lookup.
-  if (body.skill_source_path && !(await isBridgeSkillPathRuntimeDeliverable(resolvedPath))) {
-    return undelivered;
+  let catalogSkillId: string | null = null;
+  if (body.skill_source_path) {
+    const matched = await resolveBridgeCatalogSkillAtPath(resolvedPath);
+    if (!matched.deliverable) return undelivered;
+    catalogSkillId = matched.catalogSkillId;
   }
+  const skillIds = ownSkillIds(catalogSkillId, bridgeSkillIdentity(edge, resolvedPath).skillId);
+  const chosenBody = await readChosenOwnSkillBody(run, skillIds);
 
   // Read the router + its ONE-HOP references. cinatra#2091 S4: the media branch
   // is the ONE place a skill reaches an INLINE-mechanism provider (Gemini) as
@@ -663,7 +697,7 @@ async function resolveBridgeSkillContent(
   // budget, whole-skill drop on overflow), so the two inline paths cannot drift.
   let routerBody: string;
   try {
-    routerBody = await readFile(resolvedPath, "utf8");
+    routerBody = chosenBody ?? (await readFile(resolvedPath, "utf8"));
   } catch {
     return undelivered;
   }
@@ -718,7 +752,7 @@ async function resolveBridgeSkillContent(
   return {
     ...undelivered,
     content: plan.systemContext,
-    skillId: bridgeSkillIdentity(edge, resolvedPath).skillId,
+    skillIds,
   };
 }
 
@@ -1656,7 +1690,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       agentId: body.agent_id,
       run: runFromToken,
       declaredEdgeSkillId: ownSkill.declaredEdgeSkillId,
-      alreadyDeliveredSkillIds: new Set(ownSkill.skillId ? [ownSkill.skillId] : []),
+      alreadyDeliveredSkillIds: new Set(ownSkill.skillIds),
     });
     const injected = isEmptyInjectedSkillSet(injectedSkills)
       ? null
@@ -1687,7 +1721,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     const mediaCallerLabel = body.agent_id ?? UNNAMED_MEDIA_CALLER_LABEL;
     const mediaUsageAttribution = {
       agentLabel: mediaCallerLabel,
-      skillLabel: injectedSkillMembers(injectedSkills)[0]?.skillId ?? null,
+      skillLabel: injected?.exposure[0]?.skillId ?? null,
       // Passed through UNCHANGED. A caller that set `capabilityRequired`
       // without `preferredProvider` expressed no preference, and defaulting the
       // column to the effective provider would record one — inflating the requested-vs-
@@ -2007,10 +2041,11 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // custom/personal skill's SKILL.md — an archived/draft skill's bytes are
     // never shell-injected. Auto-discovered mount paths are derived; the `||`
     // short-circuits so the common path adds no catalog read.
-    const bridgeShellPathAllowed =
-      !body.skill_source_path || (await isBridgeSkillPathRuntimeDeliverable(resolvedPath));
+    const matched = body.skill_source_path
+      ? await resolveBridgeCatalogSkillAtPath(resolvedPath)
+      : { deliverable: true, catalogSkillId: null };
     if (
-      bridgeShellPathAllowed &&
+      matched.deliverable &&
       candidateSkillPath.endsWith("SKILL.md") &&
       isInsideBridgeSkillRoots(resolvedPath) &&
       existsSync(resolvedPath)
@@ -2057,18 +2092,21 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
             (err as Error).message,
           );
         }
-        bridgeMountedSkillIds.add(skillId);
+        const mountedSkillIds = ownSkillIds(matched.catalogSkillId, skillId);
+        for (const id of mountedSkillIds) bridgeMountedSkillIds.add(id);
+        const chosenBody = await readChosenOwnSkillBody(runFromToken, mountedSkillIds);
         extraTools.push(
           createLocalSkillShellTool({
             mountedSkills: [
               {
                 // cinatra#6456: the catalog id (attribution and exposure), not the folder slug.
-                id: skillId,
+                id: mountedSkillIds[0]!,
                 name: skillSlug,
                 slug: skillSlug,
                 description: "Agent skill instructions",
                 sourcePath: mountedSourcePath,
                 directoryPath: mountedDirectoryPath,
+                ...(chosenBody !== null ? { pinnedBody: chosenBody } : {}),
               },
             ],
           }),
