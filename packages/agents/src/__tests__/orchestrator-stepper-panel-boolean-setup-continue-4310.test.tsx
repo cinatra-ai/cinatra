@@ -191,6 +191,7 @@ beforeEach(() => {
   ensureDefaultFieldRenderersRegistered();
   fieldRendererRegistry.register({
     id: MID_RUN_RENDERER_ID,
+    a2uiTranslator: "drafts-output",
     priority: 100,
     condition: (_fieldName, schema) =>
       (schema as { "x-renderer"?: unknown })["x-renderer"] === MID_RUN_RENDERER_ID,
@@ -199,6 +200,7 @@ beforeEach(() => {
   });
   fieldRendererRegistry.register({
     id: PROBE_RENDERER_ID,
+    a2uiTranslator: "drafts-output",
     priority: 100,
     condition: (_fieldName, schema) =>
       (schema as { "x-renderer"?: unknown })["x-renderer"] === PROBE_RENDERER_ID,
@@ -370,4 +372,40 @@ describe("OrchestratorStepperPanel — a boolean asked on a mid-run gate (cinatr
       expect(screen.getByTestId("mid-run-probe").getAttribute("data-hide-submit")).toBe(told);
     });
   }
+});
+
+describe("OrchestratorStepperPanel — an output step by its declared binding (cinatra#5444)", () => {
+  /** A made-up extension's gate, drawn by an entry that keeps its own send. */
+  async function mountExampleGate(xRenderer: string, declaresTranslator: boolean) {
+    fieldRendererRegistry.register({
+      id: xRenderer,
+      priority: 100,
+      condition: (_fieldName, schema) =>
+        (schema as { "x-renderer"?: unknown })["x-renderer"] === xRenderer,
+      renderer: () => <span data-testid="example-gate" />,
+      drawsOwnSubmit: true,
+      ...(declaresTranslator ? { a2uiTranslator: "drafts-output" } : {}),
+    });
+    INTERRUPT = { schema: { type: "string" }, xRenderer, values: {}, reviewTaskId: MID_RUN_TASK_ID };
+    const { OrchestratorStepperPanel } = await import("../orchestrator-stepper-panel");
+    render(<OrchestratorStepperPanel {...baseProps()} />);
+    await waitFor(() => expect(screen.queryByTestId("example-gate")).not.toBeNull());
+  }
+
+  function wideOutputCards(): number {
+    return document.querySelectorAll('[data-hitl-output="true"]').length;
+  }
+
+  it("a step whose id lacks the suffix but whose binding declares the translator is a mid-run output card", async () => {
+    await mountExampleGate("@example-org/review-agent:review", true);
+    expect(wideOutputCards()).toBe(1);
+    await waitFor(() => expect(continues()).toHaveLength(1));
+  });
+
+  it("a step whose id ends in :output but whose binding declares nothing is neither", async () => {
+    await mountExampleGate("@example-org/review-agent:output", false);
+    expect(wideOutputCards()).toBe(0);
+    await settle();
+    expect(continues()).toHaveLength(0);
+  });
 });

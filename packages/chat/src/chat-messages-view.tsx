@@ -41,7 +41,7 @@ import { avatarAccentProps, userAvatarAccent, userInitials } from "@cinatra-ai/s
 import SiAnthropic from "@icons-pack/react-simple-icons/icons/SiAnthropic.mjs";
 import SiGooglegemini from "@icons-pack/react-simple-icons/icons/SiGooglegemini.mjs";
 import { cn } from "@/lib/utils";
-import { CinatraLogo } from "@/app/cinatra-logo";
+import { CINATRA_LOGO } from "@/lib/cinatra-brand";
 import type { Mentionable, WidgetDefinition, WidgetSubmitHandle } from "@cinatra-ai/sdk-ui";
 import type { ChatGateDescriptor } from "@cinatra-ai/agents/client-entry";
 import { highlightCodeAsync, type ThemeName } from "./syntax-highlight";
@@ -172,7 +172,7 @@ function IconCheck() {
 
 function IconAgent() {
   return (
-    <CinatraLogo decorative className="size-3 shrink-0" />
+    <CinatraMark decorative className="size-3 shrink-0" />
   );
 }
 
@@ -2051,7 +2051,25 @@ function OpenAIChatIcon({ size = 12 }: { size?: number }) {
 function CinatraAvatarIcon() {
   // The Cinatra mark is square, so it sits at the 12px size of the sibling
   // provider glyphs (#502).
-  return <CinatraLogo ariaLabel="Cinatra" className="size-3" />;
+  return <CinatraMark ariaLabel="Cinatra" className="size-3" />;
+}
+
+// The square mark, drawn here from the shared logo data rather than through
+// src/app/cinatra-logo.tsx: importing that component adds one core module to
+// the /chat route graph, which the route-graph ratchet refuses. Same markup.
+function CinatraMark({ className, ariaLabel, decorative = false }: { className?: string; ariaLabel?: string; decorative?: boolean }) {
+  return (
+    <svg
+      viewBox={CINATRA_LOGO.viewBox}
+      xmlns="http://www.w3.org/2000/svg"
+      fill="currentColor"
+      fillRule={CINATRA_LOGO.fillRule}
+      {...(decorative ? { "aria-hidden": true } : { "aria-label": ariaLabel })}
+      className={className}
+    >
+      <path d={CINATRA_LOGO.mark} />
+    </svg>
+  );
 }
 
 function getAssistantProviderIcon(handle: string | undefined): React.ReactNode | null {

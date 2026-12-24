@@ -68,6 +68,41 @@ export const GENERATED_PACK = "shadcn-neutral";
  */
 export const RETRO_PENDING = Object.freeze({});
 
+/**
+ * The structure keys of the design system (cinatra#5875): keywords, not
+ * colours. tokens.css declares them in blocks of their own, one per pack and
+ * mode, apart from the palette blocks. Keyed by the first selector of each
+ * structure block.
+ */
+export const STRUCTURE_KEYS = Object.freeze(["divider-style", "table-band", "kicker-display"]);
+export const STRUCTURE_BLOCKS = Object.freeze({
+  "shadcn-neutral": Object.freeze({
+    light: ':root:not([data-theme="retro"]):not([data-mode="dark"])',
+    dark: ':root:not([data-theme="retro"])[data-mode="dark"]',
+  }),
+  retro: Object.freeze({
+    light: ':root[data-theme="retro"]:not([data-mode="dark"])',
+    dark: ':root[data-theme="retro"][data-mode="dark"]',
+  }),
+});
+
+/**
+ * The font roles of the design system and the face each one is in the
+ * application: `fonts.css` sets the three faces per pack (the same in both
+ * modes), from the variables of the self-hosted font files. The check
+ * compares the first family, since the fallbacks are the application's.
+ */
+export const FONTS_REL = "packages/design/src/fonts.css";
+export const FONT_ROLES = Object.freeze({
+  "font-heading": "--font-pack-display",
+  "font-text": "--font-pack-sans",
+  "font-mono": "--font-pack-mono",
+});
+export const FONT_BLOCKS = Object.freeze({
+  "shadcn-neutral": ":root",
+  retro: ':root[data-theme="retro"]',
+});
+
 export const beginMarker = (pack, mode) =>
   `/* BEGIN GENERATED (${pack}, ${mode}) by scripts/design/generate-pack-tokens.mjs: do not edit by hand. */`;
 export const endMarker = (pack, mode) => `/* END GENERATED (${pack}, ${mode}) */`;
@@ -223,6 +258,54 @@ export function conformance(css, inputs, pending = RETRO_PENDING) {
   return { findings, pendingHits, stalePending };
 }
 
+/** The structure blocks: the one rule that lists `selector` and declares a structure key. */
+function structureBlock(all, selector) {
+  const found = all.filter((r) => r.parts.includes(selector) && STRUCTURE_KEYS.some((key) => `--${key}` in r.body));
+  if (found.length !== 1) {
+    throw new Error(`${TOKENS_REL}: expected one structure block whose selector list names ${selector}, found ${found.length}`);
+  }
+  return found[0].body;
+}
+
+/** Compare each structure key of each pack and mode with its input. */
+export function structureConformance(css, inputs) {
+  const all = rules(css);
+  const findings = [];
+  for (const [pack, selectors] of Object.entries(STRUCTURE_BLOCKS)) {
+    for (const mode of MODES) {
+      const body = structureBlock(all, selectors[mode]);
+      for (const key of STRUCTURE_KEYS) {
+        const want = norm(inputs[pack][mode][key]);
+        const got = norm(body[`--${key}`]);
+        if (got !== want) findings.push(`${pack} ${mode} --${key}: the application declares ${got ?? "nothing"}, the design system holds ${want}`);
+      }
+    }
+  }
+  return findings;
+}
+
+/** The first family of a font stack, without quotes. */
+const firstFamily = (stack) => (typeof stack === "string" ? stack.split(",")[0].trim().replace(/^["']|["']$/g, "") : stack);
+
+/** Compare the face of each font role of each pack with its input, by the first family. */
+export function fontConformance(fontsCss, inputs) {
+  const all = rules(fontsCss);
+  const faces = block(all, ":where(:root)");
+  const findings = [];
+  for (const [pack, selector] of Object.entries(FONT_BLOCKS)) {
+    const found = all.filter((r) => r.parts.length === 1 && r.parts[0] === selector);
+    if (found.length !== 1) throw new Error(`${FONTS_REL}: expected one block ${selector}, found ${found.length}`);
+    for (const mode of MODES) {
+      for (const [key, name] of Object.entries(FONT_ROLES)) {
+        const want = firstFamily(inputs[pack][mode][key]);
+        const got = firstFamily(resolve([faces, found[0].body], name));
+        if (got !== want) findings.push(`${pack} ${mode} ${name} (${key}): the application draws ${got ?? "nothing"}, the design system holds ${want}`);
+      }
+    }
+  }
+  return findings;
+}
+
 /** The map's pack and version must name the input it is written for. */
 export function checkContract(map, input) {
   const out = [];
@@ -242,11 +325,13 @@ export function readInputs(root = ROOT) {
 }
 
 /** Generate in memory. Returns the new stylesheet and every finding. */
-export function run({ css, map, inputs }) {
+export function run({ css, map, inputs, fontsCss }) {
   const findings = [...checkContract(map, inputs[GENERATED_PACK])];
   const next = writeRegions(css, map, inputs[GENERATED_PACK]);
   const report = conformance(next, inputs);
   findings.push(...report.findings);
+  findings.push(...structureConformance(next, inputs));
+  if (fontsCss !== undefined) findings.push(...fontConformance(fontsCss, inputs));
   return { next, stale: next !== css, findings, pendingHits: report.pendingHits, stalePending: report.stalePending };
 }
 
@@ -256,7 +341,7 @@ function main() {
   try {
     const css = readFileSync(join(ROOT, TOKENS_REL), "utf8");
     const map = JSON.parse(readFileSync(join(ROOT, MAP_REL), "utf8"));
-    result = run({ css, map, inputs: readInputs() });
+    result = run({ css, map, inputs: readInputs(), fontsCss: readFileSync(join(ROOT, FONTS_REL), "utf8") });
   } catch (err) {
     console.error(`generate-pack-tokens: ${err.message}`);
     process.exit(2);
