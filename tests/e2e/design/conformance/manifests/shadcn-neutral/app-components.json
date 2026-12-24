@@ -2,7 +2,7 @@
   "schemaVersion": "1.1.0",
   "pack": "shadcn-neutral",
   "spec": "specs/shadcn-neutral/app-components.html",
-  "contentHash": "sha256:684b53119e11f0c10d51596ccb3459a5d28021a84ace3ba1c7856e433fd54dd1",
+  "contentHash": "sha256:61c8f6b236167e14935b80fb99e565c9fc77407bf495ee2e6727f5e01bac67e3",
   "surfaces": [
     {
       "id": "button",

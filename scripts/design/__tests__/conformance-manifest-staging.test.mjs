@@ -139,6 +139,8 @@ const STAGED = {
   // `pack: "shadcn-neutral"`. The copies are verbatim from the design system's main
   // branch on 2026-12-21, one for each retro drawing committed here, so the
   // functional-acceptance suite grades the same drawings in the default pack.
+  // Re-copied verbatim from the main branch on 2026-12-24: each drawing changed
+  // its bytes, so only the embedded contentHash moves. No surface changes.
   // Staged, not pinned: the design system has not published these manifests, and
   // design-pin-drift fetches the published copy of every pin. They join the pin
   // gate when they publish. They replace the copy of the design system's older
@@ -146,52 +148,52 @@ const STAGED = {
   "shadcn-neutral/app.json": {
     spec: "specs/shadcn-neutral/app.html",
     pack: "shadcn-neutral",
-    manifestSha256: "ef64047002a618ca4b03386064ef590f218c255196f1f04169b35f9d5d8951d2",
-    contentHash: "sha256:b75b0040852c25242b61cfda75f2c531723da719c229d45d2a6f8748f5307ce4",
+    manifestSha256: "cdf6b9398168a7343d1f37f7e8d040ec6c3c8268440ca0fbe48c65694a0b98a5",
+    contentHash: "sha256:37fc8308b1748a4f86dd25c2dc220ec67bf05a5f67be4c9660fa8418044471cd",
   },
   "shadcn-neutral/app-components.json": {
     spec: "specs/shadcn-neutral/app-components.html",
     pack: "shadcn-neutral",
-    manifestSha256: "b542f077b03ce1a60b3f4178a66d072d25108115aeae9ef13002f4f9e095035a",
-    contentHash: "sha256:684b53119e11f0c10d51596ccb3459a5d28021a84ace3ba1c7856e433fd54dd1",
+    manifestSha256: "725df16ca048b8e9b018fc798c77ade489fbb25b2f9414739b22b5790d2cd4a7",
+    contentHash: "sha256:61c8f6b236167e14935b80fb99e565c9fc77407bf495ee2e6727f5e01bac67e3",
   },
   "shadcn-neutral/app-extensions.json": {
     spec: "specs/shadcn-neutral/app-extensions.html",
     pack: "shadcn-neutral",
-    manifestSha256: "c59f5f3ee17ad7fc15205eb1940608202e4e9528061f5458a2b8ab5983665ae5",
-    contentHash: "sha256:abd32f8f8d65c205d6ad0d4f6409e5fbc7eaaaa59464788e00d4c6f95142e2e5",
+    manifestSha256: "874147f389c93dd032e3d919b0e7c1ba1e56f168390e7338d3c4b05f048a5293",
+    contentHash: "sha256:c4143df3862a9c33709d029d7c63ef621c0bcc49232657edfa62b2335b5d1a06",
   },
   "shadcn-neutral/app-connectors.json": {
     spec: "specs/shadcn-neutral/app-connectors.html",
     pack: "shadcn-neutral",
-    manifestSha256: "5e8f0f077c486b11b7bedf00cac90f81170631a14a5a300822403d18a77e36e8",
-    contentHash: "sha256:7e5a175722d007faf24639d725da62500911ef2da607e3bf99eb3a90c3adaf63",
+    manifestSha256: "2c5d2e93f9f67ef616a13e82f82a21603997fc3abc1a60bc07e60a7af2cfe38b",
+    contentHash: "sha256:47e66d157490360fc9155b6d1558d5eb8ca43ade6af56145a009d72c0c36f7ca",
   },
   "shadcn-neutral/app-notifications.json": {
     spec: "specs/shadcn-neutral/app-notifications.html",
     pack: "shadcn-neutral",
-    manifestSha256: "71cd1ba76639129367dc4abb0fa6171ff58ffda698549d6ae536760a1794e95d",
-    contentHash: "sha256:8c9fbde922d50cfcd7ea6a50f8b65055d87076a1068b213b1bec0c0ca2429ef5",
+    manifestSha256: "cb408b8787a912061d3f961f263bf78e7ad8f5b3747f8c07ff8facf0b269a885",
+    contentHash: "sha256:05ed310c63d470f9895bb93b3e6482e9cd905de27e96c0f583c66fb56b503884",
   },
   "shadcn-neutral/app-artifacts.json": {
     spec: "specs/shadcn-neutral/app-artifacts.html",
     pack: "shadcn-neutral",
-    manifestSha256: "7b806ac32ad0becb2b09546ae9232e4d6ee2de190467437626ac501d0abb0abb",
-    contentHash: "sha256:c76fb2608eee9a3361bc85cef500866c713f43391f085c7414c35e7d16cc873c",
+    manifestSha256: "7fe8da5d546c1d84ad62e5d8aa214cf6f291f58ddcaf4e0ddf4bb5c128945001",
+    contentHash: "sha256:db9927368d0e76fe75c6ca48a26872d634216120d33485b1f584a2f6c869c3d9",
   },
   "shadcn-neutral/app-lifecycle-cards.json": {
     spec: "specs/shadcn-neutral/app-lifecycle-cards.html",
     pack: "shadcn-neutral",
-    manifestSha256: "48b48b94c1c35bbcf3db284cfe3d46d0c42421680f8f76f0dd5590638c105b53",
-    contentHash: "sha256:a36c4fffa13d1da7ef413c4a58e8f16771e9e7aff27649d10477aafa2f5d3e3a",
+    manifestSha256: "50e8a1d5de8ddec583444fadd6273fee65ab6f3a7f1e9ac4b0a0d9f52d9ad89c",
+    contentHash: "sha256:1804037e1a7430e1aecad1f186737d9252a0210e846c6f6fc46d3b99070165a5",
   },
   // Re-copied verbatim at version 0.36.0 with its retro drawing: it adds
   // run-step-failed-skipped and changes no other surface.
   "shadcn-neutral/app-artifact-review.json": {
     spec: "specs/shadcn-neutral/app-artifact-review.html",
     pack: "shadcn-neutral",
-    manifestSha256: "3ace20cc77dfd9e5387e81d72a6367ad1e597d73363bb2c8926c45a7ff1df1fa",
-    contentHash: "sha256:5171899540273f2a34104a491fbe08dabc2917c18a4ebd05663a11299db7b5ed",
+    manifestSha256: "465f0df7d3f52c55e230e49000debce2643945f7e12b3dc1f4142ed1f19f8271",
+    contentHash: "sha256:87bbb07bf8f52705f003dd8b60b98b612841b1d86acc9982c336166595dd4d7c",
   },
 };
 

@@ -2,7 +2,7 @@
   "schemaVersion": "1.1.0",
   "pack": "shadcn-neutral",
   "spec": "specs/shadcn-neutral/app.html",
-  "contentHash": "sha256:b75b0040852c25242b61cfda75f2c531723da719c229d45d2a6f8748f5307ce4",
+  "contentHash": "sha256:37fc8308b1748a4f86dd25c2dc220ec67bf05a5f67be4c9660fa8418044471cd",
   "surfaces": [
     {
       "id": "status-pills",
