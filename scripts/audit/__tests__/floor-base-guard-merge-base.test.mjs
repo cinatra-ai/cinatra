@@ -386,6 +386,57 @@ describe("the border gates with their own base comparison, on a base that moved"
     expect(phantomGate.checkBaseFloor(moved, "origin/main", third(["one", "two", "three"])).grown).not.toEqual([]);
   });
 
+  /** What a gate says when its base cannot be used: its `problem`, or the message it throws. */
+  const said = (gate, root, doc) => {
+    try {
+      return gate.refusal ? gate.refusal(root, "origin/main", doc) : gate.grown(root, "origin/main", doc).join("\n");
+    } catch (err) {
+      return err.message;
+    }
+  };
+
+  it.each(GATES)("$name: a base file above 1 MiB with a grown floor FAILS", (gate) => {
+    const big = { ...gate, floor: (n) => ({ ...gate.floor(n), pad: "x".repeat(1_200_000) }) };
+    const root = repo(big, { point: 1, head: 2 });
+    expect(gate.grown(root, "origin/main", big.floor(2)).length).toBeGreaterThan(0);
+  });
+
+  it.each(GATES)("$name: a floor file the base does not hold imposes nothing", (gate) => {
+    const root = mkdtempSync(join(tmpdir(), "border-floor-absent-"));
+    tops.push(root);
+    fixtureGit(root, ["init", "-q"]);
+    commit(root, { [OTHER]: "0\n" }, "branch point");
+    fixtureGit(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    commit(root, { [gate.path]: gate.floor(2) }, "the change adds the floor");
+    expect(gate.grown(root, "origin/main", gate.floor(2))).toEqual([]);
+  });
+
+  it.each(GATES)("$name: a base file git cannot read fails closed", (gate) => {
+    const root = repo(gate, { point: 1, head: 2 });
+    const blob = fixtureGit(root, ["rev-parse", `origin/main:${gate.path}`]).trim();
+    rmSync(join(root, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+    expect(said(gate, root, gate.floor(2))).toMatch(/cannot be read at the base/);
+  });
+
+  it("artifact review floor: an absolute baseline path is read on the base too; one outside the repository fails", () => {
+    const gate = GATES.find((g) => g.name === "artifact-review-floor-gate");
+    const root = repo(gate, { point: 1, head: 2 });
+    const check = (baselineRel) => reviewFloorGate.checkBaseFloor(root, "origin/main", gate.floor(2), { baselineRel });
+    expect(check(join(root, gate.path)).grown).toHaveLength(1);
+    expect(() => check(join(root, "..", "elsewhere.json"))).toThrow(/not a file inside the repository/);
+  });
+
+  it("extension produces dependencies: the unresolved-target class is compared as well", () => {
+    const gate = GATES.find((g) => g.name === "extension-produces-deps-gate");
+    const unresolved = (n) => ({
+      undeclaredProducesDeps: {},
+      unresolvedProducesTargets: { "@example-org/widget-agent": list(n, (i) => `@example-org/absent-artifact-${i}:widget`) },
+    });
+    const own = { ...gate, floor: unresolved };
+    expect(gate.grown(repo(own, { point: 1, head: 2 }), "origin/main", unresolved(2))).toHaveLength(1);
+    expect(gate.grown(repo(own, { point: 2, main: 1 }), "origin/main", unresolved(2))).toEqual([]);
+  });
+
   it("host display: a step kind main dropped is not the change's; a kind the change adds is", () => {
     const table = (kinds) => `export const KNOWN_FIELD_RENDERER_KINDS = [${kinds.map((k) => `"${k}"`).join(", ")}];\n`;
     const kindFiles = (kinds) => ({

@@ -65,7 +65,6 @@
 // Exit 0 = clean, 1 = findings, 2 = scanner error.
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { join, dirname, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
@@ -77,7 +76,7 @@ import {
   listScanFiles,
   isVocabularyId,
 } from "./application-border-gate.mjs";
-import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
+import { floorComparisonBase, readFileAtComparisonBase } from "./lib/floor-base-guard.mjs";
 import { ClaimedTypeVocabularyError, loadClaimedTypeVocabulary } from "./lib/claimed-type-vocabulary.mjs";
 
 export { diffGrown, diffShrunk, baseRefProblem };
@@ -824,16 +823,8 @@ export function baseRoadGrowth(baseDoc, committedDoc) {
  */
 export function checkBaseFloor(repoRoot, baseRef, committed) {
   const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
-  let baseText;
-  try {
-    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-  } catch {
-    baseText = null; // the reference resolves but holds no floor: the introducing change, no constraint
-  }
+  // null: the file is not at the base (the introducing change); a read failure throws.
+  const baseText = readFileAtComparisonBase(repoRoot, ref, BASELINE_REL);
   return { ref, grown: baseText ? baseRoadGrowth(JSON.parse(baseText), committed) : [] };
 }
 

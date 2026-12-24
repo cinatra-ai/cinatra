@@ -48,7 +48,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // and regex literals. The unit tests assert form-coverage parity with the core.
 import ts from "typescript";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
-import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
+import { floorComparisonBase, readFileAtComparisonBase } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BASELINE_PATH = join(__dirname, "host-peer-value-import-ban.baseline.json");
@@ -489,17 +489,16 @@ export function checkBaseFloor(repoRoot, baseRef, committed) {
     );
   }
   const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
-  let baseText = null;
+  let baseText;
+  let baseJson = null;
   try {
-    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-  } catch {
-    baseText = null; // ref resolves but file absent → introducing PR, no constraint
+    // null: the file is not at the base, the introducing change, no constraint.
+    baseText = readFileAtComparisonBase(repoRoot, ref, BASELINE_REL);
+    if (baseText !== null) baseJson = JSON.parse(baseText);
+  } catch (err) {
+    return refused(`the baseline on the base "${ref}" cannot be used: ${err.message}`);
   }
-  return { ref, grown: baseText ? baselineGrowth(JSON.parse(baseText), committed) : [], problem: null };
+  return { ref, grown: baseJson ? baselineGrowth(baseJson, committed) : [], problem: null };
 }
 
 async function main() {

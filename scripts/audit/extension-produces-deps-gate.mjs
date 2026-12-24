@@ -164,7 +164,7 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, relative, sep } from "node:path";
-import { compareFloorWithBase, floorComparisonBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
+import { compareFloorWithBase, floorComparisonBase, readFileAtComparisonBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 
 const REPO_ROOT = process.cwd();
 const EXTENSIONS_ROOT = join(REPO_ROOT, "extensions");
@@ -504,18 +504,16 @@ export function checkBaseFloor(repoRoot, baseRef, committed) {
     );
   }
   const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
-  let baseText = null;
+  let baseText;
+  let baseJson = null;
   try {
-    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-  } catch {
-    baseText = null; // ref resolves but the file is absent → this PR introduces the gate
+    // null: the file is not at the base, the introducing change, no constraint.
+    baseText = readFileAtComparisonBase(repoRoot, ref, BASELINE_REL);
+    if (baseText !== null) baseJson = JSON.parse(baseText);
+  } catch (err) {
+    return refused(`the baseline on the base "${ref}" cannot be used: ${err.message}`);
   }
-  if (baseText === null) return { ref, grown: [], absent: true, bootstraps: [], problem: null };
-  const baseJson = JSON.parse(baseText);
+  if (baseJson === null) return { ref, grown: [], absent: true, bootstraps: [], problem: null };
   const grown = [];
   const bootstraps = [];
   for (const cls of FINDING_CLASSES) {

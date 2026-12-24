@@ -53,7 +53,7 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import tsDefault from "typescript";
-import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
+import { floorComparisonBase, readFileAtComparisonBase } from "./lib/floor-base-guard.mjs";
 
 import {
   detectFindingsInSource,
@@ -239,13 +239,14 @@ export function checkBaseFloor(repoRoot, baseRef, committed) {
     return refused(`ARTIFACT_UI_BOUNDARY_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — fetch the base ref (fetch-depth: 0).`);
   }
   const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
-  let baseText = null;
+  let grown = [];
   try {
-    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    baseText = null; // ref resolves but file absent → introducing PR, no constraint
+    const text = readFileAtComparisonBase(repoRoot, ref, BASELINE_REL);
+    // null: the file is not at the base, the introducing change, no constraint.
+    if (text !== null) grown = baselineGrowth(JSON.parse(text).entries ?? [], committed.entries ?? []);
+  } catch (err) {
+    return refused(`the baseline on the base "${ref}" cannot be used: ${err.message}`);
   }
-  const grown = baseText ? baselineGrowth(JSON.parse(baseText).entries ?? [], committed.entries ?? []) : [];
   return { ref, grown, problem: null };
 }
 

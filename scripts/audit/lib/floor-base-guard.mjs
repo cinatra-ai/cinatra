@@ -83,8 +83,8 @@
 // Node builtins only; the one external program is `git`.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** The platform's variable naming a pull request's base branch. */
 export const PULL_REQUEST_BASE_VAR = "GITHUB_BASE_REF";
@@ -395,6 +395,50 @@ export function sameBytesAtCommit(repoRoot, commit, path) {
     return Buffer.compare(head, atCommit) === 0;
   } catch {
     return false;
+  }
+}
+
+/** The largest base file read: far above any floor; a larger one fails closed. */
+const BASE_FILE_MAX_BUFFER = 512 * 1024 * 1024;
+
+/**
+ * `path` (absolute, or relative to `repoRoot`) as git names it: relative to the
+ * repository, forward slashes. A path outside the repository throws.
+ */
+export function repositoryPath(repoRoot, path) {
+  const real = (p) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  const abs = resolve(repoRoot, path);
+  const rel = relative(real(resolve(repoRoot)), join(real(dirname(abs)), basename(abs)));
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error(`${path} is not a file inside the repository, so it has no copy on the base`);
+  }
+  return rel.split(sep).join("/");
+}
+
+/**
+ * The text of `path` at the comparison base `ref`, for a gate that keeps its
+ * own base comparison. Returns null only when git reads the commit's tree and
+ * the path is not in it (the introducing change). Every other failure (a
+ * reference that cannot be read, an object that cannot be read, a path outside
+ * the repository) throws, so the gate fails closed.
+ */
+export function readFileAtComparisonBase(repoRoot, ref, path) {
+  if (ref.startsWith("-")) throw new Error(`the base "${ref}" is flag-like`);
+  const rel = repositoryPath(repoRoot, path);
+  const git = (args) =>
+    execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: BASE_FILE_MAX_BUFFER });
+  try {
+    if (git(["--literal-pathspecs", "ls-tree", "--full-tree", "--name-only", "-z", ref, "--", rel]) === "") return null;
+    return git(["show", `${ref}:${rel}`]);
+  } catch (err) {
+    const said = String(err?.stderr ?? "").trim().split("\n")[0];
+    throw new Error(`${rel} cannot be read at the base "${ref}" (${said || err?.code || err?.message}). Failing closed.`);
   }
 }
 

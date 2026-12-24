@@ -129,7 +129,7 @@ import { execFileSync } from "node:child_process";
 import { builtinModules } from "node:module";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
+import { floorComparisonBase, readFileAtComparisonBase } from "./lib/floor-base-guard.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
 // The HOST-SERVED virtual module id, imported from its ONE definition (the
 // client-bundle builder, which leaves it external as a host peer —
@@ -451,14 +451,16 @@ export function checkBaseFloor(repoRoot, baseRef, committed) {
     return refused(`WORKSPACE_PHANTOM_DEPS_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`);
   }
   const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
-  let baseText = null;
+  let baseText;
+  let baseJson = null;
   try {
-    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    baseText = null; // ref resolves but file absent → introducing PR, no constraint
+    // null: the file is not at the base, the introducing change, no constraint.
+    baseText = readFileAtComparisonBase(repoRoot, ref, BASELINE_REL);
+    if (baseText !== null) baseJson = JSON.parse(baseText);
+  } catch (err) {
+    return refused(`the baseline on the base "${ref}" cannot be used: ${err.message}`);
   }
-  if (!baseText) return { ref, grown: [], bootstraps: [], problem: null };
-  const baseJson = JSON.parse(baseText);
+  if (baseJson === null) return { ref, grown: [], bootstraps: [], problem: null };
   // Class-aware: a class ENTIRELY ABSENT from the base baseline is being
   // bootstrapped by this PR — its one-time grandfathered write is reported,
   // not failed (see classGrowth). Growth in a class that already exists on

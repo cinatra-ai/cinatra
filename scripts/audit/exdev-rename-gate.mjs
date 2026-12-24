@@ -38,7 +38,7 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "
 import { execFileSync } from "node:child_process";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
+import { floorComparisonBase, readFileAtComparisonBase } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
@@ -207,12 +207,14 @@ function checkBaseFloor(repoRoot, baseRef, committed) {
   const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
   let baseFindings = null;
   try {
-    const baseData = JSON.parse(
-      execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }),
-    );
-    baseFindings = Array.isArray(baseData.findings) ? baseData.findings : [];
-  } catch {
-    baseFindings = null; // base ref lacks the file → introducing PR; no constraint.
+    const text = readFileAtComparisonBase(repoRoot, ref, BASELINE_REL);
+    // null: the file is not at the base, the introducing change, no constraint.
+    if (text !== null) {
+      const baseData = JSON.parse(text);
+      baseFindings = Array.isArray(baseData.findings) ? baseData.findings : [];
+    }
+  } catch (err) {
+    return refused(`the baseline on the base "${ref}" cannot be used: ${err.message}`);
   }
   return { ref, grown: baseFindings ? computeNewFindings(committed, baseFindings) : [], problem: null };
 }

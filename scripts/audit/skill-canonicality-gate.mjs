@@ -42,7 +42,7 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "
 import { execFileSync } from "node:child_process";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
+import { floorComparisonBase, readFileAtComparisonBase } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
@@ -206,15 +206,16 @@ function checkBaseFloor(repoRoot, baseRef, committed) {
     return refused(`SKILL_CANONICALITY_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`);
   }
   const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
-  let baseSet;
+  let baseSet = null;
   try {
-    const baseData = JSON.parse(
-      execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }),
-    );
-    baseSet = new Set(Array.isArray(baseData.findings) ? baseData.findings.map(fingerprintFinding) : []);
-  } catch {
-    // Base ref doesn't have the file → introducing PR; no constraint.
-    baseSet = null;
+    const text = readFileAtComparisonBase(repoRoot, ref, BASELINE_REL);
+    // null: the file is not at the base, the introducing change, no constraint.
+    if (text !== null) {
+      const baseData = JSON.parse(text);
+      baseSet = new Set(Array.isArray(baseData.findings) ? baseData.findings.map(fingerprintFinding) : []);
+    }
+  } catch (err) {
+    return refused(`the baseline on the base "${ref}" cannot be used: ${err.message}`);
   }
   return { ref, grown: baseSet ? [...committed].filter((fp) => !baseSet.has(fp)) : [], problem: null };
 }

@@ -2577,6 +2577,11 @@ The rules the helper holds for every gate:
   `discovery-dispatcher-bypass-ban` and `extension-import-ban`. The scanner
   epoch check of the instance coupling ban is a version pin, not a floor, and
   is unchanged.
+- **Reading the base file**: these gates, the application, connector and host
+  display gates and `file-size-ratchet` read it through
+  `readFileAtComparisonBase`: a path is made repository relative, the file
+  counts as absent only when the commit's tree does not list it, and every
+  other failure fails closed.
 - **A route-graph ceiling rises with its record** (cinatra#3848): a raise
   passes in the pull request that carries an `absorbs` record matching it
   exactly (`from` the base's ceiling, `to` the committed one), and the gate

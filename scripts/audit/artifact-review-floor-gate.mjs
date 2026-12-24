@@ -113,7 +113,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
+import { floorComparisonBase, readFileAtComparisonBase, repositoryPath } from "./lib/floor-base-guard.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -609,17 +609,13 @@ export function readBaseBaseline(repoRoot, baseRef, relPath) {
   } catch {
     throw new InfraError(`base ref '${baseRef}' does not resolve — cannot check the shrink-only guard`);
   }
-  try {
-    git(["cat-file", "-e", `${baseRef}:${relPath}`]);
-  } catch {
-    return null; // genuinely absent on the base branch: first landing.
-  }
   let text;
   try {
-    text = git(["show", `${baseRef}:${relPath}`]);
-  } catch {
-    throw new InfraError(`could not read ${relPath} at '${baseRef}'`);
+    text = readFileAtComparisonBase(repoRoot, baseRef, relPath);
+  } catch (err) {
+    throw new InfraError(err.message);
   }
+  if (text === null) return null; // genuinely absent on the base branch: first landing.
   try {
     return JSON.parse(text);
   } catch {
@@ -635,8 +631,14 @@ export function readBaseBaseline(repoRoot, baseRef, relPath) {
  * that cannot be read throws an InfraError (`readBaseBaseline`).
  */
 export function checkBaseFloor(repoRoot, baseRef, committed, { baselineRel = BASELINE_REL, floorTypes = null } = {}) {
-  const ref = floorComparisonBase(repoRoot, baseRef, baselineRel);
-  const base = readBaseBaseline(repoRoot, ref, baselineRel);
+  let rel;
+  try {
+    rel = repositoryPath(repoRoot, baselineRel);
+  } catch (err) {
+    throw new InfraError(err.message);
+  }
+  const ref = floorComparisonBase(repoRoot, baseRef, rel);
+  const base = readBaseBaseline(repoRoot, ref, rel);
   return { ref, grown: base ? baselineGrowth(committed, base, floorTypes) : [] };
 }
 

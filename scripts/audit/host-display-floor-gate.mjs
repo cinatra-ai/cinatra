@@ -116,7 +116,7 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, relative, sep, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
-import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
+import { floorComparisonBase, readFileAtComparisonBase } from "./lib/floor-base-guard.mjs";
 import { PERMANENT_EXEMPT_FILES } from "./lib/extension-reference-classification.mjs";
 
 const ts = tsDefault;
@@ -2112,27 +2112,14 @@ export function checkBaseGuard(root, baseRef, committed) {
     };
   }
   const ref = floorComparisonBase(root, baseRef, BASELINE_REL);
-  let baseText = null;
-  try {
-    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-  } catch {
-    baseText = null; // the reference resolves but holds no baseline: the introducing change
-  }
+  // null: the file is not at the base (the introducing change); a read failure throws.
+  const baseText = readFileAtComparisonBase(root, ref, BASELINE_REL);
   if (!baseText) return { ok: true, introducing: true };
   const baseFloor = JSON.parse(baseText);
   // A section absent from the base's baseline is seeded (taken as committed) only when the
   // base's own copy of this script does not know the section: the introducing change. When the
   // base's script knows it, an absent section is an empty one, and any entry is growth.
-  let baseScript = null;
-  try {
-    baseScript = execFileSync("git", ["show", `${ref}:${SCRIPT_REL}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    baseScript = null;
-  }
+  const baseScript = readFileAtComparisonBase(root, ref, SCRIPT_REL);
   for (const s of SECTIONS) {
     if (s in baseFloor) continue;
     const known = baseScript !== null && baseScript.includes(`"${s}"`);

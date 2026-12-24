@@ -44,7 +44,7 @@ import { readFileSync, writeFileSync, readdirSync, existsSync, statSync } from "
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
+import { floorComparisonBase, readFileAtComparisonBase } from "./lib/floor-base-guard.mjs";
 
 const REPO_ROOT = process.cwd();
 const WORKSPACE_FILE = join(REPO_ROOT, "pnpm-workspace.yaml");
@@ -209,13 +209,15 @@ export function checkBaseFloor(repoRoot, baseRef, committed) {
     return refused(`WORKSPACE_DEP_CYCLES_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`);
   }
   const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
-  let baseText = null;
+  let grown = [];
   try {
-    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    baseText = null; // ref resolves but file absent → introducing PR, no constraint
+    const text = readFileAtComparisonBase(repoRoot, ref, BASELINE_REL);
+    // null: the file is not at the base, the introducing change, no constraint.
+    if (text !== null) grown = baselineGrowth(JSON.parse(text), committed);
+  } catch (err) {
+    return refused(`the baseline on the base "${ref}" cannot be used: ${err.message}`);
   }
-  return { ref, grown: baseText ? baselineGrowth(JSON.parse(baseText), committed) : [], problem: null };
+  return { ref, grown, problem: null };
 }
 
 // ---------------------------------------------------------------------------

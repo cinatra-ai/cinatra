@@ -237,7 +237,7 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, posix, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
-import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
+import { floorComparisonBase, readFileAtComparisonBase } from "./lib/floor-base-guard.mjs";
 import { PERMANENT_EXEMPT_FILES } from "./lib/extension-reference-classification.mjs";
 import { OBJECT_TYPE_ID_RE } from "./lib/artifact-presentation-identity.mjs";
 import { namespaceOf } from "./lib/claimed-type-vocabulary.mjs";
@@ -1599,17 +1599,8 @@ export function baseGrowth(baseDoc, committedDoc, { isUnchangedAtBase = () => fa
  */
 export function checkBaseFloor(repoRoot, baseRef, committed) {
   const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
-  let baseText;
-  try {
-    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
-    });
-  } catch {
-    baseText = null; // the reference resolves but holds no floor: the introducing change, no constraint
-  }
+  // null: the file is not at the base (the introducing change); a read failure throws.
+  const baseText = readFileAtComparisonBase(repoRoot, ref, BASELINE_REL);
   if (!baseText) return { ref, grown: [], packagesChanged: false };
   const { packagesChanged, isUnchangedAtBase } = baseAdmission(repoRoot, ref);
   return { ref, grown: baseGrowth(JSON.parse(baseText), committed, { isUnchangedAtBase }), packagesChanged };
