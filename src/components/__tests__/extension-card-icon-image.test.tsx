@@ -397,12 +397,23 @@ describe("MarketplaceCardIcon — no logo draws the first letter of the name (ci
   it.each([
     ["meeting notes", "M"],
     ["  spaced name", "S"],
-    ["écriture", "É"],
+    ["\u00e9criture", "\u00c9"],
+    // The same letter spelled with a separate accent, and one with no composed form.
+    ["e\u0301criture", "\u00c9"],
+    ["x\u030cylo", "X\u030c"],
+    // The capital is two letters.
+    ["\u00dfharp", "S"],
+    // A mark behind a space belongs to no letter.
+    ["a \u0301b", "A"],
     // A letter wins over a digit in front of it; without a letter, the digit.
     ["3D Viewer", "D"],
     ["42 tools", "T"],
     ["42", "4"],
     ["#42", "4"],
+    // A fraction or a circled number is a symbol, not a digit.
+    ["\u00bd42", "4"],
+    ["\u246042", "4"],
+    ["\u00bd", "\u00bd"],
     // Something that draws nothing is never the mark, wherever it stands.
     ["\u200b42", "4"],
     ["\u200b\ufeff meeting notes", "M"],

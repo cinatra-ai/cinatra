@@ -230,6 +230,22 @@ async function expectLetterTile(
   // The face the pack loads, first in the list: a fallback behind it would pass a
   // search of the whole list.
   expect(await letter.evaluate((el) => getComputedStyle(el).fontFamily.split(",")[0])).toMatch(type.face);
+  // And that face is LOADED for this letter: the declared list stays the same when the
+  // font file does not arrive and a fallback draws the letter.
+  expect(
+    await letter.evaluate(async (el) => {
+      await document.fonts.ready;
+      const style = getComputedStyle(el);
+      const bare = (family: string) => family.trim().replace(/^["']|["']$/g, "");
+      const family = bare(style.fontFamily.split(",")[0]);
+      const loaded = [...document.fonts].some(
+        (face) => bare(face.family) === family && face.status === "loaded",
+      );
+      const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} "${family}"`;
+      return loaded && document.fonts.check(font, el.textContent ?? "");
+    }),
+    "the first face of the letter's font list is loaded",
+  ).toBe(true);
   const colourOf = (node: Locator) => node.evaluate((el) => getComputedStyle(el).color);
   expect(await colourOf(letter)).toBe(await colourOf(cardTile));
   const tileBox = await boxOf(cardTile);

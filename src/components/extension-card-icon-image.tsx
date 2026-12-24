@@ -96,23 +96,37 @@ export function ExtensionCardIconImage({
 }
 
 /**
- * What draws nothing: spaces, control and format characters, marks without their
- * letter, the characters Unicode lists as ignorable (a zero-width space, the
- * Hangul fillers, which count as letters) and the empty Braille pattern.
+ * A letter with the marks it carries. The characters Unicode lists as ignorable draw
+ * nothing, also where they count as letters (the Hangul fillers) or as marks.
  */
-const INVISIBLE = /[\p{Z}\p{C}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+const LETTER =
+  /(?!\p{Default_Ignorable_Code_Point})\p{L}(?:(?!\p{Default_Ignorable_Code_Point})\p{M})*/u;
+/** A decimal digit. A fraction or a circled number is a symbol. */
+const DIGIT = /\p{Nd}/u;
+/**
+ * Any other character that draws something: no space, no control or format character,
+ * no mark standing alone, nothing ignorable (a zero-width space) and not the empty
+ * Braille pattern.
+ */
+const SYMBOL = /[^\p{Z}\p{C}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/u;
 
 /**
  * The mark of a name: its first visible letter, as a capital, also behind a digit
  * ("42 tools" draws T). A name without a letter draws its first visible digit, one
  * with neither its first visible symbol, and a name in which nothing is visible a
  * question mark, so the tile is never blank.
+ *
+ * The composed form (NFC) is read, so an accented letter draws the same however the
+ * name spells it. A capital can be longer than its letter: its first letter counts.
  */
 function markOf(name: string): string {
-  const visible = name.replace(INVISIBLE, "");
-  const mark =
-    /\p{L}/u.exec(visible)?.[0] ?? /\p{N}/u.exec(visible)?.[0] ?? Array.from(visible)[0] ?? "?";
-  return Array.from(mark.toUpperCase())[0];
+  const composed = name.normalize("NFC");
+  const letter = LETTER.exec(composed)?.[0];
+  if (letter) {
+    const capital = letter.toUpperCase().normalize("NFC");
+    return LETTER.exec(capital)?.[0] ?? capital;
+  }
+  return (DIGIT.exec(composed) ?? SYMBOL.exec(composed))?.[0] ?? "?";
 }
 
 /**
