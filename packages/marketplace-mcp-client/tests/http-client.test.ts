@@ -102,19 +102,13 @@ describe("createHttpMarketplaceMcpClient", () => {
       namespace: "@acme",
       terms_version: "1",
       terms_digest: "a".repeat(64),
-      is_trader: false,
     });
 
     const [url] = transportCtor.mock.calls[0];
     expect(url.toString()).toBe("https://mk.test/wp-json/cinatra/mcp");
     expect(callToolMock).toHaveBeenCalledWith({
       name: "cinatra-vendor-register-self",
-      arguments: {
-        namespace: "@acme",
-        terms_version: "1",
-        terms_digest: "a".repeat(64),
-        is_trader: false,
-      },
+      arguments: { namespace: "@acme", terms_version: "1", terms_digest: "a".repeat(64) },
     });
   });
 
