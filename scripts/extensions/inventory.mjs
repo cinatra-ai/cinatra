@@ -83,6 +83,32 @@ export function stripComments(text) {
 // ---------------------------------------------------------------------------
 // 1. Connector tool-prefix catalog (agent -> connector inference source)
 // ---------------------------------------------------------------------------
+/**
+ * The tool prefixes of the connectors the hand catalog has no entry for, from
+ * their own manifests (`cinatra.mcpPrimitivePrefixes`, cinatra#5317). It takes the
+ * connectors the catalog's lookups list too: kind connector with a setup page or
+ * a schema-config surface. A connector without one is infrastructure whose prefix
+ * another connector may carry. Exported for unit tests.
+ */
+export function declaredConnectorPrefixes(extensionEntries, handPackageIds) {
+  const out = [];
+  for (const e of extensionEntries) {
+    let pkg;
+    try {
+      pkg = readJson(e.pkgPath);
+    } catch {
+      continue;
+    }
+    const c = pkg?.cinatra;
+    if (!pkg?.name || c?.kind !== "connector" || handPackageIds.has(pkg.name)) continue;
+    if (c.uiSurface !== "schema-config" && !existsSync(join(dirname(e.pkgPath), "src/setup-page.tsx"))) continue;
+    for (const prefix of Array.isArray(c.mcpPrimitivePrefixes) ? c.mcpPrimitivePrefixes : []) {
+      if (typeof prefix === "string" && prefix) out.push({ prefix, packageName: pkg.name });
+    }
+  }
+  return out;
+}
+
 async function loadConnectorCatalog() {
   const descMod = await import(
     join(REPO_ROOT, "packages/connectors-catalog/src/descriptors.mjs")
@@ -94,6 +120,8 @@ async function loadConnectorCatalog() {
       if (prefix) prefixToPackage.push({ prefix, packageName: d.packageId });
     }
   }
+  const handPackageIds = new Set((descMod.CONNECTOR_DESCRIPTORS ?? []).map((d) => d.packageId));
+  prefixToPackage.push(...declaredConnectorPrefixes(listExtensions(), handPackageIds));
   // longest prefix first so `google_calendar_` wins over a hypothetical `google_`
   prefixToPackage.sort((a, b) => b.prefix.length - a.prefix.length);
   return {

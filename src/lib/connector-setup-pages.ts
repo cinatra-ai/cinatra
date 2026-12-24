@@ -2,7 +2,7 @@ import "server-only";
 
 import type { ComponentType } from "react";
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
-import { CONNECTOR_DESCRIPTORS } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
+import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import {
   GENERATED_CONNECTOR_SETUP_PAGES,
   GENERATED_CONNECTOR_SETTINGS_PAGES,
@@ -92,28 +92,32 @@ export function hasConnectorSettingsPage(slug: string): boolean {
   return slug in GENERATED_CONNECTOR_SETTINGS_PAGES;
 }
 
-// Parity invariant: every catalog descriptor that ships a React setup page must
-// have a matching loader-map entry, and every loader entry must map to a catalog
-// descriptor. A `schema-config` descriptor (per `requiresSetupPageLoader`) is
-// EXEMPT from needing a loader — it renders from `cinatra.configSchema`, not a
+// Parity invariant: every connector whose generated record says that it ships a
+// React setup page has a loader-map entry, and every loader entry belongs to such
+// a connector. A `schema-config` connector (per `requiresSetupPageLoader`) is
+// EXEMPT from needing a loader: it renders from `cinatra.configSchema`, not a
 // React module. Tested by connector-setup-pages-parity.test.ts.
-export function assertSetupPagesParityWithCatalog(
+export function assertSetupPagesParityWithRecords(
   requiresSetupPageLoader: (slug: string) => boolean = () => true,
 ): void {
-  const catalogSlugs = new Set(CONNECTOR_DESCRIPTORS.map((d) => d.slug));
+  const recordSlugs = new Set(
+    Object.values(STATIC_EXTENSION_MANIFEST)
+      .filter((r) => r.kind === "connector" && r.hasSetupPage)
+      .map((r) => r.packageName.slice(r.packageName.lastIndexOf("/") + 1)),
+  );
   const loaderSlugs = new Set(Object.keys(GENERATED_CONNECTOR_SETUP_PAGES));
-  for (const slug of catalogSlugs) {
+  for (const slug of recordSlugs) {
     if (!requiresSetupPageLoader(slug)) continue; // schema-config: no loader needed
     if (!loaderSlugs.has(slug)) {
       throw new Error(
-        `Connector catalog drift: descriptor for "${slug}" has no generated setup-page loader entry`,
+        `Connector setup-page drift: the generated record of "${slug}" ships a setup page but has no loader entry`,
       );
     }
   }
   for (const slug of loaderSlugs) {
-    if (!catalogSlugs.has(slug)) {
+    if (!recordSlugs.has(slug)) {
       throw new Error(
-        `Connector catalog drift: generated setup-page loader for "${slug}" has no descriptor in @cinatra-ai/connectors-catalog`,
+        `Connector setup-page drift: the loader entry "${slug}" belongs to no generated record that ships a setup page`,
       );
     }
   }

@@ -6,10 +6,10 @@
 // loaders are attached server-side in the registry, NOT here, so the plain-Node
 // CLI importer never pulls in `@/lib/database` and friends.
 //
-// New connectors require: descriptor here + tsconfig path alias for the setup-page
-// subpath + a loader-map entry in `src/lib/connector-setup-pages.ts` + an extension
-// package at `extensions/cinatra-ai/<slug>/`. The setup-pages-parity host test fails
-// fast if any descriptor lacks a corresponding setup-page loader.
+// A new connector needs NO entry here (cinatra#5317): the three lookups at the end
+// of this file also answer for an installed built-in connector whose generated
+// record has a setup page or a schema-config surface. The entries below stay until
+// the readers of this catalog read the installed connectors themselves.
 //
 // IDENTITY SURFACE (identity-surface ruling, "accept the normal"):
 // this file IS the single SANCTIONED hand-maintained slug -> packageId catalog.
@@ -244,9 +244,41 @@ export const CONNECTOR_DESCRIPTORS = RAW_DESCRIPTORS.map((d) => ({
   packageId: packageIdForSlug(d.slug),
 }));
 
-/** @returns {ConnectorDescriptor[]} defensive copy */
+/**
+ * The built-in connectors that are installed and have no entry above
+ * (cinatra#5317). The host publishes them on this process-wide key from its view
+ * of the install records (`src/lib/static-bundle-lifecycle.ts`), so a new
+ * connector needs no entry in the hand list. This file imports nothing, so the
+ * two sides share the key, not a module. Nothing is published in a plain Node
+ * process (the CLI) and before the host has read its install records: the
+ * lookups then answer from the hand list alone, and a connector without an entry
+ * is unknown there.
+ *
+ * A hand entry always wins. The slug is the address of the setup page and the key
+ * of its loader, so a slug that two published connectors share, or that a hand
+ * entry already has, belongs to none of them.
+ */
+export const INSTALLED_CONNECTOR_DESCRIPTORS_KEY = "cinatra.installed-connector-descriptors";
+
+/** @returns {ConnectorDescriptor[]} */
+function installedDescriptors() {
+  const read = globalThis[Symbol.for(INSTALLED_CONNECTOR_DESCRIPTORS_KEY)];
+  if (typeof read !== "function") return [];
+  const published = read();
+  const slugs = new Map();
+  for (const d of published) slugs.set(d.slug, (slugs.get(d.slug) ?? 0) + 1);
+  return published.filter(
+    (d) => slugs.get(d.slug) === 1 && !CONNECTOR_DESCRIPTORS.some((h) => h.slug === d.slug),
+  );
+}
+
+/**
+ * Every known connector: the hand entries, then the installed built-in ones
+ * without an entry.
+ * @returns {ConnectorDescriptor[]} defensive copy
+ */
 export function listConnectorDescriptors() {
-  return CONNECTOR_DESCRIPTORS.map((d) => ({
+  return [...CONNECTOR_DESCRIPTORS, ...installedDescriptors()].map((d) => ({
     ...d,
     mcpPrimitivePrefixes: [...d.mcpPrimitivePrefixes],
   }));
@@ -254,10 +286,16 @@ export function listConnectorDescriptors() {
 
 /** @returns {ConnectorDescriptor | undefined} */
 export function getConnectorDescriptorByPackageId(packageId) {
-  return CONNECTOR_DESCRIPTORS.find((d) => d.packageId === packageId);
+  return (
+    CONNECTOR_DESCRIPTORS.find((d) => d.packageId === packageId) ??
+    installedDescriptors().find((d) => d.packageId === packageId)
+  );
 }
 
 /** @returns {ConnectorDescriptor | undefined} */
 export function getConnectorDescriptorBySlug(slug) {
-  return CONNECTOR_DESCRIPTORS.find((d) => d.slug === slug);
+  return (
+    CONNECTOR_DESCRIPTORS.find((d) => d.slug === slug) ??
+    installedDescriptors().find((d) => d.slug === slug)
+  );
 }

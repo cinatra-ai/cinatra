@@ -16,10 +16,19 @@ vi.mock("server-only", () => ({}));
 // loaders — the parity assertion below reads that real map, so the
 // bundled-react fixture must be a connector that genuinely still ships a React
 // setup page.
-vi.mock("@/lib/generated/extensions.server", () => ({
+vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
   STATIC_EXTENSION_MANIFEST: {
+    // The records that ship a setup page, which the parity assertion compares with
+    // the real loader map; the entries below override what this test marks.
+    ...Object.fromEntries(
+      Object.entries(
+        (await importOriginal<typeof import("@/lib/generated/extensions.server")>()).STATIC_EXTENSION_MANIFEST,
+      ).filter(([, record]) => record.kind === "connector" && record.hasSetupPage),
+    ),
     "@cinatra-ai/tailscale-connector": {
       packageName: "@cinatra-ai/tailscale-connector",
+      kind: "connector",
+      hasSetupPage: true, // the real map still carries its loader
       uiSurface: "schema-config",
       configSchema: {
         fields: [{ kind: "secret", key: "apiKey", label: "API key" }],
@@ -28,6 +37,8 @@ vi.mock("@/lib/generated/extensions.server", () => ({
     },
     "@cinatra-ai/github-connector": {
       packageName: "@cinatra-ai/github-connector",
+      kind: "connector",
+      hasSetupPage: true,
       uiSurface: "bundled-react",
       configSchema: null,
       requestedHostPorts: [],
@@ -70,7 +81,7 @@ import {
   getConnectorRegistryEntryByPackageId,
   listConnectorRegistryEntries,
 } from "@/lib/connectors-registry.server";
-import { assertSetupPagesParityWithCatalog } from "@/lib/connector-setup-pages";
+import { assertSetupPagesParityWithRecords } from "@/lib/connector-setup-pages";
 
 describe("schema-config connectors are listable without a setup-page loader", () => {
   it("a schema-config descriptor reports it needs no React loader", () => {
@@ -116,7 +127,7 @@ describe("schema-config connectors are listable without a setup-page loader", ()
     // With tailscale marked schema-config, removing its loader entry would still
     // pass parity because the predicate exempts it.
     expect(() =>
-      assertSetupPagesParityWithCatalog(slugRequiresSetupPageLoader),
+      assertSetupPagesParityWithRecords(slugRequiresSetupPageLoader),
     ).not.toThrow();
   });
 });

@@ -734,8 +734,21 @@ export type InstalledConnectorEntry = {
   connectionDeclaration: Record<string, unknown> | null;
 };
 
+/** What the connector catalog's lookups answer for an installed built-in connector. */
+export type InstalledConnectorDescriptor = {
+  packageId: string;
+  slug: string;
+  displayName: string;
+  mcpPrimitivePrefixes: string[];
+  setupSubroute: "setup";
+  consumesConnectionFrom?: string;
+  connectionConfigurationOnly?: boolean;
+};
+
 type ViewState = {
   byPackage: Map<string, InstalledConnectorEntry[]>;
+  /** The installed built-in connectors with a setup surface, live or archived (`builtInDescriptor`). */
+  builtIn: Map<string, InstalledConnectorDescriptor>;
   loaded: boolean;
   /** The tail of the reload queue (see `enqueue`). */
   queue: Promise<void>;
@@ -747,7 +760,7 @@ type GlobalWithView = typeof globalThis & { [VIEW_KEY]?: ViewState };
 
 function state(): ViewState {
   const g = globalThis as GlobalWithView;
-  g[VIEW_KEY] ??= { byPackage: new Map(), loaded: false, queue: Promise.resolve(), unsubscribe: null };
+  g[VIEW_KEY] ??= { byPackage: new Map(), builtIn: new Map(), loaded: false, queue: Promise.resolve(), unsubscribe: null };
   return g[VIEW_KEY];
 }
 
@@ -779,6 +792,78 @@ function group(rows: readonly InstalledExtension[]): Map<string, InstalledConnec
   return byPackage;
 }
 
+/**
+ * The descriptor of one BUILT-IN connector from its install records; `null` for
+ * any other package (cinatra#5317). Built in means that a record of the package
+ * is an anchor of the image itself, so a connector that was only installed from a
+ * registry or an upload is never described here: it keeps the runtime-only road.
+ * An archived anchor still counts, as an archived connector is still listed.
+ *
+ * The name and the setup surface are the generated record's. Only a connector
+ * with a setup page or a schema-config surface is described: the others are
+ * infrastructure without a page of their own. What it declares about its tools
+ * and its connection is read from the install record that is in force.
+ */
+function builtInDescriptor(
+  packageName: string,
+  rows: readonly InstalledExtension[],
+  rules: {
+    isAnchor: (source: InstalledExtension["source"]) => boolean;
+    precedence: (live: readonly InstalledExtension[]) => readonly InstalledExtension[];
+  },
+): InstalledConnectorDescriptor | null {
+  const connectorRows = rows.filter((r) => r.kind === "connector");
+  const anchor = connectorRows.find((r) => rules.isAnchor(r.source));
+  if (!anchor) return null;
+  const record = STATIC_EXTENSION_RECORDS.find((r) => r.packageName === packageName);
+  if (!record || record.kind !== "connector") return null;
+  if (!record.hasSetupPage && record.uiSurface !== "schema-config") return null;
+  const live = connectorRows.filter((r) => r.status === "active" || r.status === "locked");
+  const declared = (rules.precedence(live)[0] ?? anchor).connectorConnectionDeclaration ?? {};
+  const slugOf = (name: string) => name.slice(name.lastIndexOf("/") + 1);
+  const slug = slugOf(packageName);
+  const prefixes = declared.mcpPrimitivePrefixes;
+  const from = declared.consumesConnectionFrom;
+  return {
+    packageId: packageName,
+    slug,
+    displayName: record.displayName || slug,
+    mcpPrimitivePrefixes: Array.isArray(prefixes) ? prefixes.filter((p): p is string => typeof p === "string") : [],
+    setupSubroute: "setup",
+    ...(typeof from === "string" ? { consumesConnectionFrom: slugOf(from) } : {}),
+    ...(declared.connectionConfigurationOnly === true ? { connectionConfigurationOnly: true } : {}),
+  };
+}
+
+async function describeBuiltIn(
+  rows: readonly InstalledExtension[],
+): Promise<Map<string, InstalledConnectorDescriptor>> {
+  const { applyInstallRowPrecedence, isStaticBundleAnchorSource } = await import(
+    "@cinatra-ai/extensions/static-bundle-anchor"
+  );
+  const rules = { isAnchor: isStaticBundleAnchorSource, precedence: applyInstallRowPrecedence<InstalledExtension> };
+  const byPackage = new Map<string, InstalledExtension[]>();
+  for (const row of rows) byPackage.set(row.packageName, [...(byPackage.get(row.packageName) ?? []), row]);
+  const out = new Map<string, InstalledConnectorDescriptor>();
+  for (const [packageName, packageRows] of byPackage) {
+    const descriptor = builtInDescriptor(packageName, packageRows, rules);
+    if (descriptor) out.set(packageName, descriptor);
+  }
+  return out;
+}
+
+/**
+ * Let the lookups of the connector catalog (packages/connectors-catalog) answer
+ * for the installed built-in connectors. The catalog imports nothing, so the two
+ * sides share a process-wide key (INSTALLED_CONNECTOR_DESCRIPTORS_KEY there), as
+ * the view itself does between the module graphs of the bundler.
+ */
+const CATALOG_KEY = Symbol.for("cinatra.installed-connector-descriptors");
+
+function publishToCatalog(): void {
+  (globalThis as Record<symbol, unknown>)[CATALOG_KEY] = () => [...state().builtIn.values()];
+}
+
 async function readAllConnectorRows(): Promise<InstalledExtension[]> {
   const { listInstalledExtensions } = await import("@cinatra-ai/extensions/canonical-store");
   return listInstalledExtensions({ kind: "connector" });
@@ -803,16 +888,24 @@ function enqueue(run: () => Promise<void>): Promise<void> {
 
 function reloadAll(): Promise<void> {
   return enqueue(async () => {
+    const rows = await readAllConnectorRows();
+    const builtIn = await describeBuiltIn(rows);
     const s = state();
-    s.byPackage = group(await readAllConnectorRows());
+    s.byPackage = group(rows);
+    s.builtIn = builtIn;
     s.loaded = true;
+    publishToCatalog();
   });
 }
 
 function reloadPackage(packageName: string): Promise<void> {
   return enqueue(async () => {
-    const entries = group(await readPackageRows(packageName)).get(packageName) ?? [];
+    const rows = await readPackageRows(packageName);
+    const entries = group(rows).get(packageName) ?? [];
+    const descriptor = (await describeBuiltIn(rows)).get(packageName);
     const s = state();
+    if (descriptor) s.builtIn.set(packageName, descriptor);
+    else s.builtIn.delete(packageName);
     if (entries.length > 0) s.byPackage.set(packageName, entries);
     else s.byPackage.delete(packageName);
   });
@@ -897,4 +990,5 @@ export function __resetInstalledConnectorViewForTests(): void {
   const s = state();
   s.unsubscribe?.();
   (globalThis as GlobalWithView)[VIEW_KEY] = undefined;
+  delete (globalThis as Record<symbol, unknown>)[CATALOG_KEY];
 }

@@ -110,14 +110,15 @@ export async function loadStaticBundleExtensions(): Promise<ActivationResult[]> 
   }
 
   // The in-memory view of the installed connectors (cinatra#5317, step 1), loaded
-  // once the anchors (every built-in connector's record) are ensured. No reader
-  // uses it yet; a failed load is logged and readers read through.
+  // once the anchors (every built-in connector's record) are ensured. The catalog
+  // lookups answer from it for a built-in connector without a hand entry; when
+  // the load fails, such a connector is unknown to them (fail closed).
   try {
     const { loadInstalledConnectorView } = await import("@/lib/static-bundle-lifecycle");
     await loadInstalledConnectorView();
   } catch (err) {
     console.warn(
-      "[static-bundle-loader] the installed-connector view could not be loaded (readers read through):",
+      "[static-bundle-loader] the installed-connector view could not be loaded (a connector without a hand entry stays unknown to the catalog lookups):",
       err instanceof Error ? err.message : err,
     );
   }
