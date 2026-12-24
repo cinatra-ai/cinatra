@@ -65,17 +65,21 @@
 //     a different, non-hazardous class.
 //
 // REACH INTO `cinatra/dev/` (cinatra#5374): a source file this gate reads that
-// imports a path under an extension's `cinatra/dev/` is a finding, so that
-// directory cannot hold code the host runs. Read are the literal specifiers of
-// `from`, `import`, `import()` and `require()`: a relative path, and a package
-// subpath (`<package>/cinatra/dev/…`). A `package.json` that publishes the
-// directory as code (`main`, `module`, `exports`, `imports`, `bin`,
-// `cinatra.serverEntry`) is a finding too; `cinatra.devServices` is not read,
-// because it names the compose file on purpose. No baseline or allowlist entry
-// tolerates such a finding.
-// STATED LIMITS: a computed specifier, a `tsconfig` path alias and an `exports`
-// pattern that spans more than the directory (`"./*": "./*"`) are not resolved;
-// the files out of scope above (tests, `scripts/`) may import the directory.
+// imports a path under the `cinatra/dev/` of a checked-out extension is a
+// finding, so that directory cannot hold code the host runs. The file is PARSED,
+// so a string that is only data (`Buffer.from("../cinatra/dev/x")`) is no import.
+// Read are `import … from`, `export … from`, `import x = require()`, `import()`,
+// `import("…")` types and `require()`, each with a literal name: a relative path,
+// or a subpath of a checked-out extension's package. A `package.json` that names
+// the directory as code (`main`, `module`, `exports`, `imports`, `bin`,
+// `cinatra.serverEntry`) is a finding too, also when `imports` maps a name to
+// another extension's package; `cinatra.devServices` is not read, because it
+// names the compose file on purpose. A `cinatra/dev` folder of any other package
+// is not ours to judge. No baseline or allowlist entry tolerates such a finding.
+// STATED LIMITS: a computed name, a name spelled with escapes, a `tsconfig` path
+// alias and an `exports` pattern that spans more than the directory
+// (`"./*": "./*"`) are not resolved; the files out of scope above (tests,
+// `scripts/`) may import the directory. NEXT STAGE: `require.resolve()`.
 //
 // FLOOR COMPARED WITH THE BASE (cinatra#3832): the committed baseline may not
 // record a hit the base branch's baseline does not, so a pull request cannot
@@ -100,6 +104,7 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
 import { stripComments } from "../extensions/inventory.mjs";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
 import { compareFloorWithBase, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
@@ -125,18 +130,17 @@ export function isBannedFsSpecifier(spec) {
   return /^(?:node:)?fs(?:\/promises)?$/.test(spec);
 }
 
-/** Distinct literal specifiers referenced in `rawText` (`from`/bare
+/** Distinct banned fs specifiers referenced in `rawText` (`from`/bare
  *  `import`/`require`/dynamic `import(`, incl. backtick specifiers). */
-function specifiersInText(rawText) {
-  const text = stripComments(rawText);
-  return new Set(
-    [...text.matchAll(/(?:from|import|require)\s*\(?\s*["'`]([^"'`]+)["'`]/g)].map((m) => m[1]),
-  );
-}
-
-/** Distinct banned fs specifiers referenced in `rawText`. */
 export function scanFsImportsInText(rawText) {
-  return new Set([...specifiersInText(rawText)].filter(isBannedFsSpecifier));
+  const text = stripComments(rawText);
+  const hits = new Set();
+  const re = /(?:from|import|require)\s*\(?\s*["'`]([^"'`]+)["'`]/g;
+  let m;
+  while ((m = re.exec(text))) {
+    if (isBannedFsSpecifier(m[1])) hits.add(m[1]);
+  }
+  return hits;
 }
 
 // OWNER-RULED PERMANENT edge-level carve-out (add ONLY with an inline
@@ -229,38 +233,69 @@ function stringsIn(value) {
   return value && typeof value === "object" ? Object.values(value).flatMap(stringsIn) : [];
 }
 
+/** The literal module names a source file imports, read from its syntax tree
+ *  (the forms are listed under REACH in the header). */
+function importedNames(file, text) {
+  const names = new Set();
+  const add = (node) => {
+    if (node && ts.isStringLiteralLike(node)) names.add(node.text);
+  };
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) add(node.moduleSpecifier);
+    else if (ts.isExternalModuleReference(node)) add(node.expression);
+    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) add(node.argument.literal);
+    else if (
+      ts.isCallExpression(node) &&
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === "require"))
+    ) {
+      add(node.arguments[0]);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest));
+  return names;
+}
+
 /**
  * The references that reach into an extension's `cinatra/dev/` directory from
  * outside it (see REACH in the header). Returns sorted
- * `<extension>::<file> -> <specifier>` lines.
+ * `<extension>::<file> -> <name>` lines.
  */
 export function scanExtensionsForDevDirImports(extensions) {
   const devDirs = extensions.map(({ dir }) => join(dir, DEV_SERVICES_DIR));
-  const reaches = (fromDir, spec) => {
-    const target = spec.replace(/[?#].*$/, "");
-    if (/^\.{1,2}(?:\/|$)/.test(target)) {
-      const file = resolve(fromDir, target);
-      return devDirs.some((d) => isInside(d, file));
-    }
-    return /^(?:@[^/]+\/)?[^/@.][^/]*\/cinatra\/dev(?:\/|$)/.test(target);
+  // `../cinatra/dev` names the module `cinatra/dev.ts` when that file exists.
+  const isModuleFile = (path) => [...SOURCE_EXTENSIONS].some((ext) => existsSync(path + ext));
+  const inDevDir = (path) => devDirs.some((d) => isInside(d, path) && !(path === d && isModuleFile(path)));
+  /** Whether an import of `name` from `fromDir` leads into such a directory. */
+  const reaches = (fromDir, name) => {
+    const target = name.replace(/[?#].*$/, "");
+    if (/^\.{1,2}(?:\/|$)/.test(target)) return inDevDir(resolve(fromDir, target));
+    const owner = extensions.find((e) => e.name && target.startsWith(e.name + "/"));
+    return owner !== undefined && inDevDir(join(owner.dir, target.slice(owner.name.length + 1)));
   };
   const found = [];
   for (const { name, dir } of extensions) {
     const key = name ?? relative(EXT_ROOT, dir);
-    const add = (file, spec) => found.push(`${key}::${file} -> ${spec}`);
+    const add = (file, target) => found.push(`${key}::${file} -> ${target}`);
     for (const f of readSourceFiles(dir)) {
-      for (const spec of specifiersInText(readFileSync(f, "utf8"))) {
-        if (reaches(dirname(f), spec)) add(relative(dir, f).split(sep).join("/"), spec);
+      const text = readFileSync(f, "utf8");
+      if (!/\bdev\b/.test(text)) continue; // every such name has the path part `dev`
+      for (const target of importedNames(f, text)) {
+        if (reaches(dirname(f), target)) add(relative(dir, f).split(sep).join("/"), target);
       }
     }
     const manifestPath = join(dir, "package.json");
     if (!existsSync(manifestPath)) continue;
     const pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
-    const targets = stringsIn([pkg.main, pkg.module, pkg.exports, pkg.imports, pkg.bin, pkg.cinatra?.serverEntry]);
-    for (const target of new Set(targets)) {
-      // npm reads `main` and `bin` relative to the package root without a "./".
-      if (isInside(join(dir, DEV_SERVICES_DIR), resolve(dir, target))) add("package.json", target);
-    }
+    // These are paths from the package root, with or without a leading "./".
+    const paths = stringsIn([pkg.main, pkg.module, pkg.exports, pkg.bin, pkg.cinatra?.serverEntry]);
+    // An `imports` target is a "./" path or the name of a module in a package.
+    const targets = [
+      ...paths.filter((p) => inDevDir(resolve(dir, p))),
+      ...stringsIn(pkg.imports).filter((target) => reaches(dir, target)),
+    ];
+    for (const target of new Set(targets)) add("package.json", target);
   }
   return found.sort();
 }

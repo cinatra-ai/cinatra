@@ -133,20 +133,25 @@ describe("scanExtensionsForFsImports (fixture tree)", () => {
 describe("the cinatra/dev/ directory of an extension (fixture tree)", () => {
   const name = "@acme/demo-connector";
   const BOOTSTRAP = 'import { mkdirSync, readFileSync } from "node:fs";\nexport const run = () => mkdirSync("x");\n';
+  const OTHER = "@acme/other";
+  let root;
   let dir;
   beforeEach(async () => {
-    dir = await mkdtemp(path.join(os.tmpdir(), "fs-ban-dev-dir-"));
+    root = await mkdtemp(path.join(os.tmpdir(), "fs-ban-dev-dir-"));
+    dir = path.join(root, "demo-connector");
+    await put("../other/package.json", JSON.stringify({ name: OTHER }));
     await put("package.json", JSON.stringify({ name, cinatra: { devServices: "./cinatra/dev/services/compose.yml" } }));
   });
   afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   });
   async function put(file, text) {
     await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
     await writeFile(path.join(dir, file), text, "utf8");
   }
   const fsHits = () => scanExtensionsForFsImports([{ name, dir }]);
-  const reach = () => scanExtensionsForDevDirImports([{ name, dir }]);
+  const reach = () =>
+    scanExtensionsForDevDirImports([{ name, dir }, { name: OTHER, dir: path.join(root, "other") }]);
 
   it("a bootstrap script of a development service may use node:fs", async () => {
     await put("cinatra/dev/services/demo-bootstrap/bootstrap.mjs", BOOTSTRAP);
@@ -184,13 +189,56 @@ describe("the cinatra/dev/ directory of an extension (fixture tree)", () => {
     ]);
   });
 
-  it("an import of that directory by a package subpath is a finding", async () => {
+  it("an import of that directory by a package subpath is a finding, also into another extension", async () => {
     await put("src/register.ts", `import { run } from "${name}/cinatra/dev/services/x.mjs";\n`);
-    await put("src/other.ts", 'import { run } from "plain-connector/cinatra/dev/x.mjs";\n');
+    await put("src/other.ts", 'import { run } from "@acme/other/cinatra/dev/x.mjs";\n');
     expect(reach()).toEqual([
-      `${name}::src/other.ts -> plain-connector/cinatra/dev/x.mjs`,
+      `${name}::src/other.ts -> @acme/other/cinatra/dev/x.mjs`,
       `${name}::src/register.ts -> ${name}/cinatra/dev/services/x.mjs`,
     ]);
+  });
+
+  it("a package that is no checked-out extension may have a cinatra/dev folder of its own", async () => {
+    await put("src/index.ts", 'import { run } from "third-party/cinatra/dev/x.mjs";\n');
+    await put("src/scoped.ts", 'import { run } from "@acme/demo-connector-kit/cinatra/dev/x.mjs";\n');
+    expect(reach()).toEqual([]);
+  });
+
+  it("a string that is only data is no import", async () => {
+    await put(
+      "src/index.ts",
+      [
+        'export const a = Buffer.from("../cinatra/dev/bootstrap.mjs");',
+        'export const b = Array.from("../cinatra/dev/x");',
+        'export const c = loader.import("../cinatra/dev/x");',
+        "export const d = 'copied from \"../cinatra/dev/x\"';",
+      ].join("\n"),
+    );
+    expect(reach()).toEqual([]);
+  });
+
+  it("an imports entry that maps a name into that directory is a finding, its own or another extension's", async () => {
+    await put(
+      "package.json",
+      JSON.stringify({
+        name,
+        imports: {
+          "#own": "./cinatra/dev/own.mjs",
+          "#bootstrap": { default: "@acme/other/cinatra/dev/bootstrap.mjs" },
+          "#fine": "third-party/cinatra/dev/x.mjs",
+        },
+      }),
+    );
+    expect(reach()).toEqual([
+      `${name}::package.json -> ./cinatra/dev/own.mjs`,
+      `${name}::package.json -> @acme/other/cinatra/dev/bootstrap.mjs`,
+    ]);
+  });
+
+  it("a module file named dev.ts beside that directory may be imported", async () => {
+    await put("cinatra/dev.ts", "export const x = 1;\n");
+    await put("src/index.ts", 'import { x } from "../cinatra/dev";\n');
+    expect(reach()).toEqual([]);
   });
 
   it("a package.json that publishes that directory as code is a finding; the declared compose file is not", async () => {
