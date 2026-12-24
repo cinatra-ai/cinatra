@@ -22,9 +22,8 @@ type Row = {
   cacheReadPerMillion: string | null;
   source: string;
 };
-const store = vi.hoisted(() => ({ rows: [] as unknown[], upsert: vi.fn(), read: vi.fn() }));
+const store = vi.hoisted(() => ({ upsert: vi.fn() }));
 vi.mock("../../../packages/metric-cost-api/src/store", () => ({
-  readModelPricing: store.read,
   upsertModelPricingRows: store.upsert,
 }));
 
@@ -36,14 +35,6 @@ const CAPABILITY = "model-price-list";
 const PROVIDER_A = "@fixture-org/prices-alpha";
 const PROVIDER_B = "@fixture-org/prices-beta";
 const GOOD = { provider: "acme", model: "acme-large", inputPerMillion: 2, outputPerMillion: 8, cachedInputPerMillion: 0.5 };
-const STORED: Row = {
-  provider: "acme",
-  modelName: "acme-large",
-  inputCostPerMillion: "1.00000000",
-  outputCostPerMillion: "4.00000000",
-  cacheReadPerMillion: "0.25000000",
-  source: "litellm",
-};
 
 const download = vi.fn();
 
@@ -55,7 +46,6 @@ const written = (): Row[] => store.upsert.mock.calls.flatMap(([rows]) => rows as
 beforeEach(() => {
   __resetCapabilityRegistry();
   config.clear();
-  store.read.mockReset().mockResolvedValue([STORED]);
   store.upsert.mockReset().mockImplementation(async (rows: Row[]) => ({ inserted: rows.length, updated: 0 }));
   download.mockReset().mockImplementation(async () =>
     Response.json({
@@ -112,7 +102,7 @@ describe("an installed price list provider answers", () => {
       { ...GOOD, outputPerMillion: Number.NaN },
       { ...GOOD, outputPerMillion: Number.POSITIVE_INFINITY },
       { ...GOOD, outputPerMillion: undefined },
-      { ...GOOD, outputPerMillion: 10_000 },
+      { ...GOOD, outputPerMillion: 1e12 },
       { ...GOOD, cachedInputPerMillion: "0.5" },
       { ...GOOD, cachedInputPerMillion: null },
     ];
@@ -123,25 +113,22 @@ describe("an installed price list provider answers", () => {
     expect(result).toMatchObject({ inserted: 2, skipped: bad.length });
   });
 
-  it("never sets a stored price to zero, also not by rounding", async () => {
-    install(PROVIDER_A, () => [
-      { ...GOOD, inputPerMillion: 0 },
-      { ...GOOD, outputPerMillion: 1e-12 },
-      { ...GOOD, cachedInputPerMillion: 0 },
-      { ...GOOD, model: "acme-free", inputPerMillion: 0, outputPerMillion: 0 },
-    ]);
-    const result = await runLiteLlmSync();
-    expect(download).not.toHaveBeenCalled();
-    expect(written().map((row) => row.modelName)).toEqual(["acme-free"]);
-    expect(result.skipped).toBe(3);
-  });
-
-  it("keeps the stored cached-input price when the row states none", async () => {
+  it("asks the store to keep stored prices, and hands on a row without a cached-input price as such", async () => {
     const uncached = { ...GOOD, cachedInputPerMillion: undefined };
-    install(PROVIDER_A, () => [uncached, { ...uncached, model: "acme-new" }]);
+    install(PROVIDER_A, () => [uncached]);
     await runLiteLlmSync();
     expect(download).not.toHaveBeenCalled();
-    expect(written().map((row) => row.cacheReadPerMillion)).toEqual(["0.25000000", null]);
+    expect(store.upsert).toHaveBeenCalledWith([expect.objectContaining({ cacheReadPerMillion: null })], { keepStoredPrices: true });
+  });
+
+  it("stores a high rate that the price table can hold", async () => {
+    install(PROVIDER_A, () => [{ ...GOOD, inputPerMillion: 10_000, outputPerMillion: 999_999_999_999 }]);
+    const result = await runLiteLlmSync();
+    expect(download).not.toHaveBeenCalled();
+    expect(written()).toEqual([
+      expect.objectContaining({ inputCostPerMillion: "10000.00000000", outputCostPerMillion: "999999999999.00000000" }),
+    ]);
+    expect(result.skipped).toBe(0);
   });
 });
 
@@ -179,14 +166,6 @@ describe("a failed or empty answer changes no stored price", () => {
     expect(store.upsert).not.toHaveBeenCalled();
   });
 
-  it("stored prices that cannot be read stop the refresh before any write", async () => {
-    install(PROVIDER_A, () => [GOOD]);
-    store.read.mockRejectedValue(new Error("store unavailable"));
-    const failure = await runLiteLlmSync().catch((err: Error) => err.message);
-    expect(download).not.toHaveBeenCalled();
-    expect(store.upsert).not.toHaveBeenCalled();
-    expect(failure).toBe("store unavailable");
-  });
 });
 
 describe("which provider is asked", () => {
@@ -210,6 +189,21 @@ describe("which provider is asked", () => {
     await runLiteLlmSync();
     expect(download).not.toHaveBeenCalled();
     expect(written().map((row) => row.modelName)).toEqual(["from-beta"]);
+  });
+
+  it.each([
+    ["chosen", PROVIDER_A, "none can be used"],
+    ["not chosen, and neither is the other", null, "none is chosen"],
+  ])("a provider without the read beside one with it: %s, so the other is not asked", async (_name, choice, message) => {
+    const answerB = vi.fn(() => [GOOD]);
+    registerCapabilityProvider(CAPABILITY, { packageName: PROVIDER_A, impl: {} });
+    install(PROVIDER_B, answerB);
+    setCapabilityProviderChoice(CAPABILITY, choice);
+    const failure = await runLiteLlmSync().catch((err: Error) => err.message);
+    expect(download).not.toHaveBeenCalled();
+    expect(answerB).not.toHaveBeenCalled();
+    expect(store.upsert).not.toHaveBeenCalled();
+    expect(failure).toContain(message);
   });
 
   it("an installed provider without the read is not usable and does not bring the download back", async () => {

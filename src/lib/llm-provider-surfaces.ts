@@ -33,7 +33,7 @@ import {
   MODEL_PRICE_LIST_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
-import { chooseCapabilityProvider } from "@/lib/pm-work-store-selection";
+import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   findSkillDeliveryTransportDeclaration,
   type SkillDeliveryTransportDeclaration,
@@ -96,15 +96,21 @@ function isModelPriceListProvider(impl: unknown): impl is ModelPriceListProvider
 
 /**
  * The provider of the `model-price-list` capability (cinatra#5066), by the
- * host's one rule: the chosen provider, else the only one. "not-installed"
- * (nothing registers the capability) and "none-usable" (something does, but
- * several are eligible and none is chosen, or none can be read) stay apart,
- * because the price sync reads its own source only in the first case.
+ * host's one rule: the chosen provider, else the only one registered. The rule
+ * picks first and the read is checked after, so a provider without the read
+ * never makes the host turn to one nobody chose. "not-installed" (nothing
+ * registers the capability) and "none-usable" (several and none chosen, or the
+ * picked one has no read) stay apart, because the price sync reads its own
+ * source only in the first case.
  */
 export function chooseModelPriceListProvider(): ModelPriceListProvider | "not-installed" | "none-usable" {
-  const chosen = chooseCapabilityProvider(MODEL_PRICE_LIST_CAPABILITY, isModelPriceListProvider);
-  if (chosen) return chosen;
-  return resolveCapabilityProviders(MODEL_PRICE_LIST_CAPABILITY).length === 0 ? "not-installed" : "none-usable";
+  const choice = chosenCapabilityProviderId(MODEL_PRICE_LIST_CAPABILITY);
+  if (choice.kind === "none") return "not-installed";
+  if (choice.kind === "ambiguous") return "none-usable";
+  const impl = resolveCapabilityProviders(MODEL_PRICE_LIST_CAPABILITY).find(
+    (p) => p.packageName === choice.providerId,
+  )?.impl;
+  return isModelPriceListProvider(impl) ? impl : "none-usable";
 }
 
 // ===========================================================================
