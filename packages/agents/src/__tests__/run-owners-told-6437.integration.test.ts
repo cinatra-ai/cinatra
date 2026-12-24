@@ -88,12 +88,14 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
   beforeEach(() => setRunWaitNotifier(host.runWaitNotifier));
   afterEach(() => setRunWaitNotifier(null));
 
+  /** A run that waits at a gate it reached while running. Without the external task id the pause
+   *  reads as the setup question a run asks its starter before it starts. */
   async function seedRun(runBy: string | null, templateId = `${TAG}-tpl-${randomUUID()}`) {
     const runId = `${TAG}-run-${randomUUID()}`;
     await c.query(
-      `INSERT INTO "${TEST_SCHEMA}"."agent_runs" (id, template_id, org_id, status, input_params, run_by)
-       VALUES ($1, $2, $3, 'pending_approval', '{}', $4)`,
-      [runId, templateId, ORG, runBy],
+      `INSERT INTO "${TEST_SCHEMA}"."agent_runs" (id, template_id, org_id, status, input_params, run_by, a2a_task_id)
+       VALUES ($1, $2, $3, 'pending_approval', '{}', $4, $5)`,
+      [runId, templateId, ORG, runBy, `task-${runId}`],
     );
     return runId;
   }
@@ -130,8 +132,8 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
   it("a scheduled run carries the defining run's co-owners, and they are told about it", async () => {
     const templateId = `${TAG}-tpl-${randomUUID()}`;
     await c.query(
-      `INSERT INTO "${TEST_SCHEMA}"."agent_templates" (id, name, source_nl, compiled_plan, input_schema, approval_policy, org_id, agent_auth_policy)
-       VALUES ($1, $1, '', '[]', '{}', '{}', $2, $3)`,
+      `INSERT INTO "${TEST_SCHEMA}"."agent_templates" (id, name, package_name, source_nl, compiled_plan, input_schema, approval_policy, org_id, agent_auth_policy)
+       VALUES ($1, $1, $1, '', '[]', '{}', '{}', $2, $3)`,
       [templateId, ORG, SHARING_ON],
     );
     await c.query(
