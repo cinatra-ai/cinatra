@@ -70,6 +70,7 @@ import {
   escalateRegenerateRepairOfUndeclaredRun,
   escalateRepairOfEndedRun,
   escalateRepairOfRemovedRequester,
+  REPAIR_RUN_ENDED_WITH_UNFILEABLE_ANSWER,
   REPAIR_RUN_ENDED_WITHOUT_TIED_ANSWER,
   repairRunId,
   readDeliveredRepairRequest,
@@ -254,8 +255,9 @@ interface ClaimedProduction {
 /** The run wrote work, and nothing ties one of its writes to the reviewed artifact. */
 const ANSWER_NOT_TIED = "answer-not-tied";
 
-/** How many of a run's writes the claim reads; a list this long is never read as "one artifact". */
-const MAX_CLAIM_WRITES = 500;
+/** How many of the DISTINCT artifacts a run wrote the claim reads. A run that wrote more, none of them
+ * the reviewed one, is not searched for its one fitting artifact: its answer is not tied. */
+const MAX_CLAIM_ARTIFACTS = 500;
 
 /**
  * The production this repair run answered with, read from the produced-event
@@ -308,35 +310,39 @@ async function claimProduction(
         eq(artifactProducedOutbox.orgId, orgId),
         eq(artifactProducedOutbox.producerRunId, producerRunId),
         ne(artifactProducedOutbox.emitter, CMS_SNAPSHOT_EMITTER),
+        // ONE ROW PER ARTIFACT, its latest write: however often the run wrote
+        // an artifact, it counts once.
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${artifactProducedOutbox} later_write
+           WHERE later_write.org_id = ${orgId}
+             AND later_write.producer_run_id = ${producerRunId}
+             AND later_write.emitter <> ${CMS_SNAPSHOT_EMITTER}
+             AND later_write.artifact_id = ${artifactProducedOutbox}.artifact_id
+             AND (later_write.created_at, later_write.event_id)
+               > (${artifactProducedOutbox}.created_at, ${artifactProducedOutbox}.event_id))`,
       ),
     )
-    .orderBy(
-      // The reviewed artifact's own writes first, so the bound below never cuts them off.
-      desc(sql`(${artifactProducedOutbox.artifactId} = ${baseArtifactId})`),
-      desc(artifactProducedOutbox.createdAt),
-    )
-    .limit(MAX_CLAIM_WRITES);
+    // The reviewed artifact first, so the bound never cuts it off.
+    .orderBy(desc(sql`(${artifactProducedOutbox.artifactId} = ${baseArtifactId})`))
+    .limit(MAX_CLAIM_ARTIFACTS + 1);
   if (rows.length === 0) return null;
 
-  // One entry per artifact: its latest write.
-  const latest = new Map<string, (typeof rows)[number]>();
-  for (const row of rows) if (!latest.has(row.artifactId)) latest.set(row.artifactId, row);
   const claimed = (row: (typeof rows)[number]): ClaimedProduction => ({
     artifactId: row.artifactId,
     representationRevisionId: row.representationRevisionId,
   });
 
-  const own = latest.get(baseArtifactId);
+  const own = rows.find((row) => row.artifactId === baseArtifactId);
   if (own) return claimed(own);
-  if (rows.length === MAX_CLAIM_WRITES) return ANSWER_NOT_TIED;
+  if (rows.length > MAX_CLAIM_ARTIFACTS) return ANSWER_NOT_TIED;
 
   // A run's ONLY artifact is not asked for its type here: the re-file refuses a
-  // type the reviewed artifact does not accept, and names the refusal.
-  const written = [...latest.values()];
+  // type the reviewed artifact does not accept and names the refusal, and the
+  // drain ends the repair on it.
   const candidates =
-    written.length === 1
-      ? written
-      : written.filter((row) =>
+    rows.length === 1
+      ? rows
+      : rows.filter((row) =>
           artifactMayTakeRevision({
             orgId,
             targetArtifactId: baseArtifactId,
@@ -674,6 +680,13 @@ export async function completeDispatchedProducerRepairs(opts?: {
         );
         continue;
       }
+      const executionOver = runExecutionIsOver({
+        status: run.status,
+        executionLegEndedAt: run.executionLegEndedAt ?? null,
+        executionAttemptId: run.executionAttemptId ?? null,
+        executionLeg: run.executionLeg ?? null,
+        parkedOnItsOwnWork,
+      });
       if (!production || production === ANSWER_NOT_TIED) {
         // cinatra#6861: work was written, and none of it is this repair's answer.
         // That is said, and the repair goes the way of one with nothing to claim.
@@ -706,13 +719,7 @@ export async function completeDispatchedProducerRepairs(opts?: {
         // answer by a later pass. The escalation re-reads the run under a share
         // lock with the same rule and asks the same claim again.
         if (
-          runExecutionIsOver({
-            status: run.status,
-            executionLegEndedAt: run.executionLegEndedAt ?? null,
-            executionAttemptId: run.executionAttemptId ?? null,
-            executionLeg: run.executionLeg ?? null,
-            parkedOnItsOwnWork,
-          }) &&
+          executionOver &&
           (await escalateRepairOfEndedRun(
             repair.id,
             async () => {
@@ -728,6 +735,30 @@ export async function completeDispatchedProducerRepairs(opts?: {
         summary.unresolved += 1;
         continue;
       }
+
+      // cinatra#6861 — AN ANSWER THAT CAN NEVER BE FILED. The refusal is a fact of
+      // the answer and the reviewed artifact, so every later pass would meet it
+      // again. Once the run's execution is over and the claim still names the same
+      // write, the repair ends on it, with the reason and the notice of a repair
+      // with nothing to claim. Before that it stays open: a better write may land.
+      const endOnUnfileableAnswer = async (code: string): Promise<void> => {
+        const ended =
+          executionOver &&
+          (await escalateRepairOfEndedRun(
+            repair.id,
+            async () => {
+              const again = await claimAgain();
+              return (
+                typeof again === "object" &&
+                again?.artifactId === production.artifactId &&
+                again.representationRevisionId === production.representationRevisionId
+              );
+            },
+            `${REPAIR_RUN_ENDED_WITH_UNFILEABLE_ANSWER} (${code})`,
+          ));
+        if (ended) summary.escalated += 1;
+        else summary.unresolved += 1;
+      };
 
       const delivered = await readDeliveredRepairRequest(runId);
       if (!delivered) {
@@ -828,10 +859,13 @@ export async function completeDispatchedProducerRepairs(opts?: {
       // the reviewed one — nothing advanced without its accepted successor.
       //
       // A run answer whose type the reviewed artifact does not accept is
-      // refused by the door before anything is written; the repair stays OPEN.
+      // refused by the door before anything is written, and the repair ends on it
+      // (`endOnUnfileableAnswer`). A reviewed artifact that is gone takes no
+      // re-file: the response below is refused `tombstoned-base` before its
+      // successor is read, which marks the repair stale.
       let successorTarget = production;
       let refiledOntoBase = false;
-      if (production.artifactId !== repair.baseArtifactId) {
+      if (production.artifactId !== repair.baseArtifactId && currentBaseRevisionId !== null) {
         let refiled: ReturnType<typeof refileRevisionOntoArtifact>;
         try {
           refiled = refileRevisionOntoArtifact({
@@ -845,7 +879,7 @@ export async function completeDispatchedProducerRepairs(opts?: {
           });
         } catch (err) {
           if (!(err instanceof SemanticArtifactRevisionAppendRefusal)) throw err;
-          summary.unresolved += 1;
+          await endOnUnfileableAnswer(err.code);
           console.error(
             `[lifecycle-repair-producer-completion-store] the answer of repair ${repair.id} was not ` +
               `re-filed onto artifact ${repair.baseArtifactId} (${err.code}): ${err.message}`,
@@ -910,7 +944,9 @@ export async function completeDispatchedProducerRepairs(opts?: {
       });
 
       if (!result.ok) {
-        summary.unresolved += 1;
+        // The answer IS the reviewed revision: no new work, on every later pass too.
+        if (result.code === "successor-equals-base") await endOnUnfileableAnswer(result.code);
+        else summary.unresolved += 1;
         continue;
       }
       summary.completed += 1;

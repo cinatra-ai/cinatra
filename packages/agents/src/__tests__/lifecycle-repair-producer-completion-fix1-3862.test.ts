@@ -28,6 +28,7 @@ const ports = {
   readRepair: vi.fn(),
   submitRepairResponse: vi.fn(),
   readDeliveredRepairRequest: vi.fn(),
+  escalateRepairOfEndedRun: vi.fn(),
   resolveOrgRoleForUser: vi.fn(),
   refileRevisionOntoArtifact: vi.fn(),
   advanceArtifactPointerOntoRevision: vi.fn(),
@@ -117,6 +118,8 @@ beforeEach(async () => {
   vi.doMock("../lifecycle-repair-dispatch-store", () => ({
     repairRunId: runOf,
     readDeliveredRepairRequest: ports.readDeliveredRepairRequest,
+    escalateRepairOfEndedRun: ports.escalateRepairOfEndedRun,
+    REPAIR_RUN_ENDED_WITH_UNFILEABLE_ANSWER: "the answer cannot be filed",
   }));
   vi.doMock("@/lib/auth-session", () => ({ resolveOrgRoleForUser: ports.resolveOrgRoleForUser }));
   vi.doMock("@/lib/artifacts/artifact-revision-append", () => ({
@@ -210,8 +213,9 @@ describe("cinatra#3862 leg 1, review findings on the generic repair completer", 
     expect(ports.advanceArtifactPointerOntoRevision).not.toHaveBeenCalled();
   });
 
-  it("(3) an answer the reviewed artifact's type does not accept is refused by the door and the repair stays open", async () => {
+  it("(3) an answer the reviewed artifact's type does not accept is refused by the door and the repair of the ended run ends on it", async () => {
     oneFinishedRepair();
+    ports.escalateRepairOfEndedRun.mockResolvedValue(true);
     fake.pointer = "rev-base";
     ports.refileRevisionOntoArtifact.mockImplementation(() => {
       throw new FakeRefusal("accepts-mismatch", "image/png is not accepted");
@@ -220,7 +224,13 @@ describe("cinatra#3862 leg 1, review findings on the generic repair completer", 
     const { completeDispatchedProducerRepairs } = await import("../lifecycle-repair-producer-completion-store");
     const summary = await completeDispatchedProducerRepairs();
 
-    expect(summary).toMatchObject({ completed: 0, unresolved: 1, failed: 0 });
+    // red-first-expect: to match object
+    expect(summary).toMatchObject({ completed: 0, unresolved: 0, escalated: 1, failed: 0 });
+    expect(ports.escalateRepairOfEndedRun).toHaveBeenCalledWith(
+      "repair-1",
+      expect.any(Function),
+      "the answer cannot be filed (accepts-mismatch)",
+    );
     expect(ports.submitRepairResponse).not.toHaveBeenCalled();
     expect(ports.advanceArtifactPointerOntoRevision).not.toHaveBeenCalled();
   });

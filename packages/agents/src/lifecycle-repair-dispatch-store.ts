@@ -990,6 +990,10 @@ export const REPAIR_RUN_ENDED_WITHOUT_WORK = "the repair run ended without new w
 export const REPAIR_RUN_ENDED_WITHOUT_TIED_ANSWER =
   "the repair run wrote work, but nothing that answers for the reviewed artifact";
 
+/** cinatra#6861 — the reason when the run's answer is refused as a revision of the reviewed artifact. */
+export const REPAIR_RUN_ENDED_WITH_UNFILEABLE_ANSWER =
+  "the repair run's answer cannot be a new revision of the reviewed artifact";
+
 /**
  * cinatra#5961 — escalate a DISPATCHED repair whose repair run's execution is
  * over (`runExecutionIsOver`) and left nothing the completer can claim. Such a

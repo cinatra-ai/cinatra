@@ -170,6 +170,38 @@ async function substancesOf(artifactId: string): Promise<string[]> {
   return (r.rows as Array<{ resource_id: string }>).map((row) => row.resource_id);
 }
 
+/** The revision the review was raised on, as a row of its own; the artifact points at it. */
+async function seedReviewedRevision(ctx: { repairId: string; baseArtifactId: string }): Promise<{ resourceId: string }> {
+  const resourceId = `res-${randomUUID()}`;
+  await pool(
+    `INSERT INTO "${q(TEST_SCHEMA)}"."resource" (id, org_id, kind, substance_key, mime, size_bytes, created_by, metadata)
+     VALUES ($1, $2, 'blob', $3, $4, 11, NULL, '{}'::jsonb)`,
+    [resourceId, ORG, `blob:reviewed-${resourceId}`, CMS_FIELDS_MIME],
+  );
+  await pool(
+    `INSERT INTO "${q(TEST_SCHEMA)}"."representation" (id, org_id, artifact_id, resource_id, revision, form)
+     SELECT base_representation_revision_id, org_id, base_artifact_id, $2::text, 1, 'file'
+       FROM "${q(TEST_SCHEMA)}"."lifecycle_repair" WHERE id=$1`,
+    [ctx.repairId, resourceId],
+  );
+  await pool(
+    `UPDATE "${q(TEST_SCHEMA)}"."objects" o
+        SET data = o.data || jsonb_build_object('latestRepresentationRevisionId', r.base_representation_revision_id)
+       FROM "${q(TEST_SCHEMA)}"."lifecycle_repair" r WHERE r.id=$1 AND o.id=r.base_artifact_id`,
+    [ctx.repairId],
+  );
+  return { resourceId };
+}
+
+/** The revision an artifact's own envelope points at. */
+async function pointerOf(artifactId: string): Promise<string | null> {
+  const r = await pool(
+    `SELECT data->>'latestRepresentationRevisionId' AS pointer FROM "${q(TEST_SCHEMA)}"."objects" WHERE id=$1`,
+    [artifactId],
+  );
+  return (r.rows[0] as { pointer: string | null }).pointer;
+}
+
 /** The repair run ends, its last leg's end recorded, and the completer looks once. */
 async function endRunAndComplete(runId: string) {
   await pool(
@@ -556,5 +588,111 @@ describe.skipIf(!HAS_DB)("cinatra#6861 — which write of a repair run answers t
     // red-first-expect: to deeply equal
     expect(await substancesOf(ctx.baseArtifactId)).toEqual(await substancesOf(accepted.artifactId));
     expect((await answerRow(ctx.repairId)).status).toBe("repaired");
+  });
+
+  // red-first-pin: one new artifact written 500 times is one artifact: its latest revision is filed
+  it("one new artifact written 500 times is one artifact: its latest revision is filed", async () => {
+    const ctx = await driveToRunningRepairRun();
+    const answer = await writeRunAnswer(ctx.repairRunId);
+    await pool(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."artifact_produced_outbox"
+         (event_id, org_id, artifact_id, representation_revision_id, emitter, producer_run_id, origin_kind,
+          destination_class, continuation_mode, status, created_at)
+       SELECT event_id || '-' || n, org_id, artifact_id, representation_revision_id || '-' || n, emitter, producer_run_id,
+              origin_kind, destination_class, continuation_mode, 'processed', created_at - interval '1 hour'
+         FROM "${q(TEST_SCHEMA)}"."artifact_produced_outbox", generate_series(1, 499) AS n
+        WHERE artifact_id = $1`,
+      [answer.artifactId],
+    );
+
+    await endRunAndComplete(ctx.repairRunId);
+
+    expect((await answerRow(ctx.repairId)).status).toBe("repaired");
+    expect(await substancesOf(ctx.baseArtifactId)).toEqual(await substancesOf(answer.artifactId));
+  });
+
+  // red-first-pin: a reviewed artifact that has a revision keeps it below the run's own write to it
+  it("a reviewed artifact that has a revision keeps it below the run's own write to it", async () => {
+    const ctx = await driveToRunningRepairRun();
+    const reviewed = await seedReviewedRevision(ctx);
+    const own = await reviseAsRun(ctx.repairRunId, ctx.baseArtifactId);
+
+    await endRunAndComplete(ctx.repairRunId);
+
+    expect(await answerRow(ctx.repairId)).toMatchObject({
+      status: "repaired",
+      successor_representation_revision_id: own.representationRevisionId,
+    });
+    const filed = await substancesOf(ctx.baseArtifactId);
+    expect(filed).toHaveLength(2);
+    expect(filed[0]).toBe(reviewed.resourceId);
+    expect(await pointerOf(ctx.baseArtifactId)).toBe(own.representationRevisionId);
+  });
+
+  // red-first-pin: a reviewed artifact that has a revision keeps it below the filed answer, and points at the answer
+  it("a reviewed artifact that has a revision keeps it below the filed answer, and points at the answer", async () => {
+    const ctx = await driveToRunningRepairRun();
+    const reviewed = await seedReviewedRevision(ctx);
+    const answer = await writeRunAnswer(ctx.repairRunId);
+
+    await endRunAndComplete(ctx.repairRunId);
+
+    const row = await answerRow(ctx.repairId);
+    expect(row.status).toBe("repaired");
+    expect(await substancesOf(ctx.baseArtifactId)).toEqual([
+      reviewed.resourceId,
+      ...(await substancesOf(answer.artifactId)),
+    ]);
+    expect(await pointerOf(ctx.baseArtifactId)).toBe(row.successor_representation_revision_id);
+  });
+});
+
+// A repair whose run is over reaches an end; it is never read again for ever.
+describe.skipIf(!HAS_DB)("cinatra#6861 — an ended run whose answer can never be filed ends its repair", () => {
+  it("the run's only write is of a type the reviewed artifact refuses: the repair ends with that reason and its notice is owed", async () => {
+    const ctx = await driveToRunningRepairRun();
+    await writeRunAnswer(ctx.repairRunId, "image/png");
+
+    const summary = await endRunAndComplete(ctx.repairRunId);
+
+    // red-first-expect: to deeply equal
+    expect(summary).toEqual({ scanned: 1, completed: 0, pending: 0, unresolved: 0, escalated: 1, failed: 0 });
+    expect(await answerRow(ctx.repairId)).toMatchObject({
+      status: "escalated",
+      change_summary: expect.stringMatching(/cannot be a new revision of the reviewed artifact \(accepts-mismatch\)$/),
+      ended_notice: "owed",
+    });
+    expect(await substancesOf(ctx.baseArtifactId)).toEqual([]);
+    expect((await completion.completeDispatchedProducerRepairs({ limit: 50 })).scanned).toBe(0);
+  });
+
+  it("the run's write IS the reviewed revision: the repair ends with that reason and its notice is owed", async () => {
+    const ctx = await driveToRunningRepairRun();
+    await pool(
+      `UPDATE "${q(TEST_SCHEMA)}"."artifact_produced_outbox"
+          SET producer_run_id=$2, emitter='createSemanticArtifact' WHERE artifact_id=$1`,
+      [ctx.baseArtifactId, ctx.repairRunId],
+    );
+
+    await endRunAndComplete(ctx.repairRunId);
+
+    // red-first-expect: to match object
+    expect(await answerRow(ctx.repairId)).toMatchObject({
+      status: "escalated",
+      change_summary: expect.stringMatching(/\(successor-equals-base\)$/),
+      ended_notice: "owed",
+    });
+  });
+
+  it("the reviewed artifact was deleted: the repair ends as stale, and nothing is filed", async () => {
+    const ctx = await driveToRunningRepairRun();
+    await writeRunAnswer(ctx.repairRunId);
+    await pool(`UPDATE "${q(TEST_SCHEMA)}"."objects" SET deleted_at=now() WHERE id=$1`, [ctx.baseArtifactId]);
+
+    await endRunAndComplete(ctx.repairRunId);
+
+    // red-first-expect: to be 'stale'
+    expect((await answerRow(ctx.repairId)).status).toBe("stale");
+    expect(await substancesOf(ctx.baseArtifactId)).toEqual([]);
   });
 });
