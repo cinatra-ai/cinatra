@@ -54,7 +54,7 @@ const FENCED_CAPABILITY_CONSTANTS = [
 
 // A capability-id constant follows one of these naming shapes. Catches any
 // FUTURE host capability-id accidentally re-exported through the public root,
-// not just the 22 known ones above.
+// not just the 23 known ones above.
 const CAPABILITY_KEY_PATTERN =
   /(?:_CAPABILITY|_CAPABILITY_ID)$|^HOST_CONNECTOR_SERVICE_CAPABILITIES$/;
 
@@ -80,7 +80,7 @@ function reachableValueKeys(mod: Record<string, unknown>): string[] {
 }
 
 describe("@cinatra-ai/sdk-extensions public surface fence", () => {
-  it("does not expose any of the 22 fenced host capability-id constants on the root (incl. under any namespace)", () => {
+  it("does not expose any of the 23 fenced host capability-id constants on the root (incl. under any namespace)", () => {
     const keys = new Set(reachableValueKeys(publicRoot as Record<string, unknown>));
     const leaked = FENCED_CAPABILITY_CONSTANTS.filter((name) => keys.has(name));
     expect(leaked).toEqual([]);
