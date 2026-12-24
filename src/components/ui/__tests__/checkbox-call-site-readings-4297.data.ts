@@ -797,12 +797,6 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     loads: { count: 1, modules: "import\\(pathToFileURL\\(realAbs\\)\\.href\\)", reading: EXTENSION_LOADS },
   },
   {
-    file: "src/lib/widget-stream-agents.server.ts",
-    tokens: 0,
-    sites: [],
-    loads: { count: 1, modules: "import\\(pathToFileURL\\(realAbs\\)\\.href\\)", reading: EXTENSION_LOADS },
-  },
-  {
     file: "src/components/ui/dropzone.tsx",
     tokens: 0,
     sites: [
