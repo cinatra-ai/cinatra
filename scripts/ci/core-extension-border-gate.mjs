@@ -245,6 +245,16 @@
 // BRAND ICON IMPORTS (cinatra#4517, rule `brand-icon-import-in-core`): a vendor mark that core
 // imports from a brand icon package (scripts/ci/lib/brand-icon-packages.mjs), one entry per file and
 // icon. A generic icon of a package that also holds brands is no finding. See the border document.
+// In the react-icons entries other than Font Awesome a mark is told from its name, so these pass, each
+// a stated limit: a compound mark name that neither Font Awesome's brands nor Simple Icons holds
+// (`MicrosoftTeams`); a mark a set draws without its label where it labels its others; a mark whose
+// name the package uses for a thing and no set labels it; a mark drawn in a drawing entry.
+//
+// DECLARED PROVIDER NAMES (cinatra#4517, rule `vendor-provider-name-in-core`): every vendor
+// short-name reading (decisions, lookups, `.includes` arguments, object keys, types, file, table, job
+// and export names) also reads the provider names that only a pinned manifest's
+// `cinatra.llmProvider.provider` gives (deriveProviderShortNames). Stated limits: a model or product
+// name no manifest declares as a provider is not read, nor is a provider of a connector no lock pins.
 //
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
@@ -302,7 +312,7 @@ import { appDirWalk, appEntryReading } from "../audit/lib/app-entry-file.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
-import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
+import { brandIconSource, installedBrandIcon } from "./lib/brand-icon-packages.mjs";
 import { isAlias, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -4029,7 +4039,7 @@ export function scanBrandIconImports({ file, text }) {
     if (hasEmptyValueBraces(n)) read.reads.push({ kind: "side-effect", name: null, node: n });
     for (const { kind, name, node } of read.reads) {
       const icon = source.mark ?? (kind === "named" ? name : null);
-      if (source.mixed && icon && !installedFontAwesomeBrands(source.set).has(icon)) continue;
+      if (source.mixed && icon && !installedBrandIcon(source.set, icon)) continue;
       out.push(
         finding(
           BRAND_ICON_IMPORT_RULE,
@@ -4692,6 +4702,35 @@ export function deriveVendorShortNames(repoRoot, pinnedPacks) {
   }
   return vendors;
 }
+
+/** `vendor-provider-name-in-core` (cinatra#4517): the rule id of every vendor short-name finding
+ *  whose name only a manifest's provider declaration gives (deriveProviderShortNames). */
+export const VENDOR_PROVIDER_RULE = "vendor-provider-name-in-core";
+
+/** The provider names deriveVendorShortNames does not derive: the `cinatra.llmProvider.provider` of
+ *  each pinned package's manifest (loadManifestShortNames, which fails closed on an unreadable
+ *  manifest), minus the short names of `vendors`. A provider connector need not name an outside host
+ *  in its own code, so its name would else be read nowhere. Returns deriveVendorShortNames' shape. */
+export function deriveProviderShortNames(repoRoot, pinnedPacks, vendors) {
+  const fields = MANIFEST_NAME_FIELDS.filter(([field]) => field === "cinatra.llmProvider.provider");
+  return new Map(
+    [...loadManifestShortNames(repoRoot, pinnedPacks, fields)]
+      .filter(([name]) => !vendors.has(name))
+      .map(([name, packages]) => [name, { packages, host: "the provider id it declares" }]),
+  );
+}
+
+/** A finding of a short-name reading run with the declared provider names: filed under
+ *  VENDOR_PROVIDER_RULE, the reading that found it in brackets, so two readings never share a key. */
+const asProviderFinding = (f) => ({ ...f, rule: VENDOR_PROVIDER_RULE, detail: `${f.detail} [${f.rule}]` });
+
+/** Whether `text` holds one of `names`, case and separators aside: a file without one holds no
+ *  literal and no identifier of it. */
+const holdsName = (text, names) => {
+  const bare = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const all = bare(text);
+  return [...names].some((name) => all.includes(bare(name)));
+};
 
 /** The file, folder and route names core defines, as { kind, name, file }: every file and folder
  *  under the roots `src/` and `packages/<name>/src`, whatever the file extension (a file's name
@@ -5401,6 +5440,8 @@ export const KNOWN_RULES = new Set([
   "vendor-short-name-type-in-core",
   // cinatra#4517: a vendor mark imported from a brand icon package.
   "brand-icon-import-in-core",
+  // cinatra#4517: the short-name readings, for the provider names only a manifest declares.
+  "vendor-provider-name-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -5681,6 +5722,7 @@ export function scanRepository({
   singleFamilyKinds = null,
   coreToolRegistrations = null,
   vendorShortNames = null,
+  providerShortNames = null,
   flowShapeRule = null,
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
@@ -5707,6 +5749,12 @@ export function scanRepository({
   const toolRegistrationFiles = new Map();
   // cinatra#5357 and cinatra#5356: the derived vendor set, read where the vendor rule runs (see below).
   const vendors = vendorShortNames || (ports && !declaredTypeIds) ? (vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks)) : null;
+  // cinatra#4517: the declared provider names no other reading derives. Every short-name reading runs
+  // with them a second time, under their own rule id, so no recorded key moves. A fixture tree that
+  // passes `vendorShortNames` passes these too; the real run derives both.
+  const providers = !vendors ? new Map() : (providerShortNames ?? (vendorShortNames ? new Map() : deriveProviderShortNames(repoRoot, pinnedPacks, vendors)));
+  const nameSets = !vendors ? [] : [{ names: vendors, filed: (found) => found }];
+  if (providers.size) nameSets.push({ names: providers, filed: (found) => found.map(asProviderFinding), only: true });
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
   // that rule reports stays with it.
   const shortNames = packShortNames(packs, declaredNames);
@@ -5730,14 +5778,22 @@ export function scanRepository({
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
       findings.push(...scanPackShortNameSets({ file, text, packs, declaredNames, skillNames }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
-      if (vendors) findings.push(...scanVendorIdentityDecisions({ file, text, vendors }));
-      if (vendors) findings.push(...scanVendorScreenDecisions({ file, text, vendors }));
-      if (vendors) findings.push(...scanVendorCodeDecisions({ file, text, vendors }));
-      if (vendors) findings.push(...scanVendorLookups({ file, text, vendors, shortNames }));
-      if (vendors) findings.push(...scanVendorIncludesArguments({ file, text, vendors }));
-      if (vendors) findings.push(...scanVendorCallLookups({ file, text, vendors, portNames, shortNames }));
-      if (vendors) findings.push(...scanVendorObjectKeys({ file, text, vendors, portNames, shortNames }));
-      if (vendors) findings.push(...scanVendorTypePositions({ file, text, vendors, portNames, shortNames }));
+      for (const { names, filed, only } of nameSets) {
+        if (only && !holdsName(text, names.keys())) continue;
+        const read = { file, text, vendors: names, portNames, shortNames };
+        findings.push(
+          ...filed([
+            ...scanVendorIdentityDecisions(read),
+            ...scanVendorScreenDecisions(read),
+            ...scanVendorCodeDecisions(read),
+            ...scanVendorLookups(read),
+            ...scanVendorIncludesArguments(read),
+            ...scanVendorCallLookups(read),
+            ...scanVendorObjectKeys(read),
+            ...scanVendorTypePositions(read),
+          ]),
+        );
+      }
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       findings.push(...scanBrandIconImports({ file, text }));
@@ -5835,21 +5891,23 @@ export function scanRepository({
   // roots this rule requires: unless it passes `vendorShortNames` too, the rule does not run there.
   // The real run passes none of the three and derives the vendors from the pinned packages of the
   // universe read above and the extension tree.
-  if (vendors) {
-    const names = coreDefinedNames(repoRoot);
-    const vendorFindings = vendorShortNameFindings({ names, vendors });
-    findings.push(...vendorFindings);
-    // cinatra#5361, stage 1: a route entry file that imports a module the line above reports.
-    // cinatra#5361, stage 2: the same, for an import through a workspace package's `exports` map.
-    findings.push(...pageVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }));
-    // cinatra#5361, stage 3: the same reading for the files under src/app that are no route entry.
-    findings.push(...appFileVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }));
-    // cinatra#5357, stage 2: the tables and background jobs core declares, with the same vendors.
+  const definedNames = vendors ? coreDefinedNames(repoRoot) : [];
+  for (const { names: set, filed } of nameSets) {
+    const vendorFindings = vendorShortNameFindings({ names: definedNames, vendors: set });
     findings.push(
-      ...vendorDeclaredNameFindings({ rule: VENDOR_TABLE_RULE, declared: coreDeclaredTables(repoRoot), vendors }),
-      ...vendorDeclaredNameFindings({ rule: VENDOR_JOB_RULE, declared: coreDeclaredJobs(repoRoot), vendors }),
-      // cinatra#5357, stage 3: the names core exports.
-      ...vendorExportFindings({ repoRoot, vendors }),
+      ...filed([
+        ...vendorFindings,
+        // cinatra#5361, stage 1: a route entry file that imports a module the line above reports.
+        // cinatra#5361, stage 2: the same, for an import through a workspace package's `exports` map.
+        ...pageVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }),
+        // cinatra#5361, stage 3: the same reading for the files under src/app that are no route entry.
+        ...appFileVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }),
+        // cinatra#5357, stage 2: the tables and background jobs core declares, with the same vendors.
+        ...vendorDeclaredNameFindings({ rule: VENDOR_TABLE_RULE, declared: coreDeclaredTables(repoRoot), vendors: set }),
+        ...vendorDeclaredNameFindings({ rule: VENDOR_JOB_RULE, declared: coreDeclaredJobs(repoRoot), vendors: set }),
+        // cinatra#5357, stage 3: the names core exports.
+        ...vendorExportFindings({ repoRoot, vendors: set }),
+      ]),
     );
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));

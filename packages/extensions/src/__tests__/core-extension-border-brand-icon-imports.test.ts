@@ -104,6 +104,72 @@ describe("core/extension border — a brand icon package imported in core", () =
     expect(whole?.message).toContain("static import by name");
   });
 
+  // One line per entry, so each finding's line number names its entry.
+  const imports = (lines: [string, string][]) => lines.map(([entry, names]) => `import { ${names} } from "react-icons/${entry}";`).join("\n");
+
+  it("tells a vendor mark from a generic icon in the other entries of react-icons", () => {
+    expect(
+      details(
+        imports([
+          ["fc", "FcGoogle, FcSettings"],
+          ["bs", "BsGithub, BsApple, BsClaude, BsAnthropic, BsGearFill, BsZoomIn"],
+          ["ri", "RiOpenaiFill, RiClaudeLine, RiSettingsFill, RiH3"],
+          ["ai", "AiOutlineOpenAI, AiOutlineArrowRight"],
+          ["md", "MdFacebook, MdTask, MdGroup, MdBento, MdSocialDistance"],
+          ["go", "GoMarkGithub, GoZap"],
+          ["vsc", "VscGithubAlt, VscJson"],
+        ]),
+      ),
+    ).toEqual([
+      "1 FcGoogle (react-icons/fc)",
+      "2 BsGithub (react-icons/bs)",
+      "2 BsApple (react-icons/bs)",
+      "2 BsClaude (react-icons/bs)",
+      "2 BsAnthropic (react-icons/bs)",
+      "3 RiOpenaiFill (react-icons/ri)",
+      "3 RiClaudeLine (react-icons/ri)",
+      "4 AiOutlineOpenAI (react-icons/ai)",
+      "5 MdFacebook (react-icons/md)",
+      "6 GoMarkGithub (react-icons/go)",
+      "7 VscGithubAlt (react-icons/vsc)",
+    ]);
+  });
+
+  it("reads an unlabelled icon as a drawing in an entry that labels its marks", () => {
+    expect(
+      details(
+        imports([
+          ["tb", "TbBrandApple, TbApple, TbBrandOffice, TbJson, TbZoom"],
+          ["bi", "BiLogoSlack, BiWindows, BiUser"],
+          ["io5", "IoLogoGithub, IoLogoEuro, IoShareSocial"],
+          ["pi", "PiOpenAiLogo, PiYarn"],
+          ["sl", "SlSocialGoogle"],
+          ["ti", "TiVendorMicrosoft"],
+        ]),
+      ),
+    ).toEqual([
+      "1 TbBrandApple (react-icons/tb)",
+      "1 TbBrandOffice (react-icons/tb)",
+      "2 BiLogoSlack (react-icons/bi)",
+      "3 IoLogoGithub (react-icons/io5)",
+      "4 PiOpenAiLogo (react-icons/pi)",
+      "5 SlSocialGoogle (react-icons/sl)",
+      "6 TiVendorMicrosoft (react-icons/ti)",
+    ]);
+  });
+
+  it("passes the entries that only draw things and the shared code, and reads a namespace import of another entry", () => {
+    const drawing = imports([
+      ["gi", "GiSteam, GiFedora"],
+      ["hi", "HiUser"],
+      ["hi2", "HiOutlineUser"],
+      ["wi", "WiRain"],
+      ["lib", "IconContext"],
+    ]);
+    expect(details(`${drawing}\nimport * as Hi from "react-icons/hi2";`)).toEqual([]);
+    expect(details('import * as Bs from "react-icons/bs";')).toEqual(["1 whole set (react-icons/bs)"]);
+  });
+
   it("passes generic icon packages, type-only imports and comments", () => {
     expect(
       details(
@@ -192,6 +258,11 @@ describe("core/extension border — the recorded list of brand icon imports", ()
   it("refuses an import in another file and another mark in a recorded file", () => {
     expect(scan({ [CHAT]: both, "src/components/tile.tsx": mark("SiAnthropic") }).violations).toEqual([`src/components/tile.tsx::SiAnthropic (${SI})`]);
     expect(scan({ [CHAT]: both + mark("SiMistralai") }).violations).toEqual([`${CHAT}::SiMistralai (${SI})`]);
+  });
+
+  it("refuses a mark from a mixed entry and passes a generic icon of the same entry", () => {
+    const tile = 'import { BsGearFill, BsSlack } from "react-icons/bs";\n';
+    expect(scan({ [CHAT]: both, "src/components/tile.tsx": tile }).violations).toEqual(["src/components/tile.tsx::BsSlack (react-icons/bs)"]);
   });
 
   it("asks for the shorter list when an import is removed", () => {

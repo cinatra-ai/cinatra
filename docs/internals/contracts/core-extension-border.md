@@ -1543,6 +1543,9 @@ What it reads:
   today), at any path, is a vendor mark, and so is every import of `react-icons/si`. In the two Font
   Awesome entries, `react-icons/fa` and `react-icons/fa6`, only a brand icon is one: `FaLinkedin` is a
   finding, `FaArrowRight` is not.
+- Every other icon entry of react-icons (`react-icons/fc`, `react-icons/bs` and the rest), also brand
+  icons only: `BsGithub` is a finding, `BsGearFill` is not. `react-icons/gi`, `hi`, `hi2` and `wi` only
+  draw things and pass, as does `react-icons/lib`.
 
 How a Font Awesome brand is told from a generic icon: react-icons marks no icon as a brand, but writes
 each entry folder by folder, Font Awesome's `brands` first. The check reads that first block from the
@@ -1553,6 +1556,23 @@ and generic icons must stand on their own side, and a name that both Font Awesom
 stand on the same side in both); a block that does not hold, or a missing
 package, fails the gate closed. The block is Font Awesome's own brands set, so it also holds marks such as `FaBluetooth` and
 `FaMarkdown`.
+
+How a brand icon is told in another entry: the entry's icon names are read from the installed package.
+The words of a name after the entry's prefix are compared, style words (`Fill`, `Outline`, `Circle`,
+`Mark`) aside.
+
+- A name its set labels: `Brand` is a mark; `Logo`, or `Social` or `Vendor` in front, is one when the
+  rest is a brand name or holds a word the package uses for no thing (Ionicons also labels currency
+  signs `Logo`).
+- A brand name is one of Font Awesome's brands or of `react-icons/si`.
+- An entry in which more brand names stand with a label than without labels its marks, so its
+  unlabelled icons are drawings (`TbApple` is a fruit, `TbBrandApple` the mark).
+- In the other entries an unlabelled icon is a mark when it is one of Font Awesome's brands, or a name of
+  `react-icons/si` that the package uses for no thing: not a word of the drawing entries, of Font
+  Awesome's other styles or of a longer icon name (`zap`, `task`, `json`). A heading or key sign
+  (`H3`, `F5`) and the few everyday glyphs listed in the script are no marks.
+
+A drawing entry that comes to hold a labelled or a well-known mark fails the gate closed.
 
 Each finding is keyed `<path>::<icon> (<package or entry>)`, with no line number. So another mark in a
 file that already imports one is a new key and fails, and the same mark imported by its per-icon path
@@ -1575,19 +1595,38 @@ an image or an SVG file. One limit is no disguise: an update of react-icons that
 the first block passes unseen when the brand is none of the well-known ones and either stands in one
 entry only or moves in both.
 
+Stated limits in the other react-icons entries, since a name is all the package says of an icon: a
+compound mark name that neither brand source holds (`BsMicrosoftTeams`, `DiGithubBadge`), a mark that
+an entry draws without its label where it labels its others, a mark whose name the package also uses
+for a thing and that no set labels (`DiRuby`), and a mark drawn in a drawing entry.
+
 Next stage:
 
-- The other react-icons entries that hold brand icons among generic ones (for example `FcGoogle` in
-  `react-icons/fc`, `BsGithub` in `react-icons/bs`). Core imports none of them today.
 - Vendor marks drawn by hand as inline SVG (five in `connector-brand-icons.tsx`, one in
   `chat-messages-view.tsx`): an import rule cannot read them.
-- A mark chosen by a provider's short name. The chat view tests an assistant handle with
-  `h.includes("anthropic")`, `h.includes("openai")` and `h.includes("gemini")`.
-  `vendor-short-name-includes-in-core` holds the first two. It takes its names from the pinned
-  packages whose code names a host with that short name, and `gemini` is not one of them, so the third
-  is not read; to read it, the check would have to guess which words are vendor names. The mark behind
-  it, `SiGooglegemini`, is held by this rule.
 - Files outside `src/` and `packages/`.
+- A connector that no lock file pins.
+
+### `vendor-provider-name-in-core` (cinatra#4517)
+
+The vendor short-name readings take their names from the pinned packages whose code names an outside
+host with that name. A provider connector need not name one (the Gemini connector names none), so this
+rule runs the same readings with the provider names that only a manifest declares.
+
+What it reads:
+
+- The names: `cinatra.llmProvider.provider` of every pinned package that is no artifact, minus the
+  derived vendor short names. A manifest that cannot be read fails the gate closed.
+- The positions and files: every one the `vendor-short-name-*` rules read (comparisons, `.includes`,
+  `.has`, `.indexOf` and `.some` lookups, object keys, type positions, file, folder, route, table, job
+  and export names, and the imports of a module so named).
+
+A finding's key ends with the reading that found it, in brackets. The rule landed with six places, among
+them the chat view's third handle test (`h.includes("gemini")`), each recorded with its removing issue.
+
+Stated limits: a model or product name that no manifest declares as a provider is not read (the same
+chat tests also name `claude`, `gpt` and `google`), and neither is the provider of a connector that no
+lock file pins.
 
 ### Retired word rules (cinatra#5060)
 
