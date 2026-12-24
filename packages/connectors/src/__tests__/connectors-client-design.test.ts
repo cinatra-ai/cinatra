@@ -94,9 +94,8 @@
  *             CTA — render ONLY for an actor who can reach the marketplace;
  *             the destination is admin-gated, so "+ Connector" was a dead
  *             action for every non-admin and the pair is fixed together.
- *           · The `.faded-bottom` overlay is CONTAINED to the list (the <ul>
- *             becomes the positioned block) and the CTA sits outside it, so
- *             the fade can never wash over the button.
+ *           · The CTA is a sibling of the list, 24px below the last card
+ *             row (spec margin 24px 0 4px). The list has no fade band.
  *   #2355 (epic #2353) adopts that spec version into the checking machinery
  *         and owns the rationale of every lock the epic re-specified. Nothing
  *         in this file asserts the artifact — that is the conformance suite's
@@ -430,7 +429,7 @@ describe("ConnectorsClient design-system contract", () => {
 
   // -------------------------------------------------------------------------
   // cinatra#2357 — three-state All-default filter · empty-state matrix ·
-  // closing install CTA · shared marketplace-access gating · fade containment.
+  // closing install CTA · shared marketplace-access gating · CTA clearance.
   // -------------------------------------------------------------------------
 
   describe("cinatra#2357 three-state filter, All first and default", () => {

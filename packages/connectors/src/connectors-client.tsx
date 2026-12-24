@@ -437,30 +437,10 @@ export function ConnectorsClient({
           </Button>
         </section>
       ) : (
-      // FADE CONTAINMENT (cinatra#2357 scope 3). `.faded-bottom` is an
-      // `after:absolute` overlay, so it resolves against the nearest POSITIONED
-      // ancestor — this <ul> had none, so the band escaped the list entirely
-      // and landed against the initial containing block. `relative` makes the
-      // list itself the containing block, which is also what keeps the fade off
-      // the CTA: the button is a SIBLING below this element, never a
-      // descendant, and nothing positioned wraps the two together.
-      //
-      // The `pb-16` rework is the other half of containing it, and it is
-      // EXACTLY as conditional as the band itself. The overlay is `after:h-32`
-      // anchored to this element's bottom, so wherever it renders the trailing
-      // gutter must be at least that tall or the band washes the final card row
-      // (with the old 64px gutter it would have tinted ~26px of that row the
-      // moment `relative` made it land here — a regression the page has never
-      // actually shown). But the utility is `md:after:block`: below `md` there
-      // is no band, and a 128px gutter there would be pure dead space above the
-      // CTA. And with no cards there is nothing to fade at all, so an empty
-      // list must not reserve the gutter either. Hence: the fade, its
-      // positioning and its gutter ride together, only when there are cards,
-      // and the 128px only from `md` up. The CTA then takes the spec's 24px of
-      // clearance below the list box.
-      // `packages/connectors/src/__tests__/connectors-client-design.test.ts`
-      // reads the utility out of globals.css and fails if the gutter and the
-      // band's height ever diverge.
+      // The spec draws the grid with no bottom padding: the closing CTA
+      // sits 24px (its own `mt-6`) below the last card row. The grid has no
+      // bounded height and does not scroll, so it carries no fade band and
+      // no bottom gutter.
       <ul
         // Conformance stable-id contract (cinatra#2355, testid-contract.json):
         // the LIST CONTAINER itself is identified, not just its cards. The
@@ -472,7 +452,6 @@ export function ConnectorsClient({
         data-conformance-id="connector-grid"
         className={cn(
           "no-scrollbar grid gap-4 overflow-auto pt-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5",
-          filteredConnectors.length > 0 && "faded-bottom relative pb-4 md:pb-32",
         )}
       >
         {filteredConnectors.map((connector) => {
@@ -549,11 +528,10 @@ export function ConnectorsClient({
           installed, and installing more is the way out of the page rather than
           its main act.
 
-          It is a SIBLING of the list, outside the positioned block the fade
-          lives in, so the two can never overlap — and it carries the spec's
-          24px of clearance (`mt-6`) above it. */}
+          It is a SIBLING of the list and carries the spec's 24px of
+          clearance (`mt-6`) above it and 4px (`mb-1`) below it. */}
       {showInstallCta ? (
-        <div className="mt-6 flex justify-center pb-4">
+        <div className="mt-6 flex justify-center mb-1">
           <Button
             asChild
             variant="outline"
