@@ -22,22 +22,11 @@ import {
 } from "@cinatra-ai/sdk-extensions/internal";
 import { chooseCapabilityProvider } from "@/lib/pm-work-store-selection";
 
-// Structural guards: a capability impl is `unknown` by contract.
-function isCrmPointerWriter(impl: unknown): impl is CrmPointerWriterProvider {
-  if (typeof impl !== "object" || impl === null) return false;
-  return typeof (impl as { writePointer?: unknown }).writePointer === "function";
-}
-
 /** The live CRM pointer writer: the configured choice (pm-work-store-selection)
  *  among several providers, else the only registered provider, else null (no
  *  provider, or several and no valid choice). */
 export function resolveCrmPointerWriter(): CrmPointerWriterProvider | null {
-  return chooseCapabilityProvider(CRM_POINTER_WRITER_CAPABILITY, isCrmPointerWriter);
-}
-
-function isCrmListReader(impl: unknown): impl is CrmListReader {
-  if (typeof impl !== "object" || impl === null) return false;
-  return typeof (impl as { searchLists?: unknown }).searchLists === "function";
+  return chooseCapabilityProvider(CRM_POINTER_WRITER_CAPABILITY);
 }
 
 /**
@@ -51,5 +40,5 @@ function isCrmListReader(impl: unknown): impl is CrmListReader {
  * the caller owns degraded-to-empty.
  */
 export function resolveCrmListReader(): CrmListReader | null {
-  return chooseCapabilityProvider(CRM_LIST_READER_CAPABILITY_ID, isCrmListReader);
+  return chooseCapabilityProvider(CRM_LIST_READER_CAPABILITY_ID);
 }

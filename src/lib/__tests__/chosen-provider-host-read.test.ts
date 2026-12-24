@@ -1,4 +1,4 @@
-// red-first-expect: chosenCapabilityProviderId is not a function
+// red-first-expect: isEligible is not a function
 // cinatra#5120 — the chooser's answer as a provider id, the read behind the
 // extension port `ctx.capabilities.resolveChosenProvider`. The capability and
 // provider ids are made up: core treats them as opaque.
@@ -24,6 +24,7 @@ vi.mock("@/lib/database", () => ({
   },
 }));
 
+import { EMAIL_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import {
   registerCapabilityProvider,
   __resetCapabilityRegistry,
@@ -43,8 +44,6 @@ const IMPL_B = { tag: "b" };
 function register(packageName: string, impl: object): void {
   registerCapabilityProvider(CAPABILITY, { packageName, impl });
 }
-
-const anyImpl = (impl: unknown): impl is object => typeof impl === "object" && impl !== null;
 
 beforeEach(() => {
   __resetCapabilityRegistry();
@@ -92,12 +91,17 @@ describe("chosenCapabilityProviderId", () => {
   });
 
   it("answers the same provider the host's own chooser picks (one rule)", () => {
-    register(PROVIDER_A, IMPL_A);
-    register(PROVIDER_B, IMPL_B);
-    expect(chooseCapabilityProvider(CAPABILITY, anyImpl)).toBeNull();
-    setCapabilityProviderChoice(CAPABILITY, PROVIDER_A);
-    expect(chooseCapabilityProvider(CAPABILITY, anyImpl)).toBe(IMPL_A);
-    expect(chosenCapabilityProviderId(CAPABILITY)).toEqual({ kind: "chosen", providerId: PROVIDER_A });
+    const capability = EMAIL_SYSTEM_CAPABILITY;
+    const implA = { sendEmail: async () => ({}) };
+    registerCapabilityProvider(capability, { packageName: PROVIDER_A, impl: implA });
+    registerCapabilityProvider(capability, {
+      packageName: PROVIDER_B,
+      impl: { sendEmail: async () => ({}) },
+    });
+    expect(chooseCapabilityProvider(capability)).toBeNull();
+    setCapabilityProviderChoice(capability, PROVIDER_A);
+    expect(chooseCapabilityProvider(capability)).toBe(implA);
+    expect(chosenCapabilityProviderId(capability)).toEqual({ kind: "chosen", providerId: PROVIDER_A });
   });
 
   it("answers only the provider id, nothing of the impl or the configured value", () => {

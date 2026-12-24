@@ -43,6 +43,7 @@ import type {
   SocialMediaPublishReceipt,
 } from "./social-media-connector-contract";
 import type { EmailSystemMessage, EmailSendReceipt } from "./email-connector-contract";
+import { CRM_LIST_READER_CAPABILITY_ID } from "./crm-list-reader-contract";
 
 /** Capability ids the HOST registers per-concern service impls under. The
  * `@cinatra-ai/host:` prefix is reserved for host-provided services (it is not
@@ -1788,3 +1789,58 @@ export const CONNECTION_SERVICE_SETUP_CAPABILITY = "connection-service-setup";
  * host capability ids.
  */
 export const SIGN_IN_CLIENT_CAPABILITY = "sign-in-client";
+
+/** Whether a provider's implementation (`unknown` by contract) has the method a host facade calls. */
+function hasMethod(impl: unknown, method: string): boolean {
+  if (typeof impl !== "object" || impl === null) return false;
+  return typeof (impl as Record<string, unknown>)[method] === "function";
+}
+
+/**
+ * The capabilities whose ONE provider the host's chooser picks, by the stored
+ * choice, else the only usable provider (cinatra#4850,
+ * `src/lib/pm-work-store-selection.ts`). A screen offers a choice for these
+ * only: for any other capability nothing reads a stored choice.
+ *
+ * - `label` is the name a screen shows for the capability.
+ * - `accepts` is the ONE check of a provider's implementation: the host's
+ *   chooser and the screen both read it here. `null` where no host facade
+ *   calls the implementation: an extension asks for the provider's id with
+ *   `ctx.capabilities.resolveChosenProvider` and checks the shape itself, so
+ *   for the host every registered provider can be chosen.
+ */
+export const CHOSEN_PROVIDER_CAPABILITIES = [
+  {
+    capability: BLOG_SYSTEM_CAPABILITY,
+    label: "Blog",
+    accepts: (impl: unknown) => hasMethod(impl, "buildDraftPayload"),
+  },
+  { capability: CRM_PROVIDER_CAPABILITY, label: "CRM", accepts: null },
+  {
+    capability: CRM_LIST_READER_CAPABILITY_ID,
+    label: "CRM lists",
+    accepts: (impl: unknown) => hasMethod(impl, "searchLists"),
+  },
+  {
+    capability: CRM_POINTER_WRITER_CAPABILITY,
+    label: "CRM records",
+    accepts: (impl: unknown) => hasMethod(impl, "writePointer"),
+  },
+  {
+    capability: EMAIL_SYSTEM_CAPABILITY,
+    label: "Email",
+    accepts: (impl: unknown) => hasMethod(impl, "sendEmail"),
+  },
+  {
+    capability: SOCIAL_MEDIA_SYSTEM_CAPABILITY,
+    label: "Social media",
+    accepts: (impl: unknown) => hasMethod(impl, "publishPost"),
+  },
+  { capability: SOCIAL_POST_CAPABILITY, label: "Social posts", accepts: null },
+] as const;
+
+/** The capabilities a host facade resolves through the chooser: those with a check above. */
+export type HostChosenCapabilityId = Extract<
+  (typeof CHOSEN_PROVIDER_CAPABILITIES)[number],
+  { accepts: (impl: unknown) => boolean }
+>["capability"];

@@ -49,6 +49,7 @@ import { ScopeAssignmentSkillsConformanceFixture } from "./scope-assignment-skil
 import { ComponentSurfaceConformanceFixtures } from "./component-surface-fixtures";
 import { AgentCardAccentHoverFixture } from "./agent-card-accent-hover-fixture";
 import { VendorApplicationTraderFixture } from "./vendor-application-trader-fixture";
+import { CapabilityProvidersFixture } from "./capability-providers-fixture";
 import {
   CONFORMANCE_BUTTON_VARIANTS,
   CONFORMANCE_STATUS_PILL_STATUSES,
@@ -523,6 +524,14 @@ export default async function ConformanceHarnessPage({ searchParams }: {
           </CardHeader>
           <CardContent>
             <VendorApplicationTraderFixture />
+          </CardContent>
+        </Card>
+        <Card className="border-line bg-surface backdrop-blur-none">
+          <CardHeader>
+            <CardTitle>Connector provider choice (surface: capability-providers)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <CapabilityProvidersFixture />
           </CardContent>
         </Card>
       </PageContent>

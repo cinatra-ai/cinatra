@@ -21,17 +21,11 @@ import type { EmailSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { EMAIL_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { chooseCapabilityProvider } from "@/lib/pm-work-store-selection";
 
-// Structural guard: a capability impl is `unknown` by contract.
-function isEmailSystemProvider(impl: unknown): impl is EmailSystemProvider {
-  if (typeof impl !== "object" || impl === null) return false;
-  return typeof (impl as { sendEmail?: unknown }).sendEmail === "function";
-}
-
 /** The live email send facade: the configured choice (pm-work-store-selection)
  *  among several providers, else the only registered provider, else null (no
  *  provider, or several and no valid choice). */
 export function resolveEmailSystemFacade(): EmailSystemProvider | null {
-  return chooseCapabilityProvider(EMAIL_SYSTEM_CAPABILITY, isEmailSystemProvider);
+  return chooseCapabilityProvider(EMAIL_SYSTEM_CAPABILITY);
 }
 
 /** Fail-loud resolution for sends that cannot proceed without the facade. */

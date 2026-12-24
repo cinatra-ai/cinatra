@@ -49,6 +49,7 @@ const FENCED_CAPABILITY_CONSTANTS = [
   "NANGO_SYSTEM_CAPABILITY",
   "CONNECTION_SERVICE_SETUP_CAPABILITY",
   "SIGN_IN_CLIENT_CAPABILITY",
+  "CHOSEN_PROVIDER_CAPABILITIES",
 ] as const;
 
 // A capability-id constant follows one of these naming shapes. Catches any
