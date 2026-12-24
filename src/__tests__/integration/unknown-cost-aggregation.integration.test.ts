@@ -41,7 +41,7 @@
  *     pnpm exec vitest run --config vitest/integration/2669.config.ts
  * The schema is CREATED in beforeAll and DROPPED in afterAll.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { integer, numeric, pgSchema, text, timestamp } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Client, Pool } from "pg";
@@ -95,6 +95,7 @@ import {
   readCostSummary,
   readCostTimeSeries,
   readCostTimeseriesForChart,
+  upsertModelPricingRows,
 } from "../../../packages/metric-cost-api/src/store";
 // Through the package's own seam, never `drizzle-cube/*` directly: that
 // directory is the ONLY place in the repository allowed to import it (ESLint
@@ -290,6 +291,9 @@ describe.skipIf(!HAS_REAL_DB)(
       await admin.query(USAGE_EVENTS_DDL.replaceAll("%SCHEMA%", SCHEMA));
       await admin.query(IDEMPOTENCY_INDEX_DDL.replaceAll("%SCHEMA%", SCHEMA));
       await admin.query(MODEL_PRICING_DDL.replaceAll("%SCHEMA%", SCHEMA));
+      await admin.query(
+        `CREATE UNIQUE INDEX model_pricing_provider_model_idx ON "${SCHEMA}"."model_pricing" (provider, model_name)`,
+      );
 
       startUsageEventSubscriber();
 
@@ -318,6 +322,62 @@ describe.skipIf(!HAS_REAL_DB)(
       // truncates would land its insert afterwards and contaminate the count.
       await settle(await rowCount(), 5_000).catch(() => undefined);
       await admin.query(`TRUNCATE "${SCHEMA}"."usage_events"`);
+    });
+
+    // =======================================================================
+    // 0. The stored price list — a refresh never erases a price (cinatra#5066)
+    // =======================================================================
+
+    describe("upsertModelPricingRows with keepStoredPrices", () => {
+      const listRow = (input: string, output: string, cached: string | null) => ({
+        id: nextKey("price"),
+        provider: "acme",
+        modelName: "acme-large",
+        inputCostPerMillion: input,
+        outputCostPerMillion: output,
+        cacheReadPerMillion: cached,
+        source: "litellm",
+      });
+      const keep = { keepStoredPrices: true };
+      const stored = async () => {
+        const res = await admin.query<Record<string, string | null>>(
+          `SELECT input_cost_per_million AS i, output_cost_per_million AS o, cache_read_per_million AS c
+             FROM "${SCHEMA}"."model_pricing" WHERE provider = 'acme'`,
+        );
+        return res.rows.map(({ i, o, c }) => [Number(i), Number(o), c === null ? null : Number(c)]);
+      };
+
+      afterEach(async () => {
+        await admin.query(`DELETE FROM "${SCHEMA}"."model_pricing" WHERE provider = 'acme'`);
+      });
+
+      it("updates real prices, keeps an unstated cached price and ignores zeroes", async () => {
+        await upsertModelPricingRows([listRow("1", "4", null)], keep);
+        await upsertModelPricingRows([listRow("10000", "5", null)], keep);
+        expect(await stored()).toEqual([[10_000, 5, null]]);
+        await upsertModelPricingRows([listRow("2", "8", "0.5")], keep);
+        await upsertModelPricingRows([listRow("3", "9", null)], keep);
+        expect(await stored()).toEqual([[3, 9, 0.5]]);
+        for (const zero of [listRow("0", "9", "0.5"), listRow("3", "0", "0.5"), listRow("7", "7", "0")]) {
+          await upsertModelPricingRows([zero], keep);
+        }
+        expect(await stored()).toEqual([[3, 9, 0.5]]);
+      });
+
+      it("keeps the prices another refresh commits while this one waits", async () => {
+        await admin.query("BEGIN");
+        await admin.query(
+          `INSERT INTO "${SCHEMA}"."model_pricing" (id, provider, model_name, input_cost_per_million, output_cost_per_million, cache_read_per_million)
+           VALUES ('other-refresh', 'acme', 'acme-large', 2, 8, 0.5)`,
+        );
+        let done = false;
+        const waiting = upsertModelPricingRows([listRow("0", "0", null)], keep).then(() => { done = true; });
+        await sleep(500);
+        expect(done, "the second refresh must wait for the first").toBe(false);
+        await admin.query("COMMIT");
+        await waiting;
+        expect(await stored()).toEqual([[2, 8, 0.5]]);
+      });
     });
 
     // =======================================================================

@@ -54,6 +54,7 @@ vi.mock("@cinatra-ai/skills/mcp-client", () => ({
 }));
 
 import { runSkillAwareDeterministicLlmTask } from "../index";
+import { emitUsageEvent } from "@cinatra-ai/metric-usage-api";
 import { createLocalSkillShellTool } from "../tools/skills";
 import { setAnthropicSkillSyncMap, resetAnthropicSkillSyncMap } from "../tools/anthropic-skill-sync-map";
 import { withActorContext } from "../actor-context";
@@ -175,6 +176,24 @@ describe("skills reach every model step on the container way, without code execu
     expect(captured!.system).not.toContain("BODY-OF-big-skill");
     expect(drops.map((d) => d.skillId)).toEqual(["@example/made-up-agent:big-skill"]);
     expect(response.skillSelection?.droppedSkillIds).toEqual(["@example/made-up-agent:big-skill"]);
+  });
+
+  it("the spending names the first injected skill that was delivered, not one the budget dropped (cinatra#6800)", async () => {
+    process.env.CINATRA_INLINE_SKILL_BUDGET_BYTES = "200";
+    vi.mocked(emitUsageEvent).mockClear();
+    generate.mockImplementationOnce(async (input) => {
+      captured = input;
+      return { text: "ok", status: null, incompleteReason: null, rawBody: "", usage: { inputTokens: 1, outputTokens: 1, cachedInputTokens: 0, reasoningOutputTokens: 0 }, model: "m" };
+    });
+    const injectedSkills = await makeInjectedSkillSet({
+      skillIds: [DEPENDENCY],
+      delta: { skillId: "personal:delta", content: "x".repeat(400) },
+    });
+    await withActorContext(actor, () =>
+      runSkillAwareDeterministicLlmTask({ provider: "anthropic", system: "BASE", user: "u", injectedSkills, stepToolPolicy: { kind: "declared", tools: [] } }),
+    );
+    expect(captured!.system).toContain(body(slugOf(DEPENDENCY)));
+    expect(vi.mocked(emitUsageEvent).mock.calls.map(([e]) => (e as { skillLabel?: string | null }).skillLabel)).toEqual([DEPENDENCY]);
   });
 
   it("the injected skills and the mounted skill share ONE inline budget: their text together stays within it", async () => {
