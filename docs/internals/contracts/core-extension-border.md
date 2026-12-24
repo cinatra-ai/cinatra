@@ -1547,6 +1547,8 @@ What it reads:
   today), at any path, is a vendor mark, and so is every import of `react-icons/si`. In the two Font
   Awesome entries, `react-icons/fa` and `react-icons/fa6`, only a brand icon is one: `FaLinkedin` is a
   finding, `FaArrowRight` is not.
+- Line Awesome, `react-icons/lia`, which draws Font Awesome again under the same names: an icon with
+  the name of one of Font Awesome's brands is one (`LiaLinkedin`), every other icon of it passes.
 
 How a Font Awesome brand is told from a generic icon: react-icons marks no icon as a brand, but writes
 each entry folder by folder, Font Awesome's `brands` first. The check reads that first block from the
@@ -1581,17 +1583,36 @@ entry only or moves in both.
 
 Next stage:
 
-- The other react-icons entries that hold brand icons among generic ones (for example `FcGoogle` in
-  `react-icons/fc`, `BsGithub` in `react-icons/bs`). Core imports none of them today.
+- Vendor marks in the other react-icons entries, for example `FcGoogle` in `react-icons/fc`,
+  `BsGithub` in `react-icons/bs`, the marks of Remix, Ant Design and css.gg, and in Line Awesome every
+  mark under another name than one of Font Awesome's brands. Core imports none of them today.
 - Vendor marks drawn by hand as inline SVG (five in `connector-brand-icons.tsx`, one in
   `chat-messages-view.tsx`): an import rule cannot read them.
-- A mark chosen by a provider's short name. The chat view tests an assistant handle with
-  `h.includes("anthropic")`, `h.includes("openai")` and `h.includes("gemini")`.
-  `vendor-short-name-includes-in-core` holds the first two. It takes its names from the pinned
-  packages whose code names a host with that short name, and `gemini` is not one of them, so the third
-  is not read; to read it, the check would have to guess which words are vendor names. The mark behind
-  it, `SiGooglegemini`, is held by this rule.
 - Files outside `src/` and `packages/`.
+
+### `vendor-provider-name-in-core` (cinatra#4517)
+
+The vendor short-name readings take their names from the pinned packages whose code names an outside
+host with that name. A provider connector need not name one (the Gemini connector names none), so this
+rule runs the same readings with the provider names the manifests declare.
+
+What it reads:
+
+- The names: `cinatra.llmProvider.provider` of every pinned package that is no artifact. A manifest
+  that cannot be read fails the gate closed. What a `vendor-short-name-*` rule already reports stays
+  with that rule.
+- A tag position is read too: those rules leave out a value whose name is `type` or `kind`, or ends in
+  `Type` or `Kind`; for a declared provider name `providerKind === "<provider>"` is a finding here.
+- The positions and files: every one the `vendor-short-name-*` rules read (comparisons, `.includes`,
+  `.has`, `.indexOf` and `.some` lookups, object keys, type positions, file, folder, route, table, job
+  and export names, and the imports of a module so named).
+
+A finding's key ends with the reading that found it, in brackets. The rule landed with six places, among
+them the chat view's third handle test (`h.includes("gemini")`), each recorded with its removing issue.
+
+Stated limits: a model or product name that no manifest declares as a provider is not read (the same
+chat tests also name `claude`, `gpt` and `google`), and neither is the provider of a connector that no
+lock file pins.
 
 ### Retired word rules (cinatra#5060)
 
