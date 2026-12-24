@@ -43,7 +43,6 @@ const DECLARED_SETUP = "@example-org/intake-agent:intake";
 const UNDECLARED_SUFFIX = "@example-org/intake-agent:setup-form";
 const OTHER_KIND_SUFFIX = "@example-org/other-agent:setup-form";
 beforeEach(() => {
-  // red-first-expect: noteFieldRendererBindingKinds) is not a function
   noteFieldRendererBindingKinds([
     { id: DECLARED_SETUP, kind: "wayflow-setup-form" },
     { id: OTHER_KIND_SUFFIX, kind: "cta" },
@@ -419,6 +418,32 @@ describe("liftRendererApprovalNote", () => {
     );
     expect(sent).not.toHaveProperty("approvalNote");
     expect(JSON.parse(sent.userResponse as string)).toMatchObject(typed);
+  });
+
+  it("a declared setup form on a `:list-picker` id is no list step: it keeps the three values in the response", () => {
+    // The declared kind decides before the end of the id does (cinatra#5445).
+    const id = "@example-org/intake-agent:list-picker";
+    noteFieldRendererBindingKinds([{ id, kind: "wayflow-setup-form" }]);
+    const typed = { offeringCompanyWebsite: "https://x.io", callToAction: "Book", senderName: "Ada" };
+    const carried = gateSubmit.carryGateAnswer({
+      reviewTaskId: "wayflow-task-1",
+      xRenderer: id,
+      schema: {
+        type: "object",
+        properties: {
+          offeringCompanyWebsite: { type: "string" },
+          callToAction: { type: "string" },
+          senderName: { type: "string" },
+        },
+      },
+      payload: { ...typed, approved: true },
+      now: NOW,
+    }) as Record<string, unknown>;
+    const sent = gateSubmit.applyRendererApprovalNote(id, carried, liftRendererApprovalNote(id, typed, NOW));
+    // red-first-expect: to not have property "approvalNote"
+    expect(sent).not.toHaveProperty("approvalNote");
+    expect(JSON.parse(sent.userResponse as string)).toMatchObject(typed);
+    expect(gateSubmit.isMidRunListStepGate(id, "wayflow-task-1")).toBe(false);
   });
 
   it(":scrape-schema-review lifts instructions/outputSchema/seedUrls with defaults", () => {

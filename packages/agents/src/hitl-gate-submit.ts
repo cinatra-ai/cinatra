@@ -415,9 +415,11 @@ export function withContextSelectorEnvelope(
  * buffer for the outer Continue) and lifts its picks into the approval note;
  * the same reading decides both, so they cannot disagree. On a setup gate the
  * list step stays on the setup road, where its answer is sent under the gate's
- * field name.
+ * field name. A step whose binding declares the setup form kind is no list
+ * step, however its id ends (cinatra#5445).
  */
 export function isMidRunListStepGate(xRenderer: string, reviewTaskId: string): boolean {
+  if (hasSetupFormBinding(xRenderer)) return false;
   return xRenderer.endsWith(":list-picker") && !isSetupGateTaskId(reviewTaskId);
 }
 
@@ -455,6 +457,10 @@ export function liftRendererApprovalNote(
   buffered: Record<string, unknown>,
   now: string = new Date().toISOString(),
 ): { approvalNote: string } | null {
+  // A step whose binding declares the setup form kind (cinatra#5445) has no
+  // lift: what was typed reaches the flow in the response (`carryGateAnswer`).
+  // The declared kind decides before any end of an id does.
+  if (hasSetupFormBinding(xRenderer)) return null;
   if (xRenderer.endsWith(":list-picker")) {
     // SEVERAL PICKS (cinatra#3562): a list step declared to take several picks
     // buffers `listIds` (and `listNames`, in the same order). The snapshot then
@@ -500,9 +506,6 @@ export function liftRendererApprovalNote(
       }),
     };
   }
-  // A step whose binding declares the setup form kind (cinatra#5445) has no
-  // lift: what was typed reaches the flow in the response (`carryGateAnswer`).
-  if (hasSetupFormBinding(xRenderer)) return null;
   // Gate 1: scrape-schema-review — snapshot the operator-edited
   // instructions + outputSchema + seedUrls exactly as approved.
   if (xRenderer.endsWith(":scrape-schema-review")) {
