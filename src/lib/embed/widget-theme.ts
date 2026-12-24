@@ -10,17 +10,37 @@
 // The format is strict on purpose, because a consumer reads it by machine:
 //
 //   - one comment line with the format version and the pack;
-//   - one `:root{...}` rule;
-//   - only the names of WIDGET_THEME_ROLES, each at most once;
+//   - one `:root{...}` rule with the light values;
+//   - format 2 only: one `@media (prefers-color-scheme: dark){:root{...}}`
+//     rule with the dark values;
+//   - in each rule, only the names of WIDGET_THEME_ROLES, each at most once;
 //   - each value an opaque sRGB colour, written `#rrggbb`.
+//
+// The two versions, byte for byte (the values are shortened here):
+//
+//   format 1   /* cinatra-widget-theme format=1 pack=neutral mode=light */\n
+//              :root{--cinatra-widget-surface:#ffffff;...}\n
+//
+//   format 2   /* cinatra-widget-theme format=2 pack=neutral mode=light,dark */\n
+//              :root{--cinatra-widget-surface:#ffffff;...}\n
+//              @media (prefers-color-scheme: dark){:root{--cinatra-widget-surface:#171717;...}}\n
+//
+// VERSION NEGOTIATION. A consumer asks for the version it reads with the
+// query parameter `format`. A request without it gets format 1, because the
+// plugins released before format 2 send no parameter and refuse any other
+// version. An instance released before format 2 ignores the parameter and
+// sends format 1, so a new consumer reads both.
 //
 // A translucent token (a border stated as an alpha) is composited over the
 // ground it lies on, so the consumer never needs colour maths. A role whose
 // token does not resolve to a colour this module can read is left out; the
 // consumer keeps its own fallback for that role.
 //
-// Light mode only: the frame starts in light on a host page. How the panel
-// takes dark is a separate decision; when it is made, the format version rises.
+// The dark values are the pack's dark block with the operator's shared and
+// dark overrides on top, as the instance composes its own dark mode. The host
+// uses them when the visitor prefers dark.
+
+import type { Mode } from "@cinatra-ai/sdk-ui/use-mode";
 
 import { compositeOver, parseCssColor, type Rgba } from "@/lib/color-contrast";
 import { toHex } from "@/lib/theme/oklch";
@@ -28,11 +48,28 @@ import { packOfOperatorTheme, type OperatorThemeSet } from "@/lib/theme/operator
 import { packValues, resolveTokenValue } from "@/lib/theme/theme-pack-values";
 
 /**
- * The version of the format. A consumer refuses a version it does not know.
- * A new role needs no new version: a consumer leaves out a name it does not
- * know. A change of the grammar, or of the meaning of a name, raises it.
+ * The newest version of the format. A consumer refuses a version it does not
+ * know. A new role needs no new version: a consumer leaves out a name it does
+ * not know. A change of the grammar, or of the meaning of a name, raises it.
+ * Format 2 added the dark rule.
  */
-export const WIDGET_THEME_FORMAT = 1;
+export const WIDGET_THEME_FORMAT = 2;
+
+/** The version a request gets when it names none: the plugins released before format 2. */
+export const WIDGET_THEME_DEFAULT_FORMAT = 1;
+
+export type WidgetThemeFormat = 1 | 2;
+
+/**
+ * The version to serve for the `format` query parameter of a request. No
+ * parameter, or a value that is not a whole number of 1 or more, gives the
+ * default. A version above the newest gives the newest: the consumer then
+ * reads the version in the body and keeps its fallback if it does not know it.
+ */
+export function negotiateWidgetThemeFormat(param: string | null | undefined): WidgetThemeFormat {
+  if (typeof param !== "string" || !/^[1-9][0-9]{0,2}$/.test(param)) return WIDGET_THEME_DEFAULT_FORMAT;
+  return Number(param) >= WIDGET_THEME_FORMAT ? WIDGET_THEME_FORMAT : WIDGET_THEME_DEFAULT_FORMAT;
+}
 
 /** The ground a role is composited over when its token is translucent. */
 type Ground = "page" | "surface";
@@ -58,6 +95,7 @@ export const WIDGET_THEME_ROLES: readonly Role[] = [
 ];
 
 const WHITE: Rgba = { r: 255, g: 255, b: 255, a: 1 };
+const BLACK: Rgba = { r: 0, g: 0, b: 0, a: 1 };
 
 function colourOf(values: Readonly<Record<string, string>>, token: string): Rgba | null {
   const resolved = resolveTokenValue(values, token);
@@ -69,20 +107,24 @@ function opaque(colour: Rgba, ground: Rgba): Rgba {
 }
 
 /**
- * The value of each role for the theme the instance runs, in the order of
- * WIDGET_THEME_ROLES. `set` is the stored operator theme, or `null` for the
- * default pack with no override.
+ * The value of each role for the theme the instance runs, in one mode, in the
+ * order of WIDGET_THEME_ROLES. `set` is the stored operator theme, or `null`
+ * for the default pack with no override.
  */
-export function widgetThemeValues(set: OperatorThemeSet | null | undefined): Array<[property: string, hex: string]> {
+export function widgetThemeValues(
+  set: OperatorThemeSet | null | undefined,
+  mode: Mode = "light",
+): Array<[property: string, hex: string]> {
   const pack = packOfOperatorTheme(set);
-  const packOnly = packValues(pack, "light");
-  const values = set ? { ...packOnly, ...set.overrides.shared, ...set.overrides.light } : packOnly;
+  const packOnly = packValues(pack, mode);
+  const values = set ? { ...packOnly, ...set.overrides.shared, ...set.overrides[mode] } : packOnly;
+  const base = mode === "dark" ? BLACK : WHITE;
 
   // A token the operator set to a notation this module cannot read falls back
   // to the value of the pack, so one unreadable override never drops a role.
   const read = (token: string): Rgba | null => colourOf(values, token) ?? colourOf(packOnly, token);
 
-  const page = opaque(read("--background") ?? WHITE, WHITE);
+  const page = opaque(read("--background") ?? base, base);
   const surface = opaque(read("--card") ?? page, page);
 
   const out: Array<[string, string]> = [];
@@ -94,9 +136,27 @@ export function widgetThemeValues(set: OperatorThemeSet | null | undefined): Arr
   return out;
 }
 
-/** The CSS text of the widget theme: one comment line and one rule. */
-export function renderWidgetThemeCss(set: OperatorThemeSet | null | undefined): string {
+function ruleOf(values: Array<[string, string]>): string {
+  return `:root{${values.map(([property, hex]) => `${property}:${hex}`).join(";")}}`;
+}
+
+/**
+ * The CSS text of the widget theme in one format version. Format 1 (the
+ * default) is one comment line and the light rule. Format 2 adds the dark
+ * rule in a `prefers-color-scheme` media query.
+ */
+export function renderWidgetThemeCss(
+  set: OperatorThemeSet | null | undefined,
+  format: WidgetThemeFormat = WIDGET_THEME_DEFAULT_FORMAT,
+): string {
   const pack = packOfOperatorTheme(set);
-  const declarations = widgetThemeValues(set).map(([property, hex]) => `${property}:${hex}`);
-  return `/* cinatra-widget-theme format=${WIDGET_THEME_FORMAT} pack=${pack} mode=light */\n:root{${declarations.join(";")}}\n`;
+  const light = ruleOf(widgetThemeValues(set, "light"));
+  if (format === 1) {
+    return `/* cinatra-widget-theme format=1 pack=${pack} mode=light */\n${light}\n`;
+  }
+  const dark = ruleOf(widgetThemeValues(set, "dark"));
+  return (
+    `/* cinatra-widget-theme format=2 pack=${pack} mode=light,dark */\n${light}\n` +
+    `@media (prefers-color-scheme: dark){${dark}}\n`
+  );
 }

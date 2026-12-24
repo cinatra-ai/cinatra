@@ -153,13 +153,26 @@ chrome around the frame (the launcher, the panel header, the frame border)
 takes them from the theme of the instance.
 
 - **Source:** `GET /embed/widget-theme.css`, written by
-  `src/lib/embed/widget-theme.ts`. The route is public and reads nothing from
-  the request, so each caller gets the same body.
+  `src/lib/embed/widget-theme.ts`. The route is public. It reads one query
+  parameter, `format`, and nothing else from the request, so each caller of
+  one URL gets the same body.
 - **Format (version 1):** one comment line
   `/* cinatra-widget-theme format=1 pack=<pack> mode=light */`, then one rule
   `:root{...}`. The rule holds only the custom properties of
   `WIDGET_THEME_ROLES` (`--cinatra-widget-*`), each one time, each an opaque
   `#rrggbb` colour. A translucent token is composited on the server.
+- **Format (version 2):** one comment line
+  `/* cinatra-widget-theme format=2 pack=<pack> mode=light,dark */`, the same
+  light rule, then one rule
+  `@media (prefers-color-scheme: dark){:root{...}}` with the dark values of
+  the same roles. The dark values are the dark block of the pack with the
+  shared and dark overrides of the operator on top.
+- **Version negotiation:** a consumer asks for the version it reads with
+  `?format=2`. A request without the parameter, or with a value the instance
+  does not know, gets format 1. The plugins released before format 2 send no
+  parameter, so they read the same body as before. An instance released
+  before format 2 ignores the parameter and sends format 1, so a new consumer
+  accepts both versions.
 - **A new role:** the application can add a `--cinatra-widget-*` name without
   a new format version. A consumer leaves out a name it does not know. A
   change of the grammar, or of the meaning of a name, raises the version, and
@@ -169,10 +182,13 @@ takes them from the theme of the instance.
   the widget stays. The CMS reads the file with a parser for this exact
   grammar, keeps the parsed values in its cache, and prints them into its own
   page. It never prints the text of the response.
-- **When the read fails:** the chrome shows CSS system colours. The widget
-  script and the fallback style sheet hold no colour literal.
-- **Mode:** light only. The frame starts in light on a host page. A change of
-  that rule raises the format version.
+- **When the read fails:** in light, the chrome shows CSS system colours.
+- **Mode:** the chrome follows the colour scheme that the browser reports to
+  the host page (`prefers-color-scheme`). In dark it uses the dark values of
+  format 2. When the instance sends format 1, or the read fails, the dark
+  chrome uses the stock dark values of the default neutral pack. These stock
+  values are the only colour literals of the widget script and the fallback
+  style sheet.
 
 This is not a return of the retired bundle routes: the route serves colours,
 never code, and the script is still never loaded from the instance.
