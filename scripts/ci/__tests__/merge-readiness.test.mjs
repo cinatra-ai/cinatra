@@ -1299,31 +1299,34 @@ describe("each workflow is read from its latest run at the head (cinatra#3673)",
 
 describe("the evaluator reads a pull request once and waits on the queue event (cinatra#3673, cinatra#6863)", () => {
   const SCRIPT = path.resolve(import.meta.dirname, "../merge-readiness.mjs");
-  // Stands in for fetch in the evaluator's own process: every read of the
-  // check runs starts the next poll of the fixture, and the runs listing
-  // answers from that same poll. Every sleep is recorded and ends at once; an
-  // evaluator that keeps sleeping is stopped with exit code 99.
+  // Stands in for fetch in the evaluator's own process: every sleep starts the
+  // next poll of the fixture, and every listing answers from the current poll.
+  // A sleep is recorded and ends at once; an evaluator that keeps sleeping is
+  // stopped with exit code 99.
   const FETCH_STANDIN = `
 import fs from "node:fs";
 const fixture = JSON.parse(fs.readFileSync(process.env.READINESS_FIXTURE, "utf8"));
-let poll = 0;
 let sleeps = 0;
+let checksRead = false;
 const realSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms) => {
   fs.appendFileSync(process.env.READINESS_SLEEPS, ms + "\\n");
   if (++sleeps > 20) process.exit(99);
+  checksRead = false;
   return realSetTimeout(fn, 0);
 };
-const current = () => fixture.polls[Math.min(Math.max(poll, 1), fixture.polls.length) - 1];
+const current = () => fixture.polls[Math.min(sleeps, fixture.polls.length - 1)];
 const reply = (status, body) =>
   ({ ok: status === 200, status, statusText: { 200: "OK", 403: "Forbidden" }[status] ?? "Not Found", json: async () => body });
 globalThis.fetch = async (url) => {
-  const { pathname, searchParams } = new URL(url);
+  const { pathname } = new URL(url);
   if (pathname.endsWith("/check-runs")) {
-    if (searchParams.get("page") === "1") poll += 1;
-    return reply(200, { total_count: current().checkRuns.length, check_runs: current().checkRuns });
+    checksRead = true;
+    if (current().checksStatus) return reply(current().checksStatus, { message: "refused" });
+    return reply(200, { total_count: current().checksTotal ?? current().checkRuns.length, check_runs: current().checkRuns });
   }
-  if (pathname.endsWith("/actions/runs")) return current().runsStatus ? reply(current().runsStatus, { message: "refused" }) : reply(200, current().runs);
+  if (pathname.endsWith("/actions/runs")) return current().runsStatus ? reply(current().runsStatus, { message: "refused" }) : reply(200, (checksRead && current().runsLater) || current().runs);
+  if (pathname.endsWith("/files") && current().filesStatus) return reply(current().filesStatus, { message: "refused" });
   if (pathname.endsWith("/files")) return reply(200, [fixture.file]);
   if (pathname.endsWith("/pulls/7")) return reply(200, fixture.pull);
   return reply(404, { message: "not in the fixture" });
@@ -1532,20 +1535,79 @@ esac
     expect(status).toBe(0);
   });
 
-  it("refuses, non-zero and with the reason, when the runs listing cannot be read", () => {
-    const green = {
-      checkRuns: [checkRun(1002, 1000, 100, "Create GitHub Release"), checkRun(1001, 1000, 100, "build"), ...otherChecks()],
-    };
+  // Two listings are never one moment: `runsLater` is what the workflow runs
+  // read as once the same poll's check runs have been read.
+  const unregistered = () => ({ checkRuns: [], runs: listing([SELF_RUN]) });
+  const later = (p, next) => ({ ...p, runsLater: next.runs });
+
+  // red-first-expect: judged on two listings of different moments
+  it("on a pull request: a workflow that registers and ends during the second read is not a missing check", () => {
+    // The gates run registers during the wait; it creates its last check and
+    // ends after the check runs were listed and before the runs are listed.
+    const second = later(poll([release(), ...otherChecks()], "in_progress"), allGreen());
+    const { status, stdout, stderr, sleeps } = runEvaluator([unregistered(), second]);
+    expect(status, "judged on two listings of different moments").toBe(EXIT_PENDING);
+    expect(sleeps).toEqual([60_000]);
+    expect(stdout).toContain("merge-readiness: PENDING");
+    expect(stderr).toContain("not judged yet: missing: no check run named 'build'");
+    expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+  });
+
+  // red-first-expect: judged on two listings of different moments
+  it("on a pull request: a check is missing only when two reads agree", () => {
+    // Every run has ended in both reads, but the second read found a new run.
+    const { status, stderr } = runEvaluator([unregistered(), poll([release(), ...otherChecks()])]);
+    expect(status, "judged on two listings of different moments").toBe(EXIT_PENDING);
+    expect(stderr).toContain("not judged yet: missing: no check run named 'build'");
+    expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+  });
+
+  // red-first-expect: judged on two listings of different moments
+  it("on a pull request: a failed check whose run is started again during the read is not judged", () => {
+    const failed = poll([checkRun(1001, 1000, 100, "build", "completed", "failure"), release(), ...otherChecks()], "completed", "failure");
+    const { status, stderr } = runEvaluator([later(failed, buildRunning())]);
+    expect(status, "judged on two listings of different moments").toBe(EXIT_PENDING);
+    expect(stderr).toContain("not judged yet: failed: 'build'");
+    expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+  });
+
+  it("on a pull request: a green head stays green while another run at the head moves on", () => {
+    const { status, sleeps } = runEvaluator([
+      later(allGreen(), { runs: listing([...allGreen().runs.workflow_runs, workflowRun(700, 7000, ".github/workflows/other.yml")]) }),
+    ]);
+    expect(sleeps).toEqual([]);
+    expect(status).toBe(0);
+  });
+
+  const unreadable = () => {
+    const green = allGreen();
     const page = `/repos/octo-org/octo-repo/actions/runs?head_sha=${HEAD}&per_page=100&page=1`;
-    for (const [poll, reason] of [
-      [{ ...green, runs: { message: "Server Error" } }, "a page carries no 'workflow_runs' array"],
-      [{ ...green, runsStatus: 403 }, `GET ${page} -> 403 Forbidden`],
-    ]) {
-      const { status, stdout, stderr } = runEvaluator([poll]);
-      expect(stderr).toContain(`cannot read the workflow runs of ${HEAD} (${reason}) — refusing`);
-      expect(stderr).toContain("::error::");
+    return [
+      [{ ...green, runs: { message: "Server Error" } }, `cannot read the workflow runs of ${HEAD} (a page carries no 'workflow_runs' array)`],
+      [{ ...green, runsStatus: 403 }, `cannot read the workflow runs of ${HEAD} (GET ${page} -> 403 Forbidden)`],
+      [{ ...green, checksStatus: 403 }, "/check-runs?per_page=100&page=1 -> 403 Forbidden"],
+      [{ ...green, checksTotal: 9 }, `the check runs listing of ${HEAD} holds 4 of 9 check runs`],
+      [{ ...green, filesStatus: 403 }, "/pulls/7/files?per_page=100&page=1 -> 403 Forbidden"],
+    ];
+  };
+
+  // red-first-expect: a read that was not completed gave a verdict
+  it("on a pull request: a failed or partial read is pending, with its reason, and judges nothing", () => {
+    for (const [p, reason] of unreadable()) {
+      const { status, stdout, stderr } = runEvaluator([p]);
+      expect(status, "a read that was not completed gave a verdict").toBe(EXIT_PENDING);
+      expect(stderr).toContain(reason);
+      expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
       expect(stdout).not.toContain("merge-readiness: PASS");
-      expect(status).toBe(1);
     }
+  });
+
+  it("on the queue event: refuses, non-zero and with the reason, when the runs listing cannot be read", () => {
+    const { status, stdout, stderr } = runEvaluator([{ ...allGreen(), runsStatus: 403 }], "merge_group");
+    expect(stderr).toContain(`cannot read the workflow runs of ${GROUP} (`);
+    expect(stderr).toContain("refusing");
+    expect(stderr).not.toContain("re-run this job");
+    expect(stdout).not.toContain("merge-readiness: PASS");
+    expect(status).toBe(1);
   });
 });
