@@ -2581,7 +2581,9 @@ The rules the helper holds for every gate:
   display gates and `file-size-ratchet` read it through
   `readFileAtComparisonBase`: a path is made repository relative, the file
   counts as absent only when the commit's tree does not list it, and every
-  other failure fails closed.
+  other failure fails closed. Stated limit: the containment check resolves the
+  parent directory only, so a deliberately substituted final symlink can point
+  outside the repository and pass it.
 - **A route-graph ceiling rises with its record** (cinatra#3848): a raise
   passes in the pull request that carries an `absorbs` record matching it
   exactly (`from` the base's ceiling, `to` the committed one), and the gate

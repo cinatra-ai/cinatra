@@ -376,6 +376,12 @@ export function mergeBaseWith(repoRoot, ref) {
 }
 
 /**
+ * The largest floor read from a commit: the one limit of the reader, the byte
+ * comparison and `readFileAtBase`, far above any floor; a larger one fails closed.
+ */
+const BASE_FILE_MAX_BUFFER = 512 * 1024 * 1024;
+
+/**
  * True when the checkout's file at `path` is byte-identical to the file at
  * `commit`; false when either is missing or they differ.
  */
@@ -390,16 +396,13 @@ export function sameBytesAtCommit(repoRoot, commit, path) {
     const atCommit = execFileSync("git", ["show", `${commit}:${path}`], {
       cwd: repoRoot,
       stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
+      maxBuffer: BASE_FILE_MAX_BUFFER,
     });
     return Buffer.compare(head, atCommit) === 0;
   } catch {
     return false;
   }
 }
-
-/** The largest base file read: far above any floor; a larger one fails closed. */
-const BASE_FILE_MAX_BUFFER = 512 * 1024 * 1024;
 
 /**
  * `path` (absolute, or relative to `repoRoot`) as git names it: relative to the
@@ -500,7 +503,7 @@ export function readFileAtBase(repoRoot, ref, path) {
       cwd: repoRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
+      maxBuffer: BASE_FILE_MAX_BUFFER,
     });
     return { ok: true, text };
   } catch {

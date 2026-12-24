@@ -23,7 +23,7 @@ import * as hostPeerGate from "../host-peer-value-import-ban.mjs";
 import * as skillGate from "../skill-canonicality-gate.mjs";
 import * as cyclesGate from "../workspace-dep-cycles.mjs";
 import * as phantomGate from "../workspace-phantom-deps.mjs";
-import { FETCHED_REF_PREFIX, compareFloorWithBase, raisedCounts } from "../lib/floor-base-guard.mjs";
+import { FETCHED_REF_PREFIX, compareFloorWithBase, raisedCounts, readFileAtBase, sameBytesAtCommit } from "../lib/floor-base-guard.mjs";
 import { PULL_REQUEST_RUN, fixtureGit, withGitSpy } from "./floor-base-fixture.mjs";
 
 const FLOOR = "scripts/audit/demo.floor.json";
@@ -222,12 +222,22 @@ describe("the border gates with their own base comparison, on a base that moved"
     ...Object.fromEntries(hostGate.SECTIONS.map((s) => [s, {}])),
     displays: Object.fromEntries(keys.map((k) => [k, { owner: "x", removedBy: "x" }])),
   });
+  /** `check` answers `{ grown, problem }`, so a passing case sees a refusal that leaves the list empty. */
+  const adapt = (run) => ({
+    check: (root, ref, doc) => {
+      const { grown, problem = null } = run(root, ref, doc);
+      return { grown, problem };
+    },
+    grown: (root, ref, doc) => run(root, ref, doc).grown,
+  });
+  /** The only passing verdict: nothing grew and nothing was refused. */
+  const HELD = { grown: [], problem: null };
   const GATES = [
     {
       name: "application-border-gate",
       path: "scripts/audit/application-border-gate.baseline.json",
       floor: (n) => ({ ceilings: n === 0 ? {} : { "src/lib/widget.ts": entry(n) }, setup: {} }),
-      grown: (root, ref, doc) => applicationGate.checkBaseFloor(root, ref, doc).grown,
+      ...adapt((root, ref, doc) => applicationGate.checkBaseFloor(root, ref, doc)),
     },
     {
       name: "connector-artifact-road-gate",
@@ -236,16 +246,16 @@ describe("the border gates with their own base comparison, on a base that moved"
         roads: Object.fromEntries(Array.from({ length: n }, (_, i) => [`@example-org/cap-${i} :: src/lib/widget.ts`, { count: 1, removedBy: "x" }])),
         capabilities: {},
       }),
-      grown: (root, ref, doc) => connectorGate.checkBaseFloor(root, ref, doc).grown,
+      ...adapt((root, ref, doc) => connectorGate.checkBaseFloor(root, ref, doc)),
     },
     {
       name: "host-display-floor-gate",
       path: hostGate.BASELINE_REL,
       floor: (n) => hostFloor(Array.from({ length: n }, (_, i) => `${HOST_KEY}${i}`)),
-      grown: (root, ref, doc) => {
+      ...adapt((root, ref, doc) => {
         const r = hostGate.checkBaseGuard(root, ref, doc);
-        return r.ok ? [] : [r.reason];
-      },
+        return r.ok ? { grown: [] } : { grown: [r.reason], problem: r.reason };
+      }),
     },
   ];
   const list = (n, of) => Array.from({ length: n }, (_, i) => of(i));
@@ -256,7 +266,7 @@ describe("the border gates with their own base comparison, on a base that moved"
     name,
     path: `scripts/audit/${name}.baseline.json`,
     floor,
-    grown: (root, ref, doc) => gate.checkBaseFloor(root, ref, committed(doc)).grown,
+    ...adapt((root, ref, doc) => gate.checkBaseFloor(root, ref, committed(doc))),
     refusal: (root, ref, doc) => gate.checkBaseFloor(root, ref, committed(doc)).problem,
   });
   const RATCHET_GATES = [
@@ -272,7 +282,7 @@ describe("the border gates with their own base comparison, on a base that moved"
       name: "artifact-review-floor-gate",
       path: "scripts/audit/artifact-review-floor.baseline.json",
       floor: (n) => ({ floorTypes: list(n, (i) => ({ type: `@example-org/widget-artifact:widget-${i}`, package: "@example-org/widget-artifact" })) }),
-      grown: (root, ref, doc) => reviewFloorGate.checkBaseFloor(root, ref, doc).grown,
+      ...adapt((root, ref, doc) => reviewFloorGate.checkBaseFloor(root, ref, doc)),
       refusal: (root, ref, doc) => {
         try {
           reviewFloorGate.checkBaseFloor(root, ref, doc);
@@ -335,12 +345,12 @@ describe("the border gates with their own base comparison, on a base that moved"
   describe.each(GATES)("$name", (gate) => {
     it.each([false, true])("a change that does not touch the floor PASSES after main shrank it (merge checkout: %s)", (merge) => {
       const root = repo(gate, { point: 2, main: 1, merge });
-      expect(gate.grown(root, "origin/main", gate.floor(2))).toEqual([]);
+      expect(gate.check(root, "origin/main", gate.floor(2))).toEqual(HELD);
     });
 
     it("a change that does not touch the floor PASSES after main removed the entry", () => {
       const root = repo(gate, { point: 2, main: 0 });
-      expect(gate.grown(root, "origin/main", gate.floor(2))).toEqual([]);
+      expect(gate.check(root, "origin/main", gate.floor(2))).toEqual(HELD);
     });
 
     it("a change whose own commit raises the floor FAILS, on a current branch and behind a shrunk main", () => {
@@ -375,14 +385,14 @@ describe("the border gates with their own base comparison, on a base that moved"
     const root = repo(gate, { point: 1 });
     expect(gate.refusal(root, "origin/example-org-absent", gate.floor(1))).toMatch(/did not resolve|does not resolve/);
     expect(gate.refusal(root, "--output=x", gate.floor(1))).toMatch(/flag-like|does not resolve/);
-    expect(gate.refusal(root, "origin/main", gate.floor(1))).toBeFalsy();
+    expect(gate.check(root, "origin/main", gate.floor(1))).toEqual(HELD);
   });
 
   it("phantom deps: third-party growth fails; a third-party entry main removed is not the change's", () => {
     const gate = GATES.find((g) => g.name === "workspace-phantom-deps");
     const third = (deps) => ({ phantomDeps: {}, thirdPartyPhantomDeps: { "@example-org/widget": deps } });
     const moved = repo({ ...gate, floor: (n) => third(["one", "two"].slice(0, n)) }, { point: 2, main: 1 });
-    expect(phantomGate.checkBaseFloor(moved, "origin/main", third(["one", "two"])).grown).toEqual([]);
+    expect(gate.check(moved, "origin/main", third(["one", "two"]))).toEqual(HELD);
     expect(phantomGate.checkBaseFloor(moved, "origin/main", third(["one", "two", "three"])).grown).not.toEqual([]);
   });
 
@@ -401,6 +411,15 @@ describe("the border gates with their own base comparison, on a base that moved"
     expect(gate.grown(root, "origin/main", big.floor(2)).length).toBeGreaterThan(0);
   });
 
+  it("a floor above 64 MiB is byte-compared and read with the same limit: untouched behind a shrunk main PASSES", () => {
+    const gate = GATES.find((g) => g.name === "workspace-dep-cycles");
+    const big = { ...gate, floor: (n) => ({ ...gate.floor(n), pad: "x".repeat(65 * 1024 * 1024) }) };
+    const root = repo(big, { point: 2, main: 1 });
+    expect(sameBytesAtCommit(root, "HEAD", gate.path)).toBe(true);
+    expect(readFileAtBase(root, "origin/main", gate.path).ok).toBe(true);
+    expect(gate.check(root, "origin/main", gate.floor(2))).toEqual(HELD);
+  }, 120_000);
+
   it.each(GATES)("$name: a floor file the base does not hold imposes nothing", (gate) => {
     const root = mkdtempSync(join(tmpdir(), "border-floor-absent-"));
     tops.push(root);
@@ -408,7 +427,7 @@ describe("the border gates with their own base comparison, on a base that moved"
     commit(root, { [OTHER]: "0\n" }, "branch point");
     fixtureGit(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
     commit(root, { [gate.path]: gate.floor(2) }, "the change adds the floor");
-    expect(gate.grown(root, "origin/main", gate.floor(2))).toEqual([]);
+    expect(gate.check(root, "origin/main", gate.floor(2))).toEqual(HELD);
   });
 
   it.each(GATES)("$name: a base file git cannot read fails closed", (gate) => {
@@ -434,7 +453,7 @@ describe("the border gates with their own base comparison, on a base that moved"
     });
     const own = { ...gate, floor: unresolved };
     expect(gate.grown(repo(own, { point: 1, head: 2 }), "origin/main", unresolved(2))).toHaveLength(1);
-    expect(gate.grown(repo(own, { point: 2, main: 1 }), "origin/main", unresolved(2))).toEqual([]);
+    expect(gate.check(repo(own, { point: 2, main: 1 }), "origin/main", unresolved(2))).toEqual(HELD);
   });
 
   it("host display: a step kind main dropped is not the change's; a kind the change adds is", () => {
