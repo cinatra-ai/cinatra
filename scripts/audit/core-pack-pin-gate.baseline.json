@@ -95,9 +95,6 @@
     "packages/agents/src/__tests__/agentic-run-panel.sibling-continue-working-slot-4375.test.tsx": {
       "@cinatra-ai/blog-draft-writer-agent": 1
     },
-    "packages/agents/src/__tests__/apollo-prospecting-agent-validates.test.ts": {
-      "@cinatra-ai/apollo-prospecting-agent": 2
-    },
     "packages/agents/src/__tests__/approve-resume-envelope.test.ts": {
       "@cinatra-ai/email-outreach-agent": 2
     },
@@ -177,12 +174,6 @@
     },
     "packages/agents/src/__tests__/chat-origin-recommendation-hold.test.ts": {
       "@cinatra-ai/blog-draft-writer-agent": 1
-    },
-    "packages/agents/src/__tests__/company-discovery-agent-validates.test.ts": {
-      "@cinatra-ai/company-discovery-agent": 2
-    },
-    "packages/agents/src/__tests__/contact-discovery-agent-validates.test.ts": {
-      "@cinatra-ai/contact-discovery-agent": 2
     },
     "packages/agents/src/__tests__/context-repair-inheritance-3080.integration.test.ts": {
       "@cinatra-ai/brand-voice-artifact": 1,
@@ -408,17 +399,8 @@
     "packages/agents/src/__tests__/lifecycle-review-orchestration.integration.test.ts": {
       "@cinatra-ai/json-artifact": 1
     },
-    "packages/agents/src/__tests__/list-curator-agent-validates.test.ts": {
-      "@cinatra-ai/list-curator-agent": 4
-    },
     "packages/agents/src/__tests__/marked-review-next-leg-of-one-pause-3035.test.tsx": {
       "@cinatra-ai/blog-pipeline-agent": 1
-    },
-    "packages/agents/src/__tests__/media-feed-lister-agent-validates.test.ts": {
-      "@cinatra-ai/media-feed-lister-agent": 2
-    },
-    "packages/agents/src/__tests__/media-transcript-agent-validates.test.ts": {
-      "@cinatra-ai/media-transcript-agent": 2
     },
     "packages/agents/src/__tests__/new-run-install-gate-creates-nothing-3961.test.ts": {
       "@cinatra-ai/apollo-connector": 7
@@ -814,12 +796,6 @@
     },
     "packages/agents/src/__tests__/wayflow-reentrant-gate-resolution.test.ts": {
       "@cinatra-ai/email-test-delivery-agent": 2
-    },
-    "packages/agents/src/__tests__/web-research-agent-validates.test.ts": {
-      "@cinatra-ai/web-research-agent": 2
-    },
-    "packages/agents/src/__tests__/web-scrape-agent-validates.test.ts": {
-      "@cinatra-ai/web-scrape-agent": 2
     },
     "packages/agents/src/mcp/__tests__/discovery.test.ts": {
       "@cinatra-ai/email-outreach-agent": 1
