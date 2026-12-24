@@ -294,14 +294,23 @@ export async function resolveAssignedSkillTier(
     return degraded("agent-unresolved", null, deps);
   }
   if (!resolution.ok) {
-    // An UNKNOWN reference is the overwhelmingly common case (an agent with no
-    // assignments never had a row either), so it is not worth a warning; an
-    // AMBIGUOUS one is a real configuration hazard and is surfaced.
+    // Both are configuration hazards a person cannot see from the outside: what
+    // they assigned to the agent reaches none of its steps (cinatra#6799). An
+    // installed agent WITHOUT assignments resolves, so it never lands here; an
+    // EMPTY reference names nothing to look for and stays silent. UNKNOWN is
+    // logged where the caller read the installed agents, which every model step
+    // does; the chat assistant hands over none and asks by its skill namespace
+    // on every turn.
     if (resolution.reason === "ambiguous") {
       console.warn(
         "[agent-assigned-skills] agent reference is AMBIGUOUS — refusing to guess, no assigned skills delivered. agent / matches:",
         forLog(rawId),
         (resolution.matches ?? []).map(forLog),
+      );
+    } else if (resolution.reason === "unknown" && population) {
+      console.warn(
+        "[agent-assigned-skills] agent reference resolves to NO installed agent — no assigned skills delivered. agent:",
+        forLog(rawId),
       );
     }
     return degraded("agent-unresolved", null, deps);
