@@ -1364,7 +1364,7 @@ esac
     return { PATH: `${bin}:/usr/bin:/bin` };
   }
 
-  function runEvaluator(polls, eventName = "pull_request") {
+  function runEvaluator(polls, eventName = "pull_request", overrides = {}) {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "readiness-cli-")));
     const queued = eventName === "merge_group";
     try {
@@ -1375,7 +1375,7 @@ esac
         : { pull_request: { number: 7, base: { ref: "main" } } }));
       const { state } = queueTransport();
       const file = { filename: "src/app/page.tsx", status: "modified", sha: HEAD, additions: 1, deletions: 0, changes: 1 };
-      fs.writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ polls, pull: state.pull, file }));
+      fs.writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ polls, pull: state.pull, file, ...overrides }));
       fs.writeFileSync(path.join(dir, "sleeps"), "");
       fs.writeFileSync(path.join(dir, "fetch-standin.mjs"), FETCH_STANDIN);
       const run = spawnSync(process.execPath, ["--import", pathToFileURL(path.join(dir, "fetch-standin.mjs")).href, SCRIPT], {
@@ -1571,12 +1571,55 @@ esac
     expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
   });
 
-  it("on a pull request: a green head stays green while another run at the head moves on", () => {
-    const { status, sleeps } = runEvaluator([
-      later(allGreen(), { runs: listing([...allGreen().runs.workflow_runs, workflowRun(700, 7000, ".github/workflows/other.yml")]) }),
-    ]);
-    expect(sleeps).toEqual([]);
-    expect(status).toBe(0);
+  // red-first-expect: green on a read that was not final
+  it("on a pull request: green checks are not judged when a workflow run changes or starts again", () => {
+    // A re-run keeps its run id and check suite; only its attempt moves on.
+    const attempt = (n, status) => ({
+      ...allGreen(),
+      runs: listing(allGreen().runs.workflow_runs.map((r) =>
+        r.id === 100 ? { ...r, run_attempt: n, status, conclusion: status === "completed" ? "success" : null } : { ...r, run_attempt: 1 })),
+    });
+    const another = { runs: listing([...allGreen().runs.workflow_runs, workflowRun(700, 7000, ".github/workflows/other.yml")]) };
+    for (const p of [
+      later(attempt(1, "completed"), attempt(2, "in_progress")),
+      later(attempt(1, "completed"), attempt(2, "completed")),
+      attempt(2, "queued"), // started again before the read, its new check run not created yet
+      later(allGreen(), another),
+    ]) {
+      const { status, stdout, stderr, sleeps } = runEvaluator([p]);
+      expect(status, "green on a read that was not final").toBe(EXIT_PENDING);
+      expect(sleeps).toEqual([]);
+      expect(stdout).toContain("merge-readiness: PENDING");
+      expect(stderr).toContain("not judged yet: every expected check reads green, but a workflow run changed or started again during the read");
+      expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+    }
+    // The finished second attempt is final.
+    expect(runEvaluator([attempt(2, "completed")]).status).toBe(0);
+  });
+
+  // red-first-expect: the old name of a renamed file was dropped
+  it("on a pull request: a file renamed out of a check's paths still makes the check count", () => {
+    const { checkRuns, runs } = allGreen();
+    const failed = { checkRuns: checkRuns.map((c) => (c.name === "design-visual-verify" ? { ...c, conclusion: "failure" } : c)), runs };
+    const file = { filename: "docs/page.tsx", previous_filename: "src/app/page.tsx", status: "renamed", sha: HEAD, additions: 0, deletions: 0, changes: 0 };
+    const { status, stderr } = runEvaluator([failed], "pull_request", { file });
+    expect(status, "the old name of a renamed file was dropped").toBe(1);
+    expect(stderr).toContain("::error::merge-readiness: failed: 'design-visual-verify'");
+  });
+
+  // red-first-expect: green on changed files that were not proven
+  it("on a pull request: changed files that are partial, or of another head or base, are pending", () => {
+    const { pull } = queueTransport().state;
+    for (const [changed, reason] of [
+      [{ changed_files: 2 }, "the changed files listing holds 1 of 2 files"],
+      [{ head: { ...pull.head, sha: GROUP } }, `pull request 7 no longer has the head ${HEAD} and the base 'main'`],
+      [{ base: { ...pull.base, ref: "other" } }, `pull request 7 no longer has the head ${HEAD} and the base 'main'`],
+    ]) {
+      const { status, stderr } = runEvaluator([allGreen()], "pull_request", { pull: { ...pull, ...changed } });
+      expect(status, "green on changed files that were not proven").toBe(EXIT_PENDING);
+      expect(stderr).toContain(reason);
+      expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+    }
   });
 
   const unreadable = () => {

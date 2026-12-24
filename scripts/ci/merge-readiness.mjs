@@ -992,7 +992,11 @@ const checksState = (checks) =>
  *   otherwise — only when every workflow run at the head except this job's own
  *   had ended in both, and a second complete read after REGISTRATION_WAIT_MS
  *   finds the same runs and the same check runs.
- * Anything else is in doubt, and the caller answers PENDING.
+ * Anything else is in doubt, and the caller answers PENDING. A green answer
+ * needs the same proof: the two runs listings are equal, and no workflow that
+ * carries an applicable context is in an unfinished later attempt, because a
+ * re-run keeps its run id and check suite and a check run of the attempt
+ * before would still be read as current.
  */
 export async function readPullRequestOnce({ inventory, changedPaths, baseRef = null, listChecks, listRuns, sleep }) {
   const read = async () => {
@@ -1000,7 +1004,9 @@ export async function readPullRequestOnce({ inventory, changedPaths, baseRef = n
     const listed = await listChecks();
     const runs = await listRuns();
     const checks = resolveLatestRuns(listed, runs);
-    const stable = runsState(before) === runsState(runs);
+    const applicable = new Set(applicableTo({ inventory, changedPaths, baseRef }).map((e) => e.workflow));
+    const restarted = runs.some((r) => applicable.has(r.path) && r.run_attempt > 1 && r.status !== "completed");
+    const stable = runsState(before) === runsState(runs) && !restarted;
     return {
       checks,
       stable,
@@ -1030,7 +1036,10 @@ export function withoutVerdict(result) {
     ok: false,
     verdict: "PENDING",
     failures: [],
-    pending: [...result.pending, ...result.failures.map((f) => `not judged yet: ${f}`)],
+    pending:
+      result.verdict === "PASS"
+        ? ["not judged yet: every expected check reads green, but a workflow run changed or started again during the read"]
+        : [...result.pending, ...result.failures.map((f) => `not judged yet: ${f}`)],
   };
 }
 
@@ -1160,14 +1169,29 @@ async function listWorkflowRuns(token, repo, sha) {
   return readWorkflowRuns({ total_count: total, workflow_runs: runs }, sha);
 }
 
-async function listChangedPaths(token, repo, prNumber) {
-  const out = [];
+/**
+ * The paths the pull request changes, both names of a renamed file included.
+ * With `whole` ({ headSha, baseRef }), the listing is refused unless the pull
+ * request, read after it, still has that head and base and counts as many
+ * changed files (cinatra#6863).
+ */
+async function listChangedPaths(token, repo, prNumber, whole = null) {
+  const files = [];
   for (let page = 1; page <= 30; page++) {
     const body = await api(token, `/repos/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`);
-    for (const f of body) out.push(f.filename);
+    files.push(...body);
     if (body.length < 100) break;
   }
-  return out;
+  if (whole !== null) {
+    const pr = await api(token, `/repos/${repo}/pulls/${prNumber}`);
+    if (pr.head?.sha !== whole.headSha || pr.base?.ref !== whole.baseRef) {
+      throw new Error(`pull request ${prNumber} no longer has the head ${whole.headSha} and the base '${whole.baseRef}'`);
+    }
+    if (pr.changed_files !== files.length) {
+      throw new Error(`the changed files listing holds ${files.length} of ${pr.changed_files} files`);
+    }
+  }
+  return [...new Set(files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean)))].sort();
 }
 
 async function main() {
@@ -1197,7 +1221,7 @@ async function main() {
     get: endpoint => api(token, endpoint), engine: createQueueEngineReader(repoRoot, token) } : null;
   const before = queueArgs ? await readQueueEvidence(queueArgs) : null;
   const readOnce = eventName === "pull_request";
-  const listPaths = () => listChangedPaths(token, repo, prNumber);
+  const listPaths = () => listChangedPaths(token, repo, prNumber, readOnce ? { headSha: lookupSha, baseRef } : null);
   const changedPaths = before ? before.changedPaths : prNumber ? await (readOnce ? proven(listPaths) : listPaths()) : null;
 
   const budgetMinutes = waitBudgetMinutes({ inventory, changedPaths, baseRef });
@@ -1237,7 +1261,7 @@ async function main() {
 
   const waitedMinutes = Math.max(1, Math.round((Date.now() - startedAt) / 60_000));
   const evaluated = evaluateReadiness({ inventory, checks, changedPaths, eventName, queue, waitedMinutes, baseRef });
-  const result = evaluated.verdict === "FAIL" && !provesRed ? withoutVerdict(evaluated) : evaluated;
+  const result = evaluated.verdict !== "PENDING" && !provesRed ? withoutVerdict(evaluated) : evaluated;
   const summary = renderSummary({ candidateSha: recordedSha, lookupSha, eventName, result });
   console.log(summary);
   // The log names the run each context was read from (cinatra#3673).
