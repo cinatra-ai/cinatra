@@ -123,7 +123,9 @@
  * the offending extension repos and drop out of the baseline when the pins are
  * bumped through the normal pin flow. `EXTENSION_PRODUCES_DEPS_BASE` (wired from
  * the CI base ref) additionally blocks the regenerate-to-pass bypass: the
- * committed baseline may only ever SHRINK relative to the base branch.
+ * committed baseline may only ever SHRINK relative to the base branch. A
+ * baseline file the change does not touch is compared with the merge base when
+ * the base moved (lib/floor-base-guard.mjs, cinatra#5743).
  *
  * TOOL-OWNER RULE (cinatra#4874). A pack that DECLARES a use of a host tool
  * (an MCP primitive) registered by ANOTHER pack must declare that pack in its
@@ -162,7 +164,7 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, relative, sep } from "node:path";
-import { compareFloorWithBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
+import { compareFloorWithBase, floorComparisonBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 
 const REPO_ROOT = process.cwd();
 const EXTENSIONS_ROOT = join(REPO_ROOT, "extensions");
@@ -476,6 +478,52 @@ export function classGrowth(baseBaseline, committedBaseline, key) {
     return { grew: [], bootstrap: committedMap ? countPairs(committedMap) : null };
   }
   return { grew: growthOfMaps(baseBaseline?.[key], committedMap), bootstrap: null };
+}
+
+/**
+ * The committed produced-artifact classes against the base reference `baseRef`
+ * (the tool classes use `compareFloorWithBase`). A baseline file this change
+ * does not touch is compared with the merge base when the base moved
+ * (floorComparisonBase, cinatra#5743). Returns
+ * `{ ref, grown, absent, bootstraps, problem }`: `problem` says why the base
+ * cannot be used (flag-like, unresolvable), and the gate fails closed; `absent`
+ * is true when the base holds no baseline (the introducing change).
+ */
+export function checkBaseFloor(repoRoot, baseRef, committed) {
+  const refused = (problem) => ({ ref: baseRef, grown: [], absent: false, bootstraps: [], problem });
+  if (baseRef.startsWith("-")) return refused(`EXTENSION_PRODUCES_DEPS_BASE="${baseRef}" is flag-like.`);
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], {
+      cwd: repoRoot,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+  } catch {
+    return refused(
+      `EXTENSION_PRODUCES_DEPS_BASE="${baseRef}" did not resolve (shallow ` +
+        `checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`,
+    );
+  }
+  const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
+  let baseText = null;
+  try {
+    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    baseText = null; // ref resolves but the file is absent → this PR introduces the gate
+  }
+  if (baseText === null) return { ref, grown: [], absent: true, bootstraps: [], problem: null };
+  const baseJson = JSON.parse(baseText);
+  const grown = [];
+  const bootstraps = [];
+  for (const cls of FINDING_CLASSES) {
+    const res = classGrowth(baseJson, committed, cls);
+    if (res.bootstrap !== null) bootstraps.push({ cls, count: res.bootstrap });
+    for (const pair of res.grew) grown.push(`[${cls}] ${pair}`);
+  }
+  return { ref, grown, absent: false, bootstraps, problem: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -1047,62 +1095,29 @@ async function main() {
   // no-new-rot gates; fail-closed if the ref cannot be resolved.
   const baseRef = process.env.EXTENSION_PRODUCES_DEPS_BASE;
   if (baseRef) {
-    if (baseRef.startsWith("-")) {
-      console.error(`[extension-produces-deps] FAIL — EXTENSION_PRODUCES_DEPS_BASE="${baseRef}" is flag-like.`);
+    const guard = checkBaseFloor(REPO_ROOT, baseRef, baseline);
+    if (guard.problem) {
+      console.error(`[extension-produces-deps] FAIL — ${guard.problem}`);
       process.exit(1);
     }
-    let refResolves = false;
-    try {
-      execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], {
-        cwd: REPO_ROOT,
-        stdio: ["ignore", "ignore", "ignore"],
-      });
-      refResolves = true;
-    } catch {
-      refResolves = false;
-    }
-    if (!refResolves) {
-      console.error(
-        `[extension-produces-deps] FAIL — EXTENSION_PRODUCES_DEPS_BASE="${baseRef}" did not resolve (shallow ` +
-          `checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`,
-      );
-      process.exit(1);
-    }
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:${BASELINE_REL}`], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-    } catch {
-      baseText = null; // ref resolves but the file is absent → this PR introduces the gate
-    }
-    if (baseText === null) {
+    if (guard.absent) {
       baselineAbsentOnBase = true;
       console.log(
         `[extension-produces-deps] gate bootstrap: ${FINDING_CLASSES.reduce((n, c) => n + countPairs(baseline[c]), 0)} ` +
-          `grandfathered entries (no baseline at ${baseRef} — the introducing PR's one-time write is exempt from ` +
+          `grandfathered entries (no baseline at ${guard.ref} — the introducing PR's one-time write is exempt from ` +
           `the growth guard; every later addition fails).`,
       );
-    } else {
-      const baseJson = JSON.parse(baseText);
-      const grew = [];
-      for (const cls of FINDING_CLASSES) {
-        const res = classGrowth(baseJson, baseline, cls);
-        if (res.bootstrap !== null) {
-          console.log(
-            `[extension-produces-deps] ${cls} class bootstrap: ${res.bootstrap} grandfathered entries (class absent ` +
-              `from ${baseRef}; the one-time introducing write is exempt from the growth guard).`,
-          );
-        }
-        for (const pair of res.grew) grew.push(`[${cls}] ${pair}`);
-      }
-      if (grew.length) {
-        console.error(`[extension-produces-deps] FAIL — committed baseline GREW vs ${baseRef} (regenerate-to-pass bypass):`);
-        for (const g of grew) console.error(`  + ${g}`);
-        process.exit(1);
-      }
+    }
+    for (const { cls, count } of guard.bootstraps) {
+      console.log(
+        `[extension-produces-deps] ${cls} class bootstrap: ${count} grandfathered entries (class absent ` +
+          `from ${guard.ref}; the one-time introducing write is exempt from the growth guard).`,
+      );
+    }
+    if (guard.grown.length) {
+      console.error(`[extension-produces-deps] FAIL — committed baseline GREW vs ${guard.ref} (regenerate-to-pass bypass):`);
+      for (const g of guard.grown) console.error(`  + ${g}`);
+      process.exit(1);
     }
   }
 

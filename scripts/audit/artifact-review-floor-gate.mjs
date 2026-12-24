@@ -93,7 +93,9 @@
 // and can only ever "finish at none". The one admitted exception is a
 // DECLARED one-for-one rename (the baseline's `renames` list, cinatra#4366):
 // the old id stands on the base floor and leaves, the new id keeps its package
-// and form, so the count cannot grow (see `readDeclaredRenames`).
+// and form, so the count cannot grow (see `readDeclaredRenames`). A baseline
+// file the change does not touch is compared with the merge base when the base
+// moved (lib/floor-base-guard.mjs, cinatra#5743).
 //
 // Usage:
 //   node scripts/audit/artifact-review-floor-gate.mjs [--json]
@@ -111,10 +113,12 @@ import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(__dirname, "..", "..");
+const BASELINE_REL = "scripts/audit/artifact-review-floor.baseline.json";
 
 export const CANONICAL_SOURCES = Object.freeze({
   mimeAllowlist: "src/lib/artifacts/artifact-read.ts",
@@ -623,6 +627,19 @@ export function readBaseBaseline(repoRoot, baseRef, relPath) {
   }
 }
 
+/**
+ * The committed baseline against the base reference `baseRef`. A baseline file
+ * this change does not touch is compared with the merge base when the base
+ * moved (floorComparisonBase, cinatra#5743). Returns `{ ref, grown }`; a base
+ * without a baseline (this gate's own first landing) imposes nothing; a base
+ * that cannot be read throws an InfraError (`readBaseBaseline`).
+ */
+export function checkBaseFloor(repoRoot, baseRef, committed, { baselineRel = BASELINE_REL, floorTypes = null } = {}) {
+  const ref = floorComparisonBase(repoRoot, baseRef, baselineRel);
+  const base = readBaseBaseline(repoRoot, ref, baselineRel);
+  return { ref, grown: base ? baselineGrowth(committed, base, floorTypes) : [] };
+}
+
 // ---------------------------------------------------------------------------
 // CLI.
 // ---------------------------------------------------------------------------
@@ -635,7 +652,7 @@ function argValue(argv, flag) {
 export function main(argv = process.argv.slice(2)) {
   const repoRoot = resolve(argValue(argv, "--repo-root") ?? DEFAULT_REPO_ROOT);
   const extensionsRoot = resolve(argValue(argv, "--extensions-root") ?? join(repoRoot, "extensions"));
-  const baselineRel = argValue(argv, "--baseline") ?? "scripts/audit/artifact-review-floor.baseline.json";
+  const baselineRel = argValue(argv, "--baseline") ?? BASELINE_REL;
   const baselinePath = resolve(repoRoot, baselineRel);
   const asJson = argv.includes("--json");
   // With --json the report IS the JSON document: nothing else reaches stdout.
@@ -690,8 +707,7 @@ export function main(argv = process.argv.slice(2)) {
     readDeclaredRenames(baseline);
     const baseRef = process.env.ARTIFACT_REVIEW_FLOOR_BASE;
     if (baseRef) {
-      const base = readBaseBaseline(repoRoot, baseRef, baselineRel);
-      if (base) grew = baselineGrowth(baseline, base, result.floorTypes);
+      grew = checkBaseFloor(repoRoot, baseRef, baseline, { baselineRel, floorTypes: result.floorTypes }).grown;
     }
   } catch (err) {
     if (err instanceof InfraError) {

@@ -2561,6 +2561,15 @@ The rules the helper holds for every gate:
   elsewhere; the change's run cannot see that, the base's run after the merge
   does. Required checks do not require a branch up to date with the base, so
   this limit holds for every check.
+- **Gates with their own comparison** follow the same merge base rule through
+  `floorComparisonBase` (their own base variable, set by the workflow; a
+  flag-like or unresolvable base fails closed): `artifact-ui-boundary-gate`,
+  `artifact-review-floor-gate`, `exdev-rename-gate`, `workspace-dep-cycles`,
+  `workspace-phantom-deps`, `skill-canonicality-gate` and the produced-artifact
+  classes of `extension-produces-deps-gate`, each on its own committed
+  baseline file. Stated limit: `file-size-ratchet` keeps the comparison with
+  the base's head, because its ceilings are upper limits and a branch behind
+  the base could use headroom the base has since removed.
 - **A route-graph ceiling rises with its record** (cinatra#3848): a raise
   passes in the pull request that carries an `absorbs` record matching it
   exactly (`from` the base's ceiling, `to` the committed one), and the gate

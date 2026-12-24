@@ -24,7 +24,10 @@
 // forces every NEW surface rename to either route through a primitive (finding
 // vanishes) or be justified in review and added to the baseline. Monotonic
 // EXDEV_RENAME_BASE guard: the committed baseline may only SHRINK vs the base
-// branch — drive a site to zero by routing it through a primitive.
+// branch — drive a site to zero by routing it through a primitive. A baseline
+// file the change does not touch is compared with the merge base when the base
+// moved (lib/floor-base-guard.mjs, cinatra#5743); a flag-like or unresolvable
+// base fails closed.
 //
 // Usage:
 //   node scripts/audit/exdev-rename-gate.mjs                  # CI check (exit 1 on NEW finding)
@@ -35,10 +38,12 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "
 import { execFileSync } from "node:child_process";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
 const BASELINE_PATH = join(__dirname, "exdev-rename-gate.baseline.json");
+const BASELINE_REL = "scripts/audit/exdev-rename-gate.baseline.json";
 
 const SCAN_DIRS = ["src", "packages"];
 const SCAN_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".mjs", ".js", ".cts", ".cjs"]);
@@ -183,6 +188,35 @@ function computeNewFindings(current, baselineFindings) {
   return novel;
 }
 
+/**
+ * The committed findings against the base reference `baseRef`. A baseline file
+ * this change does not touch is compared with the merge base when the base
+ * moved (floorComparisonBase, cinatra#5743). Returns `{ ref, grown, problem }`:
+ * `problem` says why the base cannot be used (flag-like, unresolvable), and the
+ * gate fails closed; a base without a baseline (the introducing change) imposes
+ * nothing.
+ */
+function checkBaseFloor(repoRoot, baseRef, committed) {
+  const refused = (problem) => ({ ref: baseRef, grown: [], problem });
+  if (baseRef.startsWith("-")) return refused(`EXDEV_RENAME_BASE="${baseRef}" is flag-like.`);
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], { cwd: repoRoot, stdio: ["ignore", "ignore", "ignore"] });
+  } catch {
+    return refused(`EXDEV_RENAME_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`);
+  }
+  const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
+  let baseFindings = null;
+  try {
+    const baseData = JSON.parse(
+      execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }),
+    );
+    baseFindings = Array.isArray(baseData.findings) ? baseData.findings : [];
+  } catch {
+    baseFindings = null; // base ref lacks the file → introducing PR; no constraint.
+  }
+  return { ref, grown: baseFindings ? computeNewFindings(committed, baseFindings) : [], problem: null };
+}
+
 function writeBaseline(findings) {
   const sorted = [...findings].sort((a, b) => {
     if (a.file !== b.file) return a.file.localeCompare(b.file);
@@ -226,28 +260,19 @@ function main() {
   // finding AND regenerates the baseline in one PR from bypassing the ratchet.
   const baseRef = process.env.EXDEV_RENAME_BASE;
   if (baseRef) {
-    let baseBaselineFindings = null;
-    try {
-      const baseData = JSON.parse(
-        execFileSync("git", ["show", `${baseRef}:scripts/audit/exdev-rename-gate.baseline.json`], {
-          encoding: "utf8",
-        }),
-      );
-      baseBaselineFindings = Array.isArray(baseData.findings) ? baseData.findings : [];
-    } catch {
-      baseBaselineFindings = null; // base ref lacks the file → introducing PR; no constraint.
+    const guard = checkBaseFloor(REPO_ROOT, baseRef, baselineFindings);
+    if (guard.problem) {
+      console.error(`[exdev-rename-gate] FAIL — ${guard.problem}`);
+      process.exit(1);
     }
-    if (baseBaselineFindings) {
-      const grew = computeNewFindings(baselineFindings, baseBaselineFindings);
-      if (grew.length > 0) {
-        console.error(
-          `[exdev-rename-gate] BASELINE GREW vs ${baseRef}. The committed baseline ` +
-            `must be a SUBSET of the base-branch baseline (it may only shrink as ` +
-            `sites route through the EXDEV-safe move primitives).`,
-        );
-        for (const f of grew) console.error(`  + ${f.file}: ${f.src}`);
-        process.exit(1);
-      }
+    if (guard.grown.length > 0) {
+      console.error(
+        `[exdev-rename-gate] BASELINE GREW vs ${guard.ref}. The committed baseline ` +
+          `must be a SUBSET of the base-branch baseline (it may only shrink as ` +
+          `sites route through the EXDEV-safe move primitives).`,
+      );
+      for (const f of guard.grown) console.error(`  + ${f.file}: ${f.src}`);
+      process.exit(1);
     }
   }
 
@@ -295,6 +320,7 @@ export {
   countByFingerprint,
   loadBaselineFindings,
   computeNewFindings,
+  checkBaseFloor,
   writeBaseline,
   isSurfaceFile,
 };

@@ -4,6 +4,8 @@
 //
 // Every case runs against a real git fixture in a temporary folder: a branch
 // point, the base branch `main` moved on after it, and the change's HEAD.
+//
+// red-first-expect: checkBaseFloor is not a function
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,8 +13,15 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import * as applicationGate from "../application-border-gate.mjs";
+import * as reviewFloorGate from "../artifact-review-floor-gate.mjs";
+import * as uiBoundaryGate from "../artifact-ui-boundary-gate.mjs";
 import * as connectorGate from "../connector-artifact-road-gate.mjs";
+import * as exdevGate from "../exdev-rename-gate.mjs";
+import * as producesGate from "../extension-produces-deps-gate.mjs";
 import * as hostGate from "../host-display-floor-gate.mjs";
+import * as skillGate from "../skill-canonicality-gate.mjs";
+import * as cyclesGate from "../workspace-dep-cycles.mjs";
+import * as phantomGate from "../workspace-phantom-deps.mjs";
 import { FETCHED_REF_PREFIX, compareFloorWithBase, raisedCounts } from "../lib/floor-base-guard.mjs";
 import { PULL_REQUEST_RUN, fixtureGit, withGitSpy } from "./floor-base-fixture.mjs";
 
@@ -201,9 +210,10 @@ describe("a checkout of one commit whose base moved", () => {
   });
 });
 
-// The three gates of "Border floors — base guard" that keep their own base
-// comparison (application, connector, host display): each one, run against a
-// real git fixture that holds that gate's own floor file.
+// The gates that keep their own base comparison (the three border gates
+// application, connector and host display, then the ratchet gates of the job
+// that runs the perpetual gates): each one, run against a real git fixture that
+// holds that gate's own floor file.
 describe("the border gates with their own base comparison, on a base that moved", () => {
   const entry = (count) => ({ count, owner: "@example-org/widget-agent" });
   const HOST_KEY = "src/app/widget-display.tsx";
@@ -237,6 +247,67 @@ describe("the border gates with their own base comparison, on a base that moved"
       },
     },
   ];
+  const list = (n, of) => Array.from({ length: n }, (_, i) => of(i));
+  const finding = (i) => ({ file: `src/lib/widget-${i}.ts`, rule: "widget-rule", line: 1, src: `widget(${i})` });
+  const fingerprints = (doc) => new Set(doc.findings.map(skillGate.fingerprintFinding));
+  /** A gate whose `checkBaseFloor` answers `{ grown, problem }`. */
+  const ratchet = ({ name, gate, floor, committed = (doc) => doc }) => ({
+    name,
+    path: `scripts/audit/${name}.baseline.json`,
+    floor,
+    grown: (root, ref, doc) => gate.checkBaseFloor(root, ref, committed(doc)).grown,
+    refusal: (root, ref, doc) => gate.checkBaseFloor(root, ref, committed(doc)).problem,
+  });
+  const RATCHET_GATES = [
+    ratchet({
+      name: "artifact-ui-boundary-gate",
+      gate: uiBoundaryGate,
+      floor: (n) => ({
+        entries: list(n, (i) => ({ fingerprint: `fp-${i}`, path: `src/lib/widget-${i}.ts`, canonicalIdentity: "@example-org/widget-artifact:widget" })),
+      }),
+    }),
+    {
+      // Its floor file carries no `-gate` in the name, and a base it cannot read throws.
+      name: "artifact-review-floor-gate",
+      path: "scripts/audit/artifact-review-floor.baseline.json",
+      floor: (n) => ({ floorTypes: list(n, (i) => ({ type: `@example-org/widget-artifact:widget-${i}`, package: "@example-org/widget-artifact" })) }),
+      grown: (root, ref, doc) => reviewFloorGate.checkBaseFloor(root, ref, doc).grown,
+      refusal: (root, ref, doc) => {
+        try {
+          reviewFloorGate.checkBaseFloor(root, ref, doc);
+        } catch (err) {
+          return err.message;
+        }
+        return null;
+      },
+    },
+    ratchet({
+      name: "exdev-rename-gate",
+      gate: exdevGate,
+      floor: (n) => ({ findings: list(n, finding) }),
+      committed: (doc) => doc.findings,
+    }),
+    ratchet({ name: "skill-canonicality-gate", gate: skillGate, floor: (n) => ({ findings: list(n, finding) }), committed: fingerprints }),
+    ratchet({
+      name: "workspace-dep-cycles",
+      gate: cyclesGate,
+      floor: (n) => ({ cycles: list(n, (i) => ({ key: `@example-org/a${i} + @example-org/b${i}` })) }),
+    }),
+    ratchet({
+      name: "workspace-phantom-deps",
+      gate: phantomGate,
+      floor: (n) => ({ phantomDeps: { "@example-org/widget": list(n, (i) => `@example-org/dep-${i}`) }, thirdPartyPhantomDeps: {} }),
+    }),
+    ratchet({
+      name: "extension-produces-deps-gate",
+      gate: producesGate,
+      floor: (n) => ({
+        undeclaredProducesDeps: { "@example-org/widget-agent": list(n, (i) => `@example-org/widget-artifact-${i}:widget`) },
+        unresolvedProducesTargets: {},
+      }),
+    }),
+  ];
+  GATES.push(...RATCHET_GATES);
 
   /** `point`, `main` and `head` are floor sizes; an undefined `head` leaves the floor untouched. */
   function repo(gate, { point, main, head, merge = false }) {
@@ -292,6 +363,21 @@ describe("the border gates with their own base comparison, on a base that moved"
     expect(applicationGate.baseRefProblem(ref, root, "APPLICATION_BORDER_BASE")).toMatch(/did not resolve/);
     expect(connectorGate.baseRefProblem(ref, root, "CONNECTOR_ARTIFACT_ROAD_BASE")).toMatch(/did not resolve/);
     expect(hostGate.checkBaseGuard(root, ref, hostFloor([])).reason).toMatch(/did not resolve/);
+  });
+
+  it.each(RATCHET_GATES)("$name: a base that does not resolve, or is flag-like, fails closed", (gate) => {
+    const root = repo(gate, { point: 1 });
+    expect(gate.refusal(root, "origin/example-org-absent", gate.floor(1))).toMatch(/did not resolve|does not resolve/);
+    expect(gate.refusal(root, "--output=x", gate.floor(1))).toMatch(/flag-like|does not resolve/);
+    expect(gate.refusal(root, "origin/main", gate.floor(1))).toBeFalsy();
+  });
+
+  it("phantom deps: third-party growth fails; a third-party entry main removed is not the change's", () => {
+    const gate = GATES.find((g) => g.name === "workspace-phantom-deps");
+    const third = (deps) => ({ phantomDeps: {}, thirdPartyPhantomDeps: { "@example-org/widget": deps } });
+    const moved = repo({ ...gate, floor: (n) => third(["one", "two"].slice(0, n)) }, { point: 2, main: 1 });
+    expect(phantomGate.checkBaseFloor(moved, "origin/main", third(["one", "two"])).grown).toEqual([]);
+    expect(phantomGate.checkBaseFloor(moved, "origin/main", third(["one", "two", "three"])).grown).not.toEqual([]);
   });
 
   it("host display: a step kind main dropped is not the change's; a kind the change adds is", () => {

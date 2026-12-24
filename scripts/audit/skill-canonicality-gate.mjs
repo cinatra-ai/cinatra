@@ -8,6 +8,11 @@
 // contributor doesn't accidentally re-canonicalize `data/skills` or bypass the
 // resolver.
 //
+// SKILL_CANONICALITY_BASE guard: the committed baseline may only SHRINK vs the
+// base. A baseline file the change does not touch is compared with the merge
+// base when the base moved (lib/floor-base-guard.mjs, cinatra#5743); a
+// flag-like or unresolvable base fails closed.
+//
 // Shape: the same no-new-rot touch-ratchet the repo uses elsewhere
 // (extension-import-ban, administration-route-gate).
 // A committed baseline records the CURRENT tolerated findings — the legacy
@@ -37,10 +42,12 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "
 import { execFileSync } from "node:child_process";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
 const BASELINE_PATH = join(__dirname, "skill-canonicality-gate.baseline.json");
+const BASELINE_REL = "scripts/audit/skill-canonicality-gate.baseline.json";
 
 // Scan these directories only. Avoid node_modules / dist / .next / planning docs.
 const SCAN_DIRS = ["packages", "src"];
@@ -182,6 +189,36 @@ function loadBaseline() {
   return new Set(data.findings.map(fingerprintFinding));
 }
 
+/**
+ * The committed fingerprints against the base reference `baseRef`. A baseline
+ * file this change does not touch is compared with the merge base when the base
+ * moved (floorComparisonBase, cinatra#5743). Returns `{ ref, grown, problem }`:
+ * `problem` says why the base cannot be used (flag-like, unresolvable), and the
+ * gate fails closed; a base without a baseline (the introducing change) imposes
+ * nothing.
+ */
+function checkBaseFloor(repoRoot, baseRef, committed) {
+  const refused = (problem) => ({ ref: baseRef, grown: [], problem });
+  if (baseRef.startsWith("-")) return refused(`SKILL_CANONICALITY_BASE="${baseRef}" is flag-like.`);
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], { cwd: repoRoot, stdio: ["ignore", "ignore", "ignore"] });
+  } catch {
+    return refused(`SKILL_CANONICALITY_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`);
+  }
+  const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
+  let baseSet;
+  try {
+    const baseData = JSON.parse(
+      execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }),
+    );
+    baseSet = new Set(Array.isArray(baseData.findings) ? baseData.findings.map(fingerprintFinding) : []);
+  } catch {
+    // Base ref doesn't have the file → introducing PR; no constraint.
+    baseSet = null;
+  }
+  return { ref, grown: baseSet ? [...committed].filter((fp) => !baseSet.has(fp)) : [], problem: null };
+}
+
 function writeBaseline(findings) {
   const sorted = [...findings].sort((a, b) => {
     if (a.file !== b.file) return a.file.localeCompare(b.file);
@@ -227,37 +264,23 @@ function main() {
   // SUBSET of the base-branch baseline — it may only shrink. Without this, a
   // change could add a finding AND regenerate the baseline in the same diff
   // (bypassing the ratchet). Matches extension-import-ban's IMPORT_BAN_BASE.
-  // Absent base ref (introducing change) → no constraint.
+  // A base without the baseline file (introducing change) → no constraint; a
+  // base ref that does not resolve fails closed.
   const baseRef = process.env.SKILL_CANONICALITY_BASE;
   if (baseRef) {
-    let baseBaselineSet;
-    try {
-      const baseRaw = execFileSync(
-        "git",
-        ["show", `${baseRef}:scripts/audit/skill-canonicality-gate.baseline.json`],
-        { encoding: "utf8" },
-      );
-      const baseData = JSON.parse(baseRaw);
-      baseBaselineSet = new Set(
-        Array.isArray(baseData.findings)
-          ? baseData.findings.map(fingerprintFinding)
-          : [],
-      );
-    } catch {
-      // Base ref doesn't have the file → introducing PR; no constraint.
-      baseBaselineSet = null;
+    const guard = checkBaseFloor(REPO_ROOT, baseRef, baseline);
+    if (guard.problem) {
+      console.error(`[skill-canonicality-gate] FAIL — ${guard.problem}`);
+      process.exit(1);
     }
-    if (baseBaselineSet) {
-      const grew = [...baseline].filter((fp) => !baseBaselineSet.has(fp));
-      if (grew.length > 0) {
-        console.error(
-          `[skill-canonicality-gate] BASELINE GREW vs ${baseRef}. The ` +
-            `committed baseline must be a SUBSET of the base-branch baseline ` +
-            `(it may only shrink as legacy carve-outs migrate to the new store).`,
-        );
-        for (const fp of grew) console.error(`  + ${fp}`);
-        process.exit(1);
-      }
+    if (guard.grown.length > 0) {
+      console.error(
+        `[skill-canonicality-gate] BASELINE GREW vs ${guard.ref}. The ` +
+          `committed baseline must be a SUBSET of the base-branch baseline ` +
+          `(it may only shrink as legacy carve-outs migrate to the new store).`,
+      );
+      for (const fp of guard.grown) console.error(`  + ${fp}`);
+      process.exit(1);
     }
   }
 
@@ -300,4 +323,4 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   main();
 }
 
-export { scan, fingerprintFinding, loadBaseline, writeBaseline };
+export { scan, fingerprintFinding, loadBaseline, checkBaseFloor, writeBaseline };

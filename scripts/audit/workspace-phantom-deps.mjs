@@ -118,7 +118,9 @@
  * introducing PR merges, the class exists on main and the ratchet applies to it
  * from the next commit on. The first-party class is NOT bootstrap-eligible, so
  * its guard is untouched. See `BOOTSTRAPPABLE_CLASSES` / `classGrowth` for the
- * exact rule and its accepted residuals.
+ * exact rule and its accepted residuals. A baseline file the change does not
+ * touch is compared with the merge base when the base moved
+ * (lib/floor-base-guard.mjs, cinatra#5743).
  *
  * Exit codes: 0 = clean (no new phantom deps), 1 = findings, 2 = scanner error.
  */
@@ -127,6 +129,7 @@ import { execFileSync } from "node:child_process";
 import { builtinModules } from "node:module";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
 // The HOST-SERVED virtual module id, imported from its ONE definition (the
 // client-bundle builder, which leaves it external as a host peer —
@@ -142,7 +145,8 @@ import {
 const REPO_ROOT = process.cwd();
 const WORKSPACE_FILE = join(REPO_ROOT, "pnpm-workspace.yaml");
 const EXTENSIONS_ROOT = join(REPO_ROOT, "extensions");
-const BASELINE_FILE = join(REPO_ROOT, "scripts/audit/workspace-phantom-deps.baseline.json");
+const BASELINE_REL = "scripts/audit/workspace-phantom-deps.baseline.json";
+const BASELINE_FILE = join(REPO_ROOT, BASELINE_REL);
 
 // Node built-in module names (bare form, e.g. "fs", "fs/promises" -> "fs" once
 // resolved through resolveSpecifierToPackage). The `node:`-prefixed form is
@@ -429,6 +433,45 @@ export function thirdPartyBaselineGrowth(baseBaseline, committedBaseline) {
   return classGrowth(baseBaseline, committedBaseline, "thirdPartyPhantomDeps").grew;
 }
 
+/**
+ * The committed baseline against the base reference `baseRef`, both classes. A
+ * baseline file this change does not touch is compared with the merge base when
+ * the base moved (floorComparisonBase, cinatra#5743). Returns
+ * `{ ref, grown, bootstraps, problem }`: `problem` says why the base cannot be
+ * used (flag-like, unresolvable), and the gate fails closed; `bootstraps` names
+ * a class the base does not hold yet (see `classGrowth`); a base without a
+ * baseline (the introducing change) imposes nothing.
+ */
+export function checkBaseFloor(repoRoot, baseRef, committed) {
+  const refused = (problem) => ({ ref: baseRef, grown: [], bootstraps: [], problem });
+  if (baseRef.startsWith("-")) return refused(`WORKSPACE_PHANTOM_DEPS_BASE="${baseRef}" is flag-like.`);
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], { cwd: repoRoot, stdio: ["ignore", "ignore", "ignore"] });
+  } catch {
+    return refused(`WORKSPACE_PHANTOM_DEPS_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`);
+  }
+  const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
+  let baseText = null;
+  try {
+    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    baseText = null; // ref resolves but file absent → introducing PR, no constraint
+  }
+  if (!baseText) return { ref, grown: [], bootstraps: [], problem: null };
+  const baseJson = JSON.parse(baseText);
+  // Class-aware: a class ENTIRELY ABSENT from the base baseline is being
+  // bootstrapped by this PR — its one-time grandfathered write is reported,
+  // not failed (see classGrowth). Growth in a class that already exists on
+  // the base branch fails exactly as before.
+  const firstParty = classGrowth(baseJson, committed, "phantomDeps");
+  const thirdParty = classGrowth(baseJson, committed, "thirdPartyPhantomDeps");
+  const bootstraps = [["first-party", firstParty], ["third-party", thirdParty]]
+    .filter(([, res]) => res.bootstrap !== null)
+    .map(([label, res]) => ({ label, count: res.bootstrap }));
+  const grown = [...firstParty.grew, ...thirdParty.grew.map((e) => `[third-party] ${e}`)];
+  return { ref, grown, bootstraps, problem: null };
+}
+
 // ---------------------------------------------------------------------------
 // Filesystem scan
 // ---------------------------------------------------------------------------
@@ -595,46 +638,18 @@ function main() {
   // fail-closed if the ref can't be resolved.
   const baseRef = process.env.WORKSPACE_PHANTOM_DEPS_BASE;
   if (baseRef) {
-    if (baseRef.startsWith("-")) {
-      console.error(`[workspace-phantom-deps] FAIL — WORKSPACE_PHANTOM_DEPS_BASE="${baseRef}" is flag-like.`);
+    const guard = checkBaseFloor(REPO_ROOT, baseRef, baseline);
+    if (guard.problem) {
+      console.error(`[workspace-phantom-deps] FAIL — ${guard.problem}`);
       process.exit(1);
     }
-    let refResolves = false;
-    try {
-      execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], { cwd: REPO_ROOT, stdio: ["ignore", "ignore", "ignore"] });
-      refResolves = true;
-    } catch { refResolves = false; }
-    if (!refResolves) {
-      console.error(`[workspace-phantom-deps] FAIL — WORKSPACE_PHANTOM_DEPS_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`);
+    for (const { label, count } of guard.bootstraps) {
+      console.log(`[workspace-phantom-deps] ${label} class bootstrap: ${count} grandfathered entries (class absent from ${guard.ref}; the one-time introducing write is exempt from the growth guard — every later addition to it fails).`);
+    }
+    if (guard.grown.length) {
+      console.error(`[workspace-phantom-deps] FAIL — committed baseline GREW vs ${guard.ref} (regenerate-to-pass bypass):`);
+      guard.grown.forEach((e) => console.error("  + " + e));
       process.exit(1);
-    }
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:scripts/audit/workspace-phantom-deps.baseline.json`], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    } catch {
-      baseText = null; // ref resolves but file absent → introducing PR, no constraint
-    }
-    if (baseText) {
-      const baseJson = JSON.parse(baseText);
-      // Class-aware: a class ENTIRELY ABSENT from the base baseline is being
-      // bootstrapped by this PR — its one-time grandfathered write is reported,
-      // not failed (see classGrowth). Growth in a class that already exists on
-      // the base branch fails exactly as before.
-      const firstParty = classGrowth(baseJson, baseline, "phantomDeps");
-      const thirdParty = classGrowth(baseJson, baseline, "thirdPartyPhantomDeps");
-      for (const [label, res] of [["first-party", firstParty], ["third-party", thirdParty]]) {
-        if (res.bootstrap !== null) {
-          console.log(`[workspace-phantom-deps] ${label} class bootstrap: ${res.bootstrap} grandfathered entries (class absent from ${baseRef}; the one-time introducing write is exempt from the growth guard — every later addition to it fails).`);
-        }
-      }
-      const grew = firstParty.grew;
-      const grewThirdParty = thirdParty.grew;
-      if (grew.length || grewThirdParty.length) {
-        console.error(`[workspace-phantom-deps] FAIL — committed baseline GREW vs ${baseRef} (regenerate-to-pass bypass):`);
-        grew.forEach((e) => console.error("  + " + e));
-        grewThirdParty.forEach((e) => console.error("  + [third-party] " + e));
-        process.exit(1);
-      }
     }
   }
 

@@ -34,7 +34,9 @@
  *     fingerprint set must be a SUBSET of the base branch's — it may only ever
  *     SHRINK. Adding ANY entry vs the base is the regenerate-to-pass bypass and
  *     FAILS (the shrink-only invariant). The introducing PR (no baseline at the
- *     base ref) carries no constraint. Fail-closed on an unresolvable ref.
+ *     base ref) carries no constraint. Fail-closed on an unresolvable ref. The
+ *     base is the merge base when the base moved and the change does not touch
+ *     the baseline file (lib/floor-base-guard.mjs, cinatra#5743).
  *   - Fixtures / tests / generated maps are excluded (generated maps are
  *     authenticated by their own `generate-extension-manifest --check` drift check).
  *
@@ -51,6 +53,7 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
+import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
 
 import {
   detectFindingsInSource,
@@ -62,6 +65,7 @@ const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
 const BASELINE_PATH = join(__dirname, "artifact-ui-boundary-gate.baseline.json");
+const BASELINE_REL = "scripts/audit/artifact-ui-boundary-gate.baseline.json";
 
 /** The gate's own authoring guidance — named in every failure so the message is
  * first-class authoring help (AC-6). The S10 public authoring pack (#1627) adds
@@ -218,6 +222,33 @@ export function baselineGrowth(baseEntries, committedEntries) {
     .sort((a, b) => a.path.localeCompare(b.path));
 }
 
+/**
+ * The committed baseline against the base reference `baseRef`. A baseline file
+ * this change does not touch is compared with the merge base when the base
+ * moved (floorComparisonBase, cinatra#5743). Returns `{ ref, grown, problem }`:
+ * `problem` says why the base cannot be used (flag-like, unresolvable), and the
+ * gate fails closed; a base without a baseline (the introducing change) imposes
+ * nothing.
+ */
+export function checkBaseFloor(repoRoot, baseRef, committed) {
+  const refused = (problem) => ({ ref: baseRef, grown: [], problem });
+  if (baseRef.startsWith("-")) return refused(`ARTIFACT_UI_BOUNDARY_BASE="${baseRef}" is flag-like.`);
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], { cwd: repoRoot, stdio: ["ignore", "ignore", "ignore"] });
+  } catch {
+    return refused(`ARTIFACT_UI_BOUNDARY_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — fetch the base ref (fetch-depth: 0).`);
+  }
+  const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
+  let baseText = null;
+  try {
+    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    baseText = null; // ref resolves but file absent → introducing PR, no constraint
+  }
+  const grown = baseText ? baselineGrowth(JSON.parse(baseText).entries ?? [], committed.entries ?? []) : [];
+  return { ref, grown, problem: null };
+}
+
 function loadBaseline() {
   if (!existsSync(BASELINE_PATH)) return null;
   return JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
@@ -327,35 +358,16 @@ function main() {
   // 2. Base-ref shrink-only ratchet.
   const baseRef = process.env.ARTIFACT_UI_BOUNDARY_BASE;
   if (baseRef) {
-    if (baseRef.startsWith("-")) {
-      console.error(`[artifact-ui-boundary] FAIL — ARTIFACT_UI_BOUNDARY_BASE="${baseRef}" is flag-like.`);
+    const guard = checkBaseFloor(REPO_ROOT, baseRef, baseline);
+    if (guard.problem) {
+      console.error(`[artifact-ui-boundary] FAIL — ${guard.problem}`);
       process.exit(1);
     }
-    let refResolves = false;
-    try {
-      execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], { cwd: REPO_ROOT, stdio: ["ignore", "ignore", "ignore"] });
-      refResolves = true;
-    } catch {
-      refResolves = false;
-    }
-    if (!refResolves) {
-      console.error(`[artifact-ui-boundary] FAIL — ARTIFACT_UI_BOUNDARY_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — fetch the base ref (fetch-depth: 0).`);
+    if (guard.grown.length) {
+      console.error(`[artifact-ui-boundary] FAIL — committed baseline GREW vs ${guard.ref} (shrink-only: a new core→identity coupling cannot be baselined in, it must be authored inside the claimant extension):`);
+      guard.grown.forEach((g) => console.error(`  + ${g.path}  ${g.canonicalIdentity}  [${g.fingerprint}]`));
+      console.error(`\nAuthoring guidance: ${DOCS_URL}`);
       process.exit(1);
-    }
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:scripts/audit/artifact-ui-boundary-gate.baseline.json`], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    } catch {
-      baseText = null; // ref resolves but file absent → introducing PR, no constraint
-    }
-    if (baseText) {
-      const grew = baselineGrowth(JSON.parse(baseText).entries ?? [], entries);
-      if (grew.length) {
-        console.error(`[artifact-ui-boundary] FAIL — committed baseline GREW vs ${baseRef} (shrink-only: a new core→identity coupling cannot be baselined in, it must be authored inside the claimant extension):`);
-        grew.forEach((g) => console.error(`  + ${g.path}  ${g.canonicalIdentity}  [${g.fingerprint}]`));
-        console.error(`\nAuthoring guidance: ${DOCS_URL}`);
-        process.exit(1);
-      }
     }
   }
 

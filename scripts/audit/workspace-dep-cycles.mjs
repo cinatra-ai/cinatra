@@ -20,7 +20,9 @@
  * cycle's identity does not depend on traversal order. It is a monotonic
  * ratchet: a JSON baseline records the CURRENTLY-tolerated cycle keys; the gate
  * fails on any NEW cycle and on baseline GROWTH vs the base branch. Regenerate
- * (it should only ever SHRINK) with `--write-baseline`.
+ * (it should only ever SHRINK) with `--write-baseline`. A baseline file the
+ * change does not touch is compared with the merge base when the base moved
+ * (lib/floor-base-guard.mjs, cinatra#5743).
  *
  * Identity model (intentional): the cycle key is the SCC member SET, so a new
  * edge ADDED INSIDE an already-baselined SCC does not re-fail the gate. That is
@@ -42,10 +44,12 @@ import { readFileSync, writeFileSync, readdirSync, existsSync, statSync } from "
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
 
 const REPO_ROOT = process.cwd();
 const WORKSPACE_FILE = join(REPO_ROOT, "pnpm-workspace.yaml");
-const BASELINE_FILE = join(REPO_ROOT, "scripts/audit/workspace-dep-cycles.baseline.json");
+const BASELINE_REL = "scripts/audit/workspace-dep-cycles.baseline.json";
+const BASELINE_FILE = join(REPO_ROOT, BASELINE_REL);
 
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".next", "coverage", ".turbo", ".git"]);
 
@@ -188,6 +192,32 @@ export function baselineGrowth(baseBaseline, committedBaseline) {
   return grew.sort();
 }
 
+/**
+ * The committed baseline against the base reference `baseRef`. A baseline file
+ * this change does not touch is compared with the merge base when the base
+ * moved (floorComparisonBase, lib/floor-base-guard.mjs, cinatra#5743). Returns
+ * `{ ref, grown, problem }`: `problem` says why the base cannot be used
+ * (flag-like, unresolvable), and the gate fails closed; a base without a
+ * baseline (the introducing change) imposes nothing.
+ */
+export function checkBaseFloor(repoRoot, baseRef, committed) {
+  const refused = (problem) => ({ ref: baseRef, grown: [], problem });
+  if (baseRef.startsWith("-")) return refused(`WORKSPACE_DEP_CYCLES_BASE="${baseRef}" is flag-like.`);
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], { cwd: repoRoot, stdio: ["ignore", "ignore", "ignore"] });
+  } catch {
+    return refused(`WORKSPACE_DEP_CYCLES_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`);
+  }
+  const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
+  let baseText = null;
+  try {
+    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    baseText = null; // ref resolves but file absent → introducing PR, no constraint
+  }
+  return { ref, grown: baseText ? baselineGrowth(JSON.parse(baseText), committed) : [], problem: null };
+}
+
 // ---------------------------------------------------------------------------
 // Filesystem scan
 // ---------------------------------------------------------------------------
@@ -297,32 +327,15 @@ function main() {
   // no-new-rot gates; fail-closed if the ref can't be resolved.
   const baseRef = process.env.WORKSPACE_DEP_CYCLES_BASE;
   if (baseRef) {
-    if (baseRef.startsWith("-")) {
-      console.error(`[workspace-dep-cycles] FAIL — WORKSPACE_DEP_CYCLES_BASE="${baseRef}" is flag-like.`);
+    const guard = checkBaseFloor(REPO_ROOT, baseRef, baseline);
+    if (guard.problem) {
+      console.error(`[workspace-dep-cycles] FAIL — ${guard.problem}`);
       process.exit(1);
     }
-    let refResolves = false;
-    try {
-      execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], { cwd: REPO_ROOT, stdio: ["ignore", "ignore", "ignore"] });
-      refResolves = true;
-    } catch { refResolves = false; }
-    if (!refResolves) {
-      console.error(`[workspace-dep-cycles] FAIL — WORKSPACE_DEP_CYCLES_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`);
+    if (guard.grown.length) {
+      console.error(`[workspace-dep-cycles] FAIL — committed baseline GREW vs ${guard.ref} (regenerate-to-pass bypass):`);
+      guard.grown.forEach((e) => console.error("  + " + e));
       process.exit(1);
-    }
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:scripts/audit/workspace-dep-cycles.baseline.json`], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    } catch {
-      baseText = null; // ref resolves but file absent → introducing PR, no constraint
-    }
-    if (baseText) {
-      const grew = baselineGrowth(JSON.parse(baseText), baseline);
-      if (grew.length) {
-        console.error(`[workspace-dep-cycles] FAIL — committed baseline GREW vs ${baseRef} (regenerate-to-pass bypass):`);
-        grew.forEach((e) => console.error("  + " + e));
-        process.exit(1);
-      }
     }
   }
 
