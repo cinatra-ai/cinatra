@@ -1192,6 +1192,14 @@ export type HostEmailRoutingService = {
     receipt: unknown;
     routing: {
       connectorId: string;
+      /**
+       * The package the provider that sent registered under (ABI 2.15.0,
+       * cinatra#5121). Two providers may share a connector id; this names the
+       * one that sent, so that a later reply lookup can ask it. The host keeps
+       * the value on the sent-email record and does not interpret it. Absent
+       * when the sender is not known by a package.
+       */
+      providerPackageName?: string;
       senderIdentityId?: string;
       userId?: string;
       orgId?: string;
