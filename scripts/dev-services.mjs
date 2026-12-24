@@ -2,11 +2,13 @@
 // Starts the development services the cloned connectors declare (cinatra#5374).
 //
 // A connector names one compose file in `cinatra.devServices`. The demo setup
-// (`scripts/setup.sh`, after the clone and the install) runs this script, which
+// (`scripts/setup.sh`, after the clones and the install) runs this script, which
 //   1. reads the field from every extension of `cinatra.devExtensions`,
 //   2. checks each file (`composeIssues` below) against a fixed list of permitted
 //      keys and refuses a file with any other key or an unsafe value,
-//   3. runs `docker compose up -d --wait` for each accepted file, so the file's
+//   3. copies the clone of each development app that an accepted file mounts
+//      into the mounted folder (`mountedApps` and `placeApp` below),
+//   4. runs `docker compose up -d --wait` for each accepted file, so the file's
 //      own health checks decide when its services are ready.
 // Core names no connector and no outside system here.
 //
@@ -21,7 +23,16 @@
 // 1 when one was refused or did not become healthy. The others still start.
 
 import { spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import {
+  cpSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -148,12 +159,15 @@ const ports = (value) =>
         'write it as "127.0.0.1:<host port>:<container port>"',
     );
 
+/** Whether the source of a mount is a path, and not the name of a volume. */
+const isPath = (source) => /^[.~]|[\\/]/.test(source);
+
 function mountIssue(entry, { folder, volumes }) {
   if (hasVariable(entry)) return `is written with a variable (${entry}); write it out`;
   const source = typeof entry === "string" ? /^([^:]+):\/[^:]*(:ro)?$/.exec(entry)?.[1] : undefined;
   if (source === undefined) return `is not written as "<source>:/<target>", with or without ":ro" (${shown(entry)})`;
   // The path first: Compose reads such a source as a folder, also when a volume has the same name.
-  if (/^[.~]|[\\/]/.test(source)) return hostPathIssue(folder, source);
+  if (isPath(source)) return hostPathIssue(folder, source);
   return Object.hasOwn(volumes, source) ? null : `uses the volume "${source}", which this file does not declare`;
 }
 const mounts = (value, file) =>
@@ -245,6 +259,14 @@ const RESERVED_NETWORKS = ["host", "none", "bridge", "default"];
 const isOwnName = (name) => /^[a-z0-9][a-z0-9-]+$/.test(name);
 const NAME_FORM = "two or more lower case letters, digits and `-`";
 
+/** One compose file's text as data, with merge keys resolved. Throws on what this reading cannot judge. */
+function parseCompose(text) {
+  const parsed = parseDocument(text, { merge: true });
+  const problem = parsed.errors[0] ?? parsed.warnings[0];
+  if (problem) throw problem;
+  return parsed.toJS();
+}
+
 /**
  * Read one compose file's text, with merge keys (`<<`) resolved, and list what
  * is not permitted in it. `folder` is the folder the file lies in. Anything
@@ -258,10 +280,7 @@ const NAME_FORM = "two or more lower case letters, digits and `-`";
 export function composeIssues(text, folder) {
   let doc;
   try {
-    const parsed = parseDocument(text, { merge: true });
-    const problem = parsed.errors[0] ?? parsed.warnings[0];
-    if (problem) throw problem;
-    doc = parsed.toJS();
+    doc = parseCompose(text);
   } catch (err) {
     return { name: null, issues: [`cannot be read: ${String(err?.message ?? err).split("\n")[0]}`] };
   }
@@ -316,9 +335,72 @@ export function coreProjectNames(repoRoot, env = process.env) {
 }
 
 /**
+ * The development apps an accepted compose file mounts, as `{ app, clone, to }`.
+ * A mount means an app of `cinatra.devApps` when its folder beside the compose
+ * file has the app's package name without the scope: `./acme-plugin` means
+ * `@acme/acme-plugin`. `clone` is where the app is cloned to.
+ */
+function mountedApps(text, folder, repoRoot) {
+  const apps = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8")).cinatra?.devApps ?? {};
+  const mounted = Object.values(parseCompose(text).services)
+    .flatMap((service) => asList(service?.volumes ?? []))
+    .map((mount) => mount.split(":")[0])
+    .filter((source) => isPath(source))
+    .map((source) => path.relative(folder, path.resolve(folder, source)).split(path.sep)[0]);
+  return Object.entries(apps)
+    .map(([app, spec]) => ({ app, clone: spec.path, slug: app.split("/").pop() }))
+    .filter(({ slug }) => mounted.includes(slug))
+    .map(({ app, clone, slug }) => ({ app, clone, to: path.join(folder, slug) }));
+}
+
+/** Marks a folder this script filled. A folder with other content is a developer's own and stays as it is. */
+const COPY_MARKER = ".copied-by-dev-services";
+
+/** The names in a folder; none when it does not exist. */
+function namesIn(folder) {
+  try {
+    return readdirSync(folder);
+  } catch (err) {
+    if (err.code === "ENOENT") return [];
+    throw err;
+  }
+}
+
+/**
+ * Put a copy of the app's clone into the folder the services mount; Docker would
+ * mount an empty folder in place of a missing one. A copy and not a link,
+ * because a mount must not leave the compose file's folder. The git folder stays
+ * behind: the next run replaces the copy, so nobody should commit in it.
+ *
+ * @returns what is wrong, or null
+ */
+function placeApp({ app, clone, to }, repoRoot) {
+  try {
+    const present = namesIn(to);
+    if (present.length > 0 && !present.includes(COPY_MARKER)) return null;
+    const from = path.resolve(repoRoot, clone);
+    if (namesIn(from).length === 0) return `the clone of ${app} is missing at ${clone}; run \`pnpm setup:dev\` first`;
+    if (present.length > 0 && realpathSync(from) === realpathSync(to)) return null; // the clone is a link to this folder
+    // The folder itself stays, because a running container has it mounted.
+    mkdirSync(to, { recursive: true });
+    writeFileSync(path.join(to, COPY_MARKER), `A copy of ${clone}. Edit it there; the next setup replaces this folder.\n`);
+    for (const name of present) {
+      if (name !== COPY_MARKER) rmSync(path.join(to, name), { recursive: true, force: true });
+    }
+    for (const name of namesIn(from)) {
+      if (name === ".git") continue;
+      cpSync(path.join(from, name), path.join(to, name), { recursive: true, verbatimSymlinks: true });
+    }
+    return null;
+  } catch (err) {
+    return `the clone of ${app} cannot be copied to ${to}: ${err.message}`;
+  }
+}
+
+/**
  * Read the declarations of every cloned extension: `{ packageName, file,
- * project }` for a file that may start, `{ packageName, problems }` for one
- * that is refused. An extension that declares nothing is not listed.
+ * project, apps }` for a file that may start, `{ packageName, problems }` for
+ * one that is refused. An extension that declares nothing is not listed.
  */
 export function readDeclaredDevServices(repoRoot, env = process.env) {
   const config = readDevExtensionsConfig(repoRoot) ?? {};
@@ -361,7 +443,7 @@ export function readDeclaredDevServices(repoRoot, env = process.env) {
       continue;
     }
     projects.set(name, packageName);
-    out.push({ packageName, file, project: name });
+    out.push({ packageName, file, project: name, apps: mountedApps(text, path.dirname(file), repoRoot) });
   }
   return out;
 }
@@ -386,8 +468,9 @@ export function startDeclaredDevServices({
     return 0;
   }
   let code = 0;
-  for (const { packageName, problems, project, file } of declared) {
-    if (problems) {
+  for (const { packageName, project, file, apps = [], problems = [] } of declared) {
+    problems.push(...apps.map((app) => placeApp(app, repoRoot)).filter(Boolean));
+    if (problems.length > 0) {
       code = 1;
       logError(`[dev-services] REFUSED ${packageName}: nothing of it was started.`);
       for (const problem of problems) logError(`[dev-services]   - ${problem}`);
