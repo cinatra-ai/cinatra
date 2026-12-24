@@ -1513,6 +1513,7 @@ export function upsertCustomSkillAssignment(input: {
   ensurePostgresSchema();
   runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
+    transaction: true,
     queries: [
       {
         text: `INSERT INTO "${postgresSchema.replaceAll('"', '""')}"."custom_skill_assignments"
@@ -1522,13 +1523,12 @@ export function upsertCustomSkillAssignment(input: {
             SET owner_type = EXCLUDED.owner_type,
                 owner_id = EXCLUDED.owner_id,
                 created_by = EXCLUDED.created_by`,
-        values: [
-          input.skillId,
-          input.agentId,
-          input.ownerType,
-          input.ownerId,
-          input.createdBy ?? null,
-        ],
+        values: [input.skillId, input.agentId, input.ownerType, input.ownerId, input.createdBy ?? null],
+      },
+      { // A skill has one agent: its rows under any other id go with the same save (cinatra#6807).
+        text: `DELETE FROM "${postgresSchema.replaceAll('"', '""')}"."custom_skill_assignments"
+          WHERE skill_id = $1 AND agent_id <> $2`,
+        values: [input.skillId, input.agentId],
       },
     ],
   });

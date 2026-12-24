@@ -8,6 +8,9 @@ const SLUG = "note-agent";
 // A second installed package that shares its slug with a third one.
 const TWIN_A = "@example-org/twin-agent";
 const TWIN_B = "@other-org/twin-agent";
+// Another agent of the same person, and another vendor's package with the agent's slug.
+const OTHER = "@example-org/other-agent";
+const REPLACEMENT = "@other-org/note-agent";
 const USER = "user-1";
 const BASE = "base-skill";
 
@@ -18,6 +21,7 @@ const db = vi.hoisted(() => ({
   catalog: { skillPackages: [] as unknown[], skills: [] as Array<Record<string, unknown>> },
   rows: [] as Row[],
   runAgent: "",
+  installed: [] as string[],
 }));
 
 vi.mock("server-only", () => ({}));
@@ -48,8 +52,9 @@ vi.mock("@/lib/database", () => ({
   replaceSkillCatalogInDatabase: (next: typeof db.catalog) => {
     db.catalog = { skillPackages: next.skillPackages, skills: next.skills };
   },
+  // The statement pair is proved on its own (custom-skill-assignment-one-agent-6807.test.ts).
   upsertCustomSkillAssignment: (r: Row) => {
-    db.rows = [...db.rows.filter((o) => o.skillId !== r.skillId || o.agentId !== r.agentId), r];
+    db.rows = [...db.rows.filter((o) => o.skillId !== r.skillId), r];
   },
   deleteCustomSkillAssignment: (skillId: string, agentId: string) => {
     db.rows = db.rows.filter((o) => o.skillId !== skillId || o.agentId !== agentId);
@@ -78,7 +83,7 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 vi.mock("../../../agents/src/store", () => ({
   readInstalledAgentTemplates: async () =>
-    [FULL, TWIN_A, TWIN_B].map((packageName) => ({ packageName, name: "Note", description: "" })),
+    db.installed.map((packageName) => ({ packageName, name: "Note", description: "" })),
   readNonExcludedAgentIdsForRun: async () => [db.runAgent],
   readHitlPromptsForRun: async () => [
     { id: "p1", message: "Write short sentences.", stepKey: "s", capturedAt: new Date() },
@@ -110,11 +115,13 @@ const saveOnThePage = (agentId: string, skillId?: string) =>
 /** The rows a save wrote before one key was used: the full package name in both places. */
 const storedBefore = () => {
   saved().agentId = FULL;
+  delete saved().agentPackageName;
   db.rows = db.rows.map((r) => ({ ...r, agentId: FULL }));
 };
 
 beforeEach(() => {
   db.runAgent = FULL;
+  db.installed = [FULL, OTHER, TWIN_A, TWIN_B];
   db.rows = [];
   db.catalog = {
     skillPackages: [{ id: "custom:base", packageId: "custom:base", name: FULL, slug: "base", description: "", isCustom: true }],
@@ -183,6 +190,75 @@ describe("a skill the person made on the skills page", () => {
     storedBefore();
     const made = await saveOnThePage(SLUG);
     expect([await personalFor(SLUG), await personalFor(FULL)]).toEqual([made.id, made.id]);
+  });
+});
+
+describe("a skill moved to another agent before its first assignment row was removed with it", () => {
+  beforeEach(async () => {
+    await runSkillAutosaveOnRunCompletion("run-1");
+    storedBefore();
+    // What the move wrote then: the skill and a new row name the other agent, the first row stayed.
+    saved().agentId = "other-agent";
+    db.rows = [...db.rows, { ...db.rows[0], agentId: "other-agent" }];
+  });
+
+  it.each([["full name", FULL], ["slug", SLUG]])("does not come back to its first agent, asked by the %s", async (_n, id) => {
+    expect(await assignedFor(id)).not.toContain(saved().id);
+    expect(await personalFor(id)).toBeUndefined();
+  });
+  it("still reaches the agent it was moved to", async () => {
+    expect(await assignedFor("other-agent")).toContain(saved().id);
+  });
+  it("keeps one row after its next save", async () => {
+    await saveOnThePage("other-agent", String(saved().id));
+    expect(db.rows.map((r) => r.agentId)).toEqual(["other-agent"]);
+  });
+});
+
+describe("a package replaced by another vendor's package with the same slug", () => {
+  const uninstallAndReplace = () => { db.installed = [REPLACEMENT, OTHER]; };
+
+  it.each([
+    ["autosaved", () => runSkillAutosaveOnRunCompletion("run-1")],
+    ["made on the page", () => saveOnThePage(SLUG)],
+    ["stored before under the full name", async () => { await runSkillAutosaveOnRunCompletion("run-1"); storedBefore(); }],
+  ])("does not receive a skill %s for the former package", async (_n, save) => {
+    await save();
+    uninstallAndReplace();
+    for (const id of [SLUG, REPLACEMENT]) {
+      expect(await personalFor(id)).toBeUndefined();
+      expect(await assignedFor(id)).not.toContain(saved().id);
+    }
+  });
+  it("gets a skill of its own, and the former package finds its own again", async () => {
+    await saveOnThePage(SLUG);
+    const former = saved().id;
+    uninstallAndReplace();
+    db.runAgent = REPLACEMENT;
+    await runSkillAutosaveOnRunCompletion("run-2");
+    const next = own().find((s) => s.id !== former);
+    expect(await personalFor(SLUG)).toBe(next?.id);
+    expect(own().find((s) => s.id === former)?.content).toContain("Mine.");
+    db.installed = [FULL, OTHER];
+    expect(await personalFor(SLUG)).toBe(former);
+  });
+  it("is not selected in the edit form for the former package's skill", async () => {
+    await saveOnThePage(SLUG);
+    uninstallAndReplace();
+    const skill = await getCustomSkillById({ ownerUserId: USER, skillId: String(saved().id) });
+    expect((await readAgentsForSkillMatching()).some((a) => a.id === skill?.agentId)).toBe(false);
+  });
+});
+
+describe("a skill saved with the skills_personal_upsert tool", () => {
+  it("is stored under the slug and found by the bridge's personal lookup", async () => {
+    const { createSkillsPrimitiveHandlers } = await import("../mcp/handlers");
+    await createSkillsPrimitiveHandlers()["skills_personal_upsert"]({
+      input: { agentId: FULL, name: "Mine", content: "Mine." },
+      actor: { principalId: USER },
+    } as never);
+    expect([saved()?.agentId, saved()?.agentPackageName]).toEqual([SLUG, FULL]);
+    expect(await personalFor(SLUG)).toBe(saved().id);
   });
 });
 

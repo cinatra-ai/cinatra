@@ -4,6 +4,7 @@ import {
   readAgentCatalogFromDatabase,
   readAgentSkillExclusionsFromDatabase,
   readCustomSkillAssignmentsForAgent,
+  readSkillCatalogFromDatabase,
   readSkillLifecycleStates,
   readSystemGlobalSkillIdsForAgent,
   replaceAgentCatalogInDatabase,
@@ -15,7 +16,11 @@ import {
   resolveAssignedSkillTier,
   type AssignedSkillDeliveryScope,
 } from "@/lib/agent-assigned-skills-injection";
-import { agentSkillKeysFrom } from "@cinatra-ai/skills/agent-package-resolver";
+import {
+  agentSkillKeysFrom,
+  skillTargetsAgent,
+  type AgentSkillKeys,
+} from "@cinatra-ai/skills/agent-package-resolver";
 import {
   resolveAssignmentScopeChain,
   type AssignedSkillScopeRow,
@@ -969,6 +974,27 @@ function filterToRuntimeDeliverableSkillIds(ids: string[]): string[] {
   );
 }
 
+/** What a stored skill says about the agent it is saved for. */
+type CustomSkillTarget = { id: string; agentId?: string; agentPackageName?: string };
+
+/**
+ * The assignment rows of skills that are saved for THIS agent now (cinatra#6807).
+ * A row can outlive the move of its skill to another agent, and a slug can
+ * outlive the package it named; the skill itself is the authority on both.
+ * A row whose skill is gone, or names no agent, has nothing to contradict it.
+ */
+function rowsForPresentAgent(
+  rows: AssignedSkillScopeRow[],
+  skills: readonly CustomSkillTarget[],
+  keys: AgentSkillKeys,
+): AssignedSkillScopeRow[] {
+  const byId = new Map(skills.map((skill) => [skill.id, skill]));
+  return rows.filter(({ skillId }) => {
+    const skill = byId.get(skillId);
+    return !skill?.agentId || skillTargetsAgent(skill, keys);
+  });
+}
+
 export async function getAssignedSkillIdsForAgent(
   agentId: string,
   actor?: AssignedSkillsActorContext,
@@ -1011,6 +1037,7 @@ export async function getAssignedSkillIdsForAgent(
   // The custom rows this run's SCOPES can see, read by the snapshot's ids, not
   // by whatever the confirming actor happens to belong to today.
   let customScopeRows: AssignedSkillScopeRow[] = [];
+  let agentKeys: AgentSkillKeys = { key: agentId, forms: [agentId] };
   let systemGlobalIds: string[] = [];
   // One read of the installed agents for the whole resolution. A rejection is
   // handled where the value is awaited; this only keeps it from being unhandled.
@@ -1020,11 +1047,8 @@ export async function getAssignedSkillIdsForAgent(
     try {
       // cinatra#6807: a row is stored under the agent's bare package slug; an
       // older one carries the full package name.
-      const { forms } = await agentPopulation.then(
-        (population) => agentSkillKeysFrom(agentId, population),
-        () => ({ forms: [agentId] }),
-      );
-      const customRows = await readCustomSkillAssignmentsForAgent(forms, {
+      agentKeys = agentSkillKeysFrom(agentId, await agentPopulation.catch(() => []));
+      const customRows = await readCustomSkillAssignmentsForAgent(agentKeys.forms, {
         principalId: scopeChain.snapshot.originatingHumanUserId ?? "",
         teamIds: [...(scopeChain.snapshot.teamIds ?? [])],
         projectIds: scopeChain.snapshot.projectId ? [scopeChain.snapshot.projectId] : [],
@@ -1079,6 +1103,7 @@ export async function getAssignedSkillIdsForAgent(
       id: string;
       level?: string;
       agentId?: string;
+      agentPackageName?: string;
       scope?: string;
       packageId?: string;
       accessPolicy?: import("@cinatra-ai/agents/auth-policy").AgentAuthPolicy | null;
@@ -1120,9 +1145,19 @@ export async function getAssignedSkillIdsForAgent(
     // the agent itself (no population survived the failed Promise.all above) and
     // is fail-closed end to end: a read error, a revalidation throw or an
     // unresolvable reference yields the EMPTY set and the run still proceeds.
+    //
+    // The rebuild failed, so the skills' present agents come from the stored
+    // rows. Without them no custom assignment can be confirmed, and none is
+    // delivered.
+    let storedSkills: CustomSkillTarget[] | null = null;
+    try {
+      storedSkills = readSkillCatalogFromDatabase().skills as CustomSkillTarget[];
+    } catch {
+      console.warn(`[agents-store] stored skills unreadable; custom assignments withheld (agent=${agentId})`);
+    }
     const degradedTier = await resolveAssignedSkillTier(agentId, null, {
       runScope: deliveryScope,
-      customScopeRows,
+      customScopeRows: storedSkills ? rowsForPresentAgent(customScopeRows, storedSkills, agentKeys) : [],
     });
     return filterToRuntimeDeliverableSkillIds(
       Array.from(
@@ -1160,7 +1195,7 @@ export async function getAssignedSkillIdsForAgent(
   // a slug the store never writes.
   const assignedTierPromise = resolveAssignedSkillTier(agentId, agents, {
     runScope: deliveryScope,
-    customScopeRows,
+    customScopeRows: rowsForPresentAgent(customScopeRows, catalog.skills, agentKeys),
   });
 
   try {

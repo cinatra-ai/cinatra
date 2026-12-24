@@ -67,6 +67,7 @@ vi.mock("@/lib/database", () => ({
   // Custom-assignment / system-global read paths are only touched when an
   // actor is supplied; these tests call without an actor.
   readCustomSkillAssignmentsForAgent: vi.fn(async () => []),
+  readSkillCatalogFromDatabase: vi.fn(() => ({ skills: [], skillPackages: [] })),
   readSystemGlobalSkillIdsForAgent: vi.fn(async () => []),
   readSkillLifecycleStates: (ids: string[]) => readSkillLifecycleStatesImpl(ids),
 }));
@@ -431,5 +432,22 @@ describe("getAssignedSkillIdsForAgent — A3 lifecycle runtime-delivery gate (ci
     });
     expect(ids).toContain(ACTIVE);
     expect(ids).not.toContain(GATED);
+  });
+
+  it("on the DEGRADED path a custom assignment is delivered only when the stored skill confirms its agent", async () => {
+    const skills = await import("@cinatra-ai/skills");
+    const db = await import("@/lib/database");
+    const rows = [{ skillId: ACTIVE, agentId: AGENT, ownerType: "organization" as const, ownerId: "org1" }];
+    const actor = { principalId: "u1", organizationId: "org1" };
+    seedStates({});
+    const degradedWith = async (stored: () => unknown) => {
+      vi.mocked(skills.readSkillsCatalog).mockRejectedValueOnce(new Error("catalog boom"));
+      vi.mocked(db.readCustomSkillAssignmentsForAgent).mockResolvedValueOnce(rows);
+      vi.mocked(db.readSkillCatalogFromDatabase).mockImplementationOnce(stored as never);
+      return getAssignedSkillIdsForAgent(AGENT, actor);
+    };
+    expect(await degradedWith(() => ({ skills: [{ id: ACTIVE, agentId: AGENT }] }))).toContain(ACTIVE);
+    expect(await degradedWith(() => ({ skills: [{ id: ACTIVE, agentId: "another-agent" }] }))).not.toContain(ACTIVE);
+    expect(await degradedWith(() => { throw new Error("db down"); })).not.toContain(ACTIVE);
   });
 });

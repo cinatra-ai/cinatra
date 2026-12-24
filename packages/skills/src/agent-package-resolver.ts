@@ -164,9 +164,13 @@ export async function resolveCanonicalAgentPackage(
 // The key of a person's own skill (cinatra#6807).
 // ---------------------------------------------------------------------------
 
-/** The key a person's own skill is stored under for an agent, and every form a
- *  stored row may carry for that agent. `forms[0]` is always `key`. */
-export type AgentSkillKeys = { key: string; forms: string[] };
+/**
+ * The key a person's own skill is stored under for an agent, every form a stored
+ * row may carry for that agent (`forms[0]` is always `key`), and the package the
+ * id names. The key finds a skill; the package decides whether it is delivered,
+ * because a slug can later name another vendor's package.
+ */
+export type AgentSkillKeys = { key: string; forms: string[]; packageName?: string };
 
 /**
  * PURE. A person's own skill and its assignment row are stored under the agent's
@@ -182,15 +186,33 @@ export function agentSkillKeysFrom(
   rawId: string,
   candidates: readonly AgentIdentityCandidate[],
 ): AgentSkillKeys {
-  const own = { key: rawId, forms: [rawId] };
+  const own = keysAsGiven(rawId);
   const resolved = resolveCanonicalAgentPackageFrom(rawId, candidates);
   if (!resolved.ok) return own;
   const { packageName } = resolved;
   const slug = candidates.find((c) => c.packageId.trim() === packageName)?.packageSlug;
-  if (!slug) return own;
+  if (!slug) return { ...own, packageName };
   const shared = resolveCanonicalAgentPackageFrom(slug, candidates);
-  if (!shared.ok || shared.packageName !== packageName) return own;
-  return { key: slug, forms: [...new Set([slug, packageName, rawId])] };
+  if (!shared.ok || shared.packageName !== packageName) return { ...own, packageName };
+  return { key: slug, forms: [...new Set([slug, packageName, rawId])], packageName };
+}
+
+/** An id no installed agent answers for. A scoped name still names its package. */
+function keysAsGiven(rawId: string): AgentSkillKeys {
+  return { key: rawId, forms: [rawId], ...(rawId.includes("/") ? { packageName: rawId } : {}) };
+}
+
+/**
+ * PURE. Is this agent the one the skill is saved for now? The package recorded
+ * with the skill answers when there is one; a skill from before it was recorded
+ * is matched by the id it carries.
+ */
+export function skillTargetsAgent(
+  skill: { agentId?: string; agentPackageName?: string },
+  keys: AgentSkillKeys,
+): boolean {
+  if (skill.agentPackageName) return skill.agentPackageName === keys.packageName;
+  return skill.agentId !== undefined && keys.forms.includes(skill.agentId);
 }
 
 /** `agentSkillKeysFrom` over the installed agents. An unreadable population
@@ -206,7 +228,7 @@ export async function resolveAgentSkillKeys(
       "[skills/agent-package-resolver] installed-agent read failed; the agent id is used as given:",
       err instanceof Error ? err.message : err,
     );
-    return { key: rawId, forms: [rawId] };
+    return keysAsGiven(rawId);
   }
 }
 

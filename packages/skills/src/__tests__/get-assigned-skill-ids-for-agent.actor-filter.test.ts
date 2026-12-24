@@ -43,6 +43,9 @@ vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/database")>()),
   readCustomSkillAssignmentsForAgent: readCustomSkillAssignmentsForAgentMock,
   readSystemGlobalSkillIdsForAgent: readSystemGlobalSkillIdsForAgentMock,
+  // cinatra#6807: this suite has no database, so the catalog rebuild fails and
+  // the stored skills confirm the rows' agent. None of them contradicts a row.
+  readSkillCatalogFromDatabase: () => ({ skillPackages: [], skills: [] }),
   // A3 (cinatra#1363): stub the lifecycle gate to deliverable ('active') for
   // every resolved id — the real reader would hit an unavailable DB and
   // fail-closed, withholding the union this test asserts. The gate's own
