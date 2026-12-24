@@ -12,7 +12,9 @@ import "server-only";
 // THE START KEY of each start is derived from the proven run, the verified step
 // and the start's own `key` (its position in the list when it names none).
 // Repeating the step answers with the runs the first call made and starts
-// nothing twice. A step a flow runs again for ANOTHER list names its own keys.
+// nothing twice. A start that made its run but could not be scheduled ended that
+// run, and its repeat is refused: a new start needs another key. A step a flow
+// runs again for ANOTHER list names its own keys.
 // Each answer states the time that is really set for its run: a repeat that asks
 // for another time changes nothing and is told the time the first call set.
 
@@ -74,9 +76,9 @@ function startKey(runId: string, stepId: string, key: string): string {
 
 /**
  * Make every start of the list, or say which one was refused. The starts whose
- * time is over go first: such a refusal then comes before anything is started.
+ * time is over, or at most a second away, go first: such a refusal then comes before anything is started.
  * Any other refusal can come after earlier starts, which stay set, and the
- * answer says how many; repeating the step then starts only what is missing.
+ * answer says how many; repeating the step starts none of those again.
  */
 export async function startRunsLater(request: {
   input: Record<string, unknown>;
@@ -118,7 +120,7 @@ export async function startRunsLater(request: {
   const frame = { ...mcpRequestContextStorage.getStore(), runId: run.id, verifiedRunScopeId: run.id };
 
   const now = Date.now();
-  const isOver = (start: { startAt: string }) => !(Date.parse(start.startAt) > now);
+  const isOver = (start: { startAt: string }) => !(Date.parse(start.startAt) > now + 1_000);
   const ordered = [...starts.filter(isOver), ...starts.filter((start) => !isOver(start))];
   const runs = new Map<number, LaterStartedRun>();
   for (const start of ordered) {

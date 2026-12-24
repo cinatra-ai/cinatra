@@ -21,10 +21,11 @@ import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
 
 const h = vi.hoisted(() => ({
-  jobs: new Map<string, { runId: string; due: number }>(),
+  jobs: new Map<string, { runId: string; due: number; delivered?: true }>(),
   executed: [] as string[],
   unconfigured: false,
   loseLastWrite: false,
+  duringPreflight: null as null | (() => Promise<unknown>),
 }));
 
 vi.mock("@/lib/auth-session", async (importOriginal) => ({
@@ -41,7 +42,13 @@ vi.mock("@/lib/agent-run-enqueue", async (importOriginal) => ({
 }));
 vi.mock("../wayflow-preflight", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../wayflow-preflight")>()),
-  preflightWayflowAgent: vi.fn(async () => ({ code: "OK" })),
+  preflightWayflowAgent: vi.fn(async () => {
+    const meanwhile = h.duringPreflight;
+    h.duringPreflight = null;
+    if (!meanwhile) return { code: "OK" };
+    await meanwhile();
+    return { code: "WAYFLOW_AGENT_NOT_REGISTERED", error: "The runtime has not loaded this agent." };
+  }),
 }));
 vi.mock("@/lib/agent-run-readiness", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/agent-run-readiness")>()),
@@ -151,6 +158,7 @@ beforeEach(async () => {
   h.executed.length = 0;
   h.unconfigured = false;
   h.loseLastWrite = false;
+  h.duringPreflight = null;
   if (hasDb) await grantProject();
 });
 
@@ -219,11 +227,16 @@ async function made(starterId: string, starts: unknown) {
   return outcome.result.runs;
 }
 
-/** Move the clock: every job whose time has come runs once. */
+/**
+ * Move the clock: every job whose time has come is delivered, and never a second
+ * time. A delivered job stays known to the queue until it is removed.
+ */
 async function reach(at: number) {
   const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
   for (const [id, job] of [...h.jobs]) {
-    if (job.due <= at) await runAgentRunTriggerReleaseJob({ runId: job.runId }, id);
+    if (job.delivered || job.due > at) continue;
+    job.delivered = true;
+    await runAgentRunTriggerReleaseJob({ runId: job.runId }, id);
   }
 }
 
@@ -276,7 +289,16 @@ describe.skipIf(!hasDb)("a flow step starts later runs without a model (cinatra#
     expect(h.executed).toEqual([first!.runId]);
     expect((await runOf(second!.runId)).status).toBe("armed");
     await reach(t0 + 2 * HOUR + 1_000);
-    expect(new Set(h.executed)).toEqual(new Set([first!.runId, second!.runId]));
+    // The list, not a set: each run was let go exactly once.
+    expect(h.executed).toEqual([first!.runId, second!.runId]);
+
+    // The step once more, after both were let go: the same two runs, and nothing is let go again.
+    expect((await made(starter, starts)).map((r) => [r.runId, r.status, r.alreadyStarted])).toEqual([
+      [first!.runId, "queued", true],
+      [second!.runId, "queued", true],
+    ]);
+    await reach(t0 + 3 * HOUR);
+    expect(h.executed).toHaveLength(2);
 
     // Each reads the starter's record its own inputs name, and not the other's.
     const { createExtensionObjectsPort } = await import("@/lib/extension-objects-port");
@@ -316,23 +338,84 @@ describe.skipIf(!hasDb)("a flow step starts later runs without a model (cinatra#
     expect((await runOf(run!.runId)).projectId).toBe(PROJECT);
   }, 120_000);
 
-  it("a schedule whose last write failed is a failed start, and the repeated step sets it on the same run", async () => {
+  it("a schedule whose last write failed is a failed start that ends its run, and the repeated step never arms it, whatever the start gates say", async () => {
     await makeTemplate(`${LATER_AGENT}-lost`);
     const starter = await makeStarter();
     const at = Date.now() + HOUR;
     const starts = [{ packageName: `${LATER_AGENT}-lost`, startAt: iso(at) }];
     h.loseLastWrite = true;
-    const failed = await step(starter, starts);
-    expect(failed).toMatchObject({ ok: false, error: expect.stringContaining("could not be scheduled. Nothing will start") });
-    expect(h.jobs.size).toBe(0);
-    const [row] = await sql(`SELECT id, status FROM "${SCHEMA}"."agent_runs" WHERE started_by_run_id = $1`, [starter]);
-    expect(row.status).toBe("armed");
+    expect(await step(starter, starts)).toMatchObject({ ok: false, error: expect.stringContaining("could not be scheduled, and its run was ended") });
+    const runs = () => sql(`SELECT id, status FROM "${SCHEMA}"."agent_runs" WHERE started_by_run_id = $1`, [starter]);
+    const [failed] = await runs();
+    expect(failed.status).toBe("stopped");
 
-    const [again] = await made(starter, starts);
-    expect(again).toMatchObject({ runId: row.id, status: "armed", alreadyStarted: true });
-    expect(h.jobs.size).toBe(1);
+    // The gates were open at the first call; a required connector is gone now, and then back.
+    for (const unconfigured of [true, false]) {
+      h.unconfigured = unconfigured;
+      expect(await step(starter, starts)).toMatchObject({ ok: false, error: expect.stringContaining("needs another key") });
+      expect(await runs()).toEqual([failed]);
+      expect(h.jobs.size).toBe(0);
+    }
     await reach(at + 1_000);
-    expect(h.executed).toEqual([row.id]);
+    expect(h.executed).toEqual([]);
+
+    // Another key is a new start, through every gate.
+    const [other] = await made(starter, [{ ...starts[0], key: "second-try" }]);
+    expect(other).toMatchObject({ status: "armed" });
+    expect(other!.runId).not.toBe(failed.id);
+  }, 120_000);
+
+  it("a call that finds the run of a concurrent call with the same key does not report a start that failed", async () => {
+    await makeTemplate(`${LATER_AGENT}-race`);
+    const starter = await makeStarter();
+    const starts = [{ packageName: `${LATER_AGENT}-race`, startAt: iso(Date.now() + HOUR) }];
+    // The other call makes the run between this call's key lookup and its refusal, and loses its schedule.
+    h.duringPreflight = async () => {
+      h.loseLastWrite = true;
+      expect(await step(starter, starts)).toMatchObject({ ok: false });
+    };
+    expect(await step(starter, starts)).toMatchObject({ ok: false, error: expect.stringContaining("was ended without a start time") });
+    expect(h.jobs.size).toBe(0);
+
+    // The other call's schedule stands: this call is told that run and its time.
+    const ready = [{ ...starts[0], key: "ready" }];
+    let other: unknown;
+    h.duringPreflight = async () => {
+      [other] = await made(starter, ready);
+    };
+    expect(await made(starter, ready)).toEqual([{ ...(other as object), alreadyStarted: true }]);
+    expect(h.jobs.size).toBe(1);
+  }, 120_000);
+
+  it("concurrent calls with the same key make one run and one schedule, and none reports a run that is not set", async () => {
+    await makeTemplate(`${LATER_AGENT}-many`);
+    const starter = await makeStarter();
+    const at = Date.now() + HOUR;
+    const starts = [{ packageName: `${LATER_AGENT}-many`, startAt: iso(at) }];
+    const outcomes = await Promise.all(Array.from({ length: 6 }, () => step(starter, starts)));
+    for (const outcome of outcomes) {
+      if (outcome.ok) expect(outcome.result.runs[0]).toMatchObject({ status: "armed", startAt: expect.any(String) });
+      else expect(outcome.error).toContain("not set to start");
+    }
+    expect(outcomes.filter((o) => o.ok && !o.result.runs[0]!.alreadyStarted)).toHaveLength(1);
+    expect(await sql(`SELECT id FROM "${SCHEMA}"."agent_runs" WHERE started_by_run_id = $1`, [starter])).toHaveLength(1);
+    const [run] = await made(starter, starts);
+    await reach(at + 1_000);
+    expect(h.executed).toEqual([run!.runId]);
+  }, 120_000);
+
+  it("a start time a person removed is not set again by the repeated step", async () => {
+    await makeTemplate(`${LATER_AGENT}-removed`);
+    const starter = await makeStarter();
+    const at = Date.now() + HOUR;
+    const starts = [{ packageName: `${LATER_AGENT}-removed`, startAt: iso(at) }];
+    const [run] = await made(starter, starts);
+    const { deleteRunTriggerForActor } = await import("../trigger-service");
+    expect(await deleteRunTriggerForActor({ userId: PERSON, source: "ui" } as never, { runId: run!.runId })).toEqual({ ok: true });
+    expect(await step(starter, starts)).toMatchObject({ ok: false, error: expect.stringContaining("a person removed its start time") });
+    expect((await runOf(run!.runId)).status).toBe("stopped");
+    await reach(at + 1_000);
+    expect(h.executed).toEqual([]);
   }, 120_000);
 
   it("a repeated step that asks for another time is told the time that is set, and the run starts at that one", async () => {

@@ -1017,7 +1017,7 @@ async function handleAgentBuilderRun(
   }
 
   // THE START KEY, after the access gates above (the rules: ../run-start-creation-preflight).
-  const laterStart = startAt !== undefined && actor.userId ? { startAt, userId: actor.userId, packageName: template.packageName ?? identifierForError, keyed: idempotencyKey !== undefined } : null;
+  const laterStart = startAt !== undefined && actor.userId ? { startAt, userId: actor.userId, packageName: template.packageName ?? identifierForError } : null;
   const settleLater = async (answer: object) => (laterStart ? scheduleLaterStart(answer, laterStart) : answer);
   const startFlow = startKeyFlow({
     orgId: organizationId, runId, templateId: resolvedTemplateId, packageName: template.packageName ?? identifierForError,
@@ -1049,7 +1049,7 @@ async function handleAgentBuilderRun(
       preflight.code === "WAYFLOW_AGENT_NOT_REGISTERED" ||
       preflight.code === "WAYFLOW_NOT_CONFIGURED"
 ) {
-      return startFlow.refuse(preflight);
+      return settleLater(await startFlow.refuse(preflight));
     }
     // OK | PREFLIGHT_UNAVAILABLE → proceed; the BullMQ worker handles
     // transient runtime issues via its own error path.
@@ -1156,7 +1156,7 @@ async function handleAgentBuilderRun(
     return settleLater({ runId: run.id, status: launched.status, message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) });
   } catch (err) {
     const failure = oboCeilingStartFailure(err) ?? startFailureAnswer(err, identifierForError);
-    return startFlow.refuse(failure).catch(() => failure);
+    return startFlow.refuse(failure).then(settleLater).catch(() => failure);
   }
 }
 
