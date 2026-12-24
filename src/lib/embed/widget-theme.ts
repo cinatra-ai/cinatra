@@ -51,6 +51,13 @@
 // The Popover draws its edge as a 1px ring of the foreground at 5% and no
 // border. `--cinatra-widget-edge` is the foreground at 5% (EDGE_ALPHA),
 // composited over the surface; the chrome uses it for the panel edge only.
+// `--cinatra-widget-ring-halo-header` is the ring at 30% over the header
+// ground: the halo of the header close, which sits on the header.
+//
+// THE LAUNCHER EDGE. The launcher is the outline Button, which draws its
+// border over the background. From format 2 on, `--cinatra-widget-launcher-
+// border` is the border composited over the page (in dark: white at 10% over
+// the background). Format 1 composites it over the card, as before.
 // Format 1 has none of these roles, so its body stays byte for byte as before.
 //
 // The dark values are the pack's dark block with the operator's shared and
@@ -104,7 +111,7 @@ export const RING_HALO_ALPHA = 0.3;
 export const EDGE_ALPHA = 0.05;
 
 /** The ground a role is composited over when its token is translucent. */
-type Ground = "page" | "surface";
+type Ground = "page" | "surface" | "header";
 
 type Role = {
   readonly property: string;
@@ -114,6 +121,8 @@ type Role = {
   readonly since?: WidgetThemeFormat;
   /** A factor on the alpha of the token before it is composited. Absent: 1. */
   readonly alpha?: number;
+  /** The ground from format 2 on, when it differs from `ground` (format 1 keeps its bytes). */
+  readonly ground2?: Ground;
 };
 
 /**
@@ -131,11 +140,18 @@ export const WIDGET_THEME_ROLES: readonly Role[] = [
   { property: "--cinatra-widget-hover-foreground", token: "--accent-foreground", ground: "surface" },
   { property: "--cinatra-widget-frame", token: "--background", ground: "page" },
   { property: "--cinatra-widget-launcher", token: "--card", ground: "page" },
-  { property: "--cinatra-widget-launcher-border", token: "--border", ground: "surface" },
+  { property: "--cinatra-widget-launcher-border", token: "--border", ground: "surface", ground2: "page" },
   { property: "--cinatra-widget-logo", token: "--foreground", ground: "surface" },
   { property: "--cinatra-widget-ring", token: "--ring", ground: "surface", since: 2 },
   { property: "--cinatra-widget-ring-halo", token: "--ring", ground: "surface", since: 2, alpha: RING_HALO_ALPHA },
   { property: "--cinatra-widget-edge", token: "--foreground", ground: "surface", since: 2, alpha: EDGE_ALPHA },
+  {
+    property: "--cinatra-widget-ring-halo-header",
+    token: "--ring",
+    ground: "header",
+    since: 2,
+    alpha: RING_HALO_ALPHA,
+  },
 ];
 
 /** The roles that one format version writes, in the order of WIDGET_THEME_ROLES. */
@@ -177,13 +193,16 @@ export function widgetThemeValues(
 
   const page = opaque(read("--background") ?? base, base);
   const surface = opaque(read("--card") ?? page, page);
+  const header = opaque(read("--muted") ?? surface, surface);
+  const grounds: Record<Ground, Rgba> = { page, surface, header };
 
   const out: Array<[string, string]> = [];
   for (const role of widgetThemeRolesOf(format)) {
     const token = read(role.token);
     if (token === null) continue;
     const colour = role.alpha === undefined ? token : { ...token, a: token.a * role.alpha };
-    out.push([role.property, toHex(opaque(colour, role.ground === "page" ? page : surface))]);
+    const ground = format >= 2 && role.ground2 !== undefined ? role.ground2 : role.ground;
+    out.push([role.property, toHex(opaque(colour, grounds[ground]))]);
   }
   return out;
 }

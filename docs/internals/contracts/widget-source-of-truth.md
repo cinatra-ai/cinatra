@@ -149,8 +149,8 @@ repos.
 ## The widget theme: colours for the chrome (`/embed/widget-theme.css`)
 
 The widget script stays vendored in the CMS packages. Its colours do not: the
-chrome around the frame (the launcher, the panel header, the frame border)
-takes them from the theme of the instance.
+chrome around the frame (the launcher, the panel, its header and edge, the
+fallback button and notice) takes them from the theme of the instance.
 
 - **Source:** `GET /embed/widget-theme.css`, written by
   `src/lib/embed/widget-theme.ts`. The route is public. It reads one query
@@ -163,31 +163,35 @@ takes them from the theme of the instance.
   `#rrggbb` colour. A translucent token is composited on the server.
 - **Format (version 2):** one comment line
   `/* cinatra-widget-theme format=2 pack=<pack> mode=light,dark */`, the
-  light rule of format 1 with the roles of format 2 added at its end, then one
-  rule `@media (prefers-color-scheme: dark){:root{...}}` with the dark values
-  of the same roles. The dark values are the dark block of the pack with the
-  shared and dark overrides of the operator on top. Format 2 adds three
-  roles: `--cinatra-widget-ring`, `--cinatra-widget-ring-halo` and
-  `--cinatra-widget-edge` (see below). `widgetThemeRolesOf(format)` gives the
-  roles of each version.
-- **The focus and edge roles (format 2 only):** the chrome draws focus as
-  the focus style of Input and Button (`focus-visible:border-ring
-  focus-visible:ring-3 focus-visible:ring-ring/30`): a border in the ring
-  colour and a 3px halo of the ring at 30%. Two roles carry it.
-  `--cinatra-widget-ring` is the `--ring` token at its own alpha.
-  `--cinatra-widget-ring-halo` is the ring at 30%, composited over the
-  surface. The Popover draws its edge as a 1px ring of the foreground at 5%
-  and no border: `--cinatra-widget-edge` is the foreground at 5%, composited
-  over the surface, and the chrome uses it for the panel edge only. Stock
-  neutral values: ring `#44657f` / `#8fb0cc`, halo `#c7d1d9` / `#3b454d`,
-  edge `#f3f3f3` / `#222222` (light / dark). These three roles are optional
-  for a consumer: a consumer that reads format 2 from an instance without
-  them keeps its own fallback for each and keeps the other values.
+  light rule, then one rule `@media (prefers-color-scheme: dark){:root{...}}`
+  with the dark values of the same roles. The light rule holds the roles of
+  format 1, then the roles that format 2 adds. The dark values are the dark
+  block of the pack with the shared and dark overrides of the operator on
+  top. `widgetThemeRolesOf(format)` gives the roles of each version. One role
+  of format 1 changes its ground in format 2: `--cinatra-widget-launcher-
+  border` is the border composited over the page, as the outline Button draws
+  it over the background (in dark: white at 10% over the background,
+  `#232323`); format 1 composites it over the card, as before.
+- **The roles that format 2 adds (each optional for a consumer):**
+
+  | Role | Value | Stock neutral (light / dark) |
+  | --- | --- | --- |
+  | `--cinatra-widget-ring` | the `--ring` token at its own alpha: the border of a focused control | `#44657f` / `#8fb0cc` |
+  | `--cinatra-widget-ring-halo` | the ring at 30%, composited over the surface: the 3px focus halo | `#c7d1d9` / `#3b454d` |
+  | `--cinatra-widget-edge` | the foreground at 5%, composited over the surface: the panel edge only | `#f3f3f3` / `#222222` |
+  | `--cinatra-widget-ring-halo-header` | the ring at 30%, composited over the header ground: the halo of the header close | `#c0cad2` / `#464f58` |
+
+  The ring and the halos give the chrome the focus style of Input and Button
+  (`focus-visible:border-ring focus-visible:ring-3
+  focus-visible:ring-ring/30`). The edge is the Popover edge (a 1px ring of
+  the foreground at 5%, no border). A consumer that reads format 2 from an
+  instance without these roles keeps its own fallback for each (the stock
+  value of its mode) and keeps the other values.
 - **Version negotiation:** a consumer asks for the version it reads with
   `?format=2`. Every whole number of 2 or more (decimal digits, 1000 and above
   included) gets the newest version, format 2. A request without the
   parameter, with `format=1`, or with a value that is not a whole number gets
-  format 1, byte for byte as before format 2 (no ring, halo or edge role). The plugins released before
+  format 1, byte for byte as before format 2. The plugins released before
   format 2 send no parameter, so they read the same body as before. An
   instance released before format 2 ignores the parameter and sends format 1,
   so a new consumer accepts both versions.
@@ -204,11 +208,14 @@ takes them from the theme of the instance.
   rule with a value that is not `#rrggbb`, a name twice, or a required role
   absent refuses the whole body. The dark values follow the same rule on their
   own: a dark rule with a value that is not `#rrggbb`, a name twice, or a
-  required role absent drops only the dark values. The ring, halo and edge
-  roles are not required: when one is absent, it uses the stock value of its
-  mode. The light values stay, and the dark chrome uses
-  the stock dark values.
-- **When the read fails:** in light, the chrome shows CSS system colours.
+  required role absent drops only the dark values; the light values stay, and
+  the dark chrome uses the stock dark values. The roles that format 2 adds are
+  not required: when one is absent, the chrome uses the stock value of its
+  mode for it.
+- **When the read fails:** in light, the chrome shows CSS system colours,
+  except for the ring, the halos and the panel edge, which show their stock
+  neutral values (a system colour gives no ring or edge that reads on its
+  ground).
 - **Mode:** the chrome follows the colour scheme that the browser reports to
   the host page (`prefers-color-scheme`). In dark it uses the dark values of
   format 2. When the instance sends format 1, or the read fails, the dark
@@ -220,9 +227,11 @@ takes them from the theme of the instance.
   does not reach the frame. The rest of the application keeps light as its
   default.
 - **Colour literals:** the widget script and the fallback style sheet hold
-  two kinds of colour literal: the stock dark values above, and the black of
-  their box shadows (`rgba(0, 0, 0, …)` with the alpha 0.18 and 0.2). The shadow
-  literals are the only colour literals that are not a theme value.
+  three kinds of colour literal: the stock dark values above, the stock light
+  values of the roles that format 2 adds (as the fallback of each), and the
+  black of their box shadows (`rgba(0, 0, 0, 0.1)`: the panel shadow and the
+  notice shadow). The shadow literals are the only colour literals that are
+  not a theme value.
 
 This is not a return of the retired bundle routes: the route serves colours,
 never code, and the script is still never loaded from the instance.
