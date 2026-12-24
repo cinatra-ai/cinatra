@@ -37,14 +37,13 @@ import { GATE_DRAWING_HINT } from "@cinatra-ai/agent-ui-protocol";
 import {
   readAgentTemplateById,
   readLatestDurableHitlGateArtifact,
+  readRunPauseSteps,
   type AgentRunRecord,
   type AgentTemplateRecord,
 } from "./store";
-import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
+import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import { isParkedOnProducedReview } from "./run-produced-review-hold";
 import { runInputsForGate } from "./gate-keys-not-from-run-inputs";
-import { isContextSelectorInterruptPayload } from "./orchestrator-gate-predicate";
-import { classifyRunWaitInterrupt } from "./run-surface-status";
 
 export type HitlContext = {
   xRenderer: string;
@@ -196,29 +195,42 @@ export async function deriveRunHitlContext(
 }
 
 /**
- * Does a run in `pending_approval` wait for a DECISION (a review or a confirmation
- * card), or does it ask a QUESTION (a setup field, or what the agent should work
- * from)? cinatra#6437: a decision is told to every owner, a question to the starter.
+ * Does a run in `pending_approval` wait for a DECISION: the review of its work, or the
+ * confirmation card of an open publish decision? cinatra#6437: every owner is told of
+ * a decision, the starter alone of anything else. So only a positive sign counts, and
+ * a pause this function does not recognize is no decision.
  *
- * Read off the pause itself, never off the moment on the run's row: a park states its
- * moment only after its transition, and an answer given mid-run leaves the old one
- * standing, so at the transition the row still names an EARLIER wait.
- *
- * A confirmation card raises no interrupt of its own, so the newest one can be a
- * question answered before it. The run's open publish decision settles that.
+ * `requiresApproval` is no such sign: the compiler sets it on every gate, a typed
+ * answer or a pick from a list included. The moment on the run's row is none either:
+ * it is stated only after the transition, so here it can name an earlier wait.
  */
 export async function runWaitsForDecision(
-  runId: string,
+  run: AgentRunRecord,
   context: HitlContext | null,
 ): Promise<boolean> {
-  // No pause to read: the run is parked on the review of what it produced.
-  if (!context) return true;
-  const asksQuestion =
-    classifyRunWaitInterrupt({ reviewTaskId: context.reviewTaskId, fieldName: context.fieldName }) === "input" ||
-    isContextSelectorInterruptPayload(context.currentValues);
-  if (!asksQuestion) return true;
+  // The run is held on the review of what it produced.
+  if (isParkedOnProducedReview(run)) return true;
+  // The pause was handed to the review surface.
+  if (context?.xRenderer === ARTIFACT_REVIEW_REDIRECT_RENDERER_ID) return true;
+  // A card raises no interrupt of its own: the newest one can be an answered question.
   const { readOpenDecisionForRun } = await import("./publish-decision-store");
-  return (await readOpenDecisionForRun(runId)) !== null;
+  if ((await readOpenDecisionForRun(run.id)) !== null) return true;
+  return context !== null && (await pauseStepIsMarkedAsReview(run, context));
+}
+
+/** A step its agent marked as a review that is asked through the ordinary gate, since no
+ *  review could be opened for its work. The gate carries the number of its step. */
+async function pauseStepIsMarkedAsReview(run: AgentRunRecord, context: HitlContext): Promise<boolean> {
+  const { stepNumber } = context.currentValues;
+  if (typeof stepNumber !== "number" || !context.reviewTaskId.startsWith("wayflow-")) return false;
+  const policy = ((await readRunPauseSteps(run.id, run.orgId)) ?? (await readAgentTemplateById(run.templateId)))
+    ?.approvalPolicy as { steps?: unknown } | null | undefined;
+  if (!Array.isArray(policy?.steps)) return false;
+  const step = policy.steps.find((s) => (s as { stepNumber?: unknown } | null)?.stepNumber === stepNumber) as
+    | { artifactReviewTargetsInput?: unknown; choice?: unknown }
+    | undefined;
+  const marker = step?.artifactReviewTargetsInput;
+  return typeof marker === "string" && marker !== "" && step?.choice === undefined;
 }
 
 /**

@@ -43,7 +43,7 @@ const deleteNotificationsByDedupeKeyForEveryoneAsync = vi.fn(
   async (_args: { dedupeKey: string }): Promise<string[]> => [],
 );
 const resolveRunCoOwnerUserIds = vi.fn(async (_runId: string): Promise<string[]> => []);
-const runWaitsForDecision = vi.fn(async (_runId: string, _context: unknown): Promise<boolean> => true);
+const runWaitsForDecision = vi.fn(async (_run: unknown, _context: unknown): Promise<boolean> => true);
 // cinatra#2882 — the notifier clears through the ASYNC seam now. Its sync twin
 // is still exported by the package (genuinely synchronous hosts keep it), but a
 // notifier that reached for it would be parking this thread on `Atomics.wait`,
@@ -925,10 +925,10 @@ describe("cinatra#6437 — every owner of a waiting run is told once", () => {
       '"Digest" is awaiting your approval',
       '"Digest" is awaiting your approval',
     ]);
-    expect(runWaitsForDecision).toHaveBeenCalledWith("R1", pause);
+    expect(runWaitsForDecision).toHaveBeenCalledWith(expect.objectContaining({ id: "R1" }), pause);
   });
 
-  it("a question tells the starter alone, and nobody when the run has none", async () => {
+  it("a wait for no decision tells the starter alone, and nobody when the run has none", async () => {
     runWaitsForDecision.mockResolvedValue(false);
     await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
     expect(people()).toEqual(["starter"]);

@@ -12,7 +12,7 @@ import "server-only";
 // It applies the #1057 `agent_configuration_needs` lifecycle to runs: a run
 // that parks on a GENUINE human gate mints ONE durable, actionable notification
 // to its initiator and, when the wait is for a review or a confirmation card, ONE to
-// each co-owner (cinatra#6437; a question is the initiator's alone), and the rows are
+// each co-owner (cinatra#6437; any other wait is the initiator's alone), and the rows are
 // HARD-DELETED the moment the wait resolves (resume / terminal). Keyed on a stable
 // per-run `dedupeKey`, so a repeated enter collapses to one row per person (ON
 // CONFLICT DO NOTHING) and the clear is an idempotent delete-by-key.
@@ -49,6 +49,7 @@ import "server-only";
 // the notifier methods), so they are trivially unit-testable.
 
 import type {
+  AgentRunRecord,
   HitlContext,
   RunHumanWaitReason,
   RunWaitNotifier,
@@ -370,16 +371,16 @@ async function tellRunOwner(
   }
 }
 
-/** The co-owners to tell beside the starter, who is told on their own: none while the
- *  run asks a question. Names whom to ask about only; `tellRunOwner` decides. A failed
+/** The co-owners to tell beside the starter, who is told on their own: none unless
+ *  the run waits for a decision. Names whom to ask about only; `tellRunOwner` decides. A failed
  *  read is logged and names none. */
 async function readOtherOwnerIds(
-  run: { id: string; runBy: string | null },
+  run: AgentRunRecord,
   context: HitlContext | null,
 ): Promise<string[]> {
   try {
     const { resolveRunCoOwnerUserIds, runWaitsForDecision } = await import("@cinatra-ai/agents");
-    if (!(await runWaitsForDecision(run.id, context))) return [];
+    if (!(await runWaitsForDecision(run, context))) return [];
     return (await resolveRunCoOwnerUserIds(run.id)).filter((userId) => userId !== run.runBy);
   } catch (err) {
     console.warn(

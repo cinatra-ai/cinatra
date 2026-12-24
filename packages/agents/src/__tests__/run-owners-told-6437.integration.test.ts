@@ -1,7 +1,7 @@
 /**
  * cinatra#6437 — against a real database: a run that waits for a decision tells its
  * starter and every co-owner who may open it at the moment the row is written, once
- * each. A run that asks a question tells its starter alone.
+ * each. A run that waits for anything else tells its starter alone.
  *
  * The production host writer, the real co-owner reads and the real status
  * transition run. The contended cases drive two sessions and assert that the
@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "../agent-builder-ids";
 import { setRunWaitNotifier } from "../run-wait-notifier";
 
 const TEST_SCHEMA = "cinatra_test_run_owners_told_6437";
@@ -31,7 +32,16 @@ const RUNS = `"${TEST_SCHEMA}"."agent_runs"`;
 const OWN_LIST = `"${TEST_SCHEMA}"."run_co_owners"`;
 const SHARED_LIST = `"${TEST_SCHEMA}"."extension_co_owners"`;
 
-// Without a Redis the notifier's reading of the pause takes seconds to give up.
+/** The newest interrupt of each run, as its event log would answer it. */
+const frames = vi.hoisted(() => new Map<string, Record<string, unknown>>());
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readLatestAgUiInterrupt: async (runId: string) => frames.get(runId) ?? null,
+}));
+
+/** What the run raises when it hands a pause to the review surface. */
+const REVIEW = { xRenderer: ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, reviewTaskId: "wayflow-review", schema: {}, values: {} };
+
 vi.setConfig({ testTimeout: 60_000 });
 
 let host: typeof import("@/lib/agent-run-wait-notifications");
@@ -87,7 +97,7 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
   });
   afterEach(() => setRunWaitNotifier(null));
 
-  /** A run with these co-owners, as an add by hand leaves them: on both lists. */
+  /** A run at a review with these co-owners, as an add by hand leaves them: on both lists. */
   async function seedRun(runBy: string | null, coOwners: string[], status = "pending_approval") {
     const runId = `${TAG}-run-${randomUUID()}`;
     await c.query(
@@ -95,6 +105,7 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
        VALUES ($1, $2, $3, $4, '{}', $5, $6)`,
       [runId, `${TAG}-tpl`, ORG, status, runBy, `task-${runId}`],
     );
+    frames.set(runId, REVIEW);
     for (const userId of coOwners) {
       await c.query(
         `INSERT INTO ${SHARED_LIST} (resource_kind, resource_id, user_id, granted_by) VALUES ('agent_run', $1, $2, $3)`,
@@ -162,21 +173,38 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
     expect(await told(runId)).toEqual([CO_1, CO_2, STARTER].sort());
   });
 
-  /** The pause as its park leaves it: the stored gate first, then the transition. */
-  async function pauseAt(runId: string, gate: { reviewTaskId: string; fieldName?: string; values?: Record<string, unknown> }) {
-    await store.writeDurableHitlGateArtifact({
-      runId,
-      xRenderer: "a-form",
-      inputSchema: { type: "object" },
-      values: {},
-      ...gate,
-    });
+  /** Raise a pause and stop the run at it, as the park does. */
+  async function pauseAt(runId: string, pause: Record<string, unknown>) {
+    frames.set(runId, { xRenderer: "a-form", schema: {}, values: {}, ...pause });
     await store.transitionRunStatus(runId, "running", "pending_approval", {}, { orgId: ORG, can: () => true });
   }
-  const SETUP_FIELD = { reviewTaskId: "setup-question", fieldName: "idea" };
+  /** The steps of the flow the run was dispatched with. */
+  const bindSteps = (runId: string) =>
+    c.query(
+      `INSERT INTO "${TEST_SCHEMA}"."agent_run_outward_action_policies" (run_id, org_id, execution_attempt_id, policy)
+       VALUES ($1, $2, 'attempt', $3)`,
+      [
+        runId,
+        ORG,
+        JSON.stringify({
+          pauseSteps: {
+            version: 1,
+            approvalPolicy: {
+              steps: [
+                { stepNumber: 1, requiresApproval: true, artifactReviewTargetsInput: "drafts" },
+                { stepNumber: 2, requiresApproval: true, choice: { question: "Which one?" }, choiceGateNode: "pick" },
+                { stepNumber: 3, requiresApproval: true },
+              ],
+            },
+          },
+        }),
+      ],
+    );
+  const CHOICE = { reviewTaskId: "wayflow-pick", values: { stepNumber: 2, rows: [{ id: "a", title: "A" }] } };
 
-  it.each([
-    ["a field of its setup", SETUP_FIELD],
+  it.each<[string, Record<string, unknown>]>([
+    ["a field of its setup", { reviewTaskId: "setup-question", fieldName: "idea" }],
+    ["several fields of its setup", { reviewTaskId: "setup-question" }],
     [
       "what to work from",
       {
@@ -184,21 +212,54 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
         values: { slotMeta: { slotId: "s", resolutionMode: "ask" }, candidates: [], selectedRefs: [] },
       },
     ],
-  ])("a run that asks for %s tells its starter alone", async (_what, gate) => {
+    ["a pick from a list", CHOICE],
+    ["a typed answer", { reviewTaskId: "wayflow-text", values: { stepNumber: 3 } }],
+    ["something of a kind it does not know", { reviewTaskId: "a-new-kind", xRenderer: "a-new-screen", values: { stepNumber: 1 } }],
+  ])("a run that asks for %s tells its starter alone", async (_what, pause) => {
     const runId = await seedRun(STARTER, [CO_1, CO_2], "running");
-    await pauseAt(runId, gate);
+    await bindSteps(runId);
+    await pauseAt(runId, pause);
+    expect(await told(runId)).toEqual([STARTER]);
+  });
+
+  it("a pause that cannot be read tells the starter alone", async () => {
+    const runId = await seedRun(STARTER, [CO_1, CO_2]);
+    frames.delete(runId);
+    await enter(runId);
     expect(await told(runId)).toEqual([STARTER]);
   });
 
   it("a review tells every owner, also when the run's row still names the question before it", async () => {
     const runId = await seedRun(STARTER, [CO_1, CO_2], "running");
     await c.query(`UPDATE ${RUNS} SET lifecycle_moment = 'hitl' WHERE id = $1`, [runId]);
-    await pauseAt(runId, { reviewTaskId: "wayflow-review" });
+    await pauseAt(runId, REVIEW);
     expect(await told(runId)).toEqual([CO_1, CO_2, STARTER].sort());
   });
 
-  it("a confirmation card tells every owner, also behind an answered question", async () => {
+  it("the approval gate of a step marked as a review tells every owner", async () => {
     const runId = await seedRun(STARTER, [CO_1, CO_2], "running");
+    await bindSteps(runId);
+    await pauseAt(runId, { reviewTaskId: "wayflow-drafts", values: { stepNumber: 1 } });
+    expect(await told(runId)).toEqual([CO_1, CO_2, STARTER].sort());
+  });
+
+  it("a run held on the review of what it produced tells every owner, whatever it asked last", async () => {
+    const runId = await seedRun(STARTER, [CO_1, CO_2], "running");
+    frames.set(runId, CHOICE);
+    const { encodeProducedReviewPark } = await import("../run-produced-review-hold");
+    await store.transitionRunStatus(
+      runId,
+      "running",
+      "pending_approval",
+      { producedReviewPark: encodeProducedReviewPark({ status: "completed" }) },
+      { orgId: ORG, can: () => true },
+    );
+    expect(await told(runId)).toEqual([CO_1, CO_2, STARTER].sort());
+  });
+
+  it("a confirmation card tells every owner, also behind an answered choice", async () => {
+    const runId = await seedRun(STARTER, [CO_1, CO_2], "running");
+    await bindSteps(runId);
     const { insertParkedDecision } = await import("../publish-decision-store");
     await insertParkedDecision({
       orgId: ORG,
@@ -208,7 +269,7 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
       a2aContextId: null,
       surfacedValues: {},
     });
-    await pauseAt(runId, SETUP_FIELD);
+    await pauseAt(runId, CHOICE);
     expect(await told(runId)).toEqual([CO_1, CO_2, STARTER].sort());
   });
 
