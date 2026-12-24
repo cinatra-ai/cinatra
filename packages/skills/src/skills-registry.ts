@@ -9,7 +9,7 @@ import {
   readAgentsForSkillMatching,
 } from "@/lib/agents-store";
 import { createSkillFromTemplate, readSkillsCatalog, resolveEffectiveSkillAccessPolicy, type SkillLevel } from "./skills-store";
-import { readSkillsCatalogSnapshot } from "./skill-packages";
+import { orderCatalogSnapshot, readSkillsCatalogSnapshot } from "./skill-packages";
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 
 export type SkillManifest = {
@@ -138,16 +138,21 @@ export function parseFrontmatter(content: string) {
 
 /**
  * How a registry read takes the catalog. `snapshot: true` is the PURE read: the
- * persisted catalog, with no disk scan, no row written and no job queued. A
+ * persisted catalog in a fixed order, with no disk scan, no row written and no
+ * job queued. A
  * caller that must not write (an MCP read tool) passes it. The default is the
  * syncing read the not yet migrated callers still use
  * (config/skills-catalog-read-inventory.json).
  */
 export type SkillCatalogReadOptions = { snapshot?: boolean };
 
+async function readCatalog(options: SkillCatalogReadOptions) {
+  return options.snapshot ? orderCatalogSnapshot(await readSkillsCatalogSnapshot()) : readSkillsCatalog();
+}
+
 export async function listInstalledSkills(options: SkillCatalogReadOptions = {}): Promise<SkillManifest[]> {
   const [catalog, agentCatalog, matchState] = await Promise.all([
-    options.snapshot ? readSkillsCatalogSnapshot() : readSkillsCatalog(),
+    readCatalog(options),
     readAgentsForSkillMatching(),
     // This reader takes the catalog too, so it gets the same choice.
     readAgentSkillMatches({ snapshot: options.snapshot }),
@@ -182,7 +187,7 @@ export async function listInstalledSkills(options: SkillCatalogReadOptions = {})
 export { dedupSkillsByName } from "./dedup-skills";
 
 export async function listInstalledSkillPackages(options: SkillCatalogReadOptions = {}): Promise<SkillPackageManifest[]> {
-  const catalog = await (options.snapshot ? readSkillsCatalogSnapshot() : readSkillsCatalog());
+  const catalog = await readCatalog(options);
   const catalogPackages: SkillPackageManifest[] = catalog.skillPackages.map((skillPackage) => ({
     packageId: skillPackage.packageId,
     name: skillPackage.name,

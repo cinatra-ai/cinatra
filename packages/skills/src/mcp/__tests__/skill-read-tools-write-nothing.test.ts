@@ -19,6 +19,8 @@ import path from "node:path";
 const h = vi.hoisted(() => ({
   catalog: { skillPackages: [] as Record<string, unknown>[], skills: [] as Record<string, unknown>[] },
   storage: { dataPath: "", storePath: "" },
+  /** The tables have no row order: this switch turns the order a read answers in. */
+  rowsReversed: true,
   catalogWrites: 0,
   jobs: [] as unknown[],
   sql: [] as string[],
@@ -68,7 +70,14 @@ vi.mock("@/lib/database", async (importOriginal) => ({
   readConnectorConfigFromDatabase: vi.fn((key: string, fallback: unknown) =>
     key === "skills_storage" ? h.storage : fallback,
   ),
-  readSkillCatalogFromDatabase: vi.fn(() => h.catalog),
+  readSkillCatalogFromDatabase: vi.fn(() =>
+    h.rowsReversed
+      ? {
+          skillPackages: [...h.catalog.skillPackages].reverse(),
+          skills: [...h.catalog.skills].reverse(),
+        }
+      : h.catalog,
+  ),
   replaceSkillCatalogInDatabase: vi.fn((input: typeof h.catalog) => {
     h.catalogWrites += 1;
     h.catalog = JSON.parse(
@@ -160,6 +169,7 @@ const READ_TOOLS: [tool: string, input: unknown][] = [
 beforeEach(async () => {
   root = mkdtempSync(path.join(tmpdir(), "cinatra-6471-"));
   h.catalog = { skillPackages: [], skills: [] };
+  h.rowsReversed = true;
   h.storage = {
     dataPath: path.join(root, "data", "skills"),
     storePath: path.join(root, "data", "skill-store"),
@@ -298,5 +308,59 @@ describe("the skill read tools answer as before on an up-to-date catalog", () =>
       skillRevisionId: `${TEAM_SKILL}@active`,
       name: "House style",
     });
+  });
+});
+
+describe("the skill read tools do not depend on the row order of the tables", () => {
+  /** A second scanned skill and a second saved one. */
+  beforeEach(async () => {
+    writeDiskSkill("editing", "Edit well.");
+    await upsertSkill({
+      type: "team",
+      packageName: "Aardvark",
+      name: "Tone",
+      content: "---\nname: tone\n---\nTone body.",
+      skillId: "custom:aardvark:tone",
+    });
+    await syncInstalledSkillsToDatabase();
+  });
+
+  it.each([[1], [2], [3]])(
+    "skills_installed_list pages of %i list every skill once while a row update moves rows, scanned skills first",
+    async (limit) => {
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = (await call("skills_installed_list", { limit, cursor })) as {
+          items: { id: string }[];
+          nextCursor?: string | null;
+        };
+        seen.push(...page.items.map(({ id }) => id));
+        cursor = page.nextCursor ?? undefined;
+        h.rowsReversed = !h.rowsReversed;
+      } while (cursor && seen.length < 20);
+      expect(seen).toEqual([
+        "installed:demo-pack:editing",
+        DISK_SKILL,
+        "custom:aardvark:tone",
+        TEAM_SKILL,
+      ]);
+    },
+  );
+
+  it.each(READ_TOOLS)("%s answers the same in either row order", async (tool, input) => {
+    h.rowsReversed = false;
+    const inOrder = await call(tool, input);
+    h.rowsReversed = true;
+    expect(await call(tool, input)).toEqual(inOrder);
+  });
+
+  it("skills_packages_list lists scanned packages first, then the saved ones, each with its skills in order", async () => {
+    const packages = (await call("skills_packages_list")) as { packageId: string; skills: { id: string }[] }[];
+    expect(packages.map((p) => [p.packageId, p.skills.map((s) => s.id)])).toEqual([
+      ["installed:demo-pack", ["installed:demo-pack:editing", DISK_SKILL]],
+      ["custom:aardvark", ["custom:aardvark:tone"]],
+      ["custom:acme", [TEAM_SKILL]],
+    ]);
   });
 });
