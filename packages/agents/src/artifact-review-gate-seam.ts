@@ -47,6 +47,8 @@ export type ArtifactReviewGateSeam = {
     orgId: string;
     templateId: string | null;
     packageVersion: string | null;
+    /** cinatra#6436: the run, on a road that can pass a waived step; else null. */
+    waivableRunId: string | null;
     targets: unknown;
   }): Promise<DeclaredReviewDecision>;
   emit(input: {
