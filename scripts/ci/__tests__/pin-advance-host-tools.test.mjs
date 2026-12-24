@@ -40,7 +40,7 @@ const passthroughNode = (id, data) => ({
 });
 
 describe("the allowlist reader over this tree's own route", () => {
-  it("returns exactly the twenty-seven names the passthrough carries", () => {
+  it("returns exactly the names the passthrough carries", () => {
     const allowlist = readPassthroughAllowlist(REPO_ROOT);
     expect([...allowlist].sort()).toEqual([
       // cinatra#6322: the author agent's proposal, filed from its publishing step.
@@ -54,12 +54,8 @@ describe("the allowlist reader over this tree's own route", () => {
       "artifact_page_capture",
       "artifacts_get",
       "artifacts_list",
-      "campaign_test_send_plan",
       "dashboards_create",
-      "email_outreach_initial_drafts_update",
       "email_outreach_recipients_update",
-      "email_test_delivery_parse_action",
-      "email_test_delivery_run_send",
       "extension_data",
       "extension_tool",
       "list_bind",

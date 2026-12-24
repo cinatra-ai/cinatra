@@ -36,15 +36,6 @@ import {
   type ShapedArtifactPageCaptureInput,
 } from "@/lib/artifact-page-capture-shaper";
 import {
-  shapeTestDeliverySendInput,
-  shapeTestDeliveryRunSendInput,
-  shapeTestDeliverySendResult,
-} from "./test-delivery-seam";
-import {
-  shapeDraftsReviewResumeInput,
-  isDraftsReviewFailureResult,
-} from "./drafts-review-seam";
-import {
   shapeRecipientsReviewResumeInput,
   isRecipientsReviewFailureResult,
 } from "./recipients-review-seam";
@@ -123,26 +114,11 @@ const ALLOWED_TOOLS = new Set([
   // declaring agent package from the run-bound frame we establish below.
   "agent_run_hitl_prompts_list",
   "agent_run_hitl_prompts_exclude",
-  // Run-scoped test-delivery send + parse primitives (#1625). The
-  // email-test-delivery agent's own workflow dispatches these as deterministic
-  // run-bound nodes; run + declaring package + submission id are derived from the
-  // run-bound frame established below (never the request body).
-  "email_test_delivery_run_send",
-  "email_test_delivery_parse_action",
-  // cinatra#4150: the pinned plan of a campaign test send. Sends nothing; its
-  // answer feeds the run's publish card and the pinned send. Same run-bound
-  // frame (run, campaign, submission from the frame, never the body).
-  "campaign_test_send_plan",
-  // Run-scoped drafts-review PERSIST primitive (cinatra#1959) — the re-entrant
-  // drafts / follow-ups gate's post-resume `apply` node dispatches this to write
-  // the operator's reviewed per-recipient edits onto the run's own draft-bundle
-  // object. Run + declaring package + actor are derived from the run-bound frame
-  // established below; a runId/campaign in the resume payload is IGNORED.
-  "email_outreach_initial_drafts_update",
   // Run-scoped campaign-recipients-review PERSIST primitive (cinatra#1960) — the
   // re-entrant recipients gate's post-resume `apply` node dispatches this to write
   // the operator's reviewed (kept) recipient set onto the run's own recipients
-  // bundle object. Same run-bound-frame trust model as the drafts primitive.
+  // bundle object. Run + declaring package + actor are derived from the run-bound
+  // frame established below; a runId/campaign in the resume payload is IGNORED.
   "email_outreach_recipients_update",
   // W7's extension-scoped tools (cinatra#3031, epic #3023; plan (C) 0.25/0.26).
   // NOT MCP primitives: each is dispatched below under a scope DERIVED FROM THE
@@ -195,16 +171,6 @@ const ALLOWED_TOOLS = new Set([
 const RUN_SCOPED_CONTEXT_TOOLS = new Set<string>([
   "agent_run_hitl_prompts_list",
   "agent_run_hitl_prompts_exclude",
-  // #1625 — both derive their run scope from the verified frame; the send
-  // primitive additionally reads verifiedSubmissionId (stamped below from the
-  // context-id-bound run row's a2aTaskId) as its ledger dedupe identity.
-  "email_test_delivery_run_send",
-  "email_test_delivery_parse_action",
-  // cinatra#4150 — reads verifiedRunScopeId and verifiedSubmissionId like the send.
-  "campaign_test_send_plan",
-  // #1959 — persists the reviewed drafts onto the run's own draft-bundle object;
-  // reads verifiedRunScopeId from the frame (never the caller-supplied runId).
-  "email_outreach_initial_drafts_update",
   // #1960 — persists the reviewed recipient set onto the run's own recipients
   // bundle object; reads verifiedRunScopeId from the frame (never the caller runId).
   "email_outreach_recipients_update",
@@ -223,18 +189,6 @@ type RequestBody = {
    *  shape the LLM-based persist node returned. */
   result_input_passthrough?: unknown;
   result_id_field?: unknown;
-  /** Optional: opt-in response reshaping for a node whose OAS-declared outputs
-   *  do NOT match the primitive's flat return shape and cannot be bridged by
-   *  the by-key ApiNode output extraction (wayflowcore maps each declared
-   *  output `X` to the jq query `.X`, so a nested object output or a renamed
-   *  field is unreachable from a flat result). #1625: the
-   *  email_test_delivery_run_send primitive returns
-   *  `{ok, sentTo, message, seq, ...}` but perform_test_send declares
-   *  `[lastSendResult (object), gateCycle (int), ...]` for its re-entrant gate
-   *  renderer. `result_shape: "test_delivery_send"` reshapes the flat result to
-   *  the declared output contract at this seam (the established shaping layer —
-   *  the certified primitive handler stays untouched). */
-  result_shape?: unknown;
 };
 
 /**
@@ -282,98 +236,22 @@ const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
     // The LLM-based persist node defaulted enabled=true; preserve that.
     return { runId, enabled: true, ...parsed };
   },
-  // email-outreach.context_setup deterministic dispatch. The ApiNode
-  // parses `setupJson` (a JSON string from the campaign setup HITL
-  // gate) and calls `objects_save` with a `@cinatra-ai/campaigns:context`
-  // shape. Deterministic-dispatch (parse JSON + assemble + save) so we eliminate
-  // the 30s+ LLM tax. Only fires when the ApiNode opts-in via the synthetic
-  // input field `_shape: "email_outreach_context_setup"` so other objects_save
-  // call sites are untouched.
-  //
-  // `_shape` is a CLOSED discriminator (cinatra#3035): a body without the
-  // field passes through unchanged, and a body that carries it with any other
-  // value is refused (the shaper-throw contract answers HTTP 400). A retired
-  // opt-in must not fall through with its caller-supplied `typeHint` and
-  // `rawData` into the save.
+  // `_shape` is a CLOSED discriminator (cinatra#3035), and no value of it is
+  // accepted: a body that carries the field is refused (the shaper-throw
+  // contract answers HTTP 400), so a retired opt-in never falls through with
+  // its caller-supplied `typeHint` and `rawData` into the save. A body without
+  // the field passes through unchanged.
   objects_save(raw) {
-    if (!Object.prototype.hasOwnProperty.call(raw, "_shape")) return raw;
-    if (raw._shape !== "email_outreach_context_setup") {
-      throw new Error(
-        'objects_save: `_shape` names no passthrough shaper; the only accepted value is "email_outreach_context_setup".',
-      );
+    if (Object.prototype.hasOwnProperty.call(raw, "_shape")) {
+      throw new Error("objects_save: `_shape` names no passthrough shaper; send the save without it.");
     }
-    const setupJson = typeof raw.setupJson === "string" ? raw.setupJson : "";
-    const cinatra_agent_run_id =
-      typeof raw.cinatra_agent_run_id === "string"
-        ? raw.cinatra_agent_run_id
-        : typeof raw.cinatra_run_id === "string"
-          ? raw.cinatra_run_id
-          : "";
-    let parsedSetup: Record<string, unknown> = {};
-    if (setupJson) {
-      try {
-        parsedSetup = JSON.parse(setupJson) as Record<string, unknown>;
-      } catch {
-        // Fall through — objects_save will reject with a schema error;
-        // surface in the response.
-      }
-    }
-    // The pinned outreach agent sends the three values as separate fields; the
-    // older flow sent them inside `setupJson`. A separate string field wins,
-    // value by value, and the parsed `setupJson` supplies the rest.
-    const offeringCompanyWebsite =
-      typeof raw.offeringCompanyWebsite === "string"
-        ? raw.offeringCompanyWebsite
-        : typeof parsedSetup.offeringCompanyWebsite === "string"
-          ? parsedSetup.offeringCompanyWebsite
-          : "";
-    const callToAction =
-      typeof raw.callToAction === "string"
-        ? raw.callToAction
-        : typeof parsedSetup.callToAction === "string"
-          ? parsedSetup.callToAction
-          : "";
-    const senderName =
-      typeof raw.senderName === "string"
-        ? raw.senderName
-        : typeof parsedSetup.senderName === "string"
-          ? parsedSetup.senderName
-          : "";
-    // Derive `name` from offeringCompanyWebsite — mirrors the prompt's
-    // "Outreach — <company name derived from offeringCompanyWebsite>" pattern.
-    // Heuristic: strip scheme/path, take the registrable domain root.
-    const derivedCompany = (() => {
-      const url = offeringCompanyWebsite.replace(/^https?:\/\//i, "").split("/")[0] ?? "";
-      const host = url.split(":")[0] ?? "";
-      const labels = host.split(".").filter(Boolean);
-      if (labels.length === 0) return "Campaign";
-      // Drop www. + take the SLD (second-to-last label).
-      const cleaned = labels[0] === "www" ? labels.slice(1) : labels;
-      const sld = cleaned.length >= 2 ? cleaned[cleaned.length - 2] : cleaned[0];
-      return (sld ?? "Campaign").replace(/^[a-z]/, (c) => c.toUpperCase());
-    })();
-    return {
-      typeHint: "@cinatra-ai/campaigns:context",
-      rawData: {
-        cinatra_agent_run_id,
-        name: `Outreach — ${derivedCompany}`,
-        senderName,
-        callToAction,
-        // Both names — `offeringCompanyWebsite` matches the OAS downstream
-        // output port; `website` preserves the legacy LLM-stored
-        // field for any consumer that reads from the persisted object by
-        // that name. Schema is `z.record(z.string(), z.unknown())` so
-        // both fields coexist.
-        offeringCompanyWebsite,
-        website: offeringCompanyWebsite,
-      },
-    };
+    return raw;
   },
 };
 
 // Generic artifact_materialize seam shaper (cinatra#925) — pure module in
 // ./artifact-materialize-shaper (zero-dep, unit-tested). Unlike the
-// per-agent `_shape` opt-ins the contract is generic: flow variables wire
+// per-agent opt-ins the contract is generic: flow variables wire
 // straight to {extension, content, declaredMime, title, node_id}
 // (+ optional contentJsonField parse-then-project). A shaper throw
 // surfaces as a 400 via the existing shaper-throw contract.
@@ -395,26 +273,6 @@ TOOL_INPUT_SHAPERS.artifact_page_capture = (raw) => shapeArtifactPageCaptureInpu
 // cinatra#5668: a list of records a flow sends as JSON text is parsed before the
 // argument preparation below, which then holds it to that preparation's rules.
 TOOL_INPUT_SHAPERS.objects_save_many = (raw) => shapeObjectsSaveManyInput(raw);
-
-// email-test-delivery run_send input shaping (#1625) — the pure shaper
-// lives in ./test-delivery-seam (zero-dep, unit-tested). It JSON-parses the
-// gate's `envelopeJson` (the ApiNode cannot pass native id arrays — wayflowcore
-// stringifies json_body templates) and projects the send fields the handler reads.
-// cinatra#4150: a body carrying `planJson` is the PINNED shape (the plan the
-// publish card showed), forwarded as `pinnedPlanJson`; any other body keeps the
-// envelope projection above unchanged. The plan primitive takes the envelope.
-TOOL_INPUT_SHAPERS.email_test_delivery_run_send = (raw) => shapeTestDeliveryRunSendInput(raw);
-TOOL_INPUT_SHAPERS.campaign_test_send_plan = (raw) => shapeTestDeliverySendInput(raw);
-
-// email-outreach drafts-review persist input shaping (cinatra#1959) — the pure
-// shaper lives in ./drafts-review-seam (zero-dep, unit-tested). It parses the
-// apply ApiNode's `resumePayloadJson`, unwraps the canonical attachment envelope,
-// and projects ONLY the per-recipient `drafts[]` the persist primitive consumes.
-// FAIL-CLOSED: a present-but-unparseable / unrecognized / wrong-typed payload
-// THROWS (the shaper-throw contract → HTTP 400, the ApiNode fails visibly) rather
-// than degrading to `{ drafts: [] }` and silently discarding approved edits.
-TOOL_INPUT_SHAPERS.email_outreach_initial_drafts_update = (raw) =>
-  shapeDraftsReviewResumeInput(raw);
 
 // email-outreach campaign-recipients-review persist input shaping (cinatra#1960)
 // — the pure shaper lives in ./recipients-review-seam (zero-dep, unit-tested). It
@@ -1271,40 +1129,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       });
     }
 
-    // email-test-delivery run_send output shaping (#1625) — the pure
-    // shaper lives in ./test-delivery-seam (zero-dep, unit-tested). wayflowcore
-    // extracts each ApiNode output `X` via the fixed jq query `.X`, so the gate
-    // renderer's nested `{lastSendResult(object), gateCycle(int)}` contract is
-    // UNREACHABLE from the primitive's flat `{ok, sentTo, message, seq, ...}`
-    // return. Reshape at this seam (same layer as trigger_config_set /
-    // result_input_passthrough) so the CERTIFIED handler stays byte-identical.
-    // Opt-in via the OAS `result_shape` flag AND scoped to the send tool; a
-    // malformed / `{error}` result returns null and passes through UNSHAPED so
-    // the node fails visibly.
-    if (
-      body.result_shape === "test_delivery_send" &&
-      tool === "email_test_delivery_run_send"
-    ) {
-      const shaped = shapeTestDeliverySendResult(input, result);
-      if (shaped) return NextResponse.json(shaped);
-    }
-
-    // Fail-closed output extraction for the drafts-review apply node
-    // (cinatra#1959 gate #2). The apply ApiNode has an UNCONDITIONAL edge to the
-    // EndNode, so a handler error/`ok:false` envelope returned at HTTP 200 would
-    // let the run COMPLETE after a KNOWN persist failure (e.g. a missing pre-gate
-    // bundle, or a partial-match drop of the operator's approved edits). Convert
-    // it to a non-2xx here — before WayFlow extracts the node's declared outputs
-    // — so the apply node FAILS the run instead. Scoped to this tool; every other
-    // tool's error semantics are untouched.
-    if (
-      tool === "email_outreach_initial_drafts_update" &&
-      isDraftsReviewFailureResult(result)
-    ) {
-      return NextResponse.json(result, { status: 422 });
-    }
-
-    // Same fail-closed output extraction for the recipients-review apply node
+    // Fail-closed output extraction for the recipients-review apply node
     // (cinatra#1960): a handler error / ok:false at HTTP 200 would let the
     // unconditional apply->End edge complete the run after a KNOWN persist failure
     // (missing bundle, or a partial-match drop of the operator's kept set). Convert
