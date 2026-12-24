@@ -26,9 +26,10 @@
 //              @media (prefers-color-scheme: dark){:root{--cinatra-widget-surface:#171717;...}}\n
 //
 // VERSION NEGOTIATION. A consumer asks for the version it reads with the
-// query parameter `format`. A request without it gets format 1, because the
-// plugins released before format 2 send no parameter and refuse any other
-// version. An instance released before format 2 ignores the parameter and
+// query parameter `format`. Every whole number of 2 or more gets the newest
+// version. A request without it, with 1, or with a value that is not a whole
+// number gets format 1, because the plugins released before format 2 send no
+// parameter and refuse any other version. An instance released before format 2 ignores the parameter and
 // sends format 1, so a new consumer reads both.
 //
 // A translucent token (a border stated as an alpha) is composited over the
@@ -61,14 +62,17 @@ export const WIDGET_THEME_DEFAULT_FORMAT = 1;
 export type WidgetThemeFormat = 1 | 2;
 
 /**
- * The version to serve for the `format` query parameter of a request. No
- * parameter, or a value that is not a whole number of 1 or more, gives the
- * default. A version above the newest gives the newest: the consumer then
- * reads the version in the body and keeps its fallback if it does not know it.
+ * The version to serve for the `format` query parameter of a request. Every
+ * whole number of 2 or more (decimal digits only, of any length) gives the
+ * newest version: the consumer then reads the version in the body and keeps
+ * its fallback if it does not know it. No parameter, a value that is not a
+ * whole number, or 1 gives the default.
  */
 export function negotiateWidgetThemeFormat(param: string | null | undefined): WidgetThemeFormat {
-  if (typeof param !== "string" || !/^[1-9][0-9]{0,2}$/.test(param)) return WIDGET_THEME_DEFAULT_FORMAT;
-  return Number(param) >= WIDGET_THEME_FORMAT ? WIDGET_THEME_FORMAT : WIDGET_THEME_DEFAULT_FORMAT;
+  if (typeof param !== "string" || !/^[0-9]+$/.test(param)) return WIDGET_THEME_DEFAULT_FORMAT;
+  const digits = param.replace(/^0+/, "");
+  // Compare as text, so a number of any length never loses precision.
+  return digits.length > 1 || Number(digits) >= 2 ? WIDGET_THEME_FORMAT : WIDGET_THEME_DEFAULT_FORMAT;
 }
 
 /** The ground a role is composited over when its token is translucent. */
