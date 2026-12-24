@@ -417,7 +417,6 @@ describe("§III the target island", () => {
     // EXACTLY these three tokens. `allow-downloads` is the one permission the
     // owner added (cinatra#3459): the download links the island draws are dead
     // without it. Anything more would widen what a type renderer may do.
-    // red-first-expect: expected 'allow-scripts allow-same-origin' to be
     expect(frame.getAttribute("sandbox")).toBe(
       "allow-scripts allow-same-origin allow-downloads",
     );
