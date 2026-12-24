@@ -135,7 +135,12 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
    * Run `work` while another transaction has made `change` and not committed it. The
    * work must come to a stop at that change; then the change is committed.
    */
-  async function whileUncommitted(change: string, values: unknown[], work: () => Promise<void>, afterCommit?: () => Promise<void>) {
+  async function whileUncommitted(
+    change: string,
+    values: unknown[],
+    work: () => Promise<void>,
+    { beforeCommit, afterCommit }: { beforeCommit?: [string, unknown[]]; afterCommit?: () => Promise<void> } = {},
+  ) {
     const mover = new Client({ connectionString: DB_URL });
     await mover.connect();
     try {
@@ -152,6 +157,7 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
       expect({ held, finished }).toEqual({ held: true, finished: false });
+      if (beforeCommit) await mover.query(...beforeCommit);
       await mover.query("COMMIT");
       await afterCommit?.();
       await working;
@@ -198,7 +204,7 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
       `UPDATE "${TEST_SCHEMA}"."agent_runs" SET status = 'running' WHERE id = $1`,
       [runId],
       async () => host.runWaitNotifier.onEnterHumanWait({ runId, reason: "pending_approval" }),
-      async () => host.runWaitNotifier.onLeaveHumanWait({ runId }),
+      { afterCommit: async () => host.runWaitNotifier.onLeaveHumanWait({ runId }) },
     );
     expect(await told(runId)).toEqual([]);
   });
@@ -367,5 +373,29 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
       );
     }
     expect(await rightsOn(newRunId)).toEqual({ shared: carried, own: carried });
+  });
+
+  it("a deletion of the person's account and the grant take turns, and neither is broken off", async () => {
+    const definingRunId = await seedSchedule();
+    await addCoOwners(definingRunId, [CO_1, CO_2]);
+    let newRunId = "";
+    // As the deletion goes: the account's row first, then the rows that hang on it.
+    await whileUncommitted(
+      `SELECT id FROM public."user" WHERE id = $1 FOR UPDATE`,
+      [CO_1],
+      async () => { newRunId = await fire(definingRunId); },
+      { beforeCommit: [`DELETE FROM ${ofRun("extension_co_owners")} WHERE user_id = $1`, [CO_1]] },
+    );
+    expect(await rightsOn(newRunId)).toEqual({ shared: [CO_2], own: [CO_2] });
+  });
+
+  it("two runs that carry from one defining run at the same time both get every co-owner", async () => {
+    const definingRunId = await seedSchedule();
+    await addCoOwners(definingRunId, [CO_1, CO_2, THIRD]);
+    const { carryCoOwnersToRun } = await import("../run-co-owners-store");
+    const newRuns = await Promise.all(Array.from({ length: 6 }, () => seedRun(STARTER)));
+    await Promise.all(newRuns.map((runId) => carryCoOwnersToRun(definingRunId, runId)));
+    const everyone = [CO_1, CO_2, THIRD].sort();
+    for (const runId of newRuns) expect(await rightsOn(runId)).toEqual({ shared: everyone, own: everyone });
   });
 });

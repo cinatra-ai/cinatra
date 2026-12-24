@@ -229,6 +229,14 @@ async function readSharingBasis(definingRunId: string): Promise<SharingBasis | n
  * because a write of this process over the synchronous bridge would then wait for a
  * lock that only this process can release.
  *
+ * THE ORDER OF THE LOCKS is the order they are named in. The person comes first: a
+ * deletion of the account holds that row and then takes the rows that hang on it, and
+ * the write below needs it too. Two grants never wait for each other, since they share
+ * every lock.
+ *
+ * The run's first own policy is a new row, which no lock can hold. Its save writes the
+ * run's row afterwards and so waits for this grant: it is not done before the grant is.
+ *
  * A policy that changed since it was read, in any way, carries nobody: this run
  * starts without the person, and the next one asks again.
  *
@@ -277,7 +285,8 @@ async function carryCoOwner(
          AND t.agent_auth_policy IS NOT DISTINCT FROM ${basis.agent_policy}
          AND ta.policy #>> '{}' = ${basis.agent_access}
          ${noRunAccess}
-         FOR SHARE OF shared, own, r, t, ta, m${lockRunAccess}
+         FOR KEY SHARE OF u
+         FOR SHARE OF m, shared, own, r, t, ta${lockRunAccess}
     ), on_the_shared_table AS (
       INSERT INTO ${appTable("extension_co_owners")} (resource_kind, resource_id, user_id, granted_by)
       SELECT 'agent_run', ${newRunId}, user_id, granted_by FROM still_co_owner
