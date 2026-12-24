@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, copyFileSync, symlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import { runConformanceGate, CONFORMANCE_GATE_VERSION } from "../conformance-gate.mjs";
 import { loadLiveRules } from "../lib/conformance-rules.mjs";
 import * as conformanceRules from "../lib/conformance-rules.mjs";
-import * as gateModule from "../conformance-gate.mjs";
 import * as clientBundle from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 
 // A README that meets the README contract (rule readme.section-contract, cinatra#3828).
@@ -2407,43 +2406,65 @@ describe("cinatra#3867 — the private-repository rule matches whole repository 
   });
 });
 
+// red-first-expect: expected { …(1) } to deeply equal {}
 // The test of record: the floor's exact lines. It only shrinks — a line is
 // removed by the change that cures its finding in the connector's repository.
-const EXPECTED_KNOWN_FINDINGS_FLOOR = {
-  "@cinatra-ai/plane-connector:src/dev-setup.ts:env-ban.direct-process-env-access":
-    "env-ban.direct-process-env-access — removed by cinatra#3828",
-};
+// It holds no line now.
+const EXPECTED_KNOWN_FINDINGS_FLOOR = {};
+
+const ENV_READ = "export const base = process.env.PLANE_BASE_URL;\n";
 
 describe("cinatra#3867 — the floor of the known older findings of connectors", () => {
-  const PLANE = "@cinatra-ai/plane-connector";
-  const ENV_READ = "export const base = process.env.PLANE_BASE_URL;\n";
-  const plane = (extra) => writeFixture({ ...cleanConnectorFiles({ pkg: { name: PLANE } }), ...extra });
-
-  it("THE TEST OF RECORD: the floor holds exactly these lines, each naming the package, the file, the rule and the curing item", () => {
+  it("THE TEST OF RECORD: the floor holds no line", () => {
     const floor = conformanceRules.CONNECTOR_KNOWN_FINDINGS_FLOOR;
     expect(floor).toEqual(EXPECTED_KNOWN_FINDINGS_FLOOR);
     expect(Object.isFrozen(floor)).toBe(true);
-    for (const [key, value] of Object.entries(floor)) {
-      const rule = key.split(":").at(-1);
-      expect(["fs-ban.direct-filesystem-access", "env-ban.direct-process-env-access"]).toContain(rule);
-      expect(value.startsWith(`${rule} — `)).toBe(true);
-      expect(value).toMatch(/cinatra#\d+/);
-    }
   });
 
-  it("the allow lists do not grow: no floored file is on NODE_FS_ALLOWLIST or PROCESS_ENV_ALLOWLIST", () => {
-    for (const key of Object.keys(EXPECTED_KNOWN_FINDINGS_FLOOR)) {
-      const fileKey = key.split(":").slice(0, 2).join(":");
-      expect(conformanceRules.NODE_FS_ALLOWLIST.has(fileKey)).toBe(false);
-      expect(conformanceRules.PROCESS_ENV_ALLOWLIST.has(fileKey)).toBe(false);
-    }
+  it("the allow lists did not grow when the last line left", () => {
     expect(conformanceRules.NODE_FS_ALLOWLIST.size).toBe(9);
     expect(conformanceRules.PROCESS_ENV_ALLOWLIST.size).toBe(3);
   });
 
-  it("known findings on the floor are reported as known and the exit is 0 (strict fails them)", () => {
-    const pkgDir = plane({ "src/dev-setup.ts": ENV_READ });
+  it("an environment read in the file of the last removed line fails now", () => {
+    const files = cleanConnectorFiles({ pkg: { name: "@cinatra-ai/plane-connector" } });
+    const pkgDir = writeFixture({ ...files, "src/dev-setup.ts": ENV_READ });
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    expect(result.conform).toBe(false);
+    expect(result.blocking.map((f) => `${f.rule} ${f.file}`)).toEqual(["env-ban.direct-process-env-access src/dev-setup.ts"]);
+    expect(result.known).toEqual([]);
+    rmSync(pkgDir, { recursive: true, force: true });
+  });
+});
+
+// The mechanism stays. The real list holds no line, so these run the check with
+// a made-up line for a made-up connector.
+const MADE_UP = "@cinatra-ai/fixture-floored-connector";
+const MADE_UP_FLOOR = Object.freeze({
+  [`${MADE_UP}:src/dev-setup.ts:env-ban.direct-process-env-access`]:
+    "env-ban.direct-process-env-access — removed by cinatra#3828",
+});
+
+describe("cinatra#3867 — the floor mechanism, with a made-up line", () => {
+  let flooredGate;
+  beforeAll(async () => {
+    vi.resetModules();
+    vi.doMock("../lib/conformance-rules.mjs", async (importOriginal) => ({
+      ...(await importOriginal()),
+      CONNECTOR_KNOWN_FINDINGS_FLOOR: MADE_UP_FLOOR,
+    }));
+    flooredGate = await import("../conformance-gate.mjs");
+  });
+  afterAll(() => {
+    vi.doUnmock("../lib/conformance-rules.mjs");
+    vi.resetModules();
+  });
+
+  const floored = (extra) => writeFixture({ ...cleanConnectorFiles({ pkg: { name: MADE_UP } }), ...extra });
+
+  it("known findings on the floor are reported as known and the exit is 0 (strict fails them)", () => {
+    const pkgDir = floored({ "src/dev-setup.ts": ENV_READ });
+    const result = flooredGate.runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
     expect(result.infra).toBe(false);
     expect(result.blocking).toEqual([]);
     expect(result.conform).toBe(true);
@@ -2451,24 +2472,15 @@ describe("cinatra#3867 — the floor of the known older findings of connectors",
       "env-ban.direct-process-env-access src/dev-setup.ts",
     ]);
     expect(result.known.every((f) => f.detail.includes("cinatra#3828"))).toBe(true);
-    const strict = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT, strict: true });
+    const strict = flooredGate.runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT, strict: true });
     expect(strict.conform).toBe(false);
     expect(strict.blocking.filter((f) => f.rule === "env-ban.direct-process-env-access")).toHaveLength(1);
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
-  it("the checker's command line exits 0 on a package whose only findings are on the floor", () => {
-    const pkgDir = plane({ "src/dev-setup.ts": ENV_READ });
-    const gate = join(REPO_ROOT, "scripts", "extensions", "conformance-gate.mjs");
-    const run = spawnSync(process.execPath, [gate, "--package", pkgDir, "--sdk-root", REPO_ROOT], { encoding: "utf8" });
-    expect(run.status, run.stdout + run.stderr).toBe(0);
-    expect(run.stdout).toContain("KNOWN [env-ban.direct-process-env-access] src/dev-setup.ts");
-    rmSync(pkgDir, { recursive: true, force: true });
-  });
-
   it("a second finding of the same rule in another file of the same package fails", () => {
-    const pkgDir = plane({ "src/dev-setup.ts": ENV_READ, "src/other.ts": ENV_READ });
-    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    const pkgDir = floored({ "src/dev-setup.ts": ENV_READ, "src/other.ts": ENV_READ });
+    const result = flooredGate.runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
     expect(result.conform).toBe(false);
     expect(result.blocking.map((f) => `${f.rule} ${f.file}`)).toEqual(["env-ban.direct-process-env-access src/other.ts"]);
     rmSync(pkgDir, { recursive: true, force: true });
@@ -2476,8 +2488,8 @@ describe("cinatra#3867 — the floor of the known older findings of connectors",
 
   it("a finding of another rule in a floored file fails", () => {
     const fsImport = 'import { readFileSync } from "node:fs";\n';
-    const pkgDir = plane({ "src/dev-setup.ts": fsImport + ENV_READ });
-    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    const pkgDir = floored({ "src/dev-setup.ts": fsImport + ENV_READ });
+    const result = flooredGate.runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
     expect(result.conform).toBe(false);
     expect(result.blocking.map((f) => `${f.rule} ${f.file}`)).toEqual(["fs-ban.direct-filesystem-access src/dev-setup.ts"]);
     rmSync(pkgDir, { recursive: true, force: true });
@@ -2487,29 +2499,24 @@ describe("cinatra#3867 — the floor of the known older findings of connectors",
   // at a pinned commit of the application whose floor still holds the line.
   it("a cured connector's SINGLE-PACKAGE run passes with a note for its line (also under --strict), and reads no other package's lines", () => {
     const cured = "export const base = 'x';\n";
-    const pkgDir = plane({ "src/dev-setup.ts": cured });
-    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    const pkgDir = floored({ "src/dev-setup.ts": cured });
+    const result = flooredGate.runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
     expect(result.infra).toBe(false);
     expect(result.blocking).toEqual([]);
     expect(result.conform).toBe(true);
     expect(result.known).toEqual([]);
     expect(result.notes.map((f) => `${f.rule} ${f.file}`)).toEqual(["floor.connector-known-finding-cured src/dev-setup.ts"]);
-    expect(result.notes[0].detail).toContain(`${PLANE}:src/dev-setup.ts:env-ban.direct-process-env-access`);
+    expect(result.notes[0].detail).toContain(`${MADE_UP}:src/dev-setup.ts:env-ban.direct-process-env-access`);
     expect(result.notes[0].detail).toContain("cured here");
-    const strict = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT, strict: true });
+    const strict = flooredGate.runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT, strict: true });
     expect(strict.blocking).toEqual([]);
     expect(strict.notes).toHaveLength(1);
-
-    const gate = join(REPO_ROOT, "scripts", "extensions", "conformance-gate.mjs");
-    const run = spawnSync(process.execPath, [gate, "--package", pkgDir, "--sdk-root", REPO_ROOT], { encoding: "utf8" });
-    expect(run.status, run.stdout + run.stderr).toBe(0);
-    expect(run.stdout).toContain("NOTE  [floor.connector-known-finding-cured] src/dev-setup.ts: cured here");
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
   it("a fully cured connector's single-package run passes with a note for every line of its own", () => {
-    const pkgDir = plane({});
-    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    const pkgDir = floored({});
+    const result = flooredGate.runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
     expect(result.conform).toBe(true);
     expect(result.notes.map((f) => f.file).sort()).toEqual(["src/dev-setup.ts"]);
     rmSync(pkgDir, { recursive: true, force: true });
@@ -2518,31 +2525,31 @@ describe("cinatra#3867 — the floor of the known older findings of connectors",
   it("the FLEET run over a materialized tree fails the same stale line, and a floored package that is not materialized", () => {
     const cured = "export const base = 'x';\n";
     const tree = writeFixture({});
-    const planeDir = join(tree, "plane-connector");
-    const planeFiles = { ...cleanConnectorFiles({ pkg: { name: PLANE } }), "src/dev-setup.ts": cured };
-    for (const [rel, content] of Object.entries(planeFiles)) {
-      mkdirSync(dirname(join(planeDir, rel)), { recursive: true });
-      writeFileSync(join(planeDir, rel), content);
+    const flooredDir = join(tree, "fixture-floored-connector");
+    const flooredFiles = { ...cleanConnectorFiles({ pkg: { name: MADE_UP } }), "src/dev-setup.ts": cured };
+    for (const [rel, content] of Object.entries(flooredFiles)) {
+      mkdirSync(dirname(join(flooredDir, rel)), { recursive: true });
+      writeFileSync(join(flooredDir, rel), content);
     }
-    const report = gateModule.checkKnownFindingsFloorOverTree([planeDir], { sdkRoot: REPO_ROOT });
+    const report = flooredGate.checkKnownFindingsFloorOverTree([flooredDir], { sdkRoot: REPO_ROOT });
     expect(report.infra).toEqual([]);
-    expect(report.checked).toEqual([PLANE]);
+    expect(report.checked).toEqual([MADE_UP]);
     expect(report.stale.map((f) => `${f.rule} ${f.floorKey}`)).toEqual([
-      `floor.connector-known-finding-stale ${PLANE}:src/dev-setup.ts:env-ban.direct-process-env-access`,
+      `floor.connector-known-finding-stale ${MADE_UP}:src/dev-setup.ts:env-ban.direct-process-env-access`,
     ]);
-    const floorPackages = [...new Set(Object.keys(EXPECTED_KNOWN_FINDINGS_FLOOR).map((k) => k.split(":")[0]))];
-    expect(report.unmaterialized.sort()).toEqual(floorPackages.filter((n) => n !== PLANE).sort());
+    const floorPackages = [...new Set(Object.keys(MADE_UP_FLOOR).map((k) => k.split(":")[0]))];
+    expect(report.unmaterialized.sort()).toEqual(floorPackages.filter((n) => n !== MADE_UP).sort());
 
-    writeFileSync(join(planeDir, "src/dev-setup.ts"), ENV_READ);
-    const healed = gateModule.checkKnownFindingsFloorOverTree([planeDir], { sdkRoot: REPO_ROOT });
+    writeFileSync(join(flooredDir, "src/dev-setup.ts"), ENV_READ);
+    const healed = flooredGate.checkKnownFindingsFloorOverTree([flooredDir], { sdkRoot: REPO_ROOT });
     expect(healed.stale).toEqual([]);
     rmSync(tree, { recursive: true, force: true });
   });
 
   it("a package of another kind under a floored name gets no floor", () => {
-    const files = cleanConnectorFiles({ pkg: { name: PLANE, cinatra: { apiVersion: "cinatra.ai/v1", kind: "skill" } } });
+    const files = cleanConnectorFiles({ pkg: { name: MADE_UP, cinatra: { apiVersion: "cinatra.ai/v1", kind: "skill" } } });
     const pkgDir = writeFixture({ ...files, "src/dev-setup.ts": ENV_READ });
-    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    const result = flooredGate.runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
     expect(result.blocking.some((f) => f.rule === "env-ban.direct-process-env-access" && f.file === "src/dev-setup.ts")).toBe(true);
     expect(result.known).toEqual([]);
     expect(result.notes ?? []).toEqual([]);

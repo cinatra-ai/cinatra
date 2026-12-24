@@ -1,0 +1,916 @@
+{
+  "schemaVersion": "1.1.0",
+  "pack": "shadcn-neutral",
+  "spec": "specs/shadcn-neutral/app-artifact-review.html",
+  "contentHash": "sha256:5171899540273f2a34104a491fbe08dabc2917c18a4ebd05663a11299db7b5ed",
+  "surfaces": [
+    {
+      "id": "run-surface",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error",
+        "kind:agent",
+        "loading"
+      ]
+    },
+    {
+      "id": "run-step-rail",
+      "fields": [],
+      "actions": [
+        {
+          "action": "open-run-step",
+          "outcome": "step-detail"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "run-started-runs",
+      "fields": [
+        {
+          "field": "agent-name",
+          "source": "run.agent.displayName"
+        },
+        {
+          "field": "state",
+          "source": "run.status"
+        },
+        {
+          "field": "agent-name",
+          "source": "run.agent.displayName"
+        },
+        {
+          "field": "state",
+          "source": "run.status"
+        }
+      ],
+      "actions": [
+        {
+          "action": "open-started-run",
+          "outcome": "started-run-page"
+        },
+        {
+          "action": "open-started-run",
+          "outcome": "started-run-page"
+        }
+      ],
+      "states": [
+        "empty",
+        "kind:agent"
+      ]
+    },
+    {
+      "id": "run-step-failed-skipped",
+      "fields": [],
+      "actions": [
+        {
+          "action": "open-run-step",
+          "outcome": "step-detail"
+        }
+      ],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "run-gate-notification",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "empty"
+      ]
+    },
+    {
+      "id": "run-skills-step-open",
+      "fields": [],
+      "actions": [
+        {
+          "action": "toggle-skill",
+          "outcome": "selection-changed"
+        },
+        {
+          "action": "open-run-step",
+          "outcome": "step-detail"
+        },
+        {
+          "action": "continue",
+          "outcome": "selection-saved"
+        }
+      ],
+      "states": [
+        "kind:skill"
+      ]
+    },
+    {
+      "id": "run-skills-step-running",
+      "fields": [],
+      "actions": [
+        {
+          "action": "open-run-step",
+          "outcome": "step-detail"
+        }
+      ],
+      "states": [
+        "kind:skill"
+      ]
+    },
+    {
+      "id": "run-progress-placeholder",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "run-schedule-step",
+      "fields": [],
+      "actions": [
+        {
+          "action": "open-run-step",
+          "outcome": "step-detail"
+        },
+        {
+          "action": "save-schedule",
+          "outcome": "rearmed"
+        },
+        {
+          "action": "cancel-schedule",
+          "outcome": "stopped"
+        }
+      ],
+      "states": [
+        "error",
+        "loading"
+      ]
+    },
+    {
+      "id": "run-schedule-step-fired",
+      "fields": [],
+      "actions": [
+        {
+          "action": "open-run-step",
+          "outcome": "step-detail"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "run-failed-recovery",
+      "fields": [],
+      "actions": [
+        {
+          "action": "retry-run",
+          "outcome": "run-reset"
+        },
+        {
+          "action": "start-new-run",
+          "outcome": "new-run"
+        }
+      ],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "run-schedule-step-fired-recurring",
+      "fields": [],
+      "actions": [
+        {
+          "action": "open-run-step",
+          "outcome": "step-detail"
+        },
+        {
+          "action": "save-schedule",
+          "outcome": "rearmed"
+        },
+        {
+          "action": "cancel-schedule",
+          "outcome": "stopped"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "run-idea-step",
+      "fields": [
+        {
+          "field": "title",
+          "source": "idea.first-line"
+        }
+      ],
+      "actions": [
+        {
+          "action": "pick-idea",
+          "outcome": "idea-reserved"
+        }
+      ],
+      "states": [
+        "empty",
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "run-list-step-multi-pick",
+      "fields": [
+        {
+          "field": "title",
+          "source": "entry.title"
+        }
+      ],
+      "actions": [
+        {
+          "action": "pick-list-entries",
+          "outcome": "entries-selected"
+        }
+      ],
+      "states": [
+        "error",
+        "loading"
+      ]
+    },
+    {
+      "id": "run-list-step-empty-source",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "empty"
+      ]
+    },
+    {
+      "id": "run-list-step-loading",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "run-list-step-error",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "run-outputs-list",
+      "fields": [
+        {
+          "field": "name",
+          "source": "artifact.displayTitle"
+        }
+      ],
+      "actions": [
+        {
+          "action": "open-output",
+          "outcome": "artifact-page"
+        }
+      ],
+      "states": [
+        "empty",
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "run-review-step-post",
+      "fields": [
+        {
+          "field": "name",
+          "source": "artifact.displayTitle"
+        }
+      ],
+      "actions": [
+        {
+          "action": "continue-review",
+          "outcome": "resolved"
+        },
+        {
+          "action": "open-run-step",
+          "outcome": "step-detail"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "run-review-step-picture",
+      "fields": [
+        {
+          "field": "prompt",
+          "source": "picture.prompt"
+        }
+      ],
+      "actions": [
+        {
+          "action": "regenerate-review",
+          "outcome": "successor-gate-opened"
+        },
+        {
+          "action": "open-run-step",
+          "outcome": "step-detail"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "run-window",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "schedule-prompt-window",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "schedule-window-over",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "run-chip-row",
+      "fields": [],
+      "actions": [
+        {
+          "action": "toggle-skill",
+          "outcome": "selection-changed"
+        },
+        {
+          "action": "continue",
+          "outcome": "selection-saved"
+        }
+      ],
+      "states": [
+        "kind:skill",
+        "loading"
+      ]
+    },
+    {
+      "id": "review-target",
+      "fields": [
+        {
+          "field": "name",
+          "source": "type.displayName"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "error",
+        "loading"
+      ]
+    },
+    {
+      "id": "review-provenance-native",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error",
+        "loading"
+      ]
+    },
+    {
+      "id": "review-provenance-marketplace",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error",
+        "loading"
+      ]
+    },
+    {
+      "id": "review-target-floor",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "markdown-display-tabs",
+      "fields": [
+        {
+          "field": "content",
+          "source": "representation.markdown"
+        }
+      ],
+      "actions": [
+        {
+          "action": "edit-markdown",
+          "outcome": "revision-saved"
+        }
+      ],
+      "states": [
+        "error",
+        "loading"
+      ]
+    },
+    {
+      "id": "binary-download-card",
+      "fields": [
+        {
+          "field": "name",
+          "source": "artifact.fileName"
+        }
+      ],
+      "actions": [
+        {
+          "action": "download-artifact",
+          "outcome": "file-downloaded"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "review-decision-bar",
+      "fields": [],
+      "actions": [
+        {
+          "action": "comment-review",
+          "outcome": "annotated"
+        },
+        {
+          "action": "regenerate-review",
+          "outcome": "successor-gate-opened"
+        },
+        {
+          "action": "continue-review",
+          "outcome": "resolved"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "review-prompt-window",
+      "fields": [],
+      "actions": [
+        {
+          "action": "request-changes",
+          "outcome": "changes-requested"
+        }
+      ],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "review-decision-disabled",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "review-gate-loading",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "review-gate-blocked",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error"
+      ]
+    },
+    {
+      "id": "per-run-conversation",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "empty",
+        "loading"
+      ]
+    },
+    {
+      "id": "per-run-conversation-pending",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "per-run-conversation-empty",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "prompt-window-readings",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "email-body-display",
+      "fields": [
+        {
+          "field": "body",
+          "source": "representation.body-markdown"
+        }
+      ],
+      "actions": [
+        {
+          "action": "edit-email-body",
+          "outcome": "revision-saved"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "email-gate-follow-up-cadence-field",
+      "fields": [
+        {
+          "field": "cadence",
+          "source": "field.value"
+        }
+      ],
+      "actions": [
+        {
+          "action": "edit-day",
+          "outcome": "cadence-updated"
+        },
+        {
+          "action": "continue",
+          "outcome": "cadence-submitted"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "email-gate-test-delivery-field",
+      "fields": [
+        {
+          "field": "recipient-email",
+          "source": "value.defaultRecipientEmail"
+        }
+      ],
+      "actions": [
+        {
+          "action": "choose-scope",
+          "outcome": "selection-mode-set"
+        },
+        {
+          "action": "toggle-all-follow-ups",
+          "outcome": "follow-up-selection-set"
+        },
+        {
+          "action": "send-test",
+          "outcome": "gate-resolved-send"
+        },
+        {
+          "action": "continue",
+          "outcome": "gate-resolved-continue"
+        }
+      ],
+      "states": [
+        "empty",
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "mixed-kind-display",
+      "fields": [
+        {
+          "field": "form",
+          "source": "representation.content-form"
+        }
+      ],
+      "actions": [
+        {
+          "action": "download-artifact",
+          "outcome": "file-downloaded"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "screenshot-display",
+      "fields": [
+        {
+          "field": "source",
+          "source": "representation.captured-url"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "slide-deck-display",
+      "fields": [],
+      "actions": [
+        {
+          "action": "download-artifact",
+          "outcome": "file-downloaded"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "dashboard-display",
+      "fields": [
+        {
+          "field": "layout",
+          "source": "representation.pinned-configuration"
+        },
+        {
+          "field": "open-live",
+          "source": "artifact.sourceUrl"
+        },
+        {
+          "field": "open-live",
+          "source": "artifact.sourceUrl"
+        },
+        {
+          "field": "open-live",
+          "source": "artifact.sourceUrl"
+        },
+        {
+          "field": "open-live",
+          "source": "artifact.sourceUrl"
+        }
+      ],
+      "actions": [
+        {
+          "action": "open-live-dashboard",
+          "outcome": "dashboard-canonical"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "dashboard-continued-reading",
+      "fields": [
+        {
+          "field": "reading",
+          "source": "review.reading"
+        },
+        {
+          "field": "decision",
+          "source": "review.decidedAt"
+        },
+        {
+          "field": "effect-recorded-at",
+          "source": "review.effect.recordedAt"
+        },
+        {
+          "field": "effect-record",
+          "source": "review.effect.record"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "empty"
+      ]
+    },
+    {
+      "id": "portlet-display",
+      "fields": [
+        {
+          "field": "entry",
+          "source": "representation.portlet-instance-id"
+        },
+        {
+          "field": "open-live",
+          "source": "artifact.sourceUrl"
+        }
+      ],
+      "actions": [
+        {
+          "action": "open-live-dashboard",
+          "outcome": "dashboard-canonical"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "portlet-continued-reading",
+      "fields": [
+        {
+          "field": "reading",
+          "source": "review.reading"
+        },
+        {
+          "field": "decision",
+          "source": "review.decidedAt"
+        },
+        {
+          "field": "effect-recorded-at",
+          "source": "review.effect.recordedAt"
+        },
+        {
+          "field": "effect-record",
+          "source": "review.effect.record"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "empty"
+      ]
+    },
+    {
+      "id": "drupal-pointer-display",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error",
+        "kind:artifact"
+      ]
+    },
+    {
+      "id": "drupal-page-display",
+      "fields": [
+        {
+          "field": "excerpts",
+          "source": "representation.changed-excerpts"
+        }
+      ],
+      "actions": [
+        {
+          "action": "open-in-cms",
+          "outcome": "cms-opened"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "drupal-page-continued-reading",
+      "fields": [
+        {
+          "field": "reading",
+          "source": "review.reading"
+        },
+        {
+          "field": "decision",
+          "source": "review.decidedAt"
+        },
+        {
+          "field": "effect-recorded-at",
+          "source": "review.effect.recordedAt"
+        },
+        {
+          "field": "effect-record",
+          "source": "review.effect.record"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "empty"
+      ]
+    },
+    {
+      "id": "cms-page-display",
+      "fields": [
+        {
+          "field": "excerpts",
+          "source": "representation.changed-excerpts"
+        }
+      ],
+      "actions": [
+        {
+          "action": "open-in-cms",
+          "outcome": "cms-opened"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "cms-page-continued-reading",
+      "fields": [
+        {
+          "field": "reading",
+          "source": "review.reading"
+        },
+        {
+          "field": "decision",
+          "source": "review.decidedAt"
+        },
+        {
+          "field": "effect-recorded-at",
+          "source": "review.effect.recordedAt"
+        },
+        {
+          "field": "effect-record",
+          "source": "review.effect.record"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "empty"
+      ]
+    },
+    {
+      "id": "chart-display-only",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "empty",
+        "kind:artifact"
+      ]
+    },
+    {
+      "id": "promotion-confirm",
+      "fields": [],
+      "actions": [
+        {
+          "action": "confirm-promotion",
+          "outcome": "row-promoted"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "promoted-row-state",
+      "fields": [
+        {
+          "field": "type",
+          "source": "representation.claiming-type"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "error",
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "cms-fields-display",
+      "fields": [
+        {
+          "field": "fields",
+          "source": "representation.cms-fields"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "error",
+        "kind:artifact"
+      ]
+    }
+  ]
+}
