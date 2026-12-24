@@ -113,10 +113,15 @@ describe("cinatra#4291 — /connectors: the toolbar search is the borderless too
     expect(pillOf(field).firstElementChild?.contains(glyph)).toBe(true);
   });
 
-  it("keeps the field's width (180px, 260px from the lg breakpoint)", () => {
+  it("draws the field 300px wide at every breakpoint, as the spec does", () => {
+    // The design-system spec of the connectors page draws the toolbar search
+    // at `width:300px`, in the retro, neutral and shadcn-neutral variants.
+    // The spec has no breakpoint for this width.
     const { field } = renderSearch();
     const box = pillOf(field).parentElement?.parentElement as HTMLElement;
-    expect(classes(box)).toEqual(expect.arrayContaining(["relative", "w-[180px]", "lg:w-[260px]"]));
+    const tokens = classes(box);
+    expect(tokens).toEqual(expect.arrayContaining(["relative", "w-[300px]"]));
+    expect(tokens.filter((t) => /(^|:)w-/.test(t))).toEqual(["w-[300px]"]);
   });
 
   it("names the field and keeps it a text field (no second, native clear glyph)", () => {
