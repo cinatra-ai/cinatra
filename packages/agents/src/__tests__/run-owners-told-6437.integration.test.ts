@@ -3,19 +3,37 @@
  * notification, a repeat writes no second one, the end of the wait clears them all,
  * and a run a schedule starts tells the co-owners it carried.
  *
- * The production host writer, the real co-owner reads, the real access check and the
- * real membership read run; only the schedule's clock and queue are left out (the
- * release job is covered by `trigger-release-co-owners-6437.test.ts`).
+ * The production host writer, the real co-owner reads, the real access check, the
+ * real membership read and the real release job run; only the launch is given a seam
+ * (what happens while the tick prepares) and the execution queue is a double.
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import type { AgentAuthPolicy } from "../auth-policy-types";
 import { setRunWaitNotifier } from "../run-wait-notifier";
+
+const seam = vi.hoisted(() => ({ onLaunch: null as (() => Promise<void>) | null, enqueued: [] as string[] }));
+vi.mock("../lifecycle-coordinator", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lifecycle-coordinator")>();
+  return {
+    ...actual,
+    launchAgentRun: async (input: Parameters<typeof actual.launchAgentRun>[0]) => {
+      await seam.onLaunch?.();
+      return actual.launchAgentRun(input);
+    },
+  };
+});
+vi.mock("@/lib/agent-run-enqueue", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/agent-run-enqueue")>()),
+  enqueueAgentRun: vi.fn(async ({ runId }: { runId: string }) => {
+    seam.enqueued.push(runId);
+  }),
+}));
 
 const TEST_SCHEMA = "cinatra_test_run_owners_told_6437";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -36,7 +54,6 @@ const SHARING_ON = JSON.stringify({
 } satisfies AgentAuthPolicy);
 
 let host: typeof import("@/lib/agent-run-wait-notifications");
-let carry: typeof import("../run-co-owners-store");
 let store: typeof import("../store");
 let dbMod: typeof import("../db");
 let c: Client;
@@ -71,7 +88,6 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
       );
     }
     host = await import("@/lib/agent-run-wait-notifications");
-    carry = await import("../run-co-owners-store");
     store = await import("../store");
     dbMod = await import("../db");
   }, 90_000);
@@ -87,7 +103,11 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
   });
 
   beforeEach(() => setRunWaitNotifier(host.runWaitNotifier));
-  afterEach(() => setRunWaitNotifier(null));
+  afterEach(() => {
+    setRunWaitNotifier(null);
+    seam.onLaunch = null;
+    seam.enqueued.length = 0;
+  });
 
   /** A run that waits at a gate it reached while running. Without the external task id the pause
    *  reads as the setup question a run asks its starter before it starts. */
@@ -103,11 +123,11 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
   const addCoOwners = async (runId: string, userIds: string[]) => {
     for (const userId of userIds) await store.addRunCoOwner(runId, userId, STARTER);
   };
-  const told = async (runId: string) =>
+  const told = async (runId: string, key = `run-awaiting-human:${runId}`) =>
     (
       await c.query(
         `SELECT user_id FROM "${TEST_SCHEMA}"."notifications" WHERE dedupe_key = $1 ORDER BY user_id`,
-        [`run-awaiting-human:${runId}`],
+        [key],
       )
     ).rows.map((row: { user_id: string }) => row.user_id);
 
@@ -130,7 +150,64 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
     expect(await told(runId)).toEqual([CO_1]);
   });
 
-  it("a scheduled run carries the defining run's co-owners, and they are told about it", async () => {
+  it("a run that leaves its wait while a co-owner's row is being written leaves no row behind", async () => {
+    const runId = await seedRun(STARTER);
+    await addCoOwners(runId, [CO_1]);
+    const mover = new Client({ connectionString: DB_URL });
+    await mover.connect();
+    try {
+      const { pid } = (await mover.query("SELECT pg_backend_pid() AS pid")).rows[0] as { pid: number };
+      await mover.query("BEGIN");
+      await mover.query(`UPDATE "${TEST_SCHEMA}"."agent_runs" SET status = 'running' WHERE id = $1`, [runId]);
+
+      // The status change is not committed, so the emit still reads a waiting run.
+      let finished = false;
+      const entering = Promise.resolve(
+        host.runWaitNotifier.onEnterHumanWait({ runId, reason: "pending_approval" }),
+      ).then(() => { finished = true; });
+      const waitsForTheMove = async () =>
+        (await c.query(`SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, [pid])).rows.length > 0;
+      let held = false;
+      for (let i = 0; i < 400 && !finished && !(held = await waitsForTheMove()); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect({ held, finished }).toEqual({ held: true, finished: false });
+
+      await mover.query("COMMIT");
+      await host.runWaitNotifier.onLeaveHumanWait({ runId });
+      await entering;
+      expect(await told(runId)).toEqual([]);
+    } finally {
+      await mover.query("ROLLBACK").catch(() => {});
+      await mover.end().catch(() => {});
+    }
+  });
+
+  it("a parked run that fails on the review of its output tells every owner that it failed", async () => {
+    const runId = await seedRun(STARTER);
+    await addCoOwners(runId, [CO_1, LEFT]);
+    await c.query(
+      `UPDATE "${TEST_SCHEMA}"."agent_runs" SET produced_review_park = $2 WHERE id = $1`,
+      [runId, JSON.stringify({ status: "completed" })],
+    );
+    await host.runWaitNotifier.onEnterHumanWait({ runId, reason: "pending_approval" });
+    // The review has its own notification, so no co-owner holds a row under the run's key.
+    expect(await told(runId)).toEqual([STARTER]);
+
+    // The terminal write of a rejected review, as the release makes it.
+    await store.transitionRunStatus(
+      runId,
+      "pending_approval",
+      "failed",
+      { stepResults: [], producedReviewPark: null, error: "the output was not accepted" },
+      { orgId: ORG, can: () => true },
+    );
+    expect(await told(runId)).toEqual([]);
+    expect(await told(runId, `run-failed:${runId}`)).toEqual([CO_1, STARTER].sort());
+  });
+
+  /** A run that defines a recurring schedule, on an agent whose policy lets a person be added. */
+  async function seedSchedule() {
     const templateId = `${TAG}-tpl-${randomUUID()}`;
     await c.query(
       `INSERT INTO "${TEST_SCHEMA}"."agent_templates" (id, name, package_name, source_nl, compiled_plan, input_schema, approval_policy, org_id, agent_auth_policy)
@@ -142,15 +219,48 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
        VALUES ('agent_template', $1, $2)`,
       [templateId, SHARING_ON],
     );
-    const definingRunId = await seedRun(STARTER, templateId);
-    await addCoOwners(definingRunId, [CO_1, LEFT]);
-    const newRunId = await seedRun(STARTER, templateId);
+    const runId = await seedRun(STARTER, templateId);
+    const { createOrUpdateRunTrigger } = await import("../trigger-store");
+    await createOrUpdateRunTrigger({
+      runId,
+      triggerType: "recurring",
+      cronExpression: "0 9 * * MON",
+      timezone: "UTC",
+      enabled: true,
+      jobSchedulerId: `trigger-release-${runId}`,
+    });
+    return runId;
+  }
+  /** The real release job; answers the run it started. */
+  async function fire(definingRunId: string) {
+    const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
+    await runAgentRunTriggerReleaseJob({ runId: definingRunId }, `job-${randomUUID()}`);
+    expect(seam.enqueued).toHaveLength(1);
+    return seam.enqueued[0]!;
+  }
 
-    const definingRun = (await store.readAgentRunById(definingRunId))!;
-    await carry.carryCoOwnersToRun(newRunId, await carry.readCoOwnersToCarry(definingRun));
+  it("a scheduled run carries the defining run's co-owners, and they are told about it", async () => {
+    const definingRunId = await seedSchedule();
+    await addCoOwners(definingRunId, [CO_1, LEFT]);
+
+    const newRunId = await fire(definingRunId);
 
     expect((await store.readRunCoOwners(newRunId)).map((row) => row.userId)).toEqual([CO_1]);
+    await c.query(
+      `UPDATE "${TEST_SCHEMA}"."agent_runs" SET status = 'pending_approval', a2a_task_id = $2 WHERE id = $1`,
+      [newRunId, `task-${newRunId}`],
+    );
     await host.runWaitNotifier.onEnterHumanWait({ runId: newRunId, reason: "pending_approval" });
     expect(await told(newRunId)).toEqual([CO_1, STARTER].sort());
+  });
+
+  it("a co-owner removed while the schedule's tick prepares the new run gets no right on it", async () => {
+    const definingRunId = await seedSchedule();
+    await addCoOwners(definingRunId, [CO_1, CO_2]);
+    seam.onLaunch = () => store.removeRunCoOwner(definingRunId, CO_1);
+
+    const newRunId = await fire(definingRunId);
+
+    expect((await store.readRunCoOwners(newRunId)).map((row) => row.userId)).toEqual([CO_2]);
   });
 });

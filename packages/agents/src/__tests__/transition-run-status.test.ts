@@ -39,6 +39,8 @@ const shared = vi.hoisted(() => ({
   updateCalls: 0,
   // 1-indexed update-call ordinal whose write should REJECT (meta-write-failure sim).
   failOnUpdateCall: null as number | null,
+  /** The park column of the run row the exit from `pending_approval` reads (cinatra#6437). */
+  producedReviewPark: null as string | null,
   expireRunStream: vi.fn(async () => undefined),
   dispatchRunWaitTransition: vi.fn(async () => undefined),
 }));
@@ -88,10 +90,6 @@ vi.mock("../db", async () => {
       },
     }),
   });
-  const tx = wrapTxWithOrgWriteKernel(
-    { update, insert, execute: async () => ({ rows: [] }) },
-    shared.kernelAnswers,
-  );
   // cinatra#2485 C: the `→queued` dispatch edge now asserts the run's install
   // scope before the org-write guard runs, so the fake answers the guard's two
   // reads — the run row and its org-scoped template.
@@ -101,7 +99,7 @@ vi.mock("../db", async () => {
       where: () => ({
         limit: async () =>
           table === agentRuns
-            ? [{ id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-1" }]
+            ? [{ id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-1", producedReviewPark: shared.producedReviewPark }]
             : table === agentTemplates
               ? [
                   {
@@ -116,6 +114,10 @@ vi.mock("../db", async () => {
       }),
     }),
   });
+  const tx = wrapTxWithOrgWriteKernel(
+    { select, update, insert, execute: async () => ({ rows: [] }) },
+    shared.kernelAnswers,
+  );
   return {
     db: {
       select,
@@ -200,6 +202,7 @@ beforeEach(() => {
   shared.returningRows = [];
   shared.updateCalls = 0;
   shared.failOnUpdateCall = null;
+  shared.producedReviewPark = null;
   shared.kernelAnswers.organization = { archivedAt: null, archiveEpoch: 0 };
   shared.kernelAnswers.leaseHeld = false;
 });
@@ -291,6 +294,23 @@ describe("transitionRunStatus — POST-COMMIT side-effects (§1b, codex #2/#13, 
     await transitionRunStatus(RUN, "pending_input", "queued", undefined, SESSION);
     expect(expireRunStream).not.toHaveBeenCalled();
     expect(dispatchRunWaitTransition).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the notifier that an exit ended the park of a produced review, and only then (cinatra#6437)", async () => {
+    // The release clears the column itself.
+    await transitionRunStatus(RUN, "pending_approval", "failed", { producedReviewPark: null, error: "rejected" }, SESSION);
+    // Any other exit finds the park on the row and clears it.
+    shared.producedReviewPark = JSON.stringify({ status: "completed" });
+    await transitionRunStatus(RUN, "pending_approval", "failed", { error: "boom" }, SESSION);
+    // An ordinary approval carries none.
+    shared.producedReviewPark = null;
+    await transitionRunStatus(RUN, "pending_approval", "failed", { error: "boom" }, SESSION);
+    const base = { runId: RUN, from: "pending_approval", to: "failed", humanWaitGate: false };
+    expect((dispatchRunWaitTransition.mock.calls as unknown[][]).map(([args]) => args)).toEqual([
+      { ...base, producedReviewParkEnded: true },
+      { ...base, producedReviewParkEnded: true },
+      base,
+    ]);
   });
 
   it("(f) derivationOutbox branch writes the outbox on the guarded tx, fires expire, SKIPS dispatch", async () => {

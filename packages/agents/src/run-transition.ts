@@ -1124,6 +1124,10 @@ export async function transitionRunStatus(
   // cinatra#3046 fix leg 12 (convergence): EVERY exit from the parked status
   // clears the park, not only the release. See clearProducedReviewParkOnExit.
   const leavingProducedReviewPark = from === "pending_approval" && to !== "pending_approval";
+  // cinatra#6437: whether this exit ended the park of a produced review. The commit
+  // clears the park, so the wait notifier cannot read it afterwards. The release
+  // clears the column itself (an explicit `null`); every other exit answers below.
+  let producedReviewParkEnded = leavingProducedReviewPark && meta?.producedReviewPark === null;
   // Per-transition capability (§3): terminal edges LAND a run's outputs
   // (`run.complete`); every other edge is a dispatch / lifecycle move
   // (`run.execute`). Combined with the seam's §1a run-binding, a run/OBO
@@ -1246,6 +1250,7 @@ export async function transitionRunStatus(
     // in this same transaction.
     if (leavingProducedReviewPark) {
       const cleared = await clearProducedReviewParkOnExit(guardedTx, runId, orgId);
+      if (cleared) producedReviewParkEnded = true;
       // cinatra#3745: a gate claim keeps what it cleared, so its release can put it back.
       if (cleared && resumeGate?.onParkCleared) resumeGate.onParkCleared(cleared);
     }
@@ -1267,7 +1272,13 @@ export async function transitionRunStatus(
   // single terminal Redis-TTL hook (relocated up from updateAgentRunStatus);
   // `dispatchRunWaitTransition` is the run-wait notify (#1559/E9), best-effort.
   if (isTerminal) void expireRunStream(runId).catch(() => { /* best-effort */ });
-  await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: meta?.humanWaitGate === true });
+  await dispatchRunWaitTransition({
+    runId,
+    from,
+    to,
+    humanWaitGate: meta?.humanWaitGate === true,
+    ...(producedReviewParkEnded ? { producedReviewParkEnded } : {}),
+  });
 }
 
 // ---------------------------------------------------------------------------

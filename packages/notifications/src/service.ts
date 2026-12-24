@@ -431,13 +431,30 @@ export async function createNotificationForRecipient(
   return created;
 }
 
-function insertNotificationRowForUser(args: {
+type NotificationRowInsert = {
   userId: string;
   recipient: NotificationRecipient;
   topic: string;
   input: NotificationInput;
   options: CreateNotificationOptions;
-}): NotificationRecord | null {
+};
+
+function insertNotificationRowForUser(args: NotificationRowInsert): NotificationRecord | null {
+  const host = getNotificationsHostAdapters();
+  const results = host.runPostgresQueriesSync({
+    connectionString: host.getPostgresConnectionString(),
+    // ONE transaction on ONE connection: the precondition's row lock, the insert
+    // it gates, and the follow-ups that record it either all land or none do.
+    transaction: args.options.fence !== undefined,
+    queries: [buildInsertNotificationQuery(args)],
+  });
+  const row = ((results[0]?.rows ?? []) as Array<Record<string, unknown>>)[0];
+  return row ? rowToRecord(row) : null;
+}
+
+/** The one insert statement of a notification row, for the synchronous writer above
+ *  and for `createNotificationForUserAsync` below. */
+function buildInsertNotificationQuery(args: NotificationRowInsert): NotificationWriteStatement {
   const id = randomUUID();
   const kind = normalizeKind(args.input.kind);
   const recipientKind = args.recipient.kind;
@@ -543,22 +560,10 @@ function insertNotificationRowForUser(args: {
             .map((text, i) => `,\n          notification_write_after_${i} AS (\n          ${text}\n          )`)
             .join("")}
           SELECT ${returning} FROM ${NOTIFICATION_WRITE_CTE}`;
-  const insert = {
+  return {
     text: fence ? fencedText : insertSql,
     values: fence ? [...fence.values, ...rowValues] : rowValues,
   };
-
-  const host = getNotificationsHostAdapters();
-  const results = host.runPostgresQueriesSync({
-    connectionString: host.getPostgresConnectionString(),
-    // ONE transaction on ONE connection: the precondition's row lock, the insert
-    // it gates, and the follow-ups that record it either all land or none do.
-    transaction: fence !== undefined,
-    queries: [insert],
-  });
-  const rows = (results[0]?.rows ?? []) as Array<Record<string, unknown>>;
-  const row = rows[0];
-  return row ? rowToRecord(row) : null;
 }
 
 /**
@@ -875,6 +880,40 @@ function requireAsyncRunner() {
     );
   }
   return { host, runAsync };
+}
+
+/**
+ * cinatra#6437 — write ONE person's row over the async seam. The same statement as
+ * `createNotificationForRecipient`, for a fence whose lock may have to wait: a
+ * fence on a row that other transactions of THIS process write must not wait on
+ * the synchronous bridge, which would keep the holder from ever committing.
+ *
+ * The fence and the insert are one statement, so they are atomic, and the lock is
+ * held until that statement commits.
+ */
+export async function createNotificationForUserAsync(
+  userId: string,
+  input: NotificationInput,
+  options: Pick<CreateNotificationOptions, "autoMarkRead" | "fence"> = {},
+): Promise<NotificationRecord | null> {
+  if (!userId) return null;
+  const { host, runAsync } = requireAsyncRunner();
+  host.ensurePostgresSchema();
+  const recipient: NotificationRecipient = { kind: "user", userId };
+  const [result] = await runAsync({
+    connectionString: host.getPostgresConnectionString(),
+    queries: [
+      buildInsertNotificationQuery({
+        userId,
+        recipient,
+        topic: topicForRecipient(recipient),
+        input,
+        options,
+      }),
+    ],
+  });
+  const row = result?.rows?.[0];
+  return row ? rowToRecord(row) : null;
 }
 
 /**

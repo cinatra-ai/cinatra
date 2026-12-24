@@ -182,19 +182,21 @@ export async function clearRunRunBy(runId: string): Promise<void> {
 export type CarriedCoOwner = { userId: string; grantedBy: string };
 
 /**
- * The co-owners the next run of this schedule may carry. Never throws: a read
- * that fails must not stop the schedule, so it is logged and nobody is carried.
+ * The co-owners the next run of this schedule may carry. The defining run is read
+ * here too, so its owner and its sharing switch are those of this moment, not of
+ * the moment the schedule fired. Never throws: a read that fails must not stop the
+ * schedule, so it is logged and nobody is carried.
  */
-export async function readCoOwnersToCarry(
-  definingRun: Pick<AgentRunRecord, "id" | "templateId" | "orgId" | "runBy" | "authPolicy">,
-): Promise<CarriedCoOwner[]> {
+export async function readCoOwnersToCarry(definingRunId: string): Promise<CarriedCoOwner[]> {
   try {
+    const { readAgentRunById, readAgentTemplateById } = await import("./store");
+    const definingRun = await readAgentRunById(definingRunId);
+    if (!definingRun) return [];
     const rows = (await readRunCoOwners(definingRun.id)).filter(
       (row) => row.userId !== definingRun.runBy,
     );
     if (rows.length === 0) return [];
 
-    const { readAgentTemplateById } = await import("./store");
     const { isExactlyOwner, resolveEffectivePolicy } = await import("./auth-policy");
     const template = await readAgentTemplateById(definingRun.templateId);
     if (
@@ -231,7 +233,7 @@ export async function readCoOwnersToCarry(
   } catch (err) {
     console.error(
       "[trigger-release] the co-owners of the schedule's run could not be read; the new run starts without them, for run",
-      definingRun.id,
+      definingRunId,
       err,
     );
     return [];

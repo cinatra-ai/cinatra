@@ -439,7 +439,7 @@ export const runWaitNotifier: RunWaitNotifier = {
           : [];
       // Nobody recorded as the starter and no co-owner → no one to notify.
       if (!userId && coOwnerIds.length === 0) return;
-      const { resolveAgentRunHref, createNotificationForRecipient } =
+      const { resolveAgentRunHref, createNotificationForRecipient, createNotificationForUserAsync } =
         await import("@cinatra-ai/notifications/server");
       // Canonical run deep-link (templateId → packageName). Undefined for an
       // unresolvable run → a still-durable but link-less notification.
@@ -510,9 +510,9 @@ export const runWaitNotifier: RunWaitNotifier = {
         href: runHref,
       });
       for (const coOwnerId of coOwnerIds) {
+        // The async seam: the fence locks the run's row, and may wait for it.
         await tellOnePerson(() =>
-          createNotificationForRecipient({ kind: "user", userId: coOwnerId }, input, {
-            recipientUserIds: [coOwnerId],
+          createNotificationForUserAsync(coOwnerId, input, {
             fence: { values: fence.values, precondition: fence.guard },
           }),
         );
@@ -899,7 +899,7 @@ export const runWaitNotifier: RunWaitNotifier = {
   // silent about a run that died while a human was told to review it. Both
   // writes are best-effort, mirroring every other emitter in this module; a
   // notification failure can never fail the underlying status transition.
-  async onHumanWaitFailed({ runId }) {
+  async onHumanWaitFailed({ runId, producedReviewParkEnded }) {
     try {
       await import("@/lib/notifications-host");
       // No actor argument -> the store's access-gate block is bypassed (this
@@ -926,13 +926,16 @@ export const runWaitNotifier: RunWaitNotifier = {
           dedupeKey: runAwaitingHumanDedupeKey(runId),
         }),
       );
-      // The starter as before, and each co-owner whose awaiting-human row was just
-      // taken away, if they may still open the run (cinatra#6437).
+      // The starter as before, and each co-owner who was told, if they may still open
+      // the run (cinatra#6437): those whose awaiting-human row was just taken away.
+      // After the review of what the run PRODUCED it is every co-owner: that review
+      // told them all under its own key, whose rows the decision has already cleared.
       const coOwnerIds =
-        [...told].some((id) => id !== run.runBy)
+        producedReviewParkEnded || [...told].some((id) => id !== run.runBy)
           ? await coOwnersOrNone(async () => {
               const { readCoOwnersWhoMayOpenRun } = await import("@cinatra-ai/agents");
-              return (await readCoOwnersWhoMayOpenRun(run)).filter((id) => told.has(id));
+              const mayOpen = await readCoOwnersWhoMayOpenRun(run);
+              return producedReviewParkEnded ? mayOpen : mayOpen.filter((id) => told.has(id));
             })
           : [];
       const userIds = [...(run.runBy ? [run.runBy] : []), ...coOwnerIds];

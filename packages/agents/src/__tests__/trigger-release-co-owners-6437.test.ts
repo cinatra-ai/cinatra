@@ -15,6 +15,8 @@ const h = vi.hoisted(() => ({
   members: [] as string[],
   failFor: null as string | null,
   sourceRun: {} as Record<string, unknown>,
+  /** Runs while the tick waits for the trigger claim. */
+  whileWaiting: null as (() => void) | null,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -23,8 +25,10 @@ vi.mock("../trigger-claim", async (importOriginal) => {
   const { readRunTriggerByRunId } = await import("../trigger-store");
   return {
     ...actual,
-    withTriggerClaim: async (runId: string, body: (live: unknown) => Promise<unknown>) =>
-      body(await readRunTriggerByRunId(runId)),
+    withTriggerClaim: async (runId: string, body: (live: unknown) => Promise<unknown>) => {
+      h.whileWaiting?.();
+      return body(await readRunTriggerByRunId(runId));
+    },
   };
 });
 vi.mock("../trigger-store", () => ({
@@ -127,6 +131,7 @@ beforeEach(() => {
   h.humans = ["starter", "co-1", "co-2"];
   h.members = ["starter", "co-1", "co-2"];
   h.failFor = null;
+  h.whileWaiting = null;
   h.sourceRun = {
     id: "run-source",
     templateId: "tpl-1",
@@ -161,6 +166,25 @@ describe("cinatra#6437 — a scheduled run carries the defining run's co-owners"
     h.humans = ["starter", "co-1"];
     await fire();
     expect(h.log).toEqual([...carried("co-1"), RELEASED]);
+  });
+
+  it("a person removed, or sharing switched off, while the tick waits for the claim gives nobody a right on the new run", async () => {
+    h.whileWaiting = () => { h.coOwners = h.coOwners.filter((row) => row.userId !== "co-1"); };
+    await fire();
+    expect(h.log).toEqual([...carried("co-2"), RELEASED]);
+
+    for (const switchOff of [
+      () => { h.template = { id: "tpl-1", agentAuthPolicy: policy(false) }; },
+      () => { h.sourceRun = { ...h.sourceRun, authPolicy: policy(false) }; },
+      () => { h.members = []; },
+    ]) {
+      h.log.length = 0;
+      h.template = { id: "tpl-1", agentAuthPolicy: policy(true) };
+      h.sourceRun = { ...h.sourceRun, authPolicy: null };
+      h.whileWaiting = switchOff;
+      await fire();
+      expect(h.log).toEqual([RELEASED]);
+    }
   });
 
   it("one failed write stops neither the other co-owner nor the run", async () => {

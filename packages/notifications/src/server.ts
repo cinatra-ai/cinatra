@@ -74,6 +74,7 @@ export { resolveAgentRunHref, buildAgentInstancePath, launchScopeAnchorBaseCopy 
 export {
   deleteNotificationsByDedupeKeyForUserAsync,
   deleteNotificationsByDedupeKeyForEveryoneAsync,
+  createNotificationForUserAsync,
   // cinatra#2838's hold-scoped clear, over the same seam: its one production
   // caller (`onClearRecommendationHold`) is async, and its boolean ack keeps
   // meaning "the statement committed".

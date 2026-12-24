@@ -29,6 +29,14 @@ const createNotificationForRecipient = vi.fn(
     { id: "notif-1" },
   ],
 );
+// cinatra#6437 — a co-owner's row of a waiting run is written over the ASYNC seam,
+// because its fence locks the run's row. Recorded in the one log of writes above.
+const createNotificationForUserAsync = vi.fn(
+  async (userId: string, input: unknown, options?: unknown): Promise<{ id: string } | null> => {
+    const write = createNotificationForRecipient as unknown as (...args: unknown[]) => Promise<Array<{ id: string }>>;
+    return (await write({ kind: "user", userId }, input, options))[0] ?? null;
+  },
+);
 // cinatra#2882 — the notifier clears through the ASYNC seam now. Its sync twin
 // is still exported by the package (genuinely synchronous hosts keep it), but a
 // notifier that reached for it would be parking this thread on `Atomics.wait`,
@@ -91,6 +99,7 @@ vi.mock("@cinatra-ai/agents", () => ({
 }));
 vi.mock("@cinatra-ai/notifications/server", () => ({
   createNotificationForRecipient,
+  createNotificationForUserAsync,
   deleteNotificationsByDedupeKeyForEveryoneAsync,
   deleteHoldNotificationForUserAsync,
   deleteHoldNotificationByParkAsync,
@@ -117,6 +126,7 @@ beforeEach(() => {
   deriveRunHitlContext.mockResolvedValue(null);
   createNotificationForRecipient.mockReset();
   createNotificationForRecipient.mockResolvedValue([{ id: "notif-1" }]);
+  createNotificationForUserAsync.mockClear();
   deleteNotificationsByDedupeKeyForEveryoneAsync.mockReset();
   deleteNotificationsByDedupeKeyForEveryoneAsync.mockResolvedValue([]);
   readCoOwnersToTellOfReview.mockReset();
@@ -928,7 +938,7 @@ describe("cinatra#6437 — every owner of a waiting run is told once", () => {
     expect(inputs()[1]![1]).toMatchObject({ title: '"Weekly digest" is awaiting your approval', href: "/agents/acme/sales/R1" });
   });
 
-  it("each co-owner's row is written only while the run still waits", async () => {
+  it("each co-owner's row is written only while the run still waits, in turn with a change of its status", async () => {
     deriveRunHitlContext.mockResolvedValue(REVIEW);
     readCoOwnersToTellOfReview.mockResolvedValue(["co-1"]);
 
@@ -936,9 +946,13 @@ describe("cinatra#6437 — every owner of a waiting run is told once", () => {
 
     expect(inputs()).toHaveLength(2);
     const options = inputs()[1]![2]!;
-    expect(options.recipientUserIds).toEqual(["co-1"]);
     expect(options.fence!.values).toEqual(["R1"]);
-    expect(options.fence!.precondition).toMatch(/"agent_runs" WHERE id = \$1 AND status = 'pending_approval'/);
+    // The lock is what a status change waits for, and what waits for a status change.
+    expect(options.fence!.precondition).toMatch(
+      /"agent_runs" WHERE id = \$1 AND status = 'pending_approval' LIMIT 1 FOR SHARE$/,
+    );
+    // Over the async seam: the lock may wait for a transaction of this same process.
+    expect(createNotificationForUserAsync.mock.calls.map(([userId]) => userId)).toEqual(["co-1"]);
   });
 
   it("a run with no recorded starter tells its co-owners", async () => {
@@ -1029,5 +1043,21 @@ describe("cinatra#6437 — every owner of a waiting run is told once", () => {
 
     expect(people()).toEqual(["starter", "co-1"]);
     expect(new Set(inputs().map(([, input]) => input.dedupeKey))).toEqual(new Set(["run-failed:R1"]));
+  });
+
+  it("a rejected review of what the run produced tells the co-owners its own notification had told", async () => {
+    // They hold no row under the run's key, and the decision cleared the review's.
+    readAgentRunById.mockResolvedValue({ id: "R1", runBy: "starter", title: null, status: "failed", error: "rejected" });
+    readCoOwnersWhoMayOpenRun.mockResolvedValue(["co-1", "co-2"]);
+    deleteNotificationsByDedupeKeyForEveryoneAsync.mockResolvedValue(["starter"]);
+
+    await runWaitNotifier.onHumanWaitFailed!({ runId: "R1", producedReviewParkEnded: true });
+    expect(people()).toEqual(["starter", "co-1", "co-2"]);
+    expect(new Set(inputs().map(([, input]) => input.dedupeKey))).toEqual(new Set(["run-failed:R1"]));
+
+    // Any other failed wait: a co-owner nobody told is not told of its end either.
+    createNotificationForRecipient.mockClear();
+    await runWaitNotifier.onHumanWaitFailed!({ runId: "R1" });
+    expect(people()).toEqual(["starter"]);
   });
 });

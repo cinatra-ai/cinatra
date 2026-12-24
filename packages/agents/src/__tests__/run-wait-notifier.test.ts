@@ -184,6 +184,20 @@ describe("dispatchRunWaitTransition — drives the wired notifier", () => {
     expect(notifier.onEnterHumanWait).not.toHaveBeenCalled();
   });
 
+  // cinatra#6437 — the commit clears the park, so only the seam can say it stood.
+  it("says that a failed leave ended the park of a produced review", async () => {
+    const onHumanWaitFailed = vi.fn();
+    setRunWaitNotifier({ onEnterHumanWait: vi.fn(), onLeaveHumanWait: vi.fn(), onHumanWaitFailed });
+    await dispatchRunWaitTransition({
+      runId: "R1",
+      from: "pending_approval",
+      to: "failed",
+      humanWaitGate: false,
+      producedReviewParkEnded: true,
+    });
+    expect(onHumanWaitFailed).toHaveBeenCalledWith({ runId: "R1", producedReviewParkEnded: true });
+  });
+
   // cinatra#2413 — structural back-compat: a notifier/double that hasn't
   // wired the optional hook still gets SOME clear (never silently drops it).
   it("falls back to onLeaveHumanWait on a failed leave when onHumanWaitFailed is not wired", async () => {

@@ -77,7 +77,15 @@ export interface RunWaitNotifier {
    * PRODUCTION host (`src/lib/agent-run-wait-notifications.ts`) always wires
    * it, so the fallback is a test-double-only affordance, not a shipped gap.
    */
-  onHumanWaitFailed?(input: { runId: string }): void | Promise<void>;
+  onHumanWaitFailed?(input: {
+    runId: string;
+    /**
+     * cinatra#6437 — the run was parked on the review of what it produced. Its
+     * co-owners were told of that review under the review's own key, which the
+     * decision has already cleared, so the run's key does not name them.
+     */
+    producedReviewParkEnded?: true;
+  }): void | Promise<void>;
   /**
    * cinatra#2066 C2 — a LIFECYCLE AUTO-GATE opened on a run. Distinct from
    * `onEnterHumanWait`: an auto-gate (the #2039 review-orchestration path) is
@@ -243,6 +251,8 @@ export async function dispatchRunWaitTransition(args: {
   from: AgentRunStatus;
   to: AgentRunStatus;
   humanWaitGate: boolean;
+  /** cinatra#6437: this exit ended the park of a produced review. */
+  producedReviewParkEnded?: boolean;
 }): Promise<void> {
   const classification = classifyRunWaitTransition(
     args.from,
@@ -263,7 +273,10 @@ export async function dispatchRunWaitTransition(args: {
       // for a notifier/double that hasn't wired the optional hook (see the
       // interface doc above — production always wires it).
       if (notifier.onHumanWaitFailed) {
-        await notifier.onHumanWaitFailed({ runId: args.runId });
+        await notifier.onHumanWaitFailed({
+          runId: args.runId,
+          ...(args.producedReviewParkEnded ? { producedReviewParkEnded: true } : {}),
+        });
       } else {
         await notifier.onLeaveHumanWait({ runId: args.runId });
       }
@@ -554,8 +567,14 @@ export function buildAutoGateNotificationFence(input: {
  * the run still waits for an approval. Finding the co-owners takes several reads,
  * so the run can leave its wait between the start of the emit and this write; the
  * clear has then already run, and the row would stay for good. The condition is
- * part of the insert's own statement. No row lock: the run row is written by many
- * transactions of this process, and the insert runs on the synchronous bridge.
+ * part of the insert's own statement, and it LOCKS the run's row (`FOR SHARE`), so
+ * the write and the status change take turns: a change that is under way is waited
+ * for and the condition is asked again of the new status, and a change that comes
+ * later waits until this row is committed, so its clear finds it.
+ *
+ * THE INSERT MUST RUN ON THE ASYNC SEAM (`createNotificationForUserAsync`). Many
+ * transactions of this process write the run's row; the synchronous bridge would
+ * freeze the process while it waits for one of them.
  *
  * PURE: string building only.
  */
@@ -567,7 +586,7 @@ export function buildRunAwaitingApprovalFence(input: {
     values: [input.runId],
     guard:
       `SELECT id FROM "${input.schema.replaceAll('"', '""')}"."agent_runs" ` +
-      `WHERE id = $1 AND status = 'pending_approval' LIMIT 1`,
+      `WHERE id = $1 AND status = 'pending_approval' LIMIT 1 FOR SHARE`,
   };
 }
 
