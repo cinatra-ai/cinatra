@@ -51,7 +51,7 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, dirname, relative } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import tsDefault from "typescript";
 import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
 

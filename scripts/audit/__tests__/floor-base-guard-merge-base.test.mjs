@@ -19,6 +19,7 @@ import * as connectorGate from "../connector-artifact-road-gate.mjs";
 import * as exdevGate from "../exdev-rename-gate.mjs";
 import * as producesGate from "../extension-produces-deps-gate.mjs";
 import * as hostGate from "../host-display-floor-gate.mjs";
+import * as hostPeerGate from "../host-peer-value-import-ban.mjs";
 import * as skillGate from "../skill-canonicality-gate.mjs";
 import * as cyclesGate from "../workspace-dep-cycles.mjs";
 import * as phantomGate from "../workspace-phantom-deps.mjs";
@@ -286,6 +287,11 @@ describe("the border gates with their own base comparison, on a base that moved"
       gate: exdevGate,
       floor: (n) => ({ findings: list(n, finding) }),
       committed: (doc) => doc.findings,
+    }),
+    ratchet({
+      name: "host-peer-value-import-ban",
+      gate: hostPeerGate,
+      floor: (n) => ({ surface: n === 0 ? {} : { "@example-org/widget-agent": list(n, (i) => `@cinatra-ai/sdk-ui#widget${i}`) } }),
     }),
     ratchet({ name: "skill-canonicality-gate", gate: skillGate, floor: (n) => ({ findings: list(n, finding) }), committed: fingerprints }),
     ratchet({

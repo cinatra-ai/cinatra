@@ -2565,11 +2565,18 @@ The rules the helper holds for every gate:
   `floorComparisonBase` (their own base variable, set by the workflow; a
   flag-like or unresolvable base fails closed): `artifact-ui-boundary-gate`,
   `artifact-review-floor-gate`, `exdev-rename-gate`, `workspace-dep-cycles`,
-  `workspace-phantom-deps`, `skill-canonicality-gate` and the produced-artifact
-  classes of `extension-produces-deps-gate`, each on its own committed
-  baseline file. Stated limit: `file-size-ratchet` keeps the comparison with
-  the base's head, because its ceilings are upper limits and a branch behind
-  the base could use headroom the base has since removed.
+  `workspace-phantom-deps`, `skill-canonicality-gate`,
+  `host-peer-value-import-ban` and the produced-artifact classes of
+  `extension-produces-deps-gate`, each on its own committed baseline file.
+  Stated limit: `file-size-ratchet` keeps the comparison with the base's head,
+  because its ceilings are upper limits and a branch behind the base could use
+  headroom the base has since removed. Not moved, because their baselines are
+  pinned empty and a non-empty committed baseline fails before the base is
+  read, so no reading of the base can report growth of the list:
+  `core-extension-import-ban`, `core-extension-instance-coupling-ban`,
+  `discovery-dispatcher-bypass-ban` and `extension-import-ban`. The scanner
+  epoch check of the instance coupling ban is a version pin, not a floor, and
+  is unchanged.
 - **A route-graph ceiling rises with its record** (cinatra#3848): a raise
   passes in the pull request that carries an `absorbs` record matching it
   exactly (`from` the base's ceiling, `to` the committed one), and the gate

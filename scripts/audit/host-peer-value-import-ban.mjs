@@ -26,7 +26,9 @@
 // host-peer value-import surface; CI fails only on a hit NOT in the baseline.
 // The surface can only SHRINK. The honest baseline today is EMPTY (every
 // declared serverEntry imports the host peer type-only and routes values via
-// `ctx`); regenerate with `--write-baseline` (it should only ever shrink).
+// `ctx`); regenerate with `--write-baseline` (it should only ever shrink). A
+// baseline file the change does not touch is compared with the merge base when
+// the base moved (lib/floor-base-guard.mjs, cinatra#5743).
 //
 // Usage:
 //   node scripts/audit/host-peer-value-import-ban.mjs                  # check (exit 1 on NEW hits)
@@ -46,9 +48,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // and regex literals. The unit tests assert form-coverage parity with the core.
 import ts from "typescript";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
+import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BASELINE_PATH = join(__dirname, "host-peer-value-import-ban.baseline.json");
+const BASELINE_REL = "scripts/audit/host-peer-value-import-ban.baseline.json";
 
 // The CANONICAL host-internal SDK peer set — MUST stay in sync with
 // `HOST_PROVIDED_PACKAGES` in src/lib/extension-package-store-core.ts and the
@@ -456,6 +460,48 @@ export function baselineGrowth(baseBaseline, committedBaseline) {
   return grown;
 }
 
+/**
+ * The committed baseline against the base reference `baseRef`. A baseline file
+ * this change does not touch is compared with the merge base when the base
+ * moved (floorComparisonBase, cinatra#5743). Returns `{ ref, grown, problem }`:
+ * `problem` says why the base cannot be used (flag-like, unresolvable), and the
+ * gate fails closed; a base without a baseline (the introducing change) imposes
+ * nothing.
+ */
+export function checkBaseFloor(repoRoot, baseRef, committed) {
+  const refused = (problem) => ({ ref: baseRef, grown: [], problem });
+  if (baseRef.startsWith("-")) {
+    return refused(
+      `HOST_PEER_BAN_BASE="${baseRef}" begins with "-" (flag-like); ` +
+        `refusing to feed a flag-like value to git. Fix the CI base-ref configuration.`,
+    );
+  }
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], {
+      cwd: repoRoot,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+  } catch {
+    return refused(
+      `HOST_PEER_BAN_BASE="${baseRef}" did not resolve ` +
+        `(shallow checkout / misconfig?). The monotonic baseline-growth guard cannot run; failing closed. ` +
+        `Ensure the base ref is fetched (e.g. fetch-depth: 0).`,
+    );
+  }
+  const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
+  let baseText = null;
+  try {
+    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    baseText = null; // ref resolves but file absent → introducing PR, no constraint
+  }
+  return { ref, grown: baseText ? baselineGrowth(JSON.parse(baseText), committed) : [], problem: null };
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const repoRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
@@ -485,51 +531,20 @@ async function main() {
 
   // Monotonic-ratchet guard (closes the "regenerate baseline to pass" bypass).
   const baseRef = process.env.HOST_PEER_BAN_BASE;
-  if (baseRef && baseRef.startsWith("-")) {
-    console.error(
-      `[host-peer-value-import-ban] FAIL — HOST_PEER_BAN_BASE="${baseRef}" begins with "-" (flag-like); ` +
-        `refusing to feed a flag-like value to git. Fix the CI base-ref configuration.`,
-    );
-    process.exit(1);
-  } else if (baseRef) {
-    let refResolves = false;
-    try {
-      execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], {
-        stdio: ["ignore", "ignore", "ignore"],
-      });
-      refResolves = true;
-    } catch {
-      refResolves = false;
-    }
-    if (!refResolves) {
-      console.error(
-        `[host-peer-value-import-ban] FAIL — HOST_PEER_BAN_BASE="${baseRef}" did not resolve ` +
-          `(shallow checkout / misconfig?). The monotonic baseline-growth guard cannot run; failing closed. ` +
-          `Ensure the base ref is fetched (e.g. fetch-depth: 0).`,
-      );
+  if (baseRef) {
+    const guard = checkBaseFloor(repoRoot, baseRef, baseline);
+    if (guard.problem) {
+      console.error(`[host-peer-value-import-ban] FAIL — ${guard.problem}`);
       process.exit(1);
     }
-    let baseText = null;
-    try {
-      baseText = execFileSync(
-        "git",
-        ["show", `${baseRef}:scripts/audit/host-peer-value-import-ban.baseline.json`],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    if (guard.grown.length) {
+      console.error(
+        "[host-peer-value-import-ban] FAIL — the committed baseline GREW vs " +
+          guard.ref +
+          " (the host-peer value-import surface may only shrink; you cannot baseline a new value import):",
       );
-    } catch {
-      baseText = null; // ref resolves but file absent → introducing PR, no constraint
-    }
-    if (baseText) {
-      const grew = baselineGrowth(JSON.parse(baseText), baseline);
-      if (grew.length) {
-        console.error(
-          "[host-peer-value-import-ban] FAIL — the committed baseline GREW vs " +
-            baseRef +
-            " (the host-peer value-import surface may only shrink; you cannot baseline a new value import):",
-        );
-        for (const g of grew) console.error("  + " + g);
-        process.exit(1);
-      }
+      for (const g of guard.grown) console.error("  + " + g);
+      process.exit(1);
     }
   }
 
