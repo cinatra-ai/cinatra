@@ -30,6 +30,16 @@ const schema = JSON.parse(readFileSync(path.join(REPO_ROOT, "config/upgrade/upgr
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
+describe("the services core brings up itself (cinatra#5374)", () => {
+  it("start under the profiles of the bundled apps only; a connector declares its own services", () => {
+    const profiles = [...composeText.matchAll(/^    profiles: \[([^\]]+)\]/gm)]
+      .flatMap((m) => m[1].split(",").map((p) => p.trim().replace(/"/g, "")));
+    expect([...new Set(profiles)].sort()).toEqual([
+      "a2a-peers", "a2a-peers-disabled", "drupal", "twenty", "wordpress",
+    ]);
+  });
+});
+
 describe("upgrade-matrix LIVE gate (the CI completeness/pin-drift check of record)", () => {
   it("the committed matrix is schema-valid, complete against compose, pin-synced, and fail-closed", () => {
     const { errors, stats } = collectProblems({ composeText, matrix, schema });

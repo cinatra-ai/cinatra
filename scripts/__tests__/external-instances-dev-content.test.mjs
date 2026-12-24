@@ -13,6 +13,11 @@ describe("external-instances dev-content manifest", () => {
     expect(() => validateDevContentManifest(base())).not.toThrow();
   });
 
+  it("holds content only for the apps core itself brings up", () => {
+    const apps = Object.keys(base()).filter((key) => key !== "$comment" && key !== "version");
+    expect(apps.sort()).toEqual(["drupal", "twenty", "wordpress"]);
+  });
+
   it("ships content for all three instances incl. Twenty views", () => {
     const m = base();
     expect(m.drupal.nodes.length).toBeGreaterThan(0);

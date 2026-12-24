@@ -107,6 +107,12 @@ test("unsupported hops, downgrades, and unknown services exit fail-closed 3", ()
   }
 });
 
+test("the redis path covers every redis service of the matrix, and only those", () => {
+  const { services } = JSON.parse(readFileSync(resolve(REPO_ROOT, "config/upgrade/upgrade-matrix.json"), "utf8"));
+  const ids = services.filter((s) => s.family === "redis" || s.id.endsWith("-redis")).map((s) => s.id);
+  assert.deepEqual(ids.sort(), ["platform-redis", "twenty-redis"]);
+});
+
 test("a matrix-revision skew is fail-closed (exit 3), never acted on", () => {
   const dir = mkdtempSync(join(tmpdir(), "uf-matrix-"));
   const doctored = JSON.parse(readFileSync(resolve(REPO_ROOT, "config/upgrade/upgrade-matrix.json"), "utf8"));
