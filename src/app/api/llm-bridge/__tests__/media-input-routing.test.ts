@@ -40,6 +40,7 @@ import * as path from "node:path";
 // so the wholesale `@cinatra-ai/llm` mock below does not shadow it.
 import { meterLlmProviderAdapter } from "@cinatra-ai/llm/usage-metering";
 import type { LlmProviderAdapter } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
+import { INJECTED_SKILL_CAP, injectedSkillMembers } from "@cinatra-ai/skills/injection";
 import { readMediaInputStatement } from "../_llm-dispatch";
 
 // "acme-media" / "acme-text" are made-up provider ids (cinatra#5113): the media
@@ -61,6 +62,8 @@ const {
   mediaInputProviders,
   STATED_TYPES,
   STATED_HOSTS,
+  skillReads,
+  skillLedger,
 } = vi.hoisted(() => {
   // cinatra#5113: the media types and hosts the adapter itself states. Made up:
   // core holds no list, it reads these.
@@ -128,6 +131,15 @@ const {
     mediaInputProviders: new Set<string>(["gemini"]),
     STATED_TYPES: statedTypes,
     STATED_HOSTS: statedHosts,
+    // cinatra#6800: the leaf reads behind the route's own skill resolution.
+    skillReads: {
+      assigned: vi.fn<(...args: unknown[]) => Promise<string[]>>(async () => []),
+      chosen: vi.fn<(runId: string) => Array<{ skillId: string; skillRevisionId: string }>>(() => []),
+      actor: vi.fn<(run: unknown) => Promise<unknown>>(async () => undefined),
+      runByTokenHash: vi.fn<(hash: string) => Promise<unknown>>(async () => null),
+      runById: vi.fn<(id: string) => Promise<unknown>>(async () => null),
+    },
+    skillLedger: { exposure: vi.fn(), drops: vi.fn() },
   };
 });
 
@@ -143,6 +155,20 @@ vi.mock("@cinatra-ai/llm", () => ({
   resolveConfiguredLlmRuntime: resolveConfiguredLlmRuntimeMock,
   getLlmMcpCredentials: getLlmMcpCredentialsMock,
   createLocalSkillShellTool: vi.fn(() => null),
+  // cinatra#6800: the text delivery of a resolved set, reduced to one line per
+  // member; the real one has its own tests in packages/llm.
+  deliverInjectedSkillsInline: async ({ set }: { set: Parameters<typeof injectedSkillMembers>[0] }) => {
+    const members = injectedSkillMembers(set);
+    return {
+      systemContext: members.map((m) => `SKILL-TEXT(${m.skillId}@${m.revisionId ?? "live"})`).join("\n"),
+      exposure: members.map((m) => ({
+        skillId: m.skillId,
+        deliveryMode: "system_prompt_inline",
+        invocationAttributable: false,
+      })),
+      dropped: [],
+    };
+  },
   // Real predicate shape: only base gpt-5 / gpt-5-mini lack hosted shell.
   openAiModelSupportsShell: (modelId: string) => modelId !== "gpt-5" && modelId !== "gpt-5-mini",
   PreferredProviderUnavailableError: class PreferredProviderUnavailableError extends Error {
@@ -198,7 +224,22 @@ vi.mock("@cinatra-ai/skills", () => ({
 }));
 
 vi.mock("@/lib/agents-store", () => ({
-  getAssignedSkillIdsForAgent: vi.fn(async () => []),
+  getAssignedSkillIdsForAgent: skillReads.assigned,
+}));
+
+vi.mock("@/lib/run-selected-skill-revisions", () => ({
+  readRunSelectedSkillRevisions: skillReads.chosen,
+}));
+
+vi.mock("@/lib/agent-run-actor-resolve", () => ({
+  resolveAssignedSkillsActorForRun: skillReads.actor,
+  resolveAgentRunMcpActor: vi.fn(async () => null),
+}));
+
+vi.mock("@/lib/agent-run-skills-used", () => ({
+  recordSkillExposure: skillLedger.exposure,
+  recordSkillInjectionDrops: skillLedger.drops,
+  incrementSkillInvocation: vi.fn(),
 }));
 
 vi.mock("@cinatra-ai/agents", async () => {
@@ -206,6 +247,9 @@ vi.mock("@cinatra-ai/agents", async () => {
   return {
     publishCallAllowed: async () => true, // cinatra#4150: no publish decision holds this run
     readAgentRunByContextId: vi.fn(async () => null),
+    readAgentRunByTokenHash: skillReads.runByTokenHash,
+    readAgentRunById: skillReads.runById,
+    readAgentTemplateById: vi.fn(async () => null),
     // Capability-matrix helpers consumed by _llm-dispatch.ts (engineering#417).
     // Pure mirrors of llm-provider-policy.ts so the dispatch capability gate +
     // actionable 503 message resolve without the heavy real barrel.
@@ -1479,5 +1523,133 @@ describe("/api/llm-bridge media-input branch: reads the adapter's own statement"
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+});
+
+// cinatra#6800: a media step receives the skills a person set, by the text
+// road's own rules, on both media calls.
+describe("/api/llm-bridge media-input branch: the skills a person set", () => {
+  const RUN = {
+    id: "run-media-1",
+    orgId: "org-1",
+    runBy: "user-1",
+    sourceType: null,
+    templateId: null,
+    projectId: null,
+    assignmentScopeSnapshot: { scopes: ["made-up-scope"] },
+  };
+  const ACTOR = { principalType: "HumanUser", principalId: "user-1", organizationId: "org-1" };
+  const ASSIGNED = "@example-org/made-up-skill:assigned";
+  const CHOSEN = "@example-org/made-up-skill:chosen";
+  const AGENT = "media-transcript-agent";
+
+  const ROADS = [
+    { road: "URL the provider reads itself", url: "https://media.example.com/watch?v=abc", call: () => adapterMock.generate },
+    { road: "uploaded file", url: "https://example.com/clip.mp3", call: () => adapterMock.generateFromMediaFile },
+  ];
+
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      streamingResponse([64], { "content-type": "audio/mpeg" }),
+    );
+    skillReads.runByTokenHash.mockResolvedValue({ id: RUN.id, orgId: RUN.orgId, runBy: RUN.runBy });
+    skillReads.runById.mockResolvedValue(RUN);
+    skillReads.actor.mockResolvedValue(ACTOR);
+    skillReads.chosen.mockReturnValue([]);
+    // An assignment made on a scope: only a verified actor sees it.
+    skillReads.assigned.mockImplementation(async (_agent, actor) => (actor ? [ASSIGNED] : []));
+  });
+  afterEach(() => {
+    fetchSpy.mockRestore();
+    skillReads.assigned.mockImplementation(async () => []);
+    skillReads.chosen.mockReturnValue([]);
+    skillReads.runByTokenHash.mockResolvedValue(null);
+    skillReads.runById.mockResolvedValue(null);
+  });
+
+  function post(url: string, extra: Record<string, unknown> = {}, token: string | null = "raw-run-token") {
+    const req = makeReq({
+      user: "transcribe",
+      cinatra_llm: { preferredProvider: "gemini", capabilityRequired: "media_input" },
+      media: { url },
+      agent_id: AGENT,
+      ...extra,
+    });
+    if (token) req.headers.set("x-cinatra-run-token", token);
+    return POST(req);
+  }
+  function systemOf(call: { mock: { calls: unknown[][] } }): string {
+    expect(call.mock.calls).toHaveLength(1);
+    return (call.mock.calls[0]![0] as { system: string }).system;
+  }
+
+  it.each(ROADS)("$road: an assigned skill reaches the model, resolved for the run's own actor and scopes", async ({ url, call }) => {
+    const res = await post(url, { system: "CALLER-SYSTEM", skill_source_path: SKILL_FIXTURE_PATH });
+    expect(res.status).toBe(200);
+    const system = systemOf(call());
+    expect(system).toContain(`SKILL-TEXT(${ASSIGNED}@live)`);
+    // The agent's own skill and the step's own text stay.
+    expect(system).toContain("SPEAKER_LABEL_FIXTURE");
+    expect(system).toContain("CALLER-SYSTEM");
+    expect(skillReads.assigned).toHaveBeenCalledWith(AGENT, ACTOR, {
+      snapshot: RUN.assignmentScopeSnapshot,
+      durableOrgId: RUN.orgId,
+    });
+    expect(skillLedger.exposure).toHaveBeenCalledWith({
+      runId: RUN.id,
+      exposures: [expect.objectContaining({ skillId: ASSIGNED, skillKind: "installed" })],
+    });
+  });
+
+  it.each(ROADS)("$road: a skill chosen at run start reaches the model at its pinned revision, in place of the assignment", async ({ url, call }) => {
+    skillReads.chosen.mockReturnValue([{ skillId: CHOSEN, skillRevisionId: "rev-7" }]);
+    const res = await post(url);
+    expect(res.status).toBe(200);
+    const system = systemOf(call());
+    expect(system).toContain(`SKILL-TEXT(${CHOSEN}@rev-7)`);
+    expect(system).not.toContain(ASSIGNED);
+    expect(skillReads.chosen).toHaveBeenCalledWith(RUN.id);
+  });
+
+  it.each(ROADS)("$road: a call that proves no run gets neither", async ({ url, call }) => {
+    skillReads.chosen.mockReturnValue([{ skillId: CHOSEN, skillRevisionId: "rev-7" }]);
+    const res = await post(url, {}, null);
+    expect(res.status).toBe(200);
+    expect(systemOf(call())).not.toContain("SKILL-TEXT");
+    expect(skillReads.chosen).not.toHaveBeenCalled();
+    expect(skillReads.actor).not.toHaveBeenCalled();
+    expect(skillLedger.exposure).not.toHaveBeenCalled();
+  });
+
+  it.each(ROADS)("$road: a call that claims a run it cannot prove is refused before the provider", async ({ url, call }) => {
+    skillReads.runByTokenHash.mockResolvedValue(null);
+    const res = await post(url, { agent_run_id: RUN.id });
+    expect(res.status).toBe(403);
+    expect(call()).not.toHaveBeenCalled();
+    expect(skillReads.chosen).not.toHaveBeenCalled();
+    expect(skillReads.assigned).not.toHaveBeenCalled();
+  });
+
+  it.each(ROADS)("$road: the cap of the text road applies and what it drops is recorded", async ({ url, call }) => {
+    const many = Array.from({ length: INJECTED_SKILL_CAP + 2 }, (_, i) => `@example-org/made-up-skill:s${i}`);
+    skillReads.assigned.mockResolvedValue(many);
+    const res = await post(url);
+    expect(res.status).toBe(200);
+    expect(systemOf(call()).match(/SKILL-TEXT/g)).toHaveLength(INJECTED_SKILL_CAP);
+    const recorded = skillLedger.drops.mock.calls[0]?.[0] as { runId: string; drops: unknown[] };
+    expect(recorded.runId).toBe(RUN.id);
+    expect(recorded.drops).toHaveLength(2);
+  });
+
+  it.each(ROADS)("$road: the agent's own skill is not delivered a second time when it is also assigned", async ({ url, call }) => {
+    // The id the route gives a SKILL.md outside an extension tree: its folder.
+    skillReads.assigned.mockResolvedValue(["fixtures:fixtures", ASSIGNED]);
+    const res = await post(url, { skill_source_path: SKILL_FIXTURE_PATH });
+    expect(res.status).toBe(200);
+    const system = systemOf(call());
+    expect(system).toContain("SPEAKER_LABEL_FIXTURE");
+    expect(system).toContain(`SKILL-TEXT(${ASSIGNED}@live)`);
+    expect(system).not.toContain("SKILL-TEXT(fixtures:fixtures");
   });
 });
