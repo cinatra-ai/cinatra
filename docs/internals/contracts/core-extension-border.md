@@ -1543,10 +1543,10 @@ What it reads:
   today), at any path, is a vendor mark, and so is every import of `react-icons/si`. In the two Font
   Awesome entries, `react-icons/fa` and `react-icons/fa6`, only a brand icon is one: `FaLinkedin` is a
   finding, `FaArrowRight` is not.
-- Every other icon entry of react-icons (`react-icons/fc`, `react-icons/bs` and the rest), also brand
-  icons only: `BsGithub` is a finding, `BsGearFill` is not. `react-icons/gi`, `hi`, `hi2` and `wi` only
-  draw things and pass, as does `react-icons/lib`. `react-icons/di` is a set of logos; every other entry
-  is a general drawing set.
+- Every other icon entry of react-icons (`react-icons/fc`, `react-icons/bs`, `react-icons/gi` and the
+  rest), also vendor marks only: `BsGithub` is a finding, `BsGearFill` is not. `react-icons/hi`, `hi2`
+  and `wi` hold no mark and pass, also as a whole set (a test reads every one of their names), as does
+  `react-icons/lib`, which holds no icon.
 
 How a Font Awesome brand is told from a generic icon: react-icons marks no icon as a brand, but writes
 each entry folder by folder, Font Awesome's `brands` first. The check reads that first block from the
@@ -1558,25 +1558,19 @@ stand on the same side in both); a block that does not hold, or a missing
 package, fails the gate closed. The block is Font Awesome's own brands set, so it also holds marks such as `FaBluetooth` and
 `FaMarkdown`.
 
-How a brand icon is told in another entry: the entry's icon names are read from the installed package.
-The words of a name after the entry's prefix are compared, style words (`Fill`, `Outline`, `Circle`,
-`Mark`) aside; a name of style words alone keeps its first word (`RiLineFill` is `Line`,
-`AiOutlineLine` is `Outline`).
+How a mark is told in another entry: by the icon's name alone. The words of a name after the entry's
+prefix are compared (`AiOutlineOpenAI` has `Outline`, `Open`, `AI`). The lists are written by hand in
+`scripts/ci/lib/brand-icon-packages.mjs`, and nothing is inferred from the other names of the package.
+A name is a mark when
 
-- A name its set labels: `Brand` is a mark; `Logo`, or `Social` or `Vendor` in front, is one when the
-  rest is a brand name or holds a word the package uses for no thing (Ionicons also labels currency
-  signs `Logo`).
-- A brand name is one of Font Awesome's brands or of `react-icons/si`.
-- An entry in which more brand names stand with a label than without labels its marks, so its
-  unlabelled icons are drawings (`TbApple` is a fruit, `TbBrandApple` the mark).
-- In the other entries an unlabelled icon is a mark when it is one of Font Awesome's brands, or a name of
-  `react-icons/si` that the package uses for no thing: not a word of the drawing entries, of Font
-  Awesome's other styles or of a longer icon name (`zap`, `task`, `json`). A heading or key sign
-  (`H3`, `F5`) and the few everyday glyphs listed in the script are no marks.
-- In such an entry that is a general drawing set, a name the package draws a thing by (a word of the
-  drawing entries or of Font Awesome's other styles) is that thing: `LuApple` is a fruit.
+- it holds a company or product word (`BRAND_WORDS`), one word or several that stand together
+  (`OpenAI`), whatever else the name holds: `BsApple`, `RiAppleFill`, `RiGeminiFill`, `BsBing`;
+- it has the word `Logo` or `Brand`: `BiLogoAdobe`, `TbBrandOffice`;
+- it is listed as a mark (`MARK_NAMES`), where the word is an everyday one: `BsLine`, `BsSignal`;
+- in `react-icons/lia`, it is the name of one of Font Awesome's brands, which Line Awesome draws again;
 
-A drawing entry that comes to hold a labelled or a well-known mark fails the gate closed.
+unless the exact name is listed as a drawing or a sign (`DRAWING_NAMES`): `LuApple` is a fruit,
+`MdPhoneAndroid` a telephone, `IoLogoEuro` a currency sign, `RiUserVoiceLine` a person who speaks.
 
 Each finding is keyed `<path>::<icon> (<package or entry>)`, with no line number. So another mark in a
 file that already imports one is a new key and fails, and the same mark imported by its per-icon path
@@ -1599,17 +1593,17 @@ an image or an SVG file. One limit is no disguise: an update of react-icons that
 the first block passes unseen when the brand is none of the well-known ones and either stands in one
 entry only or moves in both.
 
-Stated limits in the other react-icons entries, since a name is all the package says of an icon: a
-compound mark name that neither brand source holds (`BsMicrosoftTeams`, `DiGithubBadge`), a mark that
-an entry draws without its label where it labels its others, a mark drawn in a drawing entry, and an
-unlabelled mark whose name the package draws a thing by, outside the logo set: `android`, `angular`,
-`apple`, `bitcoin`, `edge`, `ember`, `fedora`, `fly`, `less`, `mix`, `node`, `opera`, `periscope`,
-`steam`, `stripes`, `twitter`, `usb`, `vine`, `yarn` (so `BsApple`, `RiAppleFill`, `BsTwitter` and
-`MdAndroid` pass). A mark that only `react-icons/si` names passes too when the package uses its word
-inside a longer icon name (`DiRuby`).
+Stated limits in the other react-icons entries, since a name is all the package says of an icon: the
+check reads what the lists hold and no more. Words for a currency, and for formats and standards
+such as USB, Bluetooth or Markdown, are not on them (`BsBluetooth`, `BsMarkdown`, `BsCurrencyBitcoin`
+pass). A listed word also refuses an icon that only
+draws a thing, until its name is listed as a drawing. A mark under a name with no listed word and no
+label passes (the first line of the next stage).
 
 Next stage:
 
+- Vendor marks in the other react-icons entries under a name that holds no listed word, has no `Logo`
+  or `Brand` and is not listed as a mark, also those a later react-icons adds.
 - Vendor marks drawn by hand as inline SVG (five in `connector-brand-icons.tsx`, one in
   `chat-messages-view.tsx`): an import rule cannot read them.
 - Files outside `src/` and `packages/`.

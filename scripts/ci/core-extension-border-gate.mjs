@@ -245,11 +245,10 @@
 // BRAND ICON IMPORTS (cinatra#4517, rule `brand-icon-import-in-core`): a vendor mark that core
 // imports from a brand icon package (scripts/ci/lib/brand-icon-packages.mjs), one entry per file and
 // icon. A generic icon of a package that also holds brands is no finding. See the border document.
-// In the react-icons entries other than Font Awesome a mark is told from its name, so these pass, each
-// a stated limit: a compound mark name that neither Font Awesome's brands nor Simple Icons holds
-// (`MicrosoftTeams`); a mark a set draws without its label where it labels its others; a mark drawn in
-// a drawing entry; and an unlabelled mark whose name the package draws a thing by, in every entry but
-// the logo set `react-icons/di` (`BsApple`, `RiAppleFill`, `BsTwitter`, `MdAndroid` pass).
+// In the react-icons entries other than Font Awesome and Simple Icons a mark is told by its name alone,
+// from lists written by hand: a name that holds a company or product word, has the word `Logo` or
+// `Brand`, or is listed as a mark is one, unless the exact name is listed as a drawing or a sign. Stated
+// limit: a mark under a name with none of these passes, also one a later react-icons adds.
 //
 // DECLARED PROVIDER NAMES (cinatra#4517, rule `vendor-provider-name-in-core`): every vendor
 // short-name reading (decisions, lookups, `.includes` arguments, object keys, types, file, table, job

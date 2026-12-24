@@ -2,7 +2,7 @@
 // scripts/ci/core-extension-border-gate.mjs (cinatra#4517). See the rule's section in
 // docs/internals/contracts/core-extension-border.md.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,23 +17,122 @@ const MARK_ENTRIES = new Set(["react-icons/si"]);
 /** The entries of react-icons that hold Font Awesome: brand icons beside generic ones. */
 const FONT_AWESOME_ENTRIES = new Set(["react-icons/fa", "react-icons/fa6"]);
 
-/** The entries of react-icons that draw things and hold no vendor mark: every import of one passes,
- *  and the words of their icon names are ordinary words for the reading of the other entries. */
-const DRAWING_ENTRIES = new Set(["react-icons/gi", "react-icons/hi", "react-icons/hi2", "react-icons/wi"]);
-
-/** The entries of react-icons that are sets of logos (Devicons): there a brand name is a mark also where
- *  the package uses the word for a thing. Every other entry is a general drawing set. */
-const LOGO_ENTRIES = new Set(["react-icons/di"]);
+/** The entries in which no installed name is a mark (a test reads every one of their names), so also
+ *  a namespace import of one of them passes. */
+const MARK_FREE_ENTRIES = new Set(["react-icons/hi", "react-icons/hi2", "react-icons/wi"]);
 
 /** An icon entry of react-icons; `react-icons/lib` holds the code the entries share, no icon. */
 const isIconEntry = (specifier) => /^react-icons\/[a-z0-9]+$/.test(specifier) && specifier !== "react-icons/lib";
+
+/** The company and product words: an icon of any react-icons entry whose name holds one is a vendor
+ *  mark (the words of the name after the entry's prefix, one or several that stand together). The
+ *  list is written by hand: company and product words of Font Awesome's brands, of Simple Icons and of
+ *  the labelled icons that stand in icon names, and a few that those miss. A word that is above all an
+ *  everyday one is not on it (box, line), nor a currency or a standard such as USB or bitcoin. */
+export const BRAND_WORDS = new Set(`
+4chan 500px 99designs accessibleicon accusoft acquisitionsincorporated acrobat adidas adn adobe adonisjs
+adversal affiliatetheme airbnb airtable alexa algolia alibaba alibabacloud alipay aliwangwang aliyun amazon
+amazonpay amd amex amilia android angellist angrycreative angular angularjs ansible antdesign anthropic
+appcelerator apper appgallery apple applearcade appleinc applemusic applenews applepay applepodcasts appstore
+aptana archlinux artstation aruba asana asymmetrik atlasian atlassian audible auth0 autoprefixer avianex aviato
+aws azure badoo baidu bandcamp bandlab bard basecamp battlenet bbc behance bilibili bimobject binance bing
+bintray bitbucket bity blackberry blacktie blogger bluesky bmw bootstrap bower bravereverse bugsense bulma
+buromobelexperte buynlarge buysellads cadillac cakephp campaignmonitor canadianmapleleaf cashapp celluloid
+centercode centos chanel chatgpt chrome chromecast cinema4d circleci cisco claude clojure cloud9 cloudflare
+cloudlinux cloudscale cloudsmith cloudversify cmplid codeclimate codecov codeigniter codepen codesandbox
+codespaces codiepie codrops coffeescript coinbase comedycentral confluence connectdevelop contao copilot coreos
+cottonbureau cpanel cplusplus creativecommons criticalrole crowdfire crunchbase css3 cssdeck dailymotion dandd
+danddbeyond dartlang dashcube databricks debian deezer delicious deliveroo deno dependabot deploydog designmodo
+deskpro deviantart dhl diaspora digg digitalocean dinersclub dingding dingtalk discord discourse disqus django
+dlang dochub docker dojo dolby dotnet douban draft2digital dreamweaver dribbble dropbox drupal dxc dyalog
+earlybirds ebay edge edgelegacy elementor ello ember envato envira ericsson erlang etsy eventbrite evernote
+expeditedssl extjs ezmeral facebook facebookmessenger fantasyflightgames fedex fediverse fedora feedly figma
+filezilla firebase firefox firefoxbrowser fitbit fiverr flattr flickr flipboard flutter fontawesome fonticons
+fortawesome fortnite forumbee foursqare foursquare framer freebsd freecodecamp friendica fsharp galacticrepublic
+galacticsenate gatsby gatsbyjs gemini getpocket ggcircle github githubcopilot gitkraken gitlab gitter gmail
+gnome gnu gofore golang goodreads google googleanalytics googlebigquery googlecardboard googlechrome googlecloud
+googledrive googlefit googlehome googlemaps googlepay googlephotos googleplay googleplus googletasks
+googlewallet grails grammarly graphql gratipay grav gravatar gremlin gripfire grommet groovy grunt guilded gulp
+gumroad hackernews hackerrank hadoop hangouts harmonyos hashnode haskell hbo headlessui heroku hexo hips
+hireahelper honourofkings hooli hornbill horton hotjar houzz hpe hpi html5 htmlfive hubot hubspot icomoon
+iconjar icons8 illustrator imdb indesign indiehackers innosoft instagram instalod intellij intercom
+internetexplorer invision ionic ioxhost itchio itunes java javascript jcb jediorder jekyll jenkins jira joget
+joomla jquery jsfiddle juejin jxl kaggle kakao kakaotalk keybase keycdn kickstarter komodo korvue kotlin
+krakenjs kubernetes lanyrd laravel lastfm lastpass leanpub leetcode lego letterboxd libreoffice lightroom
+linkedin linktree linode linux livewire lyft magento mailchimp mailgun mandalorian mandriva mantine mastercard
+mastodon materializecss maxcdn mcdonalds medapps medrt meetup megaport mendeley messenger meteorfull michelin
+mickey microbit microblog microfocus microsoft mintbit mistral mixcloud mixpanel mixtral mizuni modernizr modx
+mongodb mootools mozilla msql mysql nancy napster neos netbeans neteasecloudmusic netflix netlify netmagazine
+nextcloud nextjs nginx nimblr nintendo nodejs nordvpn norton notion npm npmjs ns8 nutritionix nuxt nvidia
+octoface octopusdeploy oculus odnoklassniki odysee office365 oldrepublic onedrive onenote onlyfans openai
+openbase opencart opencollective openid openoffice openshift opensource opensuse openvpn opera oppo optinmonster
+oracle orcid oreos osi outlook padlet page4 pagekit pagelines palfed pantone patreon paypal pennyarcade penpot
+perbyte periscope perl perplexity pexels phabricator phoenixframework phoenixsquadron phonegap photoshop php
+picsart piedpiper pintarest pinterest pix pixelfed pixiv planetscale playstation pnpm pokeball pokemon polkadot
+postgresql powerpoint powershell printables prisma producthunt prolog pushbullet python qq quinscape quora
+rackspace radixui raphael rasberry raspberrypi ravelry react reacteurope reactjs readme redbubble reddit redhat
+redis redriver redux remixicon renren replit replyd requirejs researchgate revolut robinhood rocketchat rockrms
+ror rproject ruby rust safari salesforce samsung samsungpay sass scala schlix screenpal scribd scriptcs
+searchengin sellcast sellsy senchatouch serverless servicestack shareplay sharepoint sharethis shazam
+shirtsinbulk shopee shopify shopware shutterstock signalmessenger simplybuilt sinaweibo sistrix sith sitrox
+sizzlejs skyatlas skype slack slideshare smashingmagazine snapchat solaris soundcloud sourceforge sourcetree
+spaceawesome speakap speakerdeck speedtest spotify springboot sqllite squarefontawesome squarefontawesomestroke
+squarespace squarewebawesome squarewebawesomestroke stackexchange stackoverflow stackpath stackshare staylinked
+steam stickermule storybook strava streamline stripe stubber studiovinari stumbleupon sublime sublimetext
+substack supabase surfshark suse svelte swift symfony tailwindcss taobao teamspeak techcrunch telegram
+tencentweibo terraform tesla tether themeco themeisle themify theredyeti thingiverse thinkpeaks tidal tiktok
+tinder tmux toyota tradefederation travis trello tripadvisor tumblr turbolinux tux twilio twitch twitter
+typescript typo3 uber ubisoft ubuntu uikit umbraco uniregistry unsplash untappd upwork userlane uservoice usps
+ussunnah vaadin valorant venmo vercel viacoin viadeo viber vim vimeo vine vinted visa visualstudio vite vivaldi
+vk vkontakte vlc vmware vnv volkswagen vsco vscode vue vuejs w3c walmart watchmanmonitoring waze webawesome
+webflow webplatform wechat weebly weibo weixin whatsapp whmcs wikipedia windows wirsindhandwerk wix
+wizardsofthecoast wodu wolfpackbattalion wordpress wpbeginner wpexplorer wpforms wpressr xbox xing xtwitter
+yahoo yammer yandex yandexinternational yarn ycombinator yelp yeoman yii yoast youtube youtubekids yuque zalando
+zapier zcool zend zhihu zulip
+`.trim().split(/\s+/));
+
+/** Icon names that are a vendor mark although their word is an everyday one, so not in BRAND_WORDS. */
+export const MARK_NAMES = new Set(`
+RiLineFill RiLineLine BsLine LiaLine AiFillSketchSquare AiFillSketchCircle AiOutlineSketch CgSketch LiaSketch
+AiFillMediumSquare AiFillMediumCircle AiOutlineMedium BsMedium GrMedium RiMediumLine RiMediumFill BsMeta GrMeta
+RiMetaLine RiMetaFill BsFillThreadsFill BsThreads BsThreadsFill GrThreads RiThreadsLine RiThreadsFill BsGit
+DiGit ImGit BsUnity DiUnitySmall AiFillX AiOutlineX AiFillIeCircle AiFillIeSquare AiOutlineIe RiIeLine RiIeFill
+DiIe FiPocket LuPocket GrPocket CgPocket CgAbstract CgLinear CgMaze CgStark CgSpectrum BsSignal GrZoom GrNode
+GrJs GrHp RiDriveLine RiDriveFill RiFinderLine RiFinderFill RiSwitchLine RiSwitchFill RiMiniProgramLine
+RiMiniProgramFill RiSpectrumLine RiSpectrumFill RiKickLine RiKickFill RiBlenderLine RiBlenderFill RiNumbersLine
+RiNumbersFill RiPagesLine RiPagesFill RiKeynoteLine RiKeynoteFill ImFinder MdAdb MdOutlineAdb TiSocialTumbler
+TiSocialTumblerCircular DiAsterisk DiAtom DiBackbone DiBrackets DiCoda DiComposer DiCssTricks DiDart DiDoctrine
+DiEclipse DiGhost DiGhostSmall DiGo DiHtml53dEffects DiJsBadge DiLess DiMeteor DiSnapSvg DiSpark DiStylus
+CgMonday MdPolymer MdOutlinePolymer
+`.trim().split(/\s+/));
+
+/** Icon names that draw a thing or a sign although they hold a word of BRAND_WORDS or the label Logo. */
+export const DRAWING_NAMES = new Set(`
+BiLogoBitcoin BiSolidUserVoice BiUserVoice BiWindows BsFiletypeJava BsFiletypePhp BsFiletypeSass CgReadme
+FaAppleAlt FaAppleWhole FaFilePowerpoint FaRegFilePowerpoint FcCdLogo FcDvdLogo FcPhoneAndroid FcTabletAndroid
+FcWiFiLogo GiAndroidMask GiAngularSpider GiAppleCore GiAppleMaggot GiAppleSeeds GiBadGnome GiBirdTwitter
+GiCadillacHelm GiEdgeCrack GiEmberShot GiFedora GiGemini GiIonicColumn GiPeriscope GiRobinHoodHat GiShinyApple
+GiSteam GiSteamBlast GiSteamLocomotive GiSydneyOperaHouse GiTesla GiTeslaCoil GiTeslaTurret GiThornyVine
+GiVineFlower GiVineLeaf GiVineWhip GiYarn GoShareAndroid IoLogoBitcoin IoLogoClosedCaptioning IoLogoEuro
+IoLogoGameControllerA IoLogoGameControllerB IoLogoNoSmoking IoLogoRss IoLogoUsd IoLogoWebComponent IoLogoYen
+LiaAppleAltSolid LiaFilePowerpoint LiaFilePowerpointSolid LuApple MdChromeReaderMode MdDesktopWindows
+MdFlipCameraAndroid MdLaptopWindows MdOutlineChromeReaderMode MdOutlineDesktopWindows MdOutlineFlipCameraAndroid
+MdOutlineLaptopWindows MdOutlinePhoneAndroid MdOutlineTabletAndroid MdOutlineYoutubeSearchedFor MdPhoneAndroid
+MdTabletAndroid MdYoutubeSearchedFor PiBowlSteam PiBowlSteamBold PiBowlSteamDuotone PiBowlSteamFill
+PiBowlSteamLight PiBowlSteamThin PiFileVue PiFileVueBold PiFileVueDuotone PiFileVueFill PiFileVueLight
+PiFileVueThin PiShuffleAngular PiShuffleAngularBold PiShuffleAngularDuotone PiShuffleAngularFill
+PiShuffleAngularLight PiShuffleAngularThin PiYarn PiYarnBold PiYarnDuotone PiYarnFill PiYarnLight PiYarnThin
+RiUserVoiceFill RiUserVoiceLine TbApple TbAppleFilled TbFileTypePhp TbFileTypeVue TbIroningSteam
+TbIroningSteamFilled TbIroningSteamOff TbSteam TbZodiacGemini VscChromeClose VscChromeMaximize VscChromeMinimize
+VscChromeRestore VscMultipleWindows
+`.trim().split(/\s+/));
 
 /** What a specifier names, or null when it is no brand icon package: `set`, the package or entry;
  *  `mark`, the one icon a per-icon path names (`<package>/icons/SiGithub.mjs`), else null; `mixed`,
  *  whether the set also holds generic icons. */
 export function brandIconSource(specifier) {
   if (MARK_ENTRIES.has(specifier)) return { set: specifier, mark: null, mixed: false };
-  if (isIconEntry(specifier)) return DRAWING_ENTRIES.has(specifier) ? null : { set: specifier, mark: null, mixed: true };
+  if (isIconEntry(specifier)) return MARK_FREE_ENTRIES.has(specifier) ? null : { set: specifier, mark: null, mixed: true };
   const set = MARK_PACKAGES.find((p) => specifier === p || specifier.startsWith(`${p}/`));
   if (!set) return null;
   const icon = /^\/icons\/([^/]+?)(?:\.[a-z]+)?$/.exec(specifier.slice(set.length));
@@ -100,143 +199,24 @@ export function installedFontAwesomeBrands(entry) {
   return brandsByEntry.get(entry);
 }
 
-// The other entries of react-icons (Bootstrap, Flat Color, Remix and the rest) mark no icon as a
-// brand, so a brand icon is told from its name and from what the package itself says of that name.
-
 /** The words of an icon name: `AiOutlineOpenAI` -> Ai, Outline, Open, AI. */
 const wordsOf = (name) => name.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+/g) ?? [];
 
-/** Words of an icon name that name a drawing style, not the thing drawn. */
-const STYLE_WORDS = /^(fill|filled|line|outline|outlined|sharp|thin|light|bold|duotone|regular|solid|square|circle|circular|md|alt|mark)$/i;
-
-/** Brand names that are also the name of an everyday thing a set draws by that one word. They pass
- *  unless their set labels them (a stated limit). */
-const EVERYDAY_GLYPHS = new Set(["bento", "capacitor", "hive", "spectrum", "tapas", "toll"]);
-
-/** A heading level, a key or a resolution (`H3`, `F5`, `2K`): no mark unless labelled. */
-const SIGN = /^([a-z][0-9]+|[0-9]+[a-z])$/;
-
-/** The words of an icon name after the prefix of its entry, without the style words. A name of style
- *  words alone keeps its first word: `RiLineFill` is `Line`, the messaging product. */
-const thingWords = (name, prefix) => {
-  const words = wordsOf(name.slice(prefix.length));
-  const things = words.filter((w) => !STYLE_WORDS.test(w));
-  return things.length ? things : words.slice(0, 1);
-};
-
-/** The prefix all names of one entry share (`Bs`, `Io`, `Tfi`). */
-const prefixOf = (names) =>
-  names.reduce((prefix, name) => {
-    let i = 0;
-    while (i < prefix.length && prefix[i] === name[i]) i += 1;
-    return prefix.slice(0, i);
-  }, names[0] ?? "");
-
-/** An icon name as `{ label, thing }`: the word by which a set says it is a mark (`Brand` or `Logo`
- *  anywhere, `Social` or `Vendor` in front), or null, and the other words in lower case. */
-function readName(name, prefix) {
-  const words = thingWords(name, prefix);
-  const at = words.findIndex((w, i) => w === "Brand" || w === "Logo" || (i === 0 && (w === "Social" || w === "Vendor")));
-  return { label: at < 0 ? null : words[at], thing: words.filter((_, i) => i !== at).map((w) => w.toLowerCase()) };
-}
-
-/** `thing` as one name, and the same without a variant number at its end (`Linkedin2`). */
-const spellings = (thing) => [thing.join(""), thing.join("").replace(/[0-9]+$/, "")].filter(Boolean);
-
-/** Whether a brand name of the two sources that hold brands alone spells `thing`. */
-const isNamed = (thing, { fontAwesome, simple }) => spellings(thing).some((s) => fontAwesome.has(s) || simple.has(s));
-
-/** An unlabelled icon that is a mark: one of Font Awesome's brands, or a Simple Icons name that the
- *  package uses for no ordinary thing. */
-const isUnlabelledMark = (thing, { marks, ordinary }) => {
-  const spelled = spellings(thing);
-  if (spelled.some((s) => EVERYDAY_GLYPHS.has(s) || SIGN.test(s))) return false;
-  return spelled.some((s) => marks.fontAwesome.has(s) || (marks.simple.has(s) && !ordinary.has(s)));
-};
-
-/** Whether the icon `name` of an entry with the name prefix `prefix` is a vendor mark. A labelled
- *  icon: `Brand` always; the other labels when the name is a brand name or holds a word the package
- *  uses for no thing (Ionicons also labels currency signs `Logo`). An unlabelled icon: none in an
- *  entry that labels its marks (`labels`), else isUnlabelledMark; and in a general drawing set (no
- *  `logoSet`) a name the package draws a thing by (`things`) is that thing (`LuApple`, a fruit). */
-export function isBrandName(name, prefix, { labels, logoSet, ...vocabulary }) {
-  const { label, thing } = readName(name, prefix);
-  if (label === "Brand") return true;
-  if (label) return isNamed(thing, vocabulary.marks) || thing.some((w) => !vocabulary.ordinary.has(w));
-  if (labels || !isUnlabelledMark(thing, vocabulary)) return false;
-  return Boolean(logoSet) || !spellings(thing).some((s) => vocabulary.things.has(s));
-}
-
-/** What the installed package says of icon names: `marks`, the brand names of its two sources that
- *  hold brands alone (Font Awesome's brands; `react-icons/si`, Simple Icons); `things`, the words of
- *  the sources that draw things, the drawing entries and Font Awesome's other styles; and `ordinary`,
- *  `things` with the words of every longer unlabelled name of another entry. A drawing entry that
- *  holds a labelled or a well-known mark fails closed. */
-function iconVocabulary() {
-  const fontAwesome = new Set();
-  const things = new Set();
-  const ordinary = new Set();
-  const simple = new Set(installedNames("react-icons/si").map((n) => n.slice(2).toLowerCase()));
-  for (const entry of FONT_AWESOME_ENTRIES) {
-    const brands = installedFontAwesomeBrands(entry);
-    for (const name of installedNames(entry)) {
-      const words = thingWords(name, name.startsWith("FaReg") ? "FaReg" : "Fa").map((w) => w.toLowerCase());
-      if (brands.has(name)) fontAwesome.add(words.join(""));
-      else for (const w of words) things.add(w);
-    }
-  }
-  const root = join(REPO_ROOT, "node_modules", "react-icons");
-  const entries = readdirSync(root)
-    .filter((d) => existsSync(join(root, d, "index.d.ts")))
-    .map((d) => `react-icons/${d}`)
-    .filter((e) => isIconEntry(e) && !FONT_AWESOME_ENTRIES.has(e) && !MARK_ENTRIES.has(e));
-  for (const entry of entries) {
-    const names = installedNames(entry);
-    const prefix = prefixOf(names);
-    const drawing = DRAWING_ENTRIES.has(entry);
-    for (const name of names) {
-      const { label, thing } = readName(name, prefix);
-      if (drawing && (label === "Brand" || label === "Logo" || /^(github|google|youtube|linkedin|wordpress)$/.test(thing.join("")))) {
-        throw new Error(
-          `[core-extension-border] ${entry} holds the vendor mark ${name}, so it is no drawing entry any more — failing closed; ` +
-            "see scripts/ci/lib/brand-icon-packages.mjs",
-        );
-      }
-      const counted = thing.filter((w) => !/^[0-9]+$/.test(w));
-      if (drawing) for (const w of counted) things.add(w);
-      else if (!label && counted.length > 1) for (const w of counted) ordinary.add(w);
-    }
-  }
-  for (const w of things) ordinary.add(w);
-  return { marks: { fontAwesome, simple }, things, ordinary };
-}
-
-let installedVocabulary = null;
-const entryReadings = new Map();
-
-/** One other entry of the installed react-icons: its name prefix, and whether it labels its marks,
- *  read from the entry itself: more of its brand names stand with a label than without one. */
-function entryReading(entry, vocabulary) {
-  if (!entryReadings.has(entry)) {
-    const names = installedNames(entry);
-    const prefix = prefixOf(names);
-    let labelled = 0;
-    let unlabelled = 0;
-    for (const name of names) {
-      const { label, thing } = readName(name, prefix);
-      if (label && isNamed(thing, vocabulary.marks)) labelled += 1;
-      else if (!label && isUnlabelledMark(thing, vocabulary)) unlabelled += 1;
-    }
-    entryReadings.set(entry, { prefix, labels: labelled > unlabelled });
-  }
-  return entryReadings.get(entry);
+/** Whether the icon name is a vendor mark, by the name alone: not in DRAWING_NAMES, and in MARK_NAMES,
+ *  or labelled `Logo` or `Brand`, or holding a word of BRAND_WORDS. */
+export function isBrandName(name) {
+  if (DRAWING_NAMES.has(name)) return false;
+  const words = wordsOf(name).slice(1);
+  if (MARK_NAMES.has(name) || words.includes("Logo") || words.includes("Brand")) return true;
+  const lower = words.map((w) => w.toLowerCase());
+  return lower.some((_, i) => lower.slice(i).some((__, n) => BRAND_WORDS.has(lower.slice(i, i + n + 1).join(""))));
 }
 
 /** Whether the icon `name` of the react-icons entry `entry` is a vendor mark: in a Font Awesome entry
- *  by Font Awesome's own brands, in every other entry by isBrandName. */
+ *  one of Font Awesome's own brands, and in every entry a name isBrandName reads as one. */
 export function installedBrandIcon(entry, name) {
-  if (FONT_AWESOME_ENTRIES.has(entry)) return installedFontAwesomeBrands(entry).has(name);
-  installedVocabulary ??= iconVocabulary();
-  const { prefix, labels } = entryReading(entry, installedVocabulary);
-  return isBrandName(name, prefix, { ...installedVocabulary, labels, logoSet: LOGO_ENTRIES.has(entry) });
+  if (FONT_AWESOME_ENTRIES.has(entry) && installedFontAwesomeBrands(entry).has(name)) return true;
+  // Line Awesome redraws Font Awesome under the same names, so there its brands are brands too.
+  if (entry === "react-icons/lia" && [...FONT_AWESOME_ENTRIES].some((fa) => installedFontAwesomeBrands(fa).has(`Fa${name.slice(3)}`))) return !DRAWING_NAMES.has(name);
+  return isBrandName(name);
 }

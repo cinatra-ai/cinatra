@@ -5,7 +5,7 @@
 
 import { beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -22,7 +22,13 @@ type Gate = {
   staleVerdict: (stale: string[]) => { ok: boolean };
   checkFloorAgainstBase: (input: { repoRoot: string; env: Record<string, string> }) => { ok: boolean; growth: string[] };
 };
-type Packages = { fontAwesomeBrands: (names: string[], entry: string, otherNames: string[]) => Set<string> };
+type Packages = {
+  fontAwesomeBrands: (names: string[], entry: string, otherNames: string[]) => Set<string>;
+  installedBrandIcon: (entry: string, name: string) => boolean;
+  BRAND_WORDS: Set<string>;
+  MARK_NAMES: Set<string>;
+  DRAWING_NAMES: Set<string>;
+};
 type FloorFixture = {
   makeFloorRepo: (input: { base: Record<string, unknown>; head: Record<string, unknown> }) => { root: string; cleanup: () => void };
   PULL_REQUEST_RUN: Record<string, string>;
@@ -134,83 +140,99 @@ describe("core/extension border — a brand icon package imported in core", () =
     ]);
   });
 
-  it("judges a name of style words alone by its first word", () => {
+  // The names a line imports from each entry, as the findings write them.
+  const refused = (lines: [string, string][]) =>
+    lines.flatMap(([entry, names], i) => names.split(", ").map((n) => `${i + 1} ${n} (react-icons/${entry})`));
+
+  it("refuses a company or product word in every set, also where the word is a thing", () => {
+    const marks: [string, string][] = [
+      ["bs", "BsTwitter, BsAndroid, BsApple, BsSteam"],
+      ["ri", "RiAppleFill, RiEdgeFill, RiSteamFill"],
+      ["md", "MdAndroid, MdFacebook"],
+      ["ai", "AiFillWindows"],
+      ["tb", "TbBrandApple"],
+      ["cg", "CgWindows"],
+    ];
+    expect(details(imports(marks))).toEqual(refused(marks));
+    // The names listed as drawings.
     expect(
       details(
         imports([
-          ["ri", "RiLineFill, RiLineLine, RiBold"],
-          ["bs", "BsLine, BsAlt, BsFillSquareFill"],
-          ["lia", "LiaLine, LiaFillSolid"],
+          ["lu", "LuApple, LuAppWindow"],
+          ["tb", "TbApple, TbSteam"],
+          ["lia", "LiaAppleAltSolid"],
+          ["fa", "FaAppleAlt"],
+          ["md", "MdPhoneAndroid, MdDesktopWindows"],
+          ["pi", "PiYarn, PiBowlSteam"],
+          ["bi", "BiWindows"],
+          ["gi", "GiSteam, GiFedora, GiShinyApple"],
+        ]),
+      ),
+    ).toEqual([]);
+  });
+
+  it("refuses the marks of companies that no brand set of react-icons spells the same way", () => {
+    const marks: [string, string][] = [
+      ["ri", "RiGeminiFill, RiWechatFill, RiVisaFill"],
+      ["vsc", "VscAzure, VscCopilot"],
+      ["go", "GoCopilot"],
+      ["bs", "BsBing, BsWikipedia, BsMessenger"],
+      ["lia", "LiaAdobe"],
+    ];
+    expect(details(imports(marks))).toEqual(refused(marks));
+  });
+
+  it("reads the label Logo or Brand as a mark, except a listed sign", () => {
+    const marks: [string, string][] = [
+      ["bi", "BiLogoAdobe, BiLogoBing, BiLogoDevTo"],
+      ["io", "IoLogoVue"],
+      ["pi", "PiMicrosoftOutlookLogo, PiCodaLogo"],
+      ["tb", "TbBrandOffice"],
+    ];
+    expect(details(imports(marks))).toEqual(refused(marks));
+    expect(
+      details(
+        imports([
+          ["io5", "IoLogoEuro, IoLogoUsd, IoLogoYen, IoLogoRss, IoLogoNoSmoking, IoLogoClosedCaptioning"],
+          ["fc", "FcDvdLogo, FcCdLogo"],
+          ["tb", "TbLogout, TbOffice"],
+        ]),
+      ),
+    ).toEqual([]);
+  });
+
+  it("passes the generic voice icons, which hold the name of a company", () => {
+    expect(details(imports([["ri", "RiUserVoiceLine, RiUserVoiceFill"], ["bi", "BiUserVoice"]]))).toEqual([]);
+  });
+
+  // A mark whose word is an everyday one is listed by its exact name; its neighbours pass.
+  it("refuses a listed mark by its exact name and passes the everyday names beside it", () => {
+    const marks: [string, string][] = [
+      ["ri", "RiLineFill, RiLineLine, RiMetaLine"],
+      ["bs", "BsLine, BsSignal, BsGit"],
+      ["lia", "LiaLine"],
+      ["cg", "CgMonday"],
+    ];
+    expect(details(imports(marks))).toEqual(refused(marks));
+    expect(
+      details(
+        imports([
+          ["ri", "RiBold"],
+          ["bs", "BsAlt, BsFillSquareFill, BsReceipt"],
           ["ai", "AiOutlineLine, AiOutlineBold"],
-          ["md", "MdOutlineCircle"],
+          ["md", "MdOutlineCircle, MdSignalWifi4Bar"],
           ["tb", "TbLine"],
         ]),
       ),
-    ).toEqual(["1 RiLineFill (react-icons/ri)", "1 RiLineLine (react-icons/ri)", "2 BsLine (react-icons/bs)", "3 LiaLine (react-icons/lia)"]);
+    ).toEqual([]);
   });
 
-  // A general drawing set that labels no brand: a name the package draws a thing by is that thing,
-  // also where it is a brand's name too (`BsApple`, a stated limit). A logo set keeps it a mark.
-  it("passes a fruit, a window and other things in the general drawing sets and refuses the marks beside them", () => {
-    expect(
-      details(
-        imports([
-          ["lu", "LuApple, LuAppWindow, LuUsb, LuGithub, LuSlack"],
-          ["tb", "TbApple, TbWindow, TbAppWindow, TbBrandApple, TbBrandAmazon"],
-          ["pi", "PiUsb, PiAppWindow, PiOrange, PiAppleLogo, PiAmazonLogo, PiWindowsLogo"],
-          ["io5", "IoAperture, IoBrowsers, IoNutrition, IoLogoApple, IoLogoAmazon"],
-          ["md", "MdWindow, MdUsb, MdAndroid, MdFacebook"],
-          ["bs", "BsApple, BsWindow, BsSteam, BsAmazon, BsWindows"],
-          ["ri", "RiWindowLine, RiAppleFill, RiAmazonFill, RiWindowsFill"],
-          ["di", "DiApple, DiAndroid"],
-        ]),
-      ),
-    ).toEqual([
-      "1 LuGithub (react-icons/lu)",
-      "1 LuSlack (react-icons/lu)",
-      "2 TbBrandApple (react-icons/tb)",
-      "2 TbBrandAmazon (react-icons/tb)",
-      "3 PiAppleLogo (react-icons/pi)",
-      "3 PiAmazonLogo (react-icons/pi)",
-      "3 PiWindowsLogo (react-icons/pi)",
-      "4 IoLogoApple (react-icons/io5)",
-      "4 IoLogoAmazon (react-icons/io5)",
-      "5 MdFacebook (react-icons/md)",
-      "6 BsAmazon (react-icons/bs)",
-      "6 BsWindows (react-icons/bs)",
-      "7 RiAmazonFill (react-icons/ri)",
-      "7 RiWindowsFill (react-icons/ri)",
-      "8 DiApple (react-icons/di)",
-      "8 DiAndroid (react-icons/di)",
-    ]);
-  });
-
-  it("reads an unlabelled icon as a drawing in an entry that labels its marks", () => {
-    expect(
-      details(
-        imports([
-          ["tb", "TbBrandApple, TbApple, TbBrandOffice, TbJson, TbZoom"],
-          ["bi", "BiLogoSlack, BiWindows, BiUser"],
-          ["io5", "IoLogoGithub, IoLogoEuro, IoShareSocial"],
-          ["pi", "PiOpenAiLogo, PiYarn"],
-          ["sl", "SlSocialGoogle"],
-          ["ti", "TiVendorMicrosoft"],
-        ]),
-      ),
-    ).toEqual([
-      "1 TbBrandApple (react-icons/tb)",
-      "1 TbBrandOffice (react-icons/tb)",
-      "2 BiLogoSlack (react-icons/bi)",
-      "3 IoLogoGithub (react-icons/io5)",
-      "4 PiOpenAiLogo (react-icons/pi)",
-      "5 SlSocialGoogle (react-icons/sl)",
-      "6 TiVendorMicrosoft (react-icons/ti)",
-    ]);
+  it("refuses in Line Awesome the brands of Font Awesome, which it draws again", () => {
+    expect(details(imports([["lia", "LiaGitAlt, LiaBluetooth, LiaUserSolid, LiaFilePowerpoint"]]))).toEqual(refused([["lia", "LiaGitAlt, LiaBluetooth"]]));
   });
 
   it("passes the entries that only draw things and the shared code, and reads a namespace import of another entry", () => {
     const drawing = imports([
-      ["gi", "GiSteam, GiFedora"],
       ["hi", "HiUser"],
       ["hi2", "HiOutlineUser"],
       ["wi", "WiRain"],
@@ -218,6 +240,19 @@ describe("core/extension border — a brand icon package imported in core", () =
     ]);
     expect(details(`${drawing}\nimport * as Hi from "react-icons/hi2";`)).toEqual([]);
     expect(details('import * as Bs from "react-icons/bs";')).toEqual(["1 whole set (react-icons/bs)"]);
+    expect(details('import * as Gi from "react-icons/gi";')).toEqual(["1 whole set (react-icons/gi)"]);
+  });
+
+  it("lists only names react-icons has, and passes whole only entries without a mark", async () => {
+    const { installedBrandIcon, BRAND_WORDS, MARK_NAMES, DRAWING_NAMES } = (await load("ci", "lib", "brand-icon-packages.mjs")) as unknown as Packages;
+    const root = path.join(REPO_ROOT, "node_modules", "react-icons");
+    const names = (entry: string) =>
+      [...readFileSync(path.join(root, entry, "index.d.ts"), "utf8").matchAll(/^export declare const (\w+): IconType;/gm)].map((m) => m[1] as string);
+    const entries = readdirSync(root).filter((e) => e !== "lib" && existsSync(path.join(root, e, "index.d.ts")));
+    const all = new Set(entries.flatMap(names));
+    expect([...(MARK_NAMES ?? []), ...(DRAWING_NAMES ?? [])].filter((n) => !all.has(n))).toEqual([]);
+    expect([BRAND_WORDS?.size, MARK_NAMES?.size, DRAWING_NAMES?.size].every((n) => (n ?? 0) > 0)).toBe(true);
+    for (const entry of ["hi", "hi2", "wi"]) expect(names(entry).filter((n) => installedBrandIcon(`react-icons/${entry}`, n))).toEqual([]);
   });
 
   it("passes generic icon packages, type-only imports and comments", () => {
