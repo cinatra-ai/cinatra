@@ -32,7 +32,7 @@ export type { ExtensionAccent };
 
 export type ExtensionIndicator = {
   label: string;
-  /** CSS colour string; defaults to `var(--success)`. */
+  /** CSS colour string; defaults to the foreground ink (retro: `var(--success)`). */
   dotColour?: string;
   /** Small spinner instead of a dot (e.g. "Updating"). */
   spinning?: boolean;
@@ -199,7 +199,7 @@ function ExtensionCardChip({
         ) : indicator ? (
           <Indicator
             label={indicator.label}
-            dotColour={indicator.dotColour ?? "var(--success)"}
+            dotColour={indicator.dotColour ?? EXTENSION_INDICATOR_INK}
             spinning={indicator.spinning}
           />
         ) : null}
@@ -292,6 +292,11 @@ export function ExtensionCardListingBanner({
     </div>
   );
 }
+
+// The ink of the indicator dot and the Updating spinner: the foreground ink
+// in the default theme (green is for approval only). The retro pack sets
+// --extension-indicator to the green of its drawing (retro.css).
+const EXTENSION_INDICATOR_INK = "var(--extension-indicator, var(--foreground))";
 
 function Indicator({
   label,
