@@ -8,6 +8,7 @@ import { getExtensionStoreSkillRootPath } from "./extension-store-root";
 import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillsCatalogSnapshot, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
 export { resolveEffectiveSkillAccessPolicy } from "./skill-packages";
 import { commitSkillChange } from "./storage/git-commit";
+import { resolveAgentSkillKeys } from "./agent-package-resolver";
 import { buildSkillSourceForWrite, buildUpsertRevisionWrite, isSkillSource, resolveSkillSource, type RevisionSource, type SkillSource, type UpsertBundleFile } from "./skill-source";
 import { isRedundantSkillBundleWrite } from "@/lib/skill-bundle-store";
 import { assertSafePathSegment } from "@cinatra-ai/registries";
@@ -1437,10 +1438,13 @@ export async function upsertCustomSkill(input: {
   // supplied) refuse the write unless the caller owns the existing personal
   // row - see assertPersonalSkillOwnership. Without this a forged `skillId`
   // from another user could replace their personal body + reassign ownership.
+  const { key: agentId } = await resolveAgentSkillKeys(input.agentId); // one key per agent (cinatra#6807)
+  let previousAgentId: string | undefined;
   if (input.skillId && input.ownerUserId) {
     const currentCatalog = await readSkillsCatalog();
     const existing = currentCatalog.skills.find((entry) => entry.id === input.skillId);
     assertPersonalSkillOwnership(existing, input.ownerUserId, input.skillId);
+    previousAgentId = existing?.agentId;
   }
 
   const skillRecord = await upsertSkill({
@@ -1448,7 +1452,7 @@ export async function upsertCustomSkill(input: {
     packageName: DEFAULT_CUSTOM_SKILL_PACKAGE_NAME,
     skillId: input.skillId,
     ownerUserId: catalogOwnerUserId,
-    agentId: input.agentId,
+    agentId,
     name: input.name,
     description: input.description,
     content: input.content,
@@ -1458,14 +1462,16 @@ export async function upsertCustomSkill(input: {
 
   // Write the ownership-scoped assignment row.
   if (input.ownerType && input.ownerId) {
-    const { upsertCustomSkillAssignment } = await import("@/lib/database");
+    const { deleteCustomSkillAssignment, upsertCustomSkillAssignment } = await import("@/lib/database");
     upsertCustomSkillAssignment({
       skillId: skillRecord.id,
-      agentId: input.agentId,
+      agentId,
       ownerType: input.ownerType,
       ownerId: input.ownerId,
       createdBy: input.createdBy ?? input.ownerUserId ?? null,
     });
+    // The row this skill had under another agent, or under the agent's other form.
+    if (previousAgentId && previousAgentId !== agentId) deleteCustomSkillAssignment(skillRecord.id, previousAgentId);
   }
 
   return skillRecord;
@@ -1709,34 +1715,25 @@ export async function listCustomSkills(ownerUserId?: string) {
 export const listPersonalSkills = listCustomSkills;
 
 export async function getCustomSkillById(input: { ownerUserId: string; skillId: string }) {
-  const catalog = await readSkillsCatalogSnapshot();
-  return (
-    catalog.skills.find(
-      (skill) => skill.isCustomSkill === true && skill.ownerUserId === input.ownerUserId && skill.id === input.skillId,
-    ) ?? null
-  );
+  const skill = (await listCustomSkills(input.ownerUserId)).find((s) => s.ownerUserId === input.ownerUserId && s.id === input.skillId);
+  return skill?.agentId ? { ...skill, agentId: (await resolveAgentSkillKeys(skill.agentId)).key } : (skill ?? null);
 }
 
 /** @deprecated Use getCustomSkillById instead. */
 export const getPersonalSkillById = getCustomSkillById;
 
 export async function getCustomSkillForAgent(input: { ownerUserId: string; agentId: string }) {
-  const catalog = await readSkillsCatalogSnapshot();
-  return (
-    catalog.skills.find(
-      (skill) => skill.isCustomSkill === true && skill.ownerUserId === input.ownerUserId && skill.agentId === input.agentId,
-    ) ?? null
-  );
+  return (await listCustomSkillsForAgent(input))[0] ?? null;
 }
 
 /** @deprecated Use getCustomSkillForAgent instead. */
 export const getPersonalSkillForAgent = getCustomSkillForAgent;
 
 export async function listCustomSkillsForAgent(input: { ownerUserId: string; agentId: string }) {
-  const catalog = await readSkillsCatalogSnapshot();
-  return catalog.skills.filter(
-    (skill) => skill.isCustomSkill === true && skill.ownerUserId === input.ownerUserId && skill.agentId === input.agentId,
-  );
+  const owned = (await listCustomSkills(input.ownerUserId)).filter((skill) => skill.ownerUserId === input.ownerUserId && skill.agentId);
+  if (owned.length === 0) return [];
+  const { forms } = await resolveAgentSkillKeys(input.agentId); // the key first, then the older form
+  return forms.flatMap((form) => owned.filter((skill) => skill.agentId === form));
 }
 
 /** @deprecated Use listCustomSkillsForAgent instead. */

@@ -15,6 +15,7 @@ import {
   resolveAssignedSkillTier,
   type AssignedSkillDeliveryScope,
 } from "@/lib/agent-assigned-skills-injection";
+import { agentSkillKeysFrom } from "@cinatra-ai/skills/agent-package-resolver";
 import {
   resolveAssignmentScopeChain,
   type AssignedSkillScopeRow,
@@ -1011,9 +1012,19 @@ export async function getAssignedSkillIdsForAgent(
   // by whatever the confirming actor happens to belong to today.
   let customScopeRows: AssignedSkillScopeRow[] = [];
   let systemGlobalIds: string[] = [];
+  // One read of the installed agents for the whole resolution. A rejection is
+  // handled where the value is awaited; this only keeps it from being unhandled.
+  const agentPopulation = readAgentsForSkillMatching();
+  agentPopulation.catch(() => {});
   if (actor) {
     try {
-      const customRows = await readCustomSkillAssignmentsForAgent(agentId, {
+      // cinatra#6807: a row is stored under the agent's bare package slug; an
+      // older one carries the full package name.
+      const { forms } = await agentPopulation.then(
+        (population) => agentSkillKeysFrom(agentId, population),
+        () => ({ forms: [agentId] }),
+      );
+      const customRows = await readCustomSkillAssignmentsForAgent(forms, {
         principalId: scopeChain.snapshot.originatingHumanUserId ?? "",
         teamIds: [...(scopeChain.snapshot.teamIds ?? [])],
         projectIds: scopeChain.snapshot.projectId ? [scopeChain.snapshot.projectId] : [],
@@ -1091,7 +1102,7 @@ export async function getAssignedSkillIdsForAgent(
     // and skill_matches lookups miss rows keyed by packageId.
     [catalog, agents] = await Promise.all([
       readSkillsCatalog() as Promise<typeof catalog>,
-      readAgentsForSkillMatching(),
+      agentPopulation,
     ]);
   } catch (err) {
     console.warn(

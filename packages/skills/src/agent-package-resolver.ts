@@ -161,6 +161,56 @@ export async function resolveCanonicalAgentPackage(
 }
 
 // ---------------------------------------------------------------------------
+// The key of a person's own skill (cinatra#6807).
+// ---------------------------------------------------------------------------
+
+/** The key a person's own skill is stored under for an agent, and every form a
+ *  stored row may carry for that agent. `forms[0]` is always `key`. */
+export type AgentSkillKeys = { key: string; forms: string[] };
+
+/**
+ * PURE. A person's own skill and its assignment row are stored under the agent's
+ * bare package slug, the id an agent's model step sends and the skills page saves.
+ * Rows from before that rule carry the full package name, so a read asks for
+ * both, the key first.
+ *
+ * An id that resolves to no agent keeps its own form. So does an agent whose
+ * slug a second installed package shares: the slug would then name both, and one
+ * vendor's agent would receive a skill saved for the other's.
+ */
+export function agentSkillKeysFrom(
+  rawId: string,
+  candidates: readonly AgentIdentityCandidate[],
+): AgentSkillKeys {
+  const own = { key: rawId, forms: [rawId] };
+  const resolved = resolveCanonicalAgentPackageFrom(rawId, candidates);
+  if (!resolved.ok) return own;
+  const { packageName } = resolved;
+  const slug = candidates.find((c) => c.packageId.trim() === packageName)?.packageSlug;
+  if (!slug) return own;
+  const shared = resolveCanonicalAgentPackageFrom(slug, candidates);
+  if (!shared.ok || shared.packageName !== packageName) return own;
+  return { key: slug, forms: [...new Set([slug, packageName, rawId])] };
+}
+
+/** `agentSkillKeysFrom` over the installed agents. An unreadable population
+ *  leaves the id as it was given. */
+export async function resolveAgentSkillKeys(
+  rawId: string,
+  deps: AgentPackageResolverDeps = {},
+): Promise<AgentSkillKeys> {
+  try {
+    return agentSkillKeysFrom(rawId, await (deps.readAgents ?? readAgentPopulationSource)());
+  } catch (err) {
+    console.warn(
+      "[skills/agent-package-resolver] installed-agent read failed; the agent id is used as given:",
+      err instanceof Error ? err.message : err,
+    );
+    return { key: rawId, forms: [rawId] };
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Write-side target eligibility: agent-kind, non-assistant.
 // ---------------------------------------------------------------------------
 

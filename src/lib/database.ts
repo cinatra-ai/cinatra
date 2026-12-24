@@ -1446,12 +1446,12 @@ export type CustomSkillAssignmentActorFilter = {
 };
 
 /**
- * Read the custom_skill_assignments rows visible to `actor` for `agentId`.
+ * Read the custom_skill_assignments rows visible to `actor` for the agent, given by every form of its id.
  *
  * Workspace branch deferred — never read.
  */
 export function readCustomSkillAssignmentsForAgent(
-  agentId: string,
+  agentIds: string | readonly string[],
   actor: CustomSkillAssignmentActorFilter,
 ): CustomSkillAssignmentRow[] {
   ensurePostgresSchema();
@@ -1460,7 +1460,7 @@ export function readCustomSkillAssignmentsForAgent(
   const orgId = actor.organizationId ?? "";
   const sql = `SELECT skill_id, agent_id, owner_type::text AS owner_type, owner_id, created_by
     FROM "${postgresSchema.replaceAll('"', '""')}"."custom_skill_assignments"
-    WHERE agent_id = $1 AND (
+    WHERE agent_id = ANY($1::text[]) AND (
       (owner_type = 'user' AND owner_id = $2)
       OR (owner_type = 'team' AND owner_id = ANY($3::text[]))
       OR (owner_type = 'project' AND owner_id = ANY($4::text[]))
@@ -1475,7 +1475,7 @@ export function readCustomSkillAssignmentsForAgent(
     ORDER BY skill_id ASC`;
   const [result] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
-    queries: [{ text: sql, values: [agentId, actor.principalId, teamIds, projectIds, orgId, actor.includeWorkspace ?? orgId !== ""] }],
+    queries: [{ text: sql, values: [[agentIds].flat(), actor.principalId, teamIds, projectIds, orgId, actor.includeWorkspace ?? orgId !== ""] }],
   });
   const rows = (result?.rows ?? []) as Array<{
     skill_id: string;
