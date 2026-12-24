@@ -108,6 +108,8 @@ type ArtifactReviewGateSeam = {
     orgId: string;
     templateId: string | null;
     packageVersion: string | null;
+    /** cinatra#6436: the run, on a road that can pass a waived step; else null. */
+    waivableRunId: string | null;
     targets: unknown;
   }): Promise<
     | {
@@ -116,7 +118,7 @@ type ArtifactReviewGateSeam = {
         targets: ReadonlyArray<{ artifactId: string; representationRevisionId: string }>;
         reason: string;
       }
-    | { review: false; why: string; /** cinatra#6532: the organization's policy forbids it for every target. */ waived?: boolean }
+    | { review: false; why: string; /** cinatra#6532, cinatra#6436: a person's setting takes it away for every target. */ waived?: boolean }
   >;
   emit(input: {
     runId: string;
@@ -3004,6 +3006,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           templateId: run.templateId,
           // The RUN's pinned version, never the template's mutable current row.
           packageVersion: run.packageVersion ?? null,
+          // A person's waiver counts only where a waived step passes (below): on
+          // every other road the review is asked, never recorded as waived.
+          waivableRunId: fromStatus === "running" && args.reviewWaiver ? runId : null,
           targets: rawTargets,
         });
         if (!coreDecision.review) {
@@ -3174,7 +3179,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           } else if (!coreDecision.review && coreDecision.waived === true && fromStatus === "running" && args.reviewWaiver) {
             // WHAT A PERSON SETS ON A LIFECYCLE SCREEN TAKES EFFECT (cinatra#6532).
             // The organization's policy, as a person set it, forbids this review
-            // for every target the step names, and no gate of this run waits: the
+            // for every target the step names, or a person waived it for the run's
+            // scope (cinatra#6436), and no gate of this run waits: the
             // step passes as the waiver says, with no human gate. Every other
             // decline keeps the ordinary human gate below. Only a run this
             // handler still drives (`running`) on the first dispatch's road is
@@ -5669,7 +5675,7 @@ async function runAgentBuilderExecutionJobInner(
       // and returns a completed Task. WayFlow requires `acceptedOutputModes` in
       // configuration — omitting it yields a Pydantic ValidationError (HTTP 500).
       // Merge cinatra_run_id into the WayFlow A2A
-      // initial message payload. The orchestrator agent.json declares
+      // initial message payload. The orchestrator cinatra/oas.json declares
       // cinatra_run_id as a flow input and threads it via
       // DataFlowEdge to each leaf ApiNode. Run identity is owned by the
       // dispatcher; the WayFlow flow inherits it.
