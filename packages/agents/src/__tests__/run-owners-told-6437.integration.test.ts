@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import type { AgentAuthPolicy } from "../auth-policy-types";
 import { setRunWaitNotifier } from "../run-wait-notifier";
 
 const TEST_SCHEMA = "cinatra_test_run_owners_told_6437";
@@ -28,11 +29,11 @@ const [STARTER, CO_1, CO_2, LEFT] = ["starter", "co1", "co2", "left"].map((n) =>
   string,
 ];
 const SHARING_ON = JSON.stringify({
-  runListVisibility: ["organization"],
-  runDataVisibility: ["organization"],
-  runExecuteVisibility: ["organization"],
+  runListVisibility: ["org"],
+  runDataVisibility: ["org"],
+  runExecuteVisibility: ["org"],
   allowRunSharing: true,
-});
+} satisfies AgentAuthPolicy);
 
 let host: typeof import("@/lib/agent-run-wait-notifications");
 let carry: typeof import("../run-co-owners-store");
