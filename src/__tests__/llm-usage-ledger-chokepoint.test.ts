@@ -203,7 +203,8 @@ const USAGE_EVENT_PUBLISHERS: Registered[] = [
     why:
       "Inverts the telemetry surface for EXTENSION-realm producers, which run " +
       "outside this repo and cannot reach the seam. It forwards their event " +
-      "verbatim; it never builds one.",
+      "as given; a source:\"service\" event it checks first and records under " +
+      "the emitting extension (cinatra#5066). It never builds a source:\"llm\" row.",
   },
   {
     file: "packages/objects/src/graphiti-client.ts",

@@ -596,7 +596,51 @@ export type HostApolloUsageEvent = {
   occurredAt: string;
 };
 
-export type HostUsageEvent = HostLlmUsageEvent | HostApolloUsageEvent;
+/**
+ * A billed call to an outside service, reported together with its cost
+ * (ABI 2.16.0, cinatra#5066). The host stores the cost as given; it does not
+ * compute one.
+ *
+ * The event has no provider field: the host records it under the package name
+ * of the extension that emits it.
+ *
+ * The host checks the event when `emitUsage` is called. An event that breaks a
+ * rule below is dropped and counted in the host's log; `emitUsage` does not
+ * throw for it. A text is not empty, has no leading or trailing space and no
+ * control character.
+ *
+ * An older host ignores this event without a message, so an extension that
+ * emits it declares an `sdkAbiRange` from 2.16.0 on.
+ */
+export type HostServiceUsageEvent = {
+  source: "service";
+  /** What was called, for example `people_search`. At most 200 characters. */
+  operation: string;
+  /** What the service bills for, for example `credit`. At most 64 characters. */
+  unit: string;
+  /** How many of that unit the call used. Finite and not negative. */
+  quantity: number;
+  /**
+   * The cost of the call in US dollars: not negative and below 10,000, stored
+   * with eight decimals. `null` means that the cost is not known; the host then
+   * shows it as unknown. Never send 0 for an unknown cost.
+   */
+  costUsd: number | null;
+  /** The agent the call was made for, if any. At most 200 characters. */
+  agentLabel?: string | null;
+  /**
+   * Names this call; a second event with the same key is not stored again. It
+   * counts per extension. At most 200 characters.
+   */
+  idempotencyKey: string;
+  /** ISO-8601 date and time with `Z` or an offset. */
+  occurredAt: string;
+};
+
+export type HostUsageEvent =
+  | HostLlmUsageEvent
+  | HostApolloUsageEvent
+  | HostServiceUsageEvent;
 
 /**
  * Usage / cost telemetry emission — the inverted `@cinatra-ai/metric-usage-api`
