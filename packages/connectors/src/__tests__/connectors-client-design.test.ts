@@ -631,7 +631,57 @@ describe("ConnectorsClient design-system contract", () => {
       const ctaIdx = SRC.indexOf('data-testid="connectors-install-cta"');
       expect(ulClose).toBeGreaterThan(-1);
       expect(ctaIdx).toBeGreaterThan(ulClose);
-      expect(SRC.slice(ulClose, ctaIdx)).toMatch(/<div className="mt-6 flex justify-center pb-4">/);
+      expect(SRC.slice(ulClose, ctaIdx)).toMatch(/<div className="mt-6 flex justify-center pb-\[var\(--connector-cta-bottom,var\(--spacing\)\)\]">/);
+    });
+  });
+
+  describe("#6766 the grid values of the default theme (spec section I)", () => {
+    // Section I of the default theme: a 14px grid gap, the tile name at
+    // 18px / 500, the logo box at radius-xl (14px), 4px under the CTA. The
+    // retro pack keeps its values (16px gap, 16px / 600 name, the control
+    // radius, 16px under the CTA) through its pack rule in retro.css.
+    const RETRO = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8");
+    const packRule = () => {
+      const m = RETRO.match(/\[data-theme="retro"\] \{([^}]*)\}/);
+      expect(m).not.toBeNull();
+      return m![1];
+    };
+
+    it("sets the grid gap to 14px in the default pack, 16px in retro", () => {
+      const m = SRC.match(/data-conformance-id="connector-grid"\s+className="([^"]+)"/);
+      expect(m![1].split(/\s+/)).toContain("gap-[var(--connector-grid-gap,calc(var(--spacing)*3.5))]");
+      expect(m![1].split(/\s+/)).not.toContain("gap-4");
+      expect(packRule()).toMatch(/--connector-grid-gap: calc\(var\(--spacing\) \* 4\);/);
+    });
+
+    it("sets the tile name to 18px / 500 in the default pack, 16px / 600 in retro", () => {
+      const m = SRC.match(/data-slot="connector-card-name" className="([^"]+)"/);
+      expect(m).not.toBeNull();
+      const c = m![1].split(/\s+/);
+      expect(c).toContain("[font-size:var(--connector-name-size,var(--text-lg))]");
+      expect(c).toContain("[line-height:var(--connector-name-leading,var(--text-lg--line-height))]");
+      expect(c).toContain("[font-weight:var(--connector-name-weight,var(--font-weight-medium))]");
+      expect(c).not.toContain("text-base");
+      expect(c).not.toContain("font-semibold");
+      expect(packRule()).toMatch(/--connector-name-size: var\(--text-base\);/);
+      expect(packRule()).toMatch(/--connector-name-leading: var\(--text-base--line-height\);/);
+      expect(packRule()).toMatch(/--connector-name-weight: var\(--font-weight-semibold\);/);
+    });
+
+    it("rounds the logo box at radius-xl in the default pack, the control radius in retro", () => {
+      // Both logo boxes: the single mark and the paired marks.
+      const tiles = [...SRC.matchAll(/data-slot="connector-logo-tile"\s+className="([^"]+)"/g)];
+      expect(tiles).toHaveLength(2);
+      for (const m of tiles) {
+        const c = m[1].split(/\s+/);
+        expect(c).toContain("rounded-[var(--connector-logo-radius,var(--radius-xl))]");
+        expect(c).not.toContain("rounded-control");
+      }
+      expect(packRule()).toMatch(/--connector-logo-radius: var\(--r-control\);/);
+    });
+
+    it("leaves 4px under the install CTA in the default pack, 16px in retro", () => {
+      expect(packRule()).toMatch(/--connector-cta-bottom: calc\(var\(--spacing\) \* 4\);/);
     });
   });
 

@@ -103,7 +103,7 @@ function PairedConnectorLogo({ brand, icon }: { brand: string; icon: ReactNode }
       role="img"
       aria-label={`${brand} connects to Cinatra`}
       data-slot="connector-logo-tile"
-      className="inline-flex h-10 items-center gap-1.5 rounded-control border border-line bg-logo-tile px-2.5 text-brand-navy"
+      className="inline-flex h-10 items-center gap-1.5 rounded-[var(--connector-logo-radius,var(--radius-xl))] border border-line bg-logo-tile px-2.5 text-brand-navy"
     >
       {icon}
       {/* The arrow inks the tile's own navy, softened: on the white tile a
@@ -442,6 +442,8 @@ export function ConnectorsClient({
       // off the last row, which put the CTA 152px below it. The list does not
       // clip (no `overflow-auto`), so the ring and shadow of the stock card
       // tiles show at every edge. The CTA is a sibling below this element.
+      // The gap is 14px in the default pack (cinatra#6766); the retro pack
+      // rule sets --connector-grid-gap to its 16px.
       <ul
         // Conformance stable-id contract (cinatra#2355, testid-contract.json):
         // the LIST CONTAINER itself is identified, not just its cards. The
@@ -451,7 +453,7 @@ export function ConnectorsClient({
         // still-present empty grid.
         data-testid="connectors-grid-list"
         data-conformance-id="connector-grid"
-        className="grid gap-4 pt-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5"
+        className="grid gap-[var(--connector-grid-gap,calc(var(--spacing)*3.5))] pt-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5"
       >
         {filteredConnectors.map((connector) => {
           const paired = PAIRED_BRAND_BY_SLUG.get(connector.slug);
@@ -483,7 +485,7 @@ export function ConnectorsClient({
                   // navy ink keeps a `currentColor` mark legible on that white.
                   <div
                     data-slot="connector-logo-tile"
-                    className="flex h-10 w-10 items-center justify-center rounded-control border border-line bg-logo-tile text-brand-navy *:[svg]:size-[22px]"
+                    className="flex h-10 w-10 items-center justify-center rounded-[var(--connector-logo-radius,var(--radius-xl))] border border-line bg-logo-tile text-brand-navy *:[svg]:size-[22px]"
                   >
                     {connector.logo ? (
                       // eslint-disable-next-line @next/next/no-img-element -- bounded, sanitized inline-SVG data URI (no remote fetch); Next <Image> is unnecessary
@@ -512,10 +514,13 @@ export function ConnectorsClient({
                 />
               </div>
               <div>
+                {/* The name is 18px / 500 in the default pack (cinatra#6766);
+                    the retro pack rule sets the --connector-name-* values to
+                    its 16px / 600. */}
                 {/* Conformance field binding: the card name renders the
                     connector manifest displayName (never the slug) — see
                     packages/connectors/src/pages.tsx card assembly. */}
-                <h3 data-slot="connector-card-name" className="text-base font-semibold text-foreground">
+                <h3 data-slot="connector-card-name" className="[font-size:var(--connector-name-size,var(--text-lg))] [line-height:var(--connector-name-leading,var(--text-lg--line-height))] [font-weight:var(--connector-name-weight,var(--font-weight-medium))] text-foreground">
                   {connector.name}
                 </h3>
               </div>
@@ -534,9 +539,11 @@ export function ConnectorsClient({
           its main act.
 
           It is a SIBLING of the list and carries the spec's 24px of
-          clearance (`mt-6`) above it. */}
+          clearance (`mt-6`) above it. Under it the default pack leaves 4px
+          (cinatra#6766); the retro pack rule sets --connector-cta-bottom to
+          its 16px. */}
       {showInstallCta ? (
-        <div className="mt-6 flex justify-center pb-4">
+        <div className="mt-6 flex justify-center pb-[var(--connector-cta-bottom,var(--spacing))]">
           <Button
             asChild
             variant="outline"
