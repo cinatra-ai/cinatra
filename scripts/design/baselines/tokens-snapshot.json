@@ -466,7 +466,6 @@
       "--color-destructive-tint": "var(--status-chip-destructive, color-mix(in oklab, var(--destructive) var(--status-tint-alpha), transparent))",
       "--color-success-tint-foreground": "var(--status-chip-success-ink, var(--success))",
       "--color-destructive-tint-foreground": "var(--status-chip-destructive-ink, var(--destructive))",
-      "--color-destructive-tint-border": "var(--status-chip-destructive, color-mix(in oklab, var(--destructive) 30%, transparent))",
       "--color-warning": "var(--warning)",
       "--color-warning-foreground": "var(--warning-foreground)",
       "--color-info": "var(--info)",
