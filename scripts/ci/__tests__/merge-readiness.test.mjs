@@ -266,7 +266,6 @@ describe("strict engine report binding", () => {
     expect(readiness.validateQueueBinding(value, expected).headRepositoryId).toBe(11);
     expect(readiness.validateBoundaryBinding(boundaryBinding(), queueBinding())).toEqual(boundaryBinding());
   });
-  // red-first-expect: merge-readiness: queue binding does not match the event and exact candidate
   it("accepts a squash-shaped group whose only parent is the base, and no other parent list", () => {
     const value = report(); value.queueBinding.parents = [BASE];
     expect(readiness.validateQueueBinding(value, expected).parents).toEqual([BASE]);
@@ -274,7 +273,6 @@ describe("strict engine report binding", () => {
       const bad = report(); bad.queueBinding.parents = parents; expect(() => readiness.validateQueueBinding(bad, expected)).toThrow();
     }
   });
-  // red-first-expect: merge-readiness: queue engine did not return an authenticated enforce result
   it("accepts warnings and notices beside the binding, as the engine's own verdict does", () => {
     const finding = severity => ({ severity, code: "gate-suite-audit-stale", message: "the audit is older than 35 days" });
     for (const findings of [[finding("warning")], [finding("notice")], [finding("warning"), finding("notice")]]) {
@@ -295,7 +293,6 @@ describe("strict engine report binding", () => {
       expect(() => readiness.validateQueueBinding(value, expected)).toThrow(/authenticated enforce result/);
     }
   });
-  // red-first-expect: merge-readiness: queue binding does not match the event and exact candidate
   it("accepts the gate-suite authority and refuses every authority it does not know", () => {
     const value = report(); value.queueBinding.authority = "gate-suite";
     expect(readiness.validateQueueBinding(value, expected).authority).toBe("gate-suite");
@@ -1297,15 +1294,23 @@ describe("each workflow is read from its latest run at the head (cinatra#3673)",
   });
 });
 
-describe("the evaluator waits for the latest run of each workflow before it judges (cinatra#3673)", () => {
+describe("the evaluator reads a pull request once and waits on the queue event (cinatra#3673, cinatra#6863)", () => {
   const SCRIPT = path.resolve(import.meta.dirname, "../merge-readiness.mjs");
   // Stands in for fetch in the evaluator's own process: every read of the
   // check runs starts the next poll of the fixture, and the runs listing
-  // answers from that same poll.
+  // answers from that same poll. Every sleep is recorded and ends at once; an
+  // evaluator that keeps sleeping is stopped with exit code 99.
   const FETCH_STANDIN = `
 import fs from "node:fs";
 const fixture = JSON.parse(fs.readFileSync(process.env.READINESS_FIXTURE, "utf8"));
 let poll = 0;
+let sleeps = 0;
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms) => {
+  fs.appendFileSync(process.env.READINESS_SLEEPS, ms + "\\n");
+  if (++sleeps > 20) process.exit(99);
+  return realSetTimeout(fn, 0);
+};
 const current = () => fixture.polls[Math.min(Math.max(poll, 1), fixture.polls.length) - 1];
 const reply = (status, body) =>
   ({ ok: status === 200, status, statusText: { 200: "OK", 403: "Forbidden" }[status] ?? "Not Found", json: async () => body });
@@ -1316,7 +1321,8 @@ globalThis.fetch = async (url) => {
     return reply(200, { total_count: current().checkRuns.length, check_runs: current().checkRuns });
   }
   if (pathname.endsWith("/actions/runs")) return current().runsStatus ? reply(current().runsStatus, { message: "refused" }) : reply(200, current().runs);
-  if (pathname.endsWith("/files")) return reply(200, [{ filename: "src/app/page.tsx" }]);
+  if (pathname.endsWith("/files")) return reply(200, [fixture.file]);
+  if (pathname.endsWith("/pulls/7")) return reply(200, fixture.pull);
   return reply(404, { message: "not in the fixture" });
 };
 `;
@@ -1326,30 +1332,65 @@ globalThis.fetch = async (url) => {
     return inv;
   };
 
-  function runEvaluator(polls) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "readiness-cli-"));
+  /**
+   * The queue event's authority: stand-ins for the pinned engine checkout, for
+   * git (which names both checkouts' commits) and for python3.
+   */
+  function writeQueueAuthority(dir) {
+    const engine = path.join(dir, readiness.QUEUE_ENGINE_DIRECTORY);
+    const bin = path.join(dir, "bin");
+    fs.mkdirSync(path.join(engine, "scripts"), { recursive: true });
+    fs.mkdirSync(bin);
+    const report = { arm: "merge-group", mode: "enforce", repo: REPO, apiSkippedReason: null, findingCount: 0, findings: [], queueBinding: queueBinding() };
+    fs.writeFileSync(path.join(engine, "scripts", "truthful-attribution-gate.mjs"), `console.log(${JSON.stringify(JSON.stringify(report))});\n`);
+    fs.writeFileSync(
+      path.join(bin, "git"),
+      `#!/bin/sh
+# called as: git -c <x> -c <y> -C <checkout> <command>
+case "$*" in
+  *--show-toplevel) echo "$6" ;;
+  *"rev-parse HEAD") case "$6" in *${readiness.QUEUE_ENGINE_DIRECTORY}) echo ${readiness.QUEUE_ENGINE_PIN} ;; *) echo ${GROUP} ;; esac ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(path.join(bin, "python3"), `#!/bin/sh\necho '${JSON.stringify(boundaryBinding())}'\n`, { mode: 0o755 });
+    return { PATH: `${bin}:/usr/bin:/bin` };
+  }
+
+  function runEvaluator(polls, eventName = "pull_request") {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "readiness-cli-")));
+    const queued = eventName === "merge_group";
     try {
       fs.mkdirSync(path.join(dir, ".github"));
       fs.writeFileSync(path.join(dir, ".github", "merge-readiness.json"), JSON.stringify(cliInventory()));
-      fs.writeFileSync(path.join(dir, "event.json"), JSON.stringify({ pull_request: { number: 7, base: { ref: "main" } } }));
-      fs.writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ polls }));
+      fs.writeFileSync(path.join(dir, "event.json"), JSON.stringify(queued
+        ? { merge_group: { head_sha: GROUP, base_sha: BASE, base_ref: "refs/heads/main" } }
+        : { pull_request: { number: 7, base: { ref: "main" } } }));
+      const { state } = queueTransport();
+      const file = { filename: "src/app/page.tsx", status: "modified", sha: HEAD, additions: 1, deletions: 0, changes: 1 };
+      fs.writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ polls, pull: state.pull, file }));
+      fs.writeFileSync(path.join(dir, "sleeps"), "");
       fs.writeFileSync(path.join(dir, "fetch-standin.mjs"), FETCH_STANDIN);
       const run = spawnSync(process.execPath, ["--import", pathToFileURL(path.join(dir, "fetch-standin.mjs")).href, SCRIPT], {
         encoding: "utf8",
         timeout: 60_000,
         env: {
-          GITHUB_REPOSITORY: "octo-org/octo-repo",
+          ...(queued ? writeQueueAuthority(dir) : {}),
+          GITHUB_REPOSITORY: queued ? REPO : "octo-org/octo-repo",
           GITHUB_TOKEN: "fixture-token",
-          GITHUB_EVENT_NAME: "pull_request",
+          GITHUB_EVENT_NAME: eventName,
           GITHUB_EVENT_PATH: path.join(dir, "event.json"),
           GITHUB_WORKSPACE: dir,
           MERGE_READINESS_CANDIDATE_SHA: TEST_MERGE,
           MERGE_READINESS_HEAD_SHA: HEAD,
-          MERGE_READINESS_POLL_MS: "1",
+          MERGE_READINESS_POLL_MS: "30000",
+          READINESS_SLEEPS: path.join(dir, "sleeps"),
           READINESS_FIXTURE: path.join(dir, "fixture.json"),
         },
       });
-      return { status: run.status, stdout: run.stdout, stderr: run.stderr };
+      const sleeps = fs.readFileSync(path.join(dir, "sleeps"), "utf8").split("\n").filter(Boolean).map(Number);
+      return { status: run.status, stdout: run.stdout, stderr: run.stderr, sleeps };
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1357,15 +1398,102 @@ globalThis.fetch = async (url) => {
 
   const releaseCancelled = () => checkRun(1002, 1000, 100, "Create GitHub Release", "completed", "cancelled");
 
-  it("passes a draft pull request made ready seconds later once the newer run is green", () => {
-    const { status, stdout, stderr } = runEvaluator([
-      // Poll 1: the first run of gates.yml was cancelled, its build killed;
+  /** The last line of the log: the sentence the merge tool re-runs the job on. */
+  const PENDING_SENTENCE =
+    /^::error::merge-readiness: pending after 1 of 105 allowed minutes — not a failure of this candidate; re-run this job to continue the wait\.$/;
+  const lastLine = (stderr) => stderr.trimEnd().split("\n").at(-1);
+  const SELF_RUN = workflowRun(500, 5000, ".github/workflows/merge-readiness.yml", "in_progress");
+  const release = () => checkRun(1002, 1000, 100, "Create GitHub Release");
+  const poll = (checkRuns, gatesStatus = "completed", conclusion) => ({
+    checkRuns,
+    runs: listing([workflowRun(100, 1000, GATES, gatesStatus, conclusion), SELF_RUN, ...otherRuns()]),
+  });
+  const allGreen = () => poll([checkRun(1001, 1000, 100, "build"), release(), ...otherChecks()]);
+  const buildRunning = () => poll([checkRun(1001, 1000, 100, "build", "in_progress"), release(), ...otherChecks()], "in_progress");
+
+  it("on a pull request: passes at once when every expected check is green", () => {
+    const { status, stdout, stderr, sleeps } = runEvaluator([allGreen()]);
+    expect(stdout).toContain("merge-readiness: PASS");
+    expect(stderr).not.toContain("::error::");
+    expect(sleeps).toEqual([]);
+    expect(status).toBe(0);
+  });
+
+  it("on a pull request: fails at once, naming the check, when every check finished and one failed", () => {
+    const { status, stdout, stderr, sleeps } = runEvaluator([
+      poll([checkRun(1001, 1000, 100, "build", "completed", "failure"), release(), ...otherChecks()], "completed", "failure"),
+    ]);
+    expect(stdout).toContain("merge-readiness: FAIL");
+    expect(stderr).toContain("::error::merge-readiness: failed: 'build'");
+    expect(stderr).not.toContain("re-run this job");
+    expect(sleeps).toEqual([]);
+    expect(status).toBe(1);
+  });
+
+  // red-first-expect: slept on a pull request
+  it("on a pull request: ends at once as pending while one check still runs", () => {
+    const { status, stdout, stderr, sleeps } = runEvaluator([buildRunning(), allGreen()]);
+    expect(sleeps, "slept on a pull request").toEqual([]);
+    expect(stdout).toContain("merge-readiness: PENDING");
+    expect(stderr).toContain("pending: 'build' is still 'in_progress'");
+    expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+    expect(status).toBe(EXIT_PENDING);
+  });
+
+  // red-first-expect: slept on a pull request
+  it("on a pull request: an expected check that is not registered yet is pending, not missing", () => {
+    const { status, stdout, stderr, sleeps } = runEvaluator([poll([release(), ...otherChecks()], "in_progress"), allGreen()]);
+    expect(sleeps, "slept on a pull request").toEqual([]);
+    expect(stdout).toContain("merge-readiness: PENDING");
+    expect(stdout).not.toContain("FAIL");
+    expect(stderr).toContain("not judged yet: missing: no check run named 'build'");
+    expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+    expect(status).toBe(EXIT_PENDING);
+  });
+
+  // red-first-expect: slept on a pull request
+  it("on a pull request: a failed check beside a running one is named, and judged only on the re-run", () => {
+    const { status, stderr, sleeps } = runEvaluator([
+      poll([checkRun(1001, 1000, 100, "build", "completed", "failure"), checkRun(1002, 1000, 100, "Create GitHub Release", "queued"), ...otherChecks()], "in_progress"),
+    ]);
+    expect(sleeps, "slept on a pull request").toEqual([]);
+    expect(stderr).toContain("not judged yet: failed: 'build'");
+    expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+    expect(status).toBe(EXIT_PENDING);
+  });
+
+  // red-first-expect: slept on a pull request
+  it("on a pull request: a check that never registers stays pending and named, never green", () => {
+    for (const p of [poll([release(), ...otherChecks()]), { checkRuns: [], runs: listing([SELF_RUN]) }]) {
+      const { status, stdout, stderr, sleeps } = runEvaluator([p]);
+      expect(sleeps, "slept on a pull request").toEqual([]);
+      expect(stdout).toContain("merge-readiness: PENDING");
+      expect(stderr).toContain("not judged yet: missing: no check run named 'build'");
+      expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+      expect(status).toBe(EXIT_PENDING);
+    }
+  });
+
+  it("on the queue event: still waits until every expected check has finished", () => {
+    const onGroup = (p) => ({ ...p, runs: listing(p.runs.workflow_runs.map((r) => ({ ...r, head_sha: GROUP }))) });
+    const unregistered = poll([release(), ...otherChecks()], "in_progress");
+    const { status, stdout, stderr, sleeps } = runEvaluator([unregistered, buildRunning(), allGreen()].map(onGroup), "merge_group");
+    expect(stderr).toBe("");
+    expect(stdout).toContain("merge-readiness: PASS");
+    expect(sleeps).toEqual([30_000, 30_000]);
+    expect(status).toBe(0);
+  });
+
+  // red-first-expect: slept on a pull request
+  it("passes a draft pull request made ready seconds later on the re-run after the newer run is green", () => {
+    const [first, second] = [
+      // The first read: the first run of gates.yml was cancelled, its build killed;
       // the second run has not created either job yet.
       {
         checkRuns: [releaseCancelled(), killedBuild(), ...otherChecks()],
         runs: listing([cancelledFirstRun(), workflowRun(200, 2000, GATES, "in_progress"), ...otherRuns()]),
       },
-      // Poll 2: the second run is green.
+      // The re-run of this job: the second run is green.
       {
         checkRuns: [
           checkRun(2002, 2000, 200, "Create GitHub Release"),
@@ -1376,7 +1504,12 @@ globalThis.fetch = async (url) => {
         ],
         runs: listing([cancelledFirstRun(), workflowRun(200, 2000, GATES), ...otherRuns()]),
       },
-    ]);
+    ];
+    const early = runEvaluator([first, second]);
+    expect(early.sleeps, "slept on a pull request").toEqual([]);
+    expect(lastLine(early.stderr)).toMatch(PENDING_SENTENCE);
+    expect(early.status).toBe(EXIT_PENDING);
+    const { status, stdout, stderr } = runEvaluator([second]);
     expect(stdout).toContain("merge-readiness: PASS");
     expect(stdout).not.toContain("FAIL:");
     expect(stdout).toContain(`  report: ${SUPERSEDED}`);
