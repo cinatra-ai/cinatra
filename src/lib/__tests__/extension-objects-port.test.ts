@@ -618,6 +618,7 @@ describe("the run that started this one (cinatra#6834): one object, only when th
     "run-fixture-far": { id: "run-fixture-far", orgId: ORG, parentRunId: null },
   });
 
+  // red-first-expect: promise rejected "ExtensionToolRefusal: extension_tool: obj
   it("reads an object the inputs name: as a value, inside a list, or inside a list written as JSON text", async () => {
     const h = harness({ rows, runs: runs({ record: "obj-a", more: [{ id: "obj-b" }], text: '["obj-c"]' }) });
     for (const objectId of ["obj-a", "obj-b", "obj-c"]) {
