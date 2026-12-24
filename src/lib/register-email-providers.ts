@@ -364,9 +364,8 @@ const SENT_EMAIL_WRITE_DROP_CODE = "email-routing.sent_email_object_write_drop" 
  *     an authored record to `user`-owned / `private` BY THAT USER, and the kernel
  *     OWNER short-circuit grants `object.create` on the owner's own row — the SAME
  *     owner-scoped scope the send/ledger ran under, readable back by the run
- *     owner's org-scoped list (the reconcile vantage in
- *     test-delivery-send-port-impl.ts, which reads via `buildActorContextFromRun`
- *     — the same run-owner `HumanUser` principal).
+ *     owner's org-scoped list (`buildActorContextFromRun`, the same run-owner
+ *     `HumanUser` principal).
  *
  *   - Without a `userId` (a pure org-scoped send): a `System` principal → the
  *     record defaults to org-owned; `object.create` is granted by the `member`
