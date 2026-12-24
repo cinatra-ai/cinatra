@@ -175,6 +175,12 @@ const ALLOWED_TOOLS = new Set([
   // administrator's instant grant — the proposal waits at `proposed` and an
   // administrator decides on the approvals screen.
   "agent_creation_request_propose",
+  // STARTS AT A LATER TIME (cinatra#6834): up to 30 starts, each with its agent,
+  // its time and its inputs. Dispatched to `@/lib/agent-runs-start-later` as the
+  // PROVEN run's owner; each start goes through the host's `agent_run` handler
+  // with a start key of the proven run and the verified step, so a repeated step
+  // starts nothing twice.
+  "agent_runs_start_later",
 ]);
 
 // Tools that must execute inside an mcpRequestContextStorage frame carrying the
@@ -1022,6 +1028,23 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       );
       if (!outcome.ok) {
         return NextResponse.json({ error: outcome.error, code: outcome.code }, { status: outcome.status });
+      }
+      result = outcome.result;
+    } else if (tool === "agent_runs_start_later") {
+      const { startRunsLater } = await import("@/lib/agent-runs-start-later");
+      const handlers = await collectAllPrimitiveHandlers();
+      const outcome = await withActorContext(alsActorContext, () =>
+        startRunsLater({
+          input,
+          run: { id: run.id, orgId: run.orgId, runBy: run.runBy ?? null },
+          verifiedStepId,
+          actor,
+          actorContext: alsActorContext,
+          agentRun: (handlers as Record<string, unknown>).agent_run as Parameters<typeof startRunsLater>[0]["agentRun"],
+        }),
+      );
+      if (!outcome.ok) {
+        return NextResponse.json({ error: outcome.error }, { status: outcome.status });
       }
       result = outcome.result;
     } else if (EXTENSION_SCOPED_TOOLS.has(tool)) {

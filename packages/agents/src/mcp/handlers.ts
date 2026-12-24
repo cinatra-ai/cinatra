@@ -48,6 +48,7 @@ import {
   type AgentRunRecord,
 } from "../store";
 import { startKeyFlow, startKeyInputRefusal } from "../run-start-creation-preflight";
+import { scheduleLaterStart, startAtInputRefusal, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
 import { resumeMessageFromInput } from "./resume-message";
 // Run-scoped test-delivery send + parse primitives (#1625): the two handlers
 // live in ./test-delivery-handlers (extracted to keep this primitive hub under
@@ -794,9 +795,10 @@ async function handleAgentBuilderRun(
     inputParams?: string;
     timeoutSeconds?: number;
     idempotencyKey?: string;
+    startAt?: string;
   }>,
 ): Promise<unknown> {
-  const { templateId, packageName, inputParams, timeoutSeconds, idempotencyKey } = request.input;
+  const { templateId, packageName, inputParams, timeoutSeconds, idempotencyKey, startAt } = request.input;
 
   // XOR templateId/packageName. Either identifies the
   // same template, but accepting both silently risks running the wrong agent
@@ -809,8 +811,8 @@ async function handleAgentBuilderRun(
   if (!hasTemplateId && !hasPackageName) {
     return { error: "Pass exactly one of templateId or packageName to agent_run." };
   }
-  // The optional start key (../run-start-creation-preflight), checked before any store read.
-  const badKey = startKeyInputRefusal(idempotencyKey); if (badKey) return badKey;
+  // The optional start key (../run-start-creation-preflight) and start time (../later-start), checked before any store read.
+  const badInput = startKeyInputRefusal(idempotencyKey) ?? startAtInputRefusal(startAt, request.actor?.userId); if (badInput) return badInput;
 
   let inputParamsParsed: Record<string, unknown> = {};
   if (inputParams && typeof inputParams === "string") {
@@ -821,12 +823,7 @@ async function handleAgentBuilderRun(
     }
   }
 
-  // 24h matches the wayflow ApiNode/A2A batch-LLM SLA ceiling
-  // (docker/wayflow/agent_loader.py). The prior 1800s (30m) cap was set
-  // when typical runs were synchronous chat sessions; batch LLM agents
-  // and long web_search ApiNode calls exceed that.
-  // (prior `typeof === "number"` accepted floats despite the error
-  // message saying "integer").
+  // 24h matches the wayflow batch-LLM SLA ceiling (docker/wayflow/agent_loader.py).
   if (
     timeoutSeconds !== undefined &&
     (!Number.isInteger(timeoutSeconds) ||
@@ -894,7 +891,7 @@ async function handleAgentBuilderRun(
 
   // RUNTIME-LIFECYCLE + PROVISIONING GATE (cinatra#659, cinatra#2605): fail-CLOSED on a runtime-archived package, on a bundled opt-in package that was never installed, and on an unmet required-dependency closure (refusal texts + CG-1/fail-open semantics live in the shared gate). The version fences the catalog's dependency edges against an upgraded install.
   const actor = request.actor as PrimitiveActorContext;
-  const startRefusal = await (async () => {
+  const startRefusal = startAtPastRefusal(startAt) ?? await (async () => {
     const notRunnable = await assertAgentPackageRunnable(template.packageName, identifierForError, { packageVersion: template.packageVersion ?? null });
     if (notRunnable) return notRunnable;
     // #1057(b) config-needs run gate: fail-closed until required connectors are configured (src/lib/agent-run-readiness).
@@ -1021,6 +1018,8 @@ async function handleAgentBuilderRun(
   }
 
   // THE START KEY, after the access gates above (the rules: ../run-start-creation-preflight).
+  const laterStart = startAt !== undefined && actor.userId ? { startAt, userId: actor.userId, packageName: template.packageName ?? identifierForError, keyed: idempotencyKey !== undefined } : null;
+  const settleLater = async (answer: object) => (laterStart ? scheduleLaterStart(answer, laterStart) : answer);
   const startFlow = startKeyFlow({
     orgId: organizationId, runId, templateId: resolvedTemplateId, packageName: template.packageName ?? identifierForError,
     findByKey: (key, org) => readAgentRunByIdempotencyKey(key, org),
@@ -1035,16 +1034,13 @@ async function handleAgentBuilderRun(
     } catch (err) {
       return startFailureAnswer(err, identifierForError);
     }
-    const early = await startFlow.begin({ key: idempotencyKey, userId: actor.userId, startedByRunId, oboCeiling: actor.oboCeiling, startRefusal }); if (early) return early;
+    const early = await startFlow.begin({ key: idempotencyKey, userId: actor.userId, startedByRunId, oboCeiling: actor.oboCeiling, startRefusal, later: startAt !== undefined }); if (early) return settleLater(early);
   }
 
-  // Preflight WayFlow agent-card registration before enqueueing. If the
-  // runtime hasn't loaded this freshly published package, return the
-  // structured error immediately so the chat assistant can surface it
-  // instead of dispatching a job that will fail with a generic 404 ~60s
-  // later. We gate on `sourceType !== "external"` because external A2A
-  // agents don't go through the local WayFlow runtime —
-  // their dispatch path is the external client, not the agent-card proxy.
+  // Preflight WayFlow agent-card registration before enqueueing: a package the
+  // runtime has not loaded answers its structured error now, not a generic 404
+  // from a job ~60s later. Not for `sourceType === "external"`: external A2A agents
+  // dispatch through the external client, not the local WayFlow runtime.
   // `executionProvider` is too narrow (legacy/default rows may dispatch
   // to WayFlow without "wayflow" set explicitly). See wayflow-preflight.ts
   // for the OK | NOT_REGISTERED | NOT_CONFIGURED | UNAVAILABLE semantics.
@@ -1122,8 +1118,12 @@ async function handleAgentBuilderRun(
     // SERVER-DERIVED from this frame, never from the primitive's input.
     const { runStartedByFromFrame } = await import("../agent-run-serde");
     const starterRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
+    // A later run stays in its starter's project (../later-start).
+    const laterProject = laterStart ? await starterProjectForLaterStart(starterRunId, { userId: actor.userId, orgId: organizationId }) : null;
+    if (laterProject && "error" in laterProject) return laterProject;
     const launched = await createAgentRunForLaunchFrame({
       frame: request.actor,
+      waitsForItsTime: laterStart !== null,
       create: {
         // A run started by another run is never wider than that run (see starterRunCeiling).
         id: runId, startedByRunId: starterRunId, parentOboCeiling: await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling),
@@ -1133,7 +1133,7 @@ async function handleAgentBuilderRun(
         timeoutSeconds: timeoutSeconds ?? null,
         runBy: request.actor?.userId,
         orgId: organizationId,
-        projectId: projectIdForRun,
+        projectId: laterProject?.projectId ?? projectIdForRun,
         delegatedActorSnapshot: delegatedActorSnapshotJson,
         idempotencyKey: startFlow.key,
         // cinatra#2485 C — install-scope run gate (see scopeActorFromFrame).
@@ -1144,7 +1144,7 @@ async function handleAgentBuilderRun(
       enqueueOptions: enqueueDepsForTemplate(template),
     });
     const run = launched.run;
-    const firstRun = await startFlow.afterLaunch(run, launched.status); if (firstRun) return firstRun;
+    const firstRun = await startFlow.afterLaunch(run, laterStart ? "" : launched.status); if (firstRun) return settleLater(firstRun);
 
     void logAuditEvent({
       actorPrincipalId: request.actor?.userId,
@@ -1158,7 +1158,7 @@ async function handleAgentBuilderRun(
       runId: run.id,
     });
 
-    return { runId: run.id, status: launched.status, message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) };
+    return settleLater({ runId: run.id, status: launched.status, message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) });
   } catch (err) {
     const failure = oboCeilingStartFailure(err) ?? startFailureAnswer(err, identifierForError);
     return startFlow.refuse(failure).catch(() => failure);

@@ -621,6 +621,9 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   agent_creation_request_propose: viaHostHandler("agent_creation_request_propose"),
   agent_run_hitl_prompts_exclude: viaHostHandler("agent_run_hitl_prompts_exclude"),
   agent_run_hitl_prompts_list: viaHostHandler("agent_run_hitl_prompts_list"),
+  // The route's own branch (agent-runs-start-later.ts): each start goes through the host agent_run handler,
+  // so it has the resource and action of agent_run.
+  agent_runs_start_later:  { resourceType: "agent_run", action: "create",  status: "passthrough_route" },
   artifact_content_read:   { resourceType: "artifact",  action: "read",    status: "passthrough_route" },
   artifact_image_generate: { resourceType: "artifact",  action: "create",  status: "passthrough_route" },
   artifact_materialize:    { resourceType: "artifact",  action: "create",  status: "passthrough_route" },

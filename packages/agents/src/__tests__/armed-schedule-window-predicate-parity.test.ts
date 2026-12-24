@@ -89,6 +89,33 @@ describe("the window and Save changes read ONE predicate", () => {
   }
 });
 
+describe("a one-off that was held at its time (cinatra#6834)", () => {
+  const read = (over: Partial<TriggerRecord>, runStatus: string) => {
+    const trigger = row({ triggerType: "scheduled", cronExpression: null, scheduledAt: PAST, ...over });
+    const canSave = canSaveInstalled({
+      triggerType: "scheduled",
+      scheduledAt: trigger.scheduledAt ?? null,
+      released: !!trigger.releasedAt,
+      arming: false,
+      stopped: trigger.stoppedAt != null,
+      runStatus,
+    });
+    const refusal = saveScheduleRefusalFor({ trigger, arming: false, runStatus });
+    expect(canSave).toBe(refusal === null);
+    return canSave;
+  };
+
+  it("takes a new time while its run still waits, and only then", () => {
+    expect(read({}, "armed")).toBe(true);
+    for (const status of ["queued", "running", "completed", "stopped", "failed"]) {
+      expect(read({}, status), status).toBe(false);
+    }
+    expect(read({ releasedAt: PAST }, "armed")).toBe(false);
+    expect(read({ stoppedAt: PAST }, "armed")).toBe(false);
+    expect(read({ scheduledAt: null }, "armed")).toBe(false);
+  });
+});
+
 describe("a refusal the window can say out loud", () => {
   it("names the state, from the table the card already refuses from", () => {
     expect(saveScheduleRefusalFor({ trigger: row({ stoppedAt: PAST }), arming: false })).toBe(

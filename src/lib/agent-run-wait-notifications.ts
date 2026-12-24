@@ -337,6 +337,32 @@ export function buildRepairEndedWithoutWorkNotificationInput(input: {
   };
 }
 
+/** cinatra#6834 — dedupeKey prefix of the note that a scheduled run was held at its time. */
+export const SCHEDULED_START_HELD_DEDUPE_PREFIX = "scheduled-start-held:";
+
+/**
+ * PURE: build the note for a run whose one-off time came while a required
+ * connector was not configured (cinatra#6834). The run did not start and still
+ * waits; saving a new time on its page lets it go. One note for each missed time.
+ */
+export function buildScheduledStartHeldNotificationInput(input: {
+  runId: string;
+  scheduledAt: Date;
+  connectors: readonly string[];
+  runTitle?: string | null;
+  href?: string;
+}): NotificationInput {
+  const name = input.runTitle?.trim();
+  return {
+    title: `${name ? `"${name}"` : "A run"} did not start at its time`,
+    body: `Not configured: ${input.connectors.join(", ")}. Configure it, then open the run and save a new time to start it.`,
+    kind: "warning",
+    ...(input.href ? { href: input.href } : {}),
+    dedupeKey: `${SCHEDULED_START_HELD_DEDUPE_PREFIX}${input.runId}:${input.scheduledAt.toISOString()}`,
+    metadata: { scheduledStartHeld: { runId: input.runId } },
+  };
+}
+
 /** True while a run is parked on a human gate (either wait status). Used only by
  *  the pre-insert fast-path guard below. */
 function isRunWaitStatus(status: string | undefined): boolean {
@@ -798,6 +824,23 @@ export const runWaitNotifier: RunWaitNotifier = {
         err instanceof Error ? err.message : err,
       );
     }
+  },
+
+  // cinatra#6834 — the time of a one-off schedule came while a required
+  // connector was not configured. Not best-effort: a failed write rejects, and
+  // the release job's retry repeats it (the dedupeKey keeps it to one row).
+  async onScheduledStartHeld({ runId, scheduledAt, connectors }) {
+    await import("@/lib/notifications-host");
+    const { readAgentRunById } = await import("@cinatra-ai/agents");
+    const run = await readAgentRunById(runId);
+    const userId = run?.runBy;
+    if (!userId) return;
+    const { resolveAgentRunHref, createNotificationForRecipient } = await import("@cinatra-ai/notifications/server");
+    const href = await resolveAgentRunHref({ runId });
+    await createNotificationForRecipient(
+      { kind: "user", userId },
+      buildScheduledStartHeldNotificationInput({ runId, scheduledAt, connectors, runTitle: run.title, href }),
+    );
   },
 
   // cinatra#5961 — one owed repair-ended notice: the notification row and the

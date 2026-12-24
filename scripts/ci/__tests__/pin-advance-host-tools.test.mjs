@@ -47,6 +47,7 @@ describe("the allowlist reader over this tree's own route", () => {
       "agent_creation_request_propose",
       "agent_run_hitl_prompts_exclude",
       "agent_run_hitl_prompts_list",
+      "agent_runs_start_later",
       "artifact_content_read",
       "artifact_image_generate",
       "artifact_materialize",

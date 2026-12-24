@@ -21,6 +21,7 @@ import {
 import { deletePmLinkByRunId } from "./pm-link-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { markTriggerReleased } from "./trigger-gate";
+import { dispatchScheduledStartHeld } from "./run-wait-notifier";
 
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across the dynamic
@@ -183,6 +184,17 @@ export async function runAgentRunTriggerReleaseJob(
           .map((c) => c.displayName)
           .join(", ")} (leaving armed; audited)`,
       );
+      // A ONE-OFF HAS NO LATER TICK (cinatra#6834): this job was its only
+      // chance, so its owner is told and lets it go by saving a new time once
+      // the connector is configured. A failed notice fails this attempt, and the
+      // job's retry asks both questions again. A stopped run is nobody's wait.
+      if (trigger.triggerType === "scheduled" && trigger.scheduledAt && runForFire.status === "armed") {
+        await dispatchScheduledStartHeld({
+          runId: runForFire.id,
+          scheduledAt: trigger.scheduledAt,
+          connectors: fireBlock.unconfiguredConnectors.map((c) => c.displayName),
+        });
+      }
       return;
     }
   }

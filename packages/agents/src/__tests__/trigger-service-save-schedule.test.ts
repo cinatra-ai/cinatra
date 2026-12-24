@@ -226,6 +226,8 @@ describe("Save changes re-arms (plan (A) §7.2)", () => {
 
 describe("the refusals, all of them before any write", () => {
   it("REFUSES a one-off that has already fired — a fired schedule is not a schedule", async () => {
+    // A fire moves the run off `armed`.
+    store.readAgentRunById.mockResolvedValue({ ...RUN, status: "completed" });
     triggerStore.readRunTriggerByRunId.mockResolvedValue(
       armedOneOff({ scheduledAt: new Date(Date.now() - HOUR) }),
     );
@@ -238,6 +240,17 @@ describe("the refusals, all of them before any write", () => {
     expect(result).toEqual({ ok: false, error: SAVE_SCHEDULE_REFUSALS.firedOneOff });
     expect(result.ok === false && result.error).toMatch(/already run/i);
     expectNoWrites();
+  });
+
+  it("takes a new time for a one-off that was HELD at its time: its run still waits armed (cinatra#6834)", async () => {
+    triggerStore.readRunTriggerByRunId.mockResolvedValue(
+      armedOneOff({ scheduledAt: new Date(Date.now() - HOUR) }),
+    );
+    const result = await updateRunTriggerScheduleForActor(owner, {
+      runId: RUN_ID,
+      schedule: { kind: "scheduled", runAt: "2099-01-01T09:00", timezone: "Europe/Berlin" },
+    });
+    expect(result).toEqual({ ok: true, runId: RUN_ID });
   });
 
   it("allows a one-off whose moment is still ahead", async () => {

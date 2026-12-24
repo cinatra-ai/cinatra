@@ -1256,6 +1256,7 @@ export async function resolveProposalForRun(
     released: !!trigger?.releasedAt,
     arming: !!intent && intent.status !== "done" && intent.status !== "failed",
     stopped: trigger?.stoppedAt != null,
+    runStatus: run.status,
   });
 
   return {
@@ -1508,6 +1509,9 @@ export function canSaveInstalled(input: {
   arming: boolean;
   /** The schedule was stopped by **Cancel schedule** (cinatra#2972). */
   stopped: boolean;
+  /** The run's own status, where the caller holds it: a one-off whose time
+   *  passed while its run still waits `armed` was held, not fired (cinatra#6834). */
+  runStatus?: string | null;
 }): boolean {
   if (input.arming) return false;
   // A STOPPED SCHEDULE IS OVER. Plan (A) §7.2: Cancel schedule "stops the
@@ -1526,7 +1530,7 @@ export function canSaveInstalled(input: {
   // has fired, its schedule cannot be changed any more".
   if (input.released) return false;
   if (input.triggerType === "scheduled") {
-    return !!input.scheduledAt && input.scheduledAt.getTime() > Date.now();
+    return !!input.scheduledAt && (input.runStatus === "armed" || input.scheduledAt.getTime() > Date.now());
   }
   return true;
 }

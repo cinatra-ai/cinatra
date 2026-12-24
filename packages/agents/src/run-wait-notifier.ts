@@ -147,6 +147,19 @@ export interface RunWaitNotifier {
     parkId: string;
   }): boolean | Promise<boolean>;
   /**
+   * cinatra#6834 — a one-off schedule reached its time while a required connector
+   * was not configured: the run did not start and still waits. Tell its owner.
+   * A failed write REJECTS, because the release job's own retry is what repeats
+   * it. OPTIONAL like the other non-transition seams.
+   */
+  onScheduledStartHeld?(input: {
+    runId: string;
+    /** The time the run was to start: one notice for each time that was missed. */
+    scheduledAt: Date;
+    /** Display names of the connectors that are not configured. */
+    connectors: readonly string[];
+  }): void | Promise<void>;
+  /**
    * cinatra#5961 — a repair a request for changes started was escalated because
    * its run ended with nothing for it: the requested change was not made. Tell
    * the reviewed run's initiator. The WRITE CONTRACT: the notification row is
@@ -472,6 +485,16 @@ export async function dispatchRepairEndedWithoutWork(input: { runId: string; rep
       err instanceof Error ? err.message : err,
     );
   }
+}
+
+/** cinatra#6834 — tell the owner of a run whose time came while a required
+ *  connector was not configured. A failure is the caller's to retry. */
+export async function dispatchScheduledStartHeld(input: {
+  runId: string;
+  scheduledAt: Date;
+  connectors: readonly string[];
+}): Promise<void> {
+  await notifierHolder().notifier?.onScheduledStartHeld?.(input);
 }
 
 /**

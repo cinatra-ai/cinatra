@@ -112,7 +112,13 @@ const TYPES: Record<string, { identityKey?: (data: Record<string, unknown>) => s
 };
 
 type FixtureRow = { id: string; type: string; data: unknown; runId: string | null; orgId: string | null };
-type FixtureRun = { id: string; orgId: string; parentRunId: string | null };
+type FixtureRun = {
+  id: string;
+  orgId: string;
+  parentRunId: string | null;
+  startedByRunId?: string | null;
+  inputParams?: unknown;
+};
 
 const RUNS: Record<string, FixtureRun> = {
   [RUN.id]: { id: RUN.id, orgId: ORG, parentRunId: PARENT_RUN },
@@ -594,5 +600,38 @@ describe("the request is read once as plain data — the run's identity never ri
         }),
       });
     }
+  });
+});
+
+describe("the run that started this one (cinatra#6834): one object, only when this run's inputs name it", () => {
+  const STARTER = "run-fixture-starter";
+  const rows: FixtureRow[] = ["obj-a", "obj-b", "obj-c", "obj-far"].map((id) => ({
+    id,
+    type: RECORD,
+    data: { key: id },
+    runId: id === "obj-far" ? "run-fixture-far" : STARTER,
+    orgId: ORG,
+  }));
+  const runs = (inputParams: unknown, starterOrg = ORG): Record<string, FixtureRun> => ({
+    [RUN.id]: { id: RUN.id, orgId: ORG, parentRunId: null, startedByRunId: STARTER, inputParams },
+    [STARTER]: { id: STARTER, orgId: starterOrg, parentRunId: null, startedByRunId: "run-fixture-far" },
+    "run-fixture-far": { id: "run-fixture-far", orgId: ORG, parentRunId: null },
+  });
+
+  it("reads an object the inputs name: as a value, inside a list, or inside a list written as JSON text", async () => {
+    const h = harness({ rows, runs: runs({ record: "obj-a", more: [{ id: "obj-b" }], text: '["obj-c"]' }) });
+    for (const objectId of ["obj-a", "obj-b", "obj-c"]) {
+      await expect(h.port.read({ objectId })).resolves.toMatchObject({ objectId, data: { key: objectId } });
+    }
+  });
+
+  it("refuses an object the inputs do not name as a whole value, one of the starter's own starter, and a starter of another organisation", async () => {
+    const refused = /is not an object of this run or of a run it descends from/;
+    const named = harness({ rows, runs: runs({ note: "see obj-a and obj-b", record: "obj-far" }) });
+    for (const objectId of ["obj-a", "obj-b", "obj-c", "obj-far"]) {
+      await expect(named.port.read({ objectId })).rejects.toThrow(refused);
+    }
+    const foreign = harness({ rows, runs: runs({ record: "obj-a" }, OTHER_ORG) });
+    await expect(foreign.port.read({ objectId: "obj-a" })).rejects.toThrow(refused);
   });
 });

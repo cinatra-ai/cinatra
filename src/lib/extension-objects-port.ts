@@ -10,7 +10,9 @@ import "server-only";
 //   * THE CALLER is the one the run resolves to — its package, its pinned
 //     version and its own manifest block — and it must be of the agent kind.
 //   * THE READ admits by PROVENANCE: one object of the run's organisation whose
-//     run is the bound run or an ancestor of it through the parent-run link.
+//     run is the bound run or an ancestor of it through the parent-run link, or
+//     one object of the run that STARTED it, when the bound run's own inputs name
+//     that object (cinatra#6834).
 //   * THE SAVE admits by DECLARATION: the same dependency admission the artifact
 //     reads use, a type this process holds, and an identity the type's own key
 //     gives the record. It then goes through the host's own objects save, the
@@ -66,6 +68,8 @@ export type ExtensionObjectsPortRow = {
 export type ExtensionObjectsPortRun = {
   orgId?: string | null;
   parentRunId?: string | null;
+  startedByRunId?: string | null;
+  inputParams?: unknown;
 };
 
 /** What the port reads of one registered type. */
@@ -150,6 +154,28 @@ function deniedReason(e: unknown): "refused" | "failed" {
   } catch {
     return "failed";
   }
+}
+
+/** How deep `inputsName` looks, JSON text inside a text value included. */
+const MAX_INPUT_DEPTH = 8;
+
+/**
+ * Do a run's inputs name this object? Only a whole text value equal to its id
+ * counts. An input can carry a list as JSON TEXT, so such a text is read too.
+ */
+function inputsName(value: unknown, objectId: string, depth = 0): boolean {
+  if (depth > MAX_INPUT_DEPTH) return false;
+  if (typeof value === "string") {
+    if (value === objectId) return true;
+    if (!/^\s*[[{]/.test(value) || !value.includes(objectId)) return false;
+    try {
+      return inputsName(JSON.parse(value), objectId, depth + 1);
+    } catch {
+      return false;
+    }
+  }
+  if (typeof value !== "object" || value === null) return false;
+  return Object.values(value).some((inner) => inputsName(inner, objectId, depth + 1));
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -319,12 +345,17 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
     return input.actor;
   }
 
-  /** Is `runId` the bound run, or an ancestor of it in the run's organisation? */
-  async function inLineage(runId: string | null): Promise<boolean> {
+  /** Is `runId` the bound run, an ancestor of it in the run's organisation, or its starter when its inputs name `objectId`? */
+  async function inLineage(runId: string | null, objectId: string): Promise<boolean> {
     if (!runId) return false;
     if (runId === run.id) return true;
     const bound = await readRun(run.id);
     if (!bound || bound.orgId !== run.orgId) return false;
+    // THE STARTER'S HAND-OVER (cinatra#6834): the run that started this one, one
+    // link only, and only an object this run's own inputs name.
+    if (bound.startedByRunId === runId && inputsName(bound.inputParams, objectId)) {
+      return (await readRun(runId))?.orgId === run.orgId;
+    }
     const seen = new Set<string>([run.id]);
     let next = bound.parentRunId ?? null;
     for (let hop = 0; hop < MAX_ANCESTOR_HOPS && next; hop++) {
@@ -361,7 +392,7 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
     }
 
     const row = await readObject(objectId, { orgId: run.orgId }, actor);
-    if (!row || row.orgId !== run.orgId || !(await inLineage(row.runId))) {
+    if (!row || row.orgId !== run.orgId || !(await inLineage(row.runId, objectId))) {
       // ONE sentence for a missing object, an object outside the lineage and an
       // object of another organisation: no answer says whether it exists.
       await auditRow("objects_read", "denied", objectId, { reason: "not-in-lineage" });

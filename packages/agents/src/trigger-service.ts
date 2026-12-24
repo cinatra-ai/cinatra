@@ -1869,7 +1869,10 @@ export { SAVE_SCHEDULE_REFUSALS } from "./trigger-recurrence";
  * and the re-check can never drift into disagreeing about what "still
  * changeable" means.
  */
-function saveScheduleGuardRefusal(trigger: TriggerRecord | null): string | null {
+function saveScheduleGuardRefusal(
+  trigger: TriggerRecord | null,
+  runStatus?: string | null,
+): string | null {
   if (!trigger) return SAVE_SCHEDULE_REFUSALS.noTrigger;
   // A STOPPED SCHEDULE IS OVER (cinatra#2972). Plan (A) §7.2 as amended
   // 2026-08-25: **Cancel schedule** "stops the recurring schedule and then
@@ -1893,10 +1896,13 @@ function saveScheduleGuardRefusal(trigger: TriggerRecord | null): string | null 
   if (trigger.triggerType !== "recurring" && trigger.releasedAt) {
     return SAVE_SCHEDULE_REFUSALS.released;
   }
-  // A one-off whose moment has passed has fired (or is firing).
+  // A one-off whose moment has passed has fired (or is firing), unless its run
+  // still waits `armed`: that one was held at its time (cinatra#6834), and a new
+  // time is how its owner lets it go. A fire that is under way is not replaced:
+  // its running job cannot be cancelled, and this save path refuses on that.
   if (
     trigger.triggerType === "scheduled" &&
-    (!trigger.scheduledAt || trigger.scheduledAt.getTime() <= Date.now())
+    (!trigger.scheduledAt || (runStatus !== "armed" && trigger.scheduledAt.getTime() <= Date.now()))
   ) {
     return SAVE_SCHEDULE_REFUSALS.firedOneOff;
   }
@@ -1921,9 +1927,11 @@ function saveScheduleGuardRefusal(trigger: TriggerRecord | null): string | null 
 export function saveScheduleRefusalFor(input: {
   readonly trigger: TriggerRecord | null;
   readonly arming: boolean;
+  /** The run's own status, where the caller holds it (cinatra#6834). */
+  readonly runStatus?: string | null;
 }): string | null {
   if (input.arming) return SAVE_SCHEDULE_REFUSALS.arming;
-  return saveScheduleGuardRefusal(input.trigger);
+  return saveScheduleGuardRefusal(input.trigger, input.runStatus);
 }
 
 /** The status a run waits for its schedule CHOICE in (cinatra#3044) — the one
@@ -2120,7 +2128,7 @@ export async function updateRunTriggerScheduleForActor(
   // way to a refusal. This read is a SNAPSHOT: the authoritative re-ask happens
   // inside the setter, against the row the cancel and the upsert act on.
   const existing = await readRunTriggerByRunId(args.runId);
-  const guardRefusal = saveScheduleGuardRefusal(existing);
+  const guardRefusal = saveScheduleGuardRefusal(existing, run.status);
   if (guardRefusal) return { ok: false, error: guardRefusal };
   if (args.schedule.kind === "immediate") {
     return { ok: false, error: SAVE_SCHEDULE_REFUSALS.immediate };
@@ -2134,7 +2142,8 @@ export async function updateRunTriggerScheduleForActor(
   // lands between the snapshot and the write is refused rather than overwritten.
   const strictness: SetTriggerReplaceStrictness = {
     failClosedOnCancelFailure: true,
-    reverify: saveScheduleGuardRefusal,
+    reverify: async (live) =>
+      saveScheduleGuardRefusal(live, (await readAgentRunById(args.runId))?.status),
   };
 
   const result =

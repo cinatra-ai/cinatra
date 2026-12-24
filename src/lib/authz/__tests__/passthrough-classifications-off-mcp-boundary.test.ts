@@ -51,6 +51,19 @@ describe("passthrough classifications stay off the MCP boundary", () => {
     expect(lookupPrimitiveClassification("run_decision_items_used")).toBeUndefined();
   });
 
+  it("classifies the later starts of a flow step as agent_run itself, and never at the MCP boundary (cinatra#6834)", () => {
+    const map = (augmentModule as Record<string, unknown>).PASSTHROUGH_TOOL_CLASSIFICATIONS as
+      | Record<string, unknown>
+      | undefined;
+    // Each start goes through the host agent_run handler, so it is the same resource and action.
+    expect(map?.agent_runs_start_later).toEqual({
+      resourceType: "agent_run", action: "create", status: "passthrough_route",
+    });
+    const { resourceType, action } = augmentModule.PRIMITIVE_CLASSIFICATIONS.agent_run!;
+    expect(map?.agent_runs_start_later).toMatchObject({ resourceType, action });
+    expect(lookupPrimitiveClassification("agent_runs_start_later")).toBeUndefined();
+  });
+
   it("gives that name no host classification at the MCP boundary", async () => {
     const map = (augmentModule as Record<string, unknown>).PASSTHROUGH_TOOL_CLASSIFICATIONS as
       | Record<string, unknown>
