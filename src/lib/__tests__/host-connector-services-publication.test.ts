@@ -2200,11 +2200,21 @@ describe("the instance's own MCP client stays in the host (cinatra#6784)", () =>
   };
   const LEAK = /self-client-(id|secret|scope)-canary|x-cinatra-mcp-/i;
 
+  const OTHER_ROW = { selfClient: "kept" };
+  /** Ids that are no string, but that a template string turns into the row's key. */
+  const COERCED_IDS: [string, unknown][] = [
+    ["an array", ["mcp_server"]],
+    ["an object with toString", { toString: () => "mcp_server" }],
+    ["a String object", new String("mcp_server")],
+  ];
+
   beforeAll(() => {
     dbRows.mcp_server = MCP_SERVER_ROW;
+    dbRows.mcp_server_other = OTHER_ROW;
   });
   afterAll(() => {
     delete dbRows.mcp_server;
+    delete dbRows.mcp_server_other;
   });
 
   /** Every function an impl carries, nested objects included, with its path. */
@@ -2218,13 +2228,23 @@ describe("the instance's own MCP client stays in the host (cinatra#6784)", () =>
     );
   }
 
-  /** What a call answers; a refusal or a call that needs more than this suite wires answers its error. */
+  const PENDING = Symbol("pending");
+
+  /**
+   * What a call answers; a refusal or a call that needs more than this suite wires
+   * answers its error. A call that does not settle answers PENDING, which fails the test.
+   */
   async function answerOf(call: () => unknown): Promise<unknown> {
-    const timeout = new Promise((resolve) => setTimeout(resolve, 200, "no answer"));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(resolve, 2_000, PENDING);
+    });
     try {
-      return await Promise.race([call(), timeout]);
+      return await Promise.race([call(), deadline]);
     } catch (error) {
       return error;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -2247,13 +2267,17 @@ describe("the instance's own MCP client stays in the host (cinatra#6784)", () =>
       );
 
       const leaking: string[] = [];
+      const pending: string[] = [];
+      const argumentLists = [[], ["mcp_server", {}], ...COERCED_IDS.map(([, id]) => [id, {}])];
       for (const [name, member] of members) {
-        for (const args of [[], ["mcp_server", {}]]) {
+        for (const args of argumentLists) {
           const answer = await answerOf(() => member(...args));
+          if (answer === PENDING) pending.push(name);
           if (LEAK.test(inspect(answer, { depth: null }))) leaking.push(name);
         }
       }
       expect(leaking).toEqual([]);
+      expect(pending).toEqual([]);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -2261,10 +2285,22 @@ describe("the instance's own MCP client stays in the host (cinatra#6784)", () =>
 
   it("the connector-config read answers the MCP server row without the client, and every other row as stored", () => {
     const svc = resolveSingle<HostConnectorConfigService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig);
+    const stored = structuredClone({ mcp: dbRows.mcp_server, other: dbRows.mcp_server_other });
     expect(svc.read("mcp_server", {})).toEqual({ publicBaseUrl: "https://instance.example" });
-    expect(svc.read("mcp_server_other", { selfClient: "kept" })).toEqual({ selfClient: "kept" });
-    // The stored row itself is untouched.
-    expect(dbRows.mcp_server).toBe(MCP_SERVER_ROW);
+    expect(svc.read("mcp_server_other", {})).toEqual({ selfClient: "kept" });
+    // The stored rows themselves are untouched.
+    expect({ mcp: dbRows.mcp_server, other: dbRows.mcp_server_other }).toEqual(stored);
+  });
+
+  it.each(COERCED_IDS)("the connector-config service refuses %s as the id before the store is reached", (_kind, id) => {
+    const svc = resolveSingle<HostConnectorConfigService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig);
+    const callCounts = () => Object.entries(dbCalls).map(([member, calls]) => [member, calls.length]);
+    const before = callCounts();
+    const refusal = /^The connector-config service takes a string as the connector id\.$/;
+    expect(() => svc.read(id as string, {})).toThrow(refusal);
+    expect(() => svc.write(id as string, {})).toThrow(refusal);
+    expect(() => svc.delete(id as string)).toThrow(refusal);
+    expect(callCounts()).toEqual(before);
   });
 
   it("the service a pinned connector may still call answers no headers", () => {
