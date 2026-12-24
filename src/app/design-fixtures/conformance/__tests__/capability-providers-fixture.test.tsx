@@ -79,6 +79,19 @@ describe("conformance card capability-providers", () => {
     ]);
   });
 
+  it("draws each select without a style override, in a row that cannot overflow", async () => {
+    const c = await renderFixture();
+    const triggers = Array.from(c.querySelectorAll('[role="combobox"]'));
+    expect(triggers).toHaveLength(3);
+    for (const trigger of triggers) {
+      expect([...trigger.classList]).toContain("w-full");
+      expect(trigger.className).not.toMatch(/rounded-control|border-line|bg-surface-strong|px-4|py-3/);
+    }
+    for (const form of c.querySelectorAll("form")) {
+      expect([...form.classList]).toContain("grid-cols-[minmax(0,1fr)]");
+    }
+  });
+
   it("posts no capability the host reads a choice for", async () => {
     const posted = Array.from(
       (await renderFixture()).querySelectorAll<HTMLInputElement>('input[name="capability"]'),

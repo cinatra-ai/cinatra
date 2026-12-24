@@ -1,10 +1,11 @@
 import { Suspense } from "react";
 
-import { ProviderSelect } from "@/app/connectors/email/provider-select";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import { SearchParamToast, type SearchParamToastConfig } from "@/components/search-param-toast";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Select, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 import { setCapabilityProviderAction } from "./capability-provider-actions";
 import type { CapabilityProviderChoice } from "./capability-provider-choices";
@@ -19,9 +20,10 @@ const PROVIDER_FLASH_TOASTS: SearchParamToastConfig[] = [
 
 /**
  * The provider choice of each capability several installed connectors provide
- * (cinatra#5122). Same select, row and section layout as the email connectors
- * page. Draws no section when there is nothing to choose. The caller renders
- * it for a platform admin only; the action checks the admin again.
+ * (cinatra#5122). Row and section layout of the email connectors page; the
+ * select is the design system's own, with no style of its own. Draws no
+ * section when there is nothing to choose. The caller renders it for a platform
+ * admin only; the action checks the admin again.
  */
 export function CapabilityProviderSection({ choices }: { choices: CapabilityProviderChoice[] }) {
   return (
@@ -41,23 +43,31 @@ export function CapabilityProviderSection({ choices }: { choices: CapabilityProv
               <form
                 key={choice.capability}
                 action={setCapabilityProviderAction}
-                className="grid items-end gap-3 border-t border-line pt-4 sm:grid-cols-[1fr_auto]"
+                className="grid grid-cols-[minmax(0,1fr)] items-end gap-3 border-t border-line pt-4 sm:grid-cols-[minmax(0,1fr)_auto]"
               >
                 <Input type="hidden" name="capability" value={choice.capability} />
-                <div>
+                <div className="min-w-0 break-words">
                   <p className="text-sm font-semibold text-foreground">{choice.label}</p>
                   <p className="mt-1 text-xs text-muted-foreground">{choice.automatic}</p>
                   <Field className="mt-3">
                     <FieldLabel>Provider</FieldLabel>
                     {/* The key remounts the select on the saved value: the
                         browser resets the form after the action. */}
-                    <ProviderSelect
-                      key={choice.stored}
-                      name="packageName"
-                      defaultValue={choice.stored}
-                      placeholder="Automatic"
-                      options={choice.options}
-                    />
+                    <Select key={choice.stored} name="packageName" defaultValue={choice.stored}>
+                      <SelectTrigger className="w-full">
+                        <SelectValue placeholder="Automatic" />
+                      </SelectTrigger>
+                      <BoundedSelectContent>
+                        <SelectGroup>
+                          <SelectItem value="">Automatic</SelectItem>
+                          {choice.options.map((option) => (
+                            <SelectItem key={option.value} value={option.value}>
+                              <span className="truncate">{option.label}</span>
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </BoundedSelectContent>
+                    </Select>
                   </Field>
                 </div>
                 <Button type="submit">Save</Button>

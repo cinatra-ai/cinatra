@@ -45,6 +45,7 @@ import {
   CRM_PROVIDER_CAPABILITY,
   LLM_PROVIDER_SURFACE_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
+import { Select, SelectTrigger } from "@/components/ui/select";
 import {
   __resetCapabilityRegistry,
   registerCapabilityProvider,
@@ -165,6 +166,36 @@ describe("what the section draws", () => {
     provide(BLOG_SYSTEM_CAPABILITY, ACME, ZETA);
     state.store.set(KEY, GONE);
     expect(within(draw()!).getByRole("combobox").textContent).toBe(`${GONE} (not installed)`);
+  });
+});
+
+describe("the select and its row", () => {
+  beforeEach(() => {
+    provide(BLOG_SYSTEM_CAPABILITY, ACME, ZETA);
+    state.store.set(KEY, ZETA);
+  });
+
+  it("draws the design system's select trigger with a width class and no style of its own", () => {
+    const trigger = within(draw()!).getByRole("combobox");
+    cleanup();
+    render(
+      <Select>
+        <SelectTrigger className="w-full" />
+      </Select>,
+    );
+    expect(trigger.className).toBe(screen.getByRole("combobox").className);
+  });
+
+  it("lets the row and the shown value shrink, so a long name cannot overflow", () => {
+    const section = draw()!;
+    const form = section.querySelector("form")!;
+    expect([...form.classList]).toEqual(
+      expect.arrayContaining(["grid-cols-[minmax(0,1fr)]", "sm:grid-cols-[minmax(0,1fr)_auto]"]),
+    );
+    const column = form.querySelector('[data-slot="field"]')!.parentElement!;
+    expect([...column.classList]).toEqual(expect.arrayContaining(["min-w-0", "break-words"]));
+    const shown = within(within(section).getByRole("combobox")).getByText("Zeta Gazette");
+    expect([...shown.classList]).toContain("truncate");
   });
 });
 
