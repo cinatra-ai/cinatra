@@ -1,5 +1,5 @@
 // cinatra#6427 — the status check of agent_creation_request takes the author's
-// final status `withdrawn` (migrations/core/core__0150_agent-creation-request-withdrawn.mjs).
+// final status `withdrawn` (migrations/core/core__0152_agent-creation-request-withdrawn.mjs).
 // This file holds the statements' shape and the ledger entry; the statements were
 // run on a table with the old check, where they widen it once and keep refusing
 // an unknown status.
@@ -11,8 +11,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
-const MIGRATION = "migrations/core/core__0150_agent-creation-request-withdrawn.mjs";
-const FRAGMENT = "migrations/manifest.d/core__0150_agent-creation-request-withdrawn.json";
+const MIGRATION = "migrations/core/core__0152_agent-creation-request-withdrawn.mjs";
+const FRAGMENT = "migrations/manifest.d/core__0152_agent-creation-request-withdrawn.json";
 
 type Migration = {
   up?: (pgm: { sql: (s: string) => void }) => void;
@@ -31,7 +31,7 @@ function statements(fn: Migration["up"]): string[] {
   return out;
 }
 
-describe("core__0150 — agent_creation_request takes the status withdrawn", () => {
+describe("core__0152 — agent_creation_request takes the status withdrawn", () => {
   it("up widens the status check once, keeping every status it admitted", async () => {
     const [sql, ...rest] = statements((await load()).up);
     expect(rest).toEqual([]);
@@ -59,8 +59,8 @@ describe("core__0150 — agent_creation_request takes the status withdrawn", () 
   it("the ledger fragment names the module and the table, and marks the constraint replacement", () => {
     const fragment = JSON.parse(readFileSync(path.join(REPO_ROOT, FRAGMENT), "utf8")) as Record<string, unknown>;
     expect(fragment).toMatchObject({
-      seq: "0150",
-      file: "core/core__0150_agent-creation-request-withdrawn.mjs",
+      seq: "0152",
+      file: "core/core__0152_agent-creation-request-withdrawn.mjs",
       destructive: true,
       tables: ["agent_creation_request"],
     });
