@@ -50,6 +50,7 @@ export {
   upsertModelPricingRows,
   readModelPricingByModel,
   updateModelPricingRow,
+  hasStoredPriceListRows,
 } from "./store";
 export type { ModelPricingRow } from "./store";
 
