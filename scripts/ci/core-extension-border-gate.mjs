@@ -242,6 +242,10 @@
 // looked up as `T[name]` beside a `server.registerTool(name, ...)` call), read from the table with the
 // TypeScript parser, not from the authz inventory. See the border document.
 //
+// BRAND ICON IMPORTS (cinatra#4517, rule `brand-icon-import-in-core`): a vendor mark that core
+// imports from a brand icon package (scripts/ci/lib/brand-icon-packages.mjs), one entry per file and
+// icon. A generic icon of a package that also holds brands is no finding. See the border document.
+//
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
 // does not encode it. The comments are found by the TypeScript parser (maskComments).
@@ -298,6 +302,7 @@ import { appDirWalk, appEntryReading } from "../audit/lib/app-entry-file.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
+import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
 import { isAlias, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -3982,6 +3987,64 @@ export function scanHandCatalogReaders({ file, text, workspaceDirs = new Map(), 
   ];
 }
 
+/** `brand-icon-import-in-core` (cinatra#4517): the rule id of a vendor mark that core imports from a
+ *  brand icon package. */
+export const BRAND_ICON_IMPORT_RULE = "brand-icon-import-in-core";
+
+/** Whether an import or export declaration reads nothing but empty braces and is not type-only:
+ *  `import {} from "…"`, `export {} from "…"`. */
+function hasEmptyValueBraces(n) {
+  if (ts.isImportDeclaration(n)) {
+    const c = n.importClause;
+    return Boolean(c && !c.isTypeOnly && !c.name && c.namedBindings && ts.isNamedImports(c.namedBindings) && c.namedBindings.elements.length === 0);
+  }
+  return ts.isExportDeclaration(n) && !n.isTypeOnly && Boolean(n.exportClause && ts.isNamedExports(n.exportClause)) && n.exportClause.elements.length === 0;
+}
+
+/** The vendor marks one core product file imports from a brand icon package (brandIconSource), in the
+ *  files the leaf rule reads. Read with the TypeScript parser: an import or export declaration, an
+ *  `import x = require("…")`, a dynamic `import("…")` (moduleValueReads: a type-only import or export
+ *  is erased by the build and is no read), and a call `require("…")` with a string literal or a
+ *  template without a substitution. The detail is `<icon> (<package or entry>)`, one per imported
+ *  name, so another mark in a recorded file is a new key; a per-icon path names the same icon as the
+ *  package's root does. A read that names no icon (a namespace, `export *`, a side-effect or dynamic
+ *  import, `require`, empty braces: `import {} from`, `export {} from`, which load the module) is `whole set (<package or entry>)`. In a set that also holds generic icons
+ *  (the Font Awesome entries of react-icons) a named import counts only when the installed package
+ *  has the icon among its brands (installedFontAwesomeBrands). */
+export function scanBrandIconImports({ file, text }) {
+  if (!text.includes("simple-icons") && !text.includes("react-icons")) return [];
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const counts = new Map();
+  walk(sf, (n) => {
+    let read = moduleValueReads(n);
+    if (!read && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "require") {
+      const specifier = n.arguments[0] ? stringValue(n.arguments[0]) : null;
+      if (specifier !== null) read = { specifier, reads: [{ kind: "require", name: null, node: n }] };
+    }
+    const source = read && brandIconSource(read.specifier);
+    if (!source) return;
+    // moduleValueReads lists the names read, so it gives none for empty braces; the module still loads.
+    if (hasEmptyValueBraces(n)) read.reads.push({ kind: "side-effect", name: null, node: n });
+    for (const { kind, name, node } of read.reads) {
+      const icon = source.mark ?? (kind === "named" ? name : null);
+      if (source.mixed && icon && !installedFontAwesomeBrands(source.set).has(icon)) continue;
+      out.push(
+        finding(
+          BRAND_ICON_IMPORT_RULE,
+          file,
+          sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+          occurrenceDetail(counts, BRAND_ICON_IMPORT_RULE, `${icon ?? "whole set"} (${source.set})`),
+          "core imports a vendor's mark; core holds no extension's logo, the extension declares its own (`cinatra.logo`)" +
+            (source.mixed && !icon ? "; for a generic icon of this set use a static import by name" : ""),
+        ),
+      );
+    }
+  });
+  return out;
+}
+
 const KIND_KEY_RE = /^(.*?)::(.+?) \((@[^()]+)\)(?: \(occurrence (\d+)\))?$/;
 
 /** A kind finding keeps the detail its ledger entry recorded while every
@@ -5336,6 +5399,8 @@ export const KNOWN_RULES = new Set([
   "vendor-short-name-key-in-core",
   // cinatra#5481, stage 7: one vendor short name in a type position that picks one extension's entry.
   "vendor-short-name-type-in-core",
+  // cinatra#4517: a vendor mark imported from a brand icon package.
+  "brand-icon-import-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -5675,6 +5740,7 @@ export function scanRepository({
       if (vendors) findings.push(...scanVendorTypePositions({ file, text, vendors, portNames, shortNames }));
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
+      findings.push(...scanBrandIconImports({ file, text }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;
