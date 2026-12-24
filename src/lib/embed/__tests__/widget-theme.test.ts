@@ -6,6 +6,7 @@ import {
   WIDGET_THEME_FORMAT,
   WIDGET_THEME_ROLES,
   negotiateWidgetThemeFormat,
+  widgetThemeRolesOf,
   renderWidgetThemeCss,
   widgetThemeValues,
 } from "../widget-theme";
@@ -57,7 +58,7 @@ describe("the widget theme", () => {
       expect(Number(match![1])).toBe(WIDGET_THEME_DEFAULT_FORMAT);
       expect(match![2]).toBe(set?.pack ?? "neutral");
       const names = match![3].split(";").map((declaration) => declaration.split(":")[0]);
-      expect(names).toEqual(WIDGET_THEME_ROLES.map((role) => role.property));
+      expect(names).toEqual(widgetThemeRolesOf(1).map((role) => role.property));
     },
   );
 
@@ -147,8 +148,10 @@ describe("the widget theme", () => {
       const roles = WIDGET_THEME_ROLES.map((role) => role.property);
       expect(namesOf(match![2])).toEqual(roles);
       expect(namesOf(match![3])).toEqual(roles);
-      // The light rule of format 2 is the rule of format 1.
-      expect(body).toContain(renderWidgetThemeCss(set, 1).split("\n")[1]);
+      // The light rule of format 2 is the rule of format 1, then the roles that format 2 added.
+      const format1Rule = renderWidgetThemeCss(set, 1).split("\n")[1];
+      const light2Rule = body.split("\n")[1];
+      expect(light2Rule.startsWith(format1Rule.slice(0, -1) + ";")).toBe(true);
     },
   );
 
@@ -165,7 +168,41 @@ describe("the widget theme", () => {
       "--cinatra-widget-launcher": "#171717",
       "--cinatra-widget-launcher-border": "#2e2e2e",
       "--cinatra-widget-logo": "#fafafa",
+      "--cinatra-widget-ring": "#8fb0cc",
     });
+  });
+
+  it("adds the ring role in format 2 only, so format 1 keeps its roles", () => {
+    expect(WIDGET_THEME_ROLES.map((role) => role.property)).toContain("--cinatra-widget-ring");
+    expect(widgetThemeRolesOf(1).map((role) => role.property)).not.toContain("--cinatra-widget-ring");
+    expect(widgetThemeRolesOf(2)).toEqual(WIDGET_THEME_ROLES);
+    for (const set of [null, emptyOperatorTheme("neutral"), emptyOperatorTheme("retro")]) {
+      expect(renderWidgetThemeCss(set, 1)).not.toContain("--cinatra-widget-ring");
+      expect(Object.keys(Object.fromEntries(widgetThemeValues(set, "light", 1)))).not.toContain("--cinatra-widget-ring");
+    }
+  });
+
+  it("takes the ring role from the ring token of the pack, in light and in dark", () => {
+    // The stock neutral pack: the ring is the action colour.
+    expect(valuesOf(null)["--cinatra-widget-ring"]).toBe("#44657f");
+    expect(darkValuesOf(null)["--cinatra-widget-ring"]).toBe("#8fb0cc");
+    expect(valuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring"]).toBe("#364e81");
+    // The retro dark ring is an oklch value; the role is its sRGB hex.
+    expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring"]).toBe("#e2e8f0");
+    const body = renderWidgetThemeCss(null, 2);
+    expect(body).toContain(";--cinatra-widget-ring:#44657f}\n");
+    expect(body).toContain(";--cinatra-widget-ring:#8fb0cc}}\n");
+  });
+
+  it("takes an operator override of the ring, and composites a translucent ring over the surface", () => {
+    expect(valuesOf(withLight("neutral", { "--ring": "#102030" }))["--cinatra-widget-ring"]).toBe("#102030");
+    const set = emptyOperatorTheme("neutral");
+    const dark = { ...set, overrides: { ...set.overrides, dark: { "--ring": "#405060" } } };
+    expect(darkValuesOf(dark)["--cinatra-widget-ring"]).toBe("#405060");
+    // Black at 50% over the white card.
+    expect(valuesOf(withLight("neutral", { "--ring": "rgba(0, 0, 0, 0.5)" }))["--cinatra-widget-ring"]).toBe("#808080");
+    // An override the module cannot read keeps the value of the pack.
+    expect(valuesOf(withLight("neutral", { "--ring": "color-mix(in oklch, red, blue)" }))["--cinatra-widget-ring"]).toBe("#44657f");
   });
 
   it("takes an operator override for dark, and a shared one, in the dark values", () => {

@@ -35,6 +35,14 @@ describe("GET /embed/widget-theme.css", () => {
     const body = await GET(new Request("https://cinatra.example/embed/widget-theme.css?format=2")).text();
     expect(body.startsWith("/* cinatra-widget-theme format=2 pack=neutral mode=light,dark */\n:root{")).toBe(true);
     expect(body).toContain("@media (prefers-color-scheme: dark){:root{--cinatra-widget-surface:#171717;");
+    expect(body).toContain(";--cinatra-widget-ring:#44657f}\n@media");
+    expect(body).toContain(";--cinatra-widget-ring:#8fb0cc}}\n");
+  });
+
+  it("keeps the ring role out of format 1", async () => {
+    readOperatorTheme.mockReturnValue(null);
+    const body = await GET(new Request("https://cinatra.example/embed/widget-theme.css")).text();
+    expect(body).not.toContain("--cinatra-widget-ring");
   });
 
   it("serves format 1 for a format it does not know", async () => {
