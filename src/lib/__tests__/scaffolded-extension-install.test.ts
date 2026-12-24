@@ -21,10 +21,12 @@
 // is the real one, over a snapshot that holds only the package itself. So this suite does
 // not prove an install on a running instance.
 //
-// REFUSED TODAY, and asserted as refused with the gate's own words: the agent (its
-// manifest lacks the fields the agent install requires) and the connector packed
-// straight from the scaffold (its server entry is TypeScript). The same connector
-// built with the release builder installs.
+// WHAT INSTALLS: every kind as the scaffold leaves it, once signed. The
+// connector's server entry is JavaScript, so it needs no build step, and the
+// release builder passes it through. REFUSED BY DESIGN, and asserted with the
+// gate's own words: an unsigned connector (by default it is not trusted; where
+// unsigned packages are allowed, its host port is not granted) and a package whose required dependency is not
+// installed.
 
 import { execFile } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -67,7 +69,7 @@ vi.mock("@/lib/extension-migration-host", async (importOriginal) => ({
 }));
 
 const SCAFFOLD_REPOSITORY = "https://github.com/cinatra-ai/cinatra-cli.git";
-const SCAFFOLD_COMMIT = "441131adbc471729b59dcfbfa56351278110b99c";
+const SCAFFOLD_COMMIT = "fba74a3d66eeacb5c7d92579b2030f7dba60a8a6";
 const SCOPE = "example-org";
 const REGISTRY = "https://registry.scaffold.test";
 
@@ -152,7 +154,7 @@ async function packSigned(packageDir: string) {
 type Provenance = Parameters<InstallPipelineDeps["recordProvenance"]>[0];
 
 /** Install through the real pipeline; throws what the pipeline throws. */
-async function install(packageDir: string) {
+async function install(packageDir: string, { signed = true } = {}) {
   const pkg = await packSigned(packageDir);
   const storeRoot = path.join(work, "store", path.basename(path.dirname(packageDir)), path.basename(packageDir));
   let provenance: Provenance | undefined;
@@ -168,7 +170,7 @@ async function install(packageDir: string) {
     resolveIntegrity: async () => ({
       integrity: pkg.integrity,
       registryUrl: REGISTRY,
-      signature: pkg.signature,
+      signature: signed ? pkg.signature : undefined,
     }),
     materialize: async (input) => {
       const materialized = await materializePackageToStore(
@@ -277,15 +279,15 @@ describe("a package made by the scaffold installs through the registry road", ()
   it.each([
     ["an agent", "agent", [], undefined],
     ["an assistant", "assistant", ["--assistant"], "sample"],
-  ])("%s: the pipeline accepts it, the agent install refuses its manifest", async (_, label, flags, tag) => {
+  ])("%s: installs, and its template is built", async (_, label, flags, tag) => {
     const installed = await install(
       await scaffold(label, ["agent", "sample", "--scope", SCOPE, ...flags]),
     );
     const { declaration } = await readAssistantInstallSignalsFromStore(installed.storeDir);
     expect(declaration?.block.preferredTag, "only the assistant declares an assistant").toBe(tag);
-    await expect(readAgent(installed)).rejects.toThrow(
-      /fails the metadata contract — missing or invalid required field\(s\): cinatra\.hasApprovalGates, cinatra\.manifestVersion, cinatra\.ownerOrgId, cinatra\.packageType, cinatra\.riskLevel, cinatra\.sourceTemplateId, cinatra\.sourceVersionId, cinatra\.sourceVersionNumber, cinatra\.toolAccess\./,
-    );
+    const template = await readAgent(installed);
+    expect(template.name).toBe("Sample");
+    expect(Object.keys(template.inputSchema.properties as object)).toEqual(["input"]);
   }, 120_000);
 
   it.each([
@@ -329,19 +331,39 @@ describe("a package made by the scaffold installs through the registry road", ()
     await expect(install(dir)).rejects.toThrow(/requires @example-org\/absent-artifact \(missing\)/);
   }, 120_000);
 
-  it("a connector: refused as the scaffold leaves it, installed once the release builder built it", async () => {
+  it("a connector: installs as the scaffold leaves it, and so does the release builder's pack", async () => {
     const source = await scaffold("connector", ["connector", "sample", "--scope", SCOPE]);
-    await expect(install(source)).rejects.toThrow(
-      /cinatra\.serverEntry "\.\/register" resolves to "\.\/src\/register\.ts" — a TypeScript source entry\. The runtime store accepts BUILT artifacts only/,
+    const built = path.join(work, "connector-built", "package");
+    expect((await buildServerEntryPack({ packageDir: source, outDir: built })).mode).toBe("passthrough");
+
+    for (const dir of [source, built]) {
+      __resetCapabilityRegistry();
+      const installed = await install(dir);
+      expect(installed.migrated).toEqual([installed.name]);
+      expect(await installed.load()).toContainEqual({ packageName: installed.name, status: "registered" });
+      expect(resolveCapabilityProviders("example-capability").map((p) => p.packageName)).toEqual([
+        installed.name,
+      ]);
+    }
+  }, 120_000);
+
+  it("an unsigned connector: refused, also where unsigned packages are allowed", async () => {
+    const source = await scaffold("unsigned", ["connector", "sample", "--scope", SCOPE]);
+    await expect(install(source, { signed: false })).rejects.toThrow(
+      /was refused before anything was committed: .*signature/,
     );
 
-    const built = path.join(work, "connector-built", "package");
-    await buildServerEntryPack({ packageDir: source, outDir: built });
-    const installed = await install(built);
-    expect(installed.migrated).toEqual([installed.name]);
-    expect(await installed.load()).toContainEqual({ packageName: installed.name, status: "registered" });
-    expect(resolveCapabilityProviders("example-capability").map((p) => p.packageName)).toEqual([
-      installed.name,
-    ]);
+    // The transition setting trusts an unsigned package but grants it no host
+    // port, so its register(ctx) fails the probe before anything is committed.
+    vi.stubEnv("CINATRA_EXTENSION_REQUIRE_SIGNATURES", "false");
+    vi.stubEnv("CINATRA_EXTENSION_ALLOW_UNSIGNED_BOOTSTRAP", "true");
+    try {
+      await expect(install(source, { signed: false })).rejects.toThrow(
+        /could not activate .*host port "capabilities"\.registerProvider accessed but NOT GRANTED/,
+      );
+    } finally {
+      vi.stubEnv("CINATRA_EXTENSION_REQUIRE_SIGNATURES", "true");
+      vi.stubEnv("CINATRA_EXTENSION_ALLOW_UNSIGNED_BOOTSTRAP", "");
+    }
   }, 120_000);
 });
