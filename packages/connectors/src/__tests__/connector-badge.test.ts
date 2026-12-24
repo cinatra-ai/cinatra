@@ -91,6 +91,23 @@ describe("ConnectorBadge shared component", () => {
     expect(SRC).not.toContain('<PlugConnected data-icon="inline-start"');
   });
 
+  it("draws the icon-only badge as the round 24px chip of the spec, with a 14px glyph", () => {
+    // The spec draws the card status badge as a round icon-only chip: 24px
+    // by 24px, no padding, a full radius, and a 14px glyph in the centre.
+    // The stock Badge stays: only the size classes are added. The stock
+    // `[&>svg]:size-3!` rule is overridden with the same important modifier.
+    expect(SRC).toContain('const ICON_ONLY_CHIP = "size-6 p-0 rounded-full [&>svg]:size-3.5!";');
+    // The disconnected badge is always icon-only.
+    const disconnected = SRC.match(/<Badge\s+variant="destructive"[\s\S]*?>/);
+    expect(disconnected).not.toBeNull();
+    expect(disconnected![0]).toContain("className={cn(DISCONNECTED_CHIP, ICON_ONLY_CHIP)}");
+    // The connected badge is icon-only only without a label. The
+    // "Connected (n)" badge with a text keeps the stock size.
+    const connected = SRC.match(/<StatusBadge\s+variant="success"[\s\S]*?>/);
+    expect(connected).not.toBeNull();
+    expect(connected![0]).toContain("className={cn(CONNECTED_CHIP, !label && ICON_ONLY_CHIP)}");
+  });
+
   it("labels the badge for assistive tech (connected count / not connected)", () => {
     expect(SRC).toMatch(/aria-label=\{label \? `Connected \(\$\{label\}\)` : "Connected"\}/);
     expect(SRC).toContain('aria-label="Not connected"');
@@ -111,7 +128,7 @@ describe("ConnectorBadge shared component", () => {
     it("gives the connected StatusBadge the chip class: the tint token, the chip ink, the chip weight", () => {
       const openTag = SRC.match(/<StatusBadge\s+variant="success"[\s\S]*?>/);
       expect(openTag).not.toBeNull();
-      expect(openTag![0]).toContain("className={CONNECTED_CHIP}");
+      expect(openTag![0]).toContain("className={cn(CONNECTED_CHIP, !label && ICON_ONLY_CHIP)}");
       expect(SRC).toContain(
         '"bg-success-tint! text-success-tint-foreground [font-weight:var(--status-chip-weight,var(--font-weight-medium))]!"',
       );
@@ -120,7 +137,7 @@ describe("ConnectorBadge shared component", () => {
     it("gives the disconnected Badge the chip class: the tint token and the chip ink", () => {
       const openTag = SRC.match(/<Badge\s+variant="destructive"[\s\S]*?>/);
       expect(openTag).not.toBeNull();
-      expect(openTag![0]).toContain("className={DISCONNECTED_CHIP}");
+      expect(openTag![0]).toContain("className={cn(DISCONNECTED_CHIP, ICON_ONLY_CHIP)}");
       expect(SRC).toContain(
         '"bg-destructive-tint! text-destructive-tint-foreground"',
       );
