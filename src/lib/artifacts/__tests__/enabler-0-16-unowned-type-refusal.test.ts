@@ -148,13 +148,8 @@ describe("0.16 — the save boundary's named reason", () => {
 });
 
 describe("0.16 — the passthrough shapers are inside the rule", () => {
-  it("every shaper on the passthrough declares the types it saves", () => {
-    const ids = PASSTHROUGH_SHAPER_DECLARATIONS.map((d) => d.shaperId);
-    expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).toContain("route:campaigns_context_setup");
-    for (const d of PASSTHROUGH_SHAPER_DECLARATIONS) {
-      expect(d.savesTypes.length).toBeGreaterThan(0);
-    }
+  it("no shaper on the passthrough saves an object: the declarations are empty (cinatra#4513)", () => {
+    expect(PASSTHROUGH_SHAPER_DECLARATIONS).toEqual([]);
   });
 
   it("the two blog-pipeline writes are retired: no shaper declares them (cinatra#3035)", () => {
@@ -170,8 +165,7 @@ describe("0.16 — the passthrough shapers are inside the rule", () => {
   });
 
   it("the audit names no unowned shaper save once the blog-pipeline writes are retired", () => {
-    // The campaigns context type IS owned by an installed extension, and the
-    // two writes the plan named on the blog pipeline's road are retired.
+    // The two writes the plan named on the blog pipeline's road are retired.
     const findings = auditPassthroughShaperDeclarations(
       ports({ writable: ["@cinatra-ai/campaigns:context"] }),
     );
@@ -217,7 +211,15 @@ describe("0.16 — the passthrough shapers are inside the rule", () => {
   it("a shaper whose type an installed extension owns raises nothing", () => {
     const findings = auditPassthroughShaperDeclarations(
       ports({ writable: ["@cinatra-ai/campaigns:context"] }),
+      [
+        {
+          shaperId: "fixture:owned_save",
+          module: "fixture.ts",
+          savesTypes: ["@cinatra-ai/campaigns:context"],
+          persistsRunValueTransform: false,
+        },
+      ],
     );
-    expect(findings.some((f) => f.shaperId === "route:campaigns_context_setup")).toBe(false);
+    expect(findings).toEqual([]);
   });
 });

@@ -66,18 +66,10 @@ export interface PassthroughShaperDeclaration {
  * Kept beside the shapers themselves rather than derived from them: a
  * declaration a human writes is the artefact the compiler reads, and a shaper
  * added without an entry here is caught by the parity test that walks the
- * passthrough's shaper modules.
+ * passthrough's shaper modules. No shaper saves an object today: the campaign
+ * context record is built by the agent's own flow and saved as plain data.
  */
-export const PASSTHROUGH_SHAPER_DECLARATIONS: readonly PassthroughShaperDeclaration[] = [
-  {
-    shaperId: "route:campaigns_context_setup",
-    module: "src/app/api/agents/passthrough/route.ts",
-    savesTypes: ["@cinatra-ai/campaigns:context"],
-    // The campaign's context row is the SUBSTANCE the step exists to create,
-    // not a transform of a value the run already carried.
-    persistsRunValueTransform: false,
-  },
-] as const;
+export const PASSTHROUGH_SHAPER_DECLARATIONS: readonly PassthroughShaperDeclaration[] = [];
 
 /** One audit finding against the shaper declarations. */
 export interface PassthroughShaperFinding {
