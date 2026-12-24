@@ -189,6 +189,7 @@ import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
 
 import { projectConversationMessage } from "../ag-ui-chat-client";
 import { reduceAgUiEvents } from "../renderer/ag-ui-reducer";
+import { fieldRendererRegistry } from "../../../agents/src/field-renderer-registry";
 import { mountSurface } from "./conversation-column-harness";
 import type { UiMessage } from "../types";
 
@@ -541,6 +542,16 @@ async function mountKind(kind: LifecycleCardKind) {
 let resolveStub: ReturnType<typeof installResolveStub>;
 
 beforeEach(() => {
+  // The asking gate is a MID-RUN output step by its binding's declared A2UI
+  // translator, not by an id suffix (cinatra#5444).
+  fieldRendererRegistry.clear();
+  fieldRendererRegistry.register({
+    id: HITL_SCREEN_ASKING.gate.xRenderer,
+    priority: 0,
+    condition: () => false,
+    renderer: () => null,
+    a2uiTranslator: "drafts-output",
+  });
   holdStateMock.mockImplementation(async () => ({
     state: "held",
     agentPackageName: "@cinatra-ai/proof-agent",
@@ -556,6 +567,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  fieldRendererRegistry.clear();
   resolveStub.restore();
   cleanup();
   vi.clearAllMocks();
