@@ -292,7 +292,7 @@ export const GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: Record<string, Record<
   "@cinatra-ai/linkedin-oauth-connector": {"mcpPrimitivePrefixes":[]},
   "@cinatra-ai/mcp-client-connector": {"mcpPrimitivePrefixes":[]},
   "@cinatra-ai/mcp-server-connector": {"mcpPrimitivePrefixes":[]},
-  "@cinatra-ai/openai-connector": {"mcpPrimitivePrefixes":["openai_"]},
+  "@cinatra-ai/openai-connector": {"mcpPrimitivePrefixes":["openai_"],"connectionKeys":["openai"]},
   "@cinatra-ai/plane-connector": {"mcpPrimitivePrefixes":["plane_"]},
   "@cinatra-ai/tailscale-connector": {"mcpPrimitivePrefixes":["tailscale_"]},
   "@cinatra-ai/twenty-connector": {"mcpPrimitivePrefixes":["crm_","twenty_"]},
