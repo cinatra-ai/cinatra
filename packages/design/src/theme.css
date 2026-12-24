@@ -111,6 +111,10 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  /* The ground of the failed preview tile of the review card: the soft
+     destructive ground in the default theme (a value for each mode). The
+     retro pack sets --island-failed-ground (retro.css). */
+  --color-island-failed: var(--island-failed-ground, var(--destructive-soft));
   --color-success: var(--success);
   --color-success-foreground: var(--success-foreground);
   --color-warning: var(--warning);

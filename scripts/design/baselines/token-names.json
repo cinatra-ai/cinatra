@@ -251,6 +251,7 @@
       "--color-ink-foreground",
       "--color-input",
       "--color-input-fill",
+      "--color-island-failed",
       "--color-line",
       "--color-line-control",
       "--color-line-strong",

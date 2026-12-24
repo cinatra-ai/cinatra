@@ -67,7 +67,7 @@
     --extension-indicator: var(--success);
     /* The preview-failed tile of the review card keeps the 10% red ground
        of the retro drawing in both modes. The default theme falls back to
-       the soft destructive ground (review-gate-card.tsx). */
+       the soft destructive ground (theme.css). */
     --island-failed-ground: color-mix(in oklab, var(--destructive) 10%, transparent);
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a

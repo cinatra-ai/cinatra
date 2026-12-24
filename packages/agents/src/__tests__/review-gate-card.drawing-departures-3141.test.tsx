@@ -481,12 +481,15 @@ describe("#3141 item 7 — the target header does not vanish with the preview", 
     // (one token for both modes, no `dark:` utility), the 10% red of the
     // retro drawing in the retro pack (--island-failed-ground, retro.css).
     const tile = island.querySelector('[data-conformance-id="review-target-island-timeout"] .size-9')!;
-    expect(tile.className.split(/\s+/)).toContain("bg-[color:var(--island-failed-ground,var(--destructive-soft))]");
+    expect(tile.className.split(/\s+/)).toContain("bg-island-failed");
     expect(tile.className).not.toContain("bg-destructive/10");
     const retroPack =
       (/\[data-theme="retro"\]\s*\{([^}]*)\}/.exec(
         readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, ""),
       ) ?? [])[1] ?? "";
+    expect(readFileSync(join(__dirname, "..", "..", "..", "design", "src", "theme.css"), "utf8")).toContain(
+      "--color-island-failed: var(--island-failed-ground, var(--destructive-soft));",
+    );
     expect(retroPack).toMatch(/--island-failed-ground:\s*color-mix\(in oklab, var\(--destructive\) 10%, transparent\);/);
     const header = container.querySelector('[data-conformance-id="review-target-header"]');
     expect(header, "the header stays drawn when the preview failed").not.toBeNull();
