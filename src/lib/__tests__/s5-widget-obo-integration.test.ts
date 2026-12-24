@@ -337,8 +337,8 @@ describe("S5 widget OBO — full chain (mint → verify → policy → frame →
       platformRole: "member",
     });
 
-    // 3. The CLOSED policy lets ONLY the bound kind's editor primitive register.
-    expect(isDelegatedWidgetMcpToolAllowed(actor!.kind, "wordpress_content_editor_run")).toBe(true);
+    // 3. The CLOSED policy lets no connector tool register, the bound kind's own included.
+    expect(isDelegatedWidgetMcpToolAllowed(actor!.kind, "wordpress_content_editor_run")).toBe(false);
 
     // 4/5. Stamp the verified actor on the transport frame; the REAL frame
     // reader projects it and the REAL dispatch runs the carrier AS THE END USER.
@@ -477,7 +477,7 @@ describe("T2 — instance pin (host half of the G3 origin re-pin)", () => {
 // T3 — blast radius: the verified kind drives the CLOSED policy.
 // ===========================================================================
 describe("T3 — blast radius (CLOSED delegated-widget policy)", () => {
-  it("every non-editor primitive is DENIED for the verified widget actor", () => {
+  it("every primitive off the list is DENIED for the verified widget actor", () => {
     const actor = boundaryVerify(issueWidgetMcpActorToken(WIDGET_INPUT))!;
     for (const tool of [
       "agent_run",
@@ -485,13 +485,14 @@ describe("T3 — blast radius (CLOSED delegated-widget policy)", () => {
       "wordpress_instances_list",
       "wordpress_post_update",
       "wordpress_media_upload",
+      "wordpress_content_editor_run",
       "artifact_authoring_emit",
       "system_screen_lookup",
     ]) {
       expect(isDelegatedWidgetMcpToolAllowed(actor.kind, tool)).toBe(false);
     }
-    // Only the one CMS-edit primitive for the bound kind is allowed.
-    expect(isDelegatedWidgetMcpToolAllowed(actor.kind, "wordpress_content_editor_run")).toBe(true);
+    // POSITIVE CONTROL: a listed host primitive is allowed for the same actor.
+    expect(isDelegatedWidgetMcpToolAllowed(actor.kind, "schedule_proposal_render")).toBe(true);
   });
 });
 
@@ -504,7 +505,9 @@ describe("T4 — kind binding (G9)", () => {
     const dr = boundaryVerify(issueWidgetMcpActorToken({ ...WIDGET_INPUT, kind: "drupal" }))!;
     expect(isDelegatedWidgetMcpToolAllowed(wp.kind, "drupal_content_editor_run")).toBe(false);
     expect(isDelegatedWidgetMcpToolAllowed(dr.kind, "wordpress_content_editor_run")).toBe(false);
-    expect(isDelegatedWidgetMcpToolAllowed(dr.kind, "drupal_content_editor_run")).toBe(true);
+    // Nor its own: the policy lists no connector tool for any kind.
+    expect(isDelegatedWidgetMcpToolAllowed(wp.kind, "wordpress_content_editor_run")).toBe(false);
+    expect(isDelegatedWidgetMcpToolAllowed(dr.kind, "drupal_content_editor_run")).toBe(false);
   });
 });
 

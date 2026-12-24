@@ -32,16 +32,27 @@ const LIFECYCLE_PULL_PRIMITIVES = [
 ] as const;
 
 describe("isDelegatedWidgetMcpToolAllowed — delegated-widget closed policy", () => {
-  it("allows ONLY the bound kind's *_content_editor_run (positive)", () => {
-    expect(isDelegatedWidgetMcpToolAllowed("wordpress", "wordpress_content_editor_run")).toBe(true);
-    expect(isDelegatedWidgetMcpToolAllowed("drupal", "drupal_content_editor_run")).toBe(true);
+  it("reaches no extension tool: a connector's content-editor relay is denied to its OWN kind too (cinatra#4515)", () => {
+    // No connector registers its relay as an MCP tool, so the policy names none.
+    expect(isDelegatedWidgetMcpToolAllowed("wordpress", "wordpress_content_editor_run")).toBe(false);
+    expect(isDelegatedWidgetMcpToolAllowed("drupal", "drupal_content_editor_run")).toBe(false);
+  });
+
+  it("every known kind has the same set, and the set holds no connector's tool (cinatra#4515)", () => {
+    expect(delegatedWidgetAllowedToolNames("wordpress")).toEqual(delegatedWidgetAllowedToolNames("drupal"));
+    for (const kind of KINDS) {
+      for (const name of delegatedWidgetAllowedToolNames(kind)) {
+        expect(KINDS.some((k) => name.startsWith(`${k}_`)), name).toBe(false);
+      }
+    }
   });
 
   it("is EXACT-MATCH (case-sensitive): a non-canonical casing is DENIED", () => {
     // A distinct tool registered with non-canonical casing is a DIFFERENT
-    // primitive and must never be treated as the editor by a case-fold collision.
-    expect(isDelegatedWidgetMcpToolAllowed("wordpress", "WordPress_Content_Editor_Run")).toBe(false);
-    expect(isDelegatedWidgetMcpToolAllowed("wordpress", "WORDPRESS_CONTENT_EDITOR_RUN")).toBe(false);
+    // primitive and must never be treated as the listed one by a case-fold collision.
+    expect(isDelegatedWidgetMcpToolAllowed("wordpress", "schedule_proposal_render")).toBe(true);
+    expect(isDelegatedWidgetMcpToolAllowed("wordpress", "Schedule_Proposal_Render")).toBe(false);
+    expect(isDelegatedWidgetMcpToolAllowed("wordpress", "SCHEDULE_PROPOSAL_RENDER")).toBe(false);
   });
 
   // ---- T4: KIND BINDING (G9) — a token can never drive the OTHER kind -------
@@ -53,7 +64,7 @@ describe("isDelegatedWidgetMcpToolAllowed — delegated-widget closed policy", (
     expect(isDelegatedWidgetMcpToolAllowed("drupal", "wordpress_content_editor_run")).toBe(false);
   });
 
-  // ---- T3: BLAST RADIUS — every non-editor primitive is denied for a widget
+  // ---- T3: BLAST RADIUS — every primitive off the list is denied for a widget
   //          delegation, EVEN ones the broad chat allowlist would permit -------
   it.each([
     // reads/dispatch the delegated-CHAT allowlist permits — all DENIED here.
@@ -67,7 +78,7 @@ describe("isDelegatedWidgetMcpToolAllowed — delegated-widget closed policy", (
     "artifact_authoring_emit",
     "dashboards_cube_load",
     "system_screen_lookup",
-    // sibling connector write primitives — DENIED (only *_content_editor_run).
+    // connector write primitives — DENIED.
     "wordpress_post_update",
     "wordpress_post_create_draft",
     "wordpress_media_upload",
@@ -89,7 +100,7 @@ describe("isDelegatedWidgetMcpToolAllowed — delegated-widget closed policy", (
   it("fail-closed on an unknown kind — denies everything", () => {
     expect(
       // deliberately pass an unknown kind through the typed boundary
-      isDelegatedWidgetMcpToolAllowed("mystery" as "wordpress", "wordpress_content_editor_run"),
+      isDelegatedWidgetMcpToolAllowed("mystery" as "wordpress", DELEGATED_WIDGET_NAMED_AGENT_START),
     ).toBe(false);
     for (const tool of DELEGATED_WIDGET_LIFECYCLE_READ_TOOLS) {
       expect(isDelegatedWidgetMcpToolAllowed("mystery" as "wordpress", tool)).toBe(false);
@@ -143,7 +154,7 @@ describe("S8d — the read-only lifecycle primitives, on BOTH kinds", () => {
   });
 
   it.each(KINDS)(
-    "%s: the WHOLE declared set is the editor, the reads, the ONE lent action, the ONE start and the fill",
+    "%s: the WHOLE declared set is the reads, the ONE lent action, the ONE start and the fill",
     (kind) => {
       // The complete contents, asserted as a set: an addition fails as loudly as
       // a removal, so widening this policy cannot happen quietly.
@@ -163,7 +174,6 @@ describe("S8d — the read-only lifecycle primitives, on BOTH kinds", () => {
       // exhaustive, so a second addition fails as loudly as a removal.
       expect(delegatedWidgetAllowedToolNames(kind)).toEqual(
         [
-          `${kind}_content_editor_run`,
           ...DELEGATED_WIDGET_LIFECYCLE_READ_TOOLS,
           DELEGATED_WIDGET_BOUND_CARD_ACTION,
           DELEGATED_WIDGET_NAMED_AGENT_START,
@@ -226,10 +236,9 @@ describe("S8d — the read-only lifecycle primitives, on BOTH kinds", () => {
   );
 
   it("kind-independence is deliberate: the pulls address no CMS instance", () => {
-    // Stated as a test so the asymmetry with the editor primitive is a decision
-    // on the record rather than an oversight: the editor is kind-bound (G9)
-    // because it writes to a CMS instance; a lifecycle read addresses the
-    // caller's own cinatra work through the caller's own standing.
+    // Stated as a test so it is a decision on the record rather than an
+    // oversight: a lifecycle read addresses the caller's own cinatra work
+    // through the caller's own standing, never a CMS instance (G9).
     for (const tool of DELEGATED_WIDGET_LIFECYCLE_READ_TOOLS) {
       expect(isDelegatedWidgetMcpToolAllowed("wordpress", tool)).toBe(true);
       expect(isDelegatedWidgetMcpToolAllowed("drupal", tool)).toBe(true);
@@ -275,11 +284,7 @@ describe("S8d — no lifecycle DECIDE/MUTATE primitive, by construction", () => 
   });
 
   it("the backstop matches WHOLE tokens — the allowed surface survives it", () => {
-    for (const allowed of [
-      "wordpress_content_editor_run",
-      "drupal_content_editor_run",
-      ...DELEGATED_WIDGET_LIFECYCLE_READ_TOOLS,
-    ]) {
+    for (const allowed of DELEGATED_WIDGET_LIFECYCLE_READ_TOOLS) {
       expect(carriesDelegatedWidgetDeniedVerb(allowed), allowed).toBe(false);
     }
   });
@@ -293,7 +298,6 @@ describe("S8d — no lifecycle DECIDE/MUTATE primitive, by construction", () => 
   // this is the test that goes red while every list-shaped assertion stays green.
   it("NEGATIVE CONTROL: a decide primitive ADDED to the allowlist is still refused", () => {
     const widened = new Set<string>([
-      "wordpress_content_editor_run",
       ...DELEGATED_WIDGET_LIFECYCLE_READ_TOOLS,
       "artifact_review_gate_decide", // the edit under test
     ]);

@@ -3,27 +3,24 @@
 //
 // A `public_site_widget` delegated OBO token carries an authenticated end
 // user's identity across the MCP boundary onto `/api/assistants/chat` for the
-// WordPress / Drupal public-site widget path. Unlike the chat delegation, this
-// token exists to do ONE thing: drive the kind's `*_content_editor_run` CMS-edit
-// primitive AS THE END USER against the server-pinned instance.
+// public-site widget path.
 //
 // THE LOAD-BEARING TIGHTENING. This policy MUST NOT reuse the broad
 // `delegated-chat` allowlist. `delegated-chat` permits the full chat-discoverable
 // read/dispatch surface; a stolen/replayed widget token riding that allowlist
-// could invoke ANY chat-permitted primitive as the user (the instance pin only
-// guards `content_editor_run`). Instead this is a CLOSED, KIND-KEYED, minimal
-// allowlist: a `wordpress`-kind token's allowlist contains ONLY wordpress
-// primitives; a `drupal`-kind token's ONLY drupal primitives. Every other
-// cinatra primitive is DENIED for a widget delegation regardless of the user's
-// standing — capping the blast radius of a leaked widget token to the single
-// CMS-edit primitive for its bound kind (G12), strictly narrower than
-// `delegated-chat` (so it can never widen privilege).
+// could invoke ANY chat-permitted primitive as the user. Instead this is a
+// CLOSED, minimal allowlist of cinatra's own primitives. Every other
+// primitive is DENIED for a widget delegation regardless of the user's standing
+// (G12).
 //
-// KIND ↔ PRIMITIVE BINDING (G9). Because the allowlist is keyed on the token's
-// `knd` claim, a `wordpress` widget token can NEVER see or call
-// `drupal_content_editor_run` (and vice versa): the cross-kind primitive is
-// simply not in that kind's set. This is the MCP-boundary half of the G9
-// handle↔token binding (the route enforces the other half).
+// NO EXTENSION TOOL IS REACHABLE, AND NONE IS NAMED (cinatra#4515, G9). The set
+// is the same for every known kind, so no kind reaches a connector's tool,
+// neither its own connector's nor another's. The policy used to name each
+// kind's content-editor relay. No connector registers that relay as an MCP tool
+// (a model that could call it would dispatch itself again, cinatra#246), so the
+// two names admitted nothing and are gone. A connector tool a widget may reach
+// one day needs a decision here first; its registration alone never opens this
+// policy.
 //
 // THE ONE WIDENING (cinatra#2577, epic #2564 S8d; corrected 2026-08-11). The set
 // gained the READ-ONLY lifecycle pull primitives — ALL of them, the same four the
@@ -56,21 +53,11 @@
 export type WidgetDelegationKind = "wordpress" | "drupal";
 
 /**
- * The kind's CMS-edit dispatch primitive — the reason the widget delegation
- * exists. One per kind, and the G9 binding is that a token only ever holds its
- * own (see the allowlist below).
- */
-const WIDGET_CONTENT_EDITOR_TOOLS: Readonly<Record<WidgetDelegationKind, string>> = {
-  wordpress: "wordpress_content_editor_run",
-  drupal: "drupal_content_editor_run",
-};
-
-/**
  * The READ-ONLY lifecycle pull primitives (cinatra#2567 S3 + #2569 S5),
  * reachable on a widget delegation as of S8d. KIND-INDEPENDENT on purpose, and
- * that is not a loosening of the G9 kind binding: G9 exists because a
- * `wordpress` token must not drive a `drupal` CMS instance, and these primitives
- * address neither. They address the caller's own cinatra lifecycle work through
+ * that is not a loosening of the G9 kind binding: G9 exists because a token of
+ * one kind must not drive a CMS instance of another, and these primitives
+ * address none. They address the caller's own cinatra lifecycle work through
  * the caller's own standing, so keying them on the connector kind would encode a
  * distinction that does not exist.
  *
@@ -146,35 +133,23 @@ export const DELEGATED_WIDGET_LIFECYCLE_READ_TOOLS: readonly string[] = [
   "schedule_proposal_render",
 ];
 
-// The CLOSED, KIND-KEYED minimal allowlist. Each kind maps to the EXACT set of
-// primitives a widget delegation of that kind may see + call.
-//
-// The set is the kind's single `*_content_editor_run` CMS-edit primitive plus
-// the read-only lifecycle pulls (all of them — first-party parity). The design (§4.1) permits "explicitly
-// enumerated, kind-scoped reads" here IF the surface needs them — the CMS
-// editor's own reads still do NOT, because on the S5 path they happen at HOP-2
-// under the carrier agent-run's OBO token (`buildLlmMcpServerToolForAgentRun`,
-// the #1214 content-editor allowlist), never under this widget token. Adding
-// anything else is a security decision: a CONNECTOR read MUST be kind-scoped (a
-// wordpress read only under "wordpress") and never a wildcard, and no primitive
-// that resolves a lifecycle interaction may be added at all.
+// The CLOSED minimal allowlist: the EXACT set of primitives a widget delegation
+// may see + call, all of them cinatra's own. Adding anything else is a security
+// decision: a CONNECTOR tool MUST be kind-scoped and never a wildcard, and no
+// primitive that resolves a lifecycle interaction may be added at all.
+const DELEGATED_WIDGET_PLATFORM_TOOLS: ReadonlySet<string> = new Set<string>([
+  ...DELEGATED_WIDGET_LIFECYCLE_READ_TOOLS,
+  DELEGATED_WIDGET_BOUND_CARD_ACTION,
+  DELEGATED_WIDGET_NAMED_AGENT_START,
+  DELEGATED_WIDGET_BOUND_SCREEN_FILL,
+]);
+
+// Keyed on the known kinds, so an unknown kind has no set and is denied everything.
 const DELEGATED_WIDGET_ALLOWLIST: Readonly<
   Record<WidgetDelegationKind, ReadonlySet<string>>
 > = {
-  wordpress: new Set<string>([
-    WIDGET_CONTENT_EDITOR_TOOLS.wordpress,
-    ...DELEGATED_WIDGET_LIFECYCLE_READ_TOOLS,
-    DELEGATED_WIDGET_BOUND_CARD_ACTION,
-    DELEGATED_WIDGET_NAMED_AGENT_START,
-    DELEGATED_WIDGET_BOUND_SCREEN_FILL,
-  ]),
-  drupal: new Set<string>([
-    WIDGET_CONTENT_EDITOR_TOOLS.drupal,
-    ...DELEGATED_WIDGET_LIFECYCLE_READ_TOOLS,
-    DELEGATED_WIDGET_BOUND_CARD_ACTION,
-    DELEGATED_WIDGET_NAMED_AGENT_START,
-    DELEGATED_WIDGET_BOUND_SCREEN_FILL,
-  ]),
+  wordpress: DELEGATED_WIDGET_PLATFORM_TOOLS,
+  drupal: DELEGATED_WIDGET_PLATFORM_TOOLS,
 };
 
 /**
@@ -187,8 +162,7 @@ const DELEGATED_WIDGET_ALLOWLIST: Readonly<
  * survive a one-line edit to the set above.
  *
  * Matched as WHOLE underscore-delimited tokens, never raw substrings, so the
- * allowed surface is untouched: `wordpress_content_editor_run` (tokens
- * "wordpress", "content", "editor", "run"), `artifact_review_gates_list` and the
+ * allowed surface is untouched: `artifact_review_gates_list` and the
  * three `*_render` primitives carry none of these tokens. `schedule_proposal_
  * render` is deliberately named so — a propose primitive called
  * `agent_run_trigger_propose` would carry the `trigger` token and be denied here,
@@ -262,17 +236,17 @@ export function delegatedWidgetAllowedToolNames(
 
 /**
  * Returns true iff a `public_site_widget` delegation of the given `kind` may see
- * + call the named tool. CLOSED / deny-by-default: only the exact kind-scoped
- * entries above are permitted; every other primitive — and every connector
- * primitive of a DIFFERENT kind (G9) — is refused. An unknown `kind` denies
+ * + call the named tool. CLOSED / deny-by-default: only the exact entries above
+ * are permitted; every other primitive — and every connector primitive, of
+ * whatever kind (G9) — is refused. An unknown `kind` denies
  * everything (fail-closed), and the decision/mutation verb backstop denies its
  * whole class regardless of what the allowlist says.
  *
  * EXACT-MATCH by design: the comparison is case-SENSITIVE
  * against the canonical lowercase primitive names. Unlike the broader chat
  * policy, this closed allowlist must NOT case-fold — a distinct tool registered
- * under a non-canonical casing (e.g. `WordPress_Content_Editor_Run`) is a
- * DIFFERENT primitive and MUST be denied, never treated as the editor by a
+ * under a non-canonical casing (e.g. `Schedule_Proposal_Render`) is a
+ * DIFFERENT primitive and MUST be denied, never treated as the listed one by a
  * case-insensitive collision. Every cinatra primitive registers under its
  * canonical lowercase name, so exact-match never rejects the legitimate tool.
  * The verb backstop is the one comparison that DOES case-fold its input first,

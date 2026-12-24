@@ -460,7 +460,7 @@ describe("readPrimitiveProvenance", () => {
 // THE CLOSED PERIMETERS DECIDE ABOUT THE NAME THE WIRE SERVES.
 //
 // The widget allowlist is deliberately case-SENSITIVE: a
-// `WordPress_Content_Editor_Run` is a DIFFERENT primitive from the editor and
+// `Schedule_Proposal_Render` is a DIFFERENT primitive from the listed one and
 // must be denied, never case-folded into it. Deciding about a normalized name
 // would silently repeal that.
 // ---------------------------------------------------------------------------
@@ -486,12 +486,17 @@ describe("closed perimeters and non-canonical casing", () => {
     return outcome;
   }
 
-  it("registers the widget kind's canonical primitive", async () => {
-    expect(await registersUnderWidget("wordpress_content_editor_run")).toBe(true);
+  it("registers a listed primitive under its canonical name", async () => {
+    expect(await registersUnderWidget("schedule_proposal_render")).toBe(true);
+  });
+
+  it("REFUSES a connector's tool on the widget perimeter, the bound kind's own connector included (cinatra#4515)", async () => {
+    expect(await registersUnderWidget("wordpress_content_editor_run")).toBe(false);
+    expect(await registersUnderWidget("drupal_content_editor_run")).toBe(false);
   });
 
   it("REFUSES the same primitive under a non-canonical casing", async () => {
-    expect(await registersUnderWidget("WordPress_Content_Editor_Run")).toBe(false);
+    expect(await registersUnderWidget("Schedule_Proposal_Render")).toBe(false);
   });
 
   it("REFUSES a non-canonical casing on the delegated-chat perimeter too", async () => {
