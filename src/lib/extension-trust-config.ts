@@ -40,6 +40,7 @@
 import "server-only";
 
 import { loadDeploymentRegistryConfig } from "@/lib/deployment-registry-config";
+import { registryHostOfAddress } from "@/lib/registry-host";
 
 /**
  * The set of registry HOSTS (lowercased) whose packages may be imported
@@ -59,8 +60,8 @@ export function trustedActivationHosts(): string[] {
   } catch {
     return [];
   }
-  const host = registryHostOf(publicRegistryUrl);
-  return host ? [host] : [];
+  const host = registryHostOfAddress(publicRegistryUrl);
+  return host === null ? [] : [host];
 }
 
 /**

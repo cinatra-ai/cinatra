@@ -40,6 +40,7 @@ import { isAppDevelopmentMode } from "./runtime-mode";
 import {
   DEPLOYMENT_REGISTRY_CONFIG_FIXTURE,
 } from "./__fixtures__/deployment-registry-config.fixture";
+import { registryHostOfAddress } from "@/lib/registry-host";
 
 // ---------------------------------------------------------------------------
 // Locked shape. Do NOT alter field names or types without updating the fixture
@@ -153,14 +154,9 @@ function isFixtureExplicitlyAllowed(env: EnvLike): boolean {
   return env[ALLOW_FIXTURE_ENV] === "true";
 }
 
-/** Validate a registry URL is an absolute http(s) URL with a host. */
+/** Validate a registry URL is an absolute http(s) URL that names a registry host. */
 function isValidRegistryUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return (url.protocol === "https:" || url.protocol === "http:") && url.host.length > 0;
-  } catch {
-    return false;
-  }
+  return registryHostOfAddress(value) !== null;
 }
 
 /**

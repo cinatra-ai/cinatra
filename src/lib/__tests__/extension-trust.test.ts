@@ -116,6 +116,37 @@ describe("classifyExtensionTrust — vendor-agnostic, fail-closed", () => {
     },
   );
 
+  // The allowlist counts only entries that name a registry host.
+  it.each<[string, string[]]>([
+    ["a lone dot", ["."]],
+    ["a lone dot and a port", [".:4873"]],
+    ["two dots", [".."]],
+    ["an empty entry", [""]],
+    ["whitespace", [" "]],
+    ["an empty label", ["registry..example"]],
+    ["several unusable entries", ["", ".", ".."]],
+  ])("an allowlist that names no registry host counts as empty: %s", (_name, trustedActivationHosts) => {
+    const other = classifyExtensionTrust(
+      base({ registryUrl: "https://packages.acme.example", signatureVerified: true, trustedActivationHosts }),
+    );
+    expect(other.tier).toBe("untrusted");
+    expect(other.reason).toMatch(/none configured/);
+    // An address with the same unusable host does not match the entry either.
+    for (const signatureVerified of [true, undefined]) {
+      const same = classifyExtensionTrust(
+        base({ registryUrl: `https://${trustedActivationHosts[0]}/`, signatureVerified, trustedActivationHosts }),
+      );
+      expect(same.tier).toBe("untrusted");
+    }
+  });
+
+  it("an unusable allowlist entry does not hide a usable one", () => {
+    const v = classifyExtensionTrust(
+      base({ registryUrl: "https://packages.acme.example", signatureVerified: true, trustedActivationHosts: [".", ...HOSTS] }),
+    );
+    expect(v.tier).toBe("trusted-signed");
+  });
+
   it("the marketplace host with a trailing dot is not the allowlisted spelling: unsigned stays refused", () => {
     const v = classifyExtensionTrust(base({ registryUrl: "https://registry.cinatra.ai./" }));
     expect(v.trusted).toBe(false);

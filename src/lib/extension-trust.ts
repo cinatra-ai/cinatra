@@ -58,6 +58,8 @@
 // `extension-trust-config.ts` and passed in, so the classifier stays unit-testable
 // over explicit inputs.
 
+import { isRegistryHost, registryHostOfAddress } from "@/lib/registry-host";
+
 /** In-process import trust tiers. `trusted-signed` is the vendor-agnostic root;
  *  `trusted-bootstrap` is the transition-window tier (import-only, no privileged
  *  capability). */
@@ -131,32 +133,6 @@ export type TrustVerdict = {
   reason: string;
 };
 
-function registryHostOf(registryUrl: string | null | undefined): string | null {
-  if (!registryUrl) return null;
-  try {
-    return new URL(registryUrl).host.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Whether an address names a registry a package can be served from: http or
- * https, with a host that has no empty label. `file:///packages` and `npm:name`
- * parse but have no host, and `https://.` names none. One trailing dot (the
- * fully qualified spelling) is a real host.
- */
-function namesRegistryHost(registryUrl: string | null | undefined): boolean {
-  if (!registryUrl) return false;
-  try {
-    const { protocol, hostname } = new URL(registryUrl);
-    if (protocol !== "https:" && protocol !== "http:") return false;
-    return hostname.replace(/\.$/, "").split(".").every((label) => label !== "");
-  } catch {
-    return false;
-  }
-}
-
 const untrusted = (reason: string): TrustVerdict => ({ tier: "untrusted", trusted: false, reason });
 
 /**
@@ -182,12 +158,14 @@ const untrusted = (reason: string): TrustVerdict => ({ tier: "untrusted", truste
  *   else                                             → untrusted ('signature required')
  */
 export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
-  const allow = (input.trustedActivationHosts ?? []).map((h) => h.toLowerCase());
+  // Only entries that name a registry host count (cinatra#5565): the classifier
+  // does not rely on its callers for that. `[""]` and `["."]` are an empty list.
+  const allow = (input.trustedActivationHosts ?? []).filter(isRegistryHost).map((h) => h.toLowerCase());
 
   if (input.persistedTrustDecision === false) {
     return untrusted("trust explicitly revoked by host decision");
   }
-  if (!input.integrityVerified) {
+  if (input.integrityVerified !== true) {
     return untrusted("tarball integrity not verified");
   }
   // A persisted host trust decision is a REQUIRED factor and short-circuits
@@ -202,7 +180,8 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
   // act itself (an admin with install rights chose these bytes and the road
   // re-verified their content digest). Both are activation origins; neither is a
   // shortcut past any OTHER factor below.
-  const host = registryHostOf(input.registryUrl);
+  // `host` is null unless the address names a registry host, by the same rule.
+  const host = registryHostOfAddress(input.registryUrl);
   const operatorSupplied = input.operatorSuppliedOrigin === true;
   const local = input.instanceLocalRegistry ?? null;
   const instanceLocal =
@@ -219,8 +198,7 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
   // origin for a package from any other KNOWN registry, on a host that names a
   // trusted activation host. An address that names no registry host and an empty
   // allowlist stay refused.
-  const signedByTrustedKey =
-    input.signatureVerified === true && namesRegistryHost(input.registryUrl) && allow.length > 0;
+  const signedByTrustedKey = input.signatureVerified === true && host !== null && allow.length > 0;
   if (!operatorSupplied && !instanceLocal && !signedByTrustedKey && !onActivationHost) {
     return untrusted(
       `registry ${host ?? "(unknown)"} is not a trusted activation host (${allow.join(", ") || "none configured"})`,
@@ -267,7 +245,7 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
         "the instance's own local registry, its own scope, bytes this instance published (integrity + persisted decision; unsigned — no privileged capability)",
     };
   }
-  if (input.allowMarketplaceBootstrapTrust) {
+  if (input.allowMarketplaceBootstrapTrust === true) {
     return {
       tier: "trusted-bootstrap",
       trusted: true,

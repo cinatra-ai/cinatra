@@ -183,6 +183,15 @@ describe("loadDeploymentRegistryConfig — incoherent env config never falls bac
     );
   });
 
+  it.each(["https://.", "https://..", "https://.:4873", "https://registry..example"])(
+    "a publicRegistryUrl that names no registry host throws Incoherent: %s",
+    (url) => {
+      setProd();
+      setFullPublicEnv(url);
+      expect(() => loadDeploymentRegistryConfig()).toThrow(DeploymentRegistryConfigIncoherentError);
+    },
+  );
+
   it("a partial private destination set throws Incoherent (all-or-none)", () => {
     setProd();
     setFullPublicEnv(LIVE_URL);

@@ -47,6 +47,24 @@ describe("trustedActivationHosts (guard — publicRegistryUrl ONLY)", () => {
     }
   });
 
+  // cinatra#5565: an address that names no registry host gives no activation host.
+  it.each(["https://.", "https://./npm/", "https://.:4873", "https://..", "https://registry..example", "file:///packages"])(
+    "fail-closed: a marketplace address that names no registry host → [], and a signed package from another registry is refused: %s",
+    (publicRegistryUrl) => {
+      mockLoad.mockReturnValue({ ...DEPLOYMENT_REGISTRY_CONFIG_FIXTURE, publicRegistryUrl });
+      expect(trustedActivationHosts()).toEqual([]);
+      const v = classifyExtensionTrust({
+        packageName: "@acme/widget",
+        registryUrl: "https://packages.acme.example",
+        integrityVerified: true,
+        persistedTrustDecision: true,
+        signatureVerified: true,
+        trustedActivationHosts: trustedActivationHosts(),
+      });
+      expect(v.tier).toBe("untrusted");
+    },
+  );
+
   it("fail-closed: an empty publicRegistryUrl → []", () => {
     mockLoad.mockReturnValue({ ...DEPLOYMENT_REGISTRY_CONFIG_FIXTURE, publicRegistryUrl: "" });
     expect(trustedActivationHosts()).toEqual([]);
