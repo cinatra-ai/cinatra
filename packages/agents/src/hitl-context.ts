@@ -37,13 +37,12 @@ import { GATE_DRAWING_HINT } from "@cinatra-ai/agent-ui-protocol";
 import {
   readAgentTemplateById,
   readLatestDurableHitlGateArtifact,
-  readRunPauseSteps,
   type AgentRunRecord,
   type AgentTemplateRecord,
 } from "./store";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import { isParkedOnProducedReview } from "./run-produced-review-hold";
-import { runInputsForGate } from "./gate-keys-not-from-run-inputs";
+import { GATE_OF_REVIEW_STEP, runInputsForGate } from "./gate-keys-not-from-run-inputs";
 
 export type HitlContext = {
   xRenderer: string;
@@ -215,22 +214,10 @@ export async function runWaitsForDecision(
   // A card raises no interrupt of its own: the newest one can be an answered question.
   const { readOpenDecisionForRun } = await import("./publish-decision-store");
   if ((await readOpenDecisionForRun(run.id)) !== null) return true;
-  return context !== null && (await pauseStepIsMarkedAsReview(run, context));
-}
-
-/** A step its agent marked as a review that is asked through the ordinary gate, since no
- *  review could be opened for its work. The gate carries the number of its step. */
-async function pauseStepIsMarkedAsReview(run: AgentRunRecord, context: HitlContext): Promise<boolean> {
-  const { stepNumber } = context.currentValues;
-  if (typeof stepNumber !== "number" || !context.reviewTaskId.startsWith("wayflow-")) return false;
-  const policy = ((await readRunPauseSteps(run.id, run.orgId)) ?? (await readAgentTemplateById(run.templateId)))
-    ?.approvalPolicy as { steps?: unknown } | null | undefined;
-  if (!Array.isArray(policy?.steps)) return false;
-  const step = policy.steps.find((s) => (s as { stepNumber?: unknown } | null)?.stepNumber === stepNumber) as
-    | { artifactReviewTargetsInput?: unknown; choice?: unknown }
-    | undefined;
-  const marker = step?.artifactReviewTargetsInput;
-  return typeof marker === "string" && marker !== "" && step?.choice === undefined;
+  // The ordinary gate of a step marked as a review, asked when no review could be opened.
+  // Read off the host's mark and never off `currentValues`: a run input fills those. A
+  // setup question's schema is the agent's own, so only a gate raised mid-run counts.
+  return context?.inputSchema[GATE_OF_REVIEW_STEP] === true && context.reviewTaskId.startsWith("wayflow-");
 }
 
 /**

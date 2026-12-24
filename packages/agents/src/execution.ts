@@ -617,6 +617,7 @@ import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIF
 import { serializeArtifactBindingDeclaration } from "./artifact-binding";
 import {
   GATE_KEYS_NOT_FROM_RUN_INPUTS,
+  GATE_OF_REVIEW_STEP,
   readStoredKeyList,
   readTemplateGateKeys,
   withoutGateKeysList,
@@ -3490,7 +3491,13 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       ? spreadSafe.presentation
       : gateInputValues.presentation;
     const stepDrawingHint = readDrawingHint(stepMessageHint);
-    const gateSchemaBase = withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT]);
+    // cinatra#6437: the mark of a review step is the host's alone too. This gate asks
+    // for the review of such a step when no review could be opened for its work.
+    const isGateOfReviewStep = !pauseChoice && !gateAsksForContext && !!wayflowArtifactReviewTargetsInput;
+    const gateSchemaBase = {
+      ...withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT, GATE_OF_REVIEW_STEP]),
+      ...(isGateOfReviewStep ? { [GATE_OF_REVIEW_STEP]: true } : {}),
+    };
     const enrichedValues: Record<string, unknown> = {
       ...withoutKeys(gateRunInputs, keysWithheldFromRunInputs),
       ...gateInputValues,

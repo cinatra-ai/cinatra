@@ -15,6 +15,7 @@ import { Client } from "pg";
 
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "../agent-builder-ids";
+import { GATE_OF_REVIEW_STEP } from "../gate-keys-not-from-run-inputs";
 import { setRunWaitNotifier } from "../run-wait-notifier";
 
 const TEST_SCHEMA = "cinatra_test_run_owners_told_6437";
@@ -178,28 +179,6 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
     frames.set(runId, { xRenderer: "a-form", schema: {}, values: {}, ...pause });
     await store.transitionRunStatus(runId, "running", "pending_approval", {}, { orgId: ORG, can: () => true });
   }
-  /** The steps of the flow the run was dispatched with. */
-  const bindSteps = (runId: string) =>
-    c.query(
-      `INSERT INTO "${TEST_SCHEMA}"."agent_run_outward_action_policies" (run_id, org_id, execution_attempt_id, policy)
-       VALUES ($1, $2, 'attempt', $3)`,
-      [
-        runId,
-        ORG,
-        JSON.stringify({
-          pauseSteps: {
-            version: 1,
-            approvalPolicy: {
-              steps: [
-                { stepNumber: 1, requiresApproval: true, artifactReviewTargetsInput: "drafts" },
-                { stepNumber: 2, requiresApproval: true, choice: { question: "Which one?" }, choiceGateNode: "pick" },
-                { stepNumber: 3, requiresApproval: true },
-              ],
-            },
-          },
-        }),
-      ],
-    );
   const CHOICE = { reviewTaskId: "wayflow-pick", values: { stepNumber: 2, rows: [{ id: "a", title: "A" }] } };
 
   it.each<[string, Record<string, unknown>]>([
@@ -214,11 +193,35 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
     ],
     ["a pick from a list", CHOICE],
     ["a typed answer", { reviewTaskId: "wayflow-text", values: { stepNumber: 3 } }],
-    ["something of a kind it does not know", { reviewTaskId: "a-new-kind", xRenderer: "a-new-screen", values: { stepNumber: 1 } }],
+    ["something of a kind it does not know", { reviewTaskId: "a-new-kind", xRenderer: "a-new-screen" }],
+    ["a setup field whose schema claims the mark", { reviewTaskId: "setup-question", fieldName: "idea", schema: { [GATE_OF_REVIEW_STEP]: true } }],
   ])("a run that asks for %s tells its starter alone", async (_what, pause) => {
     const runId = await seedRun(STARTER, [CO_1, CO_2], "running");
-    await bindSteps(runId);
     await pauseAt(runId, pause);
+    expect(await told(runId)).toEqual([STARTER]);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["what to work from", { slotMeta: { slotId: "s", resolutionMode: "ask" }, candidates: [], selectedRefs: [] }],
+    ["a typed answer", {}],
+  ])("a run that asks for %s tells its starter alone, whatever its inputs are named", async (_what, values) => {
+    const runId = await seedRun(STARTER, [CO_1, CO_2], "running");
+    // The step with this number is marked as a review; the pause was placed at no step.
+    await c.query(
+      `INSERT INTO "${TEST_SCHEMA}"."agent_run_outward_action_policies" (run_id, org_id, execution_attempt_id, policy)
+       VALUES ($1, $2, 'attempt', $3)`,
+      [runId, ORG, { pauseSteps: { version: 1, approvalPolicy: { steps: [{ stepNumber: 2, artifactReviewTargetsInput: "drafts" }] } } }],
+    );
+    const inputs = {
+      stepNumber: 2,
+      xRenderer: REVIEW.xRenderer,
+      reviewTaskId: REVIEW.reviewTaskId,
+      inputSchema: { [GATE_OF_REVIEW_STEP]: true },
+      [GATE_OF_REVIEW_STEP]: true,
+    };
+    await c.query(`UPDATE ${RUNS} SET input_params = $2 WHERE id = $1`, [runId, JSON.stringify(inputs)]);
+    // The host lays the run's inputs under the values of the pause it raises.
+    await pauseAt(runId, { reviewTaskId: "wayflow-ask", values: { ...inputs, ...values } });
     expect(await told(runId)).toEqual([STARTER]);
   });
 
@@ -238,8 +241,7 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
 
   it("the approval gate of a step marked as a review tells every owner", async () => {
     const runId = await seedRun(STARTER, [CO_1, CO_2], "running");
-    await bindSteps(runId);
-    await pauseAt(runId, { reviewTaskId: "wayflow-drafts", values: { stepNumber: 1 } });
+    await pauseAt(runId, { reviewTaskId: "wayflow-drafts", schema: { [GATE_OF_REVIEW_STEP]: true } });
     expect(await told(runId)).toEqual([CO_1, CO_2, STARTER].sort());
   });
 
@@ -259,7 +261,6 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
 
   it("a confirmation card tells every owner, also behind an answered choice", async () => {
     const runId = await seedRun(STARTER, [CO_1, CO_2], "running");
-    await bindSteps(runId);
     const { insertParkedDecision } = await import("../publish-decision-store");
     await insertParkedDecision({
       orgId: ORG,

@@ -38,6 +38,13 @@
 /** Schema key that lists the gate keys a run input must not fill. */
 export const GATE_KEYS_NOT_FROM_RUN_INPUTS = "x-gate-keys-not-from-run-inputs";
 
+/**
+ * Schema key, always `true`, on the ordinary gate of a step its agent marked as an
+ * artifact review (cinatra#6437). Only the host writes it: a schema source that holds
+ * it loses it. A gate's values cannot carry this, since a run input can fill them.
+ */
+export const GATE_OF_REVIEW_STEP = "x-gate-of-review-step";
+
 /** The string entries of a list, or none when the value is not a list. */
 export function readKeyList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
