@@ -149,7 +149,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
         },
         fetchTarball ? { fetchTarball } : {},
       );
-      return { storeDir: mat.storeDir, digest: mat.digest, integrity: mat.integrity, contentHash: mat.contentHash, reused: mat.reused };
+      return { storeDir: mat.storeDir, digest: mat.digest, integrity: mat.integrity, contentHash: mat.contentHash, reused: mat.reused, verifiedArchive: mat.verifiedArchive };
     },
     readRequestedPorts: (storeDir) => readRequestedHostPortsFromStore(storeDir),
     // HOST-COMPAT GATE basis: the materialized manifest's `cinatra.sdkAbiRange`

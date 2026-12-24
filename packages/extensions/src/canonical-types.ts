@@ -121,6 +121,16 @@ export type ExtensionSourceVerdaccio = {
    * alone). ADDITIVE JSONB field — no SQL migration.
    */
   activeDigest?: string;
+  /**
+   * The mark that `contentHash` was computed from the archive itself
+   * (cinatra#6790): the SRI of the archive whose extracted tree the store
+   * compared the package folder with. Written only by the registry install
+   * pipeline, from what the store returned. It counts only while it equals
+   * `integrity`. Absent (every row written before it existed) = `contentHash`
+   * says what lay on disk, not that it came from the archive, so the install is
+   * not first-party until it is installed again. ADDITIVE JSONB field.
+   */
+  verifiedArchive?: string;
 };
 
 /**

@@ -51,7 +51,6 @@ import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import type { InstallTrustAnchor } from "@/lib/extension-package-store";
 import type { ExtensionCodeOrigin } from "@/lib/extension-trust";
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
-import { isContainedRealpath } from "@/lib/fs-safety";
 
 /**
  * Targeted in-process activation for a SINGLE package, after its trusted anchor
@@ -178,8 +177,9 @@ export async function activateInstalledPackageInProcess(
 }
 
 /**
- * cinatra#6790: the origin the trusted anchor proves for bytes that verified
- * against it, or null. Never throws: what cannot be judged proves nothing.
+ * cinatra#6790: the origin the trusted anchor proves for the tree it names, or
+ * null. The caller checks that this tree is the one that was imported. Never
+ * throws: what cannot be judged proves nothing.
  */
 async function provenCodeOrigin(
   packageName: string,
@@ -195,25 +195,38 @@ async function provenCodeOrigin(
 }
 
 /**
- * The same for a store record a teardown imports: its bytes are verified against
- * the anchor first, and the caller asks before it imports them, so a digest the current anchor does not name (a superseded
- * one) proves nothing and is torn down as not first-party.
+ * Import a stored module for a teardown, with the origin its context states, or
+ * null (cinatra#6790). Its bytes are verified against the anchor BEFORE the
+ * import; when they do not verify, nothing is imported and the destroy hook does
+ * not run: importing executes the package's code, and Node would keep that module
+ * for a later activation of the same folder. A superseded version is one the
+ * anchor in force does not name, so it always ends here.
  */
-async function provenRecordOrigin(
+async function importVerifiedForTeardown(
   rec: PackageStoreRecord,
   anchor: InstallTrustAnchor | null,
-): Promise<ExtensionCodeOrigin | null> {
-  if (!anchor) return null;
-  try {
-    const { verifyMaterializedPackageIntegrity } = await import("@/lib/extension-package-store");
-    const verified = await verifyMaterializedPackageIntegrity(rec, {
+): Promise<{ mod: ExtensionModule; codeOrigin: ExtensionCodeOrigin | null } | null> {
+  const { verifyMaterializedPackageIntegrity, loadedTreeIs } = await import("@/lib/extension-package-store");
+  const verified =
+    anchor !== null &&
+    (await verifyMaterializedPackageIntegrity(rec, {
       trustedIntegrity: anchor.integrity,
       trustedContentHash: anchor.contentHash,
-    });
-    return verified ? await provenCodeOrigin(rec.packageName, anchor) : null;
-  } catch {
+    }));
+  if (!verified) {
+    console.info(
+      '[extension-runtime-activate] "%s": the stored version at %s does not verify against the install record in force; it is not imported and its destroy hook does not run',
+      rec.packageName,
+      rec.storeDir,
+    );
     return null;
   }
+  const mod = await importStoreModule(rec);
+  if (!mod) return null;
+  const codeOrigin = (await loadedTreeIs(rec.storeDir, anchor.contentHash))
+    ? await provenCodeOrigin(rec.packageName, anchor)
+    : null;
+  return { mod, codeOrigin };
 }
 
 /**
@@ -330,6 +343,10 @@ export async function verifyDigestImportsAndRegisters(
     // from the new digest's approved grant.
     try {
       const { createExtensionProbeHostContext } = await import("@/lib/extension-host-context");
+      // cinatra#6790: the origin is the caller's proof about the verified tree; it
+      // stands only when that tree is what this process has loaded.
+      const { loadedTreeIs } = await import("@/lib/extension-package-store");
+      const isProvenTree = await loadedTreeIs(rec.storeDir, trusted.contentHash);
       // Thread the new digest's manifest-declared env-override input through
       // (cinatra#982) — the probe must see the SAME settings/secrets behavior
       // the real activation would, so a register() that reads an env-backed
@@ -340,7 +357,7 @@ export async function verifyDigestImportsAndRegisters(
         packageName,
         trusted.approvedPorts as import("@cinatra-ai/sdk-extensions").HostPortName[],
         { envOverrides: rec.envOverrides },
-        { codeOrigin: trusted.codeOrigin ?? null },
+        { codeOrigin: isProvenTree ? (trusted.codeOrigin ?? null) : null },
       );
       await server.register(ctx);
     } catch (err) {
@@ -839,10 +856,9 @@ async function teardownPartialNewRegistration(
     const all = await discoverStoreRecordsV2(storeRoot, await makeRealFs());
     const rec = all.find((r) => r.packageName === packageName && r.storeDir === newStoreDir);
     if (rec) {
-      // Judged BEFORE the import: importing runs the package's own code.
-      const codeOrigin = await provenRecordOrigin(rec, anchor);
-      const mod = await importStoreModule(rec);
-      if (mod) {
+      const loaded = await importVerifiedForTeardown(rec, anchor);
+      if (loaded) {
+        const { mod, codeOrigin } = loaded;
         const { createExtensionHostContext } = await import("@/lib/extension-host-context");
         // cinatra#982: thread the manifest-declared env-override input through
         // so a destroy() hook reading settings/secrets sees the same
@@ -1562,6 +1578,10 @@ export async function runHostExtensionInstallAndActivate(
  * code and double-run its destroy hook). `opts.destroyModules === false`
  * skips module destroy entirely (the fresh-install path — nothing is live);
  * priorDigest absent/null with destroy enabled → legacy destroy-all fallback.
+ * Of those targets only one that verifies against the anchor in force is
+ * imported at all (cinatra#6790, `importVerifiedForTeardown`): a version an
+ * update replaced is not, so its destroy hook does not run. The host's own
+ * registrations are torn down either way.
  *
  * All steps best-effort — a teardown/destroy/rename failure is logged, never
  * thrown (in-memory + filesystem cleanup must not abort a committed install).
@@ -1580,7 +1600,7 @@ async function teardownSupersededDigests(
     priorDigest?: string | null;
     /** false → skip module destroy entirely (fresh-install path). Default true. */
     destroyModules?: boolean;
-    /** The trusted anchor in force: proves the origin of a digest it names (cinatra#6790). */
+    /** The trusted anchor in force: only a version it names is imported for its destroy hook (cinatra#6790). */
     anchor?: InstallTrustAnchor | null;
   } = {},
 ): Promise<void> {
@@ -1614,10 +1634,9 @@ async function teardownSupersededDigests(
         : superseded;
   for (const rec of destroyTargets) {
     try {
-      // Judged BEFORE the import: importing runs the package's own code.
-      const codeOrigin = await provenRecordOrigin(rec, opts.anchor ?? null);
-      const mod = await importStoreModule(rec);
-      if (mod) {
+      const loaded = await importVerifiedForTeardown(rec, opts.anchor ?? null);
+      if (loaded) {
+        const { mod, codeOrigin } = loaded;
         const { createExtensionHostContext } = await import("@/lib/extension-host-context");
         // Build the destroy ctx with the package's APPROVED ports (NOT
         // an empty grant set), so a destroy hook that releases a resource through
@@ -1794,12 +1813,9 @@ async function importStoreModule(rec: PackageStoreRecord): Promise<ExtensionModu
   if (!abs) return null;
   if (classifyServerEntryArtifact(abs) !== "importable") return null;
   try {
-    const { pathToFileURL } = await import("node:url");
-    const { realpath } = await import("node:fs/promises");
-    const [realAbs, realStore] = await Promise.all([realpath(abs), realpath(rec.storeDir)]);
-    if (!isContainedRealpath(realAbs, realStore)) return null;
-    const imported = await import(/* webpackIgnore: true */ /* @vite-ignore */ pathToFileURL(realAbs).href);
-    return normalizeServerModule(rec.packageName, imported);
+    // The loader's own import seam: realpath-bound, and it notes the tree it loads.
+    const { importFileFromPackageDirRealpathBound } = await import("@/lib/runtime-package-loader");
+    return normalizeServerModule(rec.packageName, await importFileFromPackageDirRealpathBound(abs, rec.storeDir));
   } catch {
     return null;
   }

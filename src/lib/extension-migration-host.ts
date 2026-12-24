@@ -334,6 +334,8 @@ export async function applyExtensionMigrationsFromStore(
   if (!preflight) return { applied: [] };
 
   const run = deps.run ?? runExtensionMigrationsUnderRole;
+  // cinatra#6790: the migration files are the package's own modules, imported by the runner.
+  await (await import("@/lib/extension-package-store")).noteTreeBeforeImport(input.storeDir);
   const result = await run({
     connectionString,
     schemaName,

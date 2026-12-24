@@ -80,8 +80,10 @@ in-process code can reach.
   admin's own choice to upload, are what make that acceptable.
 - Reserved host capabilities that carry raw tenant credentials stay limited to
   first-party packages. A package is first-party when its name is on the
-  committed list and its bytes are proven to come from Cinatra: compiled into
-  the image, or admitted from the marketplace registry itself (its whole
-  address, not only its host), which reserves the names
-  (`src/lib/extension-first-party.ts`). Without a proof a package is not
-  first-party, whatever its name. That is a port rule, not isolation.
+  committed list and its bytes are proven to come from Cinatra
+  (`src/lib/extension-first-party.ts`). There are two proofs. The code is
+  compiled into the image. Or the install came from the marketplace registry
+  itself (its whole address, not only its host), which reserves the names, its
+  record carries the store's mark that the content hash is the archive's own,
+  and that hash is taken again right before the import. Without a proof a
+  package is not first-party, whatever its name. That is a port rule, not isolation.

@@ -42,6 +42,8 @@ import { consumesDeclarationOfStoreRecord } from "@/lib/extension-declared-consu
 // so the serving registry stays off the locked routes' static graphs.
 import type { VersionKeyedRegistrationSink } from "@/lib/extension-version-keyed-serving";
 import {
+  loadedTreeIs,
+  noteTreeBeforeImport,
   verifyMaterializedPackageIntegrity,
   type InstallTrustAnchor,
 } from "@/lib/extension-package-store";
@@ -188,6 +190,7 @@ export async function importFileFromPackageDirRealpathBound(
       `[runtime-package-loader] ${absPath} resolves outside its package dir — refusing import`,
     );
   }
+  await noteTreeBeforeImport(realStore); // cinatra#6790: what this process loads from the folder
   return import(/* webpackIgnore: true */ /* @vite-ignore */ pathToFileURL(realAbs).href);
 }
 
@@ -229,6 +232,7 @@ export function classifyInstallAnchor(
     ...(anchor.operatorSuppliedOrigin ? { operatorSuppliedOrigin: true } : {}),
     trustedActivationHosts: trustedActivationHosts(),
     marketplaceRegistryUrl: marketplaceRegistryUrl(),
+    contentFromArchive: anchor.verifiedArchive === anchor.integrity,
     allowMarketplaceBootstrapTrust: allowMarketplaceBootstrapTrust(),
   });
 }
@@ -655,7 +659,14 @@ export async function loadRuntimePackageExtensions(
       // THROUGH THE SANCTIONED SEAM (it re-checks containment on the realpaths —
       // the check above stays, so the serverEntry-shaped refusal message is the
       // one a mis-linked entry still gets).
-      return importFileFromPackageDirRealpathBound(realAbs, realStore);
+      const imported = await importFileFromPackageDirRealpathBound(realAbs, realStore);
+      // cinatra#6790: the proof is about the module that now runs. Node may have
+      // answered with one it loaded before, so the origin stands only when all this
+      // process imported from the folder is the tree the anchor names.
+      const key = identityKey(rec.packageName, rec.version);
+      const proven = anchorByIdentity.get(key)?.contentHash;
+      if (!proven || !(await loadedTreeIs(realStore, proven))) originByIdentity.set(key, null);
+      return imported;
     },
     // `record.envOverrides` is the RAW `cinatra.envOverrides` pass-through
     // (cinatra#982); `resolution` is deliberately omitted for a materialized

@@ -144,6 +144,8 @@ export function makeCanonicalRowInstallDeps(opts: {
           version: p.version,
           integrity: p.integrity,
           contentHash: p.contentHash,
+          // cinatra#6790: the mark of the store's own comparison, never set here.
+          ...(p.verifiedArchive ? { verifiedArchive: p.verifiedArchive } : {}),
           ...(p.attestedSha256 ? { attestedSha256: p.attestedSha256 } : {}),
           ...(p.signature ? { signature: p.signature } : {}),
           ...(p.closureHash ? { closureHash: p.closureHash } : {}),
@@ -190,6 +192,7 @@ export function makeCanonicalRowInstallDeps(opts: {
         version: string;
         integrity: string;
         contentHash?: string;
+        verifiedArchive?: string;
         attestedSha256?: string;
         signature?: string;
         closureHash?: string;
@@ -200,6 +203,7 @@ export function makeCanonicalRowInstallDeps(opts: {
         version: v.version,
         integrity: v.integrity,
         ...(v.contentHash ? { contentHash: v.contentHash } : {}),
+        ...(v.verifiedArchive ? { verifiedArchive: v.verifiedArchive } : {}),
         ...(v.attestedSha256 ? { attestedSha256: v.attestedSha256 } : {}),
         ...(v.signature ? { signature: v.signature } : {}),
         ...(v.closureHash ? { closureHash: v.closureHash } : {}),

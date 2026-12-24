@@ -159,7 +159,7 @@ type AcquiredPackage = {
    */
   operatorSuppliedOrigin?: boolean;
   /** The materialized store payload. */
-  mat: { storeDir: string; digest: string; integrity: string; contentHash: string; reused?: boolean };
+  mat: { storeDir: string; digest: string; integrity: string; contentHash: string; verifiedArchive?: string; reused?: boolean };
   /** Road-specific provenance writer (see ProvenanceWrite). */
   writeProvenance: (input: ProvenanceWrite) => Promise<void>;
   /**
@@ -732,7 +732,7 @@ async function runInstallPipelineCore(
     // The supplied road's own activation standing (absent on the registry road,
     // where the deployment's host allowlist is the only origin answer).
     ...(operatorSuppliedOrigin ? { operatorSuppliedOrigin: true } : {}),
-    trustedActivationHosts: (deps.trustedActivationHosts ?? trustedActivationHosts)(), marketplaceRegistryUrl: marketplaceRegistryUrl(),
+    trustedActivationHosts: (deps.trustedActivationHosts ?? trustedActivationHosts)(), marketplaceRegistryUrl: marketplaceRegistryUrl(), contentFromArchive: mat.verifiedArchive === mat.integrity,
     instanceLocalRegistry: await (deps.instanceLocalRegistry ?? instanceLocalRegistry)({ packageName: input.packageName, version: resolvedVersion, integrity, registryUrl }), // cinatra#6316, #6400
     allowMarketplaceBootstrapTrust: (
       deps.allowMarketplaceBootstrapTrust ?? allowMarketplaceBootstrapTrust
@@ -1073,7 +1073,7 @@ async function runInstallPipelineCore(
       version: resolvedVersion,
       registryUrl,
       integrity: mat.integrity,
-      contentHash: mat.contentHash,
+      contentHash: mat.contentHash, verifiedArchive: mat.verifiedArchive,
       ...(sha256 ? { attestedSha256: sha256 } : {}),
       ...(signature ? { signature } : {}),
       ...(closureHash ? { closureHash } : {}),
@@ -1268,7 +1268,7 @@ async function runInstallPipelineCore(
             version: priorSource.version,
             registryUrl: priorSource.registryUrl,
             integrity: priorSource.integrity,
-            contentHash: priorSource.contentHash ?? "",
+            contentHash: priorSource.contentHash ?? "", verifiedArchive: priorSource.verifiedArchive,
             ...(priorSource.attestedSha256 ? { attestedSha256: priorSource.attestedSha256 } : {}),
             ...(priorSource.signature ? { signature: priorSource.signature } : {}),
             // cinatra#181: the prior install's closureHash MUST ride every restore —
@@ -1389,7 +1389,7 @@ async function runInstallPipelineCore(
             version: priorSource.version,
             registryUrl: priorSource.registryUrl,
             integrity: priorSource.integrity,
-            contentHash: priorSource.contentHash ?? "",
+            contentHash: priorSource.contentHash ?? "", verifiedArchive: priorSource.verifiedArchive,
             ...(priorSource.attestedSha256 ? { attestedSha256: priorSource.attestedSha256 } : {}),
             ...(priorSource.signature ? { signature: priorSource.signature } : {}),
             ...(priorSource.closureHash ? { closureHash: priorSource.closureHash } : {}),

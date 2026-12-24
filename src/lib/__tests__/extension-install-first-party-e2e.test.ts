@@ -41,7 +41,7 @@ const PKG = "@cinatra-ai/nango-connector";
 const REGISTRY = "https://registry.cinatra.ai"; // a trusted activation host (publicRegistryUrl)
 
 type InstallState = {
-  source?: { type: string; registryUrl: string; integrity: string; contentHash: string };
+  source?: { type: string; registryUrl: string; integrity: string; contentHash: string; verifiedArchive?: string };
   grant?: { status: string; approvedPorts: string[]; orgId: string | null };
   journalPhase?: string;
   /** #180: the dependency edges the pipeline persisted at the finalize seam. */
@@ -122,7 +122,7 @@ function makePipelineDeps(state: InstallState): InstallPipelineDeps {
         },
         { fetchTarball: async () => ({ bytes: tarballBytes, integrity }), now: () => "2026-06-12T00:00:00.000Z" },
       );
-      return { storeDir: m.storeDir, digest: m.digest, integrity: m.integrity, contentHash: m.contentHash };
+      return { storeDir: m.storeDir, digest: m.digest, integrity: m.integrity, contentHash: m.contentHash, verifiedArchive: m.verifiedArchive };
     },
     readRequestedPorts: async (storeDir) => {
       const raw = await readFile(path.join(storeDir, "package.json"), "utf8");
@@ -130,7 +130,7 @@ function makePipelineDeps(state: InstallState): InstallPipelineDeps {
       return Array.isArray(ports) ? (ports as string[]) : [];
     },
     recordProvenance: async (p) => {
-      state.source = { type: "verdaccio", registryUrl: p.registryUrl, integrity: p.integrity, contentHash: p.contentHash };
+      state.source = { type: "verdaccio", registryUrl: p.registryUrl, integrity: p.integrity, contentHash: p.contentHash, verifiedArchive: p.verifiedArchive };
     },
     recordRequestedGrant: async (g) => {
       state.grant = { status: "pending", approvedPorts: [], orgId: g.orgId };

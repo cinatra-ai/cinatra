@@ -648,14 +648,10 @@ describe("hot-activate idempotent re-activation + UPDATE (end-to-end, no registr
     expect(objectTypeRegistry.getTypesForPackage(PKG)).toEqual([TYPE_ID]);
   });
 
-  it("Finding 5: the OLD module's destroy(ctx) runs with the package's APPROVED ports (not an empty grant set)", async () => {
-    // The bug: teardownAndGcSupersededDigests built the destroy ctx with `[]`
-    // grants, so an old module whose destroy releases a resource through an
-    // APPROVED host port hit a NOT-GRANTED fail-loud Proxy and its release
-    // silently failed (destroy → "destroy-threw"). The fix threads the package's
-    // approved ports (from the resolved anchor) into the destroy ctx. This fixture's
-    // destroy probes `ctx.settings.get` (approved here) and records whether it was
-    // GRANTED vs NOT-GRANTED across the file:// boundary.
+  it("an update does not import the version it replaces, so its destroy hook does not run (cinatra#6790)", async () => {
+    // Importing a stored version runs its code, and Node keeps the module for a
+    // later activation of the same folder. The record in force names the new
+    // version only, so the files of the old one are vouched for by nothing.
     const storeRoot = path.join(workDir, "store-destroy-grant");
     const SETTINGS_FIXTURE = (marker: string) => `
 globalThis.__hotFixtureEvents ??= [];
@@ -699,8 +695,7 @@ export function destroy(ctx) {
       );
     }
 
-    // An anchor that APPROVES the `settings` port (so the old module's destroy
-    // should see it granted once the fix threads approved ports into the ctx).
+    // An anchor that APPROVES the `settings` port.
     function settingsAnchorFor(mat: MaterializedPackage) {
       return async (pkg: string) =>
         pkg === PKG
@@ -723,8 +718,8 @@ export function destroy(ctx) {
 
     // NEW digest, anchor still approves `settings`. Run the hot-update through
     // the DURABLE-ROLLBACK activator (cinatra#796: the production update path —
-    // the fresh-install path no longer destroys retained prior modules), with
-    // `priorDigest` naming the previously-active digest so destroy targets it.
+    // the fresh-install path never destroys retained prior modules), with
+    // `priorDigest` naming the previously-active digest.
     const newMat = await materializeSettingsFixture("v2", "new-bytes");
     currentAnchorResolver = settingsAnchorFor(newMat) as never;
     globalThis.__hotFixtureEvents = [];
@@ -736,10 +731,10 @@ export function destroy(ctx) {
       { storeRoot, priorDigest: oldMat.digest },
     );
 
-    // The OLD module's destroy(ctx) saw `settings` GRANTED — NOT the old empty-grant
-    // bug (which would have recorded settings-NOT-GRANTED).
-    expect(globalThis.__hotFixtureEvents).toContain("destroy:settings-GRANTED:v1");
-    expect(globalThis.__hotFixtureEvents).not.toContain("destroy:settings-NOT-GRANTED:v1");
+    // The record in force names the NEW version, so nothing vouches for the old
+    // files any more: they are not imported. The new version runs.
+    expect(globalThis.__hotFixtureEvents.filter((event) => event.startsWith("destroy:"))).toEqual([]);
+    expect(globalThis.__hotFixtureEvents).toContain("register:v2");
   });
 
   it("Finding 5: a BAD new digest (anchor refuses it) leaves the OLD digest + its registrations + its store dir fully intact", async () => {
@@ -1237,8 +1232,8 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
     // No quarantine subtree lingers under the package dir.
     const lingering = await findQuarantineDirs(storeRoot);
     expect(lingering, "no quarantine dir left after a successful retire").toEqual([]);
-    // The OLD (previously-active) module's destroy(ctx) fired — targeted via priorDigest.
-    expect(globalThis.__hotFixtureEvents).toContain("destroy:v1");
+    // The OLD version is not imported for its destroy hook (cinatra#6790).
+    expect(globalThis.__hotFixtureEvents).not.toContain("destroy:v1");
 
     // The NEW digest is the sole live registration (marker v2).
     const provider = resolveCapabilityProviders("hot-cap").find((p) => p.packageName === PKG);

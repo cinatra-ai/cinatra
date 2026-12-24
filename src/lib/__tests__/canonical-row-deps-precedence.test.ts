@@ -99,6 +99,17 @@ describe("the canonical-row writers resolve through source precedence", () => {
     expect(sourceSwitchExtension.mock.calls[0]![0]).toBe(MARKETPLACE_ROW_ID);
   });
 
+  it("writes the mark of the verified archive when given one, and reads it back for a rollback (cinatra#6790)", async () => {
+    rows = [marketplaceOverride()];
+    await deps().recordProvenance({ ...provenanceInput, verifiedArchive: "sha512-abc" });
+    await deps().recordProvenance(provenanceInput);
+    const [marked, unmarked] = sourceSwitchExtension.mock.calls.map((call) => call[1] as Record<string, unknown>);
+    expect(marked!.verifiedArchive).toBe("sha512-abc");
+    expect(unmarked).not.toHaveProperty("verifiedArchive");
+    rows = [marketplaceOverride({ source: marked })];
+    expect(await deps().readCurrentSource!(PKG, null)).toMatchObject({ verifiedArchive: "sha512-abc" });
+  });
+
   it("is order independent", async () => {
     rows = [marketplaceOverride(), bundledAnchor()];
     await deps().recordProvenance(provenanceInput);

@@ -128,6 +128,12 @@ export type MaterializedPackage = {
   contentHash: string;
   /** True when an already-materialized, integrity-valid dir was reused. */
   reused: boolean;
+  /**
+   * The SRI of the archive `contentHash` was computed from (cinatra#6790). Only
+   * `materializePackageToStore` states it, for bytes it checked against this SRI
+   * and a folder that holds exactly their extracted tree.
+   */
+  verifiedArchive?: string;
 };
 
 /**
@@ -150,6 +156,8 @@ export type InstallTrustAnchor = {
   integrity: string;
   /** Authoritative content hash of the materialized dir (recorded at install). */
   contentHash: string;
+  /** The recorded `verifiedArchive` mark: which archive `contentHash` was computed from (cinatra#6790). */
+  verifiedArchive?: string | null;
   /** Registry the package was resolved from (drives the trust classifier). */
   registryUrl: string | null;
   /** A persisted host trust decision; undefined = not yet decided. */
@@ -298,6 +306,8 @@ export async function materializePackageToStore(
   }
 
   const digest = tarballDigestSegment(bytes);
+  // cinatra#6790: the mark names the SRI the install records, checked over these bytes.
+  const verified = sriMatches(bytes, integrity) ? { verifiedArchive: integrity } : {};
 
   // 3. extract into a temp dir (strip the npm `package/` prefix). No scripts.
   // cinatra#158 EXDEV FIX: stage on the SAME FILESYSTEM as the target, NOT under
@@ -546,6 +556,7 @@ export async function materializePackageToStore(
             integrity,
             contentHash,
             reused: true,
+            ...verified,
           };
         }
       }
@@ -588,6 +599,7 @@ export async function materializePackageToStore(
       integrity,
       contentHash,
       reused: false,
+      ...verified,
     };
   } finally {
     await rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined);
@@ -647,6 +659,51 @@ export async function verifyMaterializedPackageIntegrity(
     if (contentHashOfEntries(entries) !== expectedContentHash) return false;
 
     return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// WHAT THIS PROCESS HAS LOADED (cinatra#6790)
+//
+// Node keeps a module for its file path for as long as the process lives. A
+// folder that is repaired after it was imported therefore still yields the old
+// code, and a check of the repaired files says nothing about it. So the hash of a
+// store folder is taken right before every import from it, and an activation is
+// first-party only when that hash is the one its install record proves. On
+// `globalThis`, because the server bundles hold separate copies of this module
+// while Node's module cache is one per process.
+// ---------------------------------------------------------------------------
+const LOADED_TREES = Symbol.for("cinatra.extensionStore.loadedTrees");
+
+/** Real folder → the one content hash it had at every import, or null (none, or more than one). */
+function loadedTrees(): Map<string, string | null> {
+  const holder = globalThis as { [LOADED_TREES]?: Map<string, string | null> };
+  return (holder[LOADED_TREES] ??= new Map());
+}
+
+/** Take the content hash of a package folder. Called right before code in it is imported. */
+export async function noteTreeBeforeImport(packageDir: string): Promise<void> {
+  const dir = await realpath(packageDir);
+  let hash: string | null = null;
+  try {
+    // A folder without the store's sidecar (a source tree) is no store folder: no hash, no proof.
+    if (await pathExists(path.join(dir, STORE_SIDECAR_FILENAME))) {
+      hash = contentHashOfEntries(await collectFileEntries(dir, [STORE_SIDECAR_FILENAME]));
+    }
+  } catch {
+    hash = null;
+  }
+  const trees = loadedTrees();
+  trees.set(dir, !trees.has(dir) || trees.get(dir) === hash ? hash : null);
+}
+
+/** Whether everything this process imported from the folder came from exactly this tree. */
+export async function loadedTreeIs(packageDir: string, contentHash: string): Promise<boolean> {
+  try {
+    const hash = loadedTrees().get(await realpath(packageDir));
+    return typeof hash === "string" && hash === contentHash;
   } catch {
     return false;
   }

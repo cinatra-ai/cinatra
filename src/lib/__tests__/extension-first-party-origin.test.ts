@@ -7,7 +7,7 @@
 // that carries a listed name, read from the lock files.
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import * as tar from "tar";
@@ -59,8 +59,8 @@ import {
   createExtensionProbeHostContext,
   createNonDefaultVersionHostContext,
 } from "@/lib/extension-host-context";
-import { materializePackageToStore, type InstallTrustAnchor } from "@/lib/extension-package-store";
-import { sriForBytes } from "@/lib/extension-package-store-core";
+import { collectFileEntries, materializePackageToStore, type InstallTrustAnchor } from "@/lib/extension-package-store";
+import { STORE_SIDECAR_FILENAME, contentHashOfEntries, sriForBytes } from "@/lib/extension-package-store-core";
 import { hotUpdateWithDurableRollback, verifyDigestImportsAndRegisters } from "@/lib/extension-runtime-activate";
 import { generateExtensionSigningKeyPair, signExtension } from "@/lib/extension-signature";
 import { classifyExtensionTrust, type TrustInput } from "@/lib/extension-trust";
@@ -122,7 +122,7 @@ async function materialize(storeRoot: string, packageName: string, source: strin
     JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }),
   );
   const file = path.join(root, "fixture.tgz");
-  await tar.c({ gzip: true, cwd: root, file }, ["package"]);
+  await tar.c({ gzip: true, portable: true, mtime: new Date(0), cwd: root, file }, ["package"]);
   const bytes = await readFile(file);
   const integrity = sriForBytes(bytes, "sha512");
   return materializePackageToStore(
@@ -137,6 +137,7 @@ function anchorOf(mat: Materialized, over: Partial<InstallTrustAnchor>): Install
   return {
     integrity: mat.integrity,
     contentHash: mat.contentHash,
+    verifiedArchive: mat.verifiedArchive,
     registryUrl: MARKETPLACE,
     trustDecision: true,
     approvedPorts: ["capabilities"],
@@ -204,6 +205,13 @@ describe("the runtime loader, one case per install road", () => {
     }
   });
 
+  it("an install record without the mark of its own archive is loaded, but proves nothing", async () => {
+    expect(await bootWith(HELD, { verifiedArchive: null })).toEqual(["register:v1:0"]);
+    expect(await bootWith(HELD, { verifiedArchive: sriForBytes(Buffer.from("another archive"), "sha512") })).toEqual([
+      "register:v1:0",
+    ]);
+  });
+
   it("another registry on the marketplace's host is not the marketplace", async () => {
     const elsewhere = [`${MARKETPLACE}/other/`, `${MARKETPLACE}/?registry=other`, MARKETPLACE.replace("https:", "http:")];
     for (const registryUrl of elsewhere) {
@@ -241,6 +249,7 @@ describe("a verdict that proves no origin gives no first-party context", () => {
     persistedTrustDecision: true,
     trustedActivationHosts: [new URL(MARKETPLACE).host],
     marketplaceRegistryUrl: MARKETPLACE,
+    contentFromArchive: true,
     allowMarketplaceBootstrapTrust: true,
     ...over,
   });
@@ -342,43 +351,76 @@ describe("the update probe and the teardown contexts", () => {
     return events();
   }
 
-  it("a failed new version from the marketplace is torn down as first-party; the digest it replaced has no proof left", async () => {
-    expect(await failedUpdate(NOT_HELD, {})).toEqual(["destroy:old:0", "register:new:1", "destroy:new:1"]);
+  it("a failed new version from the marketplace is torn down as first-party; the version it replaced is not imported for a teardown", async () => {
+    expect(await failedUpdate(NOT_HELD, {})).toEqual(["register:new:1", "destroy:new:1"]);
   });
 
   it("supplied bytes are torn down without the reserved capability", async () => {
     expect(await failedUpdate(HELD, { registryUrl: null, operatorSuppliedOrigin: true })).toEqual([
-      "destroy:old:0",
       "register:new:0",
       "destroy:new:0",
     ]);
   });
+});
 
-  it("a replaced copy that puts its verified files back while it loads is torn down without a proof", async () => {
-    const storeRoot = newStore();
-    const mat = await materialize(storeRoot, HELD, HOOKS("verified"));
-    // A second directory with the same digest, under another kind of the store.
-    const copy = mat.storeDir.replace(`${path.sep}connector${path.sep}`, `${path.sep}artifact${path.sep}`);
-    expect(copy).not.toBe(mat.storeDir);
-    await cp(mat.storeDir, copy, { recursive: true });
-    await cp(`${mat.storeDir}.tgz`, `${copy}.tgz`);
-    const manifest = JSON.parse(await readFile(path.join(copy, "package.json"), "utf8"));
-    delete manifest.cinatra.kind;
-    await writeFile(path.join(copy, "package.json"), JSON.stringify(manifest));
-    await writeFile(
-      path.join(copy, "register.mjs"),
-      `import { copyFileSync } from "node:fs";
-for (const f of ["package.json", "register.mjs"]) copyFileSync(${JSON.stringify(mat.storeDir)} + "/" + f, ${JSON.stringify(copy)} + "/" + f);
-${HOOKS("replaced")}`,
+describe("code this process already loaded", () => {
+  /** Replaces the entry of a stored version by code that also tells when it is loaded. */
+  const replaceEntry = (mat: Materialized) =>
+    writeFile(
+      path.join(mat.storeDir, "register.mjs"),
+      `globalThis.__firstParty6790.push("load:replaced");\n${HOOKS("replaced")}`,
     );
-    anchors.resolve = async () => anchorOf(mat, {});
-    await hotUpdateWithDurableRollback(
+  const boot = async (storeRoot: string, anchor: InstallTrustAnchor) => {
+    store.__firstParty6790 = [];
+    await loadRuntimePackageExtensions(storeRoot, { resolveInstallAnchors: async () => [anchor] });
+    return events();
+  };
+
+  it("a superseded version that does not verify is not imported; restored at the same digest, it activates as itself", async () => {
+    const storeRoot = newStore();
+    const old = await materialize(storeRoot, HELD, HOOKS("old"));
+    const next = await materialize(storeRoot, HELD, HOOKS("next"));
+    await replaceEntry(old);
+    anchors.resolve = async () => anchorOf(next, {});
+    const update = await hotUpdateWithDurableRollback(
       HELD,
       null,
-      mat.storeDir,
+      next.storeDir,
       { restoreDurableAnchor: async () => ({ complete: true }), discardNewStoreDir: async () => {} },
-      { storeRoot, priorDigest: mat.digest },
+      { storeRoot, priorDigest: old.digest },
     );
-    expect(events()[0]).toBe("destroy:replaced:0");
+    expect(update.activated).toBe(true);
+    expect(events()).toEqual(["register:next:1"]);
+
+    const restored = await materialize(storeRoot, HELD, HOOKS("old"));
+    expect(restored.storeDir).toBe(old.storeDir);
+    expect(await boot(storeRoot, anchorOf(restored, {}))).toEqual(["register:old:1"]);
+  });
+
+  it("replaced files an old record vouched for stay without a proof after a reinstall, until the process ends", async () => {
+    const storeRoot = newStore();
+    const first = await materialize(storeRoot, HELD, HOOKS("genuine"));
+    await replaceEntry(first);
+    const sidecar = path.join(first.storeDir, STORE_SIDECAR_FILENAME);
+    const contentHash = contentHashOfEntries(await collectFileEntries(first.storeDir, [STORE_SIDECAR_FILENAME]));
+    await writeFile(sidecar, JSON.stringify({ ...JSON.parse(await readFile(sidecar, "utf8")), contentHash }));
+    expect(await boot(storeRoot, anchorOf(first, { contentHash, verifiedArchive: null }))).toEqual([
+      "load:replaced",
+      "register:replaced:0",
+    ]);
+
+    // The reinstall puts the archive's files back and marks the record. Node still
+    // answers with the module it loaded, so that module gets nothing.
+    const again = await materialize(storeRoot, HELD, HOOKS("genuine"));
+    expect(again.contentHash).toBe(first.contentHash);
+    expect(await boot(storeRoot, anchorOf(again, {}))).toEqual(["register:replaced:0"]);
+  });
+
+  it("a genuine install without the mark is first-party after a reinstall, in the same process", async () => {
+    const storeRoot = newStore();
+    const first = await materialize(storeRoot, HELD, HOOKS("genuine"));
+    expect(await boot(storeRoot, anchorOf(first, { verifiedArchive: null }))).toEqual(["register:genuine:0"]);
+    const again = await materialize(storeRoot, HELD, HOOKS("genuine"));
+    expect(await boot(storeRoot, anchorOf(again, {}))).toEqual(["register:genuine:1"]);
   });
 });

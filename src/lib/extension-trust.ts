@@ -92,6 +92,12 @@ export type TrustInput = {
    */
   marketplaceRegistryUrl?: string | null;
   /**
+   * Whether the recorded content hash is known to be the archive's own: the
+   * install carries the store's `verifiedArchive` mark for this very archive.
+   * Without it no origin is stated; it never changes the tier. Omitted → `false`.
+   */
+  contentFromArchive?: boolean;
+  /**
    * Whether an integrity-verified, persisted-decision, trusted-host package with
    * NO signature may bootstrap-trust during the transition window
    * (`allowMarketplaceBootstrapTrust()`). Omitted → `false` (fail-closed: only a
@@ -137,7 +143,8 @@ export type TrustVerdict = {
   trusted: boolean;
   /**
    * "marketplace" on a trusted verdict whose bytes came from exactly the
-   * deployment's marketplace registry, which reserves the first-party names.
+   * deployment's marketplace registry, which reserves the first-party names, and
+   * whose content hash is known to be the archive's own.
    * Absent on every other verdict: nothing is proven about who made the bytes.
    */
   origin?: Extract<ExtensionCodeOrigin, "marketplace">;
@@ -236,7 +243,11 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
   // fetched from a registry, so an address recorded beside them proves nothing.
   const address = registryAddressOf(input.registryUrl);
   const fromMarketplace =
-    !operatorSupplied && !instanceLocal && address !== null && address === registryAddressOf(input.marketplaceRegistryUrl);
+    !operatorSupplied &&
+    !instanceLocal &&
+    input.contentFromArchive === true &&
+    address !== null &&
+    address === registryAddressOf(input.marketplaceRegistryUrl);
   const origin = fromMarketplace ? { origin: "marketplace" as const } : {};
   // A producer attested a signature and it did NOT verify against any host-trusted
   // key (tamper / wrong key) — REFUSE, even when signatures are not required.

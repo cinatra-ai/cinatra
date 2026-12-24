@@ -46,7 +46,7 @@ export type InstallPipelineDeps = {
    */
   resolveIntegrity: (packageName: string, version: string) => Promise<{ integrity: string; registryUrl: string; sha256?: string; signature?: string | null; resolvedVersion?: string; materializationPlan?: unknown }>;
   /** Materialize the verified tarball into the store (SRI-checked before write). */
-  materialize: (input: { packageName: string; version: string; expectedIntegrity: string; registryUrl: string; storeRoot?: string; expectedKind?: import("@/lib/extension-package-store-core").ExtensionStoreKind; plan?: MaterializationPlan | null; expectedClosureHash?: string | null }) => Promise<{ storeDir: string; digest: string; integrity: string; contentHash: string; /** The dir was in the store before this attempt (cinatra#6094). */ reused?: boolean }>;
+  materialize: (input: { packageName: string; version: string; expectedIntegrity: string; registryUrl: string; storeRoot?: string; expectedKind?: import("@/lib/extension-package-store-core").ExtensionStoreKind; plan?: MaterializationPlan | null; expectedClosureHash?: string | null }) => Promise<{ storeDir: string; digest: string; integrity: string; contentHash: string; /** The archive `contentHash` was computed from (cinatra#6790). */ verifiedArchive?: string; /** The dir was in the store before this attempt (cinatra#6094). */ reused?: boolean }>;
   /** Read the materialized package's declared requestedHostPorts. */
   readRequestedPorts: (storeDir: string) => Promise<string[]>;
   /**
@@ -86,6 +86,8 @@ export type InstallPipelineDeps = {
     registryUrl: string;
     integrity: string;
     contentHash: string;
+    /** The store's mark (cinatra#6790); a rollback writes back the captured one. */
+    verifiedArchive?: string;
     attestedSha256?: string;
     /** base64 Ed25519 signature over the tarball, if the producer signed it. */
     signature?: string | null;
@@ -220,6 +222,7 @@ export type InstallPipelineDeps = {
     version: string;
     integrity: string;
     contentHash?: string;
+    verifiedArchive?: string;
     attestedSha256?: string;
     signature?: string | null;
     closureHash?: string | null;

@@ -26,6 +26,8 @@ describe("resolveInstallAnchor (closes the runtime-loader trust loop)", () => {
       installId: null,
       integrity: "sha512-abc",
       contentHash: "deadbeef",
+      // cinatra#6790: this row view records no mark of its archive.
+      verifiedArchive: null,
       registryUrl: REGISTRY,
       trustDecision: true,
       approvedPorts: ["settings"],
@@ -47,6 +49,15 @@ describe("resolveInstallAnchor (closes the runtime-loader trust loop)", () => {
       orgId: null,
       widgetAuthTokenKeys: null,
     });
+  });
+
+  it("surfaces the recorded mark of the archive the content hash was computed from (cinatra#6790)", async () => {
+    const source = { type: "verdaccio", registryUrl: REGISTRY, integrity: "sha512-abc", contentHash: "deadbeef", verifiedArchive: "sha512-abc" };
+    const a = await resolveInstallAnchor("@cinatra-ai/foo", {
+      ...base,
+      readActiveInstall: async () => ({ status: "active", source }),
+    });
+    expect(a).toMatchObject({ integrity: "sha512-abc", verifiedArchive: "sha512-abc" });
   });
 
   it("returns null for a legacy/dispatcher row (placeholder integrity / no content hash)", async () => {
@@ -336,6 +347,15 @@ describe("installExtensionFromRegistry — capability split (signed auto-grants;
       // as the row's DB-authoritative activeDigest.
       { packageName: "@cinatra-ai/foo", orgId: null, version: "1.0.0", registryUrl: REGISTRY, integrity: "sha512-abc", contentHash: "ch", attestedSha256: "abc123", digest: "digest" },
     ]);
+  });
+
+  it("records the store's mark of the archive, and none when the store states none (cinatra#6790)", async () => {
+    const mat = { storeDir: "/store/foo/digest", digest: "digest", integrity: "sha512-abc", contentHash: "ch" };
+    for (const mark of ["sha512-abc", undefined]) {
+      const { deps, calls } = fakeDeps({ materialize: async () => ({ ...mat, verifiedArchive: mark }) });
+      await installExtensionFromRegistry({ packageName: "@cinatra-ai/foo", version: "1.0.0", orgId: null }, deps);
+      expect((calls.provenance[0] as { verifiedArchive?: string }).verifiedArchive).toBe(mark);
+    }
   });
 
   it("REFUSES a package from a NON-trusted-activation-host registry before any commit", async () => {
@@ -848,6 +868,7 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
         version: "1.0.0",
         integrity: "sha512-old",
         contentHash: "ch-old",
+        verifiedArchive: "sha512-old",
         signature: "old-sig",
       }),
       // CAPTURE: the OLD approved grant.
@@ -878,6 +899,7 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
       version: "1.0.0",
       integrity: "sha512-old",
       contentHash: "ch-old",
+      verifiedArchive: "sha512-old",
       signature: "old-sig",
     });
     // cinatra#158: the OLD journal op was NEVER re-begun (append-only never destroyed

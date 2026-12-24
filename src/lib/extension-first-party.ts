@@ -8,9 +8,11 @@
 //      in every image; what an image happens to hold does not change it;
 //   2. its BYTES are proven to come from Cinatra. Two proofs exist:
 //        - "image": the code is compiled into the host image;
-//        - "marketplace": the trust classifier admitted the installed bytes and
-//          they came from the deployment's marketplace, which reserves the names
-//          (`TrustVerdict.origin`).
+//        - "marketplace": the trust classifier admitted the install, it came
+//          from the deployment's marketplace registry, which reserves the names,
+//          its record carries the store's mark that the content hash is the
+//          archive's own (`TrustVerdict.origin`), and that hash was taken again
+//          right before the import (`loadedTreeIs`, extension-package-store).
 //
 // Everything else carries no proof, so it is not first-party whatever its name
 // is. A signature alone is no such proof: every key a deployment trusts may sign

@@ -62,6 +62,8 @@ export type InstallAnchorRow = {
     registryUrl?: string;
     integrity?: string;
     contentHash?: string;
+    /** The archive `contentHash` was computed from (cinatra#6790), if recorded. */
+    verifiedArchive?: string;
     version?: string;
     /** base64 Ed25519 signature over the tarball, if the producer signed it. */
     signature?: string;
@@ -437,6 +439,7 @@ export async function resolveInstallAnchor(
     installId: row.id ?? null,
     integrity,
     contentHash,
+    verifiedArchive: row.source.verifiedArchive ?? null,
     registryUrl: row.source.registryUrl ?? null,
     // The active + finalized + real-pipeline install record IS the persisted host
     // trust decision. Decoupled from `portsApproved`.
