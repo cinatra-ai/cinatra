@@ -49,6 +49,7 @@ const FENCED_CAPABILITY_CONSTANTS = [
   "NANGO_SYSTEM_CAPABILITY",
   "CONNECTION_SERVICE_SETUP_CAPABILITY",
   "SIGN_IN_CLIENT_CAPABILITY",
+  "MODEL_PRICE_LIST_CAPABILITY",
 ] as const;
 
 // A capability-id constant follows one of these naming shapes. Catches any
@@ -112,7 +113,7 @@ describe("@cinatra-ai/sdk-extensions public surface fence", () => {
     expect(publicRoot.HOST_PORT_NAMES).toBeTruthy();
     expect(typeof publicRoot.defineExtension).toBe("function");
     expect(typeof publicRoot.isSdkAbiRangeSatisfied).toBe("function");
-    expect(publicRoot.SDK_EXTENSIONS_ABI_VERSION).toBe("2.14.0");
+    expect(publicRoot.SDK_EXTENSIONS_ABI_VERSION).toBe("2.15.0");
   });
 
   it("KEEPS the ABI-evolution policy metadata reachable on the root (HOST_PORT_TIER et al.)", () => {

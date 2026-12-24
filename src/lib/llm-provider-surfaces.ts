@@ -16,6 +16,7 @@ import type {
   LlmProviderSurface,
   LlmProviderAdapterSurface,
   LlmSkillDeliveryAdapterSurface,
+  ModelPriceListProvider,
 } from "@cinatra-ai/sdk-extensions";
 // llm-providers S4 (cinatra#1715) / S4.x (cinatra#1964): the adapter-surface
 // ABI-version literals are author-facing PUBLIC (like `LLM_PROVIDER_ABI_VERSION`
@@ -29,8 +30,10 @@ import {
   LLM_PROVIDER_SURFACE_CAPABILITY,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
+  MODEL_PRICE_LIST_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { chooseCapabilityProvider } from "@/lib/pm-work-store-selection";
 import {
   findSkillDeliveryTransportDeclaration,
   type SkillDeliveryTransportDeclaration,
@@ -81,6 +84,27 @@ export function requireLlmProviderSurface(providerId: string): LlmProviderSurfac
     );
   }
   return surface;
+}
+
+function isModelPriceListProvider(impl: unknown): impl is ModelPriceListProvider {
+  return (
+    typeof impl === "object" &&
+    impl !== null &&
+    typeof (impl as { readPriceList?: unknown }).readPriceList === "function"
+  );
+}
+
+/**
+ * The provider of the `model-price-list` capability (cinatra#5066), by the
+ * host's one rule: the chosen provider, else the only one. "not-installed"
+ * (nothing registers the capability) and "none-usable" (something does, but
+ * several are eligible and none is chosen, or none can be read) stay apart,
+ * because the price sync reads its own source only in the first case.
+ */
+export function chooseModelPriceListProvider(): ModelPriceListProvider | "not-installed" | "none-usable" {
+  const chosen = chooseCapabilityProvider(MODEL_PRICE_LIST_CAPABILITY, isModelPriceListProvider);
+  if (chosen) return chosen;
+  return resolveCapabilityProviders(MODEL_PRICE_LIST_CAPABILITY).length === 0 ? "not-installed" : "none-usable";
 }
 
 // ===========================================================================

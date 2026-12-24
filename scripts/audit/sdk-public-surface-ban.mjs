@@ -65,6 +65,7 @@ export const FENCED_CONSTANTS = Object.freeze([
   "NANGO_SYSTEM_CAPABILITY",
   "CONNECTION_SERVICE_SETUP_CAPABILITY",
   "SIGN_IN_CLIENT_CAPABILITY",
+  "MODEL_PRICE_LIST_CAPABILITY",
 ]);
 
 // A capability-id constant follows one of these shapes — fail-closed for any
