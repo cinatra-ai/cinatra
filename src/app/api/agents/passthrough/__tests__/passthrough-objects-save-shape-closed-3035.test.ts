@@ -153,6 +153,8 @@ describe("cinatra#3035 — objects_save refuses every `_shape`", () => {
   });
 
   // cinatra#6285: a save only if absent stays one on its way to the tool.
+  // The passthrough already hands the input on unchanged, so this pins it.
+  // red-first-pin: passes `ifAbsent: true` through to the save
   it("passes `ifAbsent: true` through to the save", async () => {
     const input = { typeHint: "@cinatra-ai/campaigns:context", rawData: { name: "Plain" }, ifAbsent: true };
     const res = await POST(req(input));
