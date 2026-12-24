@@ -198,6 +198,16 @@ export type CinatraManifest = {
    */
   devSetup?: string;
   /**
+   * CONNECTOR ONLY. Package-relative path of ONE compose file (recommended
+   * `./dev-services/compose.yml`) that starts the demo copy of the outside
+   * system this connector talks to (cinatra#5374). The host's demo setup checks
+   * the file and starts it after the clone; see `parseDevServices` in
+   * `./dev-services`. Development only, never read by a loader or an install;
+   * NOT part of the frozen `register(ctx)` ABI. `devSetup` above connects to a
+   * service that runs; this field starts one.
+   */
+  devServices?: string;
+  /**
    * Self-declared vendor identity (#12). A `kind:"connector"` extension
    * declares its OWN vendor key + name here — the SDK owns no vendor roster
    * (open marketplace). The marketplace publish gate (separate repo) verifies
