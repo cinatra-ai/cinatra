@@ -135,6 +135,7 @@ describe("checkSetupPage refuses", () => {
     ["an empty action id", { component: "action-button", props: { ...button, actionId: "" } }, "action-without-id"],
     ["an action id that is a path", { component: "action-button", props: { ...button, actionId: "../other" } }, "action-without-id"],
     ["a class instance", { component: "text", props: { text: new Date() } }, "not-plain-data"],
+    ["a huge buffer", { component: "text", props: { text: new Uint8Array(2 ** 27) } }, "not-plain-data"],
     ["a symbol", { component: "text", props: { text: Symbol("a") } }, "not-plain-data"],
     ["a string as a node", "hello", "invalid-node"],
     ["a node without a component", { props: {} }, "invalid-node"],
@@ -244,6 +245,44 @@ describe("checkSetupPage refuses", () => {
     ];
     for (const raw of pages) expect(codesOf(raw)).toContain("not-plain-data");
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it("every own property that is not enumerable plain data under a text key, on each object and list", () => {
+    const run = vi.fn(() => "a");
+    const odd: [string, PropertyKey, PropertyDescriptor][] = [
+      ["hidden value", "value", { value: "s3cret", enumerable: false }],
+      ["hidden getter", "value", { get: run, enumerable: false }],
+      ["getter", "value", { get: run, enumerable: true }],
+      ["setter", "value", { set: run, enumerable: true }],
+      ["symbol", Symbol("value"), { value: "s3cret", enumerable: true }],
+      ["hidden symbol", Symbol("value"), { value: "s3cret", enumerable: false }],
+    ];
+    for (const [name, key, descriptor] of odd) {
+      const add = <T extends object>(target: T): T => Object.defineProperty(target, key, descriptor);
+      const option = { value: "a", label: "A" };
+      const places: Record<string, unknown> = {
+        page: add(withNode(text)),
+        "page props": { ...withNode(text), props: add({ title: "T" }) },
+        "page children": { ...withNode(text), children: add([text]) },
+        node: withNode(add({ ...text })),
+        "secret props": withNode({ component: "secret-field", props: add({ ...secret }) }),
+        options: withNode({ component: "field", props: { ...select, options: add([option]) } }),
+        option: withNode({ component: "field", props: { ...select, options: [add({ label: "A" })] } }),
+        "unknown prop": withNode({ component: "text", props: { text: "a", more: add({}) } }),
+      };
+      for (const [place, raw] of Object.entries(places)) {
+        const refusals = refusalsOf(raw);
+        expect([name, place, refusals[0].code]).toEqual([name, place, "not-plain-data"]);
+        expect(JSON.stringify(refusals)).not.toContain("s3cret");
+      }
+    }
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("a list with a hole, and an object with too many keys", () => {
+    expect(codesOf({ ...withNode(text), children: [text, , text] })).toEqual(["not-plain-data"]);
+    const wide = Object.fromEntries(Array.from({ length: SETUP_PAGE_LIMITS.values + 1 }, (_, i) => [`k${i}`, undefined]));
+    expect(codesOf({ ...withNode(text), props: wide })).toEqual(["too-large"]);
   });
 
   it("an object that throws a value which cannot be read, without throwing", () => {

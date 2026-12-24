@@ -5,11 +5,12 @@
 //
 // red-first-expect: setup-page-
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { checkSetupPage, type SetupPageNode } from "../setup-page-nodes";
 import { SetupPageTree } from "../setup-page-tree";
+import { toast } from "../toast";
 
 if (typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = class {
@@ -21,7 +22,10 @@ if (typeof globalThis.ResizeObserver === "undefined") {
 Element.prototype.scrollIntoView ??= () => {};
 Element.prototype.hasPointerCapture ??= () => false;
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 type OnAction = (actionId: string, values: Record<string, string>) => void | Promise<void>;
 
@@ -181,6 +185,9 @@ describe("SetupPageTree given a new page", () => {
     const options = [{ value: "asia", label: "Asia" }];
     rerender(tree([{ component: "field", props: { ...REGION, name: "zone", options } }, save], onAction));
     expect(await saved(onAction)).toEqual({ zone: "asia" });
+    // The option comes back; the dropped choice does not.
+    rerender(tree([{ component: "field", props: { ...REGION, name: "zone" } }, save], onAction));
+    expect(await saved(onAction)).toEqual({ zone: "eu" });
   });
 
   it("does not leave the confirmation of one action open for another", () => {
@@ -206,6 +213,74 @@ describe("SetupPageTree given a new page", () => {
     expect(screen.getByRole("tab", { name: "b" }).getAttribute("aria-selected")).toBe("true");
     rerender(tree([{ component: "tabs", children: [tab("a"), tab("c")] }]));
     expect(screen.getByRole("tab", { name: "a" }).getAttribute("aria-selected")).toBe("true");
+    rerender(tree([{ component: "tabs", children: [tab("a"), tab("b")] }]));
+    expect(screen.getByRole("tab", { name: "a" }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  const connection = (status: "connected" | "disconnected"): SetupPageNode["children"] => [
+    {
+      component: "columns",
+      children: [
+        { component: "action-button", props: { actionId: "leave", label: "Disconnect", role: "disconnect" } },
+        { component: "status-card", props: { status } },
+      ],
+    },
+  ];
+
+  it("closes the Disconnect confirmation for good when the connection is gone", () => {
+    const onAction = vi.fn<OnAction>();
+    const { rerender } = render(tree(connection("connected"), onAction));
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    const confirm = within(screen.getByRole("alertdialog")).getByRole("button", { name: "Disconnect" });
+    rerender(tree(connection("disconnected"), onAction));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    fireEvent.click(confirm);
+    expect(onAction).not.toHaveBeenCalled();
+    rerender(tree(connection("connected"), onAction));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("closes a confirmation for good when its action or its text is gone", () => {
+    const reset = (confirm: string) =>
+      ({ component: "action-button", props: { actionId: "reset", label: "Reset", confirm } }) as const;
+    for (const other of [save, reset("Something else goes.")]) {
+      const { rerender, unmount } = render(tree([reset("All goes.")]));
+      fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+      expect(screen.queryByRole("alertdialog")).not.toBeNull();
+      rerender(tree([other]));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      rerender(tree([reset("All goes.")]));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      unmount();
+    }
+  });
+
+  it("opens one confirmation when two tabs have the same button", () => {
+    const reset = { component: "action-button", props: { actionId: "reset", label: "Reset", confirm: "All goes." } } as const;
+    const tab = (id: string) => ({ component: "tab", props: { id, label: id }, children: [reset] }) as const;
+    render(tree([{ component: "tabs", children: [tab("a"), tab("b")] }]));
+    // Both panels are mounted; only the style sheet hides the second one.
+    fireEvent.click(screen.getAllByRole("button", { name: "Reset" })[0]);
+    expect(screen.getAllByRole("alertdialog", { hidden: true })).toHaveLength(1);
+  });
+
+  it("does not run an action again while it runs, also when its button was away", async () => {
+    const { onAction, settle } = openAction();
+    const { rerender } = render(tree([save], onAction));
+    const button = screen.getByRole("button");
+    act(() => {
+      button.click();
+      button.click();
+    });
+    expect(onAction).toHaveBeenCalledTimes(1);
+    rerender(tree([secret("password")], onAction));
+    rerender(tree([save], onAction));
+    expect(screen.getByRole<HTMLButtonElement>("button").disabled).toBe(true);
+    const renamed = { component: "action-button", props: { actionId: "save", label: "Save again" } } as const;
+    rerender(tree([renamed], onAction));
+    expect(screen.getByRole<HTMLButtonElement>("button").disabled).toBe(true);
+    settle();
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button").disabled).toBe(false));
   });
 });
 
@@ -252,6 +327,41 @@ describe("SetupPageTree runs an action", () => {
     expect(slot(button, "spinner")).not.toBeNull();
     settle();
     await waitFor(() => expect(button.disabled).toBe(false));
+  });
+
+  it.each<[string, OnAction]>([
+    ["rejects", () => Promise.reject(new Error("s3cret"))],
+    [
+      "throws",
+      () => {
+        throw new Error("s3cret");
+      },
+    ],
+  ])("that %s: says so once, closes the confirmation and frees the button", async (_name, onAction) => {
+    const error = vi.spyOn(toast, "error").mockReturnValue("");
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    const buttons: [SetupPageNode["children"], string][] = [
+      [[{ component: "action-button", props: { actionId: "a", label: "Save" } }], "Save"],
+      [[{ component: "action-button", props: { actionId: "a", label: "Reset", confirm: "All goes." } }], "Reset"],
+      [[{ component: "action-button", props: { actionId: "a", label: "Connect", role: "connect" } }], "Connect"],
+      [[{ component: "action-button", props: { actionId: "a", label: "Disconnect", role: "disconnect" } }], "Disconnect"],
+      [[{ component: "columns", children: [{ component: "status-card", props: { status: "connected", checkActionId: "a" } }] }], "Check"],
+    ];
+    for (const [children, name] of buttons) {
+      error.mockClear();
+      draw(children, onAction);
+      fireEvent.click(screen.getByRole("button", { name }));
+      const dialog = screen.queryByRole("alertdialog");
+      if (dialog) fireEvent.click(within(dialog).getByRole("button", { name }));
+      await waitFor(() => expect(error).toHaveBeenCalledExactlyOnceWith("Action failed."));
+      await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(false));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      cleanup();
+    }
+    await new Promise((resolve) => setTimeout(resolve));
+    process.off("unhandledRejection", unhandled);
+    expect(unhandled).not.toHaveBeenCalled();
   });
 
   it("only after the declared confirmation", async () => {

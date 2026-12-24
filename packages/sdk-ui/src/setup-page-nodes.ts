@@ -275,31 +275,49 @@ function endCheck(state: CheckState, code: SetupPageRefusalCode, path: string, m
   throw new Error("The check of the setup page ended.");
 }
 
-const HAS_GETTER = "A setup page holds data only; this holds a getter or a setter.";
-
-/** The items of a plain list, or null after a refusal. No getter runs; `tooLong` ends the check. */
-function plainItems(value: unknown[], max: number, tooLong: () => never, path: string, state: CheckState) {
-  // The length of a list is always a data property.
-  const length = Object.getOwnPropertyDescriptor(value, "length")?.value as number;
-  if (length > max) tooLong();
-  // One key for each item and the length: no hole and no further property.
-  if (Object.getPrototypeOf(value) !== Array.prototype || Reflect.ownKeys(value).length !== length + 1) {
-    refuse(state, "not-plain-data", path, "This list is not plain data.");
+/**
+ * The own properties of an object or a list, or null after a refusal. It is the
+ * only place that reads something a connector gave. Each property must be plain
+ * data: a text key, enumerable, no getter and no setter. It reads descriptors,
+ * so a getter never runs. More than `max` properties end the check.
+ */
+function ownData(
+  value: object,
+  max: number,
+  tooLarge: () => never,
+  path: string,
+  state: CheckState,
+): [string, unknown][] | null {
+  const isList = Array.isArray(value);
+  const notPlain = () => {
+    refuse(state, "not-plain-data", path, `This ${isList ? "list" : "object"} is not plain data.`);
+    return null;
+  };
+  // The kind and the length come first: the keys of a huge buffer or list would fill the memory.
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (isList ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) return notPlain();
+  const length: unknown = isList ? Object.getOwnPropertyDescriptor(value, "length")?.value : undefined;
+  if (typeof length === "number" && length > max) tooLarge();
+  const keys = Reflect.ownKeys(value);
+  if (!isList && keys.includes("$$typeof")) {
+    refuse(state, "react-element", path, "A setup page names components; this is a React element.");
     return null;
   }
-  const items: unknown[] = [];
-  for (let i = 0; i < length; i += 1) {
-    const property = Object.getOwnPropertyDescriptor(value, i);
-    if (!property || !("value" in property)) {
-      refuse(state, "not-plain-data", path, HAS_GETTER);
-      return null;
-    }
-    items.push(property.value);
+  // A list has its length as one more key.
+  if (keys.length > (isList ? max + 1 : max)) tooLarge();
+  const entries: [string, unknown][] = [];
+  for (const key of keys) {
+    if (isList && key === "length") continue;
+    const property = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key !== "string" || !property?.enumerable || !Object.hasOwn(property, "value")) return notPlain();
+    entries.push([key, property.value]);
   }
-  return items;
+  // No hole and no key beside the items.
+  if (isList && (length !== entries.length || entries.some(([key], i) => key !== String(i)))) return notPlain();
+  return entries;
 }
 
-/** The entries of a plain object, or null after a refusal. No getter runs. */
+/** The entries of a plain object, or null after a refusal. */
 function plainEntries(value: unknown, path: string, state: CheckState): [string, unknown][] | null {
   if (typeof value === "function") {
     refuse(state, "function", path, "A setup page holds data only; this is a function.");
@@ -309,25 +327,11 @@ function plainEntries(value: unknown, path: string, state: CheckState): [string,
     refuse(state, "invalid-node", path, "This must be a plain object.");
     return null;
   }
-  if ("$$typeof" in value) {
-    refuse(state, "react-element", path, "A setup page names components; this is a React element.");
-    return null;
-  }
-  const proto = Object.getPrototypeOf(value);
-  if ((proto !== Object.prototype && proto !== null) || Object.getOwnPropertySymbols(value).length > 0) {
-    refuse(state, "not-plain-data", path, "This object is not plain data.");
-    return null;
-  }
-  const entries: [string, unknown][] = [];
-  for (const key of Object.keys(value)) {
-    const property = Object.getOwnPropertyDescriptor(value, key);
-    if (!property || !("value" in property)) {
-      refuse(state, "not-plain-data", path, HAS_GETTER);
-      return null;
-    }
-    entries.push([key, property.value]);
-  }
-  return entries;
+  return ownData(value, SETUP_PAGE_LIMITS.values, () => tooManyValues(path, state), path, state);
+}
+
+function tooManyValues(path: string, state: CheckState): never {
+  return endCheck(state, "too-large", path, `A setup page holds at most ${SETUP_PAGE_LIMITS.values} values.`);
 }
 
 /** Refuse a key that carries markup or a look, at any place of the tree. */
@@ -345,10 +349,8 @@ function isForbiddenKey(key: string, path: string, state: CheckState): boolean {
 
 /** A plain copy of one prop value; undefined after a refusal. */
 function copyValue(value: unknown, path: string, nesting: number, state: CheckState): unknown {
-  const tooManyValues = () =>
-    endCheck(state, "too-large", path, `A setup page holds at most ${SETUP_PAGE_LIMITS.values} values.`);
   state.values += 1;
-  if (state.values > SETUP_PAGE_LIMITS.values) tooManyValues();
+  if (state.values > SETUP_PAGE_LIMITS.values) tooManyValues(path, state);
   if (typeof value === "string") {
     state.characters += value.length;
     if (state.characters > SETUP_PAGE_LIMITS.characters) {
@@ -367,8 +369,8 @@ function copyValue(value: unknown, path: string, nesting: number, state: CheckSt
   }
   const before = state.refusals.length;
   if (Array.isArray(value)) {
-    const items = plainItems(value, SETUP_PAGE_LIMITS.values, tooManyValues, path, state) ?? [];
-    const copy = items.map((item, i) => copyValue(item, `${path}[${i}]`, nesting + 1, state));
+    const items = ownData(value, SETUP_PAGE_LIMITS.values, () => tooManyValues(path, state), path, state) ?? [];
+    const copy = items.map(([, item], i) => copyValue(item, `${path}[${i}]`, nesting + 1, state));
     return state.refusals.length === before ? copy : undefined;
   }
   const copy: [string, unknown][] = [];
@@ -483,12 +485,12 @@ function checkChildren(
     return undefined;
   }
   const left = SETUP_PAGE_LIMITS.nodes - state.nodes;
-  const list = plainItems(raw ?? [], left, () => tooManyNodes(path, state), `${path}.children`, state);
+  const list = ownData(raw ?? [], left, () => tooManyNodes(path, state), `${path}.children`, state);
   if (!list) return undefined;
   const children: PlainNode[] = [];
   for (let i = 0; i < list.length; i += 1) {
     const childPath = `${path}.children[${i}]`;
-    const child = checkNode(list[i], childPath, depth + 1, state);
+    const child = checkNode(list[i][1], childPath, depth + 1, state);
     if (!child) continue;
     if (!allowed?.includes(child.component)) {
       refuse(state, "wrong-children", childPath, `${component} cannot hold ${child.component}.`);

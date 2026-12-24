@@ -30,6 +30,7 @@ import {
   type SetupPageTextNode,
 } from "./setup-page-nodes";
 import { Tabs, TabsContent, TabsListRow, TabsTrigger } from "./tabs";
+import { toast } from "./toast";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -55,19 +56,55 @@ export type SetupPageTreeProps = {
    * Runs a registered action of the connector. `values` holds the fields of the
    * page by name, secrets included; it is empty for the Check button. The
    * button stays disabled until the promise settles. The caller reports the
-   * outcome and gives a new page when the state changed.
+   * outcome and gives a new page when the state changed; a promise that rejects
+   * shows the toast "Action failed.".
    */
   onAction: (actionId: string, values: Record<string, string>) => void | Promise<void>;
 };
 
-type RunAction = (actionId: string) => Promise<void>;
+/** A button that can run an action, as the current page has it. */
+type Control = {
+  actionId: string;
+  /** The Check button sends no fields. */
+  withFields: boolean;
+  /** It runs only from its open confirmation. */
+  asks: boolean;
+  enabled: boolean;
+};
+
+/** What the current page offers. Every stored choice is held against it. */
+type PageView = {
+  keys: ReadonlyMap<SetupPageAnyNode, string>;
+  controls: ReadonlyMap<string, Control>;
+  options: ReadonlyMap<string, ReadonlySet<string>>;
+  tabIds: ReadonlySet<string>;
+};
+
+/** What a person opened or chose. */
+type Choices = {
+  /** The key of the control whose confirmation is open. */
+  asking: string | null;
+  /** The chosen option by the name of the select field. */
+  options: ReadonlyMap<string, string>;
+  /** The chosen tab of each tab row. */
+  tabs: ReadonlySet<string>;
+};
+const NO_CHOICES: Choices = { asking: null, options: new Map(), tabs: new Set() };
+
 type Tools = {
   /** Prefix of the element ids, so that two pages in one document do not clash. */
   idPrefix: string;
-  /** False when the page draws a status card and no card says connected. */
-  canDisconnect: boolean;
-  runWithFields: RunAction;
-  runCheck: RunAction;
+  /** What a node is, unique on the page: its React key and the key of its state. */
+  keyOf: (node: SetupPageAnyNode) => string;
+  isEnabled: (key: string) => boolean;
+  isRunning: (key: string) => boolean;
+  isAsking: (key: string) => boolean;
+  ask: (key: string, open: boolean) => void;
+  run: (key: string) => void;
+  chosenOption: (name: string) => string | undefined;
+  chooseOption: (name: string, value: string) => void;
+  isChosenTab: (id: string) => boolean;
+  chooseTab: (id: string, row: readonly string[]) => void;
 };
 
 export function SetupPageTree({ connectorId, ...props }: SetupPageTreeProps) {
@@ -77,14 +114,7 @@ export function SetupPageTree({ connectorId, ...props }: SetupPageTreeProps) {
 
 function PageTree({ page, onAction }: Omit<SetupPageTreeProps, "connectorId">) {
   const fieldsRef = useRef<HTMLFieldSetElement>(null);
-  const idPrefix = useId();
-  const statuses = statusesOf(page);
-  const tools: Tools = {
-    idPrefix,
-    canDisconnect: statuses.length === 0 || statuses.includes("connected"),
-    runWithFields: async (actionId) => onAction(actionId, readFields(fieldsRef.current)),
-    runCheck: async (actionId) => onAction(actionId, {}),
-  };
+  const tools = usePageTools(page, onAction, () => readFields(fieldsRef.current));
   return (
     <ConnectorSetupPage
       title={page.props.title}
@@ -101,34 +131,146 @@ function PageTree({ page, onAction }: Omit<SetupPageTreeProps, "connectorId">) {
   );
 }
 
-function statusesOf(node: SetupPageAnyNode): string[] {
-  if (node.component === "status-card") return [node.props.status];
-  if (!("children" in node)) return [];
-  return (node.children as readonly SetupPageAnyNode[]).flatMap(statusesOf);
+/**
+ * The state of the page, all of it. The components below draw it and have none
+ * of their own; a typed text or secret stands in its input, which React drops
+ * with the field. A choice that the current page no longer offers is dropped
+ * before it is drawn, so it does not come back with a later page.
+ */
+function usePageTools(
+  page: CheckedSetupPage,
+  onAction: SetupPageTreeProps["onAction"],
+  fieldValues: () => Record<string, string>,
+): Tools {
+  const idPrefix = useId();
+  const view = viewOf(page);
+  const [stored, setStored] = useState(NO_CHOICES);
+  const choices = keepOffered(stored, view);
+  if (choices !== stored) setStored(choices);
+  // The ids of the actions that run now. The ref also stops a second press
+  // before the next render. An action that runs stays here when its button goes
+  // away or gets another text, so that no page can start it twice.
+  const inFlight = useRef(new Set<string>());
+  const [running, setRunning] = useState<ReadonlySet<string>>(new Set());
+
+  const close = (key: string) => setStored((now) => (now.asking === key ? { ...now, asking: null } : now));
+  const isRunning = (key: string) => running.has(view.controls.get(key)?.actionId ?? "");
+
+  /** The one place that calls `onAction`. It never throws, and nothing it starts rejects. */
+  const run = (key: string) => {
+    const control = view.controls.get(key);
+    if (!control?.enabled || inFlight.current.has(control.actionId)) return;
+    if (control.asks && choices.asking !== key) return;
+    const { actionId, withFields } = control;
+    const settle = () => {
+      inFlight.current.delete(actionId);
+      setRunning(new Set(inFlight.current));
+      close(key);
+    };
+    inFlight.current.add(actionId);
+    setRunning(new Set(inFlight.current));
+    new Promise<void>((resolve) => resolve(onAction(actionId, withFields ? fieldValues() : {}))).then(settle, () => {
+      settle();
+      // The reason can carry anything, so it is not shown.
+      toast.error("Action failed.");
+    });
+  };
+
+  return {
+    idPrefix,
+    keyOf: (node) => view.keys.get(node) as string,
+    isEnabled: (key) => Boolean(view.controls.get(key)?.enabled) && !isRunning(key),
+    isRunning,
+    isAsking: (key) => choices.asking === key,
+    ask: (key, open) => {
+      // A confirmation stays open while its action runs.
+      if (isRunning(key)) return;
+      if (open) setStored((now) => ({ ...now, asking: key }));
+      else close(key);
+    },
+    run,
+    chosenOption: (name) => choices.options.get(name),
+    chooseOption: (name, value) => {
+      if (!view.options.get(name)?.has(value)) return;
+      setStored((now) => ({ ...now, options: new Map(now.options).set(name, value) }));
+    },
+    isChosenTab: (id) => choices.tabs.has(id),
+    chooseTab: (id, row) =>
+      setStored((now) => ({ ...now, tabs: new Set([...now.tabs].filter((tab) => !row.includes(tab)).concat(id)) })),
+  };
 }
 
-/**
- * What a node is, as its React key. A new page can have another node at the
- * same place, and that one must not take over a typed secret, a chosen option
- * or an open confirmation.
- */
-function keyOf(node: SetupPageLeafNode, nodes: readonly SetupPageLeafNode[]): string {
-  const identity = (other: SetupPageLeafNode) => {
-    switch (other.component) {
-      case "text":
-        return "text";
-      case "field":
-        return `field ${other.props.kind} ${other.props.name}`;
-      case "secret-field":
-        return `secret-field ${other.props.name}`;
-      case "action-button":
-        return `action-button ${other.props.role ?? ""} ${other.props.actionId}`;
+/** The choices that the page still offers; the same object when it offers all of them. */
+function keepOffered(choices: Choices, view: PageView): Choices {
+  const control = choices.asking === null ? undefined : view.controls.get(choices.asking);
+  const asking = control?.asks && control.enabled ? choices.asking : null;
+  const options = new Map([...choices.options].filter(([name, value]) => view.options.get(name)?.has(value)));
+  const tabs = new Set([...choices.tabs].filter((id) => view.tabIds.has(id)));
+  const isSame =
+    asking === choices.asking && options.size === choices.options.size && tabs.size === choices.tabs.size;
+  return isSame ? choices : { asking, options, tabs };
+}
+
+function nodesOf(node: SetupPageAnyNode): SetupPageAnyNode[] {
+  const children: readonly SetupPageAnyNode[] = "children" in node ? node.children : [];
+  return [node, ...children.flatMap(nodesOf)];
+}
+
+/** What makes a node the same one on a later page. A button with another text is another button. */
+function identityOf(node: SetupPageAnyNode): unknown[] {
+  switch (node.component) {
+    case "field":
+      return [node.component, node.props.kind, node.props.name];
+    case "secret-field":
+      return [node.component, node.props.name];
+    case "action-button": {
+      const { role, actionId, label, confirm } = node.props;
+      return [node.component, role, actionId, label, confirm];
     }
-  };
-  const own = identity(node);
-  // Texts, and buttons of one action, are counted.
-  const earlier = nodes.slice(0, nodes.indexOf(node)).filter((other) => identity(other) === own);
-  return `${own} ${earlier.length}`;
+    case "status-card":
+      return [node.component, node.props.checkActionId];
+    case "tab":
+      return [node.component, node.props.id];
+    default:
+      return [node.component];
+  }
+}
+
+function viewOf(page: CheckedSetupPage): PageView {
+  const nodes = nodesOf(page);
+  const statuses = nodes.flatMap((node) => (node.component === "status-card" ? [node.props.status] : []));
+  // A page without a status card does not know, so it offers Disconnect.
+  const canDisconnect = statuses.length === 0 || statuses.includes("connected");
+  const keys = new Map<SetupPageAnyNode, string>();
+  const controls = new Map<string, Control>();
+  const options = new Map<string, ReadonlySet<string>>();
+  const tabIds = new Set<string>();
+  const counts = new Map<string, number>();
+  for (const node of nodes) {
+    // Nodes that are the same in all that counts are told apart by their order.
+    const identity = JSON.stringify(identityOf(node));
+    const count = counts.get(identity) ?? 0;
+    counts.set(identity, count + 1);
+    const key = `${identity} ${count}`;
+    keys.set(node, key);
+    if (node.component === "action-button") {
+      const { actionId, role, confirm } = node.props;
+      const isDisconnect = role === "disconnect";
+      controls.set(key, {
+        actionId,
+        withFields: true,
+        asks: isDisconnect || confirm !== undefined,
+        enabled: !isDisconnect || canDisconnect,
+      });
+    } else if (node.component === "status-card" && node.props.checkActionId) {
+      controls.set(key, { actionId: node.props.checkActionId, withFields: false, asks: false, enabled: true });
+    } else if (node.component === "field" && node.props.kind === "select") {
+      options.set(node.props.name, new Set(node.props.options.map((option) => option.value)));
+    } else if (node.component === "tab") {
+      tabIds.add(node.props.id);
+    }
+  }
+  return { keys, controls, options, tabIds };
 }
 
 function readFields(root: HTMLElement | null): Record<string, string> {
@@ -149,17 +291,21 @@ function Body({
 }) {
   const parts: ReactNode[] = [];
   let leaves: SetupPageLeafNode[] = [];
+  let groups = 0;
   const closeGroup = () => {
-    if (leaves.length > 0) parts.push(<LeafGroup key={parts.length} nodes={leaves} tools={tools} />);
+    if (leaves.length > 0) {
+      parts.push(<LeafGroup key={`group ${groups}`} nodes={leaves} tools={tools} />);
+      groups += 1;
+    }
     leaves = [];
   };
   for (const node of nodes) {
     if (node.component === "columns") {
       closeGroup();
-      parts.push(<Columns key={parts.length} node={node} tools={tools} />);
+      parts.push(<Columns key={tools.keyOf(node)} node={node} tools={tools} />);
     } else if (node.component === "tabs") {
       closeGroup();
-      parts.push(<TabStrip key={parts.length} node={node} tools={tools} />);
+      parts.push(<TabStrip key={tools.keyOf(node)} node={node} tools={tools} />);
     } else {
       leaves.push(node);
     }
@@ -178,7 +324,7 @@ function Columns({ node, tools }: { node: SetupPageColumnsNode; tools: Tools }) 
   return (
     <ConnectorSetupColumns
       fields={<LeafGroup nodes={leaves} tools={tools} />}
-      aside={card ? <StatusCard key={card.props.checkActionId} node={card} tools={tools} /> : null}
+      aside={card ? <StatusCard key={tools.keyOf(card)} node={card} tools={tools} /> : null}
     />
   );
 }
@@ -189,11 +335,10 @@ function TabStrip({ node, tools }: { node: SetupPageTabsNode; tools: Tools }) {
     ...node.children.filter((tab) => !isHelp(tab.props.id)),
     ...node.children.filter((tab) => isHelp(tab.props.id)),
   ];
-  const [chosen, setChosen] = useState<string>();
-  // A new page can lack the chosen tab.
-  const open = tabs.find((tab) => tab.props.id === chosen) ?? tabs[0];
+  const ids = tabs.map((tab) => tab.props.id);
+  const open = ids.find(tools.isChosenTab) ?? ids[0];
   return (
-    <Tabs value={open?.props.id} onValueChange={setChosen} className="gap-6">
+    <Tabs value={open} onValueChange={(id) => tools.chooseTab(id, ids)} className="gap-6">
       <TabsListRow>
         {tabs.map(({ props }) => (
           <TabsTrigger key={props.id} value={props.id}>
@@ -233,7 +378,7 @@ function LeafGroup({ nodes, tools }: { nodes: readonly SetupPageLeafNode[]; tool
   return (
     <FieldGroup>
       {nodes.map((node) => {
-        const key = keyOf(node, nodes);
+        const key = tools.keyOf(node);
         switch (node.component) {
           case "text":
             return <TextBlock key={key} node={node} />;
@@ -247,10 +392,10 @@ function LeafGroup({ nodes, tools }: { nodes: readonly SetupPageLeafNode[]; tool
             return (
               <div key="connection-actions" data-slot="setup-page-connection-actions" className="flex flex-wrap gap-2.5 pt-2">
                 {connect.map((button) => (
-                  <ConnectButton key={keyOf(button, nodes)} node={button} tools={tools} />
+                  <ConnectButton key={tools.keyOf(button)} node={button} tools={tools} />
                 ))}
                 {disconnect.map((button) => (
-                  <DisconnectButton key={keyOf(button, nodes)} node={button} tools={tools} />
+                  <DisconnectButton key={tools.keyOf(button)} node={button} tools={tools} />
                 ))}
               </div>
             );
@@ -279,7 +424,7 @@ function FieldRow({ node, tools }: { node: SetupPageFieldNode; tools: Tools }) {
     <Field>
       <FieldLabel htmlFor={id}>{props.label}</FieldLabel>
       {props.kind === "select" ? (
-        <SelectControl id={id} props={props} />
+        <SelectControl id={id} props={props} tools={tools} />
       ) : (
         <Input
           id={id}
@@ -298,19 +443,18 @@ function FieldRow({ node, tools }: { node: SetupPageFieldNode; tools: Tools }) {
 function SelectControl({
   id,
   props,
+  tools,
 }: {
   id: string;
+  tools: Tools;
   props: Extract<SetupPageFieldNode["props"], { kind: "select" }>;
 }) {
-  const [chosen, setChosen] = useState<string>();
-  // A new page can lack the chosen option.
-  const isOffered = props.options.some((option) => option.value === chosen);
-  const value = (isOffered ? chosen : undefined) ?? props.defaultValue ?? props.options[0]?.value ?? "";
+  const value = tools.chosenOption(props.name) ?? props.defaultValue ?? props.options[0]?.value ?? "";
   return (
     <>
       {/* The hidden input carries the chosen value to the action. */}
       <Input type="hidden" name={props.name} value={value} readOnly />
-      <Select value={value} onValueChange={setChosen}>
+      <Select value={value} onValueChange={(next) => tools.chooseOption(props.name, next)}>
         <SelectTrigger id={id} aria-label={props.label}>
           <SelectValue placeholder={props.label} />
         </SelectTrigger>
@@ -338,29 +482,17 @@ function SecretRow({ node, tools }: { node: SetupPageSecretFieldNode; tools: Too
   );
 }
 
-function usePending(action: RunAction) {
-  const [pending, setPending] = useState(false);
-  const run: RunAction = async (actionId) => {
-    setPending(true);
-    try {
-      await action(actionId);
-    } finally {
-      setPending(false);
-    }
-  };
-  return [pending, run] as const;
-}
-
 function StatusCard({ node, tools }: { node: SetupPageStatusCardNode; tools: Tools }) {
   const { status, label, checkActionId } = node.props;
-  const [pending, run] = usePending(tools.runCheck);
+  const key = tools.keyOf(node);
+  const pending = tools.isRunning(key);
   return (
     <ConnectionStatusCard
       status={pending ? "checking" : status}
       label={pending ? undefined : label}
       action={
         checkActionId ? (
-          <Button type="button" variant="outline" onClick={() => void run(checkActionId)} disabled={pending}>
+          <Button type="button" variant="outline" onClick={() => tools.run(key)} disabled={!tools.isEnabled(key)}>
             <RefreshCwIcon />
             Check
           </Button>
@@ -373,16 +505,16 @@ function StatusCard({ node, tools }: { node: SetupPageStatusCardNode; tools: Too
 type ButtonProps = { node: SetupPageActionButtonNode; tools: Tools };
 
 function ActionRow({ node, tools }: ButtonProps) {
-  const { actionId, label, confirm, description } = node.props;
-  const [pending, run] = usePending(tools.runWithFields);
-  const [open, setOpen] = useState(false);
+  const { label, confirm, description } = node.props;
+  const key = tools.keyOf(node);
+  const pending = tools.isRunning(key);
   // The spinner takes the colour of the button's text; its own is the ground.
   const spinner = pending ? <Spinner className="text-primary-foreground" /> : null;
   return (
     <Field>
       <FieldContent>
         {confirm ? (
-          <AlertDialog open={open} onOpenChange={(next) => !pending && setOpen(next)}>
+          <AlertDialog open={tools.isAsking(key)} onOpenChange={(open) => tools.ask(key, open)}>
             <AlertDialogTrigger asChild>
               <Button type="button" className="self-start" disabled={pending} aria-busy={pending}>
                 {label}
@@ -402,7 +534,7 @@ function ActionRow({ node, tools }: ButtonProps) {
                   onClick={(event) => {
                     // The dialog stays open until the action settled.
                     event.preventDefault();
-                    void run(actionId).finally(() => setOpen(false));
+                    tools.run(key);
                   }}
                 >
                   {label}
@@ -415,7 +547,7 @@ function ActionRow({ node, tools }: ButtonProps) {
           <Button
             type="button"
             className="self-start"
-            onClick={() => void run(actionId)}
+            onClick={() => tools.run(key)}
             disabled={pending}
             aria-busy={pending}
           >
@@ -430,9 +562,9 @@ function ActionRow({ node, tools }: ButtonProps) {
 }
 
 function ConnectButton({ node, tools }: ButtonProps) {
-  const [pending, run] = usePending(tools.runWithFields);
+  const key = tools.keyOf(node);
   return (
-    <Button type="button" onClick={() => void run(node.props.actionId)} disabled={pending}>
+    <Button type="button" onClick={() => tools.run(key)} disabled={!tools.isEnabled(key)}>
       <PlugConnected />
       {node.props.label}
     </Button>
@@ -441,12 +573,12 @@ function ConnectButton({ node, tools }: ButtonProps) {
 
 /** Disconnect and its confirmation, as the design draws them (§II, "disconnect · confirmation"). */
 function DisconnectButton({ node, tools }: ButtonProps) {
-  const [open, setOpen] = useState(false);
-  const [pending, run] = usePending(tools.runWithFields);
+  const key = tools.keyOf(node);
+  const pending = tools.isRunning(key);
   return (
-    <AlertDialog open={open} onOpenChange={(next) => !pending && setOpen(next)}>
+    <AlertDialog open={tools.isAsking(key)} onOpenChange={(open) => tools.ask(key, open)}>
       <AlertDialogTrigger asChild>
-        <Button type="button" variant="destructive" disabled={!tools.canDisconnect || pending}>
+        <Button type="button" variant="destructive" disabled={!tools.isEnabled(key)}>
           <Unplug />
           {node.props.label}
         </Button>
@@ -480,7 +612,7 @@ function DisconnectButton({ node, tools }: ButtonProps) {
             disabled={pending}
             onClick={(event) => {
               event.preventDefault();
-              void run(node.props.actionId).finally(() => setOpen(false));
+              tools.run(key);
             }}
           >
             <Button
