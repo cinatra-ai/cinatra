@@ -1195,12 +1195,20 @@ export async function handleAgentCreationReview(
         "agent_creation_review: oasJson is required (raw JSON string of the OAS Flow being reviewed).",
       );
     }
+    let parsed: unknown;
     try {
-      flow = { json: oasJson, parsed: JSON.parse(oasJson) as Record<string, unknown> };
+      parsed = JSON.parse(oasJson);
     } catch (err) {
       const message = err instanceof Error ? err.message : "invalid JSON";
       return errorResult("invalid_json", `agent_creation_review: oasJson is not valid JSON: ${message}.`);
     }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return errorResult(
+        "oas_not_an_object",
+        "agent_creation_review: oasJson is not a JSON object; an agent flow is one.",
+      );
+    }
+    flow = { json: oasJson, parsed: parsed as Record<string, unknown> };
   } else if (files === undefined || (Array.isArray(files) && files.length === 0)) {
     return errorResult(
       "missing_input",
@@ -1327,11 +1335,13 @@ export async function handleAgentCreationReview(
   // ---- Lane 1 — the fixed rule check, through the lint policy agent. ------
   // Validating milestone (always emitted when progressContext threaded).
   await emitMilestoneIfThreaded(progressContext, request.actor, progressPackageName, "validating");
-  // The check reads an agent flow; the report of another kind says that it did
-  // not run (`ruleCheckScope` below).
-  const policyLane: LintPolicyLaneResult = reviewedOas
-    ? await runLintPolicyLane(reviewedOas, parsedPackageJson)
-    : { findings: [], policyAgent: null };
+  // The KIND decides, never the content of the flow: an agent proposal always
+  // gets the check. It reads an agent flow, so it does not run on another kind,
+  // and the report says so (`ruleCheckScope` below).
+  const policyLane: LintPolicyLaneResult =
+    kind === "agent"
+      ? await runLintPolicyLane(reviewedOas ?? {}, parsedPackageJson)
+      : { findings: [], policyAgent: null };
   const ranPolicyAgent = policyLane.policyAgent;
   const lintFindings = restampLaneSource(policyLane.findings, "agent-lint-policy");
 

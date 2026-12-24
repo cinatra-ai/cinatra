@@ -405,6 +405,10 @@ describe("agent_creation_review — the reviewers read the files of the proposal
     const prompt = promptOf("shape-review");
     const mark = /^===== ([0-9a-f]{16}) file 1 of 2: package\.json \(\d+ bytes\) =====$/m.exec(prompt)?.[1];
     expect(mark).toBeTypeOf("string");
+    const manifest = PROPOSAL_FILES[0]!.content;
+    expect(prompt).toContain(
+      `===== ${mark} file 1 of 2: package.json (${Buffer.byteLength(manifest)} bytes) =====\n${manifest}\n===== ${mark} file 2 of 2: `,
+    );
     expect(prompt).toContain(
       `===== ${mark} file 2 of 2: ${COMPONENT_PATH} (${Buffer.byteLength(COMPONENT_CODE)} bytes) =====\n${COMPONENT_CODE}\n===== ${mark} end of files =====`,
     );
@@ -447,9 +451,40 @@ describe("agent_creation_review — the reviewers read the files of the proposal
   });
 
   it("takes files at the limits", async () => {
-    const result = await review("artifact", { files: sized(2, 256 * 1024) });
+    // Two different files, each at the file limit, together at the total limit.
+    const first = "a".repeat(256 * 1024);
+    const second = "b".repeat(256 * 1024);
+    const result = await review("artifact", {
+      files: [
+        { path: "a.ts", content: first },
+        { path: "b.ts", content: second },
+      ],
+    });
     expect(result?.ok).toBe(true);
-    expect(promptOf("shape-review")).toContain("a".repeat(256 * 1024));
+    const prompt = promptOf("shape-review");
+    expect(prompt.includes(first)).toBe(true);
+    expect(prompt.includes(second)).toBe(true);
+  });
+
+  it.each(["false", "null", "0", "[]", '"a text"'])(
+    "refuses an agent proposal whose flow is %s, not a JSON object",
+    async (oasJson) => {
+      const mod = await import("../agent-creation-review");
+      // No license in the package.json: a skipped rule check would lose that blocker.
+      const result = await mod
+        .handleAgentCreationReview({ input: { oasJson, packageJson: "{}" } })
+        .catch((err: unknown) => ({ ok: "threw", blockers: [{ code: String(err), message: "" }] }));
+      expect(result.ok).toBe(false);
+      expect(result.blockers.map((b) => b.code)).toEqual(["oas_not_an_object"]);
+      expect(mockLlmTask).not.toHaveBeenCalled();
+    },
+  );
+
+  it("runs the fixed rule check on every agent flow that is an object, an empty one included", async () => {
+    const mod = await import("../agent-creation-review");
+    const result = await mod.handleAgentCreationReview({ input: { oasJson: "{}", packageJson: "{}" } });
+    expect(result.ok).toBe(false);
+    expect(result.blockers.some((b) => b.source === "agent-lint-policy")).toBe(true);
   });
 
   it("still needs the flow for an agent proposal, and hands it over with the files given", async () => {
