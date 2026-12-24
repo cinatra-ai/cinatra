@@ -3,7 +3,8 @@
 // derives the two NON-scope trust inputs `classifyExtensionTrust` consumes:
 //
 //   1. `trustedActivationHosts()` — the host allowlist an extension's resolved
-//      registry must belong to before its code may be imported in-process. It is
+//      registry must belong to before its code may be imported in-process,
+//      unless its signature verified against a host-trusted key (cinatra#5565). It is
 //      sourced ONLY from `deploymentRegistryConfig.publicRegistryUrl` — never the
 //      instance's OWN publish target (`privateRegistryUrl` / `identity.registryUrl`
 //      / `CINATRA_AGENT_REGISTRY_URL`) and never a free-form host-override env

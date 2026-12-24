@@ -9,8 +9,9 @@
 //   2. its tarball integrity was verified (SRI matched the recorded digest);
 //   3. its resolved registry host is in `trustedActivationHosts` — sourced ONLY
 //      from the deployment's `publicRegistryUrl` (the marketplace), NEVER the
-//      instance's own publish target (see extension-trust-config.ts). An
-//      instance-local / private-Verdaccio host is simply absent → denied;
+//      instance's own publish target (see extension-trust-config.ts). Any other
+//      known host needs a signature verified against a host-trusted key
+//      (cinatra#5565); without one it is denied;
 //   4. EITHER a cryptographic signature verified against a host-trusted key
 //      (`trusted-signed` — the vendor-agnostic root), OR — ONLY when the operator
 //      has explicitly opted in via `allowMarketplaceBootstrapTrust`
@@ -31,6 +32,13 @@
 // the privileged tier. The input is opt-IN per call and absent by default, so no
 // registry-road classification can reach it: only the supplied pipeline entry
 // passes it.
+//
+// A VERIFIED SIGNATURE ANSWERS THE ORIGIN TOO (cinatra#5565). A signature that
+// verified against a key this host trusts says who vouches for the bytes, so the
+// registry that served them does not have to be the marketplace. It counts only
+// when the registry host is known and the deployment names a trusted activation
+// host, so a host without that configuration stays fail-closed. An unsigned
+// package from another registry stays refused, whatever the bootstrap lever says.
 //
 // A signed marketplace artifact verified against a host-configured key is NOT
 // untrusted code — the signature is the boundary that lets ANY marketplace vendor
@@ -145,8 +153,9 @@ const untrusted = (reason: string): TrustVerdict => ({ tier: "untrusted", truste
  *   persistedTrustDecision === false                 → untrusted (revoked — wins)
  *   !integrityVerified                               → untrusted
  *   persistedTrustDecision !== true                  → untrusted (before host/sig)
- *   host ∉ trustedActivationHosts && !operatorSuppliedOrigin && !instanceLocal
- *                                                    → untrusted (config-driven; local host absent → denied)
+ *   host ∉ trustedActivationHosts && !operatorSuppliedOrigin && !instanceLocal && !signedByTrustedKey
+ *                                                    → untrusted (config-driven; signedByTrustedKey = signatureVerified
+ *                                                      === true, a known host and a non-empty allowlist, cinatra#5565)
  *   signatureVerified === false                      → untrusted (tampered / wrong key)
  *   signatureVerified === true                       → trusted-signed
  *   else && operatorSuppliedOrigin                   → trusted-bootstrap (the supplied road's own standing)
@@ -188,7 +197,12 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
     host === local.host.toLowerCase() &&
     /^@[^/]+$/.test(local.scope) &&
     input.packageName.startsWith(`${local.scope}/`);
-  if (!operatorSupplied && !instanceLocal && (!host || !allow.includes(host))) {
+  const onActivationHost = host !== null && allow.includes(host);
+  // cinatra#5565: a signature verified against a host-trusted key answers the
+  // origin for a package from any other KNOWN registry, on a host that names a
+  // trusted activation host. An unknown host and an empty allowlist stay refused.
+  const signedByTrustedKey = input.signatureVerified === true && host !== null && allow.length > 0;
+  if (!operatorSupplied && !instanceLocal && !signedByTrustedKey && !onActivationHost) {
     return untrusted(
       `registry ${host ?? "(unknown)"} is not a trusted activation host (${allow.join(", ") || "none configured"})`,
     );
@@ -204,7 +218,10 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
     return {
       tier: "trusted-signed",
       trusted: true,
-      reason: "verified signature from a trusted activation host (integrity + persisted decision)",
+      reason:
+        operatorSupplied || onActivationHost
+          ? "verified signature from a trusted activation host (integrity + persisted decision)"
+          : `verified signature from a key this host trusts, served by registry ${host} (integrity + persisted decision)`,
     };
   }
   // No signature present, and the bytes came from the operator-supplied road: the
