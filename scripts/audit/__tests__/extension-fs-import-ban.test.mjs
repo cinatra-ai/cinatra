@@ -1,12 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   isBannedFsSpecifier,
   scanFsImportsInText,
   scanExtensionsForFsImports,
   scanExtensionsForDevDirImports,
+  resolvedPaths,
   violationsOf,
   staleAllowlistEntries,
   staleBaselineEntries,
@@ -137,9 +139,11 @@ describe("the cinatra/dev/ directory of an extension (fixture tree)", () => {
   let root;
   let dir;
   beforeEach(async () => {
-    root = await mkdtemp(path.join(os.tmpdir(), "fs-ban-dev-dir-"));
+    root = await realpath(await mkdtemp(path.join(os.tmpdir(), "fs-ban-dev-dir-")));
     dir = path.join(root, "demo-connector");
     await put("../other/package.json", JSON.stringify({ name: OTHER }));
+    await put("../other/cinatra/dev/bootstrap.mjs", BOOTSTRAP);
+    await put("cinatra/dev/services/demo-bootstrap/bootstrap.mjs", BOOTSTRAP);
     await put("package.json", JSON.stringify({ name, cinatra: { devServices: "./cinatra/dev/services/compose.yml" } }));
   });
   afterEach(async () => {
@@ -235,10 +239,88 @@ describe("the cinatra/dev/ directory of an extension (fixture tree)", () => {
     ]);
   });
 
-  it("a module file named dev.ts beside that directory may be imported", async () => {
+  it("cinatra/dev.ts may be imported when the extension has no such directory", async () => {
+    await rm(path.join(dir, "cinatra/dev"), { recursive: true });
     await put("cinatra/dev.ts", "export const x = 1;\n");
     await put("src/index.ts", 'import { x } from "../cinatra/dev";\n');
     expect(reach()).toEqual([]);
+  });
+
+  it("an import of the directory itself is a finding, with a trailing slash and with a module file beside it", async () => {
+    await put("src/index.ts", 'require("../cinatra/dev/");\n');
+    expect(reach()).toEqual([`${name}::src/index.ts -> ../cinatra/dev/`]);
+    await put("cinatra/dev.js", "module.exports = 1;\n");
+    await put("cinatra/dev/index.js", 'require("fs");\n');
+    expect(reach()).toEqual([`${name}::src/index.ts -> ../cinatra/dev/`]);
+    await put("src/index.ts", 'import "../cinatra/dev.js";\n');
+    expect(reach()).toEqual([]);
+  });
+
+  describe("a name that a manifest maps is judged by the file it leads to", () => {
+    const manifest = (fields) => put("package.json", JSON.stringify({ name, ...fields }));
+
+    it("serverEntry is an exports key first, as the pack builder reads it", async () => {
+      const cinatra = { serverEntry: "./cinatra/dev/register" };
+      await manifest({ cinatra, exports: { "./cinatra/dev/register": "./src/register.ts" } });
+      expect(reach()).toEqual([]);
+      await manifest({ cinatra: { serverEntry: "./register" }, exports: { "./register": { import: "./cinatra/dev/r.mjs" } } });
+      expect(reach()).toEqual([`${name}::package.json -> ./cinatra/dev/r.mjs`]);
+      await manifest({ cinatra, exports: { ".": "./src/index.ts" } });
+      expect(reach()).toEqual([`${name}::package.json -> ./cinatra/dev/register`]);
+    });
+
+    it("an import of the extension's own package goes through its exports map", async () => {
+      await put("src/a.ts", `import "${name}/cinatra/dev/public";\n`);
+      await manifest({ exports: { "./cinatra/dev/public": "./src/public.ts" } });
+      expect(reach()).toEqual([]);
+      await manifest({ exports: { "./cinatra/dev/*": "./src/dev/*.ts" } });
+      expect(reach()).toEqual([]);
+      await manifest({ exports: { "./*": "./*.mjs" } });
+      expect(reach()).toEqual([`${name}::src/a.ts -> ${name}/cinatra/dev/public`]);
+      await manifest({ exports: { "./*": "./*.mjs", "./cinatra/dev/*": null } });
+      expect(reach()).toEqual([]);
+      await manifest({ exports: { ".": "./src/index.ts" } });
+      expect(reach()).toEqual([`${name}::src/a.ts -> ${name}/cinatra/dev/public`]);
+    });
+
+    it("resolves names to the same paths as Node", async () => {
+      const pkg = {
+        name,
+        type: "module",
+        exports: {
+          "./a": "./src/a.mjs",
+          "./c": { import: "./src/c.mjs" },
+          "./*": "./src/*.mjs",
+          "./cinatra/*": "./src/cinatra/*.mjs",
+          "./cinatra/dev/*": "./src/dev/*/index.mjs",
+          "./cinatra/dev/*.json": "./src/json/*.json",
+        },
+        imports: { "#a": "./src/a.mjs", "#lib/*": "./cinatra/*", "#lib/dev/*": { default: "./src/lib/*" } },
+      };
+      await manifest(pkg);
+      const names = [
+        "./x.mjs", "../cinatra/dev/x.mjs", "../cinatra/dev/", "../cinatra/dev/../y.mjs", "./x.mjs?raw",
+        ...["a", "c", "other", "cinatra/x", "cinatra/dev/x", "cinatra/dev/x.json"].map((s) => `${name}/${s}`),
+        "#a", "#lib/x.mjs", "#lib/dev/x.mjs",
+      ];
+      await put(
+        "src/probe.mjs",
+        `console.log(JSON.stringify(${JSON.stringify(names)}.map((n) => import.meta.resolve(n))));\n`,
+      );
+      const node = spawnSync(process.execPath, [path.join(dir, "src/probe.mjs")], { encoding: "utf8" });
+      expect(node.stderr).toBe("");
+      const extension = { name, dir, pkg };
+      const ours = names.map((n) => resolvedPaths(n, path.join(dir, "src"), extension, [extension]));
+      expect(ours).toEqual(JSON.parse(node.stdout).map((url) => [path.resolve(fileURLToPath(url))]));
+    });
+
+    it("a # name goes through the imports map", async () => {
+      await put("src/a.ts", 'import "#lib/dev/x.mjs";\n');
+      await manifest({ imports: { "#lib/*": "./src/*" } });
+      expect(reach()).toEqual([]);
+      await manifest({ imports: { "#lib/*": "./cinatra/*" } });
+      expect(reach()).toEqual([`${name}::src/a.ts -> #lib/dev/x.mjs`]);
+    });
   });
 
   it("a package.json that publishes that directory as code is a finding; the declared compose file is not", async () => {

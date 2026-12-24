@@ -65,21 +65,27 @@
 //     a different, non-hazardous class.
 //
 // REACH INTO `cinatra/dev/` (cinatra#5374): a source file this gate reads that
-// imports a path under the `cinatra/dev/` of a checked-out extension is a
-// finding, so that directory cannot hold code the host runs. The file is PARSED,
-// so a string that is only data (`Buffer.from("../cinatra/dev/x")`) is no import.
+// imports a file of the `cinatra/dev/` folder of a checked-out extension is a
+// finding, so that folder cannot hold code the host runs. The file is PARSED, so
+// a string that is only data (`Buffer.from("../cinatra/dev/x")`) is no import.
 // Read are `import … from`, `export … from`, `import x = require()`, `import()`,
-// `import("…")` types and `require()`, each with a literal name: a relative path,
-// or a subpath of a checked-out extension's package. A `package.json` that names
-// the directory as code (`main`, `module`, `exports`, `imports`, `bin`,
-// `cinatra.serverEntry`) is a finding too, also when `imports` maps a name to
-// another extension's package; `cinatra.devServices` is not read, because it
-// names the compose file on purpose. A `cinatra/dev` folder of any other package
-// is not ours to judge. No baseline or allowlist entry tolerates such a finding.
-// STATED LIMITS: a computed name, a name spelled with escapes, a `tsconfig` path
-// alias and an `exports` pattern that spans more than the directory
-// (`"./*": "./*"`) are not resolved; the files out of scope above (tests,
-// `scripts/`) may import the directory. NEXT STAGE: `require.resolve()`.
+// `import("…")` types and `require()`, each with a literal name. The name is
+// resolved first (`resolvedPaths` below) and only the resolved path decides:
+//   - a relative name, against the importing file;
+//   - a `#` name, through the extension's own `imports` map;
+//   - `<extension package>/<subpath>`, through that package's `exports` map, and
+//     as a path in the package when the map has no key for it.
+// A `package.json` is a finding when it names a file of the folder as code:
+// `main`, `module`, `bin`, a target in `exports` or `imports`, or
+// `cinatra.serverEntry`, resolved as the pack builder resolves it.
+// `cinatra.devServices` is not read, because it names the compose file on
+// purpose. No baseline or allowlist entry tolerates such a finding.
+// STATED LIMITS: a computed name, a percent-encoded path, a symbolic link and a
+// `tsconfig` path alias are not resolved. When a module file `cinatra/dev.ts`
+// stands beside the folder, an import of `cinatra/dev` counts as the folder,
+// because the resolvers in use try different file extensions: name the file. The
+// files out of scope above (tests, `scripts/`) may import the folder.
+// NEXT STAGE: `require.resolve()`.
 //
 // FLOOR COMPARED WITH THE BASE (cinatra#3832): the committed baseline may not
 // record a hit the base branch's baseline does not, so a pull request cannot
@@ -105,6 +111,7 @@ import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
+import { resolveDeclaredServerEntry } from "../extensions/build-server-entry.mjs";
 import { stripComments } from "../extensions/inventory.mjs";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
 import { compareFloorWithBase, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
@@ -258,42 +265,72 @@ function importedNames(file, text) {
 }
 
 /**
+ * The targets of `key` in an `exports` or `imports` map: the exact key, else the
+ * pattern key with the longest part before its `*`, as Node orders them. Every
+ * condition counts. `undefined` when the map has no key for it.
+ */
+function mapTargets(map, key) {
+  if (!map || typeof map !== "object" || Array.isArray(map)) return undefined;
+  if (Object.hasOwn(map, key)) return stringsIn(map[key]);
+  const [pattern] = Object.keys(map)
+    .filter((k) => {
+      const [before, after] = k.split("*");
+      return after !== undefined && key.length >= k.length && key.startsWith(before) && key.endsWith(after);
+    })
+    .sort((x, y) => y.indexOf("*") - x.indexOf("*") || y.length - x.length);
+  if (pattern === undefined) return undefined;
+  const [before, after] = pattern.split("*");
+  const part = key.slice(before.length, key.length - after.length);
+  return stringsIn(map[pattern]).map((target) => target.replaceAll("*", part));
+}
+
+/** The absolute paths an import of `name` from `fromDir` in `extension` can lead
+ *  to (see REACH in the header); none for a package that is no extension.
+ *  Exported for the unit test that runs Node's own resolver on the same names. */
+export function resolvedPaths(name, fromDir, extension, extensions) {
+  if (name.startsWith("#")) {
+    return (mapTargets(extension.pkg.imports, name) ?? [])
+      .filter((target) => !target.startsWith("#"))
+      .flatMap((target) => resolvedPaths(target, extension.dir, extension, extensions));
+  }
+  const target = name.replace(/[?#].*$/, "");
+  if (/^\.{1,2}(?:\/|$)/.test(target)) return [resolve(fromDir, target)];
+  const owner = extensions.find((e) => e.pkg.name && target.startsWith(e.pkg.name + "/"));
+  if (!owner) return [];
+  const key = "." + target.slice(owner.pkg.name.length);
+  return (mapTargets(owner.pkg.exports, key) ?? [key]).map((path) => resolve(owner.dir, path));
+}
+
+/**
  * The references that reach into an extension's `cinatra/dev/` directory from
  * outside it (see REACH in the header). Returns sorted
  * `<extension>::<file> -> <name>` lines.
  */
-export function scanExtensionsForDevDirImports(extensions) {
-  const devDirs = extensions.map(({ dir }) => join(dir, DEV_SERVICES_DIR));
-  // `../cinatra/dev` names the module `cinatra/dev.ts` when that file exists.
-  const isModuleFile = (path) => [...SOURCE_EXTENSIONS].some((ext) => existsSync(path + ext));
-  const inDevDir = (path) => devDirs.some((d) => isInside(d, path) && !(path === d && isModuleFile(path)));
-  /** Whether an import of `name` from `fromDir` leads into such a directory. */
-  const reaches = (fromDir, name) => {
-    const target = name.replace(/[?#].*$/, "");
-    if (/^\.{1,2}(?:\/|$)/.test(target)) return inDevDir(resolve(fromDir, target));
-    const owner = extensions.find((e) => e.name && target.startsWith(e.name + "/"));
-    return owner !== undefined && inDevDir(join(owner.dir, target.slice(owner.name.length + 1)));
-  };
+export function scanExtensionsForDevDirImports(listed) {
+  const extensions = listed.map(({ name, dir }) => {
+    const manifest = join(dir, "package.json");
+    return { name, dir, pkg: existsSync(manifest) ? JSON.parse(readFileSync(manifest, "utf8")) : {} };
+  });
+  const devDirs = extensions.map(({ dir }) => join(dir, DEV_SERVICES_DIR)).filter((d) => existsSync(d));
+  const inDevDir = (path) => devDirs.some((d) => isInside(d, path));
   const found = [];
-  for (const { name, dir } of extensions) {
+  for (const extension of extensions) {
+    const { name, dir, pkg } = extension;
     const key = name ?? relative(EXT_ROOT, dir);
     const add = (file, target) => found.push(`${key}::${file} -> ${target}`);
     for (const f of readSourceFiles(dir)) {
-      const text = readFileSync(f, "utf8");
-      if (!/\bdev\b/.test(text)) continue; // every such name has the path part `dev`
-      for (const target of importedNames(f, text)) {
-        if (reaches(dirname(f), target)) add(relative(dir, f).split(sep).join("/"), target);
+      for (const target of importedNames(f, readFileSync(f, "utf8"))) {
+        if (resolvedPaths(target, dirname(f), extension, extensions).some(inDevDir)) {
+          add(relative(dir, f).split(sep).join("/"), target);
+        }
       }
     }
-    const manifestPath = join(dir, "package.json");
-    if (!existsSync(manifestPath)) continue;
-    const pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
-    // These are paths from the package root, with or without a leading "./".
-    const paths = stringsIn([pkg.main, pkg.module, pkg.exports, pkg.bin, pkg.cinatra?.serverEntry]);
-    // An `imports` target is a "./" path or the name of a module in a package.
+    const declared = pkg.cinatra?.serverEntry;
+    const entry = typeof declared === "string" ? resolveDeclaredServerEntry(pkg.exports, declared).rel : undefined;
+    const paths = stringsIn([pkg.main, pkg.module, pkg.bin, pkg.exports, entry]);
     const targets = [
-      ...paths.filter((p) => inDevDir(resolve(dir, p))),
-      ...stringsIn(pkg.imports).filter((target) => reaches(dir, target)),
+      ...paths.filter((path) => inDevDir(resolve(dir, path))),
+      ...stringsIn(pkg.imports).filter((target) => resolvedPaths(target, dir, extension, extensions).some(inDevDir)),
     ];
     for (const target of new Set(targets)) add("package.json", target);
   }
