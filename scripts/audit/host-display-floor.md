@@ -159,6 +159,10 @@ The mechanics are the sibling gates' own (`vendor-token-core-gate.mjs`):
 - `HOST_DISPLAY_FLOOR_BASE=<ref>` fails closed on a flag-like or unresolvable
   reference and refuses a committed floor that grew against the base; it
   imposes nothing when the base holds no baseline (the introducing change).
+  When the base moved after the change branched off and the change does not
+  touch the baseline file, the floor and the step kinds below are compared with
+  the merge base (`floorComparisonBase` in `lib/floor-base-guard.mjs`), so the
+  base's own shrink is not this change's growth.
 
 A change that removes a display (cinatra#3319 for the content forms) reads
 stale entries in every section it empties and ratchets them down with

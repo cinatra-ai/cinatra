@@ -399,6 +399,22 @@ export function sameBytesAtCommit(repoRoot, commit, path) {
 }
 
 /**
+ * The revision a gate that keeps its own base comparison judges its floor
+ * against (the same rule as `compareFloorWithBase`, "A BASE THAT MOVED" above):
+ * the merge base of HEAD with `ref` when the base moved after this change
+ * branched off and the checkout's `floorPath` is byte-identical to the file at
+ * the merge base; else `ref` itself. A merge base that cannot be read, or a
+ * floor file this change edits, gives `ref`: the strict comparison stands.
+ */
+export function floorComparisonBase(repoRoot, ref, floorPath) {
+  const base = commitOf(repoRoot, ref);
+  if (base === undefined) return ref;
+  const mb = mergeBaseWith(repoRoot, ref);
+  if (!mb.ok || mb.sha === base) return ref;
+  return sameBytesAtCommit(repoRoot, mb.sha, floorPath) ? mb.sha : ref;
+}
+
+/**
  * Where the base is, for one gate.
  * Returns `{ kind: "ref", ref, source }`, `{ kind: "none" }` (no pull request,
  * no base named) or `{ kind: "invalid", reason }` (fail closed).
