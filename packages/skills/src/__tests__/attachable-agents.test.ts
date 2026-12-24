@@ -68,6 +68,7 @@ describe("selectAttachableAgents", () => {
 });
 
 describe("agentOptionValue", () => {
+  // red-first-expect: agentOptionValue) is not a function
   const a = { id: "x", packageId: "@a/x" };
   const b = { id: "x", packageId: "@b/x" };
   const y = { id: "y", packageId: "@a/y" };
