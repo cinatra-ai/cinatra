@@ -166,10 +166,6 @@ const INVENTORY: Record<string, Entry> = {
     why: "The Upload Extension screen's extracted JSX body; AgentBuilderImportScreen renders it under /configuration/extensions/upload only.",
     disposition: "admin-only-mount",
   },
-  "packages/sdk-ui/src/nango-managed-api-card.tsx": {
-    why: "Renders on /configuration/llm only.",
-    disposition: "admin-only-mount",
-  },
   "src/components/instance-setup-required-card.tsx": {
     why: "Rendered by /configuration/extensions and /configuration/environment only.",
     disposition: "admin-only-mount",

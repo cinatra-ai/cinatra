@@ -77,7 +77,6 @@ const CONNECTION_ROUTES = [
   "/configuration/llm",
   "/configuration/llm/initial-setup",
   "/configuration/apps",
-  "/configuration/apps/openai",
 ];
 
 /**

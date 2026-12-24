@@ -6,7 +6,11 @@
 // Whether such an address leads to a page is not read from the source text. The
 // real route runs for a person who may see every page (the session gate and the
 // connector policy are stubbed), with `redirect` and `notFound` recorded.
-import { existsSync, readFileSync } from "node:fs";
+//
+// The routes named after one connector under `apps` were removed after it: one
+// slug route serves every old address there. So no route folder under the two
+// roots names a connector, and the shell names no connector address at all.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isValidElement, type ReactElement } from "react";
 import ts from "typescript";
@@ -45,24 +49,34 @@ const APP_DIR = resolve(__dirname, "..");
 // An address one step under one of the two roots named after connectors.
 const CONNECTOR_ADDRESS = /^\/configuration\/(?:llm|apps)\/[^/]+$/;
 
-// Whether a connector address leads to a page. An `apps` page is run, because it
+// Runs the route that serves an address under `apps`: its own page, else the
+// slug route.
+async function runAppsRoute(address: string, searchParams: Record<string, string | string[]> = {}) {
+  const own = resolve(APP_DIR, `.${address}`, "page.tsx");
+  const file = existsSync(own) ? own : resolve(APP_DIR, "configuration/apps/[apiSlug]/page.tsx");
+  const { default: Route } = await import(/* @vite-ignore */ file);
+  return Route({
+    params: Promise.resolve({ apiSlug: address.split("/")[3] }),
+    searchParams: Promise.resolve(searchParams),
+  });
+}
+
+// Whether a connector address leads to a page. An `apps` route is run, because it
 // may only redirect. An `llm` address is served by its own `page.tsx`, else by
 // the slug route. A redirect to another connector address is followed; a
 // redirect to anywhere else is taken as live.
 async function leadsToAPage(address: string): Promise<boolean> {
-  const file = resolve(APP_DIR, `.${address}`, "page.tsx");
   const isAppsAddress = address.startsWith("/configuration/apps/");
-  const hasOwnPage = existsSync(file);
-  if (isAppsAddress && !hasOwnPage) return false;
-  if (!isAppsAddress && hasOwnPage) return true;
+  if (!isAppsAddress && existsSync(resolve(APP_DIR, `.${address}`, "page.tsx"))) return true;
 
-  const Route = isAppsAddress ? (await import(/* @vite-ignore */ file)).default : LlmSlugRoute;
   let answered: unknown;
   try {
-    answered = await Route({
-      params: Promise.resolve({ apiSlug: address.split("/")[3] }),
-      searchParams: Promise.resolve({}),
-    });
+    answered = isAppsAddress
+      ? await runAppsRoute(address)
+      : await LlmSlugRoute({
+          params: Promise.resolve({ apiSlug: address.split("/")[3] }),
+          searchParams: Promise.resolve({}),
+        });
     // The registry answers with a page component, which may itself redirect or
     // answer not found when it runs.
     if (isValidElement(answered) && typeof answered.type === "function") {
@@ -82,17 +96,35 @@ async function leadsToAPage(address: string): Promise<boolean> {
   return true;
 }
 
-// Every /configuration path the shell's title list matches on: a string written
-// in the list, or in a constant of the same file that the list uses.
-function titlePaths(): string[] {
+function shellSource(): ts.SourceFile {
   const file = resolve(APP_DIR, "..", "components/app-shell.tsx");
-  const source = ts.createSourceFile(
+  return ts.createSourceFile(
     file,
     readFileSync(file, "utf8"),
     ts.ScriptTarget.Latest,
     true,
     ts.ScriptKind.TSX,
   );
+}
+
+// Every connector address written as a string anywhere in the shell.
+function shellConnectorAddresses(): string[] {
+  const found = new Set<string>();
+  const walk = (node: ts.Node) => {
+    if (ts.isStringLiteralLike(node)) {
+      const address = node.text.replace(/\/$/, "");
+      if (CONNECTOR_ADDRESS.test(address)) found.add(address);
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(shellSource());
+  return [...found];
+}
+
+// Every /configuration path the shell's title list matches on: a string written
+// in the list, or in a constant of the same file that the list uses.
+function titlePaths(): string[] {
+  const source = shellSource();
   const constants = new Map<string, ts.Expression>();
   for (const statement of source.statements) {
     if (!ts.isVariableStatement(statement)) continue;
@@ -137,5 +169,45 @@ describe("configuration: the dead Apollo addresses stay removed", () => {
       if (!(await leadsToAPage(path))) unserved.push(path);
     }
     expect(unserved).toEqual([]);
+  });
+});
+
+describe("configuration: no address is kept for one connector", () => {
+  const routeFolders = (root: string) =>
+    readdirSync(resolve(APP_DIR, "configuration", root), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name !== "__tests__")
+      .map((entry) => entry.name);
+
+  // red-first-expect: a route folder names one connector
+  it("has only the slug route under apps", () => {
+    expect(routeFolders("apps"), "a route folder names one connector").toEqual(["[apiSlug]"]);
+  });
+
+  it("has only the slug route under llm", () => {
+    expect(routeFolders("llm"), "a route folder names one connector").toEqual(["[apiSlug]"]);
+  });
+
+  // red-first-expect: the shell names a connector address
+  it("names no connector address in the shell", () => {
+    // `initial-setup` is a step of the setup wizard, not a connector.
+    expect(shellConnectorAddresses(), "the shell names a connector address").toEqual([
+      "/configuration/llm/initial-setup",
+    ]);
+  });
+
+  // red-first-expect: Cannot find module
+  it("sends an old apps address to the same slug under llm, with its query", async () => {
+    await expect(
+      runAppsRoute("/configuration/apps/some-connector", { tab: "a", id: ["1", "2"] }),
+    ).rejects.toMatchObject({ to: "/configuration/llm/some-connector?tab=a&id=1&id=2" });
+    await expect(runAppsRoute("/configuration/apps/some-connector")).rejects.toMatchObject({
+      to: "/configuration/llm/some-connector",
+    });
+  });
+
+  // red-first-expect: Cannot find module
+  it("leads an old apps address where the llm address leads", async () => {
+    await expect(leadsToAPage("/configuration/apps/initial-setup")).resolves.toBe(true);
+    await expect(leadsToAPage("/configuration/apps/no-such-connector")).resolves.toBe(false);
   });
 });
