@@ -500,17 +500,9 @@ export function liftRendererApprovalNote(
       }),
     };
   }
-  // A step whose binding declares the setup form kind (cinatra#5445).
-  if (hasSetupFormBinding(xRenderer)) {
-    const { offeringCompanyWebsite, callToAction, senderName } = buffered as {
-      offeringCompanyWebsite?: string;
-      callToAction?: string;
-      senderName?: string;
-    };
-    return {
-      approvalNote: JSON.stringify({ offeringCompanyWebsite, callToAction, senderName }),
-    };
-  }
+  // A step whose binding declares the setup form kind (cinatra#5445) has no
+  // lift: what was typed reaches the flow in the response (`carryGateAnswer`).
+  if (hasSetupFormBinding(xRenderer)) return null;
   // Gate 1: scrape-schema-review — snapshot the operator-edited
   // instructions + outputSchema + seedUrls exactly as approved.
   if (xRenderer.endsWith(":scrape-schema-review")) {

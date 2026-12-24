@@ -391,23 +391,34 @@ describe("liftRendererApprovalNote", () => {
     });
   });
 
-  it("a declared setup form lifts the three sender fields (undefined keys dropped by JSON)", () => {
-    const lift = liftRendererApprovalNote(
+  it("a declared setup form lifts no note; the typed values reach the flow in the response", () => {
+    const typed = { offeringCompanyWebsite: "https://x.io", callToAction: "Book", senderName: "Ada" };
+    expect(liftRendererApprovalNote(DECLARED_SETUP, typed, NOW)).toBeNull();
+    expect(liftRendererApprovalNote(DECLARED_SETUP, {}, NOW)).toBeNull();
+
+    // The road a run surface takes for a mid-run step: the answer is put into
+    // words first, and the lift is merged over it.
+    const carried = gateSubmit.carryGateAnswer({
+      reviewTaskId: "wayflow-task-1",
+      xRenderer: DECLARED_SETUP,
+      schema: {
+        type: "object",
+        properties: {
+          offeringCompanyWebsite: { type: "string" },
+          callToAction: { type: "string" },
+          senderName: { type: "string" },
+        },
+      },
+      payload: { ...typed, approved: true },
+      now: NOW,
+    }) as Record<string, unknown>;
+    const sent = gateSubmit.applyRendererApprovalNote(
       DECLARED_SETUP,
-      { offeringCompanyWebsite: "https://x.io", callToAction: "Book", senderName: "Ada" },
-      NOW,
+      carried,
+      liftRendererApprovalNote(DECLARED_SETUP, typed, NOW),
     );
-    expect(lift).not.toBeNull();
-    expect(JSON.parse(lift!.approvalNote)).toEqual({
-      offeringCompanyWebsite: "https://x.io",
-      callToAction: "Book",
-      senderName: "Ada",
-    });
-    const sparse = liftRendererApprovalNote(DECLARED_SETUP, {}, NOW);
-    expect(JSON.parse(sparse!.approvalNote)).toEqual({});
-    // An id that only ends in `:setup-form` lifts nothing (cinatra#5445).
-    expect(liftRendererApprovalNote(UNDECLARED_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
-    expect(liftRendererApprovalNote(OTHER_KIND_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
+    expect(sent).not.toHaveProperty("approvalNote");
+    expect(JSON.parse(sent.userResponse as string)).toMatchObject(typed);
   });
 
   it(":scrape-schema-review lifts instructions/outputSchema/seedUrls with defaults", () => {
@@ -879,10 +890,10 @@ describe("applyRendererApprovalNote (cinatra#3562)", () => {
   it("merges every other renderer's lift as before, its userResponse kept", () => {
     const apply = gateSubmit.applyRendererApprovalNote;
     expect(typeof apply).toBe("function");
-    const SETUP = DECLARED_SETUP;
-    const lift = liftRendererApprovalNote(SETUP, { callToAction: "Book" }, NOW);
+    const REVIEW = "@cinatra-test/pack-agent:final-list-review";
+    const lift = liftRendererApprovalNote(REVIEW, { listName: "Leads" }, NOW);
     expect(lift).not.toBeNull();
-    const out = apply(SETUP, { userResponse: "keep", approved: true }, lift);
+    const out = apply(REVIEW, { userResponse: "keep", approved: true }, lift);
     expect(out).toMatchObject({ userResponse: "keep", approvalNote: lift!.approvalNote });
   });
 
