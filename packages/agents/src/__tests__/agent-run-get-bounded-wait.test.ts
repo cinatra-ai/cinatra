@@ -5,10 +5,12 @@
  * which is where the real store runs `enforceRunAccess`. The clock is Vitest's
  * fake one: no test sleeps.
  */
+import { getEventListeners } from "node:events";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
-import { AGENT_RUN_GET_MAX_WAIT_MS, AGENT_RUN_GET_MIN_WAIT_MS } from "../run-status";
+import { AGENT_RUN_GET_LAST_READ_MS, AGENT_RUN_GET_MAX_WAIT_MS, AGENT_RUN_GET_MIN_WAIT_MS } from "../run-status";
 
 const authSessionMock = vi.hoisted(() => ({
   getAuthSession: vi.fn(async (): Promise<unknown> => ({
@@ -98,6 +100,23 @@ function readsAnswer(...statuses: string[]): void {
 }
 
 const reads = () => storeMock.readAgentRunById.mock.calls.length;
+
+/** One read each, in turn: its status and how long it takes (`never` does not come back). */
+function readsTake(...each: Array<{ status: string; ms?: number } | "never">): void {
+  let next = 0;
+  storeMock.readAgentRunById.mockImplementation(() => {
+    const read = each[Math.min(next++, each.length - 1)]!;
+    if (read === "never") return new Promise(() => undefined);
+    if (!read.ms) return Promise.resolve(run(read.status));
+    return new Promise((resolve) => setTimeout(() => resolve(run(read.status)), read.ms));
+  });
+}
+
+/** What a call may still keep once it has answered: nothing. */
+function expectNothingLeft(caller: AbortController): void {
+  expect(vi.getTimerCount()).toBe(0);
+  expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
+}
 
 let agentRunGet: Handler;
 
@@ -259,11 +278,73 @@ describe("agent_run_get bounded wait", { timeout: 30_000 }, () => {
     expect(state.answer).toEqual(run("running"));
   });
 
+  it("a read that was under way when the time ran out is followed by one read that starts after it", async () => {
+    // The first read saw the run before it ended and comes back after the time.
+    readsTake({ status: "running", ms: 1_200 }, { status: "completed" });
+    const caller = new AbortController();
+    const state = call({ waitMs: 1_000 }, { signal: caller.signal });
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(state.answer).toEqual(run("completed"));
+    expect(reads()).toBe(2);
+    expectNothingLeft(caller);
+  });
+
+  it("never more than one read starts after the time, however slow the reads are", async () => {
+    readsTake({ status: "running", ms: 1_200 });
+    const caller = new AbortController();
+    const state = call({ waitMs: 1_000 }, { signal: caller.signal });
+    await vi.advanceTimersByTimeAsync(2_399);
+    expect(state.answered).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.answer).toEqual(run("running"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reads()).toBe(2);
+    expectNothingLeft(caller);
+  });
+
+  it("a read that does not come back ends with a clear error at the bound", async () => {
+    for (const each of [["never"], [{ status: "running" }, "never"]] as const) {
+      readsTake(...each);
+      const caller = new AbortController();
+      const state = call({ waitMs: 5_000 }, { signal: caller.signal });
+      await vi.advanceTimersByTimeAsync(5_000 + AGENT_RUN_GET_LAST_READ_MS - 1);
+      expect(state.answered).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(state.answer).toEqual({
+        error: "Run get failed: the run was not read within the time limit of this wait; call it again",
+      });
+      expectNothingLeft(caller);
+    }
+  });
+
+  it("a caller that goes away while a read is under way ends its wait at once", async () => {
+    const cases = [
+      { each: ["never"], answer: { error: "Run get failed: the caller went away before the run was read" } },
+      { each: [{ status: "running" }, "never"], answer: run("running") },
+    ] as const;
+    for (const { each, answer } of cases) {
+      readsTake(...each);
+      const caller = new AbortController();
+      const state = call({ waitMs: 30_000 }, { signal: caller.signal });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(state.answered).toBe(false);
+      expect(getEventListeners(caller.signal, "abort")).toHaveLength(1);
+      caller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state.answer).toEqual(answer);
+      expectNothingLeft(caller);
+    }
+  });
+
   it("the tool takes waitMs as a whole number inside its bounds and says when to use it", () => {
     const meta = AGENT_BUILDER_TOOL_META["agent_run_get"]!;
     const takes = (waitMs?: number) => meta.inputSchema.safeParse({ runId: "run-1", waitMs }).success;
     expect([takes(), takes(AGENT_RUN_GET_MIN_WAIT_MS), takes(AGENT_RUN_GET_MAX_WAIT_MS)]).toEqual([true, true, true]);
     expect([takes(999), takes(AGENT_RUN_GET_MAX_WAIT_MS + 1), takes(1_500.5)]).toEqual([false, false, false]);
     expect(meta.description).toMatch(/started another agent[^.]*pass waitMs/);
+    // The bound it states is the one that holds, and the longest call stays
+    // under the 60 s an MCP client waits.
+    expect(meta.description).toContain(`at most ${AGENT_RUN_GET_LAST_READ_MS / 1_000} seconds longer than waitMs`);
+    expect(AGENT_RUN_GET_MAX_WAIT_MS + AGENT_RUN_GET_LAST_READ_MS).toBeLessThan(60_000);
   });
 });

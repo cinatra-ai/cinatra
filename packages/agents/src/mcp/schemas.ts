@@ -3,7 +3,7 @@
  * No server imports — safe to import in unit tests.
  */
 import { z } from "zod";
-import { AGENT_RUN_GET_MAX_WAIT_MS, AGENT_RUN_GET_MIN_WAIT_MS, RUN_START_REPLY_RULE } from "../run-status";
+import { AGENT_RUN_GET_LAST_READ_MS, AGENT_RUN_GET_MAX_WAIT_MS, AGENT_RUN_GET_MIN_WAIT_MS, RUN_START_REPLY_RULE } from "../run-status";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "../wayflow-url";
 import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE } from "../run-status";
 import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
@@ -63,10 +63,10 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_run_get": {
     description:
-      "Get the status and results of an agent run by ID. Returns status, stepResults, error, startedAt, and completedAt. A run ENDS at 'completed', 'failed' or 'stopped', and WAITS ON A PERSON at 'pending_approval', 'pending_input' or 'pending_trigger' — a run in any of those three moves again only when somebody acts, never on its own. Read a run with it when the person asks how that run is doing. When you started another agent and need its result in this same step, pass waitMs: the answer comes as soon as the run has ended or waits on a person, and at the latest when that time is over, with the status it has then. A run started in a conversation needs none of this: its own card re-reads the run and shows its progress there.",
+      "Get the status and results of an agent run by ID. Returns status, stepResults, error, startedAt, and completedAt. A run ENDS at 'completed', 'failed' or 'stopped', and WAITS ON A PERSON at 'pending_approval', 'pending_input' or 'pending_trigger' — a run in any of those three moves again only when somebody acts, never on its own. Read a run with it when the person asks how that run is doing. When you started another agent and need its result in this same step, pass waitMs: the answer comes as soon as the run has ended or waits on a person, and otherwise once that time is over, with the status the run has then. The call takes the wait plus one read, at most 5 seconds longer than waitMs; when the run cannot be read by then, it answers with an error. A run started in a conversation needs none of this: its own card re-reads the run and shows its progress there.",
     inputSchema: z.object({
       runId: z.string().describe("ID of the agent run to retrieve."),
-      waitMs: z.number().int().min(AGENT_RUN_GET_MIN_WAIT_MS).max(AGENT_RUN_GET_MAX_WAIT_MS).optional().describe(`Optional bounded wait in milliseconds (${AGENT_RUN_GET_MIN_WAIT_MS} to ${AGENT_RUN_GET_MAX_WAIT_MS}). Omit it to read the run once, at once.`),
+      waitMs: z.number().int().min(AGENT_RUN_GET_MIN_WAIT_MS).max(AGENT_RUN_GET_MAX_WAIT_MS).optional().describe(`Optional bounded wait in milliseconds (${AGENT_RUN_GET_MIN_WAIT_MS} to ${AGENT_RUN_GET_MAX_WAIT_MS}). The call ends within that time plus one read of at most ${AGENT_RUN_GET_LAST_READ_MS} more. Omit it to read the run once, at once.`),
     }),
   },
   "agent_run_list": {

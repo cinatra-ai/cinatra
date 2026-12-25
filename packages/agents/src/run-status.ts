@@ -72,32 +72,88 @@ export const AGENT_RUN_GET_MIN_WAIT_MS = 1_000;
 export const AGENT_RUN_GET_MAX_WAIT_MS = 45_000;
 /** The pause between two reads of a wait. */
 export const AGENT_RUN_GET_WAIT_INTERVAL_MS = 2_000;
+/** What a call with `waitMs` may take on top of it, for the read that ends the
+ *  wait. With the highest `waitMs` the call is over after 50 s. */
+export const AGENT_RUN_GET_LAST_READ_MS = 5_000;
 
 /**
  * Reads a run again until it has ended or waits on a person, the time is over,
- * or the caller's signal aborts, and answers with the last read. A time that ran
- * out is no error. An answer without a status (no such run) ends the wait at
- * once, and a read that throws (access withdrawn) goes to the caller.
+ * or the caller's signal aborts. When the time ran out while a read was under
+ * way, one more read (never more than one) starts after it, so the answer is not
+ * older than the wait. A time that ran out is no error. An answer without a
+ * status (no such run) ends the wait at once, and a read that throws (access
+ * withdrawn) goes to the caller.
+ *
+ * The call is over `AGENT_RUN_GET_LAST_READ_MS` after the wait at the latest: a
+ * read that is not back by then is an error. An abort does not wait for a read
+ * under way either; it answers with the last read there is. A read that is given
+ * up is left to end by itself, and what it brings is dropped.
  *
  * `read` does the whole access check, so every answer sent has passed it.
- * Nothing is held between two reads but one timer.
+ * Nothing is kept between two reads but one timer.
  */
 export async function readRunUntilItMovedOn<T>(
   read: () => Promise<T>,
   wait: { waitMs: number; signal?: AbortSignal },
 ): Promise<T> {
   // Bounded here too: an in-process caller does not pass the tool's schema.
-  const deadline = Date.now() + Math.min(Number(wait.waitMs) || 0, AGENT_RUN_GET_MAX_WAIT_MS);
+  const deadline = Date.now() + Math.max(0, Math.min(Number(wait.waitMs) || 0, AGENT_RUN_GET_MAX_WAIT_MS));
+  const end = deadline + AGENT_RUN_GET_LAST_READ_MS;
+  let last: { answer: T } | undefined;
   for (;;) {
-    const answer = await read();
+    const startedAt = Date.now();
+    const next = await readUnlessGivenUp(read, end - startedAt, wait.signal);
+    if (next === "aborted") {
+      if (last) return last.answer;
+      throw new Error("the caller went away before the run was read");
+    }
+    if (next === "late") throw new Error("the run was not read within the time limit of this wait; call it again");
+    const { answer } = next;
     const status = (answer as { status?: unknown }).status;
-    const left = deadline - Date.now();
-    if (typeof status !== "string" || runStatusEndsBoundedWait(status) || left <= 0 || wait.signal?.aborted) {
+    if (typeof status !== "string" || runStatusEndsBoundedWait(status) || startedAt >= deadline || wait.signal?.aborted) {
       return answer;
     }
-    await pauseUnlessAborted(Math.min(AGENT_RUN_GET_WAIT_INTERVAL_MS, left), wait.signal);
+    last = next;
+    // No time left: no pause, and the read that starts now is the last one.
+    const left = deadline - Date.now();
+    if (left > 0) await pauseUnlessAborted(Math.min(AGENT_RUN_GET_WAIT_INTERVAL_MS, left), wait.signal);
     if (wait.signal?.aborted) return answer;
   }
+}
+
+/** One read, given up after `ms` or when the signal aborts; no timer and no
+ *  listener is left either way. */
+function readUnlessGivenUp<T>(
+  read: () => Promise<T>,
+  ms: number,
+  signal: AbortSignal | undefined,
+): Promise<{ answer: T } | "late" | "aborted"> {
+  if (signal?.aborted) return Promise.resolve("aborted" as const);
+  return new Promise((resolve, reject) => {
+    const settle = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      settle();
+      resolve("aborted");
+    };
+    const timer = setTimeout(() => {
+      settle();
+      resolve("late");
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    read().then(
+      (answer) => {
+        settle();
+        resolve({ answer });
+      },
+      (error: unknown) => {
+        settle();
+        reject(error);
+      },
+    );
+  });
 }
 
 function pauseUnlessAborted(ms: number, signal: AbortSignal | undefined): Promise<void> {
