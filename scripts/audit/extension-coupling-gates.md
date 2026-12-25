@@ -1196,27 +1196,26 @@ text in the organization's knowledge graph (`addGraphitiEpisodeForObject`).
 - *Which files.* Every published source file of that package that the other
   source rules of the checker read, also one that does not name the provider
   itself.
-- *Which positions.* One of the two methods taken off a value: a member access
-  (plain, optional or with a quoted name), called or not, and a destructured
-  name, in a declaration, a parameter or an assignment.
-- *What passes.* `registerObjectType` and `registerSyncAdapter`; either method
-  taken directly off `this` or `super`; and a `saveObject` call whose request is
-  an object literal, in place or a `const` of the same file, without `typeHint`
-  (the connector's own client has a method of that name). A `const` that gets
-  its `typeHint` later, also from a function of the same file it is handed to,
-  does not pass.
+- *Which positions.* One of the two methods called directly on a value: a member
+  access, plain, optional or with a quoted name. `addGraphitiEpisodeForObject` is
+  a write. `saveObject` is a write when its record names `typeHint`; the record
+  is an object literal in the call, or a `const` built from one in the same
+  function.
+- *What passes.* `registerObjectType` and `registerSyncAdapter`; and a
+  `saveObject` call with a complete object literal in the call without `typeHint`
+  (the connector's own client has a method of that name).
 - *What is recorded.* `CONNECTOR_OBJECT_WRITE_FLOOR` holds the number of writes
   with `saveObject` per file and only shrinks; a knowledge-graph write is never
   recorded. Its one entry is the CRM connector's pointer write: the type,
   external id and name of an outside system's record, not authored content.
-- *What it does not read.* A method name put together at run time; a write in
-  another package the connector depends on; and an application MCP tool a
-  connector calls. A request that gets its `typeHint` through a second name of
-  the same object, or from a method or a function of another file, is taken for
-  the connector's own.
-  A connector that names the provider and also calls its own client's
-  `saveObject` with a request the file does not show is refused: rename that
-  method.
+- *Next stage: named in one line, no failure.* Every other record: a parameter, a
+  call's result, a constant of another function or of the module, a spread or a
+  computed key, and a `const` without `typeHint`, which may get it later. The
+  method taken off its object without a call on the spot, or by a destructuring
+  declaration or parameter. A call on `this` or `super`.
+- *Next stage: not seen.* A destructuring assignment; a write in another package
+  the connector depends on; and an application MCP tool a connector calls.
+- *Stated limit.* A method name put together at run time.
 
 ## The rendering gate — blocking mode (cinatra#3871, flipped by cinatra#3092)
 

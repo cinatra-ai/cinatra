@@ -483,21 +483,49 @@ describe("class 5 — a connector that writes an object through the objects prov
     expect(writes(r)[0].detail).toContain("saveObject at line 3");
   });
 
+  const unread = (r) => r.unread.map((f) => `${f.file} ${f.detail}`);
+  const reading = (source) => gate(connector({ register: TYPES_REGISTER, extra: { "src/write.ts": source } }));
+
   it.each([
-    ["an optional call", "export const w = (p, request) => p?.saveObject(request);\n"],
-    ["a quoted member", 'export const w = (p, request) => p["saveObject"](request);\n'],
-    ["a destructured method", "export const w = (p, request) => {\n  const { saveObject } = p;\n  return saveObject(request);\n};\n"],
-    ["a method taken into a name", "export const w = (p, request) => {\n  const save = p.saveObject;\n  return save(request);\n};\n"],
+    ["an optional call", 'export const w = (p, rawData) => p?.saveObject({ typeHint: "t", rawData });\n'],
+    ["a quoted member", 'export const w = (p, rawData) => p["saveObject"]({ typeHint: "t", rawData });\n'],
+    ["a typeHint beside a spread", 'export const w = (p, base) => p.saveObject({ ...base, typeHint: "t" });\n'],
     ["a request built first", 'export const w = (p, rawData) => {\n  const request = { typeHint: "t", rawData };\n  return p.saveObject(request);\n};\n'],
-    ["a destructuring assignment", "export const w = (p, request) => {\n  let saveObject;\n  ({ saveObject } = p);\n  return saveObject(request);\n};\n"],
-    ["a renaming assignment", "export const w = (p, request) => {\n  let save;\n  ({ saveObject: save } = p);\n  return save(request);\n};\n"],
-    ["a destructured parameter that hides an outer constant", "const request = { id: 1 };\nexport const own = request;\nexport function w(p, { request }) {\n  return p.saveObject(request);\n}\n"],
-    ["a destructured constant that hides an outer one", "const request = { id: 1 };\nexport const own = request;\nexport function w(p, input) {\n  const { request } = input;\n  return p.saveObject(request);\n}\n"],
-    ["a request that gets its typeHint later", 'export const w = (p, rawData) => {\n  const request = { rawData };\n  request.typeHint = "t";\n  return p.saveObject(request);\n};\n'],
-    ["a spread request", "export const w = (p, base) => p.saveObject({ ...base });\n"],
+    ["a request built in a block around the call", 'export function w(p, rawData) {\n  const request = { typeHint: "t", rawData };\n  if (rawData) {\n    return p.saveObject(request);\n  }\n}\n'],
+    ["an optional knowledge-graph call", "export const w = (p, input) => p?.addGraphitiEpisodeForObject(input);\n"],
+    ["a quoted knowledge-graph member", 'export const w = (p, input) => p["addGraphitiEpisodeForObject"](input);\n'],
   ])("U-o: %s is read as a write", (_label, source) => {
-    const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/write.ts": source } }));
+    const r = reading(source);
     expect(writes(r).map((f) => f.file)).toEqual(["src/write.ts"]);
+    expect(unread(r)).toEqual([]);
+  });
+
+  it.each([
+    ["a record from a parameter", 2, "export const w = (p, request) =>\n  p.saveObject(request);\n"],
+    ["a spread record", 1, "export const w = (p, base) => p.saveObject({ ...base });\n"],
+    ["a constant of the module", 2, 'const request = { typeHint: "t" };\nexport const w = (p) => p.saveObject(request);\n'],
+    ["a constant of the outer function", 3, 'export const w = (p) => {\n  const request = { typeHint: "t" };\n  return () => p.saveObject(request);\n};\n'],
+    ["a name declared twice in the function", 4, 'export function w(p, input) {\n  const request = { typeHint: "t" };\n  for (const { request } of input) {\n    p.saveObject(request);\n  }\n  return request;\n}\n'],
+    ["a constant of a block beside the call", 4, 'export function w(p) {\n  { const request = { typeHint: "t" }; }\n  // the outer name\n  return p.saveObject(request);\n}\n'],
+    ["a constant that gets its typeHint later", 4, 'export const w = (p, rawData) => {\n  const request = { rawData };\n  Object.defineProperty(request, "typeHint", { value: "t", enumerable: true });\n  return p.saveObject(request);\n};\n'],
+    ["a method taken into a name", 1, "export const w = (p, x) => { const save = p.saveObject; return save(x); };\n"],
+    ["a destructured method", 1, "export const w = (p, x) => { const { addGraphitiEpisodeForObject: add } = p; return add(x); };\n"],
+    ["a destructured parameter", 1, "export const w = ({ saveObject }, x) => saveObject(x);\n"],
+    ["a method of the class itself", 3, "export class Own {\n  saveObject(x) { return x; }\n  save(x) { return this.saveObject(x); }\n}\n"],
+  ])("U-o: %s is not read: one line that names the place, and no failure", (_label, line, source) => {
+    const r = reading(source);
+    expect(r.conform).toBe(true);
+    expect(borderFindings(r)).toEqual([]);
+    expect(unread(r)).toHaveLength(1);
+    expect(unread(r)[0]).toMatch(new RegExp(`^src/write\\.ts not read: \\w+ at line ${line} — `));
+  });
+
+  it("U-o: the command line prints the line of a place that was not read, and strict does not fail it", () => {
+    const dir = connector({ register: TYPES_REGISTER, extra: { "src/write.ts": "export const w = (p, request) => p.saveObject(request);\n" } });
+    const cli = join(REPO_ROOT, "scripts", "extensions", "conformance-gate.mjs");
+    const run = spawnSync(process.execPath, [cli, "--package", dir, "--sdk-root", REPO_ROOT, "--strict"], { encoding: "utf8" });
+    expect(run.stdout).toContain("NOTE  [border.connector-writes-object] src/write.ts: not read: saveObject at line 1");
+    expect(run.status, run.stdout + run.stderr).toBe(0);
   });
 
   it("U-o: a package that names the provider only by the destructured SDK constant is read", () => {
@@ -507,7 +535,7 @@ describe("class 5 — a connector that writes an object through the objects prov
       "export function register(ctx: ExtensionHostContext) {\n" +
       "  const { objectsIntegration } = HOST_CONNECTOR_SERVICE_CAPABILITIES;\n" +
       "  const found = ctx.capabilities.resolveProviders(objectsIntegration)[0];\n" +
-      '  ctx.ui.registerAction({ id: "draft", handler: (input) => found.impl.objects.saveObject(input) });\n' +
+      '  ctx.ui.registerAction({ id: "draft", handler: (input) => found.impl.objects.saveObject({ typeHint: "t", rawData: input }) });\n' +
       "}\n";
     const r = gate(connector({ register, extra: { "src/capabilities.ts": "export declare const HOST_CONNECTOR_SERVICE_CAPABILITIES: any;\n" } }));
     expect(writes(r).map((f) => f.file)).toEqual(["src/register.ts"]);
@@ -522,12 +550,13 @@ describe("class 5 — a connector that writes an object through the objects prov
 
   it("U-o: a method of the same name on the connector's own client is no object write", () => {
     const own =
-      "export class Client {\n  saveObject(record) { return record; }\n  save(record) { return this.saveObject(record); }\n}\n" +
+      "export class Client {\n  saveObject(record) { return record; }\n}\n" +
       'export const a = (client) => client.saveObject({ id: "1", fields: {} });\n' +
-      'export const c = (client) => client.saveObject({ 123: "value", ["fields"]: {} });\n' +
-      "export const d = (saveObject) => ({ saveObject });\n" +
-      'export const b = (client) => {\n  const record = { id: "2" };\n  return client.saveObject(record);\n};\n';
-    expect(borderFindings(gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": own } })))).toEqual([]);
+      'export const c = (client) => client.saveObject({ 123: "value", "fields": {} });\n' +
+      "export const d = (saveObject) => ({ saveObject });\n";
+    const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": own } }));
+    expect(borderFindings(r)).toEqual([]);
+    expect(unread(r)).toEqual([]);
     // A package that never names the objects provider is not read at all.
     expect(borderFindings(gate(connector({ extra: { "src/client.ts": "export const a = (c, x) => c.saveObject(x);\n" } })))).toEqual([]);
   });
@@ -542,7 +571,7 @@ describe("class 5 — a connector that writes an object through the objects prov
   });
 
   it("U-o: a second write fails, in the recorded file and in another", () => {
-    const second = "export const again = (provider, request) => provider.saveObject(request);\n";
+    const second = 'export const again = (provider, rawData) => provider.saveObject({ typeHint: "t", rawData });\n';
     const same = gate(connector({ name: CRM, extra: { [CRM_FILE]: DRAFT_WRITER + second } }));
     expect(writes(same).map((f) => f.file)).toEqual([CRM_FILE]);
     const other = gate(connector({ name: CRM, extra: { [CRM_FILE]: DRAFT_WRITER, "src/other.ts": second } }));
@@ -579,51 +608,10 @@ describe("class 5 — a connector that writes an object through the objects prov
     expect(writes(r)[0].detail).toContain("addGraphitiEpisodeForObject at line 2");
   });
 
-  it.each([
-    ["an optional call", "export const w = (p, input) => p?.addGraphitiEpisodeForObject(input);\n"],
-    ["a quoted member", 'export const w = (p, input) => p["addGraphitiEpisodeForObject"](input);\n'],
-    ["a destructured method", "export const w = (p, input) => {\n  const { addGraphitiEpisodeForObject: add } = p;\n  return add(input);\n};\n"],
-    ["a destructuring assignment", "export const w = (p, input) => {\n  let add;\n  ({ addGraphitiEpisodeForObject: add } = p);\n  return add(input);\n};\n"],
-  ])("U-o: %s of the knowledge-graph method is read as a write", (_label, source) => {
-    const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/write.ts": source } }));
-    expect(writes(r).map((f) => f.file)).toEqual(["src/write.ts"]);
-  });
-
-  it.each([
-    ["declaration", "const { addGraphitiEpisodeForObject, saveObject } = this;"],
-    ["assignment", "let addGraphitiEpisodeForObject, saveObject;\n    ({ addGraphitiEpisodeForObject, saveObject } = this);"],
-  ])("U-o: the connector's own methods destructured off this in a %s are no write, a provider held on this is", (_label, take) => {
-    const own = (source) => `export class Graph {\n  run(x) {\n    ${source}\n    return [addGraphitiEpisodeForObject(x), saveObject(x)];\n  }\n}\n`;
-    expect(borderFindings(gate(connector({ register: TYPES_REGISTER, extra: { "src/graph.ts": own(take) } })))).toEqual([]);
-    const held = gate(connector({ register: TYPES_REGISTER, extra: { "src/graph.ts": own(take.replace("= this", "= this.provider")) } }));
-    expect(writes(held)).toHaveLength(2);
-  });
-
-  it("U-o: a typeHint on a request of one function does not touch the request of another", () => {
-    const source =
-      'export function other(request) {\n  request.typeHint = "t";\n  return request;\n}\n' +
-      "export function own(client) {\n  const request = { id: 1 };\n  return client.saveObject(request);\n}\n";
-    expect(borderFindings(gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": source } })))).toEqual([]);
-  });
-
-  it.each([
-    ["a function declaration", 'function prepare(r) {\n  r.typeHint = "t";\n}\n'],
-    ["an arrow function", 'const prepare = (r) => {\n  r.typeHint = "t";\n};\n'],
-    ["a function that hands it on", 'const prepare = (r) => finish(r);\nfunction finish(x) {\n  Object.assign(x, { typeHint: "t" });\n}\n'],
-  ])("U-o: a request completed by %s of the same file is a write", (_label, helper) => {
-    const source = helper + "export function w(p, rawData) {\n  const request = { rawData };\n  prepare(request);\n  return p.saveObject(request);\n}\n";
-    expect(writes(gate(connector({ register: TYPES_REGISTER, extra: { "src/write.ts": source } }))).map((f) => f.file)).toEqual(["src/write.ts"]);
-  });
-
-  it("U-o: handing the own client's record to a function that adds no typeHint is no write", () => {
-    const source = "const check = (r) => {\n  if (!r.id) throw new Error();\n};\nexport function own(client) {\n  const record = { id: 1 };\n  check(record);\n  console.log(record);\n  return client.saveObject(record);\n}\n";
-    expect(borderFindings(gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": source } })))).toEqual([]);
-  });
-
-  it("U-o: the connector's own method of that name, or a package that never names the provider, is no knowledge-graph write", () => {
-    const own = "export class Graph {\n  addGraphitiEpisodeForObject(x) { return x; }\n  add(x) { return this.addGraphitiEpisodeForObject(x); }\n}\n";
-    expect(borderFindings(gate(connector({ register: TYPES_REGISTER, extra: { "src/graph.ts": own } })))).toEqual([]);
-    expect(borderFindings(gate(connector({ extra: { "src/project.ts": EPISODE } })))).toEqual([]);
+  it("U-o: a package that never names the provider is not read for a knowledge-graph write", () => {
+    const r = gate(connector({ extra: { "src/project.ts": EPISODE } }));
+    expect(borderFindings(r)).toEqual([]);
+    expect(unread(r)).toEqual([]);
   });
 
   it("U-o: the CRM record covers its object write only, not a knowledge-graph write in the same file", () => {

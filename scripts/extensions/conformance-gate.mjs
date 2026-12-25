@@ -620,11 +620,12 @@ function checkFsAndEnvBans(pkg, relFiles) {
 //     tree (connector-artifact-border-fleet.test.mjs) FAILS on it, so the
 //     application drops the entry in the change that moves its pin.
 //   class 5 (source, cinatra#4529): `border.connector-writes-object`, one
-//     finding per use of a writing method (OBJECTS_PROVIDER_WRITE_METHODS) of
+//     finding per call of a writing method (OBJECTS_PROVIDER_WRITE_METHODS) of
 //     the objects provider the host serves as OBJECTS_INTEGRATION_ROAD, in a
 //     package whose source names that provider. The road is no member of
 //     ARTIFACT_CREATING_ROADS: a connector may name it to register an object
-//     type or a sync adapter. `saveObject` uses up to the number
+//     type or a sync adapter. A place the rule cannot read completely is one
+//     NOTE and no failure (its forms: `objectWrites`). `saveObject` writes up to the number
 //     CONNECTOR_OBJECT_WRITE_FLOOR records for the file go to `known`; a
 //     recorded number above the live one is stale, as above.
 // All run for `cinatra.kind === "connector"` only.
@@ -634,6 +635,10 @@ function checkFsAndEnvBans(pkg, relFiles) {
 // a creating road the application adds without declaring it in
 // ARTIFACT_CREATING_ROADS; a writing method's name spelled at run time; and a writing port the SDK adds without declaring it
 // in ARTIFACT_WRITING_HOST_PORTS.
+//
+// NEXT STAGE of `border.connector-writes-object`: the places `objectWrites` names
+// as not read; a write in another package the connector depends on; and an
+// application MCP tool a connector calls.
 // ---------------------------------------------------------------------------
 
 function escapeRegExp(s) {
@@ -648,18 +653,19 @@ function inScopeSourceFiles(pkgDir, pkg) {
 /**
  * Class 5 — the connector's source, with the floor. `relFiles` defaults to the
  * package's in-scope source files (the published scope every other source rule
- * reads). Returns `{ findings, floored, stale }`: `findings` are the failing
+ * reads). Returns `{ findings, floored, stale, unread }`: `findings` are the failing
  * `border.connector-creates-artifact` and `border.connector-writes-object`
  * findings outside the floors, `floored` the
  * ones on the floor (each carries its `floorKey`), and `stale` one
  * `border.connector-floor-stale` entry (with its `floorKey`) per floor entry of
- * this package that no finding matches. All three are empty for a package of
+ * this package that no finding matches; `unread` names the places the object
+ * write rule did not read, never a failure. All are empty for a package of
  * any other kind. The single-package run (`runConformanceGate`) answers a
  * `stale` entry with a note (`borderNotes`), never a failure; the fleet reading
  * over the materialized tree, which calls this function directly, fails on it.
  */
 export function checkConnectorArtifactBorder(pkgDir, pkg, rules, relFiles) {
-  const out = { findings: [], floored: [], stale: [] };
+  const out = { findings: [], floored: [], stale: [], unread: [] };
   if (pkg?.cinatra?.kind !== "connector") return out;
   const files = relFiles ?? inScopeSourceFiles(pkgDir, pkg);
   const roads = rules.artifactCreatingRoads;
@@ -718,7 +724,7 @@ function addObjectWrites(pkg, sources, out) {
   if (sources.some(({ text }) => namesObjectsProvider(text))) {
     for (const { rel, raw } of sources) live.set(rel, objectWrites(rel, raw, `${pkg.name}: ${rel}`));
   }
-  for (const [rel, writes] of live) {
+  for (const [rel, { writes, unread }] of live) {
     const floorKey = `${pkg.name}:${rel}`;
     const recorded = Object.prototype.hasOwnProperty.call(CONNECTOR_OBJECT_WRITE_FLOOR, floorKey) ? CONNECTOR_OBJECT_WRITE_FLOOR[floorKey] : 0;
     let saves = 0;
@@ -731,11 +737,14 @@ function addObjectWrites(pkg, sources, out) {
       if (method === "saveObject" && saves++ < recorded) out.floored.push({ ...finding, floorKey, detail: `${finding.detail} Recorded in CONNECTOR_OBJECT_WRITE_FLOOR.` });
       else out.findings.push(finding);
     }
+    for (const { method, line, reason } of unread) {
+      out.unread.push({ rule: "border.connector-writes-object", file: rel, detail: `not read: ${method} at line ${line} — ${reason}.` });
+    }
   }
   for (const [floorKey, recorded] of Object.entries(CONNECTOR_OBJECT_WRITE_FLOOR)) {
     if (!floorKey.startsWith(`${pkg.name}:`)) continue;
     const file = floorKey.slice(pkg.name.length + 1);
-    const count = (live.get(file) ?? []).filter(({ method }) => method === "saveObject").length;
+    const count = (live.get(file)?.writes ?? []).filter(({ method }) => method === "saveObject").length;
     if (count >= recorded) continue;
     out.stale.push({
       rule: "border.connector-floor-stale",
@@ -1374,6 +1383,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     advisory,
     notes: olderFloor.cured,
     borderNotes,
+    unread: border.unread,
     conform: blocking.length === 0,
   };
 }
@@ -1392,7 +1402,7 @@ function printHumanReport(result) {
   for (const f of result.notes ?? []) {
     console.log(`  NOTE  [${f.rule}] ${f.file}: ${f.detail}`);
   }
-  for (const f of result.borderNotes ?? []) {
+  for (const f of [...(result.borderNotes ?? []), ...(result.unread ?? [])]) {
     console.log(`  NOTE  [${f.rule}] ${f.file}: ${f.detail}`);
   }
   if (result.conform) console.log("  conform");

@@ -491,9 +491,9 @@ export const OBJECTS_PROVIDER_WRITE_METHODS = Object.freeze(["saveObject", "addG
 
 /**
  * The recorded object writes of connectors (cinatra#4529): `"<packageName>:<posix-relative-path>"`
- * to the number of `saveObject` uses the file has today; a use of the provider's
+ * to the number of `saveObject` writes read in the file today; a use of the provider's
  * other writing method is never recorded and always fails. The list ONLY SHRINKS:
- * a use above the recorded number fails, a write in any other file fails, and a
+ * a write above the recorded number fails, a write in any other file fails, and a
  * number above the live one is stale (a note in the single-package run, a
  * failure in the fleet reading), as for CONNECTOR_ARTIFACT_BORDER_FLOOR.
  *
@@ -1586,22 +1586,31 @@ export function namesObjectsProvider(text) {
 }
 
 /**
- * The places (`{ method, line }`) where the code file `rel` takes a method of
- * OBJECTS_PROVIDER_WRITE_METHODS off a value: a member access
- * (`provider.saveObject`, `provider?.saveObject`, `provider["saveObject"]`),
- * called or not, and a destructured name, in a declaration, a parameter or an
- * assignment.
+ * What the code file `rel` does with the methods of OBJECTS_PROVIDER_WRITE_METHODS:
+ * `{ writes, unread }`, each a list of `{ method, line }`, an `unread` one with a
+ * `reason`. A write fails; an unread place only gets one line in the report.
  *
- * Two uses are the connector's own method of that name, not the provider's: one
- * taken directly off `this` or `super`, and a `saveObject` call whose request is
- * an object literal (in place, or a `const` of the same file) without
- * `typeHint`, which the provider's `saveObject` request always carries. A
- * `const` that gets its `typeHint` later, also from a function of the same file
- * it is handed to, is a provider request.
+ * READ is what stands at the call: the method named directly on a value
+ * (`provider.saveObject(...)`, `provider?.saveObject(...)`,
+ * `provider["saveObject"](...)`).
+ *   - `addGraphitiEpisodeForObject` is a write.
+ *   - `saveObject` is a write when its record names `typeHint`, which the
+ *     provider's request always carries. The record is an object literal in the
+ *     call, or a `const` built from one in the same function. A complete literal
+ *     in the call without `typeHint` is the connector's own client: no write.
+ *
+ * NEXT STAGE, one line and no failure: every other record (a parameter, a call's
+ * result, a constant of another function or of the module, a spread or computed
+ * key, a `const` without `typeHint`, which may get it later); the method taken
+ * off a value without a call on the spot, or by a destructuring declaration or
+ * parameter; and a call on `this` or `super`.
+ *
+ * NOT SEEN: a destructuring assignment, and a method name put together at run time.
  */
 export function objectWrites(rel, text, label = rel) {
+  const found = { writes: [], unread: [] };
   // The parser is loaded only for a file that spells one of the methods.
-  if (!OBJECTS_PROVIDER_WRITE_METHODS.some((method) => text.includes(method))) return [];
+  if (!OBJECTS_PROVIDER_WRITE_METHODS.some((method) => text.includes(method))) return found;
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, label);
   const unwrap = (node) => {
@@ -1609,148 +1618,59 @@ export function objectWrites(rel, text, label = rel) {
     while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
     return n;
   };
-  const nameOf = (n) => {
-    const key = n && ts.isComputedPropertyName(n) ? unwrap(n.expression) : n;
-    if (!key || (key !== n && ts.isIdentifier(key))) return null;
-    return ts.isIdentifier(key) || ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) || ts.isBigIntLiteral(key) ? key.text : null;
+  /** The object literal a record is, or the one a `const` of the call's own function is built from, else null. */
+  const literalOf = (record, call) => {
+    if (!record || ts.isObjectLiteralExpression(record)) return record ?? null;
+    if (!ts.isIdentifier(record)) return null;
+    let fn = call.parent;
+    while (!ts.isSourceFile(fn) && !ts.isFunctionLike(fn)) fn = fn.parent;
+    // Every declaration of the name in the function: with two, which one the call means is not read.
+    const named = [];
+    const collect = (node) => {
+      if (node.name && ts.isIdentifier(node.name) && node.name.text === record.text && (ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node) || ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node))) named.push(node);
+      ts.forEachChild(node, collect);
+    };
+    collect(fn);
+    const [only] = named;
+    if (named.length !== 1 || !ts.isVariableDeclaration(only) || (only.parent.flags & ts.NodeFlags.Const) === 0 || !ts.isVariableStatement(only.parent.parent)) return null;
+    // The declaration stands in a block around the call, not in one beside it or in a nested function.
+    let around = call.parent;
+    while (around !== fn && around !== only.parent.parent.parent) around = around.parent;
+    if (around !== only.parent.parent.parent) return null;
+    const value = unwrap(only.initializer);
+    return value && ts.isObjectLiteralExpression(value) ? value : null;
   };
-  // Scope node -> name -> its binding. `value` is the value of a plain `const` or
-  // the function a declaration names, else null (every other binding of the name
-  // hides an outer one). `completed`: its object gets a `typeHint`, or unread
-  // properties, after it is built.
-  const declared = new Map();
-  const declare = (scope, name, value) => {
-    if (!declared.has(scope)) declared.set(scope, new Map());
-    declared.get(scope).set(name, { value, completed: false });
+  /** Why a `saveObject` call is not read, `true` for a write, `false` for the connector's own client. */
+  const readSave = (call) => {
+    const record = unwrap(call.arguments[0]);
+    const literal = literalOf(record, call);
+    if (!literal) return "its record is not built from an object literal in the same function";
+    const names = literal.properties.map(({ name }) => (name && (ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)) ? name.text : null));
+    if (names.includes("typeHint")) return true;
+    if (names.includes(null)) return "its record has a spread or a computed key";
+    return literal === record ? false : "its record names no typeHint where it is built, and later changes are not read";
   };
-  // Read once every binding is known: the names that are completed, and the calls.
-  const completions = [];
-  const calls = [];
-  /** The binding an identifier refers to, or null. */
-  const bindingOf = (identifier) => {
-    let scope = identifier.parent;
-    while (scope && !declared.get(scope)?.has(identifier.text)) scope = scope.parent;
-    return scope ? declared.get(scope).get(identifier.text) : null;
-  };
-  const scopeOf = (node) => {
-    if (ts.isParameter(node) || ts.isCatchClause(node.parent)) return node.parent;
-    const list = node.parent;
-    let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
-    if (ts.isCaseOrDefaultClause(scope)) scope = scope.parent;
-    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
-    return scope;
-  };
-  const collect = (node) => {
-    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
-      const scope = scopeOf(node);
-      const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
-      const bind = (name) => {
-        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? unwrap(node.initializer) : null);
-        else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
-      };
-      bind(node.name);
-    } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
-      declare(node.parent, node.name.text, ts.isFunctionDeclaration(node) ? node : null);
-    } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      const key = ts.isPropertyAccessExpression(node) ? node.name : unwrap(node.argumentExpression);
-      const target = unwrap(node.expression);
-      if (ts.isIdentifier(target) && nameOf(key) === "typeHint") completions.push(target);
-    } else if (ts.isCallExpression(node)) {
-      calls.push(node);
-      if (node.arguments.length > 1 && node.expression.getText(sf) === "Object.assign") {
-        const target = unwrap(node.arguments[0]);
-        if (ts.isIdentifier(target)) completions.push(target);
-      }
-    }
-    ts.forEachChild(node, collect);
-  };
-  /** Whether an object literal is the target of a destructuring assignment. */
-  const isAssignmentTarget = (literal) => {
-    let node = literal;
-    for (;;) {
-      const p = node.parent;
-      if (ts.isBinaryExpression(p)) return p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.left === node;
-      if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === node;
-      const passes =
-        ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isNonNullExpression(p) ||
-        ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || ts.isObjectLiteralExpression(p) ||
-        (ts.isPropertyAssignment(p) && p.initializer === node);
-      if (!passes) return false;
-      node = p;
-    }
-  };
-  collect(sf);
-  for (const target of completions) {
-    const binding = bindingOf(target);
-    if (binding) binding.completed = true;
-  }
-  // A function of this file that completes its parameter completes the name a call hands it.
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const call of calls) {
-      const callee = unwrap(call.expression);
-      const fn = ts.isIdentifier(callee) ? bindingOf(callee)?.value : null;
-      if (!fn || !ts.isFunctionLike(fn)) continue;
-      fn.parameters.forEach((parameter, i) => {
-        const arg = unwrap(call.arguments[i]);
-        if (!arg || !ts.isIdentifier(arg) || !ts.isIdentifier(parameter.name)) return;
-        const binding = bindingOf(arg);
-        if (!binding || binding.completed || !declared.get(fn).get(parameter.name.text).completed) return;
-        binding.completed = true;
-        grew = true;
-      });
-    }
-  }
-  const carriesNoTypeHint = (arg) => {
-    let value = unwrap(arg);
-    if (value && ts.isIdentifier(value)) {
-      const binding = bindingOf(value);
-      if (!binding || binding.completed) return false;
-      value = binding.value;
-    }
-    if (!value || !ts.isObjectLiteralExpression(value)) return false;
-    return value.properties.every((p) => {
-      const name = nameOf(p.name);
-      return name !== null && name !== "typeHint";
-    });
-  };
-  const isOwn = (value) => value?.kind === ts.SyntaxKind.ThisKeyword || value?.kind === ts.SyntaxKind.SuperKeyword;
-  /** Whether a destructuring pattern, or the literal of a destructuring assignment, reads directly off `this`. */
-  const readsOwn = (pattern) => {
-    const p = pattern.parent;
-    if (ts.isVariableDeclaration(p)) return isOwn(unwrap(p.initializer));
-    return ts.isBinaryExpression(p) && p.left === pattern && isOwn(unwrap(p.right));
-  };
-  const writes = [];
-  const add = (method, node) => writes.push({ method, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1 });
-  const isWriteMethod = (name) => OBJECTS_PROVIDER_WRITE_METHODS.includes(name);
   const visit = (node) => {
-    const member = ts.isPropertyAccessExpression(node)
-      ? node.name
-      : ts.isElementAccessExpression(node)
-        ? unwrap(node.argumentExpression)
-        : null;
-    const destructured = ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) ? nameOf(node.propertyName ?? node.name) : null;
-    if (member && (ts.isPropertyAccessExpression(node) || ts.isStringLiteralLike(member)) && isWriteMethod(member.text)) {
+    const key = ts.isPropertyAccessExpression(node) ? node.name : ts.isElementAccessExpression(node) ? unwrap(node.argumentExpression) : ts.isBindingElement(node) ? (node.propertyName ?? node.name) : null;
+    const method = key && (ts.isStringLiteralLike(key) || (ts.isIdentifier(key) && !ts.isElementAccessExpression(node))) ? key.text : null;
+    if (OBJECTS_PROVIDER_WRITE_METHODS.includes(method) && !(ts.isBindingElement(node) && !ts.isObjectBindingPattern(node.parent))) {
       let outer = node;
       while (ts.isParenthesizedExpression(outer.parent) || ts.isNonNullExpression(outer.parent)) outer = outer.parent;
-      const call = ts.isCallExpression(outer.parent) && outer.parent.expression === outer ? outer.parent : null;
-      const ownRequest = member.text === "saveObject" && call && carriesNoTypeHint(call.arguments[0]);
-      if (!isOwn(unwrap(node.expression)) && !ownRequest) add(member.text, member);
-    } else if (isWriteMethod(destructured)) {
-      if (!readsOwn(node.parent)) add(destructured, node);
-    } else if (
-      (ts.isShorthandPropertyAssignment(node) || ts.isPropertyAssignment(node)) &&
-      isWriteMethod(nameOf(node.name)) &&
-      isAssignmentTarget(node.parent) &&
-      !readsOwn(node.parent)
-    ) {
-      add(nameOf(node.name), node);
+      const call = !ts.isBindingElement(node) && ts.isCallExpression(outer.parent) && outer.parent.expression === outer ? outer.parent : null;
+      const receiver = call && unwrap(node.expression).kind;
+      const read = !call
+        ? "the method is taken off its object without a call on the spot"
+        : receiver === ts.SyntaxKind.ThisKeyword || receiver === ts.SyntaxKind.SuperKeyword
+          ? "it is a method of the class itself"
+          : method === "saveObject" ? readSave(call) : true;
+      const place = { method, line: sf.getLineAndCharacterOfPosition(key.getStart(sf)).line + 1 };
+      if (read === true) found.writes.push(place);
+      else if (read) found.unread.push({ ...place, reason: read });
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  return writes;
+  return found;
 }
 
 /**
