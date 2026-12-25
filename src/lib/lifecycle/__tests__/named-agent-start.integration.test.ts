@@ -191,7 +191,7 @@ describeDb("the named start's run, on a real database", () => {
         "start the named agent",
         JSON.stringify({ steps: [] }),
         JSON.stringify({ type: "object", properties: {} }),
-        "manual",
+        JSON.stringify({ steps: [] }),
         ORG_ID,
         // THE INSTALL SCOPE IS PART OF "the agents the person may start". An
         // organization-scoped template is one every member of that org may run;
