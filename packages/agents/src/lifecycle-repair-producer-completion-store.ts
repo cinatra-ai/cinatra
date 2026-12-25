@@ -32,7 +32,8 @@ import "server-only";
 // from the CMS one in how it claims the production: by the REPAIR RUN's own id
 // rather than by a resource identity, because a producer that is not writing
 // into a CMS has no second identity to match on. What the repair run produced
-// IS the answer to the repair, for the same reason the run was minted at all.
+// IS the answer to the repair, for the same reason the run was minted at all
+// (which of its writes, when it made several, is `claimProduction`'s rule).
 // The CMS completer also differed in other ways: it took the matching capture
 // itself as the successor instead of re-filing an answer onto the base, it
 // attempted the repaired-picture capture and counted its outcomes, and it read
@@ -246,20 +247,44 @@ interface ClaimedProduction {
   representationRevisionId: string;
 }
 
+/** The revisions table, read only for the number of a revision of the reviewed artifact. */
+const representationRef = appSchema.table("representation", { id: text("id").primaryKey() });
+
 /**
- * The production this repair run answered with: the LATEST artifact it wrote
- * through the produced-event outbox, excluding the CMS-snapshot emitter this
- * drain does not claim.
+ * The production this repair run answered with, read from the produced-event
+ * outbox, excluding the CMS-snapshot emitter this drain does not claim.
+ *
+ * THE REVIEWED ARTIFACT FIRST (cinatra#6861). A run may write several artifacts.
+ * A write to the reviewed artifact itself is the answer, whatever else the run
+ * wrote and in whatever order: taking the run's last write instead filed another
+ * artifact's content as a revision of the reviewed one. Of several such writes the one with
+ * the highest REVISION NUMBER counts, never the one with the latest event: a
+ * draft's event can carry the same or a later time than the final write's.
+ *
+ * A run with no write for the reviewed artifact answers with the LATEST artifact
+ * it wrote. NEXT STAGE (cinatra#6861): such a run is not yet left open, also
+ * when it wrote several artifacts.
  *
  * THE LATEST, not the first. A producing step that wrote more than once has
  * answered with what it ended on; pinning an intermediate write into the
  * successor gate would ask a reviewer to decide on a draft the producer had
  * already moved past.
+ *
+ * STATED LIMIT: the claim reads what is written when it runs. A stopped or
+ * failed run whose execution leg is still active can write the reviewed artifact
+ * again afterwards. The boundary is the one read of the artifact's pointer
+ * (`resolveCurrentBaseRevisionId`), which the response does not repeat. A write
+ * between this claim and that read moves the pointer, so the response is handed a
+ * moved base and the repair ends stale. A write after that read is not seen: the
+ * repair is accepted with the older revision, and the newer one stays the
+ * artifact's revision but is not the successor the gate pins.
  */
 async function claimProduction(
   orgId: string,
   producerRunId: string,
+  baseArtifactId: string,
 ): Promise<ClaimedProduction | null> {
+  const ofTheReviewed = sql`${artifactProducedOutbox.artifactId} = ${baseArtifactId}`;
   const [row] = await db
     .select({
       artifactId: artifactProducedOutbox.artifactId,
@@ -278,7 +303,18 @@ async function claimProduction(
         ne(artifactProducedOutbox.emitter, CMS_SNAPSHOT_EMITTER),
       ),
     )
-    .orderBy(desc(artifactProducedOutbox.createdAt))
+    .orderBy(
+      // A write of the reviewed artifact stands before every other write.
+      desc(sql`(${ofTheReviewed})`),
+      // Among those, by revision number. The outer columns are named through
+      // their table: a bare column of a one-table select is rendered without it.
+      sql`CASE WHEN ${ofTheReviewed} THEN (
+        SELECT written.revision FROM ${representationRef} written
+         WHERE written.id = ${artifactProducedOutbox}.representation_revision_id
+           AND written.org_id = ${orgId}
+           AND written.artifact_id = ${artifactProducedOutbox}.artifact_id) END DESC NULLS LAST`,
+      desc(artifactProducedOutbox.createdAt),
+    )
     .limit(1);
   return row ?? null;
 }
@@ -550,7 +586,7 @@ export async function completeDispatchedProducerRepairs(opts?: {
       // cinatra#4264 B1b: a Regenerate segment run answers with its filing
       // node's ONE write, proven by the ledger's verified step and the
       // runtime's signed receipt; anything else leaves the repair open. An
-      // ordinary repair keeps the LATEST rule below. A strict NULL check: a
+      // ordinary repair follows `claimProduction`'s rule. A strict NULL check: a
       // blank intent claims nothing and is never read as an ordinary repair.
       const segmentIntent = hasRegenerateIntent(repair.regenerateNodeId);
       const regenerateNodeId = repair.regenerateNodeId ?? null;
@@ -592,13 +628,13 @@ export async function completeDispatchedProducerRepairs(opts?: {
             { orgId: repair.orgId, runId, record: regenerateInput },
             segmentClaimDeps,
           )
-        : await claimProduction(repair.orgId, runId);
+        : await claimProduction(repair.orgId, runId, repair.baseArtifactId);
       // cinatra#5961: the same claim, asked again inside the escalation's
       // transaction (the same two readers on the same inputs).
       const claimAgain = () =>
         segmentIntent && regenerateInput
           ? claimSegmentProduction({ orgId: repair.orgId, runId, record: regenerateInput }, segmentClaimDeps)
-          : claimProduction(repair.orgId, runId);
+          : claimProduction(repair.orgId, runId, repair.baseArtifactId);
       if (production === SEGMENT_RECEIPT_MISMATCH) {
         if (await escalateRegenerateRepairOfUndeclaredRun(repair.id, REGENERATE_RECEIPT_NOT_RECORDED_SEGMENT)) {
           summary.escalated += 1;
@@ -712,8 +748,8 @@ export async function completeDispatchedProducerRepairs(opts?: {
       //
       // A producing step is a generic agent run: it answers by writing its work
       // the only way a run can, through the create road, which mints an artifact
-      // of its own. `claimProduction` above reads exactly that — "the LATEST
-      // artifact it wrote through the produced-event outbox" — and this seam used
+      // of its own. `claimProduction` above reads exactly that when the run wrote
+      // nothing for the reviewed artifact — and this seam used
       // to pin that artifact straight into the successor gate. So the reviewer
       // decided on one artifact and was handed another: gate `d6301eed` on
       // artifact `90dbf854`, successor `096296ae` on artifact `d8eca6bd`, with
