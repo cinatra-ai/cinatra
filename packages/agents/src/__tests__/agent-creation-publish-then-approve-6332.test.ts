@@ -620,9 +620,9 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
   });
 
-  it("a proposal may name every type of license, except an unknown one and one that needs an acknowledgement (cinatra#6986)", async () => {
+  it("a proposal may name every type of license, except one that needs an acknowledgement and an unclear one (cinatra#6986)", async () => {
     const answers: Record<string, unknown> = {};
-    for (const [index, license] of ["MIT OR Apache-2.0", "BUSL-1.1", "UNLICENSED", "GPL-3.0", "Freeware"].entries()) {
+    for (const [index, license] of ["MIT OR Apache-2.0", "BUSL-1.1", "UNLICENSED", "Freeware", "GPL-3.0", "MIT OR UNLICENSED"].entries()) {
       const input = proposal(`lantern-terms-${index}-agent`, "0.1.0") as { packageJson: Record<string, unknown> };
       input.packageJson.license = license;
       const out = await propose(input, author);
@@ -633,7 +633,8 @@ describe("agent creation: built in a private folder, published under `proposed`,
       "BUSL-1.1": "published",
       UNLICENSED: "published",
       "GPL-3.0": expect.stringContaining("needs no copyleft acknowledgement"),
-      Freeware: expect.stringContaining("not a valid one"),
+      Freeware: "published",
+      "MIT OR UNLICENSED": expect.stringContaining("is unclear"),
     });
   });
 

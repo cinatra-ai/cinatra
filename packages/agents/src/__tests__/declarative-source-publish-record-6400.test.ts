@@ -383,9 +383,9 @@ describe("cinatra#6400: an agent version agent_registry_publish sends to the own
     expect(await judge(COURIER)).toBe("hidden");
   });
 
-  it("agent_registry_publish: every type of license is recorded, except an unknown one and one that needs an acknowledgement (cinatra#6986)", async () => {
+  it("agent_registry_publish: every type of license is recorded, except one that needs an acknowledgement and an unclear one (cinatra#6986)", async () => {
     const answers: Record<string, string> = {};
-    for (const license of ["MIT OR Apache-2.0", "BUSL-1.1", "UNLICENSED", "GPL-3.0", "Freeware"]) {
+    for (const license of ["MIT OR Apache-2.0", "BUSL-1.1", "UNLICENSED", "Freeware", "GPL-3.0", "MIT OR UNLICENSED"]) {
       state.agentPackage.license = license;
       state.metadata.clear();
       const out = (await publish()) as { notRecorded?: { error: string } };
@@ -396,7 +396,8 @@ describe("cinatra#6400: an agent version agent_registry_publish sends to the own
       "BUSL-1.1": "recorded",
       UNLICENSED: "recorded",
       "GPL-3.0": expect.stringContaining("needs no copyleft acknowledgement"),
-      Freeware: expect.stringContaining("not a valid one"),
+      Freeware: "recorded",
+      "MIT OR UNLICENSED": expect.stringContaining("is unclear"),
     });
   });
 

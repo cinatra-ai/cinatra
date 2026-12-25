@@ -761,10 +761,13 @@ describe("the license entry at import and at publishing", () => {
     ["SEE LICENSE IN EULA.txt", ACCEPTED],
     ["UNLICENSED", ACCEPTED],
     ["MIT AND GPL-3.0", /MIT AND GPL-3\.0 requires explicit acknowledgement/],
-    ["GPL-fictional", /not a valid one.*"MIT OR Apache-2\.0"/],
-    [["MIT"], /unclear.*"MIT OR Apache-2\.0"/],
+    ["Acme Commercial License", ACCEPTED],
+    ["GPL-fictional", ACCEPTED],
+    [{ type: "BUSL-1.1", url: "https://example.com" }, ACCEPTED],
+    ["MIT OR UNLICENSED", /unclear.*"MIT OR Apache-2\.0"/],
+    [["MIT"], /does not name one license.*"MIT OR Apache-2\.0"/],
     ["x".repeat(256), /longer than 255 bytes/],
-  ])("decides alike on both roads: %.30s", async (license, answer) => {
+  ])("decides alike on both roads: %j", async (license, answer) => {
     expect(await importWith(license)).toMatch(answer);
     expect(await publishWith(license)).toMatch(answer);
   });

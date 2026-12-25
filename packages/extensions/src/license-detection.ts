@@ -1,8 +1,8 @@
 // SPDX license detection.
 //
 // The `license` entry of package.json is judged by `judgeLicenseEntry`
-// (./license-entry.ts): every type of license passes, a text that is not in a
-// known form is refused. The rules below are for a package WITHOUT that entry,
+// (./license-entry.ts): every type of license passes, a name nobody knows
+// included. The rules below are for a package WITHOUT that entry,
 // whose SPDX-License-Identifier header is read:
 // Permissive (pass): MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unlicense, 0BSD
 // Copyleft (warn + acknowledge): GPL-2.0, GPL-3.0, AGPL-3.0, LGPL-2.1, LGPL-3.0, MPL-2.0
@@ -15,7 +15,9 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { judgeLicenseEntry, LICENSE_ENTRY_REFUSALS, type LicenseEntryRefusal } from "./license-entry";
+import { judgeLicenseEntry, LICENSE_ENTRY_REFUSALS, licenseEntryText, type LicenseEntryRefusal } from "./license-entry";
+
+export { licenseEntryText };
 
 // ---------------------------------------------------------------------------
 // LicenseDetectionResult — discriminated union for the tiers.
@@ -123,7 +125,7 @@ function extractSpdxFromContent(content: string): LicenseDetectionResult | null 
  *   - copyleft: requires explicit acknowledgement before publish; an expression
  *     only when none of its choices is free of a copyleft license
  *   - other: declared, not open source (source-available, commercial, own text)
- *   - reject: no license, or a declaration that is not in a known form
+ *   - reject: no license, or an entry that `judgeLicenseEntry` refuses
  */
 export async function detectSpdxLicense(packageDir: string): Promise<LicenseDetectionResult> {
   // ---------------------------------------------------------------------------
@@ -140,7 +142,7 @@ export async function detectSpdxLicense(packageDir: string): Promise<LicenseDete
         if (!verdict.ok) {
           return { tier: "reject", reason: verdict.reason, message: LICENSE_ENTRY_REFUSALS[verdict.reason] };
         }
-        const spdxId = String(entry).trim();
+        const spdxId = (licenseEntryText(entry) ?? "").trim();
         if (verdict.copyleft) return { tier: "copyleft", spdxId };
         return { tier: verdict.class === "open-source" ? "permissive" : "other", spdxId };
       }

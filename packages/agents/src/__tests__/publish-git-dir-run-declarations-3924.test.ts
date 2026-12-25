@@ -255,3 +255,17 @@ describe("publishAgentPackageFromGitDir carries the run-read declarations (cinat
     expect(puts).toHaveLength(0);
   });
 });
+
+// cinatra#6986: a package that passes with the old object form must not be
+// published without its license.
+describe("publishAgentPackageFromGitDir: the declared license", () => {
+  it("publishes the license of the old object form as a text", async () => {
+    const agentDir = await writeAgentDir({});
+    const file = path.join(agentDir, "package.json");
+    const pkg = JSON.parse(await fs.readFile(file, "utf8")) as Record<string, unknown>;
+    await fs.writeFile(file, JSON.stringify({ ...pkg, license: { type: "Acme Commercial License", url: "https://example.com" } }));
+    await publishAgentPackageFromGitDir({ agentDir }, CONFIG);
+    const { packument, tarball } = await publishedManifests();
+    expect([packument.license, tarball.license]).toEqual(["Acme Commercial License", "Acme Commercial License"]);
+  });
+});
