@@ -57,6 +57,7 @@ import pg from "pg";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { seedV64CanonicalDemo } from "./lib/seed-v64-canonical-demo.mjs";
+import { DEMO_CRM_ENTRY_SOURCE, seedDemoCrmEntries } from "./lib/seed-demo-crm-entries.mjs";
 
 const { Pool } = pg;
 
@@ -143,7 +144,7 @@ async function wipeSeedableData(protectedUserIds) {
   await q(`DELETE FROM cinatra.dashboard_revisions WHERE dashboard_id LIKE 'dash-seed-v65-%'`);
   await q(`DELETE FROM cinatra.dashboards WHERE id LIKE 'dash-seed-v65-%'`);
   await q(`DELETE FROM cinatra.chat_threads WHERE id LIKE 'chat-seed-v65-%'`);
-  await q(`DELETE FROM cinatra.objects WHERE source = 'seed-v65-lists'`);
+  await q(`DELETE FROM cinatra.objects WHERE source = ANY($1::text[])`, [["seed-v65-lists", DEMO_CRM_ENTRY_SOURCE]]);
   // Team-scope role grants are wiped by user CASCADE below for seeded users
   // (subject_user_id FK ON DELETE CASCADE); explicit DELETE here handles
   // grants whose subject_user_id might survive the user wipe (defensive).
@@ -848,7 +849,7 @@ function makeStartup({ id, slug, companyName, website, country, city, founded, s
   };
 }
 
-async function seedCrmData() {
+async function seedCrmData(orgMap, adminUserId) {
   console.log("Seeding CRM data (accounts + contacts)…");
 
   const startups = [
@@ -1038,6 +1039,14 @@ async function seedCrmData() {
   }
 
   console.log(`  created ${startups.length} accounts with contacts`);
+
+  return seedDemoCrmEntries({
+    q,
+    schema: "cinatra",
+    orgId: orgMap["acme-group"] ?? "org-acme-group",
+    createdBy: adminUserId,
+    companies: startups,
+  });
 }
 // Campaign types
 // ---------------------------------------------------------------------------
@@ -1299,20 +1308,11 @@ async function seedDashboards(orgMap, adminUserId) {
 // Idempotent on objects.source = 'seed-v65-lists'.
 // ---------------------------------------------------------------------------
 
-async function seedLists(orgMap, adminUserId) {
+async function seedLists(orgMap, adminUserId, { contactIds, accountIds }) {
   console.log("Seeding lists…");
 
-  // Resolve a small pool of existing contact + account objects from the CRM
-  // fixture so lists point at real members. If the pools are smaller than
-  // needed, lists shrink gracefully.
-  const contactRows = await q(
-    `SELECT id FROM cinatra.objects WHERE type = '@cinatra-ai/entity-contacts:contact' ORDER BY id LIMIT 24`,
-  );
-  const accountRows = await q(
-    `SELECT id FROM cinatra.objects WHERE type = '@cinatra-ai/entity-accounts:account' ORDER BY id LIMIT 12`,
-  );
-  const contactIds = contactRows.rows.map(r => r.id);
-  const accountIds = accountRows.rows.map(r => r.id);
+  // The members are the demo entries of this seed, never a contact or company
+  // that was already here.
   const contactRef = (id) => ({ objectType: "@cinatra-ai/entity-contacts:contact", objectId: id });
   const accountRef = (id) => ({ objectType: "@cinatra-ai/entity-accounts:account", objectId: id });
 
@@ -1480,10 +1480,9 @@ async function seedChatThreads() {
 // + /teams demo data is one org-switch away via the switcher (acme-group /
 // acme-cloud / acme-robotics / acme-studios).
 //
-// NOTE: `pnpm seed` does NOT create org-scoped CRM account/contact OBJECTS in any
-// org — `seedCrmData` writes the legacy `cinatra.startups` table, while /entities/*
-// reads `cinatra.objects`. /entities/* + data-safety are populated only where
-// app-created data already lives, not by a fresh seed.
+// NOTE: `pnpm seed` writes its contacts and companies as demo entries into the
+// ACME Group org only (scripts/lib/seed-demo-crm-entries.mjs), so the Default
+// org shows none of them.
 // ---------------------------------------------------------------------------
 
 async function seedUser1ActiveOrg(adminUserId) {
@@ -1554,12 +1553,12 @@ async function main() {
   await seedTeams(orgMap, admin.id);
   await seedProjects(orgMap, admin.id);
   await seedRbacGrants(orgMap, admin.id);
-  await seedCrmData();
+  const demoCrmEntries = await seedCrmData(orgMap, admin.id);
   await seedCampaignTypes();
   await seedCanonicalBlogFixtures();
   await seedV64CanonicalDemo({ q, schema: "cinatra", orgAcmeId: orgMap["acme-group"] ?? "org-acme-group" });
   await seedDashboards(orgMap, admin.id);
-  await seedLists(orgMap, admin.id);
+  await seedLists(orgMap, admin.id, demoCrmEntries);
   await seedChatThreads();
   await seedUser1ActiveOrg(admin.id);
 

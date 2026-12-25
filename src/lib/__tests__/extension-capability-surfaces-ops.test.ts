@@ -126,6 +126,8 @@ describe("resolveCrmPointerWriter (crm-pointer-writer)", () => {
     await writer!.writePointer({
       type: "account",
       externalId: "x1",
+      providerId: "@v/crm-one",
+      workspaceId: null,
       name: "Acme",
       orgId: "o1",
       userId: "u1",
@@ -133,6 +135,8 @@ describe("resolveCrmPointerWriter (crm-pointer-writer)", () => {
     expect(writePointer).toHaveBeenCalledWith({
       type: "account",
       externalId: "x1",
+      providerId: "@v/crm-one",
+      workspaceId: null,
       name: "Acme",
       orgId: "o1",
       userId: "u1",

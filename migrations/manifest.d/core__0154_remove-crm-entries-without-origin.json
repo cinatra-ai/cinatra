@@ -1,0 +1,18 @@
+{
+  "seq": "0154",
+  "file": "core/core__0154_remove-crm-entries-without-origin.mjs",
+  "summary": "One-time removal of every contact and company entry (objects rows of the two entity types) that does not say which CRM it belongs to (cinatra#7129). The identity of an entry is now the provider, the workspace and the record's number; an older entry holds the number alone, so nobody can say which CRM it means. The record in the CRM is not touched, and the entry comes back with the record's next create or update. Goes with an entry: every row that names it by object_id, its change history with the remote effect attempts, and the change sets that touched nothing else. A surviving object loses its pointer to a removed parent; a list stays and loses the removed members. Data only, one transaction, idempotent: a second run or a fresh database matches no row, so no fresh-schema DDL changes. down() throws: the rows are not kept. SEQ 0154: 0151 is the highest sequence on main (2026-12-25); 0152 and 0153 are taken by open changes.",
+  "destructive": true,
+  "tables": [
+    "objects",
+    "object_content_snapshots",
+    "graphiti_projection_outbox",
+    "merge_proposal",
+    "artifact_promotion_request",
+    "artifact_binding_reconcile_queue",
+    "object_binding_quarantine",
+    "object_change_event",
+    "remote_effect_attempts",
+    "change_set"
+  ]
+}

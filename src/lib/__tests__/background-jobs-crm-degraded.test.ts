@@ -63,6 +63,8 @@ describe("TWENTY_POINTER_REPAIR through the crm-pointer-writer capability", () =
   const payload = {
     type: "account" as const,
     externalId: "ext-1",
+    providerId: "@example/crm-one",
+    workspaceId: "ws-1",
     name: "Acme",
     orgId: "org-1",
     userId: "user-1",
@@ -85,6 +87,19 @@ describe("TWENTY_POINTER_REPAIR through the crm-pointer-writer capability", () =
     });
     await dispatchBackgroundJob(makeJob(BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR, payload));
     expect(writePointer).toHaveBeenCalledWith(payload);
+  });
+
+  it("a payload that names no CRM never reaches the writer (cinatra#7129)", async () => {
+    const writePointer = vi.fn(async () => {});
+    registerCapabilityProvider("crm-pointer-writer", {
+      packageName: "@v/crm-connector",
+      impl: { writePointer },
+    });
+    const { providerId: _providerId, ...withoutCrm } = payload;
+    await expect(
+      dispatchBackgroundJob(makeJob(BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR, withoutCrm)),
+    ).rejects.toThrow(/providerId/);
+    expect(writePointer).not.toHaveBeenCalled();
   });
 
   it("a writer failure propagates (BullMQ attempts/backoff own transient retries)", async () => {

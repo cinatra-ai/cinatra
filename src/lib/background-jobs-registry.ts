@@ -1276,6 +1276,10 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
       .object({
         type: z.enum(["account", "contact"]),
         externalId: z.string(),
+        // The CRM that accepted the record, kept from the first write: the choice
+        // may have changed since (cinatra#7129).
+        providerId: z.string().min(1),
+        workspaceId: z.string().min(1).nullable(),
         name: z.string(),
         orgId: z.string().nullable(),
         userId: z.string().nullable(),
@@ -1309,6 +1313,8 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
       const payload = job.data as {
         type: "account" | "contact";
         externalId: string;
+        providerId: string;
+        workspaceId: string | null;
         name: string;
         orgId: string | null;
         userId: string | null;
