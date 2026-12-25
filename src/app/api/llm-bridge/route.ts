@@ -1627,6 +1627,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   const callModel = await resolveCallModel({
     runId: namesModel ? null : (runFromToken?.id ?? null),
     cinatraLlm: body.cinatra_llm,
+    dispatchWith: (isAvailable) => resolveCinatraLlmDispatch(body.cinatra_llm, isAvailable),
     adapterOf,
     // PURPOSE POLICY: exact-default (llm-purpose-policy.ts, purpose
     // "llm-bridge-passthrough"). An agent that states no `preferredProvider` is

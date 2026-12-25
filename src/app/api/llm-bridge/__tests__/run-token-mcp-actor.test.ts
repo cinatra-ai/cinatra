@@ -724,10 +724,9 @@ describe("bridge run-token selection for MCP OBO minting", () => {
   it("the identity gate precedes every dispatch path in the source", () => {
     const src = readFileSync(join(__dirname, "..", "route.ts"), "utf8");
     const gate = src.indexOf("#1193 RUN-IDENTITY GATE");
-    const dispatchResolve = src.indexOf("await resolveCallModel(");
+    const dispatchResolve = src.indexOf("resolveCinatraLlmDispatch(body.cinatra_llm");
     const mediaBranch = src.indexOf("const wantsMediaInput");
     expect(gate).toBeGreaterThan(-1);
-    expect(dispatchResolve).toBeGreaterThan(-1);
     // A regression that moves the gate below either of these reopens the
     // claimed-identity downgrade.
     expect(gate).toBeLessThan(dispatchResolve);

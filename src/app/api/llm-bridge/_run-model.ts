@@ -1,7 +1,7 @@
 import { keepForRun, readRunModels } from "@cinatra-ai/agents/run-model-store";
 import type { LlmProvider, OasCinatraLlm } from "@cinatra-ai/agents";
 import type { ResolvedLlmRuntime } from "@cinatra-ai/llm";
-import { resolveCinatraLlmDispatch, type CinatraLlmDispatchOutcome } from "./_llm-dispatch";
+import type { CinatraLlmDispatchOutcome } from "./_llm-dispatch";
 
 export const RUN_MODEL_WITHDRAWN = "RUN_MODEL_WITHDRAWN";
 
@@ -34,11 +34,13 @@ export async function resolveCallModel(input: {
   /** The run whose choices count for this call; null for a call without a run or with a model of its own. */
   runId: string | null;
   cinatraLlm: OasCinatraLlm;
+  /** The dispatch of the call's `cinatra_llm`, given which providers there are. */
+  dispatchWith: (isAvailable: (provider: LlmProvider) => Promise<boolean>) => Promise<CinatraLlmDispatchOutcome>;
   /** The provider's adapter, or null when it is not connected. */
   adapterOf: (provider: LlmProvider) => Promise<{ readonly defaultModel: string } | null>;
   instanceDefault: () => Promise<ResolvedLlmRuntime | null>;
 }): Promise<CallModel | Extract<CinatraLlmDispatchOutcome, { kind: "error" }>> {
-  const { runId, cinatraLlm, adapterOf, instanceDefault } = input;
+  const { runId, cinatraLlm, dispatchWith, adapterOf, instanceDefault } = input;
   const named = cinatraLlm?.preferredProvider;
   const request = `${named ?? ""}/${cinatraLlm?.capabilityRequired ?? ""}`;
 
@@ -56,7 +58,7 @@ export async function resolveCallModel(input: {
   }
 
   // A decided request takes the same way as at its first call, with its provider as the only one there is.
-  const dispatch = await resolveCinatraLlmDispatch(cinatraLlm, async (candidate) =>
+  const dispatch = await dispatchWith(async (candidate) =>
     decided ? candidate === decided : (await adapterOf(candidate)) !== null,
   );
   if (dispatch.kind === "error") return dispatch;
