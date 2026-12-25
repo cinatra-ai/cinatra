@@ -33,6 +33,8 @@ const h = vi.hoisted(() => ({
   /** Neither a row nor a job can be taken away. */
   undoFails: false,
   duringPreflight: null as null | (() => Promise<unknown>),
+  /** The start key for which `agent_run` itself throws. */
+  throwsForKey: null as null | string,
 }));
 
 vi.mock("@/lib/auth-session", async (importOriginal) => ({
@@ -49,7 +51,14 @@ vi.mock("@/lib/agent-run-enqueue", async (importOriginal) => ({
 }));
 vi.mock("@/lib/wayflow-bridge-auth", () => ({ isAuthorizedBridgeRequest: () => true }));
 vi.mock("@/lib/primitive-handlers", () => ({
-  collectAllPrimitiveHandlers: async () => (await import("../mcp/handlers")).createAgentBuilderPrimitiveHandlers(),
+  collectAllPrimitiveHandlers: async () => {
+    const handlers = (await import("../mcp/handlers")).createAgentBuilderPrimitiveHandlers();
+    const agentRun = handlers.agent_run as (request: { input: { idempotencyKey?: string } }) => Promise<unknown>;
+    return { ...handlers, agent_run: async (request: Parameters<typeof agentRun>[0]) => {
+      if (request.input.idempotencyKey === h.throwsForKey) throw new Error("the store is away");
+      return agentRun(request);
+    } };
+  },
 }));
 vi.mock("../wayflow-preflight", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../wayflow-preflight")>()),
@@ -780,10 +789,28 @@ describe.skipIf(!hasDb)("a flow step without a model starts later runs (cinatra#
     const { call, runs, t0, start, two } = await plan("past");
     const answer = await call([start("over", t0 - HOUR), ...two]);
     expect(answer).toMatchObject({ status: 422, body: {
-      error: expect.stringContaining("1 of 3 later starts were refused"),
+      error: expect.stringContaining("1 of 3 later starts were not made or not confirmed"),
       runs: [{ error: expect.stringContaining("startAt is in the past") }, { status: "armed" }, { status: "armed" }],
     } });
     expect(await runs()).toHaveLength(2);
+  }, 120_000);
+
+  // Fails when a throw ends the list, or when a repeat starts a run again that the first call made.
+  it("a start that throws leaves the others set, and a repeat of the step starts only the missing one", async () => {
+    const { call, runs, t0, start } = await plan("throws");
+    const three = [1, 2, 3].map((n) => start(`n${n}`, t0 + n * HOUR));
+    h.throwsForKey = three[1]!.idempotencyKey;
+    const first = await call(three).finally(() => { h.throwsForKey = null; });
+    expect(first).toMatchObject({ status: 422, body: { runs: [{ status: "armed" }, { error: expect.stringContaining("could not be confirmed") }, { status: "armed" }] } });
+    expect(await runs()).toHaveLength(2);
+
+    const [one, , three_] = first.body.runs!;
+    const again = await call(three);
+    expect(again).toMatchObject({ status: 200, body: { runs: [
+      { runId: one!.runId, alreadyStarted: true }, { status: "armed", startAt: iso(t0 + 2 * HOUR) }, { runId: three_!.runId, alreadyStarted: true },
+    ] } });
+    expect(await runs()).toHaveLength(3);
+    expect(h.jobs.size).toBe(3);
   }, 120_000);
 
   it("nothing starts for another run, without the step's proof, beyond thirty, or without access to the run's project", async () => {

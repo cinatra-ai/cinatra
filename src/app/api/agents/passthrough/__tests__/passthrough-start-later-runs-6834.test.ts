@@ -17,7 +17,9 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
-vi.mock("@cinatra-ai/agents", () => ({
+vi.mock("@cinatra-ai/agents", async () => ({
+  // The real rules of an agent_run input, so the list is judged by what the handler asks.
+  readAgentRunInput: (await import("../../../../../../packages/agents/src/agent-run-input")).readAgentRunInput,
   publishCallAllowed: async () => true,
   readAgentRunById: async () => ({ id: "run-1", runBy: "user-1", orgId: "org-1", templateId: "tpl-1", oboCeiling: [{ tier: "team", id: "team-1" }] }),
 }));
@@ -120,13 +122,64 @@ describe("agent_runs_start_later (cinatra#6834)", () => {
     expect(h.agentRun).not.toHaveBeenCalled();
   });
 
+  // Each entry fails when the list is not checked with agent_run's own input rules before the first start:
+  // the good first entry would be started and only the second one refused.
+  it.each([
+    ["names no agent", { packageName: undefined }, "Pass exactly one of templateId or packageName"],
+    ["names an empty agent", { packageName: "" }, "Pass exactly one of templateId or packageName"],
+    ["names two agents", { templateId: "tpl-2" }, "Pass exactly one of templateId or packageName"],
+    ["has a time that is no exact instant", { startAt: "tomorrow at nine" }, "startAt must be one exact instant"],
+    ["has a key outside the grammar", { idempotencyKey: "a key\nof two lines" }, "idempotencyKey must be"],
+    ["has inputs that are no JSON text", { inputParams: "{note" }, "inputParams must be a valid JSON string"],
+    ["has a timeout beyond a day", { timeoutSeconds: 86_401 }, "timeoutSeconds must be an integer between 1 and 86400"],
+  ])("starts nothing of a list whose second entry %s", async (_name, over, why) => {
+    const { status, body } = await call({ starts: [start(1), start(2, over)] });
+    expect({ status, calls: h.agentRun.mock.calls.length }).toEqual({ status: 400, calls: 0 });
+    expect(body.error).toContain(`agent_runs_start_later: starts.1: ${why}`);
+    expect(body.error!.match(/Nothing was started\./g)).toHaveLength(1);
+  });
+
+  // Fails when a throw is not caught for its own entry (the third start is never tried and the first answer is
+  // lost), when the error's text is handed on, or when the failure is not logged.
+  it("keeps the other answers and tries the rest when one start throws, without the error's text", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    h.agentRun.mockImplementation(async ({ input }: { input: { idempotencyKey: string } }) => {
+      if (input.idempotencyKey === "task-1") throw new Error('duplicate key value violates "agent_runs_pkey"');
+      return { runId: `run-of-${input.idempotencyKey}`, status: "armed" };
+    });
+    const answer = await call({ starts: starts(3) });
+    const logged = log.mock.calls.length;
+    log.mockRestore();
+    expect(h.agentRun).toHaveBeenCalledTimes(3);
+    expect(answer).toMatchObject({ status: 422, body: { runs: [
+      { idempotencyKey: "task-0", runId: "run-of-task-0" },
+      { idempotencyKey: "task-1", error: "The start could not be confirmed. Repeating the step with the same key is safe." },
+      { idempotencyKey: "task-2", runId: "run-of-task-2" },
+    ] } });
+    expect(JSON.stringify(answer.body)).not.toContain("agent_runs_pkey");
+    expect(logged).toBe(1);
+  });
+
+  // Fails when an answer is spread without asking whether it is an object: a text would give one field per letter.
+  it.each([["nothing", undefined], ["null", null], ["a text", "ok"], ["a list", [{ runId: "run-9" }]]])(
+    "a start answered with %s is not confirmed", async (_name, said) => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      h.agentRun.mockResolvedValueOnce(said);
+      const answer = await call({ starts: starts(2) });
+      log.mockRestore();
+      expect(answer).toMatchObject({ status: 422, body: { runs: [
+        { idempotencyKey: "task-0", error: expect.stringContaining("could not be confirmed") }, { runId: "run-of-task-1" },
+      ] } });
+      expect(Object.keys(answer.body.runs![0]!).sort()).toEqual(["error", "idempotencyKey"]);
+    });
+
   it("answers a refused start as a failure of the step, after it tried every start of the list", async () => {
     h.agentRun.mockImplementation(async ({ input }: { input: { idempotencyKey: string } }) =>
       input.idempotencyKey === "task-1" ? { error: "Template not found." } : { runId: `run-of-${input.idempotencyKey}`, status: "armed" });
     expect(await call({ starts: starts(3) })).toEqual({
       status: 422,
       body: {
-        error: '1 of 3 later starts were refused. The first one is "task-1": Template not found.',
+        error: '1 of 3 later starts were not made or not confirmed. The first one is "task-1": Template not found.',
         runs: [
           { idempotencyKey: "task-0", runId: "run-of-task-0", status: "armed" },
           { idempotencyKey: "task-1", error: "Template not found." },

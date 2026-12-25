@@ -44,7 +44,7 @@ import {
   enforceAnsweredGateProvenance,
 } from "./answered-gate-provenance";
 import { shapeObjectsUpdateInput } from "./objects-update-seam";
-import { shapeLaterRunStarts, startLaterRuns, type LaterRunStart } from "./start-later-runs";
+import { LATER_START_UNCONFIRMED, laterStartsRefusal, shapeLaterRunStarts, startLaterRuns, type LaterRunStart } from "./start-later-runs";
 import { EXTENSION_SCOPED_TOOLS, shapeObjectsSaveManyInput } from "@/lib/extension-scoped-tools";
 import { EXTENSION_TOOL_REVIEW_TARGETS_KEY } from "@/lib/extension-tool-dispatch";
 import { EXTENSION_TOOL_STEP_UNPROVEN } from "@/lib/extension-scoped-tools-refusals";
@@ -881,6 +881,13 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       // cinatra#6834: each start is one call of the host's `agent_run` handler, in the frame of the run PROVEN above,
       // so that run is the starter, and with its owner's teams and project grants, which the handler asks for a run
       // in a project, as the MCP transport stamps them.
+      const starts = input.starts as LaterRunStart[];
+      const { readAgentRunInput } = await import("@cinatra-ai/agents");
+      const wrong = laterStartsRefusal(starts, (start) => {
+        const read = readAgentRunInput(start, actor.userId);
+        return "error" in read ? read.error : null;
+      });
+      if (wrong) return NextResponse.json({ error: wrong }, { status: 400 });
       const handlers = (await collectAllPrimitiveHandlers()) as Record<string, unknown>;
       const agentRun = handlers.agent_run as (request: object) => Promise<unknown>;
       const { teamIds, projectGrants, projectIds } = alsActorContext;
@@ -888,8 +895,11 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       const outcome = await mcpRequestContextStorage.run(
         { ...mcpRequestContextStorage.getStore(), verifiedRunScopeId: binding.runId },
         () => withActorContext(alsActorContext, () =>
-          startLaterRuns(input.starts as LaterRunStart[], (start) =>
-            agentRun({ primitiveName: "agent_run", input: start, actor: starter, mode: "agentic" }))),
+          startLaterRuns(
+            starts,
+            (start) => agentRun({ primitiveName: "agent_run", input: start, actor: starter, mode: "agentic" }),
+            (err) => passthroughFixedFailureText(err, { tool, runId: run.id, stage: "a later start" }, LATER_START_UNCONFIRMED),
+          )),
       );
       if (!outcome.ok) return NextResponse.json({ error: outcome.error, runs: outcome.runs }, { status: 422 });
       result = outcome.result;
