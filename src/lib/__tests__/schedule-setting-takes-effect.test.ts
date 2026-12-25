@@ -97,6 +97,7 @@ const state = vi.hoisted(() => ({
   events: new Map<string, unknown[]>(),
   starts: [] as unknown[],
   copies: 0,
+  testStop: "the run started (test stop)",
 }));
 const runs = state.runs as Map<string, RunRow>;
 const jobs = state.jobs as Job[];
@@ -125,7 +126,7 @@ vi.mock("../../../packages/agents/src/store", async () => {
         const { id, templateId, inputParams, runBy, orgId, projectId } = structuredClone(row);
         state.starts.push({ at: new Date().toISOString(), runId: id, templateId, inputParams, runBy, orgId, projectId });
         // What the executor sends to the flow runtime is not read: stop it here.
-        throw new Error("the run started (test stop)");
+        throw new Error(state.testStop);
       }
     },
     createAgentRunPendingInput: async (input: Partial<RunRow>) => {
@@ -450,7 +451,6 @@ async function deliverDueJobs(): Promise<void> {
     const i = jobs.findIndex((j) => j.dueAt <= Date.now());
     if (i < 0) return;
     const [job] = jobs.splice(i, 1) as [Job];
-    const startedBefore = starts.length;
     try {
       if (job.name === BACKGROUND_JOB_NAMES.AGENT_RUN_TRIGGER_RELEASE) await runAgentRunTriggerReleaseJob(job.data as never, job.id);
       else if (job.name === BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION) await runAgentBuilderExecutionJob(job.data as never, job.id);
@@ -458,8 +458,8 @@ async function deliverDueJobs(): Promise<void> {
     } catch (err) {
       // A run that is held for its trigger goes back to the queue with a delay.
       if (err instanceof TriggerGateClosedError) jobs.push({ ...job, dueAt: Date.now() + 60_000 });
-      // The store double stops the executor at the start of a run; any other error stands.
-      else if (starts.length === startedBefore) throw err;
+      // The store double stops the executor at the start of a run, with its own words; any other error stands.
+      else if (!(err instanceof Error && err.message === state.testStop)) throw err;
     }
   }
 }
@@ -492,6 +492,9 @@ const MOMENTS = [
 ];
 const SETTINGS = MOMENTS.flatMap(({ setupIsOpen, when }) => ANSWERS.map((answer) => ({ ...answer, setupIsOpen, label: answer.label + when })));
 
+/** The answer to "right after setup" while the setup form is open (packages/agents/src/trigger-service.ts). */
+const STARTS_AFTER_SETUP = "This run is still waiting for an answer in its setup form. Finish setup — it will run as soon as you do.";
+
 /** The run page's form: it sets the schedule of a run whatever step the run is at. */
 function setOnTheRunPage(schedule: SavedScheduleSelection) {
   const actor = { userId: PERSON, source: "ui" as const };
@@ -521,13 +524,16 @@ async function scheduleFindings(who: string, compiled: CompiledAgentOas, manifes
       const set = await setOnTheRunPage(schedule);
       await deliverDueJobs();
       const open = runs.get(RUN)!;
-      // "Right after setup" is answered with a sentence that promises the start once setup is done, and that start is read below.
-      if (!set.ok && schedule.kind !== "immediate") {
-        finding(`the setting is refused (${set.error})`);
+      // "Right after setup" is answered with this one sentence, which promises the start that is read below. Every other
+      // setting is taken.
+      const answer = set.ok ? "taken" : set.error;
+      const expectedAnswer = schedule.kind === "immediate" ? STARTS_AFTER_SETUP : "taken";
+      if (answer !== expectedAnswer) {
+        finding(`the setting is answered "${answer}", not "${expectedAnswer}"`);
         continue;
       }
       if (open.status !== "pending_approval" || starts.length > 0) {
-        finding(`the open setup form is passed over: the run is ${open.status}`);
+        finding(`the open setup form is passed over: the run is ${open.status}, with ${starts.length} start(s)`);
         continue;
       }
       Object.assign(open, { status: "queued", inputParams });
@@ -544,8 +550,8 @@ async function scheduleFindings(who: string, compiled: CompiledAgentOas, manifes
     }
     if (!setupIsOpen) {
       const armed = await armRunScheduleForActor({ userId: PERSON, source: "ui" }, { runId: RUN, schedule });
-      if (!armed.ok) {
-        finding(`the answer is refused (${armed.error})`);
+      if (!armed.ok || armed.alreadyArmed) {
+        finding(armed.ok ? "the answer is taken for one given before" : `the answer is refused (${armed.error})`);
         continue;
       }
     }
