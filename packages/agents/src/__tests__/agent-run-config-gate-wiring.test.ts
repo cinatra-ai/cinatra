@@ -82,7 +82,7 @@ describe("immediate-trigger surface routes through the config-needs run gate", (
       "const notReady = await immediateTriggerConfigBlock(run.templateId, run.runBy ?? null)",
     );
     const upsertIdx = svc.indexOf("await createOrUpdateRunTrigger(");
-    const scheduleIdx = svc.indexOf("scheduleResult = await scheduleTrigger(");
+    const scheduleIdx = svc.indexOf("const installed = await installSchedule(");
     // cinatra#2523 moved the immediate dispatch itself into `dispatchImmediateNow`
     // (a LADDER of legal `from` states plus the enqueue), so the ordering scan
     // anchors on that CALL SITE rather than on a transition literal that no

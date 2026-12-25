@@ -205,7 +205,7 @@ describe("layer 2: shared dispatch guard", () => {
     // calls from every refusal arm (the scope denial and the refused enqueue),
     // so the scan follows it there — the row AND the Redis flag must still be
     // cleared together, which is the actual invariant.
-    const at0 = at(svc, "const unwindTrigger = async () => {");
+    const at0 = at(svc, "async function putOldRowBack(");
     const unwind = svc.slice(at0, at0 + 1200);
     expect(unwind).toContain("deleteRunTriggerByRunId(runId)");
     expect(unwind).toContain("clearTriggerReleased");
