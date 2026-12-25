@@ -2,7 +2,7 @@
   "schemaVersion": "1.1.0",
   "pack": "shadcn-neutral",
   "spec": "specs/shadcn-neutral/app-connectors.html",
-  "contentHash": "sha256:7e5a175722d007faf24639d725da62500911ef2da607e3bf99eb3a90c3adaf63",
+  "contentHash": "sha256:47e66d157490360fc9155b6d1558d5eb8ca43ade6af56145a009d72c0c36f7ca",
   "surfaces": [
     {
       "id": "connector-connection-filter",

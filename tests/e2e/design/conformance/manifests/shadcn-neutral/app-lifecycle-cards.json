@@ -2,7 +2,7 @@
   "schemaVersion": "1.1.0",
   "pack": "shadcn-neutral",
   "spec": "specs/shadcn-neutral/app-lifecycle-cards.html",
-  "contentHash": "sha256:a36c4fffa13d1da7ef413c4a58e8f16771e9e7aff27649d10477aafa2f5d3e3a",
+  "contentHash": "sha256:1804037e1a7430e1aecad1f186737d9252a0210e846c6f6fc46d3b99070165a5",
   "surfaces": [
     {
       "id": "chat-thread",

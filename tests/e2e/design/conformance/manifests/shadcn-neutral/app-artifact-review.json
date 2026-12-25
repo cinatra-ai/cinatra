@@ -2,7 +2,7 @@
   "schemaVersion": "1.1.0",
   "pack": "shadcn-neutral",
   "spec": "specs/shadcn-neutral/app-artifact-review.html",
-  "contentHash": "sha256:5171899540273f2a34104a491fbe08dabc2917c18a4ebd05663a11299db7b5ed",
+  "contentHash": "sha256:87bbb07bf8f52705f003dd8b60b98b612841b1d86acc9982c336166595dd4d7c",
   "surfaces": [
     {
       "id": "run-surface",

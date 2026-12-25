@@ -2,7 +2,7 @@
   "schemaVersion": "1.1.0",
   "pack": "shadcn-neutral",
   "spec": "specs/shadcn-neutral/app-extensions.html",
-  "contentHash": "sha256:abd32f8f8d65c205d6ad0d4f6409e5fbc7eaaaa59464788e00d4c6f95142e2e5",
+  "contentHash": "sha256:c4143df3862a9c33709d029d7c63ef621c0bcc49232657edfa62b2335b5d1a06",
   "surfaces": [
     {
       "id": "extension-listing-grid",
