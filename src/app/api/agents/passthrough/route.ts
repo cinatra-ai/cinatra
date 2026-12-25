@@ -881,7 +881,8 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       // cinatra#6834: each start is one call of the host's `agent_run` handler, in the frame of the run PROVEN above,
       // so that run is the starter, and with its owner's teams and project grants, which the handler asks for a run
       // in a project, as the MCP transport stamps them.
-      const { agent_run: agentRun } = await collectAllPrimitiveHandlers();
+      const handlers = (await collectAllPrimitiveHandlers()) as Record<string, unknown>;
+      const agentRun = handlers.agent_run as (request: object) => Promise<unknown>;
       const { teamIds, projectGrants, projectIds } = alsActorContext;
       const starter = { ...actor, teamIds, projectGrants, projectIds } as PrimitiveActorContext;
       const outcome = await mcpRequestContextStorage.run(
