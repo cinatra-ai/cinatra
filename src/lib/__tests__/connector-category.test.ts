@@ -81,10 +81,18 @@ async function generate(category: unknown): Promise<unknown> {
 }
 
 /** Install the made-up connector: the refusal, or null, and what its record was given. */
-async function install(category: unknown) {
+async function install(category: unknown, held?: { category: unknown }) {
   const storeDir = madeUpConnector(category);
   const integrity = sriForBytes(Buffer.from("made-up-tarball"));
   const recorded: unknown[] = [];
+  // An installation that is already there and finished: its record holds `held`.
+  const before = held === undefined ? {} : {
+    readInstallOp: async () => ({ phase: "finalized", digest: "earlier-digest" }),
+    readCurrentConnectorConnectionDeclaration: async () => {
+      recorded.push(held);
+      return held;
+    },
+  };
   let refusal: string | null = null;
   try {
     await installExtensionFromRegistry(
@@ -96,6 +104,7 @@ async function install(category: unknown) {
         persistConnectorConnectionDeclaration: async (p: { declaration: unknown }) => {
           recorded.push(p.declaration);
         },
+        ...before,
       } as Parameters<typeof installExtensionFromRegistry>[1],
     );
   } catch (err) {
@@ -107,8 +116,8 @@ async function install(category: unknown) {
 type Role = { is: { category: string; label: string; needsProvider: boolean } | null; provides: string[] };
 type Reader = {
   connectorCategoryOf: (packageName: string, declaration: Record<string, unknown> | null | undefined) => Role | null;
-  listInstalledConnectorCategories: () => Promise<(Role & { packageName: string; ownerLevel: string; organizationId: string | null })[]>;
-  readCategoryServedBy: (packageName: string) => Promise<{ category: string; providers: { packageName: string }[] } | null>;
+  listInstalledConnectorCategories: (organizationId: string | null) => Promise<(Role & { packageName: string })[]>;
+  readCategoryServedBy: (packageName: string, organizationId: string | null) => Promise<{ category: string; providers: { packageName: string }[] } | null>;
 };
 async function reader(): Promise<Reader> {
   const specifier = "@/lib/connector-category";
@@ -141,34 +150,41 @@ describe("the declared category reaches core", () => {
   });
 
   it("an update to a version without the field clears it on the record", async () => {
-    expect(await install(undefined)).toEqual({ refusal: null, recorded: [null] });
+    // The value the record held is read only by the update of a finished installation.
+    const held = { category: CATEGORY_CONNECTOR };
+    expect(await install(undefined, held)).toEqual({ refusal: null, recorded: [held, null] });
   });
 });
 
 describe("a category of the wrong form", () => {
+  const NAME_FORM = "a lower-case letter first, then lower-case letters and digits, with single hyphens between them";
+  const PROVIDES_FORM = `cinatra.category.provides must be a list of at least one category name (${NAME_FORM}), such as ["example"]; it is`;
   const WRONG: [what: string, category: unknown, sentence: string][] = [
-    ["a bare name", "parcel", "cinatra.category must be an object"],
-    ["an empty object", {}, 'cinatra.category must say "is"'],
-    ["a key nobody reads", { ...CATEGORY_CONNECTOR, capability: "x" }, "unexpected: capability."],
-    ["a category connector without a label", { is: "parcel" }, "cinatra.category.label must be the name people read"],
-    ["a name with a capital letter", { is: "Parcel", label: "Parcel" }, "cinatra.category.is must be the name of one category"],
-    ["a provider that names its category outside a list", { provides: "parcel" }, "cinatra.category.provides must be a list"],
-    ["an empty list", { provides: [] }, "cinatra.category.provides must be a list of at least one"],
-    ["the same category twice", { provides: ["parcel", "parcel"] }, "must name each category once"],
-    ["a label on a provider", { provides: ["parcel"], label: "Parcel" }, 'cinatra.category.label belongs to a category connector'],
-    ["a text for needsProvider", { ...CATEGORY_CONNECTOR, needsProvider: "false" }, "cinatra.category.needsProvider must be true or false"],
-    ["both roles for one category", { ...CATEGORY_CONNECTOR, provides: ["parcel"] }, "cannot be the category connector and a provider of the same category"],
+    ["a bare name", "parcel", 'cinatra.category must be an object, such as { "is": "example", "label": "Example" } or { "provides": ["example"] }; it is "parcel".'],
+    ["an empty object", {}, 'cinatra.category must say "is" (this connector is the category connector) or "provides" (it is a provider); leave the field out for a connector of no category.'],
+    ["a key nobody reads", { ...CATEGORY_CONNECTOR, capability: "x" }, "cinatra.category may only declare is, label, needsProvider, provides; unexpected: capability."],
+    ["a category connector without a label", { is: "parcel" }, 'cinatra.category.label must be the name people read for the category, such as "Example"; it is undefined.'],
+    ["a name with a capital letter", { is: "Parcel", label: "Parcel" }, `cinatra.category.is must be the name of one category, ${NAME_FORM}; it is "Parcel".`],
+    ["a name that starts with a digit", { is: "3d-printing", label: "3D printing" }, `cinatra.category.is must be the name of one category, ${NAME_FORM}; it is "3d-printing".`],
+    ["a provider that names its category outside a list", { provides: "parcel" }, `${PROVIDES_FORM} "parcel".`],
+    ["an empty list", { provides: [] }, `${PROVIDES_FORM} [].`],
+    ["the same category twice", { provides: ["parcel", "parcel"] }, 'cinatra.category.provides must name each category once; it is ["parcel","parcel"].'],
+    ["a label on a provider", { provides: ["parcel"], label: "Parcel" }, 'cinatra.category.label belongs to a category connector; write it only beside "is".'],
+    ["a text for needsProvider", { ...CATEGORY_CONNECTOR, needsProvider: "false" }, 'cinatra.category.needsProvider must be true or false; it is "false".'],
+    ["both roles for one category", { ...CATEGORY_CONNECTOR, provides: ["parcel"] }, 'A connector cannot be the category connector and a provider of the same category; take "parcel" out of cinatra.category.is or out of cinatra.category.provides.'],
   ];
   for (const [what, category, sentence] of WRONG) {
-    it(`${what} is refused by the install road and by the generator, with the same sentence`, async () => {
+    it(`${what} is refused by the install road and by the generator, with the same whole sentence`, async () => {
       const installed = await install(category);
-      expect(installed.refusal ?? "installed").toContain(sentence);
+      expect(installed.refusal).toBe(
+        `[kind-role-rules] refusing to install ${NAME}:\n  [manifest.connector-connection-fields] package.json: ${sentence}`,
+      );
       expect(installed.recorded).toEqual([]);
       const generated = await generate(category).then(
         () => "generated",
         (err: Error) => err.message,
       );
-      expect(generated).toContain(sentence);
+      expect(generated).toBe(`[extension-manifest] ${NAME}:\n  - ${sentence}`);
     });
   }
 });
@@ -209,26 +225,88 @@ describe("the reader", () => {
       row("@other-vendor/clock-connector", null),
     ];
     const { readCategoryServedBy: served } = await reader();
-    const found = await served(NAME);
+    const found = await served(NAME, null);
     expect(found).toMatchObject({ category: "parcel", label: "Parcel", needsProvider: true });
     expect(found?.providers.map((p) => p.packageName)).toEqual(["@other-vendor/van-connector"]);
     // A provider serves nobody's category, whatever its tools are called.
-    expect(await served("@other-vendor/van-connector")).toBeNull();
-    expect(await served("@other-vendor/clock-connector")).toBeNull();
+    expect(await served("@other-vendor/van-connector", null)).toBeNull();
+    expect(await served("@other-vendor/clock-connector", null)).toBeNull();
   });
 
-  it("lists the live connectors with a category, each with the organization it is installed for", async () => {
+  it("lists the live connectors with a category at their default version", async () => {
     db.rows = [
       row(NAME, CATEGORY_CONNECTOR, { status: "locked" }),
       row("@other-vendor/van-connector", PROVIDER, { ownerLevel: "organization", organizationId: "org-1" }),
       row("@other-vendor/removed-connector", PROVIDER, { status: "archived" }),
-      row("@other-vendor/van-connector", { provides: ["older"] }, { isDefault: false }),
+      row("@other-vendor/van-connector", { provides: ["older"] }, { ownerLevel: "organization", organizationId: "org-1", isDefault: false }),
       row("@other-vendor/clock-connector", null),
     ];
     const { listInstalledConnectorCategories: list } = await reader();
-    expect(await list()).toEqual([
-      { packageName: NAME, ownerLevel: "platform", organizationId: null, is: { category: "parcel", label: "Parcel", needsProvider: true }, provides: [] },
-      { packageName: "@other-vendor/van-connector", ownerLevel: "organization", organizationId: "org-1", is: null, provides: ["parcel", "night-mail"] },
+    expect(await list("org-1")).toEqual([
+      { packageName: NAME, is: { category: "parcel", label: "Parcel", needsProvider: true }, provides: [] },
+      { packageName: "@other-vendor/van-connector", is: null, provides: ["parcel", "night-mail"] },
     ]);
+  });
+
+  describe("organizations with different versions of one connector", () => {
+    const NIGHT_MAIL = { is: "night-mail", label: "Night mail" };
+    const own = (organizationId: string) => ({ ownerLevel: "organization", organizationId });
+    const VAN = "@other-vendor/van-connector";
+    const LAMP = "@other-vendor/lamp-connector";
+    const answer = async (organizationId: string | null) => {
+      const found = await (await reader()).readCategoryServedBy(NAME, organizationId);
+      return found && [found.category, ...found.providers.map((p) => p.packageName)];
+    };
+    /** The answer may not depend on the order in which the database returns the records. */
+    const inBothOrders = async (rows: Record<string, unknown>[], check: () => Promise<void>) => {
+      db.rows = rows;
+      await check();
+      db.rows = [...rows].reverse();
+      await check();
+    };
+
+    it("each one gets the category and the providers of its own version", async () => {
+      const rows = [
+        row(NAME, CATEGORY_CONNECTOR, own("org-1")),
+        row(NAME, NIGHT_MAIL, own("org-2")),
+        row(VAN, { provides: ["parcel"] }, own("org-1")),
+        row(VAN, { provides: ["night-mail"] }, own("org-2")),
+        row(LAMP, { provides: ["night-mail"] }, own("org-1")),
+      ];
+      await inBothOrders(rows, async () => {
+        expect(await answer("org-1")).toEqual(["parcel", VAN]);
+        expect(await answer("org-2")).toEqual(["night-mail", VAN]);
+        // An organization without an own version, and a call without an organization, get neither.
+        expect(await answer("org-3")).toBeNull();
+        expect(await answer(null)).toBeNull();
+      });
+    });
+
+    it("without an own version the one of the whole system counts, a workspace installation before the one of the app", async () => {
+      const rows = [
+        row(NAME, { is: "older", label: "Older" }),
+        row(NAME, CATEGORY_CONNECTOR, { ownerLevel: "workspace" }),
+        row(NAME, NIGHT_MAIL, own("org-2")),
+        row(VAN, { provides: ["parcel"] }),
+      ];
+      await inBothOrders(rows, async () => {
+        expect(await answer("org-1")).toEqual(["parcel", VAN]);
+        expect(await answer(null)).toEqual(["parcel", VAN]);
+        expect(await answer("org-2")).toEqual(["night-mail"]);
+      });
+    });
+
+    it("an own version without a category is not replaced by the one of the whole system", async () => {
+      await inBothOrders([row(NAME, CATEGORY_CONNECTOR), row(NAME, null, own("org-1"))], async () => {
+        expect(await answer("org-1")).toBeNull();
+        expect(await answer("org-2")).toEqual(["parcel"]);
+      });
+    });
+
+    it("an archived own version leaves the one of the whole system in force", async () => {
+      await inBothOrders([row(NAME, CATEGORY_CONNECTOR), row(NAME, NIGHT_MAIL, { ...own("org-1"), status: "archived" })], async () => {
+        expect(await answer("org-1")).toEqual(["parcel"]);
+      });
+    });
   });
 });

@@ -23,13 +23,8 @@ export type ConnectorCategoryRole = {
   provides: readonly string[];
 };
 
-/** The category role of one live install record. */
-export type InstalledConnectorCategory = ConnectorCategoryRole & {
-  packageName: string;
-  ownerLevel: string;
-  /** The organization the connector is installed for; `null` = for all of them. */
-  organizationId: string | null;
-};
+/** The category role of one installed connector, as one organization uses it. */
+export type InstalledConnectorCategory = ConnectorCategoryRole & { packageName: string };
 
 /**
  * The category role in the declared fields of one connector, or `null` when it
@@ -62,38 +57,65 @@ export function connectorCategoryOf(
   };
 }
 
+type RankedRow = { organizationId: string | null; ownerLevel: string };
+
+/** Own installation, then the one for the whole workspace, then the one that comes with the app. */
+function rank(row: RankedRow): number {
+  if (row.organizationId !== null) return 0;
+  return row.ownerLevel === "platform" ? 2 : 1;
+}
+
 /**
- * Every live (`active` or `locked`) install record of a connector that belongs to
- * a category, at the package's default version. Read from the database at each
- * call, so an install or a removal by another process is seen. A package installed
- * for several organizations has one entry for each; the caller keeps the ones its
- * organization can use.
+ * Every connector that `organizationId` uses and that belongs to a category.
+ *
+ * Organizations can have different versions of one connector, and the versions can
+ * state different categories. So for each package the ONE installation that counts
+ * for the organization is taken first: its own, else the one of the whole system (a
+ * workspace installation before the one that comes with the app). Only then is its
+ * category read: an own version of no category is not replaced by another version
+ * that has one. Counted are live records (`active` or `locked`) of the package's
+ * default version.
+ *
+ * `null` = a call without an organization. It gets the installations of the whole
+ * system only, never one that belongs to an organization.
+ *
+ * Read from the database at each call, so an install or a removal by another
+ * process is seen.
  */
-export async function listInstalledConnectorCategories(): Promise<InstalledConnectorCategory[]> {
+export async function listInstalledConnectorCategories(organizationId: string | null): Promise<InstalledConnectorCategory[]> {
   const { listInstalledExtensions } = await import("@cinatra-ai/extensions/canonical-store");
-  const found: InstalledConnectorCategory[] = [];
+  const inUse = new Map<string, Awaited<ReturnType<typeof listInstalledExtensions>>[number]>();
   for (const row of await listInstalledExtensions({ kind: "connector" })) {
     if ((row.status !== "active" && row.status !== "locked") || row.isDefault === false) continue;
+    if (row.organizationId !== null && row.organizationId !== organizationId) continue;
+    const held = inUse.get(row.packageName);
+    if (!held || rank(row) < rank(held)) inUse.set(row.packageName, row);
+  }
+  const found: InstalledConnectorCategory[] = [];
+  for (const row of inUse.values()) {
     const role = connectorCategoryOf(row.packageName, row.connectorConnectionDeclaration);
-    if (role === null) continue;
-    found.push({ packageName: row.packageName, ownerLevel: row.ownerLevel, organizationId: row.organizationId, ...role });
+    if (role !== null) found.push({ packageName: row.packageName, ...role });
   }
   return found;
 }
 
 /**
- * The category that `packageName` is the category connector of, with the install
- * records of its providers; `null` when the package is no installed category
- * connector. The caller keeps the records its organization can use.
+ * The category that `packageName` is the category connector of for
+ * `organizationId`, with the providers of that organization; `null` when the
+ * package is no category connector there. Which installation counts, and what a
+ * call without an organization gets: see {@link listInstalledConnectorCategories}.
  */
-export async function readCategoryServedBy(packageName: string): Promise<{
+export async function readCategoryServedBy(
+  packageName: string,
+  organizationId: string | null,
+): Promise<{
   category: string;
   label: string;
   needsProvider: boolean;
   providers: InstalledConnectorCategory[];
 } | null> {
-  const installed = await listInstalledConnectorCategories();
-  const is = installed.find((entry) => entry.packageName === packageName && entry.is !== null)?.is;
+  const installed = await listInstalledConnectorCategories(organizationId);
+  const is = installed.find((entry) => entry.packageName === packageName)?.is;
   if (!is) return null;
   return { ...is, providers: installed.filter((entry) => entry.provides.includes(is.category)) };
 }

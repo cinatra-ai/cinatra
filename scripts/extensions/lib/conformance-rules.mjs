@@ -804,11 +804,11 @@ export function connectorConnectionProblems(declaration, ownName) {
   return problems;
 }
 
-// A category's name is an opaque key: lower-case letters and digits in groups
-// joined by one hyphen. No list of names stands anywhere in core.
+// A category's name is an opaque key: a lower-case letter first, then lower-case
+// letters and digits in groups joined by one hyphen. No list of names stands anywhere in core.
 const CATEGORY_NAME_RE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const CATEGORY_KEYS = Object.freeze(["is", "label", "needsProvider", "provides"]);
-const CATEGORY_NAME_FORM = "lower-case letters and digits, with single hyphens between them";
+const CATEGORY_NAME_FORM = "a lower-case letter first, then lower-case letters and digits, with single hyphens between them";
 
 /**
  * The problems of one `cinatra.category` value (cinatra#7137), one full sentence

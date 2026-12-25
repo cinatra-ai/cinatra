@@ -325,8 +325,8 @@ no category.
 - A provider, the connector to one real system:
   `"category": { "provides": ["example"] }`. It can name several categories.
 
-A category name is written in lower-case letters and digits, with single hyphens
-between them. A connector cannot be the category connector and a provider of the
+A category name starts with a lower-case letter and has only lower-case letters and
+digits, with single hyphens between them. A connector cannot be the category connector and a provider of the
 same category. A value of another form is refused at install and by the
 conformance check.
 
