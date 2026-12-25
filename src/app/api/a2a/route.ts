@@ -5,6 +5,7 @@ import {
   readAgentRunByTaskId,
   resolveDefaultOrgId,
   enforceRunAccess,
+  withRunAccess,
 } from "@cinatra-ai/agents";
 import { subscribeToAgUiEvents } from "@cinatra-ai/agent-ui-protocol/server";
 
@@ -13,7 +14,6 @@ import { verifyA2AAccessToken } from "@/lib/a2a-auth";
 import { corsHeaders } from "@/lib/a2a-cors";
 import { withActorContext } from "@cinatra-ai/llm/actor-context";
 import { resolveA2AActorContext } from "./actor-context-resolver";
-import { buildActorContextFromRun } from "@/lib/authz/build-actor-context-from-run";
 import { primitiveActorFromVerifiedA2A } from "@/lib/authz/build-actor-context";
 
 // ---------------------------------------------------------------------------
@@ -125,26 +125,8 @@ export async function POST(req: Request): Promise<Response> {
   // without explicit threading. Fail closed when the actor cannot be resolved.
   const resolution = await resolveA2AActorContext({
     authResult: authed,
-    body,
     env: { A2A_DEV_BYPASS: process.env.A2A_DEV_BYPASS },
     deps: {
-      readAgentRunByTaskId: async (taskId: string) => {
-        const run = await readAgentRunByTaskId(taskId);
-        // run.orgId is `string` because the column is NOT NULL; the narrow
-        // RunForActorContext projection mirrors that contract.
-        return run
-          ? {
-              id: run.id,
-              runBy: run.runBy,
-              orgId: run.orgId,
-              // Carry the trusted dependent install id onto the run-row lineage
-              // so the A2A dispatch seam can resolve edge-bound serving
-              // (cinatra#1392 Gap 2). NULL on runs with no dependent identity.
-              dependentInstallId: run.dependentInstallId,
-            }
-          : null;
-      },
-      buildActorContextFromRun,
       resolveDefaultOrgId,
     },
   });
@@ -212,11 +194,9 @@ export async function POST(req: Request): Promise<Response> {
             // any failure falls through to the plain A2A stream (the catch
             // below), so the A2A contract is never broken by AG-UI authz.
             await enforceRunAccess(
-              // Carry the run's persisted OBO ceiling (W2/#1051) for uniformity
-              // — the verified-A2A actor here carries no `oboCeiling`, so the
-              // ceiling gate is inert on this path, but every real-run access
-              // site forwards it so the invariant holds.
-              { id: run.id, runBy: run.runBy, orgId: run.orgId, oboCeiling: run.oboCeiling },
+              // The whole run with the access set on it (cinatra#6964), its
+              // persisted OBO ceiling included.
+              await withRunAccess(run),
               primitiveActorFromVerifiedA2A(resolvedActorContext),
               "read",
               resolvedActorContext.organizationId !== undefined

@@ -1939,66 +1939,6 @@ export async function readAgentRunsByTemplate(
 }
 
 // ---------------------------------------------------------------------------
-// raw variant of readAgentRunsByTemplate.
-// Returns rows without per-row enforceRunAccess so the MCP handler can
-// iterate + enforce explicitly with empty-list semantics (drop denied rows
-// instead of propagating errors). The handler is responsible for calling
-// enforceRunAccess and emitting denial audit-events per row.
-// ---------------------------------------------------------------------------
-export type ReadAgentRunsByTemplateRawOptions = {
-  status?: string;
-  limit?: number;
-  offset?: number;
-  organizationId?: string;
-  skipOrgFilter?: boolean;
-  // sealed-room read filter. When the
-  // resolved value (via sealedRoomFilterValue) is non-null, the WHERE
-  // adds `AND agent_runs.project_id = $projectId`. The handler is
-  // responsible for the assertProjectReadAccess gate; this option is
-  // the SQL-data-layer half.
-  projectId?: string | null;
-};
-
-export async function readAgentRunsByTemplateRaw(
-  templateId: string,
-  opts: ReadAgentRunsByTemplateRawOptions = {},
-): Promise<{ items: AgentRunRecord[]; total: number }> {
-  const limit = Math.min(opts.limit ?? 50, 200);
-  const offset = opts.offset ?? 0;
-
-  const conditions = [eq(agentRuns.templateId, templateId)];
-  if (opts.status) conditions.push(eq(agentRuns.status, opts.status));
-  if (opts.organizationId && !opts.skipOrgFilter) {
-    conditions.push(eq(agentRuns.orgId, opts.organizationId));
-  }
-  // sealed-room project filter. sealedRoomFilterValue
-  // returns null when ambient OR when the per-table feature flag
-  // (CINATRA_SEALED_ROOM_AGENT_RUNS) is OFF.
-  const effectiveProjectId = sealedRoomFilterValue("agent_runs", opts.projectId);
-  if (effectiveProjectId !== null) {
-    conditions.push(eq(agentRuns.projectId, effectiveProjectId));
-  }
-
-  const where = and(...conditions);
-
-  const [countResult, rows] = await Promise.all([
-    db.select({ count: sql<number>`count(*)::int` }).from(agentRuns).where(where),
-    db.select().from(agentRuns).where(where)
-      .orderBy(desc(agentRuns.createdAt), sql`id DESC`)
-      .limit(limit).offset(offset),
-  ]);
-
-  const total = countResult[0]?.count ?? 0;
-  let items = rows.map(deserializeRun);
-  // Defense-in-depth org filter (mirrors readAgentRunsByTemplate behavior).
-  if (opts.organizationId && !opts.skipOrgFilter) {
-    items = items.filter((r) => r.orgId === opts.organizationId);
-  }
-
-  return { items, total };
-}
-
-// ---------------------------------------------------------------------------
 // Global run list (templateId optional)
 // ---------------------------------------------------------------------------
 
@@ -2020,12 +1960,8 @@ export type ReadAgentRunsOptions = {
   projectId?: string | null;
 };
 
-export async function readAgentRuns(
-  opts: ReadAgentRunsOptions = {},
-): Promise<ListPage<AgentRunRecord>> {
-  const limit = Math.min(opts.limit ?? 50, 200);
-  const offset = opts.offset ?? 0;
-
+/** Which runs a run list asks for, before anybody's access is looked at. */
+export function runListWhere(opts: Omit<ReadAgentRunsOptions, "limit" | "offset">): SQL | undefined {
   const conditions: SQL[] = [];
   // templateIds takes precedence over templateId
   if (opts.templateIds && opts.templateIds.length > 0) {
@@ -2046,7 +1982,15 @@ export async function readAgentRuns(
     conditions.push(eq(agentRuns.projectId, effectiveProjectId));
   }
 
-  const where = conditions.length > 0 ? and(...conditions) : undefined;
+  return conditions.length > 0 ? and(...conditions) : undefined;
+}
+
+export async function readAgentRuns(
+  opts: ReadAgentRunsOptions = {},
+): Promise<ListPage<AgentRunRecord>> {
+  const limit = Math.min(opts.limit ?? 50, 200);
+  const offset = opts.offset ?? 0;
+  const where = runListWhere(opts);
 
   const [countResult, rows] = await Promise.all([
     db.select({ count: sql<number>`count(*)::int` }).from(agentRuns).where(where),

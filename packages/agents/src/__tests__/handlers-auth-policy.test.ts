@@ -77,7 +77,7 @@ const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
   readAgentRuns: vi.fn(),
   readAgentRunsByTemplate: vi.fn(),
-  readAgentRunsByTemplateRaw: vi.fn(async () => ({ items: [], total: 0 })),
+  runListWhere: vi.fn(),
   readAgentRunMessages: vi.fn(),
   appendAgentRunMessage: vi.fn(),
   transitionRunStatus: vi.fn(async () => undefined),
@@ -109,6 +109,16 @@ const storeMock = vi.hoisted(() => ({
   resolveRunCoOwnerUserIds: vi.fn(async () => []),
 }));
 vi.mock("../store", () => storeMock);
+
+// The database handle under the run list: every query of it answers these rows.
+const runRows = vi.hoisted(() => ({ current: [] as Record<string, unknown>[] }));
+vi.mock("../db", () => {
+  const query: unknown = new Proxy({}, {
+    get: (_target, step) =>
+      step === "then" ? (done: (rows: unknown) => unknown) => Promise.resolve(runRows.current).then(done) : () => query,
+  });
+  return { db: { select: () => query } };
+});
 // cinatra#2485 C: the MCP resume path now asserts the agent's install scope
 // before its direct WayFlow sendTask (it reaches neither layer-2 chokepoint).
 // The gate reads agent_runs / agent_templates straight from the DB; this suite
@@ -128,7 +138,10 @@ vi.mock("../agent-run-serde", async (orig) => ({
 const authPolicyMock = vi.hoisted(() => ({
   enforceRunAccess: vi.fn() as ReturnType<typeof vi.fn>,
 }));
-vi.mock("../auth-policy", () => authPolicyMock);
+vi.mock("../auth-policy", async (importOriginal) => ({
+  resolveEffectivePolicy: (await importOriginal<typeof import("../auth-policy")>()).resolveEffectivePolicy,
+  ...authPolicyMock,
+}));
 
 // ---------------------------------------------------------------------------
 // Other transitive deps that must not hit real impls
@@ -455,15 +468,11 @@ describe("handlers enforce run access via request.actor", { timeout: 30000 }, ()
   });
 
   // -------------------------------------------------------------------------
-  // Test 9 — RunList with templateId routes to readAgentRunsByTemplate
-  //          and forwards actor when can() resolves
+  // Test 9 — RunList with templateId asks for the runs of that template
   // -------------------------------------------------------------------------
-  // readAgentRunsByTemplateRaw is used for per-row policy enforcement and
-  // empty-list semantics. readAgentRunsByTemplate is
-  // no longer called for the templateId branch.
-  it("Test 9: RunList({ templateId }) calls readAgentRunsByTemplateRaw and returns the page", async () => {
+  it("Test 9: RunList({ templateId }) asks for the template's runs and returns the page", async () => {
     seedActiveOrg();
-    storeMock.readAgentRunsByTemplateRaw.mockResolvedValueOnce({ items: [], total: 0 });
+    runRows.current = [];
 
     const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
     const handlers = createAgentBuilderPrimitiveHandlers();
@@ -473,11 +482,9 @@ describe("handlers enforce run access via request.actor", { timeout: 30000 }, ()
       actor: ACTOR,
       mode: "deterministic",
     });
-    expect(storeMock.readAgentRunsByTemplateRaw).toHaveBeenCalledWith(
-      "t1",
-      expect.any(Object),
+    expect(storeMock.runListWhere).toHaveBeenCalledWith(
+      expect.objectContaining({ templateId: "t1", organizationId: "org-default", skipOrgFilter: false }),
     );
-    expect(storeMock.readAgentRunsByTemplate).not.toHaveBeenCalled();
     expect(result).toMatchObject({ items: [] });
   });
 
@@ -487,11 +494,7 @@ describe("handlers enforce run access via request.actor", { timeout: 30000 }, ()
   // -------------------------------------------------------------------------
   it("Test 10: RunList({ templateId }) returns empty list when all rows are denied (not an error)", async () => {
     seedActiveOrg();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (storeMock.readAgentRunsByTemplateRaw as any).mockResolvedValueOnce({
-      items: [{ id: "run-x", templateId: "t1", runBy: "other", orgId: "org-default", status: "completed", inputParams: {}, stepResults: null, startedAt: null, completedAt: null, error: null, title: null, createdAt: new Date(), versionId: null, sourceType: "internal", sourceId: null, packageVersion: null, a2aTaskId: null, a2aContextId: null, parentRunId: null, agUiEnabled: null, lgThreadId: null, traceId: null, timeoutSeconds: null, streamedText: null, authPolicy: null }],
-      total: 1,
-    });
+    runRows.current = [{ id: "run-x", templateId: "t1", runBy: "other", orgId: "org-default", status: "completed", inputParams: "{}", stepResults: null, startedAt: null, completedAt: null, error: null, title: null, createdAt: new Date(), versionId: null, sourceType: "internal", sourceId: null, packageVersion: null, a2aTaskId: null, a2aContextId: null, parentRunId: null, agUiEnabled: null, lgThreadId: null, traceId: null, timeoutSeconds: null, streamedText: null, authPolicy: null }];
     authPolicyMock.enforceRunAccess.mockRejectedValueOnce(
       new AuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." }),
     );
@@ -511,11 +514,11 @@ describe("handlers enforce run access via request.actor", { timeout: 30000 }, ()
   });
 
   // -------------------------------------------------------------------------
-  // Test 11 — RunList without templateId stays on readAgentRuns
+  // Test 11 — RunList without templateId asks for the runs of all templates
   // -------------------------------------------------------------------------
-  it("Test 11: RunList({}) (no templateId) calls readAgentRuns and returns the page", async () => {
+  it("Test 11: RunList({}) (no templateId) asks for every template's runs and returns the page", async () => {
     seedActiveOrg();
-    storeMock.readAgentRuns.mockResolvedValueOnce({ items: [], total: 0 });
+    runRows.current = [];
 
     const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
     const handlers = createAgentBuilderPrimitiveHandlers();
@@ -525,8 +528,9 @@ describe("handlers enforce run access via request.actor", { timeout: 30000 }, ()
       actor: ACTOR,
       mode: "deterministic",
     });
-    expect(storeMock.readAgentRuns).toHaveBeenCalled();
-    expect(storeMock.readAgentRunsByTemplate).not.toHaveBeenCalled();
+    expect(storeMock.runListWhere).toHaveBeenCalledWith(
+      expect.objectContaining({ templateId: undefined, organizationId: "org-default", skipOrgFilter: false }),
+    );
     expect(result).toMatchObject({ items: [] });
   });
 });

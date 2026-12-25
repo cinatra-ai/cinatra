@@ -60,7 +60,6 @@ import { buildActorContextFromRun } from "@/lib/authz/build-actor-context-from-r
 import {
   readAgentRunById,
   readAgentTemplateById,
-  readRunCoOwners,
 } from "../store";
 import { enforceRunAccess } from "../auth-policy";
 import {
@@ -69,6 +68,7 @@ import {
   resolveRunScopedRunId,
   type PrimitiveRequest,
 } from "./handlers";
+import { withRunAccess } from "../run-access";
 
 // The renderer KIND whose mid-run HITL gate this persist wrapper serves. A
 // renderer-KIND contract id (not a package name) — the #1854 A3 registry-routed
@@ -283,7 +283,7 @@ export async function handleEmailOutreachRecipientsUpdate(
   const surfacedCount = approvedCount + rawRemovedCount;
 
   const actor = request.actor as PrimitiveActorContext;
-  const roles = await resolveRoleHintsFromSession();
+  const roles = await resolveRoleHintsFromSession(request.actor as Parameters<typeof resolveRoleHintsFromSession>[0]);
   try {
     // read-enforced load (readAgentRunById applies enforceRunAccess("read")).
     const run = await readAgentRunById(runId, actor, roles);
@@ -308,11 +308,8 @@ export async function handleEmailOutreachRecipientsUpdate(
     // respondToHitl-tier authz — persisting the reviewed removals IS the HITL
     // response (same tier as agent_run_hitl_prompts_exclude). Thread co-owners +
     // effective policy so a user SHARED into the run passes.
-    const coOwnerRows = await readRunCoOwners(run.id);
-    const coOwnerUserIds = coOwnerRows.map((r) => r.userId);
-    const effectivePolicy = run.authPolicy ?? template?.agentAuthPolicy ?? null;
     await enforceRunAccess(
-      { ...run, effectivePolicy, coOwnerUserIds },
+      await withRunAccess(run, template),
       actor,
       "respondToHitl",
       roles,

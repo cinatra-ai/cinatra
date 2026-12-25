@@ -85,7 +85,10 @@ vi.mock("../store", () => storeMock);
 const authPolicyMock = vi.hoisted(() => ({
   enforceRunAccess: vi.fn(async () => undefined) as ReturnType<typeof vi.fn>,
 }));
-vi.mock("../auth-policy", () => authPolicyMock);
+vi.mock("../auth-policy", async (importOriginal) => ({
+  resolveEffectivePolicy: (await importOriginal<typeof import("../auth-policy")>()).resolveEffectivePolicy,
+  ...authPolicyMock,
+}));
 
 // ---------------------------------------------------------------------------
 // authz mock
@@ -380,13 +383,12 @@ describe("handleEmailOutreachRecipientsUpdate", () => {
 
   it("ignores the forgeable ambient runId and scopes to verifiedRunScopeId", async () => {
     await withVerifiedRun(RUN_ID, () => invoke({ removedRecipients: [] }));
-    expect(storeMock.readAgentRunById).toHaveBeenCalledWith(RUN_ID, expect.anything(), undefined);
+    expect(storeMock.readAgentRunById).toHaveBeenCalledWith(RUN_ID, expect.anything(), expect.objectContaining({ actorOrganizationId: ORG_ID }));
   });
 
   it("rejects a run whose declaring package is NOT a recipients-review gate (registry-derived, not hardcoded)", async () => {
     storeMock.readAgentTemplateById.mockResolvedValue({ packageName: "@cinatra-ai/other-agent" });
     const res = await withVerifiedRun(RUN_ID, () => invoke(removalInput));
-    // red-first-expect: AssertionError: expected 'email_outreach_recipients_update is o…' to match /serves a mid-run HITL recipients revi…/
     expect(res.error).toMatch(/serves a mid-run HITL recipients review gate\.$/);
     expect(res.error).not.toContain("campaign-recipients-review");
     expect(objectsMock.client.update).not.toHaveBeenCalled();
@@ -476,7 +478,7 @@ describe("handleEmailOutreachRecipientsUpdate", () => {
       expect.objectContaining({ id: RUN_ID, coOwnerUserIds: [] }),
       expect.anything(),
       "respondToHitl",
-      undefined,
+      expect.objectContaining({ actorOrganizationId: ORG_ID }),
     );
   });
 

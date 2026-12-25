@@ -92,6 +92,7 @@ export {
 export { jsonSchemaToZod } from "./json-schema-to-zod";
 
 export { createAgentsModule, createAgentsModule as createAgentBuilderModule } from "./integration/module";
+export { withRunAccess } from "./run-access";
 export { createAgentsPrimitiveHandlers, createAgentBuilderPrimitiveHandlers } from "./mcp/handlers";
 export { registerAgentBuilderPrimitives } from "./mcp/registry";
 export { sanitizePackageNameToToolName, setLiveAgentManifestProvider } from "./mcp/agent-tools-registry";

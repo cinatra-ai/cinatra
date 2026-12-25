@@ -340,7 +340,7 @@ describe("agent_run owner-only execute gate", () => {
     await createAgentBuilderPrimitiveHandlers().agent_run({
       primitiveName: "agent_run",
       input: { templateId: "tpl-1" },
-      actor: { actorType: "model", source: "agent", userId: "same-org-member" },
+      actor: { actorType: "model", source: "agent", userId: "same-org-member", orgId: "org-1" },
       mode: "deterministic",
     });
 
@@ -371,7 +371,7 @@ describe("agent_run owner-only execute gate", () => {
     const result = await handlers.agent_run({
       primitiveName: "agent_run",
       input: { templateId: "tpl-1" },
-      actor: { actorType: "model", source: "agent", userId: "admin-user", platformRole: "platform_admin" },
+      actor: { actorType: "model", source: "agent", userId: "admin-user", orgId: "org-1", platformRole: "platform_admin" },
       mode: "deterministic",
     });
 
@@ -401,7 +401,7 @@ describe("agent_run owner-only execute gate", () => {
     const result = await handlers.agent_run({
       primitiveName: "agent_run",
       input: { templateId: "tpl-1" },
-      actor: { actorType: "model", source: "agent", userId: "user-2" },
+      actor: { actorType: "model", source: "agent", userId: "user-2", orgId: "org-1" },
       mode: "deterministic",
     }) as Record<string, unknown>;
 
