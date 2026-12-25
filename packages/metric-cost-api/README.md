@@ -19,7 +19,7 @@ queries used by the admin analytics screens and MCP primitives.
 - `readBudgetConfig` / `writeBudgetConfig` — budget alert configuration.
 - `readLegacyCosts`, `insertLegacyCostEntry`, `updateLegacyCostEntry`, `deleteLegacyCostEntry` — one-time fixed-cost entries.
 - `readModelPricing`, `upsertModelPricingRows`, `readModelPricingByModel`, `updateModelPricingRow` — model price table access.
-- `runLiteLlmSync`, `runLiteLlmPricingSyncJob` — sync model pricing from LiteLLM.
+- `runLiteLlmSync`, `runLiteLlmPricingSyncJob` — refresh the stored price list from the installed provider of the `model-price-list` capability; while none is installed, from LiteLLM.
 - `readRecentTraces`, `readTracesByRunId` — OpenTelemetry span queries.
 - `PostgresSpanExporter`, `traces`, `db` — OTel span exporter, table symbol, and database handle.
 - `MetricsCostOverviewScreen`, `MetricsCostPricingScreen`, `MetricsTracesScreen` — analytics screens.
