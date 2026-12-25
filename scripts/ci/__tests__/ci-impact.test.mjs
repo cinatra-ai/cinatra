@@ -34,6 +34,13 @@ test("notification test changes retain their browser suite", () => {
   assert.equal(plan.skip_notifications, false);
   assert.equal(plan.skip_runtime, true);
 });
+test("a browser test in a folder without a suite of its own keeps the full gates", () => {
+  // The path is a sample: this folder does not exist in the repository.
+  const plan = pick(["tests/e2e/agent_run/example.spec.ts"]);
+  assert.equal(plan.skip_runtime, false);
+  assert.equal(plan.skip_unit, false);
+  assert.equal(plan.skip_notifications, false);
+});
 test("a step change runs the step tests in a real browser; any other pull request skips them and names why", () => {
   for (const p of ["tests/e2e/steps/navigate-to.mjs", "tests/e2e/steps/__tests__/fixture-app.mjs", ".github/workflows/build-image.yml"]) {
     const plan = pick(["docs/guide.md", p]);
@@ -62,6 +69,12 @@ test("missing inventories and non-PR events retain full verification", () => {
     assert.equal(plan.skip_unit, false);
     assert.equal(plan.skip_steps_browser, false);
   }
+});
+test("a queue candidate that changes only a gate test keeps every gate", () => {
+  const plan = selectCiImpact({ event: "merge_group", files: ["scripts/ci/__tests__/ci-impact.test.mjs"] });
+  assert.equal(plan.skip, false);
+  assert.equal(plan.skip_runtime, false);
+  assert.equal(plan.skip_notifications, false);
 });
 test("workflow gates consume impact and design receives every widening input", () => {
   const read = (name) => readFileSync(new URL(`../../../.github/workflows/${name}`, import.meta.url), "utf8");
