@@ -142,6 +142,15 @@ describe("gate-suite highRiskPaths CLI bearer-verification coverage (cinatra#249
     },
   );
 
+  // cinatra#4920 deleted these two leaves, so KNOWN_NORMAL no longer names them.
+  // If one comes back, it goes back on that list.
+  it.each(["src/lib/cli-api/zip.ts", "src/lib/cli-api/agent-transfer.ts"])(
+    "the retired leaf stays out of the tree: %s",
+    (file) => {
+      expect(fs.existsSync(path.join(REPO_ROOT, file))).toBe(false);
+    },
+  );
+
   it("pins the ratified KNOWN LIMIT: the route-guard test leaf stays NORMAL", () => {
     expect(classify(KNOWN_LIMIT_NORMAL, globs)).toBe(false);
   });
