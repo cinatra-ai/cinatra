@@ -1,8 +1,9 @@
 {
-  "generatedAt": "2026-12-25T07:53:27.901Z",
+  "generatedAt": "2026-12-25T12:21:31.972Z",
   "source": [
     "packages/design/src/tokens.css",
-    "packages/design/src/theme.css"
+    "packages/design/src/theme.css",
+    "packages/design/src/retro.css"
   ],
   "rules": {
     ":root": {
@@ -429,6 +430,12 @@
       "--extension-accent-clay-foreground": "var(--muted-foreground)",
       "--extension-accent-clay-mark": "var(--muted-foreground)"
     },
+    ":where(:root)": {
+      "--status-tint-alpha": "10%"
+    },
+    ":where(.dark)": {
+      "--status-tint-alpha": "20%"
+    },
     "@theme inline": {
       "--color-cinatra-red": "var(--cinatra-red)",
       "--color-red": "var(--cinatra-red)",
@@ -560,6 +567,19 @@
       "--color-chart-3": "var(--chart-3)",
       "--color-chart-4": "var(--chart-4)",
       "--color-chart-5": "var(--chart-5)"
+    },
+    "[data-theme=\"retro\"]": {
+      "--retro-radius-scale": "1",
+      "--status-chip-success": "var(--success)",
+      "--status-chip-success-ink": "var(--success-foreground)",
+      "--status-chip-destructive": "var(--destructive)",
+      "--status-chip-destructive-ink": "var(--destructive-foreground)",
+      "--status-chip-weight": "var(--font-weight-semibold)",
+      "--connector-filter-radius": "7px",
+      "--connector-filter-height": "34px",
+      "--page-header-rule-gap": "calc(var(--spacing) * 6)",
+      "--connector-card-padding": "calc(var(--spacing) * 5)",
+      "--access-popover-radius": "var(--radius-lg)"
     }
   }
 }

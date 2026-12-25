@@ -35,8 +35,8 @@ const candidate = (overrides: Partial<Record<"shared" | "light" | "dark", Record
 const rulesOf = (refusals: Refusal[]) => refusals.map((r) => r.rule);
 
 describe("the pinned names", () => {
-  it("reads the 241 pinned names and knows every raw token's kind", () => {
-    expect(PINNED_TOKEN_NAMES.size).toBe(241);
+  it("reads the 246 pinned names and knows every raw token's kind", () => {
+    expect(PINNED_TOKEN_NAMES.size).toBe(246);
     for (const name of RAW_TOKEN_NAMES) {
       expect(["colour", "radius", "shadow", "type"]).toContain(tokenKind(name));
     }
@@ -61,13 +61,29 @@ describe("the pinned names", () => {
     expect(result.refusals).toEqual([
       expect.objectContaining({ rule: "unknown-token", token: "--brand-gold", scope: "shared" }),
     ]);
-    expect(result.refusals[0].message).toContain("241 pinned token names");
+    expect(result.refusals[0].message).toContain("246 pinned token names");
   });
 
   it("refuses a Tailwind binding name and points at the raw token", () => {
     const result = validateOperatorTheme(candidate({ light: { "--color-accent": "#000" } }));
     expect(rulesOf(result.refusals)).toEqual(["not-settable"]);
     expect(result.refusals[0].message).toContain("set the raw token");
+  });
+
+  it("refuses the derived status tint names, in expert mode too", () => {
+    for (const token of [
+      "--color-success-tint",
+      "--color-success-tint-foreground",
+      "--color-destructive-tint",
+      "--color-destructive-tint-foreground",
+      "--color-destructive-tint-border",
+    ]) {
+      expect(PINNED_TOKEN_NAMES.has(token), token).toBe(true);
+      expect(tokenKind(token), token).toBe("binding");
+      const result = validateOperatorTheme(candidate({ shared: { [token]: "#000000" } }), { expert: true });
+      expect(result.ok, token).toBe(false);
+      expect(rulesOf(result.refusals), token).toEqual(["not-settable"]);
+    }
   });
 
   it("refuses the type scale in every scope, in expert mode too", () => {
