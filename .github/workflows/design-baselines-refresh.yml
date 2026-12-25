@@ -173,7 +173,8 @@ jobs:
         # A changed tracked baseline, or a new neutral one (untracked until it lands).
         changed="$( { git diff --name-only -- tests/e2e/design/__screenshots__; git ls-files --others --exclude-standard -- tests/e2e/design/__screenshots__; } | sort -u)"
         # cinatra#4728: the neutral pack has its own two baselines; the first refresh creates them.
-        expected="$(printf '%s\n' tests/e2e/design/__screenshots__/design-fixtures-dark.png tests/e2e/design/__screenshots__/design-fixtures-light.png tests/e2e/design/__screenshots__/design-fixtures-neutral-dark.png tests/e2e/design/__screenshots__/design-fixtures-neutral-light.png | sort)"
+        # The Connectors page has four baselines (two packs, two modes) of the seeded ConnectorsClient region; the first refresh creates them.
+        expected="$(printf '%s\n' tests/e2e/design/__screenshots__/design-fixtures-dark.png tests/e2e/design/__screenshots__/design-fixtures-light.png tests/e2e/design/__screenshots__/design-fixtures-neutral-dark.png tests/e2e/design/__screenshots__/design-fixtures-neutral-light.png tests/e2e/design/__screenshots__/design-fixtures-connectors-dark.png tests/e2e/design/__screenshots__/design-fixtures-connectors-light.png tests/e2e/design/__screenshots__/design-fixtures-connectors-neutral-dark.png tests/e2e/design/__screenshots__/design-fixtures-connectors-neutral-light.png | sort)"
         echo "changed:"; printf '%s\n' "$changed"
         # 2026-09-18: a palette-local change rewrites ONE golden (the other stays byte-identical); the check accepts any
         # non-empty subset of the two expected files and still refuses a third file (below: an untracked one too).
