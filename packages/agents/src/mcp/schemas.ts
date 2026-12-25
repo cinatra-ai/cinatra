@@ -274,6 +274,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       semver: z.string().describe("Semantic version string used as the Verdaccio package version (for example '1.0.0')."),
       changelog: z.string().optional().describe("What changed in this release. Defaults to 'Initial release'."),
     }),
+    annotations: { title: "Publish an agent to the registry", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   },
   "agent_registry_list": {
     description: "List non-deprecated Cinatra agent packages published to Verdaccio. Returns items[], total, hasMore. Each item includes packageName, packageVersion, title, description, changelog, riskLevel, hasApprovalGates, toolAccess, publishedAt, and registry URLs.",
@@ -464,6 +465,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           "Set to true after user acknowledges a copyleft license in the LicenseWarningDialog. Required when package has a copyleft license (GPL/AGPL/LGPL/MPL-2.0).",
         ),
     }),
+    annotations: { title: "Publish an agent from its source", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   // ----------------------------------------------------------------------
   // ARTIFACT declarative package-authoring (SDK-P5).
@@ -527,6 +529,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .optional()
         .describe("Set to true after the user acknowledges a copyleft license. Required when the package has a copyleft license (GPL/AGPL/LGPL/MPL-2.0)."),
     }),
+    annotations: { title: "Publish an artifact package", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   // ----------------------------------------------------------------------
   // SKILL declarative package-authoring (SDK-P5).
@@ -592,6 +595,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .optional()
         .describe("Set to true after the user acknowledges a copyleft license. Required when the package has a copyleft license (GPL/AGPL/LGPL/MPL-2.0)."),
     }),
+    annotations: { title: "Publish a skill package", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   // Single review surface for chat-driven agent authoring.
   // Deterministic lint runs server-side; advisory mode is DEFERRED because
@@ -788,6 +792,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           ),
       })
       .strict(),
+    annotations: { title: "Propose a new agent", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_creation_request_edit": {
     description:
@@ -841,6 +846,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         expectedSnapshotHash: z.string().describe("CAS: must match the row's current snapshot_hash."),
       })
       .strict(),
+    annotations: { title: "Decide an agent proposal", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_creation_request_retry_publish": {
     description:
@@ -848,6 +854,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "publish step errored). Re-attempts materialize + publish under the admin actor without a " +
       "second decide (same snapshot). NOT on the delegated-chat allowlist by design.",
     inputSchema: z.object({ id: z.string() }).strict(),
+    annotations: { title: "Retry an agent publish", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
 };
 
