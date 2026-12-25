@@ -672,6 +672,7 @@ export {
   NATIVE_MCP_STATUSES,
   MCP_APPROVAL_MODES,
   LlmProviderDeclarationSchema,
+  providerWebSearchStatement,
   declarationSatisfiesCapability,
   resolveEffectiveProviderCapability,
 } from "./llm-provider-policy";

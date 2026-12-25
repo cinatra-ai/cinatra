@@ -242,11 +242,17 @@ export const LlmProviderNativeMcpSchema = z
   })
   .strict();
 
+/** Boolean capability flags a declaration may leave out. */
+export const LLM_OPTIONAL_CAPABILITY_FLAGS = ["web_search"] as const;
+
 export const LlmProviderCapabilitiesSchema = z
   .object({
     function_tools: z.boolean(),
     media_input: z.boolean(),
     native_mcp: LlmProviderNativeMcpSchema,
+    // cinatra#6978: absent = not stated; only `false` excludes the provider
+    // from a step that uses web search.
+    web_search: z.boolean().optional(),
   })
   .strict();
 

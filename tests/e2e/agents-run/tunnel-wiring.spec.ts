@@ -1,12 +1,11 @@
 /**
  * Code-level cinatra_llm wiring spec.
  *
- * Locks the runtime invariant: every ApiNode with `url` pointing at
- * `/api/llm-bridge` MUST have a sibling `data.cinatra_llm` declaration
- * in its source OAS. Without this,
- * WayFlow loads the agent but fails at runtime because the LLM-bridge
- * server-side dispatch requires the field to route to the correct
- * provider.
+ * Locks the source invariant of OAS-RUNTIME-006: when a flow declares
+ * `metadata.cinatra.llm`, every ApiNode with `url` pointing at
+ * `/api/llm-bridge` MUST carry `data.cinatra_llm` in its source OAS, because
+ * WayFlow loads the source. A flow without the top-level block needs none: the
+ * bridge then uses the instance's default provider.
  *
  * Static — does not run agents. Runs every CI invocation regardless of
  * tunnel state. Complementary to the live UAT specs.
@@ -28,6 +27,7 @@ type OasComponent = {
 
 type Oas = {
   $referenced_components?: Record<string, OasComponent>;
+  metadata?: { cinatra?: { llm?: unknown } };
 };
 
 function listAgentSlugs(): string[] {
@@ -50,10 +50,13 @@ function loadOas(slug: string): Oas | null {
 
 test.describe("tunnel-wiring", () => {
   for (const slug of listAgentSlugs()) {
-    test(`${slug}: every /api/llm-bridge ApiNode declares data.cinatra_llm`, () => {
+    test(`${slug}: every /api/llm-bridge ApiNode carries the flow's data.cinatra_llm`, () => {
       const oas = loadOas(slug);
       expect(oas, `OAS missing or unparseable for ${slug}`).toBeTruthy();
       const refs = oas?.$referenced_components ?? {};
+      // As the compiler and OAS-RUNTIME-006 say: a node needs the block only
+      // when the flow declares one at the top level (cinatra#6978).
+      const declared = oas?.metadata?.cinatra?.llm !== undefined;
 
       const bridgeNodes: string[] = [];
       const offenders: Array<{ id: string; reason: string }> = [];
@@ -64,7 +67,7 @@ test.describe("tunnel-wiring", () => {
         if (!url.includes("/api/llm-bridge")) continue;
         bridgeNodes.push(id);
         const llm = node.data?.cinatra_llm;
-        if (!llm || typeof llm !== "object" || Object.keys(llm as object).length === 0) {
+        if (declared && (!llm || typeof llm !== "object" || Object.keys(llm as object).length === 0)) {
           offenders.push({
             id,
             reason: `data.cinatra_llm is ${llm === undefined ? "missing" : "empty"}`,

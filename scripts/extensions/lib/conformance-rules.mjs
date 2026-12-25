@@ -233,6 +233,8 @@ export function loadLiveRules(sdkRepoRoot) {
   );
   const llmProviders = extractStringArrayConst(llmProviderContractSrc, "LLM_PROVIDERS");
   const llmCapabilities = extractStringArrayConst(llmProviderContractSrc, "LLM_CAPABILITIES");
+  const llmOptionalCapabilityFlags =
+    extractStringArrayConst(llmProviderContractSrc, "LLM_OPTIONAL_CAPABILITY_FLAGS") ?? [];
   const nativeMcpStatuses = extractStringArrayConst(llmProviderContractSrc, "NATIVE_MCP_STATUSES");
   const mcpApprovalModes = extractStringArrayConst(llmProviderContractSrc, "MCP_APPROVAL_MODES");
   // The optional `skillDeliveryTransport` names (cinatra#5112), derived the same way.
@@ -335,6 +337,7 @@ export function loadLiveRules(sdkRepoRoot) {
     llmProviderAbiVersion,
     llmProviders: new Set(llmProviders),
     llmCapabilities,
+    llmOptionalCapabilityFlags,
     nativeMcpStatuses: new Set(nativeMcpStatuses),
     mcpApprovalModes: new Set(mcpApprovalModes),
     llmSkillDeliveryTransports: new Set(llmSkillDeliveryTransports),
@@ -4406,7 +4409,8 @@ function checkLlmProvider(pkg, rules) {
     // OR extra both fail — the leaf's `.strict()` object with three required
     // fields).
     const missingCaps = rules.llmCapabilities.filter((k) => !capKeys.has(k));
-    const extraCaps = [...capKeys].filter((k) => !rules.llmCapabilities.includes(k));
+    const optionalFlags = rules.llmOptionalCapabilityFlags ?? [];
+    const extraCaps = [...capKeys].filter((k) => !rules.llmCapabilities.includes(k) && !optionalFlags.includes(k));
     if (missingCaps.length > 0) {
       findings.push({
         rule: "manifest.llm-provider-capabilities-missing",
@@ -4427,7 +4431,7 @@ function checkLlmProvider(pkg, rules) {
     // automatically gets boolean type-validation (the #979 addendum principle;
     // the native_mcp special-case is a SHAPE distinction inherent to the leaf's
     // `LlmProviderCapabilitiesSchema`, not a re-listed data literal).
-    const booleanCapKeys = rules.llmCapabilities.filter((k) => k !== "native_mcp");
+    const booleanCapKeys = [...rules.llmCapabilities.filter((k) => k !== "native_mcp"), ...optionalFlags];
     for (const flag of booleanCapKeys) {
       if (flag in caps && typeof caps[flag] !== "boolean") {
         findings.push({

@@ -127,6 +127,9 @@ export const LlmProviderCapabilitiesSchema = z
     function_tools: z.boolean(),
     media_input: z.boolean(),
     native_mcp: LlmProviderNativeMcpSchema,
+    // cinatra#6978: absent = not stated; only `false` excludes the provider
+    // from a step that uses web search.
+    web_search: z.boolean().optional(),
   })
   .strict();
 
@@ -197,6 +200,11 @@ function deepFreeze<T>(value: T): T {
  * `capability`? Fail-closed on native_mcp: only status "native" qualifies —
  * "dormant" and "unsupported" both return false.
  */
+/** What the activated declaration says about web search; undefined = nothing. */
+export function providerWebSearchStatement(provider: string): boolean | undefined {
+  return findActivatedLlmProviderDeclaration(provider)?.capabilities.web_search;
+}
+
 export function declarationSatisfiesCapability(
   declaration: LlmProviderDeclaration,
   capability: LlmCapability,

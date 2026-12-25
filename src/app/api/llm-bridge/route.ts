@@ -134,12 +134,12 @@ import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
 // usage at all.
 import { withUsageAttribution } from "@cinatra-ai/llm/usage-metering";
 import {
-  resolveCinatraLlmDispatch,
   inferMimeTypeFromUrlOrHeader,
   MEDIA_MAX_BYTES,
   readMediaInputStatement,
   streamFetchWithSizeCap,
 } from "./_llm-dispatch";
+import { resolveStepDispatch } from "./_step-needs";
 import {
   BridgeUrlError,
   isUrlHostListed,
@@ -1610,7 +1610,11 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     const adapter = await resolveProviderAdapter(provider).catch(() => null);
     return adapter !== null;
   };
-  const dispatch = await resolveCinatraLlmDispatch(body.cinatra_llm, isAdapterAvailable);
+  // cinatra#6978: the declared requirement, then what the step's own tools need.
+  const dispatch = await resolveStepDispatch(
+    { cinatraLlm: body.cinatra_llm, toolboxIds: body.toolbox_ids, hasMedia: body.media !== undefined, runId: body.agent_run_id },
+    isAdapterAvailable,
+  );
   if (dispatch.kind === "error") {
     return NextResponse.json(dispatch.body, { status: dispatch.status });
   }

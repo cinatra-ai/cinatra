@@ -285,6 +285,8 @@ export type CinatraLlmDispatchOutcome =
 export async function resolveCinatraLlmDispatch(
   cinatraLlm: OasCinatraLlm,
   isAdapterAvailable: AdapterAvailabilityProbe,
+  /** cinatra#6978: capability-only routing asks this provider first. */
+  defaultProvider?: () => Promise<LlmProvider | null>,
 ): Promise<CinatraLlmDispatchOutcome> {
   // Back-compat: when the block is absent, the caller takes the legacy path.
   // The null requestedProvider marks that no override was requested.
@@ -303,12 +305,14 @@ export async function resolveCinatraLlmDispatch(
     return available ? cinatraLlm.preferredProvider : null;
   }
 
-  // Step 2 — capability-only routing. Iterates LLM_PROVIDERS in
-  // declaration order; returns the first available compatible provider.
+  // Step 2 — capability-only routing. Asks the default provider first, then
+  // LLM_PROVIDERS in declaration order; returns the first compatible one.
   async function tryCapabilityRouting(
     cap: LlmCapability,
   ): Promise<LlmProvider | null> {
-    for (const candidate of LLM_PROVIDERS) {
+    const first = (await defaultProvider?.()) ?? null;
+    const order = first ? [first, ...LLM_PROVIDERS.filter((p) => p !== first)] : LLM_PROVIDERS;
+    for (const candidate of order) {
       if (!canProviderSatisfyCapability(candidate, cap)) continue;
       const available = await isAdapterAvailable(candidate);
       if (available) return candidate;
