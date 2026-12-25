@@ -1631,7 +1631,6 @@ esac
   const mismatch = (reported, gave) => `the pull request reports ${reported} changed files and the files listing gave ${gave}`;
   const judgeFiles = (reported, files) => runEvaluator([allGreen()], "pull_request", null, { reported, files });
 
-  // red-first-expect: a file list shorter than the reported count was judged
   it("on a pull request: refuses a file list shorter than the count the pull request reports", () => {
     const { status, stdout, stderr } = judgeFiles(102, 101);
     expect(status, "a file list shorter than the reported count was judged").toBe(1);
@@ -1639,7 +1638,6 @@ esac
     expect(stdout).not.toContain("merge-readiness: PASS");
   });
 
-  // red-first-expect: a file list cut at the page limit was judged
   it("on a pull request: refuses a file listing that is still full at its page limit", () => {
     const { status, stdout, stderr } = judgeFiles(3100, 3100);
     expect(status, "a file list cut at the page limit was judged").toBe(1);
@@ -1647,7 +1645,6 @@ esac
     expect(stdout).not.toContain("merge-readiness: PASS");
   });
 
-  // red-first-expect: more files than the listing returns were judged
   it("on a pull request: refuses more changed files than GitHub's listing returns, and names both numbers", () => {
     const { status, stdout, stderr } = judgeFiles(3001, 3000);
     expect(status, "more files than the listing returns were judged").toBe(1);
