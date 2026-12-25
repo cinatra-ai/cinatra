@@ -15,7 +15,7 @@ import Link from "next/link";
 import { inArray } from "drizzle-orm";
 import { Main } from "@/components/layout/main";
 import { RunStartRefusedPanel, RunStartNeedsConnectionPanel } from "./run-start-refused-panel";
-import { connectorSetupRoute } from "./actionable-preflight-error";
+import { CONNECTORS_PAGE, connectorSetupRoute } from "./actionable-preflight-error";
 import {
   getActorContext,
   getAuthSession,
@@ -1706,6 +1706,11 @@ export async function SetupScreen({
           if (identity.kind === "identity" && identity.packageId === refusal.packageId) {
             displayName = identity.displayName.trim() || displayName;
             settingsHref = route.settingsHref;
+          } else if (result.settingsHref === CONNECTORS_PAGE) {
+            // A category connector has no setup page: lead to the connectors.
+            settingsHref = CONNECTORS_PAGE;
+            const { resolveRuntimeConnectorCardRecord } = await import("@/lib/extension-install-resolution");
+            displayName = (await resolveRuntimeConnectorCardRecord(refusal.packageId, actor))?.displayName ?? displayName;
           }
         }
       } catch {

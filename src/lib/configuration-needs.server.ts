@@ -36,6 +36,12 @@ import {
   type ConnectorReadinessContext,
 } from "@/lib/connectors-registry.server";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
+import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
+import {
+  CONNECTORS_PAGE_HREF,
+  isUnlistedConnector,
+  resolveUnlistedConnectorRequirement,
+} from "@/lib/unlisted-connector-requirement";
 import { connectorKeyFromPackageName } from "@/lib/connector-connection-declaration";
 import {
   summarizeConfigurationNeeds,
@@ -101,6 +107,23 @@ type ProbeCache = Map<string, Promise<{ connected: boolean }>>;
  */
 const PROBE_CONCURRENCY = 8;
 
+async function probeUnlisted(
+  packageId: string,
+  ctx: ConnectorReadinessContext,
+): Promise<{ connected: boolean }> {
+  try {
+    const answer = await resolveUnlistedConnectorRequirement({
+      packageId,
+      userId: ctx.userId ?? null,
+      isListedConnectorUsable: async (provider) =>
+        (await resolveConnectorBadgeState(provider, ctx)).connected,
+    });
+    return { connected: answer.met };
+  } catch {
+    return { connected: false }; // unreadable: not offered, as in the badge probe
+  }
+}
+
 function probeOnce(
   cache: ProbeCache,
   packageId: string,
@@ -108,7 +131,9 @@ function probeOnce(
 ): Promise<{ connected: boolean }> {
   const inFlight = cache.get(packageId);
   if (inFlight) return inFlight;
-  const started = resolveConnectorBadgeState(packageId, ctx);
+  const started = isUnlistedConnector(packageId)
+    ? probeUnlisted(packageId, ctx)
+    : resolveConnectorBadgeState(packageId, ctx);
   cache.set(packageId, started);
   return started;
 }
@@ -135,14 +160,30 @@ async function resolveConfigurationNeedsBatch(
   const plans = targets.map((target) => {
     if (target.kind !== "agent") return { target, edges: [] as const };
     const seen = new Set<string>();
-    const edges: { packageName: string; slug: string; packageId: string; displayName: string }[] = [];
+    const edges: { packageName: string; slug: string; packageId: string; displayName: string; settingsHref: string | null }[] = [];
     for (const dep of target.dependencies) {
       if (!isRequiredEdge(dep)) continue; // optional/peer never gates the agent
       // Catalog packageIds are `<scope>/<slug>`, so the descriptor keyed by slug
       // is recoverable from any dependency's package name.
       const slug = connectorKeyFromPackageName(dep.packageName);
       const descriptor = getConnectorDescriptorBySlug(slug);
-      if (!descriptor) continue; // not a catalog connector — no setup surface
+      if (!descriptor) {
+        // Outside the catalog (cinatra#4107): judged by the same rule as the
+        // start gate, so a card never offers a start that is refused.
+        if (dep.kind !== "connector" || seen.has(dep.packageName)) continue;
+        seen.add(dep.packageName);
+        const declared = Object.hasOwn(STATIC_EXTENSION_MANIFEST, dep.packageName)
+          ? STATIC_EXTENSION_MANIFEST[dep.packageName]
+          : undefined;
+        edges.push({
+          packageName: dep.packageName,
+          slug,
+          packageId: dep.packageName,
+          displayName: declared?.displayName?.trim() || slug,
+          settingsHref: CONNECTORS_PAGE_HREF,
+        });
+        continue;
+      }
       if (seen.has(descriptor.packageId)) continue;
       seen.add(descriptor.packageId);
       edges.push({
@@ -154,6 +195,7 @@ async function resolveConfigurationNeedsBatch(
         // label — never the bare package name (cinatra #1234). Fall back to the
         // slug only if a future descriptor ever omitted it.
         displayName: descriptor.displayName || slug,
+        settingsHref: getConnectorSetupHref(slug),
       });
     }
     return { target, edges };
@@ -189,7 +231,7 @@ async function resolveConfigurationNeedsBatch(
           displayName: edge.displayName,
           slug: edge.slug,
           connected: readiness.connected,
-          settingsHref: getConnectorSetupHref(edge.slug),
+          settingsHref: edge.settingsHref,
           required: true,
         });
       }

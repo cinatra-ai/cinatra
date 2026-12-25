@@ -39,7 +39,7 @@ export function asActionablePreflightError(err: unknown): ActionablePreflightFai
     error: typeof e.message === "string" ? e.message : "Agent run blocked",
     code,
     settingsHref: typeof e.settingsHref === "string" ? e.settingsHref : undefined,
-    ...(route && e.settingsHref === route.settingsHref ? { packageId: e.packageId as string } : {}),
+    ...(route && (e.settingsHref === route.settingsHref || e.settingsHref === CONNECTORS_PAGE) ? { packageId: e.packageId as string } : {}),
   };
 }
 
@@ -51,6 +51,9 @@ export type ConnectorConfigurationRefusal = {
   /** Only present when this same reader may open the actual setup route. */
   settingsHref: string | null;
 };
+
+/** Where a refusal leads when the connector has no setup page of its own. */
+export const CONNECTORS_PAGE = "/connectors";
 
 /** The same safe route segments the connector preflight error accepts. */
 export function connectorSetupRoute(packageId: unknown) {

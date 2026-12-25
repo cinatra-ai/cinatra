@@ -153,7 +153,10 @@ export class ConnectorNotConfiguredError extends Error {
       const first = packageId.replace(/^@[^/]+\//, "").split(/[/?#]/)[0];
       name = isSafeConnectorSegment(first) ? first : "unknown";
     }
-    this.settingsHref = `/connectors/${vendor}/${name}/setup`;
+    // A category connector has no setup page; the connectors page lists the
+    // ones that can serve it.
+    this.settingsHref =
+      reason === "no_usable_provider" ? "/connectors" : `/connectors/${vendor}/${name}/setup`;
   }
 }
 
@@ -167,6 +170,30 @@ export type ConnectorPreflightResult = {
    * dependent step is skipped-and-audited; the run still proceeds. */
   skippedOptional: SkippedOptionalConnector[];
 };
+
+/** The reason an unlisted connector refuses this start, or `null` when it is met. */
+async function refuseUnlistedConnector(
+  packageId: string,
+  actor: ActorContext,
+  mode: ConnectorPolicyMode,
+  requirement: "required" | "optional",
+  unlisted: typeof import("@/lib/unlisted-connector-requirement"),
+): Promise<string | null> {
+  const answer = await unlisted.resolveUnlistedConnectorRequirement({
+    packageId,
+    userId: actor.principalType === "HumanUser" ? actor.principalId : null,
+    isListedConnectorUsable: async (provider) => {
+      const { requireConnectorAuthority } = await import("@/lib/connector-authority");
+      const decision = await requireConnectorAuthority(provider, actor, { mode, requirement: "optional" });
+      if (!decision.allowed) return false;
+      const { hasRequiredConnectorConnectionForUse } = await import("@/lib/connection-use-gate");
+      return hasRequiredConnectorConnectionForUse({ packageId: provider, actor });
+    },
+  });
+  const reason = answer.met ? null : answer.reason;
+  await unlisted.auditUnlistedConnectorDecision(packageId, actor, { mode, requirement, reason });
+  return reason;
+}
 
 export async function runConnectorPreflight(
   connectorDependencies: ConnectorDependencyMap | undefined,
@@ -186,6 +213,18 @@ export async function runConnectorPreflight(
     const requirement: "required" | "optional" =
       typeof rawValue === "string" ? "required" : rawValue.requirement;
     if (actor) {
+      // A connector outside the catalog holds no connection of its own
+      // (cinatra#4107): the shared rule says what meets it.
+      const unlisted = await import("@/lib/unlisted-connector-requirement");
+      if (unlisted.isUnlistedConnector(packageId)) {
+        const refusal = await refuseUnlistedConnector(packageId, actor, mode, requirement, unlisted);
+        if (refusal === null) continue;
+        if (requirement === "optional") {
+          skippedOptional.push({ packageId, reason: refusal });
+          continue;
+        }
+        throw new ConnectorNotConfiguredError(packageId, refusal);
+      }
       // Run-start connector authority. Route through the canonical helper so
       // every connector decision emits a structured audit event carrying the
       // real requirement; the helper marks an optional deny `skipped: true`.

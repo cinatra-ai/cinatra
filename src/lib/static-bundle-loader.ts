@@ -35,6 +35,7 @@ import {
 // cinatra#2762: what this loader puts in service, recorded where the version is
 // known. Descriptive only — nothing gates on it.
 import { recordServingImplementation } from "@/lib/extension-capabilities-registry";
+import { declaresSetup, recordSetupNeed } from "@/lib/extension-setup-need";
 
 /**
  * Split-brain guard — the StaticBundleLoader lifecycle gate, now a STRICT
@@ -193,6 +194,8 @@ function recordBundledActivations(
         origin: "bundled",
         version: versionByPackage.get(packageName) ?? null,
       });
+      const manifest = STATIC_EXTENSION_RECORDS.find((r) => r.packageName === packageName);
+      if (manifest) recordSetupNeed(packageName, declaresSetup(manifest));
     }
   } catch (err) {
     console.warn(
@@ -350,6 +353,7 @@ export async function reactivateBundledFallbackInProcess(
       origin: "bundled",
       version: record.version ?? null,
     });
+    recordSetupNeed(packageName, declaresSetup(record));
     // The registries changed, so the generation-keyed caches must rebuild.
     try {
       const { bumpActivationGeneration } = await import("@/lib/extension-activation-generation");

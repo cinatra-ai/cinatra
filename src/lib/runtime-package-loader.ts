@@ -27,6 +27,7 @@ import "server-only";
 
 import { pathToFileURL } from "node:url";
 import { realpath } from "node:fs/promises";
+import { declaresSetup, recordSetupNeed } from "@/lib/extension-setup-need";
 import {
   runRuntimePackageActivation,
   recordDeclaresHostMigrations,
@@ -591,6 +592,7 @@ export async function loadRuntimePackageExtensions(
   // Still last-write-wins ACROSS successful registrations, which is the truth:
   // the last one to register owns the package's unversioned global names.
   const servingVersionByPackage = new Map<string, string | null>();
+  const setupNeedByPackage = new Map<string, boolean>();
 
   // PUBLISH the pre-resolved edge maps BEFORE activation (codex S8 round-0
   // #2): a dependent's `register(ctx)` may resolve capabilities during THIS
@@ -747,6 +749,7 @@ export async function loadRuntimePackageExtensions(
       // must not claim a half-activated version is serving.
       if (registered && record.isDefault !== false) {
         servingVersionByPackage.set(record.packageName, record.version ?? null);
+        setupNeedByPackage.set(record.packageName, declaresSetup(record));
       }
       // cinatra#3745: a failed attempt retires only the identity it stamped
       // (compare-and-delete), never a newer one of a concurrent attempt. A
@@ -894,6 +897,7 @@ export async function loadRuntimePackageExtensions(
         origin: "install",
         version: servingVersionByPackage.get(result.packageName) ?? null,
       });
+      recordSetupNeed(result.packageName, setupNeedByPackage.get(result.packageName) ?? true);
     }
   }
 

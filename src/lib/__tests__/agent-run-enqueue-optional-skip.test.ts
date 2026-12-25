@@ -91,7 +91,7 @@ describe("runConnectorPreflight — optional skip-step-audit (cinatra#1058)", ()
       runConnectorPreflight(
         {
           "@cinatra-ai/apollo-connector": { range: "*", requirement: "optional" },
-          "@cinatra-ai/wp": { range: "*", requirement: "required" },
+          "@cinatra-ai/wordpress-mcp-connector": { range: "*", requirement: "required" },
         },
         ACTOR,
         "use",
@@ -104,14 +104,14 @@ describe("runConnectorPreflight — optional skip-step-audit (cinatra#1058)", ()
     const res = await runConnectorPreflight(
       {
         "@cinatra-ai/apollo-connector": { range: "*", requirement: "optional" },
-        "@cinatra-ai/hunter-connector": { range: "*", requirement: "optional" },
+        "@cinatra-ai/github-connector": { range: "*", requirement: "optional" },
       },
       ACTOR,
       "use",
     );
     expect(res.skippedOptional.map((s) => s.packageId).sort()).toEqual([
       "@cinatra-ai/apollo-connector",
-      "@cinatra-ai/hunter-connector",
+      "@cinatra-ai/github-connector",
     ]);
   });
 

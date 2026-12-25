@@ -64,9 +64,9 @@ describe("runConnectorPreflight — requirement carry-through (cinatra#1056)", (
   });
 
   it("normalizes a bare-string (legacy) value to requirement:'required'", async () => {
-    await runConnectorPreflight({ "@cinatra-ai/wp": "^1.0.0" }, ACTOR, "use");
+    await runConnectorPreflight({ "@cinatra-ai/wordpress-mcp-connector": "^1.0.0" }, ACTOR, "use");
     expect(requireConnectorAuthority).toHaveBeenCalledWith(
-      "@cinatra-ai/wp",
+      "@cinatra-ai/wordpress-mcp-connector",
       ACTOR,
       { mode: "use", requirement: "required" },
     );
@@ -97,12 +97,12 @@ describe("enqueueAgentRun — actor self-heal (cinatra#1056, codex D4)", () => {
 
     await enqueueAgentRun(
       { runId: "run-1" },
-      { connectorDependencies: { "@cinatra-ai/wp": { range: "*", requirement: "required" } } },
+      { connectorDependencies: { "@cinatra-ai/wordpress-mcp-connector": { range: "*", requirement: "required" } } },
     );
 
     // Actor was built from the run and used for the preflight (NOT a no_actor path).
     expect(buildActorContextFromRun).toHaveBeenCalledWith({ id: "run-1", runBy: "u1", orgId: "org1" });
-    expect(requireConnectorAuthority).toHaveBeenCalledWith("@cinatra-ai/wp", ACTOR, {
+    expect(requireConnectorAuthority).toHaveBeenCalledWith("@cinatra-ai/wordpress-mcp-connector", ACTOR, {
       mode: "use",
       requirement: "required",
     });
@@ -134,7 +134,7 @@ describe("enqueueAgentRun — actor self-heal (cinatra#1056, codex D4)", () => {
 
     const res = await enqueueAgentRun(
       { runId: "run-3" },
-      { connectorDependencies: { "@cinatra-ai/wp": { range: "*", requirement: "required" } } },
+      { connectorDependencies: { "@cinatra-ai/wordpress-mcp-connector": { range: "*", requirement: "required" } } },
     );
 
     expect(res.status).toBe("queued");
@@ -167,7 +167,7 @@ describe("enqueueAgentRun — actor self-heal (cinatra#1056, codex D4)", () => {
     requireConnectorAuthority.mockResolvedValue({ allowed: false, reason: "no_grant", skipped: false });
     const res = await enqueueAgentRun(
       { runId: "run-5" },
-      { connectorDependencies: { "@cinatra-ai/wp": { range: "*", requirement: "required" } }, softPreflight: true },
+      { connectorDependencies: { "@cinatra-ai/wordpress-mcp-connector": { range: "*", requirement: "required" } }, softPreflight: true },
     );
     expect(res.status).toBe("queued");
     expect(enqueueBackgroundJob).toHaveBeenCalledTimes(1);
@@ -175,6 +175,6 @@ describe("enqueueAgentRun — actor self-heal (cinatra#1056, codex D4)", () => {
 });
 
 describe("required usable connection guard", () => {
- it("refuses a required connector even when platform/package authority allowed", async () => { availability.mockResolvedValue(false); await expect(runConnectorPreflight({"@vendor/connector":"*"},ACTOR,"use")).rejects.toBeInstanceOf(ConnectorNotConfiguredError); expect(availability).toHaveBeenCalledWith({packageId:"@vendor/connector",actor:ACTOR}); expect(enqueueBackgroundJob).not.toHaveBeenCalled(); });
- it("does not query availability for optional or package-denied connectors", async () => { await runConnectorPreflight({"@vendor/optional":{range:"*",requirement:"optional"}},ACTOR,"use"); expect(availability).not.toHaveBeenCalled(); requireConnectorAuthority.mockResolvedValue({allowed:false,reason:"scope_denied"}); await expect(runConnectorPreflight({"@vendor/required":"*"},ACTOR,"use")).rejects.toBeInstanceOf(ConnectorNotConfiguredError); expect(availability).not.toHaveBeenCalled(); });
+ it("refuses a required connector even when platform/package authority allowed", async () => { availability.mockResolvedValue(false); await expect(runConnectorPreflight({"@cinatra-ai/apollo-connector":"*"},ACTOR,"use")).rejects.toBeInstanceOf(ConnectorNotConfiguredError); expect(availability).toHaveBeenCalledWith({packageId:"@cinatra-ai/apollo-connector",actor:ACTOR}); expect(enqueueBackgroundJob).not.toHaveBeenCalled(); });
+ it("does not query availability for optional or package-denied connectors", async () => { await runConnectorPreflight({"@cinatra-ai/apify-connector":{range:"*",requirement:"optional"}},ACTOR,"use"); expect(availability).not.toHaveBeenCalled(); requireConnectorAuthority.mockResolvedValue({allowed:false,reason:"scope_denied"}); await expect(runConnectorPreflight({"@cinatra-ai/github-connector":"*"},ACTOR,"use")).rejects.toBeInstanceOf(ConnectorNotConfiguredError); expect(availability).not.toHaveBeenCalled(); });
 });

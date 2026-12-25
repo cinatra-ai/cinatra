@@ -44,6 +44,7 @@ const DESCRIPTORS: Record<string, { packageId: string; slug: string; displayName
 
 vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", () => ({
   getConnectorDescriptorBySlug: (slug: string) => DESCRIPTORS[slug],
+  getConnectorDescriptorByPackageId: (id: string) => Object.values(DESCRIPTORS).find((d) => d.packageId === id),
 }));
 
 // Hoisted so the spy is available both to the (hoisted) vi.mock factory and to
