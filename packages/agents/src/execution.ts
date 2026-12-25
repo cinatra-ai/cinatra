@@ -42,7 +42,7 @@ import { isTriggerReleased } from "./trigger-gate";
 // cinatra#2523: the setup-success hand-off asks whether the user has already
 // answered "When should this run?". trigger-store is already in this module's
 // reachable graph via ./trigger-gate, so this adds no first-party graph edge.
-import { readRunTriggerByRunId } from "./trigger-store";
+import { readRunTriggerByRunId, type TriggerRecord } from "./trigger-store";
 // cinatra#2484: the declared-type guard rides the resolver module — same
 // import, no extra first-party module in the locked routes' reachable graph.
 import {
@@ -4245,6 +4245,26 @@ export function setupFieldIsAlreadyAnswered(
   return !isEmptyDeclaredValue(inputParams[fieldName]);
 }
 
+/**
+ * Does the trigger a run already holds when setup ends say "not now"?
+ * (cinatra#6940)
+ *
+ *   - immediate ("right after setup"): no, the run starts.
+ *   - recurring: yes. Each tick starts a copy; the run that holds the schedule is
+ *     never started by it.
+ *   - one-off: yes, until its time has come. A one-off that already fired, or whose
+ *     time passed while the setup form was open, may have spent the one job that
+ *     could release the run, so waiting could park it forever: the run starts.
+ */
+function triggerSaysLater(trigger: TriggerRecord): boolean {
+  if (trigger.triggerType === "immediate") return false;
+  if (trigger.triggerType === "recurring") return true;
+  if (trigger.releasedAt) return false;
+  const timeHasCome =
+    trigger.enabled && trigger.scheduledAt != null && trigger.scheduledAt.getTime() <= Date.now();
+  return !timeHasCome;
+}
+
 export async function runAgentBuilderExecutionJob(
   data: {
     runId: string;
@@ -5194,7 +5214,18 @@ async function runAgentBuilderExecutionJobInner(
   // is the boundary: once the run is on `pending_trigger`, any trigger that
   // landed in the window is visible, and the run is returned to `queued` so the
   // choice the user actually made is honoured.
-  if (data.resumedFromSetup === true && (await readRunTriggerByRunId(runId)) === null) {
+  //
+  // AN EXISTING ROW DECIDES, NOT ITS EXISTENCE (cinatra#6940). A schedule can be set
+  // while the setup form is still open. The run is `pending_approval` then, so
+  // nothing arms it, and skipping this arm because "a row exists" started the run at
+  // once. A row that says a later time takes this same hand-off and is armed below;
+  // a row that says "now" goes straight on to dispatch.
+  const triggerAtSetupEnd =
+    data.resumedFromSetup === true ? await readRunTriggerByRunId(runId) : null;
+  if (
+    data.resumedFromSetup === true &&
+    (triggerAtSetupEnd === null || triggerSaysLater(triggerAtSetupEnd))
+  ) {
     try {
       await transitionRunStatus(
         runId,
@@ -5259,15 +5290,17 @@ async function runAgentBuilderExecutionJobInner(
       );
       return;
     }
-    // A trigger landed while we were handing off. Honour the choice the user
-    // actually made rather than stranding the run — and honour WHICH choice it
-    // was: reverting a SCHEDULE to `queued` would run the agent immediately,
-    // which is the opposite of what was asked (codex round-3 finding).
-    if (configuredInTheWindow.triggerType !== "immediate") {
+    // A trigger was set while setup was open, or landed while we were handing off.
+    // Honour the choice the user actually made rather than stranding the run — and
+    // honour WHICH choice it was: reverting a SCHEDULE to `queued` would run the
+    // agent immediately, which is the opposite of what was asked (codex round-3
+    // finding).
+    let releaseFrom: "pending_trigger" | "armed" = "pending_trigger";
+    if (triggerSaysLater(configuredInTheWindow)) {
       // `setRunTriggerForActor` could not arm the run at the time — it was still
-      // `queued`, so both of its arming rungs missed and it left the status
-      // alone. Arm it here, or the release job's `armed -> queued` fire would
-      // find a run that is not armed and skip it forever.
+      // `pending_approval` or `queued`, so both of its arming rungs missed and it
+      // left the status alone. Arm it here, or the release job's `armed -> queued`
+      // fire would find a run that is not armed and skip it forever.
       try {
         await transitionRunStatus(
           runId,
@@ -5281,16 +5314,30 @@ async function runAgentBuilderExecutionJobInner(
           throw err;
         }
       }
-      console.log(
-        "[setup-interrupt-loop] a schedule was chosen during the hand-off — armed for its own fire:",
-        runId,
-      );
-      return;
+      // THE FIRE CAN LAND BETWEEN THE READ AND THE ARM (cinatra#6940). It stamps the
+      // row released, finds no armed run to let go, and its one job is spent. The
+      // stamp is written before the fire tries its own `armed -> queued`, so a stamp
+      // that is not here yet belongs to a fire that will find this arm.
+      const afterTheArm = await readRunTriggerByRunId(runId);
+      if (!afterTheArm?.releasedAt) {
+        // An armed run waits at its schedule, no longer at the setup form it left.
+        await stateRunScheduleMoment({
+          run,
+          cardRef: encodeScheduleRunRef({ runId, fromScheduleStep: true }),
+          authority: executionAuthority,
+        });
+        console.log(
+          "[setup-interrupt-loop] setup finished with a schedule set — armed for its own fire:",
+          runId,
+        );
+        return;
+      }
+      releaseFrom = "armed";
     }
     try {
       await transitionRunStatus(
         runId,
-        "pending_trigger",
+        releaseFrom,
         "queued",
         undefined,
         executionAuthority,
@@ -5299,8 +5346,8 @@ async function runAgentBuilderExecutionJobInner(
       if (!(err instanceof RunTransitionError && err.code === "stale_from_status")) {
         throw err;
       }
-      // Another writer moved the run off `pending_trigger` first — the trigger
-      // form's own dispatch, an arm, a stop. Whichever it was, it owns the run
+      // Another writer moved the run first — the trigger form's own dispatch, an
+      // arm, the schedule's own fire, a stop. Whichever it was, it owns the run
       // from here and this job must not dispatch it a second time.
       console.log(
         "[setup-interrupt-loop] another writer took the run during the hand-off — leaving it to them:",

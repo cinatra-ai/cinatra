@@ -1,0 +1,409 @@
+/**
+ * A SCHEDULE SET WHILE THE SETUP FORM IS STILL OPEN IS HONOURED (cinatra#6940).
+ *
+ * The defect: the setup hand-off in the run executor was taken only when the run
+ * had no trigger row. A row written while the run was `pending_approval` made the
+ * executor skip it, and on an agent without a held step nothing else waits, so the
+ * run started the moment the setup form was submitted: a one-off lost its time, a
+ * recurring schedule got one run nobody asked for.
+ *
+ * REAL CODE: the trigger service (`setRunTriggerForActor`), the queue registration
+ * (`scheduleTrigger`), the release job, the lifecycle coordinator, the trigger gate
+ * and the run executor up to its `queued -> running` move, which is the start.
+ * DOUBLES: the stores, the queue, Redis and the trigger claim, in memory. The run
+ * store moves a status only along the real table of legal moves and only from the
+ * status the run is in. Submitting the setup form is its two effects
+ * (`approveReviewTaskInternal`): `pending_approval -> queued`, and the resume job.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+type Row = Record<string, unknown>;
+type Job = { name: string; data: Row; dueAt: number };
+
+const state = vi.hoisted(() => ({
+  runs: new Map<string, Record<string, unknown>>(),
+  triggers: new Map<string, Record<string, unknown>>(),
+  template: {} as Record<string, unknown>,
+  redis: new Set<string>(),
+  jobs: [] as Array<{ name: string; data: Record<string, unknown>; dueAt: number }>,
+  schedulers: new Map<string, Record<string, unknown>>(),
+  starts: [] as Array<{ runId: string; at: string }>,
+  moments: new Map<string, unknown>(),
+  connectionMissing: false,
+  beforeMove: null as null | ((from: string, to: string) => Promise<void>),
+}));
+const STARTED = "the run started (test stop)";
+
+vi.mock("../store", async () => {
+  const { RunTransitionError, __LEGAL_TRANSITIONS__ } = await import("../run-status");
+  return {
+    RunTransitionError,
+    readAgentRunById: async (id: string) => {
+      const row = state.runs.get(id);
+      return row ? { ...row } : null;
+    },
+    transitionRunStatus: async (runId: string, from: string, to: string, extra?: { error?: string }) => {
+      const hook = state.beforeMove;
+      if (hook) await hook(from, to);
+      const refuse = (code: string) => new RunTransitionError({ code, runId, from, to } as never);
+      if (!__LEGAL_TRANSITIONS__.has(`${from}->${to}`)) throw refuse("illegal_transition");
+      const row = state.runs.get(runId);
+      if (!row || row.status !== from) throw refuse("stale_from_status");
+      row.status = to;
+      if (extra?.error !== undefined) row.error = extra.error;
+      if (to === "running") {
+        state.starts.push({ runId, at: new Date().toISOString() });
+        throw new Error("the run started (test stop)");
+      }
+    },
+    createAgentRunPendingInput: async (input: Record<string, unknown>) => {
+      const row = { ...input, id: `copy-${state.runs.size}`, status: "pending_input", lifecycleMoment: null };
+      state.runs.set(row.id, row);
+      return { ...row };
+    },
+    recordRunLifecycleMoment: async (input: { runId: string; moment: unknown }) => {
+      state.moments.set(input.runId, input.moment);
+      const row = state.runs.get(input.runId);
+      if (row) row.lifecycleMoment = input.moment;
+    },
+    readAgentTemplateById: async () => ({ ...state.template }),
+    readAgentTemplateByPackageName: async () => null,
+    readAgentTemplates: async () => ({ items: [] }),
+    readAgentTemplateVersionById: async () => null,
+    readAgentTemplateVersionBySemver: async () => null,
+    assertAgentRunDispatchAuthorized: async () => undefined,
+    readRunPauseSteps: async () => null,
+    findSavedConnectionForAgentUrl: () => null,
+    updateAgentRunInputParams: async () => undefined,
+    writeDurableHitlGateArtifact: async () => undefined,
+  };
+});
+vi.mock("../trigger-store", () => {
+  const stamp = (runId: string, patch: Record<string, unknown>) => {
+    const row = state.triggers.get(runId);
+    if (row) Object.assign(row, patch);
+  };
+  return {
+    readRunTriggerByRunId: async (runId: string) => {
+      const row = state.triggers.get(runId);
+      return row ? { ...row } : null;
+    },
+    // The real upsert: a write that names no release stamp leaves it as it is.
+    createOrUpdateRunTrigger: async (input: Record<string, unknown>) => {
+      state.triggers.set(input.runId as string, {
+        releasedAt: null,
+        lastFiredAt: null,
+        stoppedAt: null,
+        ...state.triggers.get(input.runId as string),
+        scheduledAt: null,
+        cronExpression: null,
+        ...input,
+      });
+    },
+    deleteRunTriggerByRunId: async (runId: string) => void state.triggers.delete(runId),
+    markTriggerReleasedInDb: async (runId: string) => stamp(runId, { releasedAt: new Date() }),
+    markTriggerFiredInDb: async (runId: string) => stamp(runId, { lastFiredAt: new Date() }),
+    stopRunTriggerInDb: async (runId: string) => stamp(runId, { stoppedAt: new Date(), enabled: false }),
+  };
+});
+vi.mock("../trigger-claim", async (orig) => ({
+  ...(await orig<typeof import("../trigger-claim")>()),
+  withTriggerClaim: async (runId: string, body: (live: unknown) => Promise<unknown>) => {
+    const { readRunTriggerByRunId } = await import("../trigger-store");
+    return body(await readRunTriggerByRunId(runId));
+  },
+}));
+vi.mock("@/lib/background-jobs", () => ({
+  BACKGROUND_JOB_NAMES: { AGENT_RUN_TRIGGER_RELEASE: "release", AGENT_BUILDER_EXECUTION: "execute" },
+  enqueueBackgroundJob: async (name: string, data: Record<string, unknown>, options: { delay?: number } = {}) => {
+    state.jobs.push({ name, data, dueAt: Date.now() + (options.delay ?? 0) });
+  },
+  ensureBackgroundJobRuntime: async () => ({
+    queue: {
+      upsertJobScheduler: async (id: string, repeat: Record<string, unknown>) => void state.schedulers.set(id, repeat),
+      removeJobScheduler: async (id: string) => void state.schedulers.delete(id),
+      getJob: async () => null,
+    },
+  }),
+  getRedisConnection: async () => ({
+    exists: async (key: string) => (state.redis.has(key) ? 1 : 0),
+    set: async (key: string) => void state.redis.add(key),
+    del: async (key: string) => void state.redis.delete(key),
+  }),
+}));
+vi.mock("@/lib/agent-run-enqueue", () => ({
+  enqueueAgentRun: async (data: Record<string, unknown>) => {
+    state.jobs.push({ name: "execute", data, dueAt: Date.now() });
+  },
+  enqueueDepsForTemplate: () => ({}),
+}));
+vi.mock("@/lib/pm-integration-providers", () => ({
+  readRunTriggerPmState: async () => ({ kind: "no-provider" }),
+  syncRunTriggerPmTask: async () => undefined,
+  deleteRunTriggerPmTask: async () => undefined,
+}));
+vi.mock("@/lib/agent-run-readiness", () => ({
+  assertAgentRunReadyByPackage: async () =>
+    state.connectionMissing ? { unconfiguredConnectors: [{ displayName: "Made-up", packageName: "@example/made-up" }] } : null,
+}));
+vi.mock("@/lib/authz", () => ({ logAuditEvent: async () => undefined, POLICY_VERSION: "test" }));
+vi.mock("../recommendation-hold", () => ({ maybeHoldRunForRecommendation: async () => ({ held: false }) }));
+vi.mock("@/lib/org-write/authority", async (orig) => ({
+  ...(await orig<typeof import("@/lib/org-write/authority")>()),
+  verifySessionAuthority: async () => ({}),
+}));
+vi.mock("@/lib/org-write/agent-run-authority-mint", () => ({
+  mintAgentRunExecutionAuthority: () => ({}),
+  mintTriggerReleaseAuthority: () => ({}),
+}));
+vi.mock("@/lib/org-write/run-creation-authority", () => ({ resolveRunCreationAuthority: async () => ({}) }));
+vi.mock("@/lib/org-write/dispatch-freeze", () => ({
+  readOrgArchivedAtForDispatch: async () => false,
+  OrganizationArchivedDispatchError: class extends Error {},
+}));
+vi.mock("../agent-run-serde", async (orig) => ({
+  ...(await orig<typeof import("../agent-run-serde")>()),
+  assertAgentRunScopeAuthorized: async () => undefined,
+  assertAgentRunDispatchAuthorized: async () => undefined,
+}));
+vi.mock("@/lib/agents-store", () => ({ getAssignedSkillIdsForAgent: async () => [] }));
+vi.mock("@/lib/agent-run-skills-used", () => ({ snapshotSkillsAtRunStart: async () => undefined }));
+vi.mock("@/lib/run-selected-skill-revisions", () => ({
+  clearRunSelectedSkillRevisionsBeforeStart: () => 0,
+  replaceRunSelectedSkillRevisionsBeforeStart: () => true,
+  readRunSelectedSkillRevisions: () => [],
+}));
+vi.mock("../recommendation-interception", async (orig) => ({
+  ...(await orig<typeof import("../recommendation-interception")>()),
+  autoApplyHeadlessRecommendation: async () => undefined,
+}));
+vi.mock("../skill-autosave", () => ({ runSkillAutosaveOnRunCompletion: async () => undefined }));
+vi.mock("../wayflow-url", async (orig) => ({
+  ...(await orig<typeof import("../wayflow-url")>()),
+  resolveWayflowUrl: () => "http://made-up.example.invalid",
+}));
+vi.mock("@cinatra-ai/a2a", async (orig) => ({
+  ...(await orig<typeof import("@cinatra-ai/a2a")>()),
+  createExternalA2AClient: async () => {
+    throw new Error("nothing is sent in this test");
+  },
+}));
+
+import { runAgentBuilderExecutionJob, TriggerGateClosedError } from "../execution";
+import { runAgentRunTriggerReleaseJob } from "../trigger-release-job";
+import { setRunTriggerForActor } from "../trigger-service";
+
+const RUN = "run-6940";
+const ACTOR = { userId: "user-1", source: "ui" as const };
+const SETUP_OPEN = "2027-01-12T08:00:00.000Z";
+const SUBMITTED = "2027-01-12T08:10:00.000Z";
+const CHOSEN = "2027-01-12T10:00:00.000Z";
+const ONE_OFF = { triggerType: "scheduled" as const, scheduledAt: "2027-01-12T10:00", timezone: "UTC" };
+const DAILY = { triggerType: "recurring" as const, cronExpression: "0 10 * * *", timezone: "UTC" };
+
+const jobs = state.jobs as Job[];
+const status = () => state.runs.get(RUN)?.status;
+
+async function deliverDueJobs(): Promise<void> {
+  for (;;) {
+    const i = jobs.findIndex((job) => job.dueAt <= Date.now());
+    if (i < 0) return;
+    const [job] = jobs.splice(i, 1);
+    try {
+      if (job.name === "release") await runAgentRunTriggerReleaseJob(job.data as never, "release");
+      else await runAgentBuilderExecutionJob(job.data as never, "execute");
+    } catch (err) {
+      // A run held at a gated step goes back to the queue with a delay.
+      if (err instanceof TriggerGateClosedError) jobs.push({ ...job, dueAt: Date.now() + 60_000 });
+      else if (!(err instanceof Error && err.message === STARTED)) throw err;
+    }
+  }
+}
+
+/** Lets the time run to `until`, delivering every job when it is due. */
+async function clockTo(until: string): Promise<void> {
+  const end = Date.parse(until);
+  for (;;) {
+    await deliverDueJobs();
+    const next = Math.min(...jobs.map((job) => job.dueAt));
+    if (next > end) break;
+    vi.setSystemTime(next);
+  }
+  vi.setSystemTime(end);
+}
+
+/** The person sends the last answer of the setup form. */
+async function submitSetup(): Promise<void> {
+  const run = state.runs.get(RUN)!;
+  expect(run.status).toBe("pending_approval");
+  run.status = "queued";
+  run.inputParams = { topic: "an answer" };
+  jobs.push({ name: "execute", data: { runId: RUN, resumedFromSetup: true }, dueAt: Date.now() });
+  await deliverDueJobs();
+}
+
+/** One time of the registered recurring schedule. */
+async function tick(at: string): Promise<void> {
+  await clockTo(at);
+  expect(state.schedulers.size).toBe(1);
+  jobs.push({ name: "release", data: { runId: RUN }, dueAt: Date.now() });
+  await deliverDueJobs();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(SETUP_OPEN) });
+  vi.stubEnv("BETTER_AUTH_SECRET", "test-secret-for-lifecycle-refs");
+  for (const level of ["log", "info", "warn", "error"] as const) {
+    vi.spyOn(console, level).mockImplementation(() => undefined);
+  }
+  for (const store of [state.runs, state.triggers, state.redis, state.schedulers, state.moments]) store.clear();
+  jobs.length = 0;
+  state.starts.length = 0;
+  state.connectionMissing = false;
+  state.beforeMove = null;
+  state.template = {
+    id: "template-1",
+    orgId: "org-1",
+    name: "Made-up agent",
+    status: "published",
+    sourceType: "agent_builder",
+    packageName: "@example/made-up-agent",
+    packageVersion: null,
+    type: "leaf",
+    compiledPlan: [],
+    taskSpec: null,
+    inputSchema: { properties: { topic: { type: "string" } }, required: ["topic"] },
+    approvalPolicy: null,
+    agentDependencies: null,
+    triggerMode: "full",
+    gatedSteps: [],
+    lifecycleConfig: null,
+  };
+  state.runs.set(RUN, {
+    id: RUN,
+    templateId: "template-1",
+    // The setup form is open, and the run says so.
+    status: "pending_approval",
+    lifecycleMoment: "hitl",
+    inputParams: {},
+    runBy: ACTOR.userId,
+    orgId: "org-1",
+    projectId: null,
+    versionId: null,
+    packageVersion: null,
+    sourceType: "agent_builder",
+    parentRunId: null,
+    humanPresent: true,
+  });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+describe("a schedule set while the setup form is open", () => {
+  it("one-off: the run starts at the chosen time and not at setup submit -6940", async () => {
+    expect(await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF })).toMatchObject({ ok: true });
+    await clockTo(SUBMITTED);
+    await submitSetup();
+
+    expect(state.starts).toEqual([]);
+    expect(status()).toBe("armed");
+    // It waits at its schedule and no longer says it waits at the setup form.
+    expect(state.moments.get(RUN)).toBe("schedule");
+
+    await clockTo("2027-01-12T09:59:59.000Z");
+    expect(state.starts).toEqual([]);
+    await clockTo("2027-01-12T12:00:00.000Z");
+    expect(state.starts).toEqual([{ runId: RUN, at: CHOSEN }]);
+  });
+
+  it("recurring: setup submit starts no extra run, each time starts one copy -6940", async () => {
+    expect(await setRunTriggerForActor(ACTOR, { runId: RUN, ...DAILY })).toMatchObject({ ok: true });
+    await clockTo(SUBMITTED);
+    await submitSetup();
+
+    expect(state.starts).toEqual([]);
+    expect(status()).toBe("armed");
+
+    await tick(CHOSEN);
+    await tick("2027-01-13T10:00:00.000Z");
+    expect(state.starts.map((start) => start.at)).toEqual([CHOSEN, "2027-01-13T10:00:00.000Z"]);
+    expect(state.starts.map((start) => start.runId)).not.toContain(RUN);
+    expect(new Set(state.starts.map((start) => start.runId)).size).toBe(2);
+  });
+
+  it("one-off that fires while the run is being armed still starts the run, once -6940", async () => {
+    await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF });
+    await clockTo("2027-01-12T09:59:59.000Z");
+    state.beforeMove = async (from, to) => {
+      if (`${from}->${to}` !== "pending_trigger->armed") return;
+      state.beforeMove = null;
+      vi.setSystemTime(new Date(CHOSEN));
+      const i = jobs.findIndex((job) => job.name === "release");
+      const [release] = jobs.splice(i, 1);
+      await runAgentRunTriggerReleaseJob(release.data as never, "release");
+    };
+    await submitSetup();
+    await clockTo("2027-01-12T12:00:00.000Z");
+
+    expect(state.starts).toEqual([{ runId: RUN, at: CHOSEN }]);
+  });
+
+  it("one-off whose time passed before setup was submitted starts at submit, it is not parked -6940", async () => {
+    await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF });
+    await clockTo("2027-01-12T11:00:00.000Z");
+    expect(state.starts).toEqual([]);
+    await submitSetup();
+
+    expect(state.starts).toEqual([{ runId: RUN, at: "2027-01-12T11:00:00.000Z" }]);
+  });
+
+  it("one-off whose fire was refused while setup was open starts at submit, it is not parked -6940", async () => {
+    await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF });
+    // The one release job ends without a release: a required connection is missing.
+    state.connectionMissing = true;
+    await clockTo("2027-01-12T11:00:00.000Z");
+    expect(state.triggers.get(RUN)).toMatchObject({ releasedAt: null });
+    expect(jobs).toEqual([]);
+    state.connectionMissing = false;
+    await submitSetup();
+
+    expect(state.starts).toEqual([{ runId: RUN, at: "2027-01-12T11:00:00.000Z" }]);
+  });
+
+  it("right after setup: the run starts at setup submit -6940", async () => {
+    // Refused as "finish setup, it will run as soon as you do"; the row stands.
+    expect(await setRunTriggerForActor(ACTOR, { runId: RUN, triggerType: "immediate" })).toMatchObject({ ok: false });
+    expect(state.triggers.get(RUN)).toMatchObject({ triggerType: "immediate" });
+    await clockTo(SUBMITTED);
+    await submitSetup();
+
+    expect(state.starts).toEqual([{ runId: RUN, at: SUBMITTED }]);
+  });
+
+  it("one-off on an agent with a held step: the run starts at the chosen time -6940", async () => {
+    state.template.gatedSteps = [{ stepId: "send", riskClass: "send" }];
+    await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF });
+    await clockTo(SUBMITTED);
+    await submitSetup();
+    expect(state.starts).toEqual([]);
+    await clockTo("2027-01-12T12:00:00.000Z");
+
+    expect(state.starts).toEqual([{ runId: RUN, at: CHOSEN }]);
+  });
+});
+
+describe("a schedule set after setup", () => {
+  it("one-off: the run waits at its schedule step, then starts at the chosen time -6940", async () => {
+    await clockTo(SUBMITTED);
+    await submitSetup();
+    expect(status()).toBe("pending_trigger");
+    expect(await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF })).toMatchObject({ ok: true });
+    expect(status()).toBe("armed");
+    await clockTo("2027-01-12T12:00:00.000Z");
+
+    expect(state.starts).toEqual([{ runId: RUN, at: CHOSEN }]);
+  });
+});
