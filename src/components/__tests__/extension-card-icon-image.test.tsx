@@ -11,7 +11,7 @@
  * order, not load success).
  *
  * cinatra#1325: `MarketplaceCardIcon` ties the pure order to the two NODE tiers
- * — the client-icon-map brand mark and the kind emblem — resolving the same
+ * — the client-icon-map brand mark and the first letter of the name — resolving the same
  * connector identity `/connectors` does.
  */
 import * as React from "react";
@@ -50,16 +50,22 @@ function failCurrentImage() {
   });
 }
 
+/** The letter the tile draws, or null when it draws something else. */
+function letter(): string | null {
+  return container.querySelector('[data-slot="extension-card-letter"]')?.textContent ?? null;
+}
+
 /** A minimal card for MarketplaceCardIcon (Pick of the icon-chain fields). */
 function iconCard(
   over: Partial<
     Pick<
       MarketplaceCardData,
-      "manifestLogoUrl" | "iconUrl" | "vendorLogoUrl" | "iconSlug" | "kindSlug"
+      "displayName" | "manifestLogoUrl" | "iconUrl" | "vendorLogoUrl" | "iconSlug" | "kindSlug"
     >
   > = {},
 ) {
   return {
+    displayName: "Nightly Digest",
     manifestLogoUrl: null,
     iconUrl: null,
     vendorLogoUrl: null,
@@ -132,7 +138,7 @@ describe("ExtensionCardIconImage — ordered srcs (cinatra#1325 progressive fall
 });
 
 describe("MarketplaceCardIcon — the /connectors-aligned chain (cinatra#1325)", () => {
-  it("TIER 2: a connector with a client-icon-map slug renders the brand mark, not the kind emblem", () => {
+  it("TIER 2: a connector with a client-icon-map slug renders the brand mark, not the first letter", () => {
     act(() => {
       root.render(
         <MarketplaceCardIcon
@@ -141,10 +147,11 @@ describe("MarketplaceCardIcon — the /connectors-aligned chain (cinatra#1325)",
         />,
       );
     });
-    // No <img> (no manifest.logo), a brand SVG rendered, and NOT the kind emblem.
+    // No <img> (no manifest.logo), a brand SVG rendered, and NOT the first letter.
     expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector("svg")).not.toBeNull();
     expect(container.querySelector('[data-testid="kind-emblem"]')).toBeNull();
+    expect(letter()).toBeNull();
   });
 
   it("TIER 1→2: manifest.logo renders first; on load-failure it degrades to the brand mark (never catalog/emblem)", () => {
@@ -163,13 +170,14 @@ describe("MarketplaceCardIcon — the /connectors-aligned chain (cinatra#1325)",
     });
     expect(container.querySelector("img")!.getAttribute("src")).toBe(LOGO_DATA_URI);
     failCurrentImage();
-    // Falls to the brand mark — NOT the catalog img, NOT the kind emblem.
+    // Falls to the brand mark — NOT the catalog img, NOT the first letter.
     expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector('[data-testid="kind-emblem"]')).toBeNull();
+    expect(letter()).toBeNull();
     expect(container.querySelector("svg")).not.toBeNull();
   });
 
-  it("TIER 3→4→5: a connector with NO mapped brand walks catalog → vendor → kind emblem", () => {
+  it("TIER 3→4→5: a connector with NO mapped brand walks catalog → vendor → first letter", () => {
     act(() => {
       root.render(
         <MarketplaceCardIcon
@@ -188,7 +196,7 @@ describe("MarketplaceCardIcon — the /connectors-aligned chain (cinatra#1325)",
     expect(container.querySelector("img")!.getAttribute("src")).toBe("https://a/vendor.png");
     failCurrentImage();
     expect(container.querySelector("img")).toBeNull();
-    expect(container.querySelector('[data-testid="kind-emblem"]')).not.toBeNull();
+    expect(letter()).toBe("N");
   });
 
   it("gates the brand mark to kind==connector: a NON-connector sharing a slug never borrows a brand", () => {
@@ -202,7 +210,7 @@ describe("MarketplaceCardIcon — the /connectors-aligned chain (cinatra#1325)",
       );
     });
     expect(container.querySelector("img")).toBeNull();
-    expect(container.querySelector('[data-testid="kind-emblem"]')).not.toBeNull();
+    expect(letter()).toBe("N");
   });
 
   // -------------------------------------------------------------------------
@@ -274,7 +282,7 @@ describe("MarketplaceCardIcon — the /connectors-aligned chain (cinatra#1325)",
     expect(container.querySelector("img")!.className).toContain("h-full w-full object-cover");
   });
 
-  it("AC#4: a connector with no logo, no brand, no catalog/vendor still degrades to the kind emblem — never blank", () => {
+  it("AC#4: a connector with no logo, no brand, no catalog/vendor still degrades to the first letter — never blank", () => {
     act(() => {
       root.render(
         <MarketplaceCardIcon
@@ -284,7 +292,7 @@ describe("MarketplaceCardIcon — the /connectors-aligned chain (cinatra#1325)",
       );
     });
     expect(container.querySelector("img")).toBeNull();
-    expect(container.querySelector('[data-testid="kind-emblem"]')).not.toBeNull();
+    expect(letter()).toBe("N");
   });
 });
 
@@ -320,17 +328,18 @@ describe("MarketplaceCardIcon — a declared cinatra.logo renders as a 24×24 gl
       expect(img.className).toContain("size-6 object-contain");
       expect(img.className).not.toContain("object-cover");
       expect(container.querySelector('[data-testid="kind-emblem"]')).toBeNull();
+      expect(letter()).toBeNull();
     },
   );
 
-  it("an ARTIFACT card without a declared logo is unchanged — straight to the kind emblem, never blank", () => {
+  it("an ARTIFACT card without a declared logo goes straight to the first letter, never blank", () => {
     act(() => {
       root.render(
         <MarketplaceCardIcon card={iconCard({ kindSlug: "artifact" })} kindEmblem={<Emblem />} />,
       );
     });
     expect(container.querySelector("img")).toBeNull();
-    expect(container.querySelector('[data-testid="kind-emblem"]')).not.toBeNull();
+    expect(letter()).toBe("N");
   });
 
   it("an artifact's declared logo still degrades to the catalog/vendor tiers and then the emblem on load failure", () => {
@@ -354,13 +363,13 @@ describe("MarketplaceCardIcon — a declared cinatra.logo renders as a 24×24 gl
     expect(img.className).toContain("h-full w-full object-cover");
     failCurrentImage();
     expect(container.querySelector("img")).toBeNull();
-    expect(container.querySelector('[data-testid="kind-emblem"]')).not.toBeNull();
+    expect(letter()).toBe("N");
   });
 
   it("the connector-only client-icon-map gate is UNCHANGED — a non-connector kind never borrows a brand mark", () => {
     // `github` is a mapped connector slug. On a kind=artifact card the brand
     // tier must NOT engage: with no other candidate the card falls to the
-    // generic kind emblem, not the GitHub mark.
+    // first letter of its name, not the GitHub mark.
     act(() => {
       root.render(
         <MarketplaceCardIcon
@@ -369,6 +378,66 @@ describe("MarketplaceCardIcon — a declared cinatra.logo renders as a 24×24 gl
         />,
       );
     });
-    expect(container.querySelector('[data-testid="kind-emblem"]')).not.toBeNull();
+    expect(letter()).toBe("N");
+  });
+});
+
+/**
+ * cinatra#4517 — an extension without a logo shows the first letter of its name in
+ * the tile (design `specs/app-extensions.html` §I.2), for every kind.
+ */
+describe("MarketplaceCardIcon — no logo draws the first letter of the name (cinatra#4517)", () => {
+  function renderName(displayName: string, kindSlug: MarketplaceCardData["kindSlug"] = "skill") {
+    act(() => {
+      root.render(
+        <MarketplaceCardIcon card={iconCard({ kindSlug, displayName })} kindEmblem={<Emblem />} />,
+      );
+    });
+  }
+  const letterNode = () => container.querySelector('[data-slot="extension-card-letter"]');
+
+  it.each(["agent", "skill", "connector", "artifact", "unknown"] as const)(
+    "kind=%s draws the letter, and no picture and no kind glyph",
+    (kindSlug) => {
+      renderName("PDF Extractor", kindSlug);
+      expect(letter()).toBe("P");
+      expect(container.querySelector("img, svg")).toBeNull();
+    },
+  );
+
+  it.each([
+    ["meeting notes", "M"],
+    ["  (beta) notes", "B"],
+    ["42 tools", "T"],
+    // An accented letter, in one character, in two, and with no single character.
+    ["\u00e9criture", "\u00c9"],
+    ["e\u0301criture", "\u00c9"],
+    ["x\u030cylo", "X\u030c"],
+    // Its capital is two letters.
+    ["\u00dfharp", "S"],
+    // An invisible character, and one that Unicode counts as a letter.
+    ["\u200bnotes", "N"],
+    ["\u3164notes", "N"],
+    // A flag and a combined emoji are no letters.
+    ["\u{1f1e9}\u{1f1ea} news", "N"],
+    ["\u{1f469}\u200d\u{1f4bb} code", "C"],
+  ])("the name %j draws %j", (name, expected) => {
+    renderName(name);
+    expect(letter()).toBe(expected);
+  });
+
+  it.each(["", "42", "#!", "\u{1f1e9}\u{1f1ea}", "\u{1f469}\u200d\u{1f4bb}", "\u200b\u3164"])(
+    "the name %j has no letter and keeps the kind emblem",
+    (name) => {
+      renderName(name);
+      expect(letter()).toBeNull();
+      expect(container.querySelector('[data-testid="kind-emblem"]')).not.toBeNull();
+    },
+  );
+
+  it("is decoration, in the type of the default theme and the colour of the tile", () => {
+    renderName("PDF Extractor");
+    expect(letterNode()?.getAttribute("aria-hidden")).toBe("true");
+    expect(letterNode()?.className).toBe("font-sans text-xl leading-none font-semibold");
   });
 });
