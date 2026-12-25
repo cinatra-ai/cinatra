@@ -426,6 +426,29 @@ describe("the publish decision of a call rides only with the on-behalf-of proof 
   });
 });
 
+describe("the id of one visit of a model step rides only with the on-behalf-of proof (cinatra#6469)", () => {
+  const PROOF = Object.freeze({
+    contextId: "ctx-1", stepId: "step-1", executionAttemptId: "attempt-1",
+    sourceSha256: "a".repeat(64), executedSourceSha256: "b".repeat(64), declarationSourceSha256: "c".repeat(64),
+  });
+  const base = { delegatedRunId: "run-obo", delegatedStepId: "step-1", delegatedStepCallId: "call-1", failClosed: true };
+
+  it("an on-behalf-of run with a current proof carries the token's step call id", () => {
+    const r = resolveRequestRunContext({ ...base, delegatedExecutedSource: PROOF, delegatedSourceCurrent: true });
+    expect(r).toMatchObject({ runId: "run-obo", stepId: "step-1", stepCallId: "call-1", denied: false });
+    expect(resolveRequestRunContext({ ...base, delegatedStepCallId: undefined, delegatedExecutedSource: PROOF,
+      delegatedSourceCurrent: true })).not.toHaveProperty("stepCallId");
+  });
+
+  it("no step call id without a proof, and none from a durable binding", () => {
+    expect(resolveRequestRunContext(base)).not.toHaveProperty("stepCallId");
+    const durable = resolveRequestRunContext({ ...base, delegatedRunId: undefined, durable: { outcome: "resolved",
+      ctx: { runId: "run-durable", stepId: "step-1", verifiedExecutedSource: PROOF } } });
+    expect(durable.runId).toBe("run-durable");
+    expect(durable).not.toHaveProperty("stepCallId");
+  });
+});
+
 describe("the tool server re-checks an on-behalf-of proof against the run store (cinatra#3745)", () => {
   const PROOF = Object.freeze({
     contextId: "ctx-1", stepId: "step-1", executionAttemptId: "attempt-1",

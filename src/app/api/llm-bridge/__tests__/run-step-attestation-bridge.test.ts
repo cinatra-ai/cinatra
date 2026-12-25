@@ -681,6 +681,46 @@ describe("a source-bound call never gets a machine bearer", () => {
     }
   });
 
+  /** The step call id the runtime signs beside the source-bound pair of the same call (cinatra#6469). */
+  function stepCallHeaders(step: Record<string, string>, call: string, signedCall = call) {
+    const [, expiry, stepSig] = step["x-cinatra-step-attestation"]!.split(":");
+    const { sourceSha256, executedSourceSha256, declarationSourceSha256 } = SOURCE;
+    const sig = createHmac("sha256", ATTEST_KEY).update(`s4\n${CTX}\n${NODE}\n${ATTEMPT}\n${sourceSha256}\n` +
+      `${executedSourceSha256}\n${declarationSourceSha256}\n${signedCall}\n${stepSig}\n${expiry}`).digest("hex");
+    return { "x-cinatra-step-call": call, "x-cinatra-step-call-attestation": `s4:${expiry}:${sig}` };
+  }
+
+  it("carries the signed step call id of the call in the on-behalf-of token, and none when the call names none", async () => {
+    const step = sourceHeaders();
+    const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...step, ...stepCallHeaders(step, "call-1") }));
+    expect(res.status).toBe(200);
+    expect(await invokeOverride()).toEqual({ type: "mcp-tool" });
+    expect(mintedActor()).toMatchObject({ verifiedExecutedSource: VERIFIED_SOURCE, verifiedStepCallId: "call-1" });
+    vi.clearAllMocks();
+    expect((await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...step }))).status).toBe(200);
+    await invokeOverride();
+    expect(mintedActor()).not.toHaveProperty("verifiedStepCallId");
+  });
+
+  it("refuses a call whose step call id does not verify, or that has no source-bound pair, before any model call", async () => {
+    const step = sourceHeaders();
+    const valid = stepCallHeaders(step, "call-1");
+    const idOnly = { "x-cinatra-step-call": "call-1" };
+    const signatureOnly = { "x-cinatra-step-call-attestation": valid["x-cinatra-step-call-attestation"] };
+    const [, expiry] = step["x-cinatra-step-attestation"]!.split(":");
+    const other = { ...step, "x-cinatra-step-attestation": `s2:${expiry}:${"e".repeat(64)}` };
+    const cases: Array<Record<string, string>> = [
+      { ...step, ...stepCallHeaders(step, "call-1", "call-2") }, { ...step, ...idOnly }, { ...step, ...signatureOnly },
+      { ...step, ...stepCallHeaders(other, "call-1") }, valid, idOnly, signatureOnly];
+    for (const headers of cases) {
+      runResolvedSkillAwareDeterministicLlmTaskMock.mockClear();
+      const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...headers }));
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual(REFUSED);
+      expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+    }
+  });
+
   // (b16)
   it.each(["missing hash", "missing bearer", "binding refusal"])(
     "keeps the best-effort machine fallback of a call without a verified source (%s)",

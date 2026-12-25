@@ -30,6 +30,7 @@ import hmac
 import os
 import sys
 import time
+import uuid
 from types import MappingProxyType
 from typing import Any, Dict, Optional, Tuple
 from unittest.mock import MagicMock
@@ -98,6 +99,7 @@ def _install(
     attest_key: Optional[str],
     node_id: Optional[str],
     base_url: Optional[str] = None,
+    original: Any = None,
 ):
     """Install the patch with a fresh FakeApiCallStep (a fresh class keeps the
     idempotency sentinel from short-circuiting across tests)."""
@@ -106,6 +108,8 @@ def _install(
         async def _execute_request(self, request: Dict[str, Any]) -> str:
             return "ok"
 
+    if original is not None:
+        FakeApiCallStep._execute_request = original
     if node_id is not None:
         FakeApiCallStep.id = node_id
 
@@ -560,3 +564,76 @@ def test_run_task_sets_and_resets_the_tasks_publish_decision():
     source = (pathlib.Path(__file__).resolve().parent.parent / "agent_loader.py").read_text(encoding="utf-8")
     assert '_decision_token = _WAYFLOW_PUBLISH_DECISION.set(\n                _publish_decision_from_message(params.get("message"))' in source
     assert "_WAYFLOW_PUBLISH_DECISION.reset(_decision_token)" in source
+
+
+# ---------------------------------------------------------------------------
+# cinatra#6469: the id of one visit of a model step. The loader makes one id per
+# call of the patched request road, signs it beside the call's s2 pair and sends
+# it in two headers of its own:
+#   X-Cinatra-Step-Call:             <uuid>
+#   X-Cinatra-Step-Call-Attestation: s4:<expiry>:<hex>
+# WayFlow's own retries run inside that one call, so they carry the same id.
+# ---------------------------------------------------------------------------
+STEP_CALL = "X-Cinatra-Step-Call"
+STEP_CALL_ATTESTATION = "X-Cinatra-Step-Call-Attestation"
+STEP_CALL_NAMES = ("x-cinatra-step-call", "x-cinatra-step-call-attestation")
+BRIDGE_URL = f"{INTERNAL_HOST}/api/llm-bridge"
+
+
+def _step_call_names(headers: Dict[str, Any]):
+    return sorted(k.lower() for k in headers if k.lower() in STEP_CALL_NAMES)
+
+
+# (py18)
+def test_a_model_bridge_call_carries_a_signed_step_call_id_beside_the_step_pair(monkeypatch):
+    FakeApiCallStep, loader = _install(monkeypatch, attest_key=ATTEST_KEY, node_id=NODE_ID)
+    before = int(time.time())
+    h = _drive(loader, FakeApiCallStep, BRIDGE_URL, ctx_id=CTX_ID)["headers"]
+    after = int(time.time())
+    _assert_signed_step(loader, h, before, after)
+    call_id = h[STEP_CALL]
+    assert str(uuid.UUID(call_id)) == call_id
+    version, expiry_str, sig = h[STEP_CALL_ATTESTATION].split(":", 2)
+    _, step_expiry, step_sig = h[STEP_ATTESTATION].split(":", 2)
+    assert (version, expiry_str) == ("s4", step_expiry)
+    material = (
+        f"s4\n{CTX_ID}\n{NODE_ID}\n{ATTEMPT_ID}\n{SOURCE['sourceSha256']}\n{SOURCE['executedSourceSha256']}"
+        f"\n{SOURCE['declarationSourceSha256']}\n{call_id}\n{step_sig}\n{expiry_str}"
+    ).encode("utf-8")
+    assert sig == hmac.new(ATTEST_KEY.encode("utf-8"), material, hashlib.sha256).hexdigest()
+
+
+# (py19)
+def test_a_retry_inside_wayflow_keeps_the_step_call_id_and_a_second_visit_gets_another(monkeypatch):
+    sent = []
+
+    async def _sends_three_times(self, request):
+        # WayFlow's retry loop sends the one request it was given again.
+        for _ in range(3):
+            sent.append(request["headers"].get(STEP_CALL))
+        return "ok"
+
+    FakeApiCallStep, loader = _install(
+        monkeypatch, attest_key=ATTEST_KEY, node_id=NODE_ID, original=_sends_three_times
+    )
+    _drive(loader, FakeApiCallStep, BRIDGE_URL, ctx_id=CTX_ID)
+    _drive(loader, FakeApiCallStep, BRIDGE_URL, ctx_id=CTX_ID)
+    assert len(sent) == 6 and all(sent)
+    assert len(set(sent[:3])) == 1 and len(set(sent[3:])) == 1
+    assert sent[0] != sent[3]
+
+
+# (py20)
+def test_no_step_call_id_on_another_road_or_without_the_step_pair(monkeypatch):
+    FakeApiCallStep, loader = _install(monkeypatch, attest_key=ATTEST_KEY, node_id=NODE_ID)
+    forged = {STEP_CALL: "forged", "x-cinatra-step-call-attestation": "s4:1:00"}
+    h = _drive(loader, FakeApiCallStep, f"{INTERNAL_HOST}/api/agents/passthrough", ctx_id=CTX_ID, headers=forged)["headers"]
+    assert h[STEP_NODE] == NODE_ID
+    assert _step_call_names(h) == []
+    for kwargs in ({"attempt": ""}, {"source": None}):
+        h = _drive(loader, FakeApiCallStep, BRIDGE_URL, ctx_id=CTX_ID, headers=forged, **kwargs)["headers"]
+        assert _step_call_names(h) == [], kwargs
+    # A flow's own headers of these names never reach the bridge: the loader's values replace them.
+    h = _drive(loader, FakeApiCallStep, BRIDGE_URL, ctx_id=CTX_ID, headers=forged)["headers"]
+    assert _step_call_names(h) == sorted(STEP_CALL_NAMES)
+    assert h[STEP_CALL] != "forged"

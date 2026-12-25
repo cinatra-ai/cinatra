@@ -276,6 +276,44 @@ def test_every_other_failed_answer_keeps_three_tries(
     assert str(raised.value).startswith("error executing POST request to ")
 
 
+def test_wayflows_own_retries_carry_one_step_call_id_and_the_next_visit_another(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
+) -> None:
+    """cinatra#6469: the real step's three tries of one visit send one signed id;
+    a second visit of the same step sends another one."""
+    from types import MappingProxyType
+
+    import agent_loader
+
+    bridge.status = 500
+    bridge.body = {"error": "busy"}
+    step_class = _patch_loader(monkeypatch, APP_BASE_URL, attest_key="step-call-test-key")
+    source = {name: "a" * 64 for name in ("sourceSha256", "executedSourceSha256", "declarationSourceSha256")}
+    resets = [
+        (var, var.set(value))
+        for var, value in (
+            (agent_loader._WAYFLOW_CONTEXT_ID, "ctx-step-call"),
+            (agent_loader._WAYFLOW_EXECUTION_ATTEMPT, "attempt-step-call"),
+            (agent_loader._WAYFLOW_EXECUTED_SOURCE, MappingProxyType(source)),
+        )
+    ]
+    try:
+        for _ in range(2):
+            with pytest.raises(RuntimeError):
+                _run_step(step_class)
+    finally:
+        for var, token in resets:
+            var.reset(token)
+    sent = [
+        (r.headers.get("x-cinatra-step-call"), r.headers.get("x-cinatra-step-call-attestation"))
+        for r in bridge.requests
+    ]
+    assert len(sent) == 6 and all(call and signed for call, signed in sent)
+    assert len(set(sent[:3])) == 1, "the tries of one visit are one step call"
+    assert len(set(sent[3:])) == 1
+    assert sent[0][0] != sent[3][0], "another visit is another step call"
+
+
 def test_the_stop_covers_a_bridge_call_to_any_host(
     monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
 ) -> None:
@@ -1128,10 +1166,12 @@ STEP_HEADERS = [
     "x-cinatra-step-attestation",
     "x-cinatra-step-node",
 ]
+# cinatra#6469: the signed id of one visit of a model step, on the model bridge only.
+STEP_CALL_HEADERS = ["x-cinatra-step-call", "x-cinatra-step-call-attestation"]
 CONTEXT_HEADERS = ["x-cinatra-context-attestation", "x-cinatra-context-node"]
 HEADERS_OF = {
     PASSTHROUGH: sorted(ROUTE_HEADERS + STEP_HEADERS),
-    LLM_BRIDGE: sorted(ROUTE_HEADERS + STEP_HEADERS + ["x-cinatra-run-token"]),
+    LLM_BRIDGE: sorted(ROUTE_HEADERS + STEP_HEADERS + STEP_CALL_HEADERS + ["x-cinatra-run-token"]),
     CONTEXT_FINALIZE: sorted(ROUTE_HEADERS + CONTEXT_HEADERS + ["x-cinatra-run-token"]),
 }
 
