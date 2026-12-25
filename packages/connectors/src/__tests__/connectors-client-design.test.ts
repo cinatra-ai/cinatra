@@ -486,7 +486,12 @@ describe("ConnectorsClient design-system contract", () => {
       // control stays in view in a narrow window.
       const group = SRC.match(/<ToolbarGroup className="([^"]+)">\s*\{\/\*[\s\S]*?\*\/\}\s*<div className="relative ([^"]+)">\s*<ToolbarSearchInput/);
       expect(group).not.toBeNull();
-      expect(group![1].split(/\s+/)).toEqual(["min-w-0", "shrink", "basis-[300px]"]);
+      // The group stops at 192px (min-w-48): the magnifier, its insets and
+      // the whole "Search connectors" placeholder (16px below md) stay
+      // visible, and a
+      // narrower toolbar scrolls instead of letting the field run under the
+      // separator and the picker beside it.
+      expect(group![1].split(/\s+/)).toEqual(["min-w-48", "shrink", "basis-[300px]"]);
       expect(group![2].split(/\s+/)).toEqual(["w-full", "min-w-0"]);
     });
 

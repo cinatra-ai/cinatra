@@ -277,7 +277,7 @@ export function ConnectorsClient({
           </SegmentedToggleGroup>
         </ToolbarGroup>
         <ToolbarSeparator />
-        <ToolbarGroup className="min-w-0 shrink basis-[300px]">
+        <ToolbarGroup className="min-w-48 shrink basis-[300px]">
           {/* Search field (§VII): renamed placeholder + a small ✕ that clears
               the query, shown only while the field holds text. It is the
               toolbar's own filled search field (the components drawing:
@@ -286,7 +286,10 @@ export function ConnectorsClient({
               off, so only this ✕ shows. The toolbar does not wrap, so the
               search group is the one group that shrinks: it starts at the
               300px of the connectors drawing and gives way first, and every
-              other control stays in view in a narrow window. */}
+              other control stays in view in a narrow window. It stops at
+              192px (min-w-48), where the magnifier and the whole placeholder
+              still show (also at the 16px text below md); a narrower
+              toolbar scrolls. */}
           <div className="relative w-full min-w-0">
             <ToolbarSearchInput
               type="text"
