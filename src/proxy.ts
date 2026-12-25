@@ -22,9 +22,13 @@ export async function proxy(request: NextRequest) {
 // addresses named first take larger bodies (the submission arrives with
 // cinatra#6600), so the proxy leaves them out. That removes no protection:
 // `guardAppRoute` passes both on untouched (they are on its public list), and
-// such a route checks its caller itself. A new route that accepts more than
-// 10 MB belongs here too; src/lib/__tests__/proxy-body-limit.test.ts fails until
-// it is.
+// such a route checks its caller itself.
+//
+// NO TEST FINDS A NEW ROUTE THAT ACCEPTS MORE THAN 10 MB. Whoever adds one has to
+// add its exact address, ending in `$`, to the matcher below and to the public
+// list of `guardAppRoute`, to check the caller in the route, and to enter the
+// address in src/lib/__tests__/proxy-body-limit.test.ts, which compares the
+// matcher as a whole. Otherwise the route reads a cut body.
 //
 // The matcher has to stay a literal in this file: Next.js reads it at build time.
 export const config = {
