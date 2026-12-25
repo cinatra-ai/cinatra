@@ -313,10 +313,11 @@ export function repairEndedWithoutWorkDedupeKey(repairId: string): string {
 
 /**
  * PURE: build the note for a repair escalated because its run ended with nothing
- * (cinatra#5961). A person asked for changes on a review; the run that was to
- * make them ended without new work, so the change was not made and the reviewed
- * work is unchanged. No other text tells them: the settled review reads
- * "changes requested" either way. Deep-links to the reviewed run.
+ * that answers it (cinatra#5961, cinatra#6861). A person asked for changes on a
+ * review; the run that was to make them ended with no new version of the reviewed
+ * work (it wrote nothing, or only other artifacts), so the change was not made and
+ * the reviewed work is unchanged. No other text tells them: the settled review
+ * reads "changes requested" either way. Deep-links to the reviewed run.
  */
 export function buildRepairEndedWithoutWorkNotificationInput(input: {
   runId: string;
@@ -327,7 +328,7 @@ export function buildRepairEndedWithoutWorkNotificationInput(input: {
   const name = input.runTitle?.trim();
   return {
     title: name ? `"${name}": the requested change was not made` : "The requested change was not made",
-    body: "The run that was to make the change ended without new work. The reviewed work is unchanged.",
+    body: "The run that was to make the change ended without a new version of the reviewed work. The reviewed work is unchanged.",
     kind: "warning",
     ...(input.href ? { href: input.href } : {}),
     dedupeKey: repairEndedWithoutWorkDedupeKey(input.repairId),
