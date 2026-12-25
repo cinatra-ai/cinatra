@@ -61,6 +61,10 @@ permissions:
     expect(parseTriggers("on: push\n")).toEqual(["push"]);
   });
 
+  it("reads a flow list that names only the queue event", () => {
+    expect(parseTriggers("on: [merge_group]\n")).toEqual(["merge_group"]);
+  });
+
   it("returns null when there is no top-level on: (fail closed upstream)", () => {
     expect(parseTriggers("name: x\njobs:\n  a:\n    runs-on: ubuntu-latest\n")).toBeNull();
   });
