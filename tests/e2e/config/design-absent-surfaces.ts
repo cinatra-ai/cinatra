@@ -5,12 +5,17 @@
  * then skipped without a load. No browser here: the looks are passed in, so the
  * rule has its own unit test (tests/e2e/__tests__/design-absent-surfaces.test.ts).
  */
+import { errors } from "@playwright/test";
+
 export type SurfaceLooks = {
   /** Loads the page again, so that the second look is on a fresh load. */
   reload: () => Promise<void>;
   /** Rejects when the harness itself did not render. Never read as absence. */
   anchor: () => Promise<void>;
-  /** Rejects when the surface did not attach in time. */
+  /**
+   * Rejects with Playwright's TimeoutError when the surface did not attach in
+   * time. Any other rejection is a failure of the look, never an absence.
+   */
   surface: () => Promise<void>;
 };
 
@@ -39,7 +44,10 @@ export function createSurfaceMemory() {
         await looks.anchor();
         try {
           await looks.surface();
-        } catch {
+        } catch (error) {
+          // A page that closed or crashed says nothing about the surface: the
+          // test fails and nothing is remembered.
+          if (!(error instanceof errors.TimeoutError)) throw error;
           continue;
         }
         present.add(key);
