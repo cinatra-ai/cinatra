@@ -78,6 +78,8 @@ export {
   // meaning "the statement committed".
   deleteHoldNotificationForUserAsync,
   deleteHoldNotificationByParkAsync,
+  // cinatra#6834 — one entry told again in place: same id, unread, present time.
+  renewNotificationForUserAsync,
 } from "./service";
 
 // Ergonomic-only re-export for NON-boot callers (adapter-mocking tests).

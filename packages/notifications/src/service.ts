@@ -909,6 +909,43 @@ export async function deleteNotificationsByDedupeKeyForUserAsync(args: {
 }
 
 /**
+ * Tell one person AGAIN, or for the first time (cinatra#6834): the entry that holds
+ * the input's `dedupeKey` gets the input's content and the present time and is
+ * unread again. It keeps its id, so an open page replaces it and never shows two
+ * (`applySseNotification`). One statement: no moment without the entry, and a
+ * failure leaves the old one.
+ *
+ * The table's trigger announces inserts only, so the statement announces the row
+ * itself, on the same channel and in the same shape (./realtime). For a new row both
+ * do, and the database delivers two equal announcements of one transaction once.
+ */
+export async function renewNotificationForUserAsync(
+  userId: string,
+  input: NotificationInput & { dedupeKey: string },
+): Promise<void> {
+  const { host, runAsync } = requireAsyncRunner();
+  host.ensurePostgresSchema();
+  await runAsync({
+    connectionString: host.getPostgresConnectionString(),
+    queries: [{
+      text: `WITH told AS (
+          INSERT INTO ${schemaQualified("notifications")}
+            (id, user_id, recipient_kind, recipient_id, topic, kind, title, body, href, metadata, dedupe_key, created_at, read_at)
+          VALUES ($1, $2, 'user', $2, $3, $4, $5, $6, $7, $8, $9, now(), NULL)
+          ON CONFLICT (user_id, dedupe_key) WHERE dedupe_key IS NOT NULL AND user_id IS NOT NULL
+          DO UPDATE SET kind = EXCLUDED.kind, title = EXCLUDED.title, body = EXCLUDED.body, href = EXCLUDED.href,
+            metadata = EXCLUDED.metadata, created_at = EXCLUDED.created_at, read_at = NULL
+          RETURNING id, user_id)
+          SELECT pg_notify('cinatra_notifications', json_build_object('userId', user_id, 'id', id)::text) FROM told`,
+      values: [
+        randomUUID(), userId, topicForRecipient({ kind: "user", userId }), normalizeKind(input.kind), input.title,
+        input.body ?? "", input.href ?? null, input.metadata ? JSON.stringify(input.metadata) : null, input.dedupeKey,
+      ],
+    }],
+  });
+}
+
+/**
  * Async twin of `deleteHoldNotificationForUser` (cinatra#2882, for the caller
  * cinatra#2838 added).
  *

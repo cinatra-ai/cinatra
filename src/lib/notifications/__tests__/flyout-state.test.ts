@@ -82,6 +82,19 @@ describe("applySseNotification — single-tab dedupe contract", () => {
     expect(next).toBe(initial);
   });
 
+  // Fails when an entry that was told again in place is dropped, doubled or left at its old position.
+  it("replaces an entry by its later telling and puts it on top (cinatra#6834)", () => {
+    const old = notification("n-1", { readAt: "2026-05-12T00:01:00Z", body: "first connection" });
+    const other = notification("n-2");
+    const initial = [other, old];
+    const again = notification("n-1", { createdAt: "2026-05-13T00:00:00Z", body: "second connection" });
+    const next = applySseNotification(initial, again);
+    expect(next).toEqual([again, other]);
+    expect(initial).toEqual([other, old]);
+    // The older telling that arrives late changes nothing.
+    expect(applySseNotification(next, old)).toBe(next);
+  });
+
   it("does not mutate the input array on insert (returns a fresh array)", () => {
     const a = notification("n-1");
     const b = notification("n-2");

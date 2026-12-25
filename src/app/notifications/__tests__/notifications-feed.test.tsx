@@ -372,6 +372,24 @@ describe("NotificationsFeed — read/unread toggle (§II, tri-state overlay)", (
     expect(patchBodies()).toContainEqual({ id: "n1" });
   });
 
+  // Fails when a mark is kept by the id alone: an entry told again keeps its id and is unread.
+  it("a mark stays with the telling it was made on: the same entry told again shows as unread (cinatra#6834)", async () => {
+    const first = notifVM({ id: "n1" });
+    const container = await mount(feed([first]));
+    await act(async () => {
+      click(elementByAriaLabel(container, "Mark as read"));
+      await Promise.resolve();
+    });
+    for (const [vm, label] of [[first, "Mark as unread"], [notifVM({ id: "n1", createdAt: "2026-05-16T05:12:13.000Z" }), "Mark as read"]] as const) {
+      fetchFeedWindow.mockResolvedValueOnce(buildWindow([vm]));
+      await act(async () => {
+        click(radioByText(container, vm === first ? "Unread" : "Needs action"));
+        await Promise.resolve();
+      });
+      expect(elementByAriaLabel(container, label), label).toBeTruthy();
+    }
+  });
+
   it("clicking the trailing toggle on a read notification PATCHes {id, unread:true} (mark unread)", async () => {
     const container = await mount(
       feed([notifVM({ id: "n1", readAt: "2026-05-15T06:00:00.000Z" })]),

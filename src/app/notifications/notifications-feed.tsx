@@ -122,6 +122,9 @@ function FeedTimestamp({ value }: { value: string }): React.ReactElement | null 
   return <time dateTime={value}>{label}</time>;
 }
 
+/** One telling of a notification: an entry told again keeps its id and gets a new time (cinatra#6834). */
+const tellingOf = ({ id, createdAt }: AppNotification): string => `${id} ${createdAt}`;
+
 // ---------------------------------------------------------------------------
 // Root feed
 // ---------------------------------------------------------------------------
@@ -151,7 +154,8 @@ export function NotificationsFeed({
   // read-state on top so an in-flight optimistic change survives it.
   //   • `decidedKeys` — optimistically-removed approval INCARNATIONS, keyed by
   //     `key + version` ({@link decideIdentity}).
-  //   • `readOverrides` — a TRI-STATE per-notification override: an ISO
+  //   • `readOverrides` — a TRI-STATE override per TELLING of a notification
+  //     ({@link tellingOf}: an entry told again keeps its id): an ISO
   //     timestamp (marked read), the `"unread"` sentinel (explicitly marked
   //     unread — wins over the mark-all watermark below), or absent (defer to
   //     the server value / watermark).
@@ -192,7 +196,7 @@ export function NotificationsFeed({
       )
       .map((v) => {
         if (v.kind !== "notification") return v;
-        const override = readOverrides.get(v.notification.id);
+        const override = readOverrides.get(tellingOf(v.notification));
         if (override === "unread") {
           if (!v.notification.readAt) return v;
           return { ...v, notification: { ...v.notification, readAt: undefined } };
@@ -234,19 +238,21 @@ export function NotificationsFeed({
     });
   }
 
-  function markRead(id: string): void {
+  function markRead(notification: AppNotification): void {
+    const { id } = notification;
     setReadOverrides((m) => {
       const next = new Map(m);
-      next.set(id, new Date().toISOString());
+      next.set(tellingOf(notification), new Date().toISOString());
       return next;
     });
     serializeMutation(id, () => patchNotifications({ id }));
   }
 
-  function markUnread(id: string): void {
+  function markUnread(notification: AppNotification): void {
+    const { id } = notification;
     setReadOverrides((m) => {
       const next = new Map(m);
-      next.set(id, "unread");
+      next.set(tellingOf(notification), "unread");
       return next;
     });
     serializeMutation(id, () => patchNotifications({ id, unread: true }));
@@ -257,10 +263,10 @@ export function NotificationsFeed({
    *  toolbar's optimistic Unread badge in the same direction. */
   function handleToggleRead(notification: AppNotification): void {
     if (notificationIsUnread(notification)) {
-      markRead(notification.id);
+      markRead(notification);
       setUnreadDelta((d) => d - 1);
     } else {
-      markUnread(notification.id);
+      markUnread(notification);
       setUnreadDelta((d) => d + 1);
     }
   }
@@ -268,7 +274,7 @@ export function NotificationsFeed({
   /** Stretched-link activation for a notification WITH an href: auto-marks
    *  read, then navigates (the Link's own href does the navigating). */
   function handleOpenNotification(notification: AppNotification): void {
-    markRead(notification.id);
+    markRead(notification);
     if (notificationIsUnread(notification)) setUnreadDelta((d) => d - 1);
   }
 

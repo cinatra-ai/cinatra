@@ -18,7 +18,7 @@ import type { AppNotification } from "./types";
 
 /**
  * Append a notification arriving via SSE push to the current flyout state,
- * dropping it as a no-op when an entry with the same id is already present.
+ * dropping it as a no-op when the same entry is already present.
  *
  * Semantics:
  *
@@ -27,6 +27,8 @@ import type { AppNotification } from "./types";
  * - When the incoming id IS in `current`: return the **same array reference**
  *   — React state stability optimization, avoids a re-render when SSE
  *   delivers a notification a poll snapshot has already loaded.
+ * - EXCEPT when the incoming entry has a later `createdAt`: it was told again in
+ *   place (`renewNotificationForUserAsync`), so it replaces the older copy, on top.
  * - **Never mutates the input array.** A non-deduping return path always
  *   produces a fresh array. This is the cross-tab independence invariant —
  *   two tabs running through the same operations on separate state
@@ -44,8 +46,9 @@ export function applySseNotification(
   current: AppNotification[],
   incoming: AppNotification,
 ): AppNotification[] {
-  if (current.some((n) => n.id === incoming.id)) return current;
-  return [incoming, ...current];
+  const known = current.find((n) => n.id === incoming.id);
+  if (known && incoming.createdAt <= known.createdAt) return current;
+  return [incoming, ...current.filter((n) => n !== known)];
 }
 
 // ---------------------------------------------------------------------------

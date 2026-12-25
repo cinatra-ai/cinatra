@@ -28,8 +28,8 @@ const h = vi.hoisted(() => ({
   /** Neither a row nor a job can be taken away. */
   undoFails: false,
   duringPreflight: null as null | (() => Promise<unknown>),
-  /** The connectors the later agent needs and its owner has not set up. */
-  missing: [] as string[],
+  /** The connectors the installed later agent needs and its owner has not set up; null when nothing is installed. */
+  missing: null as null | string[],
 }));
 
 vi.mock("@/lib/auth-session", async (importOriginal) => ({
@@ -56,13 +56,13 @@ vi.mock("../wayflow-preflight", async (importOriginal) => ({
 // The agent's install row and the state of its connectors; the check that reads them is the real one.
 vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@cinatra-ai/extensions/canonical-store")>()),
-  readInstalledExtensionsByPackageName: vi.fn(async (packageName: string) => (h.missing.length > 0 ? [{ kind: "agent", packageName, dependencies: [] }] : [])),
+  readInstalledExtensionsByPackageName: vi.fn(async (packageName: string) => (h.missing ? [{ kind: "agent", packageName, dependencies: [] }] : [])),
 }));
 vi.mock("@/lib/configuration-needs.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/configuration-needs.server")>()),
   resolveAgentConfigurationNeeds: vi.fn(async () => ({
-    hasConnectors: true, allConfigured: false,
-    needs: h.missing.map((name) => ({ displayName: name, packageName: `@example-org/${name}`, settingsHref: `/example/${name}` })),
+    hasConnectors: true, allConfigured: !h.missing?.length,
+    needs: (h.missing ?? []).map((name) => ({ displayName: name, packageName: `@example-org/${name}`, settingsHref: `/example/${name}` })),
   })),
 }));
 /** Do one write, or fail it as `h.fail` says. */
@@ -201,7 +201,7 @@ beforeEach(async () => {
   h.after = {};
   h.undoFails = false;
   h.duringPreflight = null;
-  h.missing = [];
+  h.missing = null;
   if (hasDb) await grantProject();
 });
 
@@ -445,8 +445,19 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
     const { call, packageName } = await scene("connector");
     const { updateRunTriggerScheduleForActor } = await import("../trigger-service");
     const { resolveProposalForRun } = await import("../trigger-schedule-proposal-service");
-    const told = () => sql(`SELECT title, read_at, metadata->'configurationNeeds'->'connectors'->0->>'displayName' AS connector FROM "${SCHEMA}"."notifications" WHERE user_id = $1`, [PERSON]);
+    const told = () => sql(`SELECT id, created_at, title, read_at, metadata->'configurationNeeds'->'connectors'->0->>'displayName' AS connector FROM "${SCHEMA}"."notifications" WHERE user_id = $1`, [PERSON]);
     const card = (runId: string) => resolveProposalForRun(runId, { userId: PERSON, orgId: ORG } as never);
+    // What an open page is sent: the ids announced for this person.
+    const page = new Client({ connectionString: dbUrl });
+    const announced: string[] = [];
+    page.on("notification", ({ payload }) => {
+      const { userId, id } = JSON.parse(payload!);
+      if (userId === PERSON) announced.push(id);
+    });
+    await page.connect();
+    await page.query("LISTEN cinatra_notifications");
+    let entry: { id?: string; created_at?: Date } = {};
+    h.missing = [];
     await withClock(async (forward) => {
       const { runId } = await call(Date.now() + HOUR);
       const save = (userId: string) =>
@@ -458,7 +469,14 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
         await timeComes();
         expect(h.executed, connector).toEqual([]);
         expect(await runOf(runId!), connector).toMatchObject({ status: "armed" });
-        expect(await told(), connector).toEqual([{ title: `Set up connections for "${packageName}":`, read_at: null, connector }]);
+        // One entry, renewed in place: the same id, unread again, with the present time, and announced.
+        const [now, ...others] = await told();
+        expect(others, connector).toEqual([]);
+        expect(now, connector).toMatchObject({ title: `Set up connections for "${packageName}":`, read_at: null, connector, ...(entry.id ? { id: entry.id } : {}) });
+        expect(now.created_at.getTime(), connector).toBeGreaterThan(entry.created_at?.getTime() ?? 0);
+        await page.query("SELECT 1");
+        expect(announced.splice(0), connector).toEqual([now.id]);
+        entry = now;
         await sql(`UPDATE "${SCHEMA}"."notifications" SET read_at = now() WHERE user_id = $1`, [PERSON]);
 
         // The card still changes the schedule, for the owner only.
@@ -467,6 +485,7 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
         expect(await save(PERSON), connector).toEqual({ ok: true, runId });
       }
 
+      // The agent is still installed, and its connections are now set up.
       h.missing = [];
       await reach(Date.now());
       expect(h.executed).toEqual([]);
@@ -475,7 +494,7 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
       expect(await told()).toHaveLength(1);
       expect(await card(runId!)).toMatchObject({ canSave: false, released: true, firedOnce: true });
       expect(await save(PERSON)).toMatchObject({ ok: false });
-    });
+    }).finally(() => page.end());
   }, 120_000);
 
   it("each write of the schedule fails, before and after it lands, and the undo works or fails: the answer is always a failure", async () => {
