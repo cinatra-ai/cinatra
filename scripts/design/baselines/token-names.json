@@ -243,7 +243,6 @@
       "--color-destructive",
       "--color-destructive-foreground",
       "--color-destructive-tint",
-      "--color-destructive-tint-border",
       "--color-destructive-tint-foreground",
       "--color-foreground",
       "--color-indigo-ink",

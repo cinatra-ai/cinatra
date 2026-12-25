@@ -62,8 +62,8 @@
   [data-theme="retro"] {
     --retro-radius-scale: 1;
     /* The retro status chip: the solid tone with its foreground ink. The
-       tint tokens (theme.css) read the ground, the ink and the border. The
-       connector badge reads the weight. Outside the retro pack each variable
+       tint tokens (theme.css) read the ground and the ink. The connector
+       badge reads the weight. Outside the retro pack each variable
        falls back to the stock tint value. */
     --status-chip-success: var(--success);
     --status-chip-success-ink: var(--success-foreground);
