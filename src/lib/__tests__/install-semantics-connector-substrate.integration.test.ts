@@ -507,6 +507,28 @@ describe.skipIf(!HAS_DB)("cinatra#7121 — the live connector record", () => {
     expect(live(ORG_A, BOTH_PKG)).toEqual({ status: "absent" });
   });
 
+  it("the writers store the rule and the declaration as objects, never as the text of one", async () => {
+    const id = await installConnectorAtAnchor(workspaceAnchor(), WS_PKG);
+    await lifecycle.recordExtensionAccessDeclaration(
+      id,
+      { formatVersion: 1, mode: "default", scope: "workspace", source: "declared" },
+      { actor: { source: "dispatcher", userId: "u-7121" }, reason: "cinatra#7121 fixture" },
+    );
+    await accessContract.setExtensionInstallAccess({ kind: "connector", resourceId: id } as never);
+    const { rows } = await client.query(
+      `SELECT jsonb_typeof(i.access_declaration) AS declaration, jsonb_typeof(p.policy) AS policy
+       FROM "${q(TEST_SCHEMA)}"."installed_extension" i
+       JOIN "${q(TEST_SCHEMA)}"."extension_access_policy" p ON p.resource_id = i.id
+       WHERE i.id = $1`,
+      [id],
+    );
+    expect(rows).toEqual([{ declaration: "object", policy: "object" }]);
+    expect(live(ORG_A, WS_PKG)).toMatchObject({
+      status: "live",
+      access: { accessDeclaration: { scope: "workspace" }, policy: { runDataVisibility: ["workspace"] } },
+    });
+  });
+
   it("a stored rule comes with the record, and one that is not a rule is an error", async () => {
     const id = await installConnectorAtAnchor(workspaceAnchor(), WS_PKG);
     const store = (policy: unknown) =>
@@ -524,7 +546,7 @@ describe.skipIf(!HAS_DB)("cinatra#7121 — the live connector record", () => {
       allowRunSharing: false,
     });
     expect(live(ORG_A, WS_PKG)).toMatchObject({ status: "live", access: { policy: { runDataVisibility: tokens } } });
-    for (const policy of [{ runDataVisibility: "nobody" }, {}, null]) {
+    for (const policy of [{ runDataVisibility: "nobody" }, {}, null, JSON.stringify({ runDataVisibility: tokens })]) {
       await store(policy);
       expect(live(ORG_A, WS_PKG)).toEqual({ status: "error" });
     }

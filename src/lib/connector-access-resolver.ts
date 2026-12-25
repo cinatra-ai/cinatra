@@ -233,6 +233,9 @@ export function resolveLiveConnectorRecordSync(orgId: string, packageId: string)
     if (records.length === 0) return { status: "absent" };
     const live = records.find(isLive);
     if (!live) return { status: "archived" };
+    // Both values are stored as objects by every writer. A string that holds the
+    // text of one is not a rule; only the page's reading still parses it.
+    if (typeof live.policy === "string" || typeof live.access_declaration === "string") return { status: "error" };
     const { result, policyUnreadable } = accessOfRow(live, live.has_policy ? live : undefined, live.co_owner_user_ids);
     return result.status === "found" && !policyUnreadable
       ? { status: "live", shipped, access: result.access }

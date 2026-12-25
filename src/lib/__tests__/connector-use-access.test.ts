@@ -10,6 +10,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorUseSubject, HostConnectorAccessService } from "@cinatra-ai/sdk-extensions";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import { enforceConnectorPolicy } from "@/lib/connector-policy";
 
 vi.mock("server-only", () => ({}));
 
@@ -22,6 +23,8 @@ const state = vi.hoisted(() => ({
   // The older table: what an organization stored for a connector without a record of its own.
   older: null as string | null,
   shipped: null as { scope: string } | null,
+  // The pages answer only for a connector with an entry in the catalog.
+  inCatalog: false,
   statements: [] as string[],
   databaseDown: false,
   whilePersonIsRead: () => {},
@@ -42,6 +45,15 @@ vi.mock("@/lib/postgres-sync", () => ({
       if (text.includes('"connector_access_policy"')) {
         return { rows: state.older ? [{ visibility: state.older, created_at: "", updated_at: "" }] : [] };
       }
+      // The page's own statements: the record in its order, then what hangs off it.
+      const byId = state.installed.find((row) => row.id === values[0]);
+      if (text.includes("SELECT user_id")) {
+        return { rows: (byId?.co_owner_user_ids ?? []).map((user_id) => ({ user_id })) };
+      }
+      if (text.startsWith("SELECT policy")) return { rows: byId?.has_policy ? [byId] : [] };
+      if (!text.includes("LEFT JOIN")) {
+        return { rows: state.installed.filter((row) => row.owner_level !== "platform").slice(0, 1) };
+      }
       const [packageName, orgId] = values;
       return {
         rows: state.installed.filter(
@@ -53,6 +65,9 @@ vi.mock("@/lib/postgres-sync", () => ({
 vi.mock("@/lib/connector-access-config-host", () => ({
   connectorCatalogAccessDeclaration: () => state.shipped,
   connectorCatalogDefaultVisibility: () => (state.shipped?.scope === "workspace" ? "workspace" : "admin"),
+}));
+vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", () => ({
+  getConnectorDescriptorByPackageId: () => (state.inCatalog ? {} : undefined),
 }));
 vi.mock("drizzle-orm", () => ({ eq: (table: string, id: string) => ({ table, id }) }));
 vi.mock("@/lib/better-auth-db", () => ({
@@ -142,7 +157,7 @@ const project = (projectId: string): ConnectorUseSubject => ({ kind: "project", 
 const ask = (subject: ConnectorUseSubject) => mayUseConnector({ packageName: PKG, orgId: ORG, subject });
 
 beforeEach(() => {
-  Object.assign(state, { installed: [], older: null, shipped: null, statements: [], databaseDown: false });
+  Object.assign(state, { installed: [], older: null, shipped: null, inCatalog: false, statements: [], databaseDown: false });
   state.whilePersonIsRead = () => {};
   state.people = {
     member: { orgRole: "member", platformRole: "member", teamIds: ["sales"], projectIds: ["launch"] },
@@ -284,7 +299,8 @@ describe("mayUseConnector: without a rule to read", () => {
     const everyone = declaration("default", "workspace");
     state.installed = rule(null, { access_declaration: everyone });
     expect(await ask(person("member"))).toEqual({ allowed: true });
-    for (const policy of [{ runDataVisibility: ["admin"] }, { runDataVisibility: "nobody" }, {}, [], null, "no json"]) {
+    const text = JSON.stringify(rule(["workspace"])[0].policy);
+    for (const policy of [{ runDataVisibility: ["admin"] }, { runDataVisibility: "nobody" }, {}, [], null, "no json", text]) {
       for (const over of [{}, SHIPPED]) {
         state.installed = rule(null, { ...over, access_declaration: everyone, has_policy: true, policy });
         for (const subject of [person("member"), person("admin"), organization]) {
@@ -399,5 +415,190 @@ describe("mayUseConnector: a connector that ships with the image", () => {
     for (const subject of subjects) {
       expect(await ask(subject)).toMatchObject({ allowed: false, reason: "administrators_only" });
     }
+  });
+});
+
+// Every source of the answer in every value, against the one simple rule: each
+// source can only narrow, never open, and what is unreadable rejects. The
+// expected answer is written down here on its own and uses no product code.
+describe("mayUseConnector: every combination of what can be stored", () => {
+  const DECLARED = {
+    none: null,
+    open: declaration("default", "workspace"),
+    closed: declaration("default", "admin"),
+    "only administrators": declaration("only", "admin"),
+  };
+  const POLICIES = {
+    none: null,
+    workspace: ["workspace"],
+    admin: ["admin"],
+    unreadable: { runDataVisibility: "nobody" },
+    "a string": JSON.stringify(rule(["workspace"])[0].policy),
+  };
+  const OWNERS = { organization: {}, workspace: WORKSPACE, platform: SHIPPED };
+  type Declared = keyof typeof DECLARED;
+  type Combination = {
+    record: "absent" | "live" | "archived" | "error";
+    owner: keyof typeof OWNERS;
+    cached: Declared;
+    shipped: Declared;
+    policy: keyof typeof POLICIES;
+    older: "admin" | "workspace" | null;
+  };
+  const keys = <T extends object>(values: T) => Object.keys(values) as Array<keyof T>;
+  const PEOPLE = ["member", "admin", "operator"] as const;
+  const AREAS = [organization, team("sales"), project("launch")];
+
+  const all: Combination[] = [];
+  for (const record of ["absent", "live", "archived", "error"] as const)
+    for (const owner of keys(OWNERS))
+      for (const cached of keys(DECLARED))
+        for (const shipped of keys(DECLARED))
+          for (const policy of keys(POLICIES))
+            for (const older of [null, "admin", "workspace"] as const) {
+              // Without a record there is nothing that hangs off one.
+              if (record === "absent" && (owner !== "platform" || cached !== "none" || policy !== "none")) continue;
+              all.push({ record, owner, cached, shipped, policy, older });
+            }
+
+  /** What the rule says: who is let in, or why nobody is. */
+  function expected(c: Combination): "rejects" | "not installed" | { people: string[]; areas: boolean } {
+    if (c.record === "error") return "rejects";
+    if (c.record === "archived") return "not installed";
+    const live = c.record === "live";
+    if (!live && c.shipped === "none") return "not installed";
+    if (live && (c.policy === "unreadable" || c.policy === "a string")) return "rejects";
+
+    const everybody = { people: [...PEOPLE] as string[], areas: true };
+    const administrators = { people: ["admin", "operator"], areas: false };
+    const operators = { people: ["operator"], areas: false };
+    // Who a stored "admin" means: the administrators of what the record belongs to.
+    const ofRecord = c.owner === "organization" ? administrators : operators;
+
+    // The start: the stored rule, else the declaration (the record's own first).
+    const start = live && c.cached !== "none" ? c.cached : c.shipped;
+    const answers = [
+      live && c.policy !== "none"
+        ? c.policy === "workspace"
+          ? everybody
+          : ofRecord
+        : start === "open"
+          ? everybody
+          : live && c.owner !== "platform"
+            ? ofRecord
+            : administrators,
+    ];
+    // What narrows it.
+    if (c.shipped === "only administrators" || (live && c.cached === "only administrators")) answers.push(administrators);
+    if (c.older === "admin" && (!live || c.owner === "platform")) answers.push(administrators);
+    // A connector fixed to administrators and without a stored rule has "admin"
+    // as its rule, of whatever the record belongs to.
+    if (live && c.policy === "none" && c.owner !== "platform" && c.shipped === "only administrators") {
+      answers.push(ofRecord);
+    }
+    return {
+      people: PEOPLE.filter((who) => answers.every(({ people }) => people.includes(who))),
+      areas: answers.every(({ areas }) => areas),
+    };
+  }
+
+  function store(c: Combination): void {
+    const tokens = POLICIES[c.policy];
+    state.databaseDown = c.record === "error";
+    state.shipped = DECLARED[c.shipped];
+    state.older = c.older;
+    state.installed =
+      c.record === "absent"
+        ? []
+        : rule(Array.isArray(tokens) ? tokens : null, {
+            ...OWNERS[c.owner],
+            access_declaration: DECLARED[c.cached],
+            status: c.record === "archived" ? "archived" : "active",
+            ...(tokens && !Array.isArray(tokens) ? { has_policy: true, policy: tokens } : {}),
+          });
+  }
+
+  async function answered(subject: ConnectorUseSubject): Promise<string> {
+    try {
+      const answer = await ask(subject);
+      return answer.allowed ? "allowed" : answer.reason === "not_installed" ? "not installed" : "refused";
+    } catch (error) {
+      return String(error).includes("could not be read") ? "rejects" : String(error);
+    }
+  }
+
+  it("follows the rule in each one, for each person and each area", async () => {
+    expect(all).toHaveLength(3 * (3 * 4 * 4 * 5 * 3) + 4 * 3);
+    const wrong: unknown[] = [];
+    for (const c of all) {
+      store(c);
+      const want = expected(c);
+      for (const who of PEOPLE) {
+        const is = await answered(person(who));
+        const should = typeof want === "string" ? want : want.people.includes(who) ? "allowed" : "refused";
+        if (is !== should) wrong.push({ ...c, who, is, should });
+      }
+      for (const area of AREAS) {
+        const is = await answered(area);
+        const should = typeof want === "string" ? want : want.areas ? "allowed" : "refused";
+        if (is !== should) wrong.push({ ...c, area: area.kind, is, should });
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  // Where the connector pages answer otherwise, and why. The pages keep their
+  // answers; `wider` marks where this function lets in someone the page does not.
+  const LIMITS: Array<{ why: string; holds: (c: Combination) => boolean; wider?: true }> = [
+    { why: "a page does not ask whether the record is live", holds: (c) => c.record === "archived" },
+    {
+      why: "a page takes a stored rule that is not one for no rule, and reads the text of one",
+      holds: (c) => c.record === "live" && (c.policy === "unreadable" || c.policy === "a string"),
+    },
+    {
+      why: "a page reads the shipped declaration only for a connector without a record",
+      holds: (c) => c.record === "live" && c.owner !== "platform" && c.shipped === "only administrators",
+    },
+    {
+      why: "on a page an older entry opens a connector that ships with the image",
+      holds: (c) => c.older === "workspace" && (c.record === "absent" || c.owner === "platform"),
+    },
+    {
+      why: "a page lets administrators open a connector that is neither recorded nor shipped",
+      holds: (c) => c.record === "absent" && c.shipped === "none",
+    },
+    {
+      why: "a page does not read the record of a connector that ships with the image, nor what is stored for it",
+      holds: (c) => c.record === "live" && c.owner === "platform",
+      wider: true,
+    },
+  ];
+
+  it("differs from the connector pages only where that is stated", async () => {
+    state.inCatalog = true;
+    const met = new Set<string>();
+    const unstated: unknown[] = [];
+    for (const c of all) {
+      store(c);
+      for (const who of PEOPLE) {
+        const actor = {
+          principalType: "HumanUser",
+          principalId: who,
+          organizationId: ORG,
+          authSource: "ui",
+          policyVersion: "v2",
+          ...state.people[who],
+        } as ActorContext;
+        const page = enforceConnectorPolicy(PKG, actor, "use").allowed;
+        const here = (await answered(person(who))) === "allowed";
+        if (page === here) continue;
+        const reasons = LIMITS.filter(({ holds, wider }) => holds(c) && (!here || wider));
+        if (reasons.length === 0) unstated.push({ ...c, who, page, here });
+        // A difference that only one limit explains proves that the limit is one.
+        if (reasons.length === 1) met.add(reasons[0].why);
+      }
+    }
+    expect(unstated).toEqual([]);
+    expect([...met].sort()).toEqual(LIMITS.map(({ why }) => why).sort());
   });
 });

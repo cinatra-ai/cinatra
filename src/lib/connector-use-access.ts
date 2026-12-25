@@ -42,7 +42,7 @@ import { resolveLiveConnectorRecordSync } from "@/lib/connector-access-resolver"
 import {
   decideRecordedConnectorAccess,
   decideShippedConnectorAccess,
-  type ConnectorPolicyDecision,
+  isOrgAdmin,
 } from "@/lib/connector-policy";
 import { readConnectorAccessPolicy } from "@/lib/connector-policy-store";
 
@@ -121,7 +121,7 @@ type AccessRule = {
   fixedToAdministrators: boolean;
   /** Who can open it further. */
   openedBy: "organization_admin" | "platform_admin";
-  decide: (actor: ActorContext) => ConnectorPolicyDecision;
+  admits: (actor: ActorContext) => boolean;
 };
 
 /** The rule that governs the connector for the organization, or `null` when it
@@ -136,31 +136,34 @@ function readAccessRule(packageName: string, orgId: string): AccessRule | null {
   if (record.status === "absent" && !shipped) return null;
 
   const access = record.status === "live" ? record.access : null;
-  const declaration = access?.accessDeclaration ?? shipped;
-  const fixedToAdministrators = declaration?.mode === "only" && declaration.scope === "admin";
+  // Each source can only narrow. A declaration that fixes the connector to
+  // administrators holds, whichever of the two states it and whatever is stored.
+  const declarations = [access?.accessDeclaration, shipped].filter((declaration) => declaration != null);
+  const fixed = declarations.find(({ mode, scope }) => mode === "only" && scope === "admin");
+  const declaration = fixed ?? declarations[0] ?? null;
   const declared = declaration
     ? connectorAccessVisibilityTier(declaration)
     : connectorCatalogDefaultVisibility(packageName);
 
   // The older table holds what an organization stored for a connector that ships
-  // with the image. It takes no new entries; "admin" there still closes the
-  // connector, and nothing there opens one.
+  // with the image, and takes no new entries. "admin" there closes the connector
+  // on top of its rule; nothing there opens one.
   const ships = record.status === "absent" || record.shipped;
   const closed = ships && readConnectorAccessPolicy(orgId, packageName)?.visibility === "admin";
-  if (access && (access.policy || !ships) && !closed) {
-    return {
-      openTo: access.policy?.runDataVisibility ?? [declared],
-      fixedToAdministrators,
-      openedBy: access.owner.organizationId ? "organization_admin" : "platform_admin",
-      decide: (actor) => decideRecordedConnectorAccess(packageName, access, actor, "use"),
-    };
-  }
-  const visibility = closed ? "admin" : declared;
+
+  // A rule is stored with its record; without one a connector that ships with
+  // the image follows its declaration, as on the pages.
+  const decide =
+    access && (access.policy || !ships)
+      ? (actor: ActorContext) =>
+          decideRecordedConnectorAccess(packageName, { ...access, accessDeclaration: declaration }, actor, "use")
+      : (actor: ActorContext) => decideShippedConnectorAccess(declaration, declared, actor, "use");
+
   return {
-    openTo: [visibility],
-    fixedToAdministrators,
-    openedBy: "platform_admin",
-    decide: (actor) => decideShippedConnectorAccess(declaration, visibility, actor, "use"),
+    openTo: closed ? ["admin"] : (access?.policy?.runDataVisibility ?? [declared]),
+    fixedToAdministrators: fixed !== undefined,
+    openedBy: access?.owner.organizationId ? "organization_admin" : "platform_admin",
+    admits: (actor) => (!closed || isOrgAdmin(actor)) && decide(actor).allowed,
   };
 }
 
@@ -194,7 +197,7 @@ export const mayUseConnector: HostConnectorAccessService["mayUseConnector"] = as
   if (subject.kind === "person") {
     const actor = await readPerson(subject.userId, orgId);
     if (!actor) return { allowed: false, reason: "not_a_member", accessGivenBy: "organization_admin" };
-    return rule.decide(actor).allowed ? { allowed: true } : refusal;
+    return rule.admits(actor) ? { allowed: true } : refusal;
   }
 
   const opening = tokensOpeningArea(subject, orgId);
