@@ -88,6 +88,9 @@ export type ContextSlotMeta = {
    *  text, and its `description` says why (cinatra#7126). Carried here because
    *  every context subflow, an authored one included, passes `slotMeta` on. */
   unusableItems?: ContextCandidate[];
+  /** The items the step offers that are not picked to begin with: with them the
+   *  pick would be too long (cinatra#7126). */
+  moreItems?: ContextCandidate[];
 };
 
 export class ContextRouteError extends Error {

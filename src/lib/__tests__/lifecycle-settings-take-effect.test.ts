@@ -813,7 +813,6 @@ async function selectionFindings(
       __clearContextAllocationGateCache();
       const resolved = await contextResolvePost(post({ parentRunId: RUN_ID, parentPackageName: name, slotId: slot.slotId, projectId: PROJECT }));
       const shown = (await resolved.json()) as {
-        candidates?: Ref[];
         plannedRefs?: Ref[];
         allocationToken?: string;
         error?: string;
@@ -824,8 +823,10 @@ async function selectionFindings(
         continue;
       }
       const planned = shown.plannedRefs;
-      if (planned.length === 0 && (shown.candidates?.length ?? 0) > 0) {
-        findings.push(`${name}: slot ${slot.slotId} (${kind}): the screen offers the person nothing to choose though ${shown.candidates!.length} artifact(s) of its kind are in reach`);
+      // Counted in the world, not in the answer: the answer holds only what the slot was allocated.
+      const reachable = contextState.world.filter((a) => inReach(slot).includes(a.extension)).length;
+      if (planned.length === 0 && reachable > 0) {
+        findings.push(`${name}: slot ${slot.slotId} (${kind}): the screen offers the person nothing to choose though ${reachable} artifact(s) of its kind are in reach`);
         continue;
       }
       const min = typeof slot.minItems === "number" ? slot.minItems : 0;

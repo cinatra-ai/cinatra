@@ -145,8 +145,8 @@ export async function POST(req: Request): Promise<Response> {
         }`,
       );
     }
-    const allocatedRefs =
-      allocationForSlot(gate.allocation, parsed.data.slotId)?.refs ?? [];
+    const allocated = allocationForSlot(gate.allocation, parsed.data.slotId);
+    const allocatedRefs = allocated?.refs ?? [];
     const declaredSlotMeta = buildSlotMeta(slot);
     // cinatra#3080 — a slot the producing run ALREADY ANSWERED is not a
     // question for the repair that follows it, where that answer can be read
@@ -184,14 +184,20 @@ export async function POST(req: Request): Promise<Response> {
     }
     const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited);
     // cinatra#7126 — a person is shown each item by its name, and an item that
-    // cannot be handed over as text with the reason; it is offered nowhere.
+    // cannot be handed over as text with the reason; it is offered nowhere. What
+    // a person may pick is what finalize accepts, the allocation. It is picked to
+    // begin with as far as it fits together (`firstPick`); the rest is offered
+    // unpicked.
     const asks = selectionMode === "interactive";
     const named = (refs: ContextCandidate[]) => (asks ? withContextItemNames(ctx!.actor, refs) : refs);
     const left = asks ? (gate.unusable.get(parsed.data.slotId) ?? []) : [];
-    const leftKeys = new Set(left.map((item) => refTripleKey(item.ref)));
+    const offered = asks ? named(allocatedRefs) : candidates;
+    const pickedKeys = new Set((allocated?.firstPick ?? allocatedRefs).map(refTripleKey));
+    const more = asks ? offered.filter((c) => !pickedKeys.has(refTripleKey(c))) : [];
     const slotMeta = {
       ...declaredSlotMeta,
       selectionMode,
+      ...(more.length > 0 ? { moreItems: more } : {}),
       ...(left.length > 0
         ? {
             unusableItems: named(left.map((item) => item.ref)).map((ref, i) => ({
@@ -201,15 +207,18 @@ export async function POST(req: Request): Promise<Response> {
           }
         : {}),
     };
-    const offered = named(candidates.filter((c) => !leftKeys.has(refTripleKey(c))));
     const selectedRefs = inherited
       ? inherited.refs
       : computeRouteSelectedRefs(offered, slot);
-    // The no-person branch submits `plannedRefs`, so an inherited answer is
-    // handed to it AS the planned set: finalize then checks the submission is
-    // exactly that answer. The token is unchanged — the allocation is the
-    // world's, never the repair's.
-    const plannedRefs = inherited ? inherited.refs : named(allocatedRefs);
+    // The shipped workflow draws `plannedRefs` as picked, and its no-person
+    // branch submits them. So an inherited answer is handed over AS the planned
+    // set: finalize then checks the submission is exactly that answer. The token
+    // is unchanged — the allocation is the world's, never the repair's.
+    const plannedRefs = inherited
+      ? inherited.refs
+      : asks
+        ? offered.filter((c) => pickedKeys.has(refTripleKey(c)))
+        : allocatedRefs;
     // #1197: debug-level lifecycle trace + per-kind ok counter.
     recordContextRouteSuccess({
       kind: "resolve",
@@ -232,12 +241,12 @@ export async function POST(req: Request): Promise<Response> {
       selectionMode: slotMeta.selectionMode,
       resolutionMode: slotMeta.resolutionMode,
       // cinatra#2815 S3 part 3. `allocationToken` is what finalize compares,
-      // and `plannedRefs` is what this slot was allocated by the one
-      // manifest-wide plan. The shipped workflow carries BOTH: the token on
-      // each finalize, and the planned set to the renderer and the autonomous
-      // submission, because the pool above is wider than the allocation and a
-      // choice taken from it is a choice finalize refuses. Both are ALWAYS
-      // present: a manifest that could not be planned is refused above
+      // and `plannedRefs` is what this slot takes of the one manifest-wide
+      // plan. The shipped workflow carries BOTH: the token on each finalize,
+      // and the planned set to the renderer and the autonomous submission,
+      // because the resolver's pool is not the allocation and a choice taken
+      // from outside the allocation is a choice finalize refuses. Both are
+      // ALWAYS present: a manifest that could not be planned is refused above
       // (cinatra#4146), never answered with a missing or a guessed value.
       allocationToken: gate.token,
       plannedRefs,

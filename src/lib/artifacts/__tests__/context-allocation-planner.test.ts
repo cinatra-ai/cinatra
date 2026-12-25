@@ -110,10 +110,12 @@ describe("manifest-wide context allocation planner", () => {
         // The first of this chain it can take is held by an earlier slot, so nothing stands in for it.
         { slot: slot({ slotId: "three", resolutionMode: "override" }), candidates: chain },
       ],
-      ({ slotId }) => (r) => {
-        asked.push(`${slotId}:${r.artifactId}`);
-        return r.artifactId !== "a";
-      },
+      ({ slotId }) => ({
+        takes: (r) => {
+          asked.push(`${slotId}:${r.artifactId}`);
+          return r.artifactId !== "a";
+        },
+      }),
     );
     expect(plan.slots.map((s) => s.refs.map((r) => r.artifactId)), "the next ref stands in the place of one the slot cannot take").toEqual([
       ["b"],
@@ -122,6 +124,70 @@ describe("manifest-wide context allocation planner", () => {
     ]);
     // Asked only as a slot would take it: the free refs first, then a held one as far as minItems demands.
     expect(asked).toEqual(["one:a", "one:b", "two:a", "two:c", "two:b", "three:a"]);
+  });
+
+  describe("a limit on the refs together", () => {
+    /** Each ref's size by its id; a pick holds ten at most. */
+    const measured = (sizes: Record<string, number>) => () => ({
+      takes: () => true,
+      pick: { sizeOf: (r: PlannerCandidate) => sizes[r.artifactId]!, maxTotalSize: 10 },
+    });
+    const orgRefs = (ids: string) => [...ids].map((id) => ref(id, "organization"));
+    const read = (plan: ReturnType<typeof planContextAllocation>) =>
+      plan.slots.map((s) => [s.refs.map((r) => r.artifactId).join(""), s.firstPick?.map((r) => r.artifactId).join("")]);
+
+    // red-first-expect: the list keeps every ref and the first pick fits
+    it("takes no ref out of the list: the first pick is what fits, in the list's order", () => {
+      const inputs = [{ slot: slot({ slotId: "one" }), candidates: orgRefs("abcd") }];
+      const plan = planContextAllocation(inputs, measured({ a: 6, b: 6, c: 3, d: 1 }));
+      expect(read(plan), "the list keeps every ref and the first pick fits").toEqual([["abcd", "acd"]]);
+      // The pick is no part of the token: a person may pick any of the list.
+      expect(computeContextAllocationToken(plan)).toBe(computeContextAllocationToken(planContextAllocation(inputs)));
+    });
+
+    // red-first-expect: the pick holds minItems refs that fit
+    it("holds minItems refs: the smallest first, then the list's own order while it fits", () => {
+      const sizes = { a: 4, b: 4, c: 4, d: 1, e: 1 };
+      const plan = planContextAllocation(
+        [{ slot: slot({ slotId: "one", minItems: 4 }), candidates: orgRefs("abcde") }],
+        measured(sizes),
+      );
+      expect(read(plan), "the pick holds minItems refs that fit").toEqual([["abcde", "abde"]]);
+    });
+
+    // red-first-expect: smaller refs beyond maxItems take places in the list
+    it("lets smaller refs take places in the list where the first maxItems have no minItems that fit", () => {
+      const plan = planContextAllocation(
+        [{ slot: slot({ slotId: "one", minItems: 3, maxItems: 3 }), candidates: orgRefs("abcde") }],
+        measured({ a: 6, b: 6, c: 6, d: 1, e: 1 }),
+      );
+      expect(read(plan), "smaller refs beyond maxItems take places in the list").toEqual([["ade", "ade"]]);
+    });
+
+    // red-first-expect: an earlier slot's ref is taken as far as minItems demands
+    it("takes an earlier slot's ref only as far as minItems demands, one that fits", () => {
+      const sizes = { a: 1, b: 1, c: 6, d: 6 };
+      const plan = planContextAllocation(
+        [
+          { slot: slot({ slotId: "one" }), candidates: orgRefs("ab") },
+          { slot: slot({ slotId: "two", minItems: 2 }), candidates: orgRefs("abcd") },
+        ],
+        measured(sizes),
+      );
+      expect(read(plan), "an earlier slot's ref is taken as far as minItems demands").toEqual([
+        ["ab", "ab"],
+        ["acd", "ac"],
+      ]);
+    });
+
+    // red-first-expect: the smallest are picked where nothing fits
+    it("picks minItems refs even where none fit together, so the refusal names the size", () => {
+      const plan = planContextAllocation(
+        [{ slot: slot({ slotId: "one", minItems: 2 }), candidates: orgRefs("abc") }],
+        measured({ a: 9, b: 8, c: 7 }),
+      );
+      expect(read(plan), "the smallest are picked where nothing fits").toEqual([["abc", "bc"]]);
+    });
   });
 
   it("the token is a versioned, content-addressed pure function of the allocation", () => {

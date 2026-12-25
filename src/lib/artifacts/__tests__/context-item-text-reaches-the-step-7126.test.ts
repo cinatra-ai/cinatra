@@ -5,7 +5,9 @@
  * tool, so the answer of /api/context-finalize carries each item's text beside
  * its ids. An item that cannot be handed over whole is named on the context
  * step's screen, where the person picks another one or goes on without; it stops
- * only a run in which nobody is asked.
+ * only a run in which nobody is asked. The limit on the texts together holds for
+ * the pick, not for an item: each item stays offered, the first offer fits, and
+ * a pick that is too long is refused.
  *
  * Both real routes, the real allocation gate, planner and text reader run here.
  * Doubled: the resolver, the installed manifest, the write of the selection, the
@@ -18,8 +20,9 @@ import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slot
 vi.mock("server-only", () => ({}));
 
 const KB = 1024;
-type Item = { id: string; title?: string; mime?: string; body?: string; unreadable?: boolean; slots?: string[] };
-/** `slot` is the one the test draws and submits; `earlier` are declared before it. An item without `slots` is in reach of each. */
+type Item = { id: string; title?: string; mime?: string; body?: string; recorded?: number; unreadable?: boolean; slots?: string[] };
+/** `slot` is the one the test draws and submits; `earlier` are declared before it. An item without `slots` is in reach of
+ *  each. `recorded` is the size the revision records, where the file on disk no longer has it. */
 const state: { items: Item[]; slot: AgentContextSlot; earlier: AgentContextSlot[]; served: Array<Record<string, unknown>> } = {
   items: [],
   slot: undefined as never,
@@ -32,15 +35,19 @@ const itemOf = (id: string) => state.items.find((i) => i.id === id);
 vi.mock("@/lib/artifacts/context-route-io", () => ({
   readInstalledOasForPackage: async () => ({}),
   loadTrustedSlot: async () => state.slot,
-  resolveCandidates: async ({ slot }: { slot: AgentContextSlot }) =>
-    state.items.filter((i) => i.slots?.includes(slot.slotId) ?? true).map((i) => ({
-      artifactId: i.id,
-      representationRevisionId: `${i.id}-picked-revision`,
-      semanticAssertionId: `${i.id}-sem`,
-      extension: "@example/made-up-voice-artifact",
-      sourceScope: "organization",
-      ownerId: "org-1",
-    })),
+  // Cut to the slot's maxItems unless asked not to, as the resolver does.
+  resolveCandidates: async ({ slot, applyMaxItems }: { slot: AgentContextSlot; applyMaxItems?: boolean }) =>
+    state.items
+      .filter((i) => i.slots?.includes(slot.slotId) ?? true)
+      .slice(0, applyMaxItems === false ? undefined : slot.maxItems)
+      .map((i) => ({
+        artifactId: i.id,
+        representationRevisionId: `${i.id}-picked-revision`,
+        semanticAssertionId: `${i.id}-sem`,
+        extension: "@example/made-up-voice-artifact",
+        sourceScope: "organization",
+        ownerId: "org-1",
+      })),
   deriveContextRouteContext: async () => ({
     actor: { principalType: "HumanUser", principalId: "user-1", organizationId: "org-1" },
     run: { id: "run-1", orgId: "org-1", runBy: "user-1", sourceType: null, inputParams: {} },
@@ -73,7 +80,12 @@ vi.mock("@/lib/artifacts/artifact-read", () => ({
     state.served.push(input);
     const item = itemOf(input.artifactId);
     return item && input.representationRevisionId === `${item.id}-picked-revision`
-      ? { storageKey: item.id, mime: item.mime ?? "text/markdown", sizeBytes: 1, originKind: "upload" }
+      ? {
+          storageKey: item.id,
+          mime: item.mime ?? "text/markdown",
+          sizeBytes: item.recorded ?? Buffer.byteLength(item.body ?? ""),
+          originKind: "upload",
+        }
       : null;
   },
 }));
@@ -91,12 +103,13 @@ vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({
 const { POST: RESOLVE } = await import("@/app/api/context-resolve/route");
 const { POST: FINALIZE } = await import("@/app/api/context-finalize/route");
 const { __clearContextAllocationGateCache } = await import("@/lib/artifacts/context-allocation-gate");
+const { readArtifactRepresentationText } = await import("@/lib/artifacts/artifact-representation-text");
 
 type Row = { artifactId: string; displayName?: string; description?: string; text?: string };
 type Shown = {
   candidates: Row[];
   plannedRefs: Row[];
-  slotMeta: { unusableItems?: Row[] };
+  slotMeta: { unusableItems?: Row[]; moreItems?: Row[] };
   selectionMode: string;
   allocationToken: string;
 };
@@ -121,6 +134,9 @@ async function submit(shown: Shown, picks: Row[] = shown.plannedRefs) {
   );
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
+const ids = (rows: Row[] | undefined) => (rows ?? []).map((r) => r.artifactId);
+/** Items by id, each `kb` kilobytes long. */
+const sized = (...sizes: Array<[string, number]>): Item[] => sizes.map(([id, kb]) => ({ id, title: id, body: id.repeat(kb * KB) }));
 const reasons = (shown: Shown) => (shown.slotMeta.unusableItems ?? []).map((i) => [i.displayName, i.description]);
 
 beforeEach(() => {
@@ -200,6 +216,7 @@ describe("an item that cannot be handed over is named where a person is asked", 
       { id: "d", title: "Handbook", body: "x".repeat(256 * KB + 1) },
       { id: "e", title: "Lost", unreadable: true },
       { id: "f", title: "Our voice", body: "Say it plainly." },
+      { id: "g", title: "Cut", body: "x".repeat(50 * KB), recorded: 100 * KB },
     ];
     const shown = await show();
     expect(reasons(shown), "each item is named with its reason").toEqual([
@@ -208,6 +225,7 @@ describe("an item that cannot be handed over is named where a person is asked", 
       ["Archive", "Cannot be used here: this is a file, not text."],
       ["Handbook", "Cannot be used here: it is too long."],
       ["Lost", "Cannot be used here: it could not be read."],
+      ["Cut", "Cannot be used here: its stored file is damaged."],
     ]);
     expect(shown.plannedRefs.map((r) => r.artifactId)).toEqual(["f"]);
     expect(shown.candidates.map((r) => r.artifactId)).toEqual(["f"]);
@@ -222,41 +240,26 @@ describe("an item that cannot be handed over is named where a person is asked", 
     state.items[0]!.mime = "application/pdf";
     const shown = await show();
     expect(shown.plannedRefs.map((r) => r.artifactId), "the next item takes the free place").toEqual(["b"]);
+    // The resolver's own list is cut to the one item that cannot be used; a person picks from the slot's.
+    expect(ids(shown.candidates)).toEqual(["b"]);
     expect(reasons(shown)).toEqual([["Our voice", "Cannot be used here: this is a PDF, not text."]]);
   });
 
-  // red-first-expect: only items that fit together are offered
-  it("items that are too long together: the ones that still fit are offered, and all of them can be submitted", async () => {
-    state.items = ["a", "b", "c", "d", "e", "f"].map((id) => ({ id, title: id, body: id.repeat(id === "f" ? 24 * KB : 250 * KB) }));
-    const shown = await show();
-    expect(shown.plannedRefs.map((r) => r.artifactId), "only items that fit together are offered").toEqual(["a", "b", "c", "d", "f"]);
-    expect(reasons(shown)).toEqual([["e", "Cannot be used here: it is too long together with the other items."]]);
-    expect((await submit(shown)).status).toBe(200);
-  });
-
-  /** A slot of one item declared before the one drawn, whose first candidate cannot be handed over. */
-  function earlierSlotReplacesItsFirstItemWith(replacement: string): void {
+  // red-first-expect: the first offer is picked from the slot's items after an earlier slot's take
+  it("an earlier slot takes an item away: the first offer is measured on what is left", async () => {
+    // The earlier slot takes b in place of its PDF, so c to f are left, which fit together.
     state.earlier = [{ ...state.slot, slotId: "first", resolutionMode: "override", maxItems: 1 }];
-    const long = (id: string): Item => ({ id, title: id, body: id.repeat(250 * KB), slots: id === replacement ? ["first", "voice"] : ["voice"] });
+    const long = (id: string): Item => ({ id, title: id, body: id.repeat(250 * KB), slots: id === "b" ? ["first", "voice"] : ["voice"] });
     state.items = [{ id: "a", title: "a", mime: "application/pdf", slots: ["first"] }, ...["b", "c", "d", "e", "f"].map(long)];
-  }
-
-  // red-first-expect: no item is left out while there is room
-  it("an earlier slot takes an item away: the one left out for the limit is looked at again", async () => {
-    // b to e fill the slot and f is too long with them, until the earlier slot takes b in place of its PDF.
-    earlierSlotReplacesItsFirstItemWith("b");
     const shown = await show();
-    expect(shown.plannedRefs.map((r) => r.artifactId), "no item is left out while there is room").toEqual(["c", "d", "e", "f"]);
+    expect(ids(shown.plannedRefs), "the first offer is picked from the slot's items after an earlier slot's take").toEqual([
+      "c",
+      "d",
+      "e",
+      "f",
+    ]);
     expect(reasons(shown)).toEqual([]);
     expect((await submit(shown)).status).toBe(200);
-  });
-
-  // red-first-expect: no reason is kept from a plan that was given up
-  it("an earlier slot takes the item left out for the limit: it is no longer named", async () => {
-    earlierSlotReplacesItsFirstItemWith("f");
-    const shown = await show();
-    // One assertion for both: the marker text has to stand in the first failure, whichever half is wrong.
-    expect([shown.plannedRefs.map((r) => r.artifactId), reasons(shown)], "no reason is kept from a plan that was given up").toEqual([["b", "c", "d", "e"], []]);
   });
 
   // red-first-expect: an item that cannot be used is not offered
@@ -271,6 +274,83 @@ describe("an item that cannot be handed over is named where a person is asked", 
   });
 });
 
+describe("the limit on the texts together holds for the pick, not for an item", () => {
+  const TOO_LONG_TOGETHER = {
+    error: "context_selection_too_long",
+    message:
+      'The run stopped at the context step "voice". The items are too long together: one step takes at most 1 MB of text. Fewer or shorter items fit.',
+  };
+
+  // red-first-expect: the first offer fits together
+  it("each item stays offered, and the first offer is what fits together", async () => {
+    state.items = sized(["a", 250], ["b", 250], ["c", 250], ["d", 250], ["e", 250], ["f", 24]);
+    const shown = await show();
+    expect(ids(shown.plannedRefs), "the first offer fits together").toEqual(["a", "b", "c", "d", "f"]);
+    expect(ids(shown.slotMeta.moreItems)).toEqual(["e"]);
+    expect(ids(shown.candidates)).toEqual(["a", "b", "c", "d", "e", "f"]);
+    expect(reasons(shown)).toEqual([]);
+    expect((await submit(shown)).status).toBe(200);
+    // e is picked in place of another one.
+    expect((await submit(shown, shown.candidates.filter((c) => c.artifactId !== "a"))).status).toBe(200);
+  });
+
+  // red-first-expect: a pick that is too long is refused
+  it("a person's pick that is too long together is refused with a sentence, and nothing is written", async () => {
+    state.items = sized(["a", 250], ["b", 250], ["c", 250], ["d", 250], ["e", 250]);
+    const shown = await show();
+    const { status, body } = await submit(shown, shown.candidates);
+    expect(body, "a pick that is too long is refused").toEqual(TOO_LONG_TOGETHER);
+    expect(status).toBe(422);
+    expect(written).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: five that fit together are offered
+  it.each([
+    ["without a maxItems", undefined, ["a", "b", "c", "d", "e", "f"]],
+    ["with a maxItems of five", 5, ["a", "b", "c", "e", "f"]],
+  ])("at least five of four long and two short items, %s: the first offer holds five that fit", async (_name, maxItems, offered) => {
+    state.slot = { ...state.slot, minItems: 5, maxItems };
+    state.items = sized(["a", 256], ["b", 256], ["c", 256], ["d", 256], ["e", 1], ["f", 1]);
+    const shown = await show();
+    expect(ids(shown.plannedRefs), "five that fit together are offered").toEqual(["a", "b", "c", "e", "f"]);
+    expect(ids(shown.candidates)).toEqual(offered);
+    expect((await submit(shown)).status).toBe(200);
+  });
+});
+
+describe("a file that is not as long as its revision records", () => {
+  // red-first-expect: a damaged file is refused
+  it.each([
+    ["cut short", 100 * KB, 50 * KB],
+    ["longer", 10, 20],
+    ["cut short beyond the read cap", 400 * KB, 300 * KB],
+  ])("%s: the one reader of a text refuses it", async (_name, recorded, held) => {
+    state.items = [{ id: "a", body: "x".repeat(held), recorded }];
+    const outcome = await readArtifactRepresentationText({
+      orgId: "org-1",
+      artifactId: "a",
+      representationRevisionId: "a-picked-revision",
+      knownLatestRevisionId: "a-picked-revision",
+    }).then(
+      () => "read",
+      (err: { reason?: string }) => err.reason,
+    );
+    expect(outcome, "a damaged file is refused").toBe("damaged");
+  });
+
+  // red-first-pin: an empty file that is recorded as empty is read
+  it("an empty file that is recorded as empty is read", async () => {
+    state.items = [{ id: "a", body: "" }];
+    const read = await readArtifactRepresentationText({
+      orgId: "org-1",
+      artifactId: "a",
+      representationRevisionId: "a-picked-revision",
+      knownLatestRevisionId: "a-picked-revision",
+    });
+    expect([read.text, read.truncated]).toEqual(["", false]);
+  });
+});
+
 describe("where nobody is asked the run stops at such an item", () => {
   const LONG = { body: "x".repeat(256 * KB + 1) };
   // red-first-expect: the run is stopped with the item's name
@@ -278,6 +358,7 @@ describe("where nobody is asked the run stops at such an item", () => {
     ["not text", { mime: "application/pdf" }, "this is a PDF, not text."],
     ["too long", LONG, "it is too long."],
     ["unreadable", { unreadable: true }, "it could not be read."],
+    ["damaged", { recorded: 100 * KB }, "its stored file is damaged."],
   ])("%s: refused with the item's name and the reason, and nothing is written", async (_name, over, reason) => {
     state.slot = { ...state.slot, selectionMode: "autonomous" };
     Object.assign(state.items[1]!, over);
@@ -292,12 +373,12 @@ describe("where nobody is asked the run stops at such an item", () => {
     expect(written).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: the run is stopped at the item over the limit
+  // red-first-expect: the run is stopped at items too long together
   it("too long together: refused, and nothing is written", async () => {
     state.slot = { ...state.slot, selectionMode: "autonomous" };
-    state.items = ["a", "b", "c", "d", "e"].map((id) => ({ id, title: id, body: id.repeat(250 * KB) }));
+    state.items = sized(["a", 250], ["b", 250], ["c", 250], ["d", 250], ["e", 250]);
     const { body } = await submit(await show());
-    expect(body, "the run is stopped at the item over the limit").toMatchObject({ error: "context_item_not_usable", message: expect.stringContaining('"e"') });
+    expect(body, "the run is stopped at items too long together").toMatchObject({ error: "context_selection_too_long" });
     expect(written).not.toHaveBeenCalled();
   });
 });

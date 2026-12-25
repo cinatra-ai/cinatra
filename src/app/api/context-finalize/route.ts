@@ -32,7 +32,7 @@ import {
 } from "@/lib/artifacts/context-selection-finalize";
 import { contextItemName } from "@/lib/artifacts/context-item-names";
 import {
-  CONTEXT_ITEM_TOO_LONG_TOGETHER,
+  CONTEXT_SELECTION_TOO_LONG,
   CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES,
   CONTEXT_TEXT_IS_MATERIAL,
   readContextItemText,
@@ -274,24 +274,27 @@ export async function POST(req: Request): Promise<Response> {
     // BEFORE anything is written: an item that cannot be handed over whole stops
     // the run here, with its name and the reason. A slot that asked a person
     // never offered such an item, so this is the answer of a run in which nobody
-    // was asked.
+    // was asked. Items that are too long TOGETHER stop the run here too, whoever
+    // picked them: the limit holds for the pick.
     const withText: Array<(typeof trusted)[number] & { text: string }> = [];
     let textBytes = 0;
     for (const ref of trusted) {
       const item = await readContextItemText({ orgId: ctx.run.orgId!, ref });
-      const reason = !item.ok
-        ? item.reason
-        : textBytes + item.bytes > CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES
-          ? CONTEXT_ITEM_TOO_LONG_TOGETHER
-          : null;
-      if (!item.ok || reason !== null) {
+      if (!item.ok) {
         throw new ContextRouteError(
           422,
           "context_item_not_usable",
-          `The run stopped at the context item "${contextItemName(ctx.actor, ref)}". ${reason}`,
+          `The run stopped at the context item "${contextItemName(ctx.actor, ref)}". ${item.reason}`,
         );
       }
       textBytes += item.bytes;
+      if (textBytes > CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES) {
+        throw new ContextRouteError(
+          422,
+          "context_selection_too_long",
+          `The run stopped at the context step "${body.slotId}". ${CONTEXT_SELECTION_TOO_LONG}`,
+        );
+      }
       withText.push({ ...ref, text: item.text });
     }
 

@@ -39,7 +39,15 @@ import { compareContextRefs, type ContextCandidate } from "./context-route-suppo
 //
 // A caller may say which refs a slot CAN TAKE (cinatra#7126). One the slot
 // cannot take is not in its list and claims nothing, and the next of the chain
-// or of the list stands in its place, under the same four rules.
+// or of the list stands in its place, under the same four rules. That is a
+// property of the ref ALONE.
+//
+// A limit on the refs TOGETHER is a property of the pick, so it takes no ref
+// out of the list. A caller that measures a slot's refs is also answered the
+// FIRST PICK: what a person is offered as picked from the slot's list. It fits
+// the limit, and it holds `minItems` refs wherever that many fit together.
+// Where the refs the list would hold under the four rules have no `minItems`
+// that fit, smaller refs of the slot take places in the list.
 //
 // The whole allocation is then content-addressed into a
 // `ContextAllocationTokenV1`: resolve returns it, the renderer carries it, and
@@ -85,6 +93,10 @@ export type PlannerSlotInput = {
 export type ContextSlotAllocation = {
   slotId: string;
   refs: PlannerCandidate[];
+  /** For a slot whose refs the caller measures: the refs of `refs`, in its
+   *  order, a person is first offered as picked (cinatra#7126). It is no part
+   *  of the token: a person may pick any of `refs`. */
+  firstPick?: PlannerCandidate[];
 };
 
 /** ONE allocation for the whole manifest. */
@@ -137,13 +149,22 @@ export function computeContextManifestDigest(
 }
 
 /**
- * Whether a slot can take a ref, asked for one slot at a time in the declared
- * order. It is asked only at the moment the slot would take the ref, after
- * everything it took before, and `true` means the ref is taken.
+ * What a caller knows about the refs of one slot (cinatra#7126).
+ *
+ * `takes` answers for a ref alone whether the slot can take it; it is asked once
+ * a ref, and only about a ref the slot would hold or has to look at. `pick`
+ * measures the refs of a slot a person picks from, where the pick as a whole has
+ * a limit.
  */
-export type ContextSlotAdmission = (slot: AgentContextSlot) => (ref: PlannerCandidate) => boolean;
+export type ContextSlotReading = (slot: AgentContextSlot) => {
+  takes: (ref: PlannerCandidate) => boolean;
+  pick?: {
+    sizeOf: (ref: PlannerCandidate) => number;
+    maxTotalSize: number;
+  };
+};
 
-const takesEveryRef: ContextSlotAdmission = () => () => true;
+const takesEveryRef: ContextSlotReading = () => ({ takes: () => true });
 
 /**
  * ONE deterministic allocation for the whole manifest.
@@ -155,7 +176,7 @@ const takesEveryRef: ContextSlotAdmission = () => () => true;
  */
 export function planContextAllocation(
   inputs: ReadonlyArray<PlannerSlotInput>,
-  admission: ContextSlotAdmission = takesEveryRef,
+  reading: ContextSlotReading = takesEveryRef,
 ): ContextAllocation {
   const manifestDigest = computeContextManifestDigest(inputs.map((i) => i.slot));
   const claimed = new Set<string>();
@@ -179,16 +200,23 @@ export function planContextAllocation(
         }),
       ...candidates.filter((c) => !isAssigned(c)).sort(compareContextRefs),
     ];
-    // (2) to (4), each ref asked of `admission` as the slot would take it.
-    const admits = admission(slot);
+    // (2) to (4), each ref asked whether the slot can take it as it would.
+    const { takes, pick } = reading(slot);
+    const answers = new Map<PlannerCandidate, boolean>();
+    const usable = (c: PlannerCandidate): boolean => {
+      const answer = answers.get(c) ?? takes(c);
+      answers.set(c, answer);
+      return answer;
+    };
     const isClaimed = (c: PlannerCandidate): boolean => claimed.has(tripleKey(c));
     const minItems = typeof slot.minItems === "number" ? slot.minItems : 0;
     const maxItems = typeof slot.maxItems === "number" ? slot.maxItems : Number.POSITIVE_INFINITY;
-    const kept: PlannerCandidate[] = [];
+    const cap = slot.resolutionMode === "override" ? Math.min(1, maxItems) : maxItems;
+    let kept: PlannerCandidate[] = [];
     const takeUpTo = (from: PlannerCandidate[], limit: number): void => {
       for (const c of from) {
         if (kept.length >= limit) return;
-        if (admits(c)) kept.push(c);
+        if (usable(c)) kept.push(c);
       }
     };
 
@@ -196,18 +224,59 @@ export function planContextAllocation(
       // (2) the FIRST of that merged chain the slot can take. (3) One an earlier
       // slot holds ends the chain, unless minItems demands it.
       const held = minItems > 0 ? -1 : merged.findIndex(isClaimed);
-      takeUpTo(held < 0 ? merged : merged.slice(0, held), Math.min(1, maxItems));
+      takeUpTo(held < 0 ? merged : merged.slice(0, held), cap);
     } else {
       // (3) cross-slot dedupe, then re-admit only as far as minItems demands.
       // (4) maxItems AFTER the merge — the tail goes, so ambient goes first.
-      takeUpTo(merged.filter((c) => !isClaimed(c)), maxItems);
-      takeUpTo(merged.filter(isClaimed), Math.min(minItems, maxItems));
-      // Re-admitted refs must keep the merged order, not land at the tail.
-      kept.sort((a, b) => merged.indexOf(a) - merged.indexOf(b));
+      takeUpTo(merged.filter((c) => !isClaimed(c)), cap);
+      takeUpTo(merged.filter(isClaimed), Math.min(minItems, cap));
     }
 
+    let firstPick: PlannerCandidate[] | undefined;
+    if (pick) {
+      const need = Math.min(minItems, cap);
+      const together = (refs: PlannerCandidate[]) => refs.reduce((sum, c) => sum + pick.sizeOf(c), 0);
+      const bySize = (refs: PlannerCandidate[]) => [...refs].sort((a, b) => pick.sizeOf(a) - pick.sizeOf(b));
+      let picked = new Set(bySize(kept).slice(0, need));
+      // What the slot keeps and the pick is filled from.
+      let own = kept;
+      if (together([...picked]) > pick.maxTotalSize) {
+        // What the slot keeps has no `need` that fit together, so every ref it
+        // can take is looked at; one an earlier slot holds, only as many as it
+        // takes (minItems beats the dedupe).
+        const all = merged.filter(usable);
+        const free = bySize(all.filter((c) => !isClaimed(c)));
+        const held = bySize(all.filter(isClaimed));
+        // Where no `need` fit at all: the smallest, and the pick says so by its size.
+        let fitting = bySize(all).slice(0, need);
+        for (let n = 0; n <= need; n += 1) {
+          const refs = [...free.slice(0, need - n), ...held.slice(0, n)];
+          if (refs.length === need && together(refs) <= pick.maxTotalSize) {
+            fitting = refs;
+            break;
+          }
+        }
+        picked = new Set(fitting);
+        own = kept.filter((c) => !isClaimed(c));
+      }
+      // The smallest until `need` is reached, above; then what the slot keeps, in
+      // its own order, while it fits.
+      let size = together([...picked]);
+      for (const c of own) {
+        if (picked.size >= cap) break;
+        if (picked.has(c) || size + pick.sizeOf(c) > pick.maxTotalSize) continue;
+        picked.add(c);
+        size += pick.sizeOf(c);
+      }
+      const rest = own.filter((c) => !picked.has(c));
+      kept = [...picked, ...rest.slice(0, cap - picked.size)];
+      firstPick = [...picked].sort((a, b) => merged.indexOf(a) - merged.indexOf(b));
+    }
+    // Re-admitted refs must keep the merged order, not land at the tail.
+    kept.sort((a, b) => merged.indexOf(a) - merged.indexOf(b));
+
     for (const c of kept) claimed.add(tripleKey(c));
-    slots.push({ slotId: slot.slotId, refs: kept });
+    slots.push({ slotId: slot.slotId, refs: kept, ...(firstPick ? { firstPick } : {}) });
   }
 
   return {

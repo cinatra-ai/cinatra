@@ -139,6 +139,16 @@ export async function readArtifactRepresentationText(input: {
   const chunks: Buffer[] = [];
   for await (const chunk of handle.stream) chunks.push(Buffer.from(chunk));
   const buf = Buffer.concat(chunks);
+  // The revision records how long its file is. A file of another length is
+  // damaged: what it holds is not the revision's text, cut or whole
+  // (cinatra#7126).
+  if (handle.totalSize !== resolved.sizeBytes || buf.length !== Math.min(resolved.sizeBytes, cap)) {
+    throw new ArtifactContentRefusal(
+      "damaged",
+      `artifact_content_read: the stored file of representation ${revisionId} of ${request.artifactId} ` +
+        `does not have the size its revision records`,
+    );
+  }
   return {
     artifactId: request.artifactId,
     representationRevisionId: revisionId,

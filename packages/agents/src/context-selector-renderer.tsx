@@ -91,6 +91,9 @@ export type ContextSelectorValue = {
     /** Items the run cannot use, each with the reason in `description`: shown
      *  in the list as rows that cannot be picked (cinatra#7126). */
     unusableItems?: ContextSelectorCandidate[];
+    /** Items that are offered and not picked to begin with: shown in the list
+     *  as any other row (cinatra#7126). */
+    moreItems?: ContextSelectorCandidate[];
   };
 };
 
@@ -144,6 +147,13 @@ function scopeBadgeVariant(
   return "outline";
 }
 
+// Use the replay-safe composite identity (artifactId +
+// representationRevisionId + semanticAssertionId) for selection equality.
+// Keying on artifactId alone would collapse multiple eligible assertions
+// on the same artifact (different extensions) into one row.
+const refKey = (r: ContextSelectorCandidate): string =>
+  `${r.artifactId}|${r.representationRevisionId}|${r.semanticAssertionId}`;
+
 /** Group candidates by source scope, ordered narrow→broad. */
 export function groupCandidatesByScope(
   candidates: ContextSelectorCandidate[],
@@ -177,10 +187,13 @@ export function ContextSelectorRenderer({
 }: FieldRendererProps) {
   const v = toContextSelectorValue(value);
   const unusableItems = v.slotMeta?.unusableItems;
-  const grouped = useMemo(
-    () => groupCandidatesByScope([...v.candidates, ...(unusableItems ?? [])]),
-    [v.candidates, unusableItems],
-  );
+  const moreItems = v.slotMeta?.moreItems;
+  // One row an item: a flow may hand over an item as a candidate and again
+  // among `moreItems`.
+  const grouped = useMemo(() => {
+    const rows = [...v.candidates, ...(moreItems ?? []), ...(unusableItems ?? [])];
+    return groupCandidatesByScope([...new Map(rows.map((r) => [refKey(r), r])).values()]);
+  }, [v.candidates, moreItems, unusableItems]);
 
   // Human-facing card title: humanize the slotId/fieldName the same way
   // #815 humanizes setup/HITL field labels (schema-field-renderer.tsx,
@@ -203,12 +216,6 @@ export function ContextSelectorRenderer({
   // `selectedKeys` is derived from the same composite-key helper used by
   // toggles, avoiding two sources of truth for selection identity.
 
-  // Use the replay-safe composite identity (artifactId +
-  // representationRevisionId + semanticAssertionId) for selection equality.
-  // Keying on artifactId alone would collapse multiple eligible assertions
-  // on the same artifact (different extensions) into one row.
-  const refKey = (r: ContextSelectorCandidate): string =>
-    `${r.artifactId}|${r.representationRevisionId}|${r.semanticAssertionId}`;
   const selectedKeys = new Set(v.selectedRefs.map(refKey));
   const unusableKeys = new Set((unusableItems ?? []).map(refKey));
   const isAtCap =

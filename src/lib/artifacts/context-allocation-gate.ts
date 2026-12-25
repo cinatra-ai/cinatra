@@ -13,11 +13,7 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 import { readAssignedContextForAgentScope } from "@/lib/agent-assigned-context-store";
 import { WORKSPACE_SCOPE_SENTINEL } from "@/lib/assignment-scope";
 import { readInstalledOasForPackage, resolveCandidates } from "./context-route-io";
-import {
-  CONTEXT_ITEM_TOO_LONG_TOGETHER,
-  CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES,
-  readContextItemText,
-} from "./context-item-text";
+import { CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES, readContextItemText } from "./context-item-text";
 import { refTripleKey } from "./context-route-support";
 import {
   computeContextAllocationToken,
@@ -169,26 +165,26 @@ async function readAssignedArtifactsBySlot(
 }
 
 /**
- * Plan, and leave out of every slot that ASKS A PERSON the items that cannot be
- * handed over as text (cinatra#7126), so the person picks from what the run can
- * use and is told about the rest. The next item takes the free place. A slot
- * that asks nobody keeps such an item: nobody is there to pick another one, so
- * finalize stops the run with the same sentence.
+ * Plan, with what the text of each item says about it (cinatra#7126).
  *
- * WHAT IS LEFT OUT IS DECIDED ANEW IN EVERY PASS over the whole manifest.
- * Whether an item is too long together depends on what its slot holds, and that
- * depends on what the earlier slots took, so no decision is carried from one
- * pass to the next. Only what was read about an item is: its size, or why it
- * cannot be handed over.
+ * In a slot that ASKS A PERSON, an item that cannot be handed over as text for a
+ * reason of its own is left out of the list, so the person picks from what the
+ * run can use and is told about the rest; the next item takes the free place. A
+ * slot that asks nobody keeps such an item: nobody is there to pick another one,
+ * so finalize stops the run with the same sentence.
  *
- * A pass takes an item nobody has read yet as if it fitted. Such a pass is not
- * the answer: its items are read and the manifest is planned again. Each further
+ * The limit on the texts TOGETHER leaves nothing out: it is a property of the
+ * pick. The planner is told each item's size and answers the pick a person is
+ * first offered; finalize refuses a pick that is too long.
+ *
+ * A pass takes an item nobody has read yet as usable. Such a pass is not the
+ * answer: its items are read and the manifest is planned again. Each further
  * pass reads at least one new item, so the passes end, and the answer is the
  * first pass that was decided on readings alone.
  *
  * The texts are read and not kept: finalize reads the ones it hands over.
  */
-async function planWithUsableItems(
+async function planWithItemReadings(
   orgId: string | undefined,
   inputs: PlannerSlotInput[],
 ): Promise<Pick<GateAllocation, "allocation" | "unusable">> {
@@ -199,24 +195,23 @@ async function planWithUsableItems(
     const unread = new Map<string, PlannerCandidate>();
     const unusable = new Map<string, UnusableContextItem[]>();
     const allocation = planContextAllocation(inputs, (slot) => {
-      if (slot.selectionMode !== "interactive") return () => true;
-      let total = 0;
-      return (ref) => {
-        const key = refTripleKey(ref);
-        const item = readings.get(key);
-        if (!item) {
-          unread.set(key, ref);
-          return true;
-        }
-        let reason: string;
-        if (!item.ok) reason = item.reason;
-        else if (total + item.bytes > CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES) reason = CONTEXT_ITEM_TOO_LONG_TOGETHER;
-        else {
-          total += item.bytes;
-          return true;
-        }
-        unusable.set(slot.slotId, [...(unusable.get(slot.slotId) ?? []), { ref, reason }]);
-        return false;
+      if (slot.selectionMode !== "interactive") return { takes: () => true };
+      return {
+        takes: (ref) => {
+          const key = refTripleKey(ref);
+          const item = readings.get(key);
+          if (!item) unread.set(key, ref);
+          if (!item || item.ok) return true;
+          unusable.set(slot.slotId, [...(unusable.get(slot.slotId) ?? []), { ref, reason: item.reason }]);
+          return false;
+        },
+        pick: {
+          sizeOf: (ref) => {
+            const item = readings.get(refTripleKey(ref));
+            return item?.ok ? item.bytes : 0;
+          },
+          maxTotalSize: CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES,
+        },
       };
     });
     if (unread.size === 0) return { allocation, unusable };
@@ -326,7 +321,7 @@ export async function planAllocationForGate(
         ...(assignedOrder ? { assignedOrder } : {}),
       });
     }
-    const { allocation, unusable } = await planWithUsableItems(input.actor.organizationId, planned);
+    const { allocation, unusable } = await planWithItemReadings(input.actor.organizationId, planned);
     return { allocation, token: computeContextAllocationToken(allocation), unusable };
   })();
 

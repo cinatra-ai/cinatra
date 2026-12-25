@@ -236,6 +236,17 @@ def test_context_item_not_usable_stops_the_run_with_its_sentence(monkeypatch):
     assert str(exc.value) == msg
 
 
+def test_context_selection_too_long_stops_the_run_with_its_sentence(monkeypatch):
+    """cinatra#7126: picked items that are too long together stop the run with that sentence."""
+    import pytest as _pytest
+
+    msg = 'The run stopped at the context step "voice". The items are too long together.'
+    resp = _FakeResp(422, {"error": "context_selection_too_long", "message": msg})
+    with _pytest.raises(RuntimeError) as exc:
+        _context_call(monkeypatch, resp)
+    assert str(exc.value) == msg
+
+
 # red-first-pin: another refusal of the context routes keeps WayFlow's own handling
 def test_other_context_refusals_pass_through(monkeypatch):
     """Another 422 of finalize keeps WayFlow's own handling."""

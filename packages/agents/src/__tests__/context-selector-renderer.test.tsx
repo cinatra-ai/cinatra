@@ -671,3 +671,42 @@ describe("an item the run cannot use (cinatra#7126)", () => {
     expect(screen.getByText("Brochure")).toBeTruthy();
   });
 });
+
+describe("an item that is offered and not picked to begin with (cinatra#7126)", () => {
+  const SECOND: ContextSelectorCandidate = { ...CANDIDATE_ORG, artifactId: "art-second", displayName: "Second voice" };
+  const slotMeta = {
+    slotId: "voice",
+    resolutionMode: "accumulate" as const,
+    selectionMode: "interactive" as const,
+    acceptedArtifactExtensions: [CANDIDATE_ORG.extension],
+    moreItems: [SECOND],
+  };
+  const draw = (value: ContextSelectorValue) => {
+    const onChange = vi.fn();
+    render(
+      <ContextSelectorRenderer
+        fieldName="voice"
+        schema={{} as never}
+        value={value}
+        onChange={onChange}
+        context={{ connectedApps: [] }}
+      />,
+    );
+    return onChange;
+  };
+
+  // red-first-expect: Second voice
+  it("is a row like any other, not checked, that can be picked", () => {
+    const onChange = draw({ candidates: [CANDIDATE_ORG], selectedRefs: [CANDIDATE_ORG], slotMeta });
+    const box = screen.getByRole("checkbox", { name: "Select Second voice" });
+    expect([box.getAttribute("aria-checked"), box.hasAttribute("disabled")]).toEqual(["false", false]);
+    fireEvent.click(box);
+    expect(onChange.mock.calls[0]![0].selectedRefs).toEqual([CANDIDATE_ORG, SECOND]);
+  });
+
+  // red-first-pin: an item handed over twice is one row
+  it("is one row where the flow hands it over as a candidate too", () => {
+    draw({ candidates: [CANDIDATE_ORG, SECOND], selectedRefs: [], slotMeta });
+    expect(screen.getAllByRole("checkbox", { name: "Select Second voice" })).toHaveLength(1);
+  });
+});
