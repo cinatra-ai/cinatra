@@ -81,8 +81,11 @@ import type { ExtensionHostContext } from "./host-context";
  *   (cinatra#5121).
  * 2.17.0: added `HostServiceUsageEvent`, a member of `HostUsageEvent` with
  *   `source: "service"`: an extension reports a billed call together with its
- *   cost, and the host stores that cost as given (cinatra#5066). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.17.0" as const;
+ *   cost, and the host stores that cost as given (cinatra#5066).
+ * 2.18.0: added optional `mcp.readStoredFile` — the bytes of a stored binary
+ *   file, given to a connector's tool by reference during an agent run
+ *   (cinatra#4893). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.18.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

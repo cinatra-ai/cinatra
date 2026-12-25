@@ -898,6 +898,17 @@ function makeCallPrimitive(
   };
 }
 
+/** `ctx.mcp.readStoredFile` (cinatra#4893): the run of the call is judged in the read, never this package. */
+function makeReadStoredFile(
+  packageName: string,
+  identity: ExtensionRecordIdentityInput | undefined,
+): NonNullable<ExtensionHostContext["mcp"]["readStoredFile"]> {
+  return async (request) => {
+    const { readStoredFileForCall } = await import("@/lib/artifacts/stored-file-read");
+    return readStoredFileForCall({ packageName, version: identity?.version ?? null }, request);
+  };
+}
+
 function makeMcp(
   packageName: string,
   identity?: ExtensionRecordIdentityInput,
@@ -914,6 +925,7 @@ function makeMcp(
         loadedIdentity: identity?.loadedIdentity ?? null,
       }),
     callPrimitive: makeCallPrimitive(packageName, identity),
+    readStoredFile: makeReadStoredFile(packageName, identity),
     listExternalServers: async () => {
       const { listEnabledGlobalExternalMcpServers } = await import("@/lib/external-mcp-registry");
       return listEnabledGlobalExternalMcpServers();
@@ -1746,6 +1758,9 @@ export function createExtensionProbeHostContext(
     },
     listExternalServers: async () => [],
     getPublicBaseUrl: async () => ({ publicBaseUrl: null }),
+    readStoredFile: async () => {
+      throw new Error(`[probe] ${packageName}: ctx.mcp.readStoredFile is not available during a register probe`);
+    },
   };
   const probeCapabilities: ExtensionHostContext["capabilities"] = {
     registerProvider: (capability, provider) => {
@@ -1958,6 +1973,16 @@ export function createNonDefaultVersionHostContext(
             );
           }
           return makeCallPrimitive(packageName, identity)(primitiveName, input);
+        },
+        // The same gate: only a committed version's retained handler reads a file.
+        readStoredFile: async (request) => {
+          if (!sink.isCommitted()) {
+            throw new Error(
+              `[non-default-version] ${packageName}: ctx.mcp.readStoredFile is not available ` +
+                `during register(ctx) or after a failed registration.`,
+            );
+          }
+          return makeReadStoredFile(packageName, identity)(request);
         },
       }
     : base.mcp;

@@ -25,12 +25,13 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "pg";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import type { ActorContext } from "@/lib/authz/actor-context";
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
@@ -112,16 +113,19 @@ async function seedArtifact(input: {
   orgId: string;
   createdAt: string;
   text?: string;
+  /** A binary file instead of a text. */
+  file?: { bytes: Buffer; mime: string };
   /** Further keys of the row's data, as a run's objects_update merges them. */
   data?: Record<string, unknown>;
 }) {
   const s = q(SCHEMA);
   let latestRevision: string | null = null;
-  if (input.text !== undefined) {
+  const mime = input.file?.mime ?? "text/markdown";
+  if (input.text !== undefined || input.file) {
     const revisionId = `rev-${input.id}`;
     const blobId = `blob-${input.id}`;
     const resourceId = `res-${input.id}`;
-    const bytes = Buffer.from(input.text, "utf8");
+    const bytes = input.file?.bytes ?? Buffer.from(input.text ?? "", "utf8");
     const sha = createHash("sha256").update(bytes).digest("hex");
     const storageKey = `orgs/${input.orgId}/artifacts/${input.id}/versions/${revisionId}/${blobId}.bin`;
     const abs = join(dataRoot, storageKey);
@@ -129,13 +133,13 @@ async function seedArtifact(input: {
     await writeFile(abs, bytes);
     await admin.query(
       `INSERT INTO "${s}"."artifact_blobs" (id, org_id, storage_backend, storage_key, sha256, size_bytes, mime_detected, created_by)
-       VALUES ($1,$2,'local-disk',$3,$4,$5,'text/markdown',$6)`,
-      [blobId, input.orgId, storageKey, sha, bytes.length, PERSON],
+       VALUES ($1,$2,'local-disk',$3,$4,$5,$7,$6)`,
+      [blobId, input.orgId, storageKey, sha, bytes.length, PERSON, mime],
     );
     await admin.query(
       `INSERT INTO "${s}"."resource" (id, org_id, kind, substance_key, mime, size_bytes, metadata, created_by)
-       VALUES ($1,$2,'blob',$3,'text/markdown',$4,$5::jsonb,$6)`,
-      [resourceId, input.orgId, sha, bytes.length, JSON.stringify({ blobId, storageKey }), PERSON],
+       VALUES ($1,$2,'blob',$3,$7,$4,$5::jsonb,$6)`,
+      [resourceId, input.orgId, sha, bytes.length, JSON.stringify({ blobId, storageKey }), PERSON, mime],
     );
     await admin.query(
       `INSERT INTO "${s}"."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by)
@@ -152,7 +156,7 @@ async function seedArtifact(input: {
       input.type,
       JSON.stringify({
         title: input.id,
-        mime: "text/markdown",
+        mime,
         size: input.text?.length ?? 0,
         artifactType: "file",
         originKind: "agent_generated",
@@ -382,6 +386,96 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       /^[0-9a-f]{64}$/,
     );
     expect(auditEvents[1]).toMatchObject({ decision: "denied" });
+  });
+
+  // THE STORED FILE A CONNECTOR'S TOOL IS GIVEN BY REFERENCE (cinatra#4893).
+  describe("the stored-file read", () => {
+    const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
+    const READER = "@fixture-org/site-connector";
+    const FILES = [
+      { id: "file-ok", type: IDEA_TYPE, orgId: ORG },
+      { id: "file-other-org", type: IDEA_TYPE, orgId: OTHER_ORG },
+      { id: "file-undeclared", type: POST_TYPE, orgId: ORG },
+      { id: "file-gone", type: IDEA_TYPE, orgId: ORG },
+    ];
+
+    beforeAll(async () => {
+      const createdAt = "2026-08-01T10:00:00Z";
+      for (const [i, f] of FILES.entries()) {
+        // One stored substance per organisation, so each file has bytes of its own.
+        const bytes = i === 0 ? PNG : Buffer.from([...PNG.subarray(0, 9), i]);
+        await seedArtifact({ ...f, createdAt, file: { bytes, mime: "image/png" } });
+      }
+      await rm(join(dataRoot, `orgs/${ORG}/artifacts/file-gone`), { recursive: true });
+      await seedArtifact({ id: "file-none", type: IDEA_TYPE, orgId: ORG, createdAt });
+    });
+    afterAll(async () => {
+      await admin.query(`DELETE FROM "${q(SCHEMA)}"."objects" WHERE id LIKE 'file-%'`);
+    });
+
+    const member = {
+      principalType: "HumanUser",
+      principalId: PERSON,
+      organizationId: ORG,
+      teamIds: [],
+      projectGrants: [],
+      projectIds: [],
+      orgRole: "member",
+      platformRole: "member",
+      authSource: "a2a",
+    } as unknown as ActorContext;
+    async function readFile(artifactId: string, over: Record<string, unknown> = {}, actor = member) {
+      const { extensionStoredFileRead } = await import("@/lib/artifacts/stored-file-read");
+      return extensionStoredFileRead(
+        { ...(await readCtx()), actor, reader: { packageName: READER, version: null } },
+        { artifactId, mimeTypes: ["image/png", "image/jpeg"], maxBytes: 1024, ...over },
+      );
+    }
+
+    it("hands over the stored bytes, unchanged, of the latest and of a named version", async () => {
+      const file = await readFile("file-ok");
+      expect(Buffer.from(file.bytes).equals(PNG)).toBe(true);
+      expect(file).toMatchObject({
+        mimeType: "image/png",
+        sizeBytes: PNG.length,
+        representationRevisionId: "rev-file-ok",
+      });
+      // A file of exactly the limit is still handed over whole.
+      const named = await readFile("file-ok", { representationRevisionId: "rev-file-ok", maxBytes: PNG.length });
+      expect(Buffer.from(named.bytes).equals(PNG)).toBe(true);
+    });
+
+    it.each([
+      ["an unknown item", "file-never-was", {}, "not-found", "there is no such item that this run may read."],
+      ["another organisation's file", "file-other-org", {}, "not-found", "there is no such item that this run may read."],
+      ["a type the agent does not declare", "file-undeclared", {}, "type-not-declared", `the agent of this run does not declare items of the type ${POST_TYPE}.`],
+      ["a type the tool does not take", "file-ok", { mimeTypes: ["image/webp"] }, "type-not-accepted", "its type is image/png, and the tool takes image/webp."],
+      ["a file one byte over the limit", "file-ok", { maxBytes: 9 }, "too-large", "it is 10 bytes large, and the limit is 9 bytes."],
+      ["a text, even when the tool asks for it", "idea-1", { mimeTypes: ["text/markdown"] }, "not-binary", "its type is text/markdown, which is text and not a binary file."],
+      ["an item that holds no file", "file-none", {}, "no-file", "the item holds no file."],
+      ["another item's version", "file-ok", { representationRevisionId: "rev-idea-1" }, "no-file", "the named version of the item holds no file."],
+      ["a file that is gone from the disk", "file-gone", {}, "read-failed", "the read failed."],
+      ["a reference that names nothing", " ", {}, "invalid-request", "the reference names no item."],
+      ["a wildcard type", "file-ok", { mimeTypes: ["image/*"] }, "invalid-request", "the tool must name the exact file types it takes."],
+      ["no size limit", "file-ok", { maxBytes: undefined }, "invalid-request", "the tool must name its size limit in bytes."],
+    ])("refuses %s with one sentence and a stable code, and records it", async (_name, id, over, code, why) => {
+      auditEvents.length = 0;
+      await expect(readFile(id, over)).rejects.toMatchObject({
+        code,
+        message: `The stored file cannot be read: ${why}`,
+      });
+      expect(auditEvents).toHaveLength(1);
+      expect(auditEvents[0]).toMatchObject({
+        decision: "denied",
+        operation: "stored_file_read",
+        metadata: { extension: CALLER, reader: READER, reason: code },
+      });
+    });
+
+    it("refuses an item outside the run's scope ceiling, as if it did not exist", async () => {
+      const narrowed = { ...member, oboCeiling: [{ tier: "user", id: "someone-else" }] } as ActorContext;
+      await expect(readFile("file-ok", {}, narrowed)).rejects.toMatchObject({ code: "not-found" });
+    });
   });
 
   it("THE LISTING PAGES WITH A CURSOR — every row once, in order, no gap", async () => {
