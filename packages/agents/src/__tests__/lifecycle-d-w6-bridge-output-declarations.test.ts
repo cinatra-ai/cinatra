@@ -38,14 +38,27 @@ import { describe, it, expect } from "vitest";
 
 import { forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
 
-/** The flow of every pinned agent, by slug, read at its pinned commit by the shared reader. */
-const flows = new Map<string, unknown>();
-const { notRead } = forEachPinnedAgentFlow(path.resolve(__dirname, "../../../.."), (name: string, flow: unknown) => {
-  flows.set(name.split("/")[1]!, flow);
-}) as { notRead: string[] };
+type VisitFlow = (packageName: string, flow: unknown) => void;
+
+/** The flow of every agent a reader visits, by its full package name: two vendors may use one short name. */
+function flowsByPackage(read: (visit: VisitFlow) => { notRead: string[] }): { flows: Map<string, unknown>; notRead: string[] } {
+  const flows = new Map<string, unknown>();
+  const { notRead } = read((packageName, flow) => {
+    flows.set(packageName, flow);
+  });
+  return { flows, notRead };
+}
+
+/** Every pinned agent, read at its pinned commit by the shared reader. */
+const { flows, notRead } = flowsByPackage(
+  (visit) => forEachPinnedAgentFlow(path.resolve(__dirname, "../../../.."), visit) as { notRead: string[] },
+);
 
 /** Only an ApiNode on this host route addresses the model bridge. */
 const LLM_BRIDGE_PATH = "/api/llm-bridge";
+
+/** The vendor of the packages exempted below; another vendor's package of the same short name is not exempt. */
+const VENDOR = "@cinatra-ai";
 
 /**
  * The outputs that stay open ON PURPOSE. `because` is the fragment that output's
@@ -54,25 +67,25 @@ const LLM_BRIDGE_PATH = "/api/llm-bridge";
  */
 const INTENTIONALLY_FREE_FORM = [
   {
-    slug: "list-curator-agent",
+    packageName: `${VENDOR}/list-curator-agent`,
     node: "propose",
     path: "outputSchema",
     because: "the person edits as text at the schema_gate review",
   },
   {
-    slug: "list-curator-agent",
+    packageName: `${VENDOR}/list-curator-agent`,
     node: "collect",
     path: "candidateMembers[]",
     because: "dictated by the outputSchema the person approved for this run",
   },
   {
-    slug: "web-research-agent",
+    packageName: `${VENDOR}/web-research-agent`,
     node: "research",
     path: "enrichedRows[]",
     because: "The per-row shape is the caller's own",
   },
   {
-    slug: "web-scrape-agent",
+    packageName: `${VENDOR}/web-scrape-agent`,
     node: "extract",
     path: "items[]",
     because: "each item conforms to the caller-supplied",
@@ -80,7 +93,7 @@ const INTENTIONALLY_FREE_FORM = [
   {
     // The pipeline embeds a copy of the web reading agent's steps; the copy's
     // output stays open for the same reason as its source.
-    slug: "blog-pipeline-agent",
+    packageName: `${VENDOR}/blog-pipeline-agent`,
     node: "web-scrape-agent__extract",
     path: "items[]",
     because: "each item conforms to the caller-supplied",
@@ -91,7 +104,7 @@ const INTENTIONALLY_FREE_FORM = [
 const RECORDED_REASON = /intentionally free-form/i;
 
 type Finding = {
-  slug: string;
+  packageName: string;
   node: string;
   path: string;
   reasonRecorded: boolean;
@@ -201,8 +214,8 @@ function outputFreeForm(prop: unknown): string[] | null {
   return freeForm;
 }
 
-/** Every bridge-node output level left open in one agent's pinned OAS. */
-function findingsFor(slug: string): Finding[] {
+/** Every bridge-node output level left open in one agent's OAS. */
+function findingsFor(packageName: string, oas: unknown): Finding[] {
   const findings: Finding[] = [];
 
   const visit = (node: Record<string, unknown>): void => {
@@ -228,7 +241,7 @@ function findingsFor(slug: string): Finding[] {
         typeof descriptionValue === "string" && RECORDED_REASON.test(descriptionValue);
       const description = typeof descriptionValue === "string" ? descriptionValue : "";
       for (const at of open) {
-        collected.push({ slug, node: nodeId, path: at, reasonRecorded, description });
+        collected.push({ packageName, node: nodeId, path: at, reasonRecorded, description });
       }
     }
     // The runtime reports each free-form path ONCE per node (`sorted(set(...))`),
@@ -260,18 +273,18 @@ function findingsFor(slug: string): Finding[] {
     for (const value of Object.values(node)) walk(value);
   };
 
-  walk(flows.get(slug));
+  walk(oas);
   return findings;
 }
 
-function pinnedSlugs(): string[] {
-  return [...flows.keys()].sort();
+/** The findings of every flow, in the order of the package names. */
+function allFindings(byPackage: Map<string, unknown>): Finding[] {
+  return [...byPackage.keys()].sort().flatMap((packageName) => findingsFor(packageName, byPackage.get(packageName)));
 }
 
 describe("cinatra#2959 — the pinned tree is the ground this suite reads", () => {
   it("the extension tree is materialized (run the dev-extension sync first)", () => {
-    const slugs = pinnedSlugs();
-    expect(slugs.length).toBeGreaterThan(0);
+    expect(flows.size).toBeGreaterThan(0);
     // A PARTIAL sync would shrink this suite's input set in silence, so every
     // pack the locks pin must be on disk before anything below reads a
     // declaration. The reader itself refuses a missing required pack, a folder
@@ -279,39 +292,51 @@ describe("cinatra#2959 — the pinned tree is the ground this suite reads", () =
     expect(notRead).toEqual([]);
     // Every package named by the exemptions below must really be on the pin,
     // or an exemption could pass by being absent rather than by being read.
-    const named = [...new Set(INTENTIONALLY_FREE_FORM.map((e) => e.slug))].sort();
-    expect(named.filter((slug) => !slugs.includes(slug))).toEqual([]);
+    const named = [...new Set(INTENTIONALLY_FREE_FORM.map((e) => e.packageName))].sort();
+    expect(named.filter((packageName) => !flows.has(packageName))).toEqual([]);
   });
 });
 
 describe("cinatra#2959 — every bridge output declares the members it reaches", () => {
+  it("two vendors' agents of one short name are both read, and each finding names its vendor", () => {
+    const flowWith = (output: Record<string, unknown>) => ({
+      $referenced_components: {
+        ask: { component_type: "ApiNode", id: "ask", url: `{{CINATRA_BASE_URL}}${LLM_BRIDGE_PATH}`, data: {}, outputs: [output] },
+      },
+    });
+    const open = flowWith({ title: "result", type: "object" });
+    const closed = flowWith({ title: "result", type: "object", properties: { text: { type: "string" } } });
+    const { flows: read } = flowsByPackage((visit) => {
+      visit("@example-org/made-up-agent", open);
+      visit("@other-org/made-up-agent", closed);
+      return { notRead: [] };
+    });
+    expect(allFindings(read).map((f) => `${f.packageName} ${f.node}/${f.path}`)).toEqual(["@example-org/made-up-agent ask/result"]);
+  });
+
   it("no bridge output reaches an object level with no declared members", () => {
-    const undeclared = pinnedSlugs()
-      .flatMap((slug) => findingsFor(slug))
+    const undeclared = allFindings(flows)
       .filter((f) => !f.reasonRecorded)
-      .map((f) => `${f.slug} ${f.node}/${f.path}`)
+      .map((f) => `${f.packageName} ${f.node}/${f.path}`)
       .sort();
     expect(undeclared).toEqual([]);
   });
 
   it("the outputs that stay open are exactly the five whose description says why", () => {
-    const exempt = pinnedSlugs()
-      .flatMap((slug) => findingsFor(slug))
+    const exempt = allFindings(flows)
       .filter((f) => f.reasonRecorded)
-      .map((f) => `${f.slug} ${f.node}/${f.path}`)
+      .map((f) => `${f.packageName} ${f.node}/${f.path}`)
       .sort();
-    const named = INTENTIONALLY_FREE_FORM.map((e) => `${e.slug} ${e.node}/${e.path}`).sort();
+    const named = INTENTIONALLY_FREE_FORM.map((e) => `${e.packageName} ${e.node}/${e.path}`).sort();
     expect(exempt).toEqual(named);
   });
 
   it("each open output's OWN description carries the reason named for it here", () => {
     const described = new Map<string, string>(
-      pinnedSlugs()
-        .flatMap((slug) => findingsFor(slug))
-        .map((f) => [`${f.slug} ${f.node}/${f.path}`, f.description]),
+      allFindings(flows).map((f) => [`${f.packageName} ${f.node}/${f.path}`, f.description]),
     );
     for (const exemption of INTENTIONALLY_FREE_FORM) {
-      const key = `${exemption.slug} ${exemption.node}/${exemption.path}`;
+      const key = `${exemption.packageName} ${exemption.node}/${exemption.path}`;
       const description = described.get(key);
       expect(description, key).toBeTypeOf("string");
       expect(description, key).toMatch(RECORDED_REASON);

@@ -50,42 +50,34 @@ const scanOasForLlmBridgeWiring = (
 const REPO_ROOT = path.resolve(__dirname, "../../../..");
 
 interface AgentFixture {
-  slug: string;
+  /** The full package name: two vendors may use one short name. */
+  packageName: string;
   oas: Record<string, unknown>;
   pkg: Record<string, unknown>;
 }
 
 /** Every pinned agent with a flow, read at its pinned commit by the shared reader. */
 const AGENTS: AgentFixture[] = [];
-forEachPinnedAgentFlow(REPO_ROOT, (name: string, oas: Record<string, unknown>, pkg: Record<string, unknown>) => {
-  AGENTS.push({ slug: name.split("/")[1]!, oas, pkg });
+forEachPinnedAgentFlow(REPO_ROOT, (packageName: string, oas: Record<string, unknown>, pkg: Record<string, unknown>) => {
+  AGENTS.push({ packageName, oas, pkg });
 });
 
 // The tool readings of each agent's flow (the optional-step check reads them), taken before the tests run.
 const toolReadings = new Map<string, Awaited<ReturnType<typeof readOptionalStepToolReadingsFor>>>();
 beforeAll(async () => {
   for (const agent of AGENTS) {
-    toolReadings.set(agent.slug, await readOptionalStepToolReadingsFor(structuredClone(agent.oas)));
+    toolReadings.set(agent.packageName, await readOptionalStepToolReadingsFor(structuredClone(agent.oas)));
   }
 });
-
-// Skip-list for known structural issues unrelated to the deterministic scans.
-// TODO(retrofit-quick-task): both of these have known structural problems caught by
-// validateOasAgentJson. Their structural-validation case is skipped here; the
-// rest of the parity contract (scans, packageName) still runs for them.
-//   - email-outreach-agent: unresolved $component_ref errors in subflow nodes
-const STRUCTURAL_VALIDATION_SKIPLIST = new Set([
-  "email-outreach-agent",
-]);
 
 describe("agent_source_review — deterministic parity across reference agents", () => {
   it("found at least one reference agent on disk (sanity)", () => {
     expect(AGENTS.length).toBeGreaterThan(0);
   });
 
-  // Per-agent test names use the slug so `vitest -t "<slug>"` targeting works.
+  // Per-agent test names use the package name so `vitest -t "<name>"` targeting works.
   for (const agent of AGENTS) {
-    it(`${agent.slug} passes deterministic review`, () => {
+    it(`${agent.packageName} passes deterministic review`, () => {
       const parsed = structuredClone(agent.oas);
 
       const literalFindings = scanOasForLiteralSecrets(parsed);
@@ -104,7 +96,7 @@ describe("agent_source_review — deterministic parity across reference agents",
     // package.json#name. Absence is tolerated for legacy Flow agents that do
     // not yet declare the packageName field. New helper agents must declare it;
     // the focused helper-agent assertions enforce presence for those fixtures.
-    it(`${agent.slug} packageName consistency (present-implies-matches)`, () => {
+    it(`${agent.packageName} packageName consistency (present-implies-matches)`, () => {
       const parsed = agent.oas as {
         metadata?: { cinatra?: { packageName?: string } };
       };
@@ -124,7 +116,7 @@ describe("agent_source_review — deterministic parity across reference agents",
     // Every agent package.json must have an explicit license field. Without it,
     // ensureAgentPackageFromGitFile's synthesized zip fails detectSpdxLicense
     // and the agent can't load.
-    it(`${agent.slug} package.json has explicit license field`, () => {
+    it(`${agent.packageName} package.json has explicit license field`, () => {
       const pkgParsed = structuredClone(agent.pkg);
       const findings = (
         ValidateAgentJson as unknown as Record<
@@ -135,17 +127,13 @@ describe("agent_source_review — deterministic parity across reference agents",
       expect(findings, JSON.stringify(findings, null, 2)).toEqual([]);
     });
 
-    it(`${agent.slug} passes validateOasAgentJson structural validation`, () => {
-      if (STRUCTURAL_VALIDATION_SKIPLIST.has(agent.slug)) {
-        // Known structural issues — see skip-list comment at top of file.
-        return;
-      }
+    it(`${agent.packageName} passes validateOasAgentJson structural validation`, () => {
       const parsed = structuredClone(agent.oas);
-      const errors = validateOasAgentJson(parsed, { toolReadings: toolReadings.get(agent.slug) });
+      const errors = validateOasAgentJson(parsed, { toolReadings: toolReadings.get(agent.packageName) });
       // Honors the documented runtime-backed-agent allowlist
       // (KNOWN_BROKEN_AGENTS): the context-selection-agent OAS and its
       // byte-faithful inlines inherently trip one OAS-RUNTIME-005 by design.
-      expectMessagesMatchAllowlist(agent.slug, errors);
+      expectMessagesMatchAllowlist(agent.packageName, errors);
     });
   }
 });

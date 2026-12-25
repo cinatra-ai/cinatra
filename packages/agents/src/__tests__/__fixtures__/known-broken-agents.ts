@@ -46,10 +46,11 @@ export type AllowlistEntry = {
   reason: string;
 };
 
+/** Keyed by the full package name (`@vendor/name`): an entry never covers another vendor's agent of the same short name. */
 export const KNOWN_BROKEN_AGENTS: Record<string, AllowlistEntry> = {};
 
 /**
- * Asserts that structured `findings` for `slug` match the documented
+ * Asserts that structured `findings` for `packageName` match the documented
  * allowlist (codes + count), or are empty if no allowlist entry exists.
  * Codes are compared as a deduped sorted set so any NEW code surfacing
  * through the allowlist fails loudly rather than being silently masked.
@@ -57,10 +58,10 @@ export const KNOWN_BROKEN_AGENTS: Record<string, AllowlistEntry> = {};
  * return `ReviewFinding[]`.
  */
 export function expectFindingsMatchAllowlist(
-  slug: string,
+  packageName: string,
   findings: ReviewFinding[],
 ): void {
-  const entry = KNOWN_BROKEN_AGENTS[slug];
+  const entry = KNOWN_BROKEN_AGENTS[packageName];
   if (!entry) {
     expect(findings, JSON.stringify(findings, null, 2)).toEqual([]);
     return;
@@ -69,11 +70,11 @@ export function expectFindingsMatchAllowlist(
   const expectedCodes = [...entry.expectedCodes].sort();
   expect(
     actualCodes,
-    `Allowlist code drift for ${slug}: expected ${JSON.stringify(expectedCodes)}, got ${JSON.stringify(actualCodes)}. Findings: ${JSON.stringify(findings, null, 2)}`,
+    `Allowlist code drift for ${packageName}: expected ${JSON.stringify(expectedCodes)}, got ${JSON.stringify(actualCodes)}. Findings: ${JSON.stringify(findings, null, 2)}`,
   ).toEqual(expectedCodes);
   expect(
     findings,
-    `Allowlist count drift for ${slug}: expected ${entry.expectedBlockerCount}, got ${findings.length}. Findings: ${JSON.stringify(findings, null, 2)}`,
+    `Allowlist count drift for ${packageName}: expected ${entry.expectedBlockerCount}, got ${findings.length}. Findings: ${JSON.stringify(findings, null, 2)}`,
   ).toHaveLength(entry.expectedBlockerCount);
   // Identity pin: every expected location/identity substring must appear in
   // at least one finding's location or message. Prevents same-code/same-count
@@ -84,7 +85,7 @@ export function expectFindingsMatchAllowlist(
   for (const loc of entry.expectedLocations) {
     expect(
       blob.includes(loc),
-      `Allowlist location pin missed for ${slug}: expected substring ${JSON.stringify(loc)} in some finding. Findings: ${JSON.stringify(findings, null, 2)}`,
+      `Allowlist location pin missed for ${packageName}: expected substring ${JSON.stringify(loc)} in some finding. Findings: ${JSON.stringify(findings, null, 2)}`,
     ).toBe(true);
   }
 }
@@ -97,10 +98,10 @@ export function expectFindingsMatchAllowlist(
  */
 const ERROR_CODE_PREFIX_RE = /^[A-Z]+(?:-[A-Z]+)+-\d+/;
 export function expectMessagesMatchAllowlist(
-  slug: string,
+  packageName: string,
   messages: string[],
 ): void {
-  const entry = KNOWN_BROKEN_AGENTS[slug];
+  const entry = KNOWN_BROKEN_AGENTS[packageName];
   if (!entry) {
     expect(messages, JSON.stringify(messages, null, 2)).toEqual([]);
     return;
@@ -113,11 +114,11 @@ export function expectMessagesMatchAllowlist(
   const expectedCodes = [...entry.expectedCodes].sort();
   expect(
     actualCodes,
-    `Allowlist code drift for ${slug}: expected ${JSON.stringify(expectedCodes)}, got ${JSON.stringify(actualCodes)}. Messages: ${JSON.stringify(messages, null, 2)}`,
+    `Allowlist code drift for ${packageName}: expected ${JSON.stringify(expectedCodes)}, got ${JSON.stringify(actualCodes)}. Messages: ${JSON.stringify(messages, null, 2)}`,
   ).toEqual(expectedCodes);
   expect(
     messages,
-    `Allowlist count drift for ${slug}: expected ${entry.expectedBlockerCount}, got ${messages.length}. Messages: ${JSON.stringify(messages, null, 2)}`,
+    `Allowlist count drift for ${packageName}: expected ${entry.expectedBlockerCount}, got ${messages.length}. Messages: ${JSON.stringify(messages, null, 2)}`,
   ).toHaveLength(entry.expectedBlockerCount);
   // Identity pin: every expected location/identity substring must appear in
   // at least one allowed message. Prevents same-code/same-count masking of
@@ -126,7 +127,7 @@ export function expectMessagesMatchAllowlist(
   for (const loc of entry.expectedLocations) {
     expect(
       blob.includes(loc),
-      `Allowlist location pin missed for ${slug}: expected substring ${JSON.stringify(loc)} in some message. Messages: ${JSON.stringify(messages, null, 2)}`,
+      `Allowlist location pin missed for ${packageName}: expected substring ${JSON.stringify(loc)} in some message. Messages: ${JSON.stringify(messages, null, 2)}`,
     ).toBe(true);
   }
 }

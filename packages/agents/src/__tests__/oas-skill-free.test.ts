@@ -26,6 +26,9 @@ import { forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-p
 const REPO_ROOT = path.resolve(__dirname, "../../../..");
 const SYSTEM_USER_THRESHOLD = 400; // chars — a thin dispatcher fits; a methodology body does not.
 
+/** The vendor of the four creation agents; another vendor's agent of the same short name is none of them. */
+const VENDOR = "@cinatra-ai";
+
 /**
  * The 4 creation agents whose methodology cinatra#2090 folded OUT of a bundled
  * skill and INTO their own OAS prompt configuration. Each must carry a
@@ -36,49 +39,34 @@ const SYSTEM_USER_THRESHOLD = 400; // chars — a thin dispatcher fits; a method
  * because that rule is universal.
  */
 const CREATION_AGENTS_WITH_INLINE_METHODOLOGY = new Set([
-  "security-reviewer-agent",
-  "code-reviewer-agent",
-  "planner-agent",
-  "author-agent",
+  `${VENDOR}/security-reviewer-agent`,
+  `${VENDOR}/code-reviewer-agent`,
+  `${VENDOR}/planner-agent`,
+  `${VENDOR}/author-agent`,
 ]);
 
-/**
- * Deterministic exclusions from the broad no-skillIds scan:
- *   - `lint-policy-agent` — deterministic scanner; no LLM dispatch.
- *   (The `auditor-agent` exclusion was REMOVED with the cinatra#1796 /
- *   #2047-row-8 retirement — the package no longer ships, so the scan has
- *   nothing to skip.)
- */
-const SKIP_NO_SKILL_IDS_SCAN = new Set(["lint-policy-agent"]);
-
-type OasEntry = { dir: string; oas: Record<string, unknown> };
+type OasEntry = { packageName: string; oas: Record<string, unknown> };
 
 /** Every pinned agent's flow, read at its pinned commit by the shared reader. */
-function walkOasFiles(skip: Set<string>): OasEntry[] {
+function walkOasFiles(): OasEntry[] {
   const out: OasEntry[] = [];
-  forEachPinnedAgentFlow(REPO_ROOT, (name: string, oas: Record<string, unknown>) => {
-    const dir = name.split("/")[1]!;
-    if (!skip.has(dir)) out.push({ dir, oas });
+  forEachPinnedAgentFlow(REPO_ROOT, (packageName: string, oas: Record<string, unknown>) => {
+    out.push({ packageName, oas });
   });
   return out;
 }
 
 describe("OAS skill-free invariant", () => {
-  // BROAD no-skillIds scan — applies to every OAS except the deterministic
-  // exclusion. Skills are resolved only via the catalog/skills layer
-  // (nothing in oas.json), enforced universally.
-  const broadOasFiles = walkOasFiles(SKIP_NO_SKILL_IDS_SCAN);
+  // BROAD no-skillIds scan — applies to every OAS, without exception.
+  // Skills are resolved only via the catalog/skills layer (nothing in oas.json), enforced universally.
+  const broadOasFiles = walkOasFiles();
 
   it("BROAD no-skillIds scan: walks non-zero OAS files (sanity)", () => {
     expect(broadOasFiles.length).toBeGreaterThan(0);
   });
 
-  it("BROAD no-skillIds scan: SKIP-list anti-creep — at most 3 exclusions", () => {
-    expect(SKIP_NO_SKILL_IDS_SCAN.size).toBeLessThanOrEqual(3);
-  });
-
-  for (const { dir, oas } of broadOasFiles) {
-    it(`${dir}: no skillIds / skill_ids field anywhere in OAS`, () => {
+  for (const { packageName, oas } of broadOasFiles) {
+    it(`${packageName}: no skillIds / skill_ids field anywhere in OAS`, () => {
       const json = JSON.stringify(oas);
       expect(json.includes('"skillIds"')).toBe(false);
       expect(json.includes('"skill_ids"')).toBe(false);
@@ -88,7 +76,7 @@ describe("OAS skill-free invariant", () => {
   // SCOPED inline-methodology check (cinatra#2090) — applies only to the 4
   // creation agents whose bundled methodology skill was folded into their OAS.
   const creationOasFiles = broadOasFiles.filter((e) =>
-    CREATION_AGENTS_WITH_INLINE_METHODOLOGY.has(e.dir),
+    CREATION_AGENTS_WITH_INLINE_METHODOLOGY.has(e.packageName),
   );
 
   it("SCOPED inline-methodology scan: all 4 creation agents are present", () => {
@@ -99,8 +87,8 @@ describe("OAS skill-free invariant", () => {
     expect(CREATION_AGENTS_WITH_INLINE_METHODOLOGY.size).toBeLessThanOrEqual(8);
   });
 
-  for (const { dir, oas } of creationOasFiles) {
-    it(`${dir}: carries its methodology INLINE in OAS (> ${SYSTEM_USER_THRESHOLD} chars) — not in a bundled skill`, () => {
+  for (const { packageName, oas } of creationOasFiles) {
+    it(`${packageName}: carries its methodology INLINE in OAS (> ${SYSTEM_USER_THRESHOLD} chars) — not in a bundled skill`, () => {
       // Walk the entire OAS tree
       // (depth-limited) and flag any string-valued field whose KEY signals
       // methodology embedding (`system` / `user` / `prompt_template` /
@@ -158,7 +146,7 @@ describe("OAS skill-free invariant", () => {
       walk(oas, "", 0);
       if (offenders.length === 0) {
         throw new Error(
-          `OAS inline-methodology invariant: ${dir} has NO methodology-shaped string > ` +
+          `OAS inline-methodology invariant: ${packageName} has NO methodology-shaped string > ` +
             `${SYSTEM_USER_THRESHOLD} chars. Since cinatra#2090 an agent's own ` +
             `self-instruction lives in its OAS prompt, not in a bundled SKILL.md — a thin ` +
             `OAS here means the methodology moved back into a skill bundle.`,

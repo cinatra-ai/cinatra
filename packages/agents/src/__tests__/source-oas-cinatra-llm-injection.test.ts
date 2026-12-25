@@ -3,7 +3,7 @@
  * across all authored cinatra agent OAS files.
  *
  * Why this exists:
- *   WayFlow's loader reads `agents/<vendor>/<slug>/cinatra/oas.json`
+ *   WayFlow's loader reads `agents/<vendor>/<packageName>/cinatra/oas.json`
  *   directly. The compile-time `injectCinatraLlmIntoApiNodes` only runs during
  *   `agent_source_compile` / `agent_source_publish` — never at WayFlow load
  *   time. Source-as-runtime means runtime-required fields MUST live in source.
@@ -31,21 +31,20 @@ type CinatraLlm = {
 };
 
 type AgentRow = {
-  slug: string;
+  packageName: string;
   oas: Record<string, unknown>;
   topLevelLlm: CinatraLlm;
 };
 
 function listAgents(): AgentRow[] {
   const rows: AgentRow[] = [];
-  forEachPinnedAgentFlow(REPO_ROOT, (name: string, oas: Record<string, unknown>) => {
-    const slug = name.split("/")[1]!;
+  forEachPinnedAgentFlow(REPO_ROOT, (packageName: string, oas: Record<string, unknown>) => {
     const md = ((oas.metadata as Record<string, unknown>) ?? {}).cinatra as
       | Record<string, unknown>
       | undefined;
     const llm = md?.llm as CinatraLlm | undefined;
     if (llm && typeof llm === "object") {
-      rows.push({ slug, oas, topLevelLlm: llm });
+      rows.push({ packageName, oas, topLevelLlm: llm });
     }
   });
   return rows;
@@ -91,19 +90,19 @@ describe("source OAS: cinatra_llm runtime correctness across all bridge-using ag
   });
 
   it.each(agents)(
-    "$slug: every /api/llm-bridge ApiNode carries data.cinatra_llm matching the top-level",
-    ({ slug, oas, topLevelLlm }) => {
+    "$packageName: every /api/llm-bridge ApiNode carries data.cinatra_llm matching the top-level",
+    ({ packageName, oas, topLevelLlm }) => {
       const bridges = collectBridgeNodes(oas);
       expect(
         bridges.length,
-        `${slug}: declares metadata.cinatra.llm but has no /api/llm-bridge ApiNode (orphan declaration)`,
+        `${packageName}: declares metadata.cinatra.llm but has no /api/llm-bridge ApiNode (orphan declaration)`,
       ).toBeGreaterThan(0);
 
       for (const { id, data } of bridges) {
         const nodeLlm = data.cinatra_llm as CinatraLlm | undefined;
         expect(
           nodeLlm,
-          `${slug}: ApiNode "${id}" missing data.cinatra_llm — WayFlow loads source, so cinatra_llm must live in source to reach the bridge. See packages/agents/src/oas-compiler.ts injectCinatraLlmIntoApiNodes for the expected shape.`,
+          `${packageName}: ApiNode "${id}" missing data.cinatra_llm — WayFlow loads source, so cinatra_llm must live in source to reach the bridge. See packages/agents/src/oas-compiler.ts injectCinatraLlmIntoApiNodes for the expected shape.`,
         ).toBeDefined();
         // Each present field must match the top-level (per-node overrides are
         // allowed in principle but currently no agent uses them; if a future
@@ -112,19 +111,19 @@ describe("source OAS: cinatra_llm runtime correctness across all bridge-using ag
         if (topLevelLlm.preferredProvider !== undefined) {
           expect(
             nodeLlm!.preferredProvider,
-            `${slug} "${id}" preferredProvider must match top-level`,
+            `${packageName} "${id}" preferredProvider must match top-level`,
           ).toBe(topLevelLlm.preferredProvider);
         }
         if (topLevelLlm.preferredModel !== undefined) {
           expect(
             nodeLlm!.preferredModel,
-            `${slug} "${id}" preferredModel must match top-level`,
+            `${packageName} "${id}" preferredModel must match top-level`,
           ).toBe(topLevelLlm.preferredModel);
         }
         if (topLevelLlm.capabilityRequired !== undefined) {
           expect(
             nodeLlm!.capabilityRequired,
-            `${slug} "${id}" capabilityRequired must match top-level`,
+            `${packageName} "${id}" capabilityRequired must match top-level`,
           ).toBe(topLevelLlm.capabilityRequired);
         }
       }

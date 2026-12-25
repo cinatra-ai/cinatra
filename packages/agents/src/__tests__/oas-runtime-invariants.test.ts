@@ -59,10 +59,10 @@ const REPO_ROOT = join(HERE, "..", "..", "..", "..");
 // (single source of truth for the documented runtime-backed-agent exception).
 
 /** Every pinned agent's flow, read at its pinned commit by the shared reader. */
-function loadAuthoredOas(): Array<{ slug: string; oas: Record<string, unknown> }> {
-  const out: Array<{ slug: string; oas: Record<string, unknown> }> = [];
-  forEachPinnedAgentFlow(REPO_ROOT, (name: string, oas: Record<string, unknown>) => {
-    out.push({ slug: name.split("/")[1]!, oas });
+function loadAuthoredOas(): Array<{ packageName: string; oas: Record<string, unknown> }> {
+  const out: Array<{ packageName: string; oas: Record<string, unknown> }> = [];
+  forEachPinnedAgentFlow(REPO_ROOT, (packageName: string, oas: Record<string, unknown>) => {
+    out.push({ packageName, oas });
   });
   return out;
 }
@@ -82,25 +82,25 @@ describe("pyagentspec runtime invariants", () => {
       expect(authored.length).toBeGreaterThan(0); // sanity: discovery worked
 
       const breakdown: Array<{
-        slug: string;
+        packageName: string;
         blockers: ReviewFinding[];
       }> = [];
 
       const unexpectedClean: string[] = [];
       const codeDrift: Array<{
-        slug: string;
+        packageName: string;
         expected: string[];
         actual: string[];
       }> = [];
       const countDrift: Array<{
-        slug: string;
+        packageName: string;
         expectedCount: number;
         actualCount: number;
       }> = [];
-      for (const { slug, oas } of authored) {
+      for (const { packageName, oas } of authored) {
         const findings = scanOasForRuntimeInvariantFindings(oas);
         const blockers = findings.filter((f) => f.severity === "blocker");
-        const allowlistEntry = KNOWN_BROKEN_AGENTS[slug];
+        const allowlistEntry = KNOWN_BROKEN_AGENTS[packageName];
         if (blockers.length > 0) {
           if (allowlistEntry) {
             // Tighten: the actual codes must exactly match the allowlist's
@@ -113,7 +113,7 @@ describe("pyagentspec runtime invariants", () => {
               actualCodes.length !== expected.length ||
               actualCodes.some((c, i) => c !== expected[i])
             ) {
-              codeDrift.push({ slug, expected, actual: actualCodes });
+              codeDrift.push({ packageName, expected, actual: actualCodes });
             }
             // Also track count. Set-equality on unique codes hides
             // "3 of 4 blockers disappeared" — useful for catching partial
@@ -121,16 +121,16 @@ describe("pyagentspec runtime invariants", () => {
             // (e.g. 4 A2AAgents = 4 OAS-RUNTIME-008 blockers).
             if (blockers.length !== allowlistEntry.expectedBlockerCount) {
               countDrift.push({
-                slug,
+                packageName,
                 expectedCount: allowlistEntry.expectedBlockerCount,
                 actualCount: blockers.length,
               });
             }
             continue; // intentional, tracked.
           }
-          breakdown.push({ slug, blockers });
+          breakdown.push({ packageName, blockers });
         } else if (allowlistEntry) {
-          unexpectedClean.push(slug);
+          unexpectedClean.push(packageName);
         }
       }
 
@@ -138,7 +138,7 @@ describe("pyagentspec runtime invariants", () => {
         const detail = breakdown
           .map(
             (b) =>
-              `${b.slug}:\n${formatFindings(b.blockers)}`,
+              `${b.packageName}:\n${formatFindings(b.blockers)}`,
           )
           .join("\n\n");
         throw new Error(
@@ -167,7 +167,7 @@ describe("pyagentspec runtime invariants", () => {
         const detail = codeDrift
           .map(
             (d) =>
-              `${d.slug}: expected codes [${d.expected.join(", ")}], ` +
+              `${d.packageName}: expected codes [${d.expected.join(", ")}], ` +
               `actual codes [${d.actual.join(", ")}].`,
           )
           .join("\n");
@@ -185,7 +185,7 @@ describe("pyagentspec runtime invariants", () => {
         const detail = countDrift
           .map(
             (d) =>
-              `${d.slug}: expectedBlockerCount=${d.expectedCount}, actualBlockerCount=${d.actualCount}.`,
+              `${d.packageName}: expectedBlockerCount=${d.expectedCount}, actualBlockerCount=${d.actualCount}.`,
           )
           .join("\n");
         throw new Error(
