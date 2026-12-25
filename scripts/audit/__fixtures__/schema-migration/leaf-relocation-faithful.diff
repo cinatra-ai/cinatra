@@ -10,10 +10,10 @@ index 185899567..0a8865b75 100644
  import { triggerScheduleProposalSchemaQueries } from "@/lib/trigger-schedule-proposal-schema"; // cinatra#2569 — the two NET-NEW proposal tables, born in their leaf
  import { assistantRegistrySchemaQueries, assistantPauseSchemaQueries } from "@/lib/assistant-registry-schema";
  import { orgWriteSchemaQueries } from "@/lib/org-write-schema";
-@@ -1351,34 +1352,10 @@ END $$`,
-     )` },
-     { text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_test_sends_run_id_submission_id_uniq ON "${schemaName.replaceAll('"', '""')}"."agent_run_test_sends" (run_id, submission_id)` },
-     { text: `CREATE INDEX IF NOT EXISTS agent_run_test_sends_run_id_idx ON "${schemaName.replaceAll('"', '""')}"."agent_run_test_sends" (run_id)` },
+@@ -1346,34 +1347,10 @@ END $$`,
+     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS schema_snapshot jsonb` },
+     // Nullable server receipt: legacy captures remain unconfirmed, with no backfill.
+     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS dispatch_receipt jsonb` },
 -    // agent_run_output_derivations: transactional outbox for the produces-scoped
 -    // capture of an unbound agent run's final output (cinatra#1893, epic #1883
 -    // A5). ONE row per non-empty WayFlow terminal-success run, written ATOMICALLY
