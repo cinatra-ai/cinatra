@@ -10,7 +10,9 @@ import { ArrowDownAZ, ArrowLeftRight, ArrowUpAZ, Check, LayoutGrid, Plus, Slider
 // sits BELOW this package in the dependency graph) so the toggle segment, the
 // card badge and the setup surfaces all draw the identical glyph.
 import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
-import { PlugConnectorKind } from "@cinatra-ai/sdk-ui/icons";
+// The white logo tile (spec app-connectors §I) is ONE component, shared with the
+// setup AI provider step (cinatra#4517); the letter and the picture come with it.
+import { ConnectorLogoLetter, ConnectorLogoPicture, ConnectorLogoTile, PlugConnectorKind, firstLetterOf } from "@cinatra-ai/sdk-ui/icons";
 import { ConnectorBadge } from "./connector-badge";
 // The tile of a card draws the logo the connector declares, else the first letter
 // of its name (cinatra#4517).
@@ -25,7 +27,6 @@ import {
   ToolbarSearchInput,
   ToolbarSeparator,
 } from "@/components/ui/toolbar";
-import { LogoOrLetter } from "@/components/extension-name-letter";
 import { CinatraLogo } from "@/app/cinatra-logo";
 import { ScopeFilterCombobox } from "@/components/scope-filter-combobox";
 import type { AvailableScopes } from "@/components/access-combobox";
@@ -492,23 +493,27 @@ export function ConnectorsClient({
                 {paired ? (
                   <PairedConnectorLogo
                     brand={paired.brand}
-                    icon={<LogoOrLetter src={connector.logo} name={paired.brand} fallback={null} />}
+                    icon={
+                      <ConnectorLogoPicture
+                        src={connector.logo}
+                        // A fixed box, so the pair keeps its width with a letter.
+                        fallback={
+                          <span className="flex size-5 items-center justify-center">
+                            <ConnectorLogoLetter name={paired.brand} />
+                          </span>
+                        }
+                      />
+                    }
                   />
                 ) : (
                   // Spec §I: each connector's real brand logo sits "on a white
                   // tile". `bg-logo-tile` stays white in both palettes, so a logo
                   // declared in a fixed black stays visible in dark mode, and the
                   // navy ink keeps a `currentColor` mark legible on that white.
-                  <div
-                    data-slot="connector-logo-tile"
-                    className="flex h-10 w-10 items-center justify-center rounded-control border border-line bg-logo-tile text-brand-navy"
-                  >
-                    <LogoOrLetter
-                      src={connector.logo}
-                      name={connector.name}
-                      fallback={<PlugConnectorKind className="h-5 w-5" aria-hidden="true" />}
-                    />
-                  </div>
+                  <ConnectorLogoTile as="div" logo={connector.logo} name={connector.name}>
+                    {/* Only for a name without a letter: the tile draws the letter itself. */}
+                    {firstLetterOf(connector.name) ? null : <PlugConnectorKind className="h-5 w-5" aria-hidden="true" />}
+                  </ConnectorLogoTile>
                 )}
                 <ConnectorBadge
                   connected={connector.connected}

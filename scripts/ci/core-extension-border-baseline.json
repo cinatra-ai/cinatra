@@ -1511,11 +1511,6 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "src/components/connector-brand-icons.tsx::anthropic-connector (@cinatra-ai/anthropic-connector)",
-      "reason": "The connector brand icon map keys icons by the connectors' unscoped package names. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "src/components/connector-brand-icons.tsx::apify-connector (@cinatra-ai/apify-connector)",
       "reason": "The connector brand icon map keys icons by the connectors' unscoped package names. It stood in core when this rule landed. cinatra#4517 removes it."
     },
@@ -1572,11 +1567,6 @@
     {
       "rule": "pack-slug-in-core",
       "key": "src/components/connector-brand-icons.tsx::mcp-server-connector (@cinatra-ai/mcp-server-connector)",
-      "reason": "The connector brand icon map keys icons by the connectors' unscoped package names. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "src/components/connector-brand-icons.tsx::openai-connector (@cinatra-ai/openai-connector)",
       "reason": "The connector brand icon map keys icons by the connectors' unscoped package names. It stood in core when this rule landed. cinatra#4517 removes it."
     },
     {
@@ -4327,11 +4317,6 @@
     {
       "rule": "brand-icon-import-in-core",
       "key": "src/components/connector-brand-icons.tsx::FaLinkedin (react-icons/fa6)",
-      "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "src/components/connector-brand-icons.tsx::SiAnthropic (@icons-pack/react-simple-icons)",
       "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
     },
     {

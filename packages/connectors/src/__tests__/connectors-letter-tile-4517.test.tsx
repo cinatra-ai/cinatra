@@ -6,7 +6,7 @@
 
 import "@/components/__tests__/access-picker-jsdom-shims";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: () => {}, refresh: () => {} }),
@@ -40,7 +40,7 @@ function tileFor(card: Partial<ConnectorCardData> & { slug: string; name: string
   return container.querySelector<HTMLElement>('[data-slot="connector-logo-tile"]')!;
 }
 
-const letterOf = (tile: HTMLElement) => tile.querySelector('[data-slot="extension-card-letter"]')?.textContent;
+const letterOf = (tile: HTMLElement) => tile.querySelector('[data-slot="connector-logo-letter"], [data-slot="extension-card-letter"]')?.textContent;
 
 describe("/connectors: a connector without a usable logo shows the first letter of its name", () => {
   it.each([
@@ -62,6 +62,16 @@ describe("/connectors: a connector without a usable logo shows the first letter 
     expect(letterOf(tile)).toBe("N");
   });
 
+  it("shows the letter for a picture that had already failed when the page took over", async () => {
+    const proto = HTMLImageElement.prototype;
+    const complete = vi.spyOn(proto, "complete", "get").mockReturnValue(true);
+    proto.decode = () => Promise.reject(new Error("broken"));
+    const tile = tileFor({ slug: "new-connector", name: "Nightly Digest", logo: LOGO });
+    await waitFor(() => expect(letterOf(tile)).toBe("N"));
+    complete.mockRestore();
+    delete (proto as Partial<HTMLImageElement>).decode;
+  });
+
   it("keeps a glyph for a name without a letter, never an empty tile", () => {
     const tile = tileFor({ slug: "new-connector", name: "42" });
     expect(tile.querySelector("svg")).not.toBeNull();
@@ -80,13 +90,16 @@ function expectUnchangedLogo(tile: HTMLElement) {
   expect(tile.className).not.toMatch(/filter|mask|blend|grayscale|invert|sepia|hue-rotate|brightness|contrast|saturate|opacity/);
 }
 
-describe("/connectors: the two assistant connectors are drawn paired with what they declare", () => {
+describe.each([
+  ["wordpress-assistant-connector", "WordPress", "W"],
+  ["drupal-assistant-connector", "Drupal", "D"],
+])("/connectors: %s is drawn paired with what it declares", (slug, brand, initial) => {
   // The name starts with another letter than the brand, so the ordinary tile cannot pass for the pair.
-  const card = { slug: "wordpress-assistant-connector", name: "Site Publisher" };
+  const card = { slug, name: "Site Publisher" };
 
   function expectPair(tile: HTMLElement) {
     expect(tile.getAttribute("role")).toBe("img");
-    expect(tile.getAttribute("aria-label")).toBe("WordPress connects to Cinatra");
+    expect(tile.getAttribute("aria-label")).toBe(`${brand} connects to Cinatra`);
     expect(tile.querySelector("svg.size-5")).not.toBeNull(); // the Cinatra mark
   }
 
@@ -100,7 +113,7 @@ describe("/connectors: the two assistant connectors are drawn paired with what t
   it("draws the first letter of the brand name when none is declared", () => {
     const tile = tileFor(card);
     expectPair(tile);
-    expect(letterOf(tile)).toBe("W");
+    expect(letterOf(tile)).toBe(initial);
     expect(tile.querySelector("img")).toBeNull();
   });
 });

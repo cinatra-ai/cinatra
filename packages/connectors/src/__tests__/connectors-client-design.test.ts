@@ -120,6 +120,11 @@ const SRC = readFileSync(
   "utf8",
 );
 
+// The white logo tile is ONE shared component (cinatra#4517), shared with the
+// setup AI provider step. The self-declared-logo locks below read the logo's
+// markup in the tile's source (`TILE_SRC`) and the card's use of the tile in
+// `SRC`: the markup moved out of this file, the rules stayed.
+
 // The connection-status badge was EXTRACTED into the shared
 // `connector-badge.tsx` (consumed by both the card grid here and the
 // host-injected setup-page header). The #605/#682 badge-shape assertions now
@@ -690,7 +695,7 @@ describe("ConnectorsClient design-system contract", () => {
       // preserveAspectRatio: `fill` is the CSS initial value, and a non-square
       // mark under it is stretched to the box. `object-contain` letterboxes it.
       const component = readFileSync(
-        new URL("../../../../src/components/extension-name-letter.tsx", import.meta.url),
+        new URL("../../../sdk-ui/src/connector-logo-picture.tsx", import.meta.url),
         "utf8",
       );
       const img = component.match(/<img\s+key=\{src\}[\s\S]*?\/>/);
@@ -698,9 +703,9 @@ describe("ConnectorsClient design-system contract", () => {
       expect(img![0]).toMatch(/className="size-5 object-contain"/);
     });
 
-    it("hands the declared logo and the name to the tile, with no host table behind them", () => {
+    it("hands the declared logo and the name to the shared tile, with no host table behind them", () => {
       // cinatra#4517: a connector that declares no logo shows the first letter.
-      expect(SRC).toMatch(/<LogoOrLetter\s+src=\{connector\.logo\}\s+name=\{connector\.name\}/);
+      expect(SRC).toMatch(/<ConnectorLogoTile[^>]*\blogo=\{connector\.logo\}\s+name=\{connector\.name\}/);
       expect(SRC).not.toContain("iconForSlug");
     });
   });
