@@ -132,6 +132,21 @@ describe.skipIf(!HAS_DB)("a held call of an agent run", () => {
     expect(await store.listPendingRunHolds({ runId, stepId: "write_step" })).toHaveLength(1);
   });
 
+  it("counts and keeps an argument named __proto__ like any other", async () => {
+    const runId = await seedRun();
+    const parse = (text: string) => JSON.parse(text) as Record<string, unknown>;
+    const big = parse(`{"__proto__": {"text": "${"x".repeat(60 * 1024)}"}}`);
+    expect((await store.parkRunToolCall(call(runId, { args: big }))).outcome).toBe("args_too_large");
+    const text = '{"nested": {"__proto__": [1]}, "__proto__": {"text": "a made-up text"}}';
+    const id = await hold(runId, { args: parse(text) });
+    expect(await hold(runId, { args: {} })).not.toBe(id);
+    expect(await hold(runId, { args: { nested: {} } })).not.toBe(id);
+    const { rows } = await admin.query(`SELECT args::text AS args, args_bytes, args_preview FROM ${HOLDS} WHERE id = $1`, [id]);
+    expect(rows[0].args).toBe('{"nested": {"__proto__": [1]}, "__proto__": {"text": "a made-up text"}}');
+    expect(rows[0].args_bytes).toBe(Buffer.byteLength(JSON.stringify(parse(text))));
+    expect(rows[0].args_preview).toContain("a made-up text");
+  });
+
   it.each([
     ["a run that does not run", { status: "pending_approval" }, {}],
     ["another attempt", {}, { attemptId: "attempt-0" }],
@@ -244,15 +259,57 @@ describe.skipIf(!HAS_DB)("the end of a run closes its waiting calls", () => {
     expect(await row(bystander)).toBeDefined();
   });
 
-  it("the purge of an agent package deletes its runs' calls", async () => {
+  async function seedTemplate(): Promise<{ templateId: string; packageName: string }> {
     const templateId = `tpl-${randomUUID()}`;
     const packageName = `@acme/made-up-${randomUUID()}`;
     await admin.query(
       `INSERT INTO "${TEST_SCHEMA}"."agent_templates" (id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name) VALUES ($1, 'Made up', '', '[]', '{}', '{}', $2)`,
       [templateId, packageName]);
+    return { templateId, packageName };
+  }
+
+  it("the purge of an agent package deletes its runs' calls", async () => {
+    const { templateId, packageName } = await seedTemplate();
     const id = await hold(await seedRun({ templateId }));
     const { purgeAgentTemplateAtomic } = await import("../store");
     expect(await purgeAgentTemplateAtomic(packageName)).toMatchObject({ deleted: true });
     expect(await row(id)).toBeUndefined();
+  });
+
+  it.each([
+    ["the force delete of an agent's runs", async (at: { templateId: string }) => {
+      const { removeReferencingRunRows } = await import("../store-force-delete-runs");
+      await removeReferencingRunRows(at.templateId);
+    }],
+    ["the purge of an agent package", async (at: { packageName: string }) => {
+      const { purgeAgentTemplateAtomic } = await import("../store");
+      await purgeAgentTemplateAtomic(at.packageName);
+    }],
+  ])("%s also deletes a call that is being recorded at the same moment", async (_name, remove) => {
+    const at = await seedTemplate();
+    const runId = await seedRun({ templateId: at.templateId });
+    const recorder = new Client({ connectionString: DB_URL });
+    await recorder.connect();
+    try {
+      // The recording holds the run and has written its row, but has not committed when the delete starts.
+      let deleting: Promise<unknown> | undefined;
+      const parked = await store.parkRunToolCall(call(runId), {
+        transaction: async (fn) => {
+          await recorder.query("BEGIN");
+          const result = await fn(async (text, values) => (await recorder.query(text, values ? [...values] : undefined)).rows as never);
+          deleting = remove(at);
+          await expect.poll(async () => (await admin.query(`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`)).rows[0].n,
+            { timeout: 10_000 }).toBeGreaterThan(0);
+          await recorder.query("COMMIT");
+          return result;
+        },
+      });
+      await deleting;
+      if (parked.outcome !== "parked") throw new Error(`not parked: ${parked.outcome}`);
+      expect((await admin.query(`SELECT 1 FROM ${RUNS} WHERE id = $1`, [runId])).rowCount).toBe(0);
+      expect(await row(parked.id)).toBeUndefined();
+    } finally {
+      await recorder.end();
+    }
   });
 });

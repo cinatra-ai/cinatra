@@ -218,12 +218,13 @@ export type PendingCallStoreDeps = {
 // ---------------------------------------------------------------------------
 
 /** Deterministic canonical form (recursively sorted object keys) so a hash /
- * dedup key is stable regardless of the wire ordering of the args object. */
+ * dedup key is stable regardless of the wire ordering of the args object. The
+ * copy has no prototype, so a key named `__proto__` is kept like any other. */
 function canonicalize(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map(canonicalize);
   const obj = value as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
+  const out = Object.create(null) as Record<string, unknown>;
   for (const key of Object.keys(obj).sort()) out[key] = canonicalize(obj[key]);
   return out;
 }
@@ -325,7 +326,7 @@ const SECRET_KEY_PATTERN = /pass(word)?|secret|token|api[_-]?key|credential|auth
 function redactValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(redactValue);
   if (value !== null && typeof value === "object") {
-    const out: Record<string, unknown> = {};
+    const out = Object.create(null) as Record<string, unknown>;
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       out[k] = SECRET_KEY_PATTERN.test(k) ? "[redacted]" : redactValue(v);
     }
@@ -1055,7 +1056,7 @@ export async function parkRunToolCall(
         instanceId,
         serverId,
         input.toolName,
-        JSON.stringify(input.args ?? {}),
+        canonicalizeArgs(input.args), // the text the limits measured
         argsHash,
         argsBytes,
         redactArgsPreview(input.args),

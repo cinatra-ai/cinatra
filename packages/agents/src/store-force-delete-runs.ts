@@ -11,7 +11,7 @@
 import { eq, desc, sql } from "drizzle-orm";
 
 import { db } from "./db";
-import { deleteTemplateRunHoldsStatement } from "./run-held-calls";
+import { deleteHoldsOfDeletedRunsStatement } from "./run-held-calls";
 import {
   agentForks,
   agentRegistryEntries,
@@ -130,8 +130,6 @@ export async function removeReferencingRunRows(
         err instanceof Error ? err.message : err,
       );
     }
-    // cinatra#6468: the runs' held calls carry the arguments of calls; they go with the runs or nothing goes.
-    await tx.execute(deleteTemplateRunHoldsStatement({ schema: schemaForCleanup, templateId }));
     // Read the ids BEFORE the delete, inside this same transaction — the
     // execution-plane teardown participant cannot look them up afterwards
     // (cinatra#1705 AC9). One id over the cap tells us truncation happened.
@@ -150,6 +148,8 @@ export async function removeReferencingRunRows(
     const runsResult = await tx
       .delete(agentRuns)
       .where(eq(agentRuns.templateId, templateId));
+    // cinatra#6468: the runs' held calls carry the arguments of calls; they go with the runs or nothing goes.
+    await tx.execute(deleteHoldsOfDeletedRunsStatement({ schema: schemaForCleanup }));
     const versionsResult = await tx
       .delete(agentVersions)
       .where(eq(agentVersions.templateId, templateId));
