@@ -44,6 +44,47 @@ export const TERMINAL_RUN_STATUSES: ReadonlySet<AgentRunStatus> = new Set([
   "stopped",
 ]);
 
+/** The statuses that move again only when a person acts. */
+export const PERSON_WAIT_RUN_STATUSES: ReadonlySet<AgentRunStatus> = new Set([
+  "pending_approval",
+  "pending_input",
+  "pending_trigger",
+]);
+
+/** The bounds of `agent_run_get`'s `waitMs` (cinatra#6984). */
+export const AGENT_RUN_GET_MIN_WAIT_MS = 1_000;
+export const AGENT_RUN_GET_MAX_WAIT_MS = 30_000;
+
+/**
+ * Reads a run, then again every two seconds, until it has ended or waits on a
+ * person, the answer carries no status, `waitMs` has passed since the start or
+ * the caller has gone away. The answer is what the last read brought, and a read
+ * that throws goes to the caller. A read is not cut short.
+ */
+export async function readRunUntilItMovedOn<T>(read: () => Promise<T>, waitMs: number, signal?: AbortSignal): Promise<T> {
+  const until = Date.now() + Math.min(Number(waitMs) || 0, AGENT_RUN_GET_MAX_WAIT_MS);
+  for (;;) {
+    const answer = await read();
+    const status = (answer as { status?: AgentRunStatus }).status;
+    if (!status || TERMINAL_RUN_STATUSES.has(status) || PERSON_WAIT_RUN_STATUSES.has(status)) return answer;
+    if (Date.now() >= until || signal?.aborted) return answer;
+    await pauseUnlessAborted(2_000, signal);
+    if (signal?.aborted) return answer;
+  }
+}
+
+function pauseUnlessAborted(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
 /** cinatra#5961: the task states in which the runtime has stopped executing a
  *  leg's task: it ended (completed, failed, canceled, rejected) or it waits for
  *  an answer (input-required, auth-required). A `submitted` or `working` answer,
