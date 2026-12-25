@@ -1049,17 +1049,65 @@ export function renderReadFrom(result) {
  * CLI (the only part that talks to the GitHub API)
  * ------------------------------------------------------------------ */
 
+const API_ATTEMPTS = 3;
+const API_ATTEMPT_TIMEOUT_MS = 30_000;
+const API_RETRY_WAITS_MS = [2_000, 10_000];
+/** The longest one wait, whatever `retry-after` asks for. */
+const API_RETRY_WAIT_MAX_MS = 60_000;
+/**
+ * What failed attempts and their waits may take in the whole run. The job's own
+ * limit leaves ten minutes beside the longest wait for the checks, so retries
+ * can never push the verdict past it.
+ */
+let apiRetryLeftMs = 180_000;
+
+/** A refusal for the rate of requests: 429, or a 403 that names a limit. */
+function isRateLimit(res) {
+  if (res.status === 429) return true;
+  return res.status === 403 && (Boolean(res.headers?.get("retry-after")) || res.headers?.get("x-ratelimit-remaining") === "0");
+}
+
+/** One attempt: { body }, or { failure, retry, askedMs } with `retry` false for an answer that stands. */
+async function apiAttempt(token, urlPath) {
+  try {
+    const res = await fetch(`https://api.github.com${urlPath}`, {
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${token}`,
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "cinatra-merge-readiness",
+      },
+      signal: AbortSignal.timeout(API_ATTEMPT_TIMEOUT_MS),
+    });
+    if (res.ok) return { body: await res.json() };
+    const askedMs = Number(res.headers?.get("retry-after")) * 1000;
+    return { failure: `${res.status} ${res.statusText}`, retry: res.status >= 500 || isRateLimit(res), askedMs: askedMs > 0 ? askedMs : 0 };
+  } catch (err) {
+    // An answer that arrived and is no JSON stands; everything else here is the network.
+    if (err instanceof SyntaxError) return { failure: "the answer is not JSON", retry: false };
+    return { failure: err.message, retry: true, askedMs: 0 };
+  }
+}
+
+/**
+ * One GET. A network error, a 5xx and a rate limit are asked again, at most
+ * API_ATTEMPTS times in all; every other answer stands at once. The last
+ * failure throws, so it is never read as an answer. Every caller only reads,
+ * so an attempt can be repeated for each of them.
+ */
 const api = async (token, urlPath) => {
-  const res = await fetch(`https://api.github.com${urlPath}`, {
-    headers: {
-      accept: "application/vnd.github+json",
-      authorization: `Bearer ${token}`,
-      "x-github-api-version": "2022-11-28",
-      "user-agent": "cinatra-merge-readiness",
-    },
-  });
-  if (!res.ok) throw new Error(`merge-readiness: GET ${urlPath} -> ${res.status} ${res.statusText}`);
-  return res.json();
+  for (let attempt = 1; ; attempt++) {
+    const startedAt = Date.now();
+    const { body, failure, retry, askedMs } = await apiAttempt(token, urlPath);
+    if (failure === undefined) return body;
+    const waitMs = Math.min(Math.max(askedMs, API_RETRY_WAITS_MS[attempt - 1] ?? 0), API_RETRY_WAIT_MAX_MS);
+    const spentMs = Date.now() - startedAt + waitMs;
+    if (!retry || attempt >= API_ATTEMPTS || spentMs > apiRetryLeftMs) {
+      throw new Error(`merge-readiness: GET ${urlPath} -> ${failure}${attempt > 1 ? ` (after ${attempt} attempts)` : ""}`);
+    }
+    apiRetryLeftMs -= spentMs;
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
 };
 
 /** List the candidate's check runs (filter=latest is the API default). */

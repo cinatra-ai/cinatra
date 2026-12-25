@@ -1351,8 +1351,18 @@ globalThis.setTimeout = (fn, ms) => {
 const current = () => fixture.polls[Math.min(Math.max(poll, 1), fixture.polls.length) - 1];
 const reply = (status, body) =>
   ({ ok: status === 200, status, statusText: { 200: "OK", 403: "Forbidden" }[status] ?? "Not Found", json: async () => body });
+const failures = structuredClone(fixture.failures ?? []);
 globalThis.fetch = async (url) => {
   const { pathname, searchParams } = new URL(url);
+  fs.appendFileSync(process.env.READINESS_SLEEPS + ".gets", pathname + "\\n");
+  // A read that fails: the first entry for this path with a time left answers it.
+  const failing = failures.find((f) => pathname.endsWith(f.path) && f.times > 0);
+  if (failing) {
+    failing.times -= 1;
+    if (failing.network) throw new TypeError("fetch failed");
+    if (failing.notJson) return { ...reply(200), json: async () => JSON.parse("<html>") };
+    return { ok: false, status: failing.status, statusText: failing.statusText, headers: new Headers(failing.headers), json: async () => ({}) };
+  }
   if (pathname.endsWith("/check-runs")) {
     if (searchParams.get("page") === "1") poll += 1;
     return reply(200, { total_count: current().checkRuns.length, check_runs: current().checkRuns });
@@ -1401,7 +1411,7 @@ esac
     return { PATH: `${bin}:/usr/bin:/bin` };
   }
 
-  function runEvaluator(polls, eventName = "pull_request", row = null, listed = null) {
+  function runEvaluator(polls, eventName = "pull_request", row = null, listed = null, failures = []) {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "readiness-cli-")));
     const queued = eventName === "merge_group";
     try {
@@ -1413,7 +1423,7 @@ esac
       const { state } = queueTransport();
       const file = row ?? { filename: "src/app/page.tsx", status: "modified", sha: HEAD, additions: 1, deletions: 0, changes: 1 };
       const pull = listed ? { ...state.pull, changed_files: listed.reported } : state.pull;
-      fs.writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ polls, pull, file, listedFiles: listed?.files ?? null }));
+      fs.writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ polls, pull, file, listedFiles: listed?.files ?? null, failures }));
       fs.writeFileSync(path.join(dir, "sleeps"), "");
       fs.writeFileSync(path.join(dir, "fetch-standin.mjs"), FETCH_STANDIN);
       const run = spawnSync(process.execPath, ["--import", pathToFileURL(path.join(dir, "fetch-standin.mjs")).href, SCRIPT], {
@@ -1434,7 +1444,8 @@ esac
         },
       });
       const sleeps = fs.readFileSync(path.join(dir, "sleeps"), "utf8").split("\n").filter(Boolean).map(Number);
-      return { status: run.status, stdout: run.stdout, stderr: run.stderr, sleeps };
+      const gets = fs.readFileSync(path.join(dir, "sleeps.gets"), "utf8").split("\n").filter(Boolean);
+      return { status: run.status, stdout: run.stdout, stderr: run.stderr, sleeps, gets };
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1658,6 +1669,71 @@ esac
       expect(stderr).not.toContain("::error::");
       expect(stdout).toContain("merge-readiness: PASS");
       expect(status).toBe(0);
+    }
+  });
+
+  // A read of the API that fails for a moment does not end the run.
+  const CHECK_RUNS = `/commits/${GROUP}/check-runs`;
+  const onGroup = (p) => ({ ...p, runs: listing(p.runs.workflow_runs.map((r) => ({ ...r, head_sha: GROUP }))) });
+  const failingRead = (failure, eventName = "merge_group") => {
+    const run = runEvaluator([eventName === "merge_group" ? onGroup(allGreen()) : allGreen()], eventName, null, null, [{ path: CHECK_RUNS, times: 1, ...failure }]);
+    return { ...run, reads: run.gets.filter((p) => p.endsWith(failure.path ?? CHECK_RUNS)).length };
+  };
+  const UNAVAILABLE = { status: 503, statusText: "Service Unavailable" };
+  const FORBIDDEN = { status: 403, statusText: "Forbidden" };
+
+  it("asks again after a network error, a 5xx, a 429 and a 403 that names a rate limit", () => {
+    for (const [name, failure, wait] of [
+      ["network", { network: true }, 2000],
+      ["503", UNAVAILABLE, 2000],
+      ["429", { status: 429, statusText: "Too Many Requests", headers: { "retry-after": "7" } }, 7000],
+      ["a longer retry-after than the ceiling", { status: 429, statusText: "Too Many Requests", headers: { "retry-after": "3600" } }, 60_000],
+      ["403 with retry-after", { ...FORBIDDEN, headers: { "retry-after": "5" } }, 5000],
+      ["403 with nothing remaining", { ...FORBIDDEN, headers: { "x-ratelimit-remaining": "0" } }, 2000],
+    ]) {
+      const { status, stdout, sleeps, reads } = failingRead(failure);
+      expect(stdout, name).toContain("merge-readiness: PASS");
+      expect([status, sleeps, reads], name).toEqual([0, [wait], 2]);
+    }
+  });
+
+  it("asks again for the pull request's own reads as well", () => {
+    const { status, stdout, sleeps, reads } = failingRead({ ...UNAVAILABLE, path: "/pulls/7" }, "pull_request");
+    expect(stdout, "one failed read ended the run").toContain("merge-readiness: PASS");
+    expect([status, sleeps, reads]).toEqual([0, [2000], 2]);
+  });
+
+  it("fails after the third attempt and names the number, never as pending or passed", () => {
+    for (const [failure, text] of [[UNAVAILABLE, "503 Service Unavailable"], [{ network: true }, "fetch failed"]]) {
+      const { status, stdout, stderr, sleeps, reads } = failingRead({ ...failure, times: 99 });
+      expect(stderr).toContain(`check-runs?per_page=100&page=1 -> ${text} (after 3 attempts)`);
+      expect(stdout).toBe("");
+      expect([status, sleeps, reads]).toEqual([1, [2000, 10_000], 3]);
+    }
+  });
+
+  it("stops asking again when the run's time for failed reads is used up", () => {
+    const slow = { status: 429, statusText: "Too Many Requests", headers: { "retry-after": "60" }, times: 2 };
+    const { status, stderr, sleeps } = runEvaluator([onGroup(allGreen())], "merge_group", null, null,
+      [{ path: "/pulls/7", ...slow }, { path: CHECK_RUNS, ...slow }]);
+    expect(stderr).toContain("-> 429 Too Many Requests");
+    // Less than three full waits fit, as the failed attempts take time too.
+    expect(sleeps.length).toBeGreaterThanOrEqual(2);
+    expect(sleeps.length).toBeLessThanOrEqual(3);
+    expect(status).toBe(1);
+  });
+
+  it("fails at once on every other status and on an answer that is not JSON", () => {
+    for (const [failure, text] of [
+      [FORBIDDEN, "403 Forbidden"],
+      [{ ...FORBIDDEN, headers: { "x-ratelimit-remaining": "12" } }, "403 Forbidden"],
+      [{ status: 404, statusText: "Not Found", headers: { "retry-after": "5" } }, "404 Not Found"],
+      [{ notJson: true }, "the answer is not JSON"],
+    ]) {
+      const { status, stdout, stderr, sleeps, reads } = failingRead({ ...failure, times: 99 });
+      expect(stderr.trimEnd()).toMatch(new RegExp(`-> ${text}$`));
+      expect(stdout).toBe("");
+      expect([status, sleeps, reads]).toEqual([1, [], 1]);
     }
   });
 });
