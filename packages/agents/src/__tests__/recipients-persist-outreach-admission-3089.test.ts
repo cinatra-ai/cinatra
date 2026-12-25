@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import { GENERATED_FIELD_RENDERER_BINDINGS } from "@/lib/generated/agent-bindings";
 import { getMergedFieldRendererBindings } from "../field-renderer-bindings.server";
+import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
 import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
 
 vi.mock("../agent-runtime-mount", () => ({ resolveAgentRuntimeMountDir: vi.fn(), resolveDevExtensionSourceRoot: vi.fn() }));
@@ -47,6 +48,9 @@ describe("the recipients write has no second road (cinatra#4513)", () => {
     // red-first-expect: a second recipients write is registered
     const second = Object.keys(AGENT_BUILDER_TOOL_META).filter((name) => name.endsWith("recipients_update"));
     expect(second, "a second recipients write is registered").toEqual([]);
+    const handlers = Object.keys(createAgentBuilderPrimitiveHandlers());
+    expect(handlers).toContain("agent_list");
+    expect(handlers.filter((name) => name.endsWith("recipients_update"))).toEqual([]);
   });
 });
 

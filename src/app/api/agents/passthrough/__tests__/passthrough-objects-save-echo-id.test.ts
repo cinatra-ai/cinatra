@@ -27,6 +27,7 @@ const h = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
   objectsSave: vi.fn(),
   otherTool: vi.fn(),
+  retiredTool: vi.fn(),
 }));
 // Hoisted with the mocks below, which name them: an admitted tool that is not
 // objects_save and has no input shaper of its own.
@@ -43,6 +44,8 @@ vi.mock("@/lib/primitive-handlers", () => ({
   collectAllPrimitiveHandlers: async () => ({
     objects_save: h.objectsSave,
     [OTHER]: h.otherTool,
+    // A handler under the retired name, so a call that got through would reach it.
+    email_outreach_recipients_update: h.retiredTool,
   }),
 }));
 vi.mock("@/lib/wayflow-bridge-auth", () => ({ isAuthorizedBridgeRequest: () => true }));
@@ -137,6 +140,7 @@ beforeEach(() => {
   h.readAgentRunById.mockReset().mockResolvedValue(RUN);
   h.objectsSave.mockReset().mockResolvedValue(SAVED);
   h.otherTool.mockReset().mockResolvedValue(OTHER_RESULT);
+  h.retiredTool.mockReset();
 });
 
 afterAll(() => {
@@ -204,10 +208,11 @@ describe("a run that started before the recipients write left core (cinatra#4513
   it("answers its apply step with a readable refusal of the tool, and runs no handler", async () => {
     // The arguments the old recipient selection flow sent from its apply step.
     const res = await POST(toolReq("email_outreach_recipients_update", { resumePayloadJson: JSON.stringify({ removedRecipients: [] }) }));
-    // red-first-expect: the refusal is not the allowlist's readable answer
-    expect(res.status, "the refusal is not the allowlist's readable answer").toBe(403);
+    expect(res.status).toBe(403);
     const body = (await res.json()) as { error: string };
-    expect(body.error).toContain('Tool "email_outreach_recipients_update" is not on the deterministic-passthrough allowlist');
+    // red-first-expect: the refusal is not the allowlist's readable answer
+    expect(body.error, "the refusal is not the allowlist's readable answer").toContain('Tool "email_outreach_recipients_update" is not on the deterministic-passthrough allowlist');
+    expect(h.retiredTool).not.toHaveBeenCalled();
     expect(h.otherTool).not.toHaveBeenCalled();
     expect(h.objectsSave).not.toHaveBeenCalled();
   });
