@@ -878,23 +878,6 @@ const nextConfig: NextConfig = {
         permanent: true,
       },
       // entity-skills-retire-allowlist-end
-      // connector-mcp-rename-allowlist-start
-      // The connectors-catalog descriptor slug change
-      // (`wordpress-connector` → `wordpress-mcp-connector`, same for
-      // drupal) means the dynamic-catch-all URL under the OLD slug 404s.
-      // Permanent 308 redirects preserve external bookmarks. Placed BEFORE
-      // any broader catch-all so the exact-prefix match wins.
-      {
-        source: "/connectors/cinatra-ai/wordpress-connector/:path*",
-        destination: "/connectors/cinatra-ai/wordpress-mcp-connector/:path*",
-        permanent: true,
-      },
-      {
-        source: "/connectors/cinatra-ai/drupal-connector/:path*",
-        destination: "/connectors/cinatra-ai/drupal-mcp-connector/:path*",
-        permanent: true,
-      },
-      // connector-mcp-rename-allowlist-end
       // cinatra#2502: the setup wizard's credential step was renamed
       // "Connections" → "Secrets" (the old label reused an established, distinct
       // Cinatra concept) and its route moved with the label, because a route
