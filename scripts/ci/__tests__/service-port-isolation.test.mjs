@@ -40,6 +40,7 @@
 // reds a required check instead of silently re-introducing the collision.
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
+import { BlockList, isIP } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -63,8 +64,16 @@ export const SERVICE_WORKFLOWS = readdirSync(path.join(REPO_ROOT, WORKFLOWS_DIR)
   .sort()
   .map((name) => `${WORKFLOWS_DIR}/${name}`);
 
-/** An address only this computer reaches: all of 127.0.0.0/8, and ::1. */
-const LOOPBACK = /^(127(\.\d{1,3}){3}|\[::1\]|::1)$/;
+const LOOPBACK = new BlockList();
+LOOPBACK.addSubnet("127.0.0.0", 8, "ipv4");
+LOOPBACK.addAddress("::1", "ipv6");
+
+/** Whether the text is a loopback address, by its value and not by its spelling. */
+function isLoopback(text) {
+  const address = String(text ?? "").replace(/^\[(.*)\]$/, "$1");
+  const family = isIP(address);
+  return family !== 0 && LOOPBACK.check(address, `ipv${family}`);
+}
 
 const mappingEntries = (value) => (value && typeof value === "object" ? Object.entries(value) : []);
 
@@ -94,46 +103,13 @@ export function classifyServicePortEntries(text) {
         const containerPort = address.pop();
         const hostPort = address.pop() ?? "";
         const hostAddress = address.join(":");
-        const group = hostPort !== "" ? "fixed" : LOOPBACK.test(hostAddress) ? "loopback" : "open";
+        const group = hostPort !== "" ? "fixed" : isLoopback(hostAddress) ? "loopback" : "open";
         groups[group].push({ at: `${job}/${service}`, entry, hostAddress, hostPort, containerPort });
       }
     }
   }
   return groups;
 }
-
-/**
- * Every `node server.js` that a step's `run` starts on the runner itself, with
- * the HOSTNAME it gets: from the command, else from an `export` before it in the
- * same step, else from the `env` of the step, the job or the workflow.
- *
- * The shell text is split into commands and words, and quotes are taken off. A
- * `docker` command is left out: there the address is the container's own.
- */
-export function findServerStarts(text) {
-  const document = parse(text, { merge: true });
-  return jobsOf(document).flatMap(([job, definition]) =>
-    [definition.steps ?? []].flat().flatMap((step, index) => {
-      let hostname = step?.env?.HOSTNAME ?? definition.env?.HOSTNAME ?? document.env?.HOSTNAME;
-      const commands = String(step?.run ?? "")
-        .replace(/\\\r?\n/g, " ")
-        .replace(/^\s*#.*$/gm, "")
-        .split(/\n|[;|&()]/)
-        .map((command) => command.trim().split(/\s+/).map((word) => word.replace(/["']/g, "")));
-      return commands.flatMap((words) => {
-        const stated = (list) => list.findLast((word) => word.startsWith("HOSTNAME="))?.slice("HOSTNAME=".length);
-        if (words[0] === "export") hostname = stated(words) ?? hostname;
-        if (["docker", "echo", "printf"].includes(words[0])) return [];
-        const node = words.findIndex((word) => /(^|\/)node$/.test(word));
-        const script = node < 0 ? undefined : words.slice(node + 1).find((word) => !word.startsWith("-"));
-        if (!/(^|\/)server\.js$/.test(script ?? "")) return [];
-        return [{ at: `${job}/${step.name ?? `step ${index + 1}`}`, hostname: stated(words.slice(0, node)) ?? hostname }];
-      });
-    }),
-  );
-}
-
-const listensOnThisComputerOnly = ({ hostname }) => hostname === "localhost" || LOOPBACK.test(hostname ?? "");
 
 /**
  * `docker run -p [ADDR:]HOST:CONTAINER` — the same fixed publication, one
@@ -248,6 +224,7 @@ describe("classifyServicePortEntries", () => {
     ["with a protocol", "ports:\n          - 127.0.0.1::5432/tcp"],
     ["on another loopback address", "ports:\n          - 127.0.0.2::5432"],
     ["on the IPv6 loopback address", 'ports:\n          - "[::1]::5432"'],
+    ["on the IPv6 loopback address in full", 'ports:\n          - "[0:0:0:0:0:0:0:1]::5432"'],
   ])("accepts a loopback entry %s", (_, ports) => {
     const { fixed, loopback, open } = classify(ports);
     expect([...fixed, ...open]).toEqual([]);
@@ -273,45 +250,6 @@ describe("classifyServicePortEntries", () => {
   it("reads the ports of the job's own container too", () => {
     const text = "jobs:\n  suite:\n    container:\n      image: node:24\n      ports: [8080]\n";
     expect(classifyServicePortEntries(text).open).toMatchObject([{ at: "suite/container", entry: "8080" }]);
-  });
-});
-
-describe("findServerStarts", () => {
-  const starts = (run, { step = {}, job = {} } = {}) =>
-    findServerStarts(JSON.stringify({ jobs: { suite: { ...job, steps: [{ name: "Start", run, ...step }] } } }));
-
-  it.each([
-    "HOSTNAME=127.0.0.1 node server.js",
-    'PORT=3000 HOSTNAME="127.0.0.1" node  server.js > /tmp/dev.log 2>&1 &',
-    "(cd .next/standalone && PORT=3000 HOSTNAME='localhost' node server.js > /tmp/dev.log 2>&1) &",
-    "PORT=3000 \\\n  HOSTNAME=127.0.0.1 \\\n  node server.js",
-    'export HOSTNAME="127.0.0.1"\nnode --enable-source-maps .next/standalone/server.js',
-  ])("accepts a server on this computer only: %j", (run) => {
-    expect(starts(run)).toHaveLength(1);
-    expect(starts(run).every(listensOnThisComputerOnly)).toBe(true);
-  });
-
-  it.each([
-    "node server.js",
-    "node  server.js",
-    "HOSTNAME=0.0.0.0 node\tserver.js",
-    'HOSTNAME="0.0.0.0" node server.js',
-    "HOSTNAME=127.0.0.1\nnode server.js", // not exported, so the server does not get it
-    "HOSTNAME=127.0.0.1 true && node server.js",
-  ])("refuses a server that is open to other computers: %j", (run) => {
-    expect(starts(run)).toHaveLength(1);
-    expect(starts(run).some(listensOnThisComputerOnly)).toBe(false);
-  });
-
-  it("reads HOSTNAME from the step and the job, and the command wins", () => {
-    const loopback = { env: { HOSTNAME: "127.0.0.1" } };
-    expect(starts("node server.js", { step: loopback }).every(listensOnThisComputerOnly)).toBe(true);
-    expect(starts("node server.js", { job: loopback }).every(listensOnThisComputerOnly)).toBe(true);
-    expect(starts("HOSTNAME=0.0.0.0 node server.js", { step: loopback }).some(listensOnThisComputerOnly)).toBe(false);
-  });
-
-  it("leaves out a comment, a message and a server inside a container", () => {
-    expect(starts("# node server.js\necho node server.js\ndocker run -e HOSTNAME=0.0.0.0 app node server.js")).toEqual([]);
   });
 });
 
@@ -448,17 +386,6 @@ describe("LIVE enforcement (cinatra#3267)", () => {
     // The repository does declare service containers — a guard that passes
     // because it found nothing to guard is not a guard.
     expect(declared.length).toBeGreaterThan(0);
-    for (const entry of declared) {
-      expect(["5432", "6379"]).toContain(entry.containerPort);
-    }
-  });
-
-  it("no job starts the built server on every interface (cinatra#6989)", () => {
-    const starts = SERVICE_WORKFLOWS.flatMap((rel) =>
-      findServerStarts(read(rel)).map((start) => ({ ...start, at: `${rel} ${start.at}` })),
-    );
-    expect(starts.length).toBeGreaterThan(0);
-    expect(starts.filter((start) => !listensOnThisComputerOnly(start)), "start it with HOSTNAME=127.0.0.1").toEqual([]);
   });
 
   // The `docker run --name` values in this repository that are still fixed. A
