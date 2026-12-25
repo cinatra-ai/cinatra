@@ -114,7 +114,7 @@ function declaredPart(value: unknown, declared: unknown, lookup: Lookup): unknow
   }
   if (typeof declared.$ref === "string") {
     // The library notes the resolved address on the schema; an address it does not know is refused by `judge`.
-    part = declaredPart(part, lookup[String(declared.__absolute_ref__)], lookup);
+    part = declaredPart(part, Reflect.get(lookup, String(declared.__absolute_ref__)), lookup);
   }
   for (const branch of list(declared.allOf)) part = declaredPart(part, branch, lookup);
   for (const branches of [list(declared.anyOf), list(declared.oneOf)]) {
