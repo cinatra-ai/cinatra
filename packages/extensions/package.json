@@ -55,6 +55,7 @@
     "./handler-bootstrap": "./src/handler-bootstrap.ts",
     "./install-access-contract": "./src/install-access-contract.ts",
     "./install-access-target": "./src/install-access-target.ts",
+    "./package-visibility": "./src/package-visibility.ts",
     "./supplied-install-access": "./src/supplied-install-access.ts",
     "./screens/install-picker-target": "./src/screens/install-picker-target.ts",
     "./lifecycle-target-resolver": "./src/lifecycle-target-resolver.ts",

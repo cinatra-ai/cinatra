@@ -142,6 +142,12 @@ vi.mock("@/lib/authz", async (importOriginal) => ({
   logAuditEvent: vi.fn(async () => undefined),
 }));
 
+// The agents a project binds (only the later-start tests below reach it).
+const projectBindingMock = vi.hoisted(() => ({
+  resolveAgentProjectAccess: vi.fn(async (): Promise<Record<string, unknown>> => ({ granted: false })),
+}));
+vi.mock("@/lib/authz/agent-project-access", () => projectBindingMock);
+
 const ORG = "org-1";
 const TEAM = "team-made-up";
 // Store memberships, keyed by user id.
@@ -265,6 +271,50 @@ describe("agent_run start applies the agent's execute access for the actor's own
   it("a model actor without a user is refused for a team agent", async () => {
     const result = await start({ actorType: "model", source: "agent", orgId: ORG });
     expect(result).toHaveProperty("error");
+    expect(storeMock.createAgentRun).not.toHaveBeenCalled();
+  });
+});
+
+// A start at a later time stays in the project of the run that starts it. That
+// project is asked for access exactly as a project the call names, before the run
+// is created (cinatra#6834).
+describe("a later start in its starter's project needs the person's access to that project", () => {
+  const PROJECT = "project-made-up";
+  const REFUSED = { error: "Missing project_access grant for project context." };
+  const grant = { projectId: PROJECT, effectiveRole: "write", accessSource: "user" };
+
+  async function startLater(actor: Record<string, unknown>) {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+    const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
+    return mcpRequestContextStorage.run({ runId: "run-starter", verifiedRunScopeId: "run-starter" } as never, () =>
+      createAgentBuilderPrimitiveHandlers().agent_run({
+        primitiveName: "agent_run",
+        input: { templateId: "tpl-1", startAt: new Date(Date.now() + 3_600_000).toISOString() },
+        actor: { actorType: "human", source: "a2a", userId: "team-member", orgId: ORG, orgRole: "member", ...actor } as never,
+        mode: "agentic",
+      }),
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    storeMock.readAgentTemplateById.mockResolvedValue(TEAM_AGENT as never);
+    storeMock.readAgentRunById.mockResolvedValue({ id: "run-starter", orgId: ORG, runBy: "team-member", projectId: PROJECT, status: "running" });
+  });
+
+  it("a person without access to the starter's project is refused, and no run is created", async () => {
+    expect(await startLater({ projectGrants: [] })).toEqual(REFUSED);
+    expect(await startLater({})).toEqual(REFUSED);
+    expect(await startLater({ projectGrants: [{ ...grant, projectId: "project-other" }] })).toEqual(REFUSED);
+    expect(storeMock.createAgentRun).not.toHaveBeenCalled();
+  });
+
+  it("a person who reaches the agent only through a project binding is asked for the starter's project too", async () => {
+    projectBindingMock.resolveAgentProjectAccess.mockResolvedValue({ granted: true, viaProjectId: "project-other", role: "write" });
+    storeMock.readAgentRunById.mockResolvedValue({ id: "run-starter", orgId: ORG, runBy: "outsider", projectId: PROJECT, status: "running" });
+    const outsider = { userId: "outsider", projectGrants: [{ ...grant, projectId: "project-other" }] };
+    expect(await startLater(outsider)).toEqual(REFUSED);
+    expect(projectBindingMock.resolveAgentProjectAccess).toHaveBeenCalled();
     expect(storeMock.createAgentRun).not.toHaveBeenCalled();
   });
 });
