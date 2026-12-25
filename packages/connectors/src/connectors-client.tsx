@@ -10,6 +10,9 @@ import { ArrowDownAZ, ArrowLeftRight, ArrowUpAZ, Check, LayoutGrid, Plus, Slider
 // sits BELOW this package in the dependency graph) so the toggle segment, the
 // card badge and the setup surfaces all draw the identical glyph.
 import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
+// The white logo tile (spec app-connectors §I) is ONE component, shared with the
+// setup AI provider step (cinatra#4517); it comes from the same subpath.
+import { ConnectorLogoTile } from "@cinatra-ai/sdk-ui/icons";
 import { ConnectorBadge } from "./connector-badge";
 // Paired-logo brand marks (the bidirectional assistant connectors render a
 // `[brand] ⇄ [Cinatra]` pair, not a single mark). The single-mark map lives in
@@ -498,29 +501,9 @@ export function ConnectorsClient({
                   // tile". `bg-logo-tile` stays white in both palettes, so a logo
                   // declared in a fixed black stays visible in dark mode, and the
                   // navy ink keeps a `currentColor` mark legible on that white.
-                  <div
-                    data-slot="connector-logo-tile"
-                    className="flex h-10 w-10 items-center justify-center rounded-control border border-line bg-logo-tile text-brand-navy"
-                  >
-                    {connector.logo ? (
-                      // eslint-disable-next-line @next/next/no-img-element -- bounded, sanitized inline-SVG data URI (no remote fetch); Next <Image> is unnecessary
-                      // cinatra#1482: `object-contain` makes the aspect-ratio
-                      // contract EXPLICIT rather than relying on the asset's own
-                      // viewBox/preserveAspectRatio — a self-declared logo comes
-                      // from the extension author, so a non-square mark must be
-                      // letterboxed in the 20px box, never stretched to fill it
-                      // (`fill` is the CSS initial value). No-op for the square
-                      // 24×24 glyphs this rollout ships.
-                      <img
-                        src={connector.logo}
-                        alt=""
-                        aria-hidden="true"
-                        className="size-5 object-contain"
-                      />
-                    ) : (
-                      iconForSlug(connector.slug)
-                    )}
-                  </div>
+                  <ConnectorLogoTile as="div" logo={connector.logo}>
+                    {iconForSlug(connector.slug)}
+                  </ConnectorLogoTile>
                 )}
                 <ConnectorBadge
                   connected={connector.connected}
