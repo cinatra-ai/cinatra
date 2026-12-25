@@ -714,6 +714,12 @@ export interface MarketplaceExtensionSubmitForReviewInput {
   source_identity_token?: string;
 }
 
+/** A sentence of the marketplace about an accepted submission; it refuses nothing. */
+export interface MarketplaceExtensionSubmitNotice {
+  code: string;
+  message: string;
+}
+
 export interface MarketplaceExtensionSubmitForReviewOutput {
   submission_id: string;
   target_final_identity: string;
@@ -721,6 +727,8 @@ export interface MarketplaceExtensionSubmitForReviewOutput {
   status: string;
   /** True when the same-digest submission was already pending — no new staging publish happened. */
   idempotent_replay: boolean;
+  /** Absent from an older marketplace and when there is nothing to say. */
+  notices?: MarketplaceExtensionSubmitNotice[];
 }
 
 /** Vendor-facing submission row — the admin-only `staging_artifact_path` is stripped. */

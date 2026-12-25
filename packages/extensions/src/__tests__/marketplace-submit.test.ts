@@ -122,6 +122,49 @@ describe("submitExtensionForMarketplaceReview", () => {
     expect(extensionSubmitForReview.mock.calls[0][0]).not.toHaveProperty("description");
   });
 
+  // red-first-expect: to deeply equal
+  it("passes the notices of the answer on to the caller: code and message only, bounded", async () => {
+    const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
+    const notices = [
+      { code: "lower_than_published", message: "Version 1.2.3 is lower than the published 2.0.0.", extra: "x" },
+      { code: 7, message: "no string code" },
+      null,
+      { code: "c".repeat(80), message: "line\u0007" + "m".repeat(2000) },
+      ...Array.from({ length: 20 }, (_, i) => ({ code: `n${i}`, message: "more" })),
+    ];
+    const extensionSubmitForReview = vi.fn(async () => pendingOutput({ notices }));
+    const { deps } = makeDeps({ createClient: vi.fn(() => ({ extensionSubmitForReview })) });
+
+    const result = await submitExtensionForMarketplaceReview(
+      { packageName: "@acme/foo", packageVersion: "1.2.3" },
+      deps as never,
+    );
+
+    const passed = result.ok ? result.notices : undefined;
+    expect(passed?.[0]).toEqual({
+      code: "lower_than_published",
+      message: "Version 1.2.3 is lower than the published 2.0.0.",
+    });
+    expect(passed?.[1]).toEqual({ code: "c".repeat(64), message: "line\\u0007" + "m".repeat(995) });
+    expect(passed).toHaveLength(16);
+  });
+
+  it("an answer without usable notices reads as before", async () => {
+    const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
+    for (const notices of [undefined, [], "text", [{ code: "only" }]]) {
+      const extensionSubmitForReview = vi.fn(async () => pendingOutput({ notices }));
+      const { deps } = makeDeps({ createClient: vi.fn(() => ({ extensionSubmitForReview })) });
+
+      const result = await submitExtensionForMarketplaceReview(
+        { packageName: "@acme/foo", packageVersion: "1.2.3" },
+        deps as never,
+      );
+
+      expect(result).toMatchObject({ ok: true, submissionId: "sub-1" });
+      expect(result).not.toHaveProperty("notices");
+    }
+  });
+
   it("refuses a package name without a scope before any marketplace call", async () => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
     const { deps, createClient } = makeDeps();
