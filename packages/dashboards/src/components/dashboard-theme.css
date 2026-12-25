@@ -109,18 +109,15 @@ body:has([data-cinatra-dashboard-shell][data-cinatra-page-anchor="teams"]
   border-top-color: color-mix(in srgb, var(--line-strong) 20%, transparent) !important;
 }
 
-.dashboard-grid-container [data-portlet-id] {
-  overflow: hidden;
-}
-
 /* The portlet frame, header and header buttons of the dashboards' own pages.
  *
- * NOT IN A READ-ONLY COMPOSITION (cinatra#3092). drizzle-cube's provider puts
- * `.dashboard-grid-container` around both surfaces, and this file stays loaded
- * once a dashboards page has been open, so a rule here also reaches a dashboard
- * drawn as a view. That one has its own frame, no button and no drag, all from
- * `dashboard-tokens.css`. `:not()` keeps the two apart, so neither file has to
- * win over the other; `read-only-dashboard-view.test.tsx` pins it. */
+ * NOTHING IN THIS FILE REACHES A READ-ONLY COMPOSITION (cinatra#3092). A
+ * dashboard drawn as a view is also drawn where this file is not loaded, so all
+ * it needs is in `dashboard-tokens.css`, with the clip of a portlet and the
+ * scrolling error cards both surfaces share. But drizzle-cube's provider puts
+ * `.dashboard-grid-container` around both, and this file stays loaded once a
+ * dashboards page has been open: hence the `:not()`.
+ * `read-only-dashboard-view.test.tsx` pins that no rule here matches in there. */
 .dashboard-grid-container [data-portlet-id]:not([data-cinatra-read-only-composition] *) {
   border-radius: var(--radius-xl, 0.75rem) !important;
 }
@@ -197,16 +194,16 @@ body:has([data-cinatra-dashboard-shell][data-cinatra-page-anchor="teams"]
  * actual right edge) — so `transform: none` must ride along with the
  * geometry change, or the "grab anywhere along the edge" target is worse
  * than the stock dot, not better. */
-.dashboard-grid-container .react-grid-item > .react-resizable-handle.react-resizable-handle-w,
-.dashboard-grid-container .react-grid-item > .react-resizable-handle.react-resizable-handle-e {
+.dashboard-grid-container .react-grid-item:not([data-cinatra-read-only-composition] *) > .react-resizable-handle.react-resizable-handle-w,
+.dashboard-grid-container .react-grid-item:not([data-cinatra-read-only-composition] *) > .react-resizable-handle.react-resizable-handle-e {
   top: 0;
   height: 100%;
   margin-top: 0;
   transform: none;
 }
 
-.dashboard-grid-container .react-grid-item > .react-resizable-handle.react-resizable-handle-n,
-.dashboard-grid-container .react-grid-item > .react-resizable-handle.react-resizable-handle-s {
+.dashboard-grid-container .react-grid-item:not([data-cinatra-read-only-composition] *) > .react-resizable-handle.react-resizable-handle-n,
+.dashboard-grid-container .react-grid-item:not([data-cinatra-read-only-composition] *) > .react-resizable-handle.react-resizable-handle-s {
   left: 0;
   width: 100%;
   margin-left: 0;
@@ -243,30 +240,6 @@ body:has([data-cinatra-dashboard-shell][data-cinatra-page-anchor="teams"]
 .dashboard-grid-container .react-grid-item.react-grid-placeholder {
   background: color-mix(in srgb, var(--line-strong) 40%, var(--surface-muted));
   border-radius: var(--radius-xl, 0.75rem);
-}
-
-/* Query-error card containment (cinatra#1512).
- *
- * The portlet-level `overflow: hidden` above is the rounded-corner clip and
- * stays. But drizzle-cube's query-error card (AnalyticsPortlet's error
- * branch: a `dc:p-4 dc:border dc:rounded-sm` div with inline `height: 100%`,
- * rendered as the direct child of the `dc:flex-1 dc:min-h-0` chart body)
- * stacks its debug `<details>` expandables BELOW that fixed height, so
- * expanding them pushed content past the portlet boundary into the clip.
- * Give the card LOCAL overflow instead: it scrolls inside the portlet on
- * both axes (the debug `<pre>` blocks keep their own inner scrolling via
- * `dc:overflow-auto dc:max-h-20`; the card-level `auto` is the backstop for
- * long unbroken strings — e.g. a member list in an error message — so
- * nothing is ever clipped, per the #1512 acceptance). The selector is benign
- * if it ever matches a non-error child: overflow only engages when content
- * exceeds the box. Pinned against the installed bundle by
- * portlet-error-card-contract.test.ts. */
-.dashboard-grid-container
-  [data-portlet-id]
-  .dc\:flex-1.dc\:min-h-0
-  > .dc\:p-4.dc\:border.dc\:rounded-sm {
-  max-height: 100%;
-  overflow: auto;
 }
 
 body[data-cinatra-dashboard-modal-open="true"]

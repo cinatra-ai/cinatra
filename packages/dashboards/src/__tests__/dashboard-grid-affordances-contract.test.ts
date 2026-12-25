@@ -115,10 +115,10 @@ describe("dashboard-theme.css carries the #2408 affordance overrides", () => {
     // DOM: DashboardPortletCard's `data-portlet-id` root and the resize
     // handles are both direct children of the same `.react-grid-item`).
     expect(THEME_CSS).toMatch(
-      /\.react-resizable-handle\.react-resizable-handle-w,\s*\n\.dashboard-grid-container \.react-grid-item > \.react-resizable-handle\.react-resizable-handle-e \{\s*top: 0;\s*height: 100%;\s*margin-top: 0;\s*transform: none;/,
+      /\.react-resizable-handle\.react-resizable-handle-w,\s*\n\.dashboard-grid-container \.react-grid-item:not\(\[data-cinatra-read-only-composition\] \*\) > \.react-resizable-handle\.react-resizable-handle-e \{\s*top: 0;\s*height: 100%;\s*margin-top: 0;\s*transform: none;/,
     );
     expect(THEME_CSS).toMatch(
-      /\.react-resizable-handle\.react-resizable-handle-n,\s*\n\.dashboard-grid-container \.react-grid-item > \.react-resizable-handle\.react-resizable-handle-s \{\s*left: 0;\s*width: 100%;\s*margin-left: 0;\s*transform: none;/,
+      /\.react-resizable-handle\.react-resizable-handle-n,\s*\n\.dashboard-grid-container \.react-grid-item:not\(\[data-cinatra-read-only-composition\] \*\) > \.react-resizable-handle\.react-resizable-handle-s \{\s*left: 0;\s*width: 100%;\s*margin-left: 0;\s*transform: none;/,
     );
   });
 

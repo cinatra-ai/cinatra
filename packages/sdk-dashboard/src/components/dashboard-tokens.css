@@ -249,6 +249,39 @@
   color: var(--dc-text) !important;
 }
 
+/* A portlet clips at its rounded corners, so what can outgrow it scrolls inside
+ * it (cinatra#1512, cinatra#3092). Both surfaces need both halves, so they stay
+ * together here: a clip without the scrolling hides an error's debug details.
+ *
+ * Two cards of the library outgrow a portlet, by the `<details>` they stack
+ * below a fixed height:
+ *  - the query error (`dc:p-4 dc:border dc:rounded-sm`), a direct child of the
+ *    portlet's body. The grid's body is `dc:flex-1 dc:min-h-0`; the stacked
+ *    layout's body has a fixed height and neither class, hence two selectors.
+ *  - the card of a chart that failed to draw (`dc:h-full dc:border-dashed`). It
+ *    centres its content, and centred content that overflows cannot be scrolled
+ *    to at its start, hence `safe`.
+ * The debug `<pre>` blocks keep their own inner scrolling. Pinned against the
+ * installed bundle by portlet-error-card-contract.test.ts. */
+.dashboard-grid-container [data-portlet-id] {
+  overflow: hidden;
+}
+
+.dashboard-grid-container .mobile-stacked-layout [data-portlet-id] > div > .dc\:p-4.dc\:border.dc\:rounded-sm,
+.dashboard-grid-container
+  [data-portlet-id]
+  .dc\:flex-1.dc\:min-h-0
+  > .dc\:p-4.dc\:border.dc\:rounded-sm {
+  max-height: 100%;
+  overflow: auto;
+}
+
+.dashboard-grid-container [data-portlet-id] .dc\:h-full.dc\:border-dashed {
+  max-height: 100%;
+  overflow: auto;
+  justify-content: safe center;
+}
+
 /* The frame of a portlet in a read-only dashboard is the Card primitive's
  * (src/components/ui/card.tsx): its corner, a 1px ring in the text colour, a
  * small shadow, no border. drizzle-cube writes its border and shadow INLINE, so
@@ -265,7 +298,6 @@
 }
 
 [data-cinatra-read-only-composition] [data-portlet-id]:not([style*="box-shadow: none"]) {
-  overflow: hidden;
   border-width: 0 !important;
   border-radius: min(var(--radius-4xl, 24px), 24px) !important;
   outline: 1px solid var(--cinatra-portlet-ring);
