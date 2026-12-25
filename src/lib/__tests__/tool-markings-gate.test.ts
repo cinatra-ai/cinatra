@@ -439,7 +439,6 @@ describe("the recorded values of the pinned connectors' tools (cinatra#7223)", (
     const r = await reading();
     const result = gate.judgeValues(r.tools, gate.readValues(REPO_ROOT), { ...core, notRead: PINS.missing });
     expect(result.ok, result.lines.join("\n")).toBe(true);
-    expect(gate.readValues(REPO_ROOT).entries.length, "the pinned connectors declare markings").toBeGreaterThan(0);
   }, 300_000);
 
   it("has no value that turned less careful against the base branch without a reason", async () => {
@@ -465,8 +464,10 @@ describe("the recorded values of the pinned connectors' tools (cinatra#7223)", (
     expect(gate.judgeValues([tool(read)], after, core).ok).toBe(true);
     expect(gate.loosenedWithoutReason(before, after)).toEqual([`${ITEM}: readOnlyHint was false, is true; destructiveHint was true, is false`]);
     expect(gate.loosenedWithoutReason(before, list({ item: ITEM, ...read, reason }))).toEqual([]);
-    // A reason carried over from the base is not a reason for this change.
-    expect(gate.loosenedWithoutReason(list({ item: ITEM, ...write, reason }), list({ item: ITEM, ...read, reason }))).toHaveLength(1);
+    // A reason carried over from the base is not a reason for this change, also with other blanks.
+    for (const carried of [reason, ` ${reason} `, reason.replace(" ", "  ")]) {
+      expect(gate.loosenedWithoutReason(list({ item: ITEM, ...write, reason }), list({ item: ITEM, ...read, reason: carried }))).toHaveLength(1);
+    }
   });
 
   it("asks a reason when an outside system becomes inside, and none for the careful direction or idempotentHint", async () => {
@@ -505,6 +506,9 @@ describe("the recorded values of the pinned connectors' tools (cinatra#7223)", (
     // A pack that is not on disk is not judged; core's own tools and a tool without markings need no entry.
     expect(gate.judgeValues([], list({ item: ITEM, ...read }), { ...core, notRead: [PKG] }).ok).toBe(true);
     expect(gate.judgeValues([tool(write, "example_org_core", CORE_OWNER), tool()], list(), core).ok).toBe(true);
+    // Pins that drop the last tool with markings leave an empty list, which is a list.
+    expect(gate.parseValues(JSON.stringify({ values: [] })).entries).toEqual([]);
+    expect(gate.judgeValues([tool()], list(), core).ok).toBe(true);
   });
 
   it("holds a tool that declares only one hint, so that hint cannot change unseen", async () => {
@@ -550,6 +554,12 @@ describe("the recorded values of the pinned connectors' tools (cinatra#7223)", (
       expect(loosened.lines.join("\n")).toContain(`  + ${ITEM}: readOnlyHint was false, is true`);
       write_(list({ item: ITEM, ...read, reason }));
       expect(compare().ok).toBe(true);
+      // The base's tree holds the list but its content cannot be read: that is no first introduction.
+      write_(list({ item: ITEM, ...read }));
+      const blob = String(git("rev-parse", `HEAD:${gate.VALUES_REL}`)).trim();
+      rmSync(path.join(root, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+      const unreadable = compare();
+      expect(unreadable.ok, unreadable.lines.join("\n")).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

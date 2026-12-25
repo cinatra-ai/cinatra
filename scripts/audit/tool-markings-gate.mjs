@@ -52,7 +52,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { compareFloorWithBase, isPermitReason, readFileAtBase } from "./lib/floor-base-guard.mjs";
+import { compareFloorWithBase, isPermitReason, readBaseFloor, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 export const GATE = "tool-markings";
 export const ISSUE = "cinatra#6423";
@@ -321,6 +321,9 @@ export function judgeValues(reading, values, { coreOwner, notRead = [] }) {
   return { ok, lines, added, changed, gone };
 }
 
+/** A reason as it is compared with the base's: blanks alone make no new one. */
+const reasonText = (reason) => reason?.trim().replace(/\s+/g, " ");
+
 /** Entries whose values turned less careful against the base's without a reason of this change. */
 export function loosenedWithoutReason(base, head) {
   const was = new Map(base.entries.map((e) => [e.item, e]));
@@ -329,7 +332,7 @@ export function loosenedWithoutReason(base, head) {
     const b = was.get(e.item);
     if (!b) continue;
     const hints = lessCareful(b, e);
-    if (hints.length === 0 || (e.reason !== undefined && e.reason !== b.reason)) continue;
+    if (hints.length === 0 || (e.reason !== undefined && reasonText(e.reason) !== reasonText(b.reason))) continue;
     out.push(`${e.item}: ${hints.map((h) => `${h} was ${shown(b[h])}, is ${shown(e[h])}`).join("; ")}`);
   }
   return out;
@@ -337,16 +340,14 @@ export function loosenedWithoutReason(base, head) {
 
 /**
  * Compare the recorded values with the base's copy (the floor base guard). The change
- * that introduces the list (its base does not hold it) is not compared.
+ * that introduces the list is not compared: git lists the base's tree and the list is not
+ * in it. A base copy that cannot be read for another reason fails.
  * Returns `{ ok, lines }`.
  */
 export function compareValuesWithBase({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: VALUES_REL, headFloor: readValues(repoRoot), parse: parseValues, grown: loosenedWithoutReason, repoRoot, env });
-  if (!guard.ok && guard.status === "unreadable" && guard.ref) {
-    const read = readFileAtBase(repoRoot, guard.ref, VALUES_REL);
-    if (!read.ok && read.reason.includes("is not on the base")) {
-      return { ok: true, lines: [`${TAG} floor base guard: the base "${guard.ref}" does not hold ${VALUES_REL} (the change that introduces it); the values are not compared on this run.`] };
-    }
+  if (!guard.ok && guard.status === "unreadable" && guard.ref && readBaseFloor(repoRoot, guard.ref, VALUES_REL, { arrayAt: "values" }).absent === true) {
+    return { ok: true, lines: [`${TAG} floor base guard: the base "${guard.ref}" does not hold ${VALUES_REL} (the change that introduces it); the values are not compared on this run.`] };
   }
   if (guard.status !== "grew") return { ok: guard.ok, lines: guard.lines };
   return {
