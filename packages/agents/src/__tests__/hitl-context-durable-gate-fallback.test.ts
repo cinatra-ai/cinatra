@@ -10,7 +10,8 @@
  * The order under test:
  *   1. Redis HIT  → the frame answers; the durable row is never read.
  *   2. Redis MISS → the durable row renders the same form the frame did.
- *   3. BOTH MISS  → the pre-existing synthetic identities, byte for byte.
+ *   3. BOTH MISS  → the pre-existing synthetic identities, byte for byte, but
+ *                   for the WayFlow one's drawing hint key (null, cinatra#5951).
  *
  *   cd packages/agents && pnpm exec vitest run \
  *     src/__tests__/hitl-context-durable-gate-fallback.test.ts
@@ -165,7 +166,7 @@ describe("deriveRunHitlContext — both stores miss", () => {
     readLatestAgUiInterrupt.mockResolvedValue(null);
   });
 
-  it("keeps the WayFlow synthetic identity unchanged", async () => {
+  it("keeps the WayFlow synthetic identity, its schema marked as having no drawing hint", async () => {
     const { deriveRunHitlContext } = await import("../hitl-context");
     const ctx = await deriveRunHitlContext(wayflowRun(), { template });
 
@@ -173,7 +174,8 @@ describe("deriveRunHitlContext — both stores miss", () => {
       xRenderer: "",
       childRunId: null,
       reviewTaskId: "wayflow-task-a",
-      inputSchema: {},
+      // cinatra#5951: a step pause made here carries the drawing hint key as null.
+      inputSchema: { "x-gate-drawing-hint": null },
       currentValues: { audience: "founders" },
     });
   });
@@ -204,7 +206,7 @@ describe("deriveRunHitlContext — both stores miss", () => {
 
     expect(ctx?.xRenderer).toBe("");
     expect(ctx?.reviewTaskId).toBe("wayflow-task-a");
-    expect(ctx?.inputSchema).toEqual({});
+    expect(ctx?.inputSchema).toEqual({ "x-gate-drawing-hint": null });
   });
 
   it("falls through to the synthetic identity when the durable read throws", async () => {
@@ -215,5 +217,59 @@ describe("deriveRunHitlContext — both stores miss", () => {
 
     expect(ctx?.reviewTaskId).toBe("wayflow-task-a");
     expect(ctx?.xRenderer).toBe("");
+  });
+});
+
+// cinatra#5971: A STORED PAUSE WITHOUT THE DRAWING HINT KEY HAS NO HINT. Its
+// values may hold the old key `presentation`; restored through either store,
+// that is an ordinary value and the step draws its ordinary screen.
+describe("deriveRunHitlContext — a stored step pause without the drawing hint key", () => {
+  const HINT = { type: "card_list", title: "Plinths", items: [{ title: "Plinth one" }] };
+  const OLD_SCHEMA = { type: "object", properties: { approve: { type: "boolean" } } };
+
+  // red-first-expect: expected { type: 'card_list', …(2) } to be null
+  it("reads no hint from its values when restored from the event log", async () => {
+    readLatestAgUiInterrupt.mockResolvedValue({
+      schema: OLD_SCHEMA,
+      xRenderer: WAYFLOW_RENDERER,
+      values: { presentation: HINT },
+      reviewTaskId: "wayflow-task-a",
+    });
+    const { deriveRunHitlContext } = await import("../hitl-context");
+    const { gateDrawingHint, gateCarriesPresentationHint } = await import("../hitl-gate-submit");
+    const ctx = await deriveRunHitlContext(wayflowRun(), { template });
+
+    expect(ctx!.currentValues.presentation).toEqual(HINT);
+    expect(gateDrawingHint(ctx!)).toBeNull();
+    expect(gateCarriesPresentationHint(ctx!)).toBe(false);
+  });
+
+  // red-first-expect: expected { type: 'card_list', …(2) } to be null
+  it("reads no hint from its values when restored from the durable row", async () => {
+    readLatestAgUiInterrupt.mockResolvedValue(null);
+    readLatestDurableHitlGateArtifact.mockResolvedValue({
+      ...DURABLE_ROW,
+      inputSchema: OLD_SCHEMA,
+      values: { presentation: HINT },
+    });
+    const { deriveRunHitlContext } = await import("../hitl-context");
+    const { gateDrawingHint, gateCarriesPresentationHint } = await import("../hitl-gate-submit");
+    const ctx = await deriveRunHitlContext(wayflowRun(), { template });
+
+    expect(ctx!.currentValues.presentation).toEqual(HINT);
+    expect(gateDrawingHint(ctx!)).toBeNull();
+    expect(gateCarriesPresentationHint(ctx!)).toBe(false);
+  });
+
+  it("the synthetic step identity reads no hint from a run input named like it", async () => {
+    readLatestAgUiInterrupt.mockResolvedValue(null);
+    const { deriveRunHitlContext } = await import("../hitl-context");
+    const { gateDrawingHint } = await import("../hitl-gate-submit");
+    const ctx = await deriveRunHitlContext(
+      wayflowRun({ inputParams: { presentation: { type: "card_list" } } }),
+      { template },
+    );
+
+    expect(gateDrawingHint(ctx!)).toBeNull();
   });
 });

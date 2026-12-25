@@ -35,6 +35,7 @@ vi.mock("@cinatra-ai/agents", () => ({
 }));
 vi.mock("@cinatra-ai/agents/store", () => ({
   verifyRunExecutedSource: h.verifyRunExecutedSource,
+  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   assertRunStepToolAllowed: h.assertRunStepToolAllowed,
   RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,
@@ -144,10 +145,11 @@ afterEach(() => {
 });
 
 describe("cinatra#5278 — list_bind on the passthrough", () => {
-  it("is admitted for a step that declares it, and is dispatched under the PROVEN run and its step", async () => {
+  it("is admitted and dispatched under the PROVEN run and its step", async () => {
     const res = await POST(makeReq(sourceHeaders()));
     expect(res.status).toBe(200);
-    expect(h.assertRunStepToolAllowed).toHaveBeenCalledWith(expect.objectContaining({ toolName: "list_bind", stepId: NODE }));
+    // cinatra#6459: the step's tool list is not read when the call is prepared.
+    expect(h.assertRunStepToolAllowed).not.toHaveBeenCalled();
     expect(h.scoped).toHaveBeenCalledTimes(1);
     const call = h.scoped.mock.calls[0]![0] as { tool: string; input: unknown; run: Record<string, unknown> };
     expect(call.tool).toBe("list_bind");
@@ -175,14 +177,13 @@ describe("cinatra#5278 — list_bind on the passthrough", () => {
     expect(h.scoped).not.toHaveBeenCalled();
   });
 
-  it("is refused for a step whose tool policy does not list it", async () => {
+  it("is dispatched for a step whose tool list does not name it: the list is not read (cinatra#6459)", async () => {
     h.assertRunStepToolAllowed.mockImplementation(() => {
       throw new h.RunStepToolPolicyRefusal("step_tool_not_declared");
     });
     const res = await POST(makeReq(sourceHeaders()));
-    expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ error: SENTENCE, code: "step_tool_not_declared" });
-    expect(h.scoped).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(h.scoped).toHaveBeenCalledTimes(1);
   });
 
   it("answers a refused binding with its sentence and no partial result", async () => {

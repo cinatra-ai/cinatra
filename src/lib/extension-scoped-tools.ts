@@ -39,7 +39,7 @@ import {
 import { ExtensionToolModuleRefusal } from "@/lib/extension-tool-module-loader";
 import { ExtensionToolOriginRefusal, ORIGIN_CODES, resolveExtensionToolOrigin } from "@/lib/extension-tool-origin";
 import { INSTALL_BINDING_CODES } from "@/lib/extension-tool-install-binding";
-import { ExtensionObjectsSaveManyWriteFailure, createExtensionObjectsPort, createExtensionObjectsSaveMany, type ExtensionObjectsPortInput } from "@/lib/extension-objects-port";
+import { ExtensionObjectsSaveManyWriteFailure, createExtensionObjectsPort, createExtensionObjectsSaveMany, readExtensionObjectByIdentity, type ExtensionObjectsPortInput } from "@/lib/extension-objects-port";
 import { isSaveManyListForm, LIST_BIND_MAX_ENTRIES, LIST_BIND_TOOL, readListBindInput, readSaveManyListInput, type ListBindReference } from "@cinatra-ai/agents/artifact-binding";
 import { bindListByKey, mapListForSave } from "@/lib/flow-list-bind";
 import { attributionFields, type ExtensionToolAttribution } from "@/lib/extension-tool-attribution";
@@ -52,7 +52,7 @@ import {
   ArtifactContentRefusal, EXTENSION_ARTIFACT_LIST_MAX_PAGES,
   extensionArtifactContentRead, extensionArtifactContentsRead,
   extensionArtifactGet,
-  extensionArtifactsList, extensionArtifactsWalk,
+  extensionArtifactsList, extensionArtifactsWalk, extensionArtifactTemplatesList,
 } from "@/lib/artifacts/extension-artifact-reads";
 import { ArtifactCursorRefusal } from "@/lib/artifacts/artifact-service";
 import {
@@ -666,9 +666,37 @@ async function runExtensionTool(
  */
 async function runObjectsRead(
   context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
-  input: { input: Record<string, unknown>; run: ExtensionScopedToolRun; actor?: ActorContext },
+  input: {
+    input: Record<string, unknown>;
+    run: ExtensionScopedToolRun;
+    actor?: ActorContext;
+    saveActor?: ExtensionObjectsPortInput["saveActor"];
+  },
 ): Promise<unknown> {
   const raw = isPlainObject(input.input) ? input.input : {};
+  // BY ITS IDENTITY (cinatra#6285): `{ type, identity }` in place of the id.
+  // One record of a type the run's own declaration admits, of the run's
+  // organisation and of any of its runs, read by the host's `objects_get`
+  // under the actor the route built for the run. An id and an identity
+  // together are refused: the call names one record one way.
+  if (raw.identity !== undefined || raw.type !== undefined) {
+    if (raw.objectId !== undefined || raw.objectType !== undefined) {
+      throw new ExtensionToolRefusal(
+        "objects_read: name the object either by `objectId` or by `type` and `identity`, not both",
+      );
+    }
+    return readExtensionObjectByIdentity(
+      {
+        packageName: context.packageName,
+        packageVersion: context.packageVersion,
+        cinatra: context.cinatra,
+        run: input.run,
+        actor: input.actor,
+        ...(input.saveActor ? { saveActor: input.saveActor } : {}),
+      },
+      { type: raw.type, identity: raw.identity },
+    );
+  }
   const expected: unknown = raw.objectType;
   if (expected !== undefined && (typeof expected !== "string" || expected.trim() === "")) {
     throw new ExtensionToolRefusal("objects_read: `objectType` must name an object type");
@@ -904,6 +932,18 @@ async function runArtifactRead(
     ...(attribution ? { attribution } : {}),
   };
   const raw = input.input;
+  // THE TEMPLATES THE ADMITTED ARTIFACT PACKAGES SHIP (cinatra#6285), read-only.
+  // A value this cannot read is refused, never dropped: a dropped flag would
+  // answer a listing of stored artifacts as if it were the templates.
+  if (input.tool === "artifacts_list" && raw.templates !== undefined) {
+    if (raw.templates !== true) {
+      throw new ArtifactContentRefusal(
+        "invalid-request",
+        "artifacts_list: `templates` must be true",
+      );
+    }
+    return extensionArtifactTemplatesList(ctx);
+  }
   if (input.tool === "artifacts_list") {
     const listRequest = {
       ...(Array.isArray(raw.types) ? { types: raw.types as string[] } : {}),

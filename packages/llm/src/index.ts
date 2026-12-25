@@ -338,7 +338,7 @@ export {
 // runtime — which assembles its own request rather than going through the
 // deterministic entry points — can short-circuit an inline-mechanism provider
 // through the SAME core expansion the entry points use.
-export { deliverInjectedSkillsInline } from "./tools/skills";
+export { deliverInjectedSkillsInline, readPinnedSkillBody } from "./tools/skills";
 export type { InlineSkillDeliveryResult } from "./tools/skills";
 // The typed skill-injection contract (cinatra#2091, epic #2086 S4). Re-exported
 // so an orchestration caller has ONE import site; the canonical home stays
@@ -1314,9 +1314,14 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
   // The metering proxy emits the usage row; this frame publishes the pieces of
   // attribution it cannot see (the delivered skill, and the requested/effective
   // provider the dispatcher resolved). cinatra#2578.
+  // The spending names the first member that was DELIVERED: one dropped by the
+  // inline budget never reached the model (cinatra#6800).
+  const deliveredSkillIds = new Set(skillExposure.map((e) => e.skillId));
   const response = await withUsageAttribution(
     {
-      skillLabel: injectedSkillMembers(input.injectedSkills)[0]?.skillId ?? null,
+      skillLabel:
+        injectedSkillMembers(input.injectedSkills).find((m) => deliveredSkillIds.has(m.skillId))
+          ?.skillId ?? null,
       requestedProvider: input.telemetryRequestedProvider ?? null,
       effectiveProvider: input.telemetryEffectiveProvider ?? null,
     },

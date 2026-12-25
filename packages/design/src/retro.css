@@ -2527,3 +2527,13 @@
 [data-theme="retro"] [data-slot="badge"][data-variant="secondary"][class~="border-transparent"] {
   border-color: var(--line);
 }
+
+/* The tile of an extension card without a logo (cinatra#4517): the letter takes
+   the type of the avatar, at 21px. The component holds the type of the default
+   pack in utilities, so this rule sits outside the layers. */
+:where([data-theme="retro"]) [data-slot="extension-card-letter"] {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: var(--font-weight-extrabold);
+  font-size: 21px;
+}

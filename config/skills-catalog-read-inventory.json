@@ -5,6 +5,7 @@
   "sites": [
     { "file": "packages/skills/src/mcp/handlers.ts", "context": "skills_catalog_list handler", "status": "pure-read" },
     { "file": "packages/skills/src/mcp/handlers.ts", "context": "skills_packages_uninstall pre-uninstall skill-id enumeration", "status": "pure-read" },
+    { "file": "packages/skills/src/mcp/handlers.ts", "context": "skills_installed_get / skills_installed_list / skills_installed_resolve_for_agent / skills_packages_list / skills_recommend_for_task handlers: every registry, assignment and recommendation read they make passes snapshot: true", "status": "pure-read" },
     { "file": "packages/skills/src/mcp/handlers.ts", "context": "skills_library_list handler", "status": "pure-read" },
     { "file": "packages/skills/src/mcp/handlers.ts", "context": "skills_installed_list package-inheritance resolution", "status": "pure-read" },
     { "file": "packages/skills/src/mcp/handlers.ts", "context": "installed-skill lifecycle listing package resolution", "status": "pure-read" },
@@ -21,15 +22,16 @@
     { "file": "packages/skills/src/skills-store.ts", "context": "readSkillPackageAccessPolicy / readSkillPackageInstalledBy / readSkillAccessPolicy / readSkillPackageIdFor", "status": "pure-read" },
     { "file": "packages/skills/src/skills-store.ts", "context": "readSkillsCatalog() legacy definition (delegates to the rebuild engine)", "status": "legacy-pending", "reason": "deleted in S8, after every consumer migrates" },
     { "file": "packages/skills/src/skills-store.ts", "context": "upsertSkill / upsertCustomSkill guard / createSkillFromTemplate / installedSkillPackageRecord / deleteAgentSkillsByPackageSlugs / deleteCustomSkill / uninstallSkillPackage / updateSkillVisibility / writeSkillPackageAccessPolicy / setSkillPackageInstalledBy / writeSkillAccessPolicy", "status": "legacy-pending", "reason": "read-merge-REPLACE write flows: they persist the full catalog from the read snapshot, so switching their read is a behavioral change owned by the write-path slice" },
-    { "file": "packages/skills/src/skills-registry.ts", "context": "listInstalledSkills + matching registry read", "status": "legacy-pending", "reason": "feeds matching + llm-bridge resolution; migrate with the bridge slice" },
+    { "file": "packages/skills/src/skills-registry.ts", "context": "listInstalledSkills + matching registry read (default; a caller passing snapshot: true takes the pure read)", "status": "legacy-pending", "reason": "feeds matching + llm-bridge resolution; migrate with the bridge slice" },
     { "file": "packages/skills/src/plugin-pages.tsx", "context": "skills settings pages (3 sites)", "status": "legacy-pending", "reason": "UI freshness currently leans on implicit sync-on-read; migrate after the rebuild triggers have soaked" },
     { "file": "packages/agents/src/server-actions.ts", "context": "agent-builder skill-package listing", "status": "legacy-pending" },
     { "file": "src/app/api/llm-bridge/route.ts", "context": "bridge-run skill resolution", "status": "legacy-pending", "reason": "hot request path; migrate once the explicit triggers have soaked (biggest win of the split)" },
-    { "file": "src/lib/agents-store.ts", "context": "matching/compile catalog reads (3 sites)", "status": "legacy-pending" },
+    { "file": "src/lib/agents-store.ts", "context": "matching/compile catalog reads (3 sites; readAgentSkillMatches and getAssignedSkillIdsForAgent take the pure read when a caller passes snapshot: true)", "status": "legacy-pending" },
     { "file": "src/lib/anthropic-skill-sync-service.ts", "context": "buildSyncCandidates full-pool read", "status": "pure-read" },
     { "file": "src/lib/register-host-connector-services.ts", "context": "host skills-catalog service binding", "status": "legacy-pending" },
     { "file": "src/lib/boot/phases/skills-catalog-rebuild.ts", "context": "boot phase after extension activation/materialization", "status": "explicit-rebuild-trigger" },
     { "file": "src/lib/boot/phases/dev-boot.ts", "context": "dev detached scan after skill-package load", "status": "explicit-rebuild-trigger" },
-    { "file": "src/lib/extensions-dev-watcher.ts", "context": "watcher settle after skill-kind reload", "status": "explicit-rebuild-trigger" }
+    { "file": "src/lib/extensions-dev-watcher.ts", "context": "watcher settle after skill-kind reload", "status": "explicit-rebuild-trigger" },
+    { "file": "src/app/configuration/skills/actions.ts", "context": "skills data path save + skills repository save", "status": "explicit-rebuild-trigger" }
   ]
 }
