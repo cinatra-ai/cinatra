@@ -1381,6 +1381,21 @@ export async function runHostExtensionInstallAndActivate(
     "@cinatra-ai/extensions/canonical-store"
   );
   const rows = await readInstalledExtensionsByPackageName(packageName);
+  // A restored built-in connector has no pipeline to stamp what it declares, so
+  // it is stamped here (cinatra#5317). A failure never undoes the restore: the
+  // record keeps its previous value until the next boot stamps it.
+  if (rows.some((r) => r.kind === "connector" && r.source?.type === "bundled")) {
+    try {
+      const { stampRestoredBuiltInConnector } = await import("@/lib/static-bundle-lifecycle");
+      await stampRestoredBuiltInConnector(rows);
+    } catch (err) {
+      console.error(
+        "[extension-runtime-activate] could not stamp the declared connection fields of %s: %s",
+        packageName,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
   // The workspace pick is imported ONLY on the branch that needs it, so every
   // existing caller (and every existing test double of this module) sees the
   // exact import shape it saw before #2698.
