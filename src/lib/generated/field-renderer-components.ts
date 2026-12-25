@@ -28,15 +28,6 @@ export type GeneratedFieldRendererComponentEntry = {
 };
 
 export const GENERATED_FIELD_RENDERER_COMPONENTS: Record<string, GeneratedFieldRendererComponentEntry> = {
-  "@cinatra-ai/email-delivery-agent:output": { resolution: "guardedOptional", packageName: "@cinatra-ai/email-artifacts", propsApiVersion: 1, load: () => import("@cinatra-ai/email-artifacts/src/renderers/send-confirmation") },
-  "@cinatra-ai/email-delivery-agent:send-confirmation": { resolution: "guardedOptional", packageName: "@cinatra-ai/email-artifacts", propsApiVersion: 1, load: () => import("@cinatra-ai/email-artifacts/src/renderers/send-confirmation") },
-  "@cinatra-ai/email-drafting-agent:email-drafts-review": { resolution: "guardedOptional", packageName: "@cinatra-ai/email-artifacts", propsApiVersion: 1, load: () => import("@cinatra-ai/email-artifacts/src/renderers/email-drafts-review") },
-  "@cinatra-ai/email-drafting-agent:follow-up-cadence": { resolution: "guardedOptional", packageName: "@cinatra-ai/email-artifacts", propsApiVersion: 1, load: () => import("@cinatra-ai/email-artifacts/src/renderers/follow-up-cadence") },
-  "@cinatra-ai/email-follow-up-agent:email-drafts-review": { resolution: "guardedOptional", packageName: "@cinatra-ai/email-artifacts", propsApiVersion: 1, load: () => import("@cinatra-ai/email-artifacts/src/renderers/email-drafts-review") },
-  "@cinatra-ai/email-follow-up-agent:follow-up-cadence": { resolution: "guardedOptional", packageName: "@cinatra-ai/email-artifacts", propsApiVersion: 1, load: () => import("@cinatra-ai/email-artifacts/src/renderers/follow-up-cadence") },
-  "@cinatra-ai/email-outreach-agent:gmail-sender": { resolution: "guardedOptional", packageName: "@cinatra-ai/email-artifacts", propsApiVersion: 1, load: () => import("@cinatra-ai/email-artifacts/src/renderers/gmail-sender") },
-  "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review": { resolution: "guardedOptional", packageName: "@cinatra-ai/email-artifacts", propsApiVersion: 1, load: () => import("@cinatra-ai/email-artifacts/src/renderers/campaign-recipients-review") },
-  "@cinatra-ai/email-test-delivery-agent:input": { resolution: "guardedOptional", packageName: "@cinatra-ai/email-artifacts", propsApiVersion: 1, load: () => import("@cinatra-ai/email-artifacts/src/renderers/test-delivery-input") },
   "@cinatra-ai/list-curator-agent:final-list-review": { resolution: "guardedOptional", packageName: "@cinatra-ai/list-curator-agent", propsApiVersion: 1, load: () => import("@cinatra-ai/list-curator-agent/src/list-curator-final-list-renderer") },
   "@cinatra-ai/list-curator-agent:scrape-schema-review": { resolution: "guardedOptional", packageName: "@cinatra-ai/list-curator-agent", propsApiVersion: 1, load: () => import("@cinatra-ai/list-curator-agent/src/list-curator-scrape-schema-renderer") },
 };
