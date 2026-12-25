@@ -49,9 +49,6 @@
     "packages/agents/src/__tests__/agent-hitl-screen-card.test.tsx": {
       "@cinatra-ai/email-outreach-agent": 1
     },
-    "packages/agents/src/__tests__/agent-lint-policy-validates.test.ts": {
-      "@cinatra-ai/lint-policy-agent": 2
-    },
     "packages/agents/src/__tests__/agent-run-hitl-prompts-primitives.test.ts": {
       "@cinatra-ai/author-agent": 1
     },
@@ -139,31 +136,8 @@
     "packages/agents/src/__tests__/auditor-subflow-parity.test.ts": {
       "@cinatra-ai/email-drafting-agent": 1
     },
-    "packages/agents/src/__tests__/blog-draft-writer-agent-validates.test.ts": {
-      "@cinatra-ai/blog-draft-writer-agent": 2,
-      "@cinatra-ai/blog-post-artifact": 1,
-      "@cinatra-ai/context-selection-agent": 1
-    },
-    "packages/agents/src/__tests__/blog-idea-generator-agent-validates.test.ts": {
-      "@cinatra-ai/blog-idea-generator-agent": 2,
-      "@cinatra-ai/context-selection-agent": 1
-    },
     "packages/agents/src/__tests__/blog-idea-selection-binding.test.tsx": {
       "@cinatra-ai/blog-pipeline-agent": 1
-    },
-    "packages/agents/src/__tests__/blog-image-generator-agent-validates.test.ts": {
-      "@cinatra-ai/blog-image-generator-agent": 2,
-      "@cinatra-ai/context-selection-agent": 1
-    },
-    "packages/agents/src/__tests__/blog-image-prompt-agent-validates.test.ts": {
-      "@cinatra-ai/blog-image-prompt-agent": 2,
-      "@cinatra-ai/context-selection-agent": 1
-    },
-    "packages/agents/src/__tests__/blog-linkedin-publish-agent-validates.test.ts": {
-      "@cinatra-ai/blog-linkedin-publish-agent": 3
-    },
-    "packages/agents/src/__tests__/blog-wordpress-publish-agent-validates.test.ts": {
-      "@cinatra-ai/blog-wordpress-publish-agent": 3
     },
     "packages/agents/src/__tests__/build-agent-template-seed.test.ts": {
       "@cinatra-ai/wordpress-agent": 2
