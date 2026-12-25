@@ -400,6 +400,8 @@ export type HostStoredFileRefusalCode =
   | "type-not-accepted"
   | "too-large"
   | "damaged"
+  | "not-recorded"
+  | "not-registered"
   | "read-failed";
 
 /** MCP tool registration + self-client + external-server registry + the files a tool is given by reference. */

@@ -31,7 +31,7 @@ vi.mock("@/lib/artifacts/artifact-read", () => ({ resolveArtifactVersionForServe
 vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({
   createLocalDiskBlobStore: () => ({ openRangeByStorageKey: h.openRange }),
 }));
-vi.mock("@/lib/authz/audit", () => ({ logAuditEvent: h.audit }));
+vi.mock("@/lib/authz/audit", () => ({ logAuditEventStrict: h.audit }));
 
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import {
@@ -65,7 +65,7 @@ const fileOf = (totalSize: number, ...chunks: Uint8Array[]) => async () => ({
 
 beforeEach(() => {
   vi.resetAllMocks();
-  h.audit.mockResolvedValue(undefined);
+  h.audit.mockResolvedValue({ id: "audit-1" });
   h.readRun.mockImplementation(async (id: string) => ({
     id,
     orgId: "org-a",
@@ -186,6 +186,101 @@ describe("ctx.mcp.readStoredFile", () => {
     });
   });
 
+  it("records an allowed read before the bytes are handed over, and hands nothing over when it cannot", async () => {
+    let recorded!: () => void;
+    h.audit.mockImplementationOnce(() => new Promise((resolve) => { recorded = () => resolve({ id: "audit-1" }); }));
+    let released = false;
+    const first = read(agentRun("run-1")).then(() => { released = true; });
+    await vi.waitFor(() => expect(h.audit).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(released).toBe(false);
+    recorded();
+    await first;
+    expect(released).toBe(true);
+
+    h.audit.mockRejectedValue(new Error("insert into audit_events failed at 10.0.0.1"));
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(read(agentRun("run-1"))).rejects.toMatchObject({
+      code: "not-recorded",
+      message: "The stored file cannot be read: the read could not be recorded.",
+    });
+    // A refusal that cannot be recorded stays the refusal, and it is not silent.
+    h.getArtifact.mockRejectedValue(new Error("db"));
+    await expect(read(agentRun("run-1"))).rejects.toMatchObject({ code: "read-failed" });
+    expect(warned.mock.lastCall?.[0]).toMatch(/run-1.*read-failed/);
+    warned.mockRestore();
+  });
+
+  describe("the request is the one of the call, whatever the caller does to its object afterwards", () => {
+    const changeable = () => ({ artifactId: "pic-1", representationRevisionId: "rev-1", mimeTypes: ["image/png"], maxBytes: 1000 });
+    const start = (request: unknown) => {
+      const ctx = createExtensionHostContext(CONNECTOR, ["mcp"]);
+      return mcpRequestContextStorage.run(agentRun("run-1"), () => ctx.mcp.readStoredFile!(request as never));
+    };
+
+    it.each([
+      ["at once", false],
+      ["while the run is read", true],
+    ])("reads and records the item it was called with, when every field is changed %s", async (_name, later) => {
+      const request = changeable();
+      const change = () => {
+        request.artifactId = "pic-2";
+        request.representationRevisionId = "rev-2";
+        request.mimeTypes[0] = "text/html";
+        request.maxBytes = 1;
+      };
+      const run = await h.readRun("run-1");
+      h.readRun.mockImplementation(async () => {
+        if (later) change();
+        return run;
+      });
+      const answer = start(request);
+      if (!later) change();
+      await expect(answer).resolves.toMatchObject({ artifactId: "pic-1", representationRevisionId: "rev-1", mimeType: "image/png" });
+      expect(h.getArtifact.mock.calls.map((c) => c[1].artifactId)).not.toContain("pic-2");
+      expect(h.resolveVersion.mock.calls.every(([v]) => v.artifactId === "pic-1" && v.representationRevisionId === "rev-1")).toBe(true);
+      expect(h.audit.mock.calls[0]![0]).toMatchObject({ resourceId: "pic-1", metadata: { representationRevisionId: "rev-1" } });
+    });
+
+    it("reads every field once", async () => {
+      const reads: string[] = [];
+      const once = <T extends object>(name: string, target: T): T =>
+        new Proxy(target, {
+          get: (t, key, self) => {
+            if (typeof key === "string") reads.push(`${name}.${key}`);
+            return Reflect.get(t, key, self);
+          },
+        });
+      await start(once("request", { ...changeable(), mimeTypes: once("types", ["image/png"]) }));
+      for (const field of ["request.artifactId", "request.representationRevisionId", "request.mimeTypes", "request.maxBytes", "types.0"]) {
+        expect(reads.filter((r) => r === field), field).toHaveLength(1);
+      }
+    });
+
+    it("refuses a request that cannot be read with the stable code, and records it", async () => {
+      const broken = { get artifactId(): string { throw new Error("own text"); } };
+      await expect(start(broken)).rejects.toMatchObject({ code: "invalid-request" });
+      await expect(start(null)).rejects.toMatchObject({ code: "invalid-request" });
+      expect(h.audit.mock.calls.map(([e]) => e.metadata.reason)).toEqual(["invalid-request", "invalid-request"]);
+    });
+  });
+
+  it.each([
+    ["the run's person lost access to the item", () => h.getArtifact.mockRejectedValue(new Error("gone")), "read-failed"],
+    ["the version was removed", () => h.resolveVersion.mockReturnValue(null), "no-file"],
+    ["the version holds another file", () => h.resolveVersion.mockReturnValue({ storageKey: "k2", mime: "image/png", sizeBytes: BYTES.length }), "damaged"],
+  ])("hands nothing over when, while the file was read, %s", async (_name, arrange, code) => {
+    h.openRange.mockImplementation(async () => ({
+      totalSize: BYTES.length,
+      stream: (async function* () {
+        yield BYTES;
+        arrange();
+      })(),
+    }));
+    await expect(read(agentRun("run-1"))).rejects.toMatchObject({ code });
+    expect(h.audit.mock.calls.map(([e]) => e.decision)).toEqual(["denied"]);
+  });
+
   it("applies the host's own maximum over a larger limit of the tool", async () => {
     h.resolveVersion.mockReturnValue({ storageKey: "k", mime: "image/png", sizeBytes: 26 * 1024 * 1024 });
     const ctx = createExtensionHostContext(CONNECTOR, ["mcp"]);
@@ -204,7 +299,10 @@ describe("ctx.mcp.readStoredFile", () => {
 
   it("reads nothing during a register probe", async () => {
     const { ctx } = createExtensionProbeHostContext(CONNECTOR, ["mcp"]);
-    await expect(read(agentRun("run-1"), ctx)).rejects.toThrow(/register probe/);
+    await expect(read(agentRun("run-1"), ctx)).rejects.toMatchObject({
+      code: "not-registered",
+      message: expect.stringMatching(/register probe/),
+    });
     expect(h.readRun).not.toHaveBeenCalled();
   });
 
@@ -212,7 +310,10 @@ describe("ctx.mcp.readStoredFile", () => {
     let committed = false;
     const sink = { isCommitted: () => committed } as unknown as Parameters<typeof createNonDefaultVersionHostContext>[3];
     const ctx = createNonDefaultVersionHostContext(CONNECTOR, ["mcp"], {}, sink);
-    await expect(read(agentRun("run-1"), ctx)).rejects.toThrow(/not available during register/);
+    await expect(read(agentRun("run-1"), ctx)).rejects.toMatchObject({
+      code: "not-registered",
+      message: expect.stringMatching(/not available during register/),
+    });
     committed = true;
     await expect(read(agentRun("run-1"), ctx)).resolves.toMatchObject({ sizeBytes: BYTES.length });
   });

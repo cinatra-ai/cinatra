@@ -906,14 +906,32 @@ function makeCallPrimitive(
   };
 }
 
+type StoredFileRequest = Parameters<NonNullable<ExtensionHostContext["mcp"]["readStoredFile"]>>[0];
+
+/** The extension's request as it is at the call, each field read once: the extension can change its object while the
+ *  read waits. One that cannot be read becomes an empty request, which the read refuses. */
+function copiedStoredFileRequest(input: StoredFileRequest): StoredFileRequest {
+  try {
+    const { artifactId, representationRevisionId, mimeTypes, maxBytes } = input;
+    return { artifactId, representationRevisionId, mimeTypes: [...mimeTypes], maxBytes };
+  } catch {
+    return {} as StoredFileRequest;
+  }
+}
+
+/** The refusal of a file read by a package whose registration is not committed, with its stable code. */
+const storedFileNotRegistered = (message: string) => Object.assign(new Error(message), { code: "not-registered" as const });
+
 /** `ctx.mcp.readStoredFile` (cinatra#4893): the run of the call is judged in the read, never this package. */
 function makeReadStoredFile(
   packageName: string,
   identity: ExtensionRecordIdentityInput | undefined,
 ): NonNullable<ExtensionHostContext["mcp"]["readStoredFile"]> {
-  return async (request) => {
+  return async (input) => {
+    const request = copiedStoredFileRequest(input);
+    const reader = { packageName, version: identity?.version ?? null };
     const { readStoredFileForCall } = await import("@/lib/artifacts/stored-file-read");
-    return readStoredFileForCall({ packageName, version: identity?.version ?? null }, request);
+    return readStoredFileForCall(reader, request);
   };
 }
 
@@ -1769,7 +1787,7 @@ export function createExtensionProbeHostContext(
     listExternalServers: async () => [],
     getPublicBaseUrl: async () => ({ publicBaseUrl: null }),
     readStoredFile: async () => {
-      throw new Error(`[probe] ${packageName}: ctx.mcp.readStoredFile is not available during a register probe`);
+      throw storedFileNotRegistered(`[probe] ${packageName}: ctx.mcp.readStoredFile is not available during a register probe`);
     },
   };
   const probeCapabilities: ExtensionHostContext["capabilities"] = {
@@ -1987,7 +2005,7 @@ export function createNonDefaultVersionHostContext(
         // The same gate: only a committed version's retained handler reads a file.
         readStoredFile: async (request) => {
           if (!sink.isCommitted()) {
-            throw new Error(
+            throw storedFileNotRegistered(
               `[non-default-version] ${packageName}: ctx.mcp.readStoredFile is not available ` +
                 `during register(ctx) or after a failed registration.`,
             );

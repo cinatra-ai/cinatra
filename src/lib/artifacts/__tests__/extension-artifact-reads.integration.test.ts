@@ -548,6 +548,27 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       ]);
     });
 
+    it("hands nothing over when the audit log cannot take the record, and does when it can", async () => {
+      const { extensionStoredFileRead } = await import("@/lib/artifacts/stored-file-read");
+      const runId = `run-${randomUUID()}`;
+      const { audit: _injected, ...ctx } = await readCtx();
+      const readNow = () =>
+        extensionStoredFileRead(
+          { ...ctx, runId, actor: member, actorPrincipalId: PERSON, reader: { packageName: READER, version: null } },
+          { artifactId: "file-ok", mimeTypes: ["image/png"], maxBytes: 1024 },
+        );
+      const table = `"${q(SCHEMA)}"."audit_events"`;
+      await admin.query(`ALTER TABLE ${table} ADD CONSTRAINT refuse_4893 CHECK (run_id IS DISTINCT FROM '${runId}') NOT VALID`);
+      try {
+        await expect(readNow()).rejects.toMatchObject({ code: "not-recorded" });
+      } finally {
+        await admin.query(`ALTER TABLE ${table} DROP CONSTRAINT refuse_4893`);
+      }
+      await expect(readNow()).resolves.toMatchObject({ sizeBytes: PNG.length });
+      const { rows } = await admin.query(`SELECT decision, resource_id FROM ${table} WHERE run_id = $1`, [runId]);
+      expect(rows).toEqual([{ decision: "allowed", resource_id: "file-ok" }]);
+    });
+
     it("refuses an item outside the run's scope ceiling, as if it did not exist", async () => {
       const narrowed = { ...member, oboCeiling: [{ tier: "user", id: "someone-else" }] } as ActorContext;
       await expect(readFile("file-ok", {}, narrowed)).rejects.toMatchObject({ code: "not-found" });

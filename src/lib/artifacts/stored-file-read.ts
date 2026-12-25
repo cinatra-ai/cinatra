@@ -21,7 +21,11 @@ import { createHash } from "node:crypto";
 // applies on top, a text form is refused because text has its own read, and
 // bytes that are not the recorded file are refused. Every read of a known run,
 // allowed or refused, is audited with the reading connector and, once known,
-// the run's package.
+// the run's package. The allowed record is written before the bytes are handed
+// over; a read that cannot be recorded hands nothing over.
+//
+// THE REQUEST belongs to the extension, which can change its object at any time.
+// It is read once, at the call, and only that copy is judged, recorded and used.
 
 import type {
   HostStoredFile,
@@ -65,10 +69,33 @@ type CheckedRequest = {
   maxBytes: number;
 };
 
+/** The fields of a request as they were at the call, each read once. */
+type RequestFields = Partial<Record<keyof HostStoredFileRequest, unknown>>;
+
+/** The request of the call: the item it names, and the checked request or its refusal. */
+type TakenRequest = { namedId?: string; checked: CheckedRequest | StoredFileRefusal };
+
+/** Read the caller's request once, before anything is waited for. Never throws. */
+function takeRequest(input: HostStoredFileRequest): TakenRequest {
+  let fields: RequestFields;
+  try {
+    const { artifactId, representationRevisionId, mimeTypes, maxBytes } = (input ?? {}) as RequestFields;
+    fields = { artifactId, representationRevisionId, maxBytes, mimeTypes: Array.isArray(mimeTypes) ? [...mimeTypes] : null };
+  } catch {
+    return { checked: new StoredFileRefusal("invalid-request", "the request could not be read.") };
+  }
+  const { artifactId } = fields;
+  const named = typeof artifactId === "string" && artifactId.trim() !== "" ? { namedId: artifactId } : {};
+  try {
+    return { ...named, checked: checkedRequest(fields) };
+  } catch (e) {
+    return { ...named, checked: statedRefusal(e) };
+  }
+}
+
 /** The request as plain checked values. An extension's code is not type-checked at run time. */
-function checkedRequest(input: HostStoredFileRequest): CheckedRequest {
-  const raw = (input ?? {}) as Partial<Record<keyof HostStoredFileRequest, unknown>>;
-  const { artifactId, representationRevisionId, mimeTypes, maxBytes } = raw;
+function checkedRequest(fields: RequestFields): CheckedRequest {
+  const { artifactId, representationRevisionId, mimeTypes, maxBytes } = fields;
   if (typeof artifactId !== "string" || artifactId.trim() === "") {
     throw new StoredFileRefusal("invalid-request", "the reference names no item.");
   }
@@ -126,23 +153,23 @@ type KnownRun = {
 
 /**
  * THE ONE EXIT of a read whose run is known: it records the read, allowed or
- * refused, and states a refusal. `record_every`: each refusal is a decision of
- * its own, about its own item and connector, so none is dropped as a repeat.
+ * refused, and states a refusal. The strict writer: it drops no repeated
+ * refusal, and it reports a record that could not be written. Without the
+ * record of an allowed read nothing is handed over; a refusal stays the refusal.
  */
 async function recordedRead(
   known: KnownRun,
   reader: StoredFileReader,
-  request: HostStoredFileRequest,
+  namedId: string | undefined,
   audit: ExtensionArtifactReadContext["audit"],
   read: () => Promise<{ file: HostStoredFile; objectType: string }>,
 ): Promise<HostStoredFile> {
   const write =
     audit ??
     (async (event: Record<string, unknown>) => {
-      const { logAuditEvent } = await import("@/lib/authz/audit");
-      await logAuditEvent(event as Parameters<typeof logAuditEvent>[0]);
+      const { logAuditEventStrict } = await import("@/lib/authz/audit");
+      await logAuditEventStrict(event as Parameters<typeof logAuditEventStrict>[0]);
     });
-  const named: unknown = request?.artifactId;
   const record = (decision: "allowed" | "denied", facts: Record<string, unknown>) =>
     write({
       organizationId: known.orgId,
@@ -152,9 +179,8 @@ async function recordedRead(
       resourceType: "artifact",
       operation: "stored_file_read",
       runId: known.runId,
-      ...(typeof named === "string" && named.trim() !== "" ? { resourceId: named } : {}),
+      ...(namedId !== undefined ? { resourceId: namedId } : {}),
       decision,
-      deniedCooldown: "record_every",
       metadata: {
         ...(known.admission
           ? {
@@ -168,7 +194,7 @@ async function recordedRead(
         readerVersion: reader.version,
         ...facts,
       },
-    }).catch(() => {});
+    });
   try {
     const { file, objectType } = await read();
     await record("allowed", {
@@ -176,11 +202,15 @@ async function recordedRead(
       representationRevisionId: file.representationRevisionId,
       mimeType: file.mimeType,
       bytesRead: file.sizeBytes,
+    }).catch(() => {
+      throw new StoredFileRefusal("not-recorded", "the read could not be recorded.");
     });
     return file;
   } catch (e) {
     const stated = statedRefusal(e);
-    await record("denied", { reason: stated.code });
+    await record("denied", { reason: stated.code }).catch(() => {
+      console.warn(`[stored-file-read] a refusal in run ${known.runId} could not be recorded: ${stated.code}`);
+    });
     throw stated;
   }
 }
@@ -188,27 +218,35 @@ async function recordedRead(
 /**
  * The admitted read: the row (organisation, actor, declared type), then the
  * live version, its type, its size, and only then its bytes, which must be the
- * recorded file: its size and its digest.
+ * recorded file: its size and its digest. The row and the version are read again
+ * behind the bytes, so an access or a version that ended meanwhile hands nothing
+ * over.
  */
 async function admittedRead(
   ctx: ExtensionArtifactReadContext,
-  input: HostStoredFileRequest,
+  request: CheckedRequest,
 ): Promise<{ file: HostStoredFile; objectType: string }> {
-  const request = checkedRequest(input);
   const { artifactId } = request;
-  // The same admitted row read the other artifact reads go through; this read
-  // writes its own audit event.
-  const artifact = await extensionArtifactGet({ ...ctx, audit: async () => {} }, { artifactId });
-  const revisionId = request.representationRevisionId ?? artifact.latestRepresentationRevisionId;
-  if (!revisionId) throw new StoredFileRefusal("no-file", "the item holds no file.");
   const { resolveArtifactVersionForServe } = await import("./artifact-read");
-  const resolved = resolveArtifactVersionForServe({
-    orgId: ctx.orgId,
-    artifactId,
-    representationRevisionId: revisionId,
-    liveOnly: true,
-  });
-  if (!resolved) throw new StoredFileRefusal("no-file", "the named version of the item holds no file.");
+  const admittedVersion = async (named: string | undefined) => {
+    // The same admitted row read the other artifact reads go through; this read
+    // writes its own audit event.
+    const { objectType, latestRepresentationRevisionId } = await extensionArtifactGet(
+      { ...ctx, audit: async () => {} },
+      { artifactId },
+    );
+    const revisionId = named ?? latestRepresentationRevisionId;
+    if (!revisionId) throw new StoredFileRefusal("no-file", "the item holds no file.");
+    const resolved = resolveArtifactVersionForServe({
+      orgId: ctx.orgId,
+      artifactId,
+      representationRevisionId: revisionId,
+      liveOnly: true,
+    });
+    if (!resolved) throw new StoredFileRefusal("no-file", "the named version of the item holds no file.");
+    return { objectType, revisionId, resolved };
+  };
+  const { revisionId, resolved } = await admittedVersion(request.representationRevisionId);
   const mimeType = bareMime(resolved.mime);
   if (isExtensionArtifactTextMime(mimeType)) {
     throw new StoredFileRefusal("not-binary", `its type is ${mimeType}, which is text and not a binary file.`);
@@ -240,7 +278,9 @@ async function admittedRead(
   const chunks: Uint8Array[] = [];
   for await (const chunk of handle.stream) chunks.push(chunk);
   const bytes = new Uint8Array(Buffer.concat(chunks));
+  const now = await admittedVersion(revisionId);
   if (
+    now.resolved.storageKey !== resolved.storageKey ||
     handle.totalSize !== sizeBytes ||
     bytes.byteLength !== sizeBytes ||
     (sha256 !== undefined && createHash("sha256").update(bytes).digest("hex") !== sha256)
@@ -249,7 +289,7 @@ async function admittedRead(
   }
   return {
     file: { artifactId, representationRevisionId: revisionId, mimeType, sizeBytes, bytes },
-    objectType: artifact.objectType,
+    objectType: now.objectType,
   };
 }
 
@@ -258,9 +298,14 @@ export function extensionStoredFileRead(
   ctx: ExtensionArtifactReadContext & { reader: StoredFileReader },
   request: HostStoredFileRequest,
 ): Promise<HostStoredFile> {
-  const { runId, orgId, admission } = ctx;
-  const known = { runId, orgId, admission, actorPrincipalId: ctx.actorPrincipalId ?? undefined };
-  return recordedRead(known, ctx.reader, request, ctx.audit, () => admittedRead(ctx, request));
+  const { namedId, checked } = takeRequest(request);
+  const { reader, ...own } = ctx;
+  const { runId, orgId, admission } = own;
+  const known = { runId, orgId, admission, actorPrincipalId: own.actorPrincipalId ?? undefined };
+  return recordedRead(known, { ...reader }, namedId, own.audit, async () => {
+    if (checked instanceof StoredFileRefusal) throw checked;
+    return admittedRead(own, checked);
+  });
 }
 
 /**
@@ -271,7 +316,8 @@ export function extensionStoredFileRead(
 async function verifiedRunOfCall(): Promise<string | null> {
   const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
   const frame = mcpRequestContextStorage.getStore();
-  const signed = frame?.delegatedActor?.delegation === "agent_run" ? frame.delegatedActor.runId : undefined;
+  const caller = frame?.delegatedActor;
+  const signed = caller?.delegation === "agent_run" ? caller.runId : undefined;
   const seam = frame?.verifiedRunScopeId;
   if (signed && seam && signed !== seam) return null;
   return signed || seam || null;
@@ -304,13 +350,16 @@ export async function readStoredFileForCall(
   reader: StoredFileReader,
   request: HostStoredFileRequest,
 ): Promise<HostStoredFile> {
+  const { namedId, checked } = takeRequest(request);
   const runId = await verifiedRunOfCall();
   // No run is known here, so there is nothing to record the refusal under.
   if (runId === null) {
     throw new StoredFileRefusal("no-run", "a file is handed to a tool only during an agent run.");
   }
   const known: KnownRun = { runId };
-  return recordedRead(known, reader, request, undefined, async () =>
-    admittedRead(await readContextOfRun(known), request),
-  );
+  return recordedRead(known, reader, namedId, undefined, async () => {
+    const ctx = await readContextOfRun(known);
+    if (checked instanceof StoredFileRefusal) throw checked;
+    return admittedRead(ctx, checked);
+  });
 }
