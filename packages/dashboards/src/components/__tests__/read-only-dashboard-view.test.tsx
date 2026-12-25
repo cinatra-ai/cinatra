@@ -224,17 +224,17 @@ describe("the bar chart of a read-only dashboard", () => {
     each(".recharts-cartesian-grid line", "stroke-dasharray", "none");
   });
 
-  it("repaints the two inline literals of the library: the white tooltip and the near-black KPI value", () => {
+  it("repaints the two inline colours of the library: the white tooltip and the KPI value", () => {
     document.body.innerHTML =
       '<div data-cinatra-read-only-composition="dashboard"><div class="recharts-default-tooltip"></div>' +
-      '<div class="dc:font-bold dc:leading-none" id="n" style="font-size: 48px; color: rgb(31, 41, 55);"></div>' +
-      '<div class="dc:font-bold dc:leading-tight" id="t" style="color: rgb(31, 41, 55);"></div>' +
-      '<div class="dc:font-bold dc:leading-none" id="p" style="color: rgb(59, 130, 246);"></div></div>';
+      '<div class="dc:font-bold dc:leading-none" id="number"></div>' +
+      '<div class="dc:font-bold dc:leading-tight dc:text-center" id="text"></div>' +
+      '<div class="dc:font-bold dc:leading-tight" id="change"></div></div>';
     expect(declared(document.querySelector(".recharts-default-tooltip")!, "background-color")).toBe(
       "var(--popover) !important",
     );
-    expect(declared(document.querySelector("#n")!, "color")).toBe("var(--dc-text) !important");
-    expect(declared(document.querySelector("#t")!, "color")).toBe("var(--dc-text) !important");
-    expect(declared(document.querySelector("#p")!, "color")).toBeUndefined();
+    expect(declared(document.querySelector("#number")!, "color")).toBe("var(--dc-text) !important");
+    expect(declared(document.querySelector("#text")!, "color")).toBe("var(--dc-text) !important");
+    expect(declared(document.querySelector("#change")!, "color")).toBeUndefined();
   });
 });

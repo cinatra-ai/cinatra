@@ -230,10 +230,8 @@
   stroke-dasharray: none;
 }
 
-/* Two literals the library writes INLINE, so `!important` is needed: the white
- * tooltip, and the near-black value of a KPI card (`#1f2937`, its fallback when
- * no palette is given), which cannot be read on the dark card. A KPI value that
- * takes its colour from a palette does not match. */
+/* Two colours the library writes INLINE, so `!important` is needed. The white
+ * tooltip, on both surfaces. */
 :is([data-cinatra-dashboard-shell], [data-cinatra-read-only-composition])
   .recharts-default-tooltip {
   background-color: var(--popover) !important;
@@ -241,8 +239,13 @@
   color: var(--popover-foreground) !important;
 }
 
-:is([data-cinatra-dashboard-shell], [data-cinatra-read-only-composition])
-  .dc\:font-bold:is(.dc\:leading-none, .dc\:leading-tight)[style*="color: rgb(31, 41, 55)"] {
+/* And the value of a KPI card, near-black when no palette is given, which cannot
+ * be read on the dark card. A read-only dashboard draws it in the text colour
+ * (specs/app-artifact-review.html XI.5), whatever colour the library gives it.
+ * The first class pair is the number card's value, the second the text card's;
+ * the change figure of a delta card has neither and keeps its colour. */
+[data-cinatra-read-only-composition]
+  .dc\:font-bold:is(.dc\:leading-none, .dc\:leading-tight.dc\:text-center) {
   color: var(--dc-text) !important;
 }
 
