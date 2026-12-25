@@ -151,6 +151,7 @@ def _drive(
     headers: Optional[Dict[str, str]] = None,
     source: Optional[Dict[str, str]] = SOURCE,
     attempt: str = ATTEMPT_ID,
+    instance: Any = None,
 ) -> Dict[str, Any]:
     token = loader._WAYFLOW_CONTEXT_ID.set(ctx_id)
     # The execution attempt the task's message named, as the patched run_task
@@ -167,7 +168,8 @@ def _drive(
         else None
     )
     try:
-        instance = FakeApiCallStep()
+        # A given instance is visited again, as a flow that comes back to a step does.
+        instance = FakeApiCallStep() if instance is None else instance
         # As the loader records a node written `{{CINATRA_BASE_URL}}<path>`: the
         # route of a call is read from the step's written url (cinatra#5686).
         instance.url = url
@@ -616,8 +618,9 @@ def test_a_retry_inside_wayflow_keeps_the_step_call_id_and_a_second_visit_gets_a
     FakeApiCallStep, loader = _install(
         monkeypatch, attest_key=ATTEST_KEY, node_id=NODE_ID, original=_sends_three_times
     )
-    _drive(loader, FakeApiCallStep, BRIDGE_URL, ctx_id=CTX_ID)
-    _drive(loader, FakeApiCallStep, BRIDGE_URL, ctx_id=CTX_ID)
+    step = FakeApiCallStep()
+    _drive(loader, FakeApiCallStep, BRIDGE_URL, ctx_id=CTX_ID, instance=step)
+    _drive(loader, FakeApiCallStep, BRIDGE_URL, ctx_id=CTX_ID, instance=step)
     assert len(sent) == 6 and all(sent)
     assert len(set(sent[:3])) == 1 and len(set(sent[3:])) == 1
     assert sent[0] != sent[3]

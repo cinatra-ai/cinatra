@@ -203,7 +203,11 @@ def _run_step(
     base_url: str = APP_BASE_URL,
     **step_kwargs: Any,
 ) -> Any:
-    step = _make_step(api_call_step, path, base_url, **step_kwargs)
+    return _visit(_make_step(api_call_step, path, base_url, **step_kwargs))
+
+
+def _visit(step: Any) -> Any:
+    """One visit of the step object: a flow that comes back to a step runs the same object again."""
     with warnings.catch_warnings():
         # WayFlow warns about allow_insecure_http; the test host is plain http.
         warnings.simplefilter("ignore")
@@ -297,10 +301,11 @@ def test_wayflows_own_retries_carry_one_step_call_id_and_the_next_visit_another(
             (agent_loader._WAYFLOW_EXECUTED_SOURCE, MappingProxyType(source)),
         )
     ]
+    step = _make_step(step_class)
     try:
         for _ in range(2):
             with pytest.raises(RuntimeError):
-                _run_step(step_class)
+                _visit(step)
     finally:
         for var, token in resets:
             var.reset(token)
