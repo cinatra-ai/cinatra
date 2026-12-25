@@ -624,7 +624,7 @@ export async function handleBatchSubmit(
   const jobStartedAt = submitJobStartedAt.toISOString();
 
   if (support.batchVersion !== null) {
-    // ---- Provider batch path (neutral batch-v2; v1 bridged inside) --------
+    // ---- Provider batch path (neutral batch-v2) ----------------------
     const submitBatch = deps.batch?.submitBatchV2 ?? defaultSubmitBatchV2;
     const submit = await submitBatch({
       provider: runContext.provider as LlmProvider,

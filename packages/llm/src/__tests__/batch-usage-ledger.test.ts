@@ -6,12 +6,10 @@
  * proxy cannot see them. Skill/agent install fires these batches, which made
  * them pure invisible spend before this change.
  *
- * `orchestrateDownloadBatchOutcomesV2` is where BOTH branches (native v2 and the
- * v1 bridge) converge holding outcomes, so it is the batch surface's choke
- * point. What is pinned here:
+ * `orchestrateDownloadBatchOutcomesV2` is where every batch's outcomes arrive,
+ * so it is the batch surface's choke point. What is pinned here:
  *
- *   - every succeeded outcome carrying usage produces exactly one ledger row,
- *     on BOTH branches;
+ *   - every succeeded outcome carrying usage produces exactly one ledger row;
  *   - the keys are DERIVED from `{provider, batchId, customId}`, so re-downloading
  *     an ended batch (a retry, a restarted worker) re-emits identical keys and
  *     the ledger's unique index collapses them instead of doubling the spend;
@@ -110,10 +108,6 @@ function migratedAdapter(provider: string) {
   };
 }
 
-function legacyAdapter(provider: string) {
-  return { provider, defaultModel: `${provider}-default-model`, ...h.v1 };
-}
-
 const rows = () =>
   h.emitUsageEvent.mock.calls.map((call) => call[0] as Record<string, unknown>);
 
@@ -124,7 +118,7 @@ beforeEach(() => {
   h.adaptersByProvider = {};
 });
 
-describe("batch outcomes reach the usage ledger — native v2 branch", () => {
+describe("batch outcomes reach the usage ledger", () => {
   beforeEach(() => {
     h.adaptersByProvider.openai = migratedAdapter("openai");
   });
@@ -223,73 +217,5 @@ describe("batch outcomes reach the usage ledger — native v2 branch", () => {
     });
 
     expect(result).toEqual(outcomes);
-  });
-});
-
-describe("batch outcomes reach the usage ledger — legacy v1 bridge", () => {
-  beforeEach(() => {
-    h.adaptersByProvider.openai = legacyAdapter("openai");
-  });
-
-  it("emits a row per succeeded JSONL line, keyed the same way as the v2 branch", async () => {
-    h.v1.retrieveBatch.mockResolvedValue({
-      batchId: "batch_9",
-      status: "completed",
-      outputFileId: "file-out",
-      errorFileId: null,
-      completedAt: "2026-08-09T00:00:00.000Z",
-      errorMessage: null,
-    });
-    h.v1.downloadBatchResults.mockResolvedValue([
-      {
-        customId: "row-1",
-        response: {
-          status_code: 200,
-          body: {
-            model: "gpt-batch-v1",
-            choices: [{ message: { content: "a" }, finish_reason: "stop" }],
-            usage: {
-              prompt_tokens: 120,
-              completion_tokens: 40,
-              prompt_tokens_details: { cached_tokens: 30 },
-              completion_tokens_details: { reasoning_tokens: 10 },
-            },
-          },
-        },
-        error: null,
-      },
-    ]);
-
-    await orchestrateDownloadBatchOutcomesV2({ provider: "openai", batchId: "batch_9" });
-
-    expect(rows()).toHaveLength(1);
-    expect(rows()[0]).toMatchObject({
-      provider: "openai",
-      model: "gpt-batch-v1",
-      operation: "batch",
-      inputTokens: 120,
-      outputTokens: 40,
-      cachedInputTokens: 30,
-      reasoningOutputTokens: 10,
-      idempotencyKey: "batch:openai:batch_9:row-1",
-    });
-  });
-
-  it("records nothing for an error-file row", async () => {
-    h.v1.retrieveBatch.mockResolvedValue({
-      batchId: "batch_9",
-      status: "completed",
-      outputFileId: null,
-      errorFileId: "file-err",
-      completedAt: "2026-08-09T00:00:00.000Z",
-      errorMessage: null,
-    });
-    h.v1.downloadBatchResults.mockResolvedValue([
-      { customId: "row-1", response: null, error: { code: "rate_limit_exceeded", message: "x" } },
-    ]);
-
-    await orchestrateDownloadBatchOutcomesV2({ provider: "openai", batchId: "batch_9" });
-
-    expect(rows()).toHaveLength(0);
   });
 });
