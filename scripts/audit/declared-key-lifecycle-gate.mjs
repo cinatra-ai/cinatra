@@ -13,26 +13,48 @@
  * (scripts/audit/lib/declared-flow-keys.mjs). The compiler's flow schema alone
  * is not the set: core reads most keys (`optional`, `contextSlots`, `llm`,
  * `tools` and more) on the document itself, and the schema does not name them.
- * The set is the union of
- *   - each key a TypeScript or JavaScript file of `src/` and `packages/<name>/src/`
- *     reads on a `metadata.cinatra` value: a property, a text or constant
- *     index, a destructuring, `"key" in`, `Object.hasOwn`. The value is
- *     followed through casts, `??`, `||`, `&&`, `? :`, variables, and the
- *     parameters and results of named functions. A function of another file is
- *     the one its import leads to (named, default, whole-module and awaited
- *     dynamic imports; re-exports), not one of the same name elsewhere. A
- *     computed key is read through its constant, the text list its loop goes
- *     through, or the texts the callers pass. A key only written or deleted is
- *     no read;
- *   - each key a zod shape written in place admits at
- *     `metadata: z.object({ cinatra: z.object({ … }) })`;
- *   - each key the flow runtime (`docker/wayflow/`, Python) reads on
- *     `.get("cinatra")` or `["cinatra"]`, directly, through a variable or
- *     through a function of the same file that returns such a variable. A field
- *     taken from the value is not the value.
- * Test files, fixtures and declaration files are not read. The set covers the
- * flow root and every component of the flow, and holds the keys read when a
- * package is checked, installed or published beside those a run reads.
+ *
+ * SCOPE: THE FORMS THAT ARE READ. Every form through which core reads a named key
+ * of the block today, and no others.
+ * In the TypeScript and JavaScript files of `src/` and `packages/<name>/src/`:
+ *   - the block is `<x>.metadata.cinatra` (also `["cinatra"]`), through casts,
+ *     brackets, `??` and `? :`; a variable set to it in its declaration and
+ *     never again; the result of a function that returns it; or a parameter it
+ *     is given to. The function stands in the same file or in the one a named
+ *     relative import leads to (`import { f } from "./…"`);
+ *   - a key is `block.key`, `block["key"]`, `"key" in block`,
+ *     `Object.hasOwn(block, "key")`, `Object.prototype.hasOwnProperty.call(block,
+ *     "key")` or a helper named `hasOwn` or `hasOwnKey`; the text a caller
+ *     passes to a function that reads `block[key]`; and each key written in
+ *     `metadata: z.object({ cinatra: z.object({ … }) })`.
+ * In the flow runtime (`docker/wayflow/`, Python):
+ *   - the block is `.get("cinatra")`, `.setdefault("cinatra", …)` or
+ *     `["cinatra"]`, through brackets, `or` and `a if c else b`; a variable from
+ *     the line that sets it to the line that sets it to something else; or the
+ *     result of a function of the same file that returns such a variable;
+ *   - a key is `.get("key")`, `.setdefault("key")`, `.pop("key")`, `["key"]` or
+ *     `"key" in block`.
+ * A key that is only written or deleted is no read. Test files, fixtures and
+ * declaration files are not read. The set covers the flow root and every
+ * component of the flow, and holds the keys read when a package is checked,
+ * installed or published beside those a run reads.
+ *
+ * NEXT STAGE: FORMS THAT ARE NOT READ. Where the block is seen to go into one of
+ * the first group, the check says so in one line, with the place, and does not
+ * fail:
+ *   - an assignment after the declaration (`let c; c = block`), a variable that
+ *     is assigned again, a destructuring in a declaration or an assignment, an
+ *     object the block is put into, a method called on it
+ *     (`block.hasOwnProperty("key")`), `||` and `&&` as the source of the block,
+ *     a key that is worked out (a constant, a loop over a list: core has one, the
+ *     refusal of old keys in packages/agents/src/validate-agent-json.ts), a
+ *     function that is not found as above (a method, a package or path-alias
+ *     import, a default, whole-module or dynamic import, a re-export), a schema
+ *     shape held in a constant; in Python a loop over the block;
+ *   - not seen at all: a function that takes the block apart in its parameter
+ *     list, a value kept in an object's field; in Python `and`, `:=`, a name of
+ *     an outer function, and a function that returns `.get("cinatra")` itself and
+ *     not a variable.
  *
  * THE LIST. `scripts/audit/declared-key-lifecycle-gate.recorded.json`:
  * `functions` names the lifecycle functions; `keys` holds for each key either
@@ -61,15 +83,12 @@
  *   - The crossings are a reviewer's judgement: the check does not know that a
  *     listed key crosses a further function, nor that a named test proves what
  *     its entry says. It holds that the question was answered and the test exists.
- *   - Next stage, because no code of core has the form today: a zod shape kept in
- *     a constant (`z.object(shape)`), a function that takes the value apart in
- *     its parameter list (`function plan({ key })`), and a Python function that
- *     returns `.get("cinatra")` itself and not a variable.
- *   - A test that a condition registers, or that returns early, is taken as run.
- *   - Not read: a key tested only by a loop over a list (`for (f of LIST) f in
- *     cinatra`, how the validator refuses keys of a former format), a method
- *     that hands the value on, a value kept in an object's field, and a key
- *     that is worked out.
+ *   - What makes a test skippable is read where it is written: on the test, on a
+ *     block around it (also through a constant such as `ready ? it : it.skip`),
+ *     as an option written in the call, or as a skip call inside the test; in
+ *     Python as the mark itself. Next stage: options held in a constant, a mark
+ *     kept under another name, a mark on one case of a parameter list, a test
+ *     that a condition registers or that returns early.
  *   - `cinatra` of the package manifest, of an input or output, and the data of
  *     an ApiNode (`data.toolbox_ids`, `data.cinatra_llm`) are next stages.
  *   - Deliberate disguise is outside the rule.
@@ -102,19 +121,15 @@ const NOT_PRODUCT = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|__stubs__|tests
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isText = (v) => typeof v === "string" && v.trim() !== "";
 
-/** Every declared key core reads or admits, as a Map from the key to its files. */
+/** Every declared key core reads or admits, as a Map from the key to its files, and the places whose form is not read. */
 export function scan(root) {
   const listed = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "src", "packages", "docker/wayflow"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const files = [...new Set(listed.split("\0"))].filter((f) => f && !NOT_PRODUCT.test(f) && existsSync(join(root, f))).sort();
   const texts = (re) => files.filter((f) => re.test(f)).map((rel) => ({ rel, text: readFileSync(join(root, rel), "utf8") }));
-  const packages = files.filter((f) => /^packages\/[^/]+\/package\.json$/.test(f)).map((rel) => ({ ...JSON.parse(readFileSync(join(root, rel), "utf8")), dir: dirname(rel) }));
-  const tsconfig = existsSync(join(root, "tsconfig.json")) ? ts.parseConfigFileTextToJson("tsconfig.json", readFileSync(join(root, "tsconfig.json"), "utf8")).config : {};
-  const { reads, admits } = tsFlowKeys(texts(TS_FILE), { paths: tsconfig?.compilerOptions?.paths, packages });
+  const found = [tsFlowKeys(texts(TS_FILE)), pyFlowKeys(texts(PY_FILE))];
   const keys = new Map();
-  for (const map of [reads, admits, pyFlowKeys(texts(PY_FILE))]) {
-    for (const [key, at] of map) keys.set(key, [...new Set([...(keys.get(key) ?? []), ...at])].sort());
-  }
-  return keys;
+  for (const [key, at] of found.flatMap((f) => [...f.keys])) keys.set(key, [...new Set([...(keys.get(key) ?? []), ...at])].sort());
+  return { keys, notes: found.flatMap((f) => f.notes) };
 }
 
 /** Parse the recorded list. Throws when it does not have the form the header states. */
@@ -166,7 +181,10 @@ export function openChange(read) {
   };
 }
 
-const PY_SKIP = /\bskip(?:if|unless|test)?\b|\bxfail\b|\bexpectedFailure\b/i;
+/** The mark itself, not a word in what it is given: `@pytest.mark.skipif(`, `@unittest.skip(`, `pytestmark = [pytest.mark.skip]`. */
+const PY_SKIP_MARK = /^@[\w.]*\b(?:skip(?:if|unless)?|xfail|expectedFailure)\b/i;
+const PY_FILE_MARK = /^pytestmark\b.*\bmark\.(?:skip(?:if)?|xfail)\b/;
+const noTexts = (code) => code.replace(/"[^"]*"|'[^']*'/g, '""');
 
 /** The `test_` functions a Python file always runs: of the file itself or of a test class, with no skip on them, their class or their file. */
 function pyTestNames(text) {
@@ -185,7 +203,7 @@ function pyTestNames(text) {
     const cls = /^class (\w+)\s*(\()?/.exec(code);
     if (def || cls) {
       const isRun = !up || (up.isClass && up.isRun);
-      const it = { indent, name: (def ?? cls)[1], up, isClass: !def, isRun: def ? isRun : isRun && (cls[1].startsWith("Test") || Boolean(cls[2])), off: marks.some((m) => PY_SKIP.test(m)) };
+      const it = { indent, name: (def ?? cls)[1], up, isClass: !def, isRun: def ? isRun : isRun && (cls[1].startsWith("Test") || Boolean(cls[2])), off: marks.some((m) => PY_SKIP_MARK.test(m)) };
       stack.push(it);
       if (def && isRun && it.name.startsWith("test_")) tests.push(it);
       marks = [];
@@ -193,7 +211,7 @@ function pyTestNames(text) {
     }
     // A mark or a skip call: of the file, of the class (its set-up functions
     // included), or of the test it stands in. Another function's is its own.
-    if (/^pytestmark\b/.test(code) ? PY_SKIP.test(code) : /\b(?:pytest\.(?:skip|xfail|importorskip)|\w+\.skipTest|(?:unittest\.)?SkipTest)\b/.test(code)) {
+    if (PY_FILE_MARK.test(noTexts(code)) || /\b(?:pytest\.(?:skip|xfail|importorskip)|\w+\.skipTest|(?:unittest\.)?SkipTest)\b/.test(noTexts(code))) {
       if (!up) return names;
       if (up.isClass || up.name.startsWith("test_")) up.off = true;
       else if (/^(?:setUp|setup)/.test(up.name)) (up.up ?? up).off = true;
@@ -271,8 +289,8 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   } catch (e) {
     return { ok: false, lines: [`${TAG} FAIL: ${LIST_REL} is not a readable list: ${e?.message ?? e}`], counts: null };
   }
-  const keys = scan(repoRoot);
-  const lines = [];
+  const { keys, notes } = scan(repoRoot);
+  const lines = notes.length ? [`${TAG} not read, and no failure (forms the header lists as next stage): ${notes.join("; ")}`] : [];
   let ok = true;
   const fail = (what, items) => {
     if (!items.length) return;

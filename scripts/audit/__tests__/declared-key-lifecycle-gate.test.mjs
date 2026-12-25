@@ -7,6 +7,7 @@
 // red-first-expect: declared-key-lifecycle-gate
 
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -34,9 +35,6 @@ const CORE = {
   [READER]: `export const known = (node: any) => node.metadata?.cinatra?.knownKey;\n`,
   [PROOF]: `it("the setting holds", () => {});\nit.each([1])("holds for %s", () => {});\nit.skip("skipped", () => {});\ndescribe.skip("off", () => { it("inside a skipped block", () => {}); });\n`,
   "docker/wayflow/made_up.py": "",
-  "packages/agents/package.json": { name: "@made-up/agents", exports: { ".": "./src/index.ts" } },
-  "packages/agents/src/index.ts": `export * from "./made-up-block";\n`,
-  "tsconfig.json": { compilerOptions: { paths: { "@/*": ["./src/*"] } } },
   [LIST]: list({ knownKey: { crosses: [proof()] } }),
   [GATE]: "// base\n",
 };
@@ -64,50 +62,22 @@ describe("a declared key core reads is on the list", () => {
   const NEW = "src/lib/made-up-new.ts";
   it.each([
     ["a property", { [NEW]: `const v = (oas.metadata as { cinatra?: { newKey?: unknown } } | undefined)?.cinatra?.newKey;` }],
-    ["a variable of the value", { [NEW]: `const cinatra = isObject(metadata) && isObject(metadata.cinatra) ? metadata.cinatra : {};\nif (cinatra["newKey"] === true) stop();` }],
-    ["a destructuring", { [NEW]: `const { newKey = false, ...rest } = node.metadata?.cinatra ?? {};` }],
+    ["a variable of the value", { [NEW]: `const cinatra = isObject(node.metadata.cinatra) ? node.metadata.cinatra : {};\nif (cinatra["newKey"] === true) stop();` }],
     ["an own-key test", { [NEW]: `const c = node.metadata.cinatra;\nif (Object.prototype.hasOwnProperty.call(c, "newKey")) stop();` }],
     ["the in operator", { [NEW]: `const c = node.metadata.cinatra;\nif ("newKey" in c) stop();` }],
-    ["a constant key", { [NEW]: `const KEY = "newKey";\nconst v = node.metadata.cinatra[KEY];` }],
+    ["an own-key test through a helper", { [NEW]: `const hasOwn = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);\nif (hasOwn(node.metadata.cinatra, "newKey")) stop();` }],
     ["a key the caller passes", { [NEW]: `function flag(node: any, key: string) { return node.metadata.cinatra[key]; }\nflag(step, "newKey");` }],
-    ["a loop over a list of keys", { [NEW]: `const KEYS = ["newKey"] as const;\nfor (const k of KEYS) use(node.metadata.cinatra[k]);` }],
     ["a function that receives the value", { [NEW]: `function merge(own: any) { const p = own ?? {}; return p.newKey; }\nmerge(node.metadata?.cinatra);` }],
     [
       "a function of another file that receives the value",
-      {
-        "packages/agents/src/made-up-block.ts": `export function plan(given: any) { return given.newKey; }`,
-        [NEW]: `import { plan } from "@made-up/agents";\nplan(node.metadata.cinatra);`,
-      },
+      { "src/lib/made-up-block.ts": `export function plan(given: any) { return given.newKey; }`, [NEW]: `import { plan as use } from "./made-up-block";\nuse(node.metadata.cinatra);` },
     ],
     [
       "a function of another file that returns the value",
       {
-        "packages/agents/src/made-up-block.ts": `export const blockOf = (node: any) => { const c = node.metadata.cinatra; return isObject(c) ? c : null; };`,
-        [NEW]: `import { blockOf as block } from "@made-up/agents";\nconst v = block(step)?.newKey;`,
+        "src/lib/made-up-block.ts": `export const blockOf = (node: any) => { const c = node.metadata.cinatra; return isObject(c) ? c : null; };`,
+        [NEW]: `import { blockOf as block } from "./made-up-block";\nconst v = block(step)?.newKey;`,
       },
-    ],
-    [
-      "a default export of another file",
-      {
-        "packages/agents/src/made-up-block.ts": `export default function blockOf(node: any) { return node.metadata.cinatra; }`,
-        [NEW]: `import of from "../../packages/agents/src/made-up-block";\nconst v = of(step).newKey;`,
-      },
-    ],
-    [
-      "a function re-exported under another name",
-      {
-        "src/lib/made-up-block.ts": `export const blockOf = (node: any) => node.metadata.cinatra;`,
-        "src/lib/made-up-barrel.ts": `export { blockOf as given } from "./made-up-block";`,
-        [NEW]: `import { given } from "@/lib/made-up-barrel";\nconst v = given(step).newKey;`,
-      },
-    ],
-    [
-      "a function of a whole-module import",
-      { "src/lib/made-up-block.ts": `export const plan = (given: any) => given.newKey;`, [NEW]: `import * as block from "@/lib/made-up-block";\nblock.plan(node.metadata.cinatra);` },
-    ],
-    [
-      "a function of a dynamic import",
-      { "src/lib/made-up-block.ts": `export const plan = (given: any) => given.newKey;`, [NEW]: `const { plan } = await import("./made-up-block");\nplan(node.metadata.cinatra);` },
     ],
     ["a comparison in the flow runtime", { "docker/wayflow/made_up.py": `def plan(node):\n    return node["metadata"]["cinatra"]["newKey"] == 1\n` }],
     ["the flow runtime, over several lines", { "docker/wayflow/made_up.py": `def plan(node):\n    meta = (\n        node.get("metadata", {}).get("cinatra", {})  # the block (\n        if isinstance(node, dict)\n        else {}\n    )\n    return "newKey" in meta\n` }],
@@ -117,11 +87,36 @@ describe("a declared key core reads is on the list", () => {
       "the flow runtime, through a function",
       { "docker/wayflow/made_up.py": `def _block(node):\n    cin = node["metadata"].get("cinatra")\n    return cin if isinstance(cin, dict) else None\n\n\ndef plan(node):\n    if (_block(node) or {}).get("newKey") is True:\n        return 1\n` },
     ],
+    ["the flow runtime, behind a branch that sets the name anew", { "docker/wayflow/made_up.py": `def plan(node, other):\n    cin = node.get("cinatra")\n    if not isinstance(cin, dict):\n        cin = other\n    return cin.get("newKey")\n` }],
   ])("a made-up key read by %s and not listed fails", async (_form, head) => {
     const r = await run(head);
     expect(r.ok).toBe(false);
     expect(r.text).toContain("+ newKey, read in ");
     expect(r.text).not.toContain("+ knownKey");
+  });
+
+  it("a key with a hyphen is one key in both languages", async () => {
+    const r = await run({ [NEW]: `const v = node.metadata.cinatra["new-key"];`, "docker/wayflow/made_up.py": `def plan(node):\n    return node["metadata"].get("cinatra").get("retry-mode")\n` });
+    expect(r.text).toContain("+ new-key, read in ");
+    expect(r.text).toContain("+ retry-mode, read in ");
+  });
+
+  it.each([
+    ["a method of the block", `if (node.metadata.cinatra.hasOwnProperty("newKey")) stop();`, "a method of the block is called (.hasOwnProperty)"],
+    ["an assignment after the declaration", `let c;\nc = node.metadata.cinatra;\nuse(c.newKey);`, "the block is assigned to c"],
+    ["a variable that is assigned again", `let c = node.metadata.cinatra;\nc = c.knownKey;\nuse(c.newKey);`, "the block goes into c, which is assigned again"],
+    ["a destructuring in an assignment", `({ newKey } = node.metadata.cinatra);`, "the block is assigned to { newKey }"],
+    ["a destructuring in a declaration", `const { newKey } = node.metadata.cinatra;`, "the block is taken apart in a declaration"],
+    ["a fallback with ||", `const c = node.metadata.cinatra || {};\nuse(c.newKey);`, "the block is the result of `||` or `&&`"],
+    ["a loop over a list of keys", `for (const k of KEYS) use(node.metadata.cinatra[k]);`, "the block is read by a key that is worked out"],
+    ["an unknown function", `import { plan } from "@/lib/made-up-block";\nplan(node.metadata.cinatra);`, "the block is handed to plan"],
+    ["a schema of a constant shape", `const s = z.object({ metadata: z.object({ cinatra: z.object(shape) }) });`, "the schema takes the block's shape from a constant"],
+  ])("%s is not read: the check says so in one line and does not fail", async (_form, text, note) => {
+    const r = await run({ [NEW]: text });
+    expect(r.lines.filter((l) => l.includes("not read, and no failure"))).toEqual([expect.stringContaining(`${NEW}:`)]);
+    expect(r.text).toContain(note);
+    expect(r.ok).toBe(true);
+    expect(r.counts.keys).toBe(1);
   });
 
   it("a value written, a manifest's own block, another document's field and a test file are not such a read", async () => {
@@ -133,9 +128,7 @@ describe("a declared key core reads is on the list", () => {
   });
 
   it.each([
-    ["a constant index", { [NEW]: `const K = "newKey";\nnode.metadata.cinatra[K] = 1;\ndelete node.metadata.cinatra[K];` }],
     ["a cast", { [NEW]: `(node.metadata.cinatra as any).newKey = 1;\ndelete (node.metadata.cinatra as any)["newKey"];` }],
-    ["a destructuring target", { [NEW]: `({ a: node.metadata.cinatra.newKey } = given);\n[node.metadata.cinatra["newKey"]] = list;` }],
     ["the flow runtime", { "docker/wayflow/made_up.py": `def plan(node):\n    cin = node["metadata"].setdefault("cinatra", {})\n    cin["newKey"] = 1\n    del cin["newKey"]\n    node["metadata"]["cinatra"]["newKey"] = 2\n` }],
   ])("a key only written by %s is no read", async (_form, head) => {
     expect((await run(head)).text).toContain("OK");
@@ -143,10 +136,10 @@ describe("a declared key core reads is on the list", () => {
 
   it("a function that shares the name of one given the value is not read", async () => {
     const r = await run({
-      "packages/agents/src/made-up-block.ts": `export function plan(given: any) { return given.knownKey; }`,
+      "src/lib/made-up-block.ts": `export function plan(given: any) { return given.knownKey; }`,
       "src/lib/made-up-other.ts": `export function plan(row: any) { return row.newKey; }\nconst c = node.metadata.cinatra;`,
       "src/lib/made-up-method.ts": `const c = node.metadata.cinatra;\nclass T { plan(row: any) { return row.newKey; } }`,
-      [NEW]: `import { plan } from "@made-up/agents";\nplan(node.metadata.cinatra);`,
+      [NEW]: `import { plan } from "./made-up-block";\nplan(node.metadata.cinatra);`,
     });
     expect(r.text).toContain("OK");
   });
@@ -155,10 +148,12 @@ describe("a declared key core reads is on the list", () => {
     ["a field taken from it", `    llm = meta.get("cinatra").get("newField")\n    return llm.get("newKey")\n`],
     ["a field taken by index", `    llm = (meta.get("cinatra") or {})["newField"]\n    return llm["newKey"]\n`],
     ["a test of its form", `    ok = isinstance(meta.get("cinatra"), dict)\n    other = known(meta.get("cinatra"))\n    return other.get("newKey") if ok else None\n`],
+    ["the same name after it was set to a field", `    cin = meta.get("cinatra")\n    cin = cin.get("knownKey")\n    return cin.get("newKey")\n`],
+    ["the same name inside a branch that set it anew", `    cin = meta.get("cinatra")\n    if cin:\n        cin = cin.get("knownKey")\n        return cin.get("newKey")\n    return None\n`],
     ["a name of another function", `    cin = meta.get("cinatra")\n    return cin.get("knownKey")\n\n\ndef other(cin):\n    return cin.get("newKey")\n`],
   ])("in the flow runtime %s is not the value", async (_form, body) => {
     const r = await run({ "docker/wayflow/made_up.py": `def plan(meta):\n${body}` });
-    expect(r.text).not.toContain("+ newKey");
+    expect(r.text).not.toContain("newKey");
   });
 
   it("a helper that reads any object is read for the block alone", async () => {
@@ -213,6 +208,15 @@ describe("the list says what is true", () => {
     const g = await gate();
     expect([...g.testNames("docker/wayflow/tests/test_made_up.py", `${text}\n\ndef test_on():\n    pass\n`)]).toEqual(["test_on"]);
     expect([...g.testNames("docker/wayflow/tests/test_made_up.py", `pytestmark = pytest.mark.skipif(True, reason="x")\n\n\ndef test_on():\n    pass\n`)]).toEqual([]);
+  });
+
+  it.each([
+    ["given to its parameter list", `@pytest.mark.parametrize("action", ["skip", "xfail"])\ndef test_on(action):\n    pass\n`],
+    ["in a text of its own", `def test_on():\n    text = "pytest.skip(now)"\n    assert text\n`],
+    ["in a file mark's text", `pytestmark = pytest.mark.parametrize("mark", ["mark.skip"])\n\n\ndef test_on(mark):\n    pass\n`],
+  ])("a Python test with the word skip %s is a proof", async (_what, text) => {
+    const g = await gate();
+    expect([...g.testNames("docker/wayflow/tests/test_made_up.py", text)]).toEqual(["test_on"]);
   });
 
   it("a named test of a missing file fails; a parameterized test and a Python test are found by name", async () => {
@@ -286,7 +290,12 @@ describe("the real tree", () => {
   it("every key a flow declares and core reads is listed, with tests that exist (and, on a pull request's run, the open items are held against the base)", async () => {
     // In a process of its own: the reading of core's source is twice as fast outside the test runner.
     const r = spawnSync(process.execPath, [fileURLToPath(new URL("../declared-key-lifecycle-gate.mjs", import.meta.url))], { encoding: "utf8" });
-    expect(`${r.stdout}${r.stderr}`).toMatch(/OK: [2-9]\d declared key/);
+    const text = `${r.stdout}${r.stderr}`;
+    // No upper bound: a further key that is listed is fine.
+    expect(Number(/OK: (\d+) declared key/.exec(text)?.[1] ?? text)).toBeGreaterThanOrEqual(20);
+    // "OK" means that the list holds the keys core reads, and no others.
+    const listed = Object.keys(JSON.parse(readFileSync(fileURLToPath(new URL("../declared-key-lifecycle-gate.recorded.json", import.meta.url)), "utf8")).keys);
+    expect(listed).toEqual(expect.arrayContaining(["contextSlots", "gateSteps", "llm", "optional", "publishRows", "toolboxes", "tools"]));
     expect(r.status).toBe(0);
   }, 120_000);
 });

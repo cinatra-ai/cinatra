@@ -1,121 +1,92 @@
 /**
  * The keys under `metadata.cinatra` of a flow document that core reads or
  * admits, read from core's own source (cinatra#6457 stage 2). Used by
- * scripts/audit/declared-key-lifecycle-gate.mjs, whose header states what is
- * read and what is not.
- *
- * Both readers follow a value, not a file list: an expression IS the cinatra
- * block when it is `<metadata>.cinatra`, a variable or a parameter that was
- * given one, or a call of a function that returns one. A key is then a named
- * access on such an expression.
+ * scripts/audit/declared-key-lifecycle-gate.mjs, whose header lists the forms
+ * that are read: those through which core reads a named key today. A place
+ * where the block goes into another form is returned as a note, not as a key.
  */
 import { posix } from "node:path";
 import ts from "typescript";
 
 const isText = (n) => ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n);
 const isFn = (n) => ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n);
-const METADATA_NAMES = new Set(["metadata", "meta", "md"]);
-
-const isWrapper = (n) => ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n) || ts.isTypeAssertionExpression(n);
+const isWrapper = (n) => ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n);
+const isScope = (n) => ts.isBlock(n) || ts.isSourceFile(n) || isFn(n) || ts.isForStatement(n) || ts.isForOfStatement(n) || ts.isForInStatement(n) || ts.isCaseBlock(n) || ts.isModuleBlock(n);
+const isAssignment = (n) => ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken;
 
 function unwrap(node) {
   let n = node;
   while (isWrapper(n)) n = n.expression;
   return n;
 }
-
-/** Whether an access is only written or removed: `x.k = v`, `delete x.k`, a target of `({ a: x.k } = v)`, `[x.k] = v` or `for (x.k of v)`. */
-function isWritten(node) {
+/** The first parent that is not a cast or a bracket, with the child it holds. */
+function above(node) {
   let n = node;
-  for (;;) {
-    const p = n.parent;
-    if (!p) return false;
-    if (isWrapper(p) || ts.isArrayLiteralExpression(p) || ts.isObjectLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p)) n = p;
-    else if (ts.isPropertyAssignment(p) && p.initializer === n) n = p;
-    else if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) return p.left === n;
-    else return ts.isDeleteExpression(p) || ((ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.initializer === n);
-  }
+  while (n.parent && isWrapper(n.parent)) n = n.parent;
+  return { child: n, parent: n.parent };
 }
 
-/** The expressions a value can come from, through `??`, `||`, `&&` and `? :`. */
+/** The expressions a value can come from, through `??` and `? :`. */
 function* sources(node) {
   const n = unwrap(node);
   if (ts.isConditionalExpression(n)) {
     yield* sources(n.whenTrue);
     yield* sources(n.whenFalse);
-  } else if (ts.isBinaryExpression(n) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(n.operatorToken.kind)) {
+  } else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
     yield* sources(n.left);
     yield* sources(n.right);
-  } else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) yield* sources(n.right);
-  else yield n;
+  } else yield n;
 }
 
-/** The property a node reads by a plain name: `{ base, name }`, else null. */
+/** The property a node reads by a plain name or a text: `{ base, name }`, else null. */
 function access(n) {
   if (ts.isPropertyAccessExpression(n)) return { base: n.expression, name: n.name.text };
   if (ts.isElementAccessExpression(n) && isText(n.argumentExpression)) return { base: n.expression, name: n.argumentExpression.text };
   return null;
 }
-
-const propertyName = (p) => (p && (ts.isIdentifier(p) || isText(p)) ? p.text : null);
-
-function scopeOf(node) {
-  let n = node.parent;
-  while (n && !(ts.isBlock(n) || ts.isSourceFile(n) || isFn(n) || ts.isForStatement(n) || ts.isForOfStatement(n) || ts.isForInStatement(n) || ts.isCaseBlock(n) || ts.isModuleBlock(n))) n = n.parent;
-  return n;
+/** Whether an access is a read of a key: not the target of `=` or `delete`, and not a method that is called. */
+function isRead(node) {
+  const { child, parent } = above(node);
+  return !(isAssignment(parent) && parent.left === child) && !ts.isDeleteExpression(parent) && !(ts.isCallExpression(parent) && parent.expression === child);
 }
+/** `block || {}` or `node && block` as a value, and not as a condition. */
+function isLogicSource(n) {
+  if (!ts.isBinaryExpression(n) || ![ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(n.operatorToken.kind)) return false;
+  const { child, parent } = above(n);
+  return !ts.isIfStatement(parent) && !ts.isPrefixUnaryExpression(parent) && !ts.isBinaryExpression(parent) && !(ts.isConditionalExpression(parent) && parent.condition === child);
+}
+const propertyName = (p) => (p && (ts.isIdentifier(p) || isText(p)) ? p.text : null);
 
 class TsFile {
   constructor(rel, text) {
     this.rel = rel;
     this.sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, /x$/.test(rel) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-    this.scopes = new Map();
-    this.imports = new Map(); // local name -> { from, name }; name "*" is the whole module
-    this.exports = new Map(); // exported name -> { local } or { from, name }
-    this.stars = []; // the modules of `export * from`
-    this.calls = [];
+    this.scopes = new Map(); // scope node -> name -> declaration
+    this.imports = new Map(); // local name -> { from, name }, of `import { name } from "./…"`
+    this.exports = new Map(); // exported name -> function
+    this.assigned = new Set(); // declarations a later assignment changes
     this.nodes = [];
     const visit = (n) => {
       this.nodes.push(n);
-      if (ts.isVariableDeclaration(n) || ts.isParameter(n)) this.declare(n.name, n, null);
-      else if (ts.isFunctionDeclaration(n) && n.name) this.bind(scopeOf(n), n.name.text, { decl: n, key: null });
-      else if (ts.isImportDeclaration(n) && n.importClause) this.importsOf(n.importClause, n.moduleSpecifier.text);
-      else if (ts.isExportDeclaration(n)) this.exportsOf(n);
-      else if (ts.isExportAssignment(n) && !n.isExportEquals) this.exports.set("default", isFn(unwrap(n.expression)) ? { node: unwrap(n.expression) } : { local: unwrap(n.expression).text });
-      if (ts.canHaveModifiers(n) && ts.getModifiers(n)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
-        const isDefault = ts.getModifiers(n).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
-        if (ts.isFunctionDeclaration(n)) this.exports.set(isDefault ? "default" : n.name?.text, { node: n });
-        else if (ts.isVariableStatement(n)) for (const d of n.declarationList.declarations) if (ts.isIdentifier(d.name)) this.exports.set(d.name.text, { local: d.name.text });
+      if ((ts.isVariableDeclaration(n) || ts.isParameter(n)) && ts.isIdentifier(n.name)) this.bind(n, n.name.text);
+      else if (ts.isFunctionDeclaration(n) && n.name) this.bind(n, n.name.text);
+      else if (ts.isImportDeclaration(n) && n.importClause?.namedBindings && ts.isNamedImports(n.importClause.namedBindings)) {
+        for (const e of n.importClause.namedBindings.elements) this.imports.set(e.name.text, { from: n.moduleSpecifier.text, name: (e.propertyName ?? e.name).text });
       }
-      if (ts.isCallExpression(n)) this.calls.push(n);
       ts.forEachChild(n, visit);
     };
     visit(this.sf);
-  }
-  importsOf(clause, from) {
-    if (clause.name) this.imports.set(clause.name.text, { from, name: "default" });
-    const named = clause.namedBindings;
-    if (named && ts.isNamespaceImport(named)) this.imports.set(named.name.text, { from, name: "*" });
-    else if (named) for (const e of named.elements) this.imports.set(e.name.text, { from, name: (e.propertyName ?? e.name).text });
-  }
-  exportsOf(n) {
-    const from = n.moduleSpecifier?.text;
-    if (!n.exportClause) this.stars.push(from);
-    else if (ts.isNamedExports(n.exportClause)) {
-      for (const e of n.exportClause.elements) {
-        const name = (e.propertyName ?? e.name).text;
-        this.exports.set(e.name.text, from ? { from, name } : { local: name });
-      }
+    for (const n of this.nodes) if (isAssignment(n) && ts.isIdentifier(unwrap(n.left))) this.assigned.add(this.lookup(unwrap(n.left)));
+    for (const s of this.sf.statements) {
+      if (!ts.canHaveModifiers(s) || !ts.getModifiers(s)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+      for (const d of ts.isVariableStatement(s) ? s.declarationList.declarations : [s]) if (d.name && functionOf(d)) this.exports.set(d.name.text, functionOf(d));
     }
   }
-  bind(scope, name, hit) {
+  bind(decl, name) {
+    let scope = decl.parent;
+    while (!isScope(scope)) scope = scope.parent;
     if (!this.scopes.has(scope)) this.scopes.set(scope, new Map());
-    this.scopes.get(scope).set(name, hit);
-  }
-  declare(name, decl, key) {
-    if (ts.isIdentifier(name)) this.bind(ts.isParameter(decl) ? decl.parent : scopeOf(decl), name.text, { decl, key }); else if (ts.isObjectBindingPattern(name)) {
-      for (const el of name.elements) if (!el.dotDotDotToken && ts.isIdentifier(el.name)) this.declare(el.name, decl, propertyName(el.propertyName ?? el.name));
-    }
+    this.scopes.get(scope).set(name, decl);
   }
   lookup(id) {
     for (let n = id.parent; n; n = n.parent) {
@@ -124,269 +95,157 @@ class TsFile {
     }
     return null;
   }
+  at(n) {
+    return `${this.rel}:${this.sf.getLineAndCharacterOfPosition(n.getStart(this.sf)).line + 1}`;
+  }
 }
 
-/** Where a module specifier of a file leads: the paths it can stand for, in core's own tree. */
-function modulePaths(rel, from, { paths = {}, packages = [] }) {
-  if (from.startsWith(".")) return [posix.join(posix.dirname(rel), from)];
-  const found = [...(paths[from] ?? [])];
-  for (const [pattern, targets] of Object.entries(paths)) {
-    const [head, tail] = pattern.split("*");
-    if (tail !== undefined && from.startsWith(head) && from.endsWith(tail)) found.push(...targets.map((t) => t.replace("*", from.slice(head.length, from.length - tail.length))));
-  }
-  for (const { name, dir, main, exports } of packages) {
-    if (from !== name && !from.startsWith(`${name}/`)) continue;
-    const sub = `.${from.slice(name.length)}`;
-    const entry = typeof exports === "string" ? (sub === "." ? exports : null) : exports?.[sub];
-    const target = typeof entry === "string" ? entry : (entry?.default ?? entry?.import ?? (sub === "." ? (main ?? "src/index") : sub));
-    found.push(posix.join(dir, target));
-  }
-  return found.map((t) => posix.normalize(t));
+/** The function a declaration gives: `function f` or `const f = (…) => …`. */
+function functionOf(decl) {
+  if (ts.isFunctionDeclaration(decl)) return decl;
+  const init = ts.isVariableDeclaration(decl) && decl.initializer ? unwrap(decl.initializer) : null;
+  return init && isFn(init) ? init : null;
 }
 
-const ENDINGS = ["", ".ts", ".tsx", ".mts", ".mjs", ".js", ".jsx", ".cts", ".cjs", "/index.ts", "/index.tsx", "/index.mjs", "/index.js"];
+/** What a call may do with the block and take no key from it: a test of its form. */
+const LOOKS_ONLY = /^(?:is[A-Z]\w*|Array\.isArray|Object\.getPrototypeOf|JSON\.stringify)$/;
+const OWN_KEY = /(?:^|\.)hasOwn(?:Key|Property\.call)?$/;
 
 /**
- * The keys a set of TypeScript files reads on, or admits in a zod shape for,
- * `metadata.cinatra`. `files`: `[{ rel, text }]`; `modules`: how an import by
- * name is found, the `paths` of core's tsconfig.json and core's own `packages`
- * (`[{ name, dir, main, exports }]`).
- * Returns `{ reads, admits }`, each a Map from the key to its files.
+ * The keys a set of TypeScript files reads on `metadata.cinatra`, or admits in
+ * a zod shape for it. `files`: `[{ rel, text }]`. Returns `{ keys, notes }`:
+ * a Map from the key to its files, and the places where the block goes into a
+ * form that is not read.
  */
-export function tsFlowKeys(files, modules = {}) {
+export function tsFlowKeys(files) {
   const texts = new Map(files.map((e) => [e.rel, e.text]));
-  const parsed = [];
-  const byRel = new Map();
-  const returning = new Set(); // the functions whose result is the block
-  const params = new Set(); // parameter declarations that receive the block
-  const open = (rel) => {
-    if (!byRel.has(rel)) {
-      byRel.set(rel, new TsFile(rel, texts.get(rel)));
-      parsed.push(byRel.get(rel));
-    }
-    return byRel.get(rel);
-  };
-  /** Parse each file not parsed yet whose text `wanted` accepts. */
+  const parsed = new Map();
+  const open = (rel) => parsed.get(rel) ?? parsed.set(rel, new TsFile(rel, texts.get(rel))).get(rel);
+  /** Parse each file not parsed yet whose text `wanted` matches. */
   const take = (wanted) => {
-    for (const [rel, text] of texts) if (!byRel.has(rel) && wanted(text)) open(rel);
+    for (const [rel, text] of texts) if (!parsed.has(rel) && wanted.test(text)) open(rel);
   };
-  // The files that spell the block as a property, then below those that call a
-  // function which returns it, or declare one that is given it.
-  take((text) => /[.{,([]\s*["'`]?cinatra(?![\w-]|\.ai\b)/.test(text));
+  take(/[.{,[]\s*["']?cinatra(?![\w-])/);
 
-  const moduleOf = (f, from) => {
-    for (const path of modulePaths(f.rel, from, modules)) {
-      const bare = path.replace(/\.[mc]?jsx?$/, "");
-      for (const p of [path, bare]) for (const end of ENDINGS) if (texts.has(p + end)) return open(p + end);
-    }
-    return null;
-  };
-  /** The function a module exports under a name, also through a re-export. */
-  const exported = (f, name, seen = new Set()) => {
-    if (!f || seen.has(`${f.rel} ${name}`)) return null;
-    seen.add(`${f.rel} ${name}`);
-    const e = f.exports.get(name);
-    if (e?.node) return e.node;
-    if (e?.from) return exported(moduleOf(f, e.from), e.name, seen);
-    if (e) return declared(f, f.scopes.get(f.sf)?.get(e.local), e.local, seen);
-    if (name !== "default") {
-      for (const from of f.stars) {
-        const hit = exported(moduleOf(f, from), name, seen);
-        if (hit) return hit;
-      }
-    }
-    return null;
-  };
-  /** The module a value is: `await import("…")`, or the text of its specifier for a namespace import. */
-  const importedModule = (node) => {
-    const n = node && unwrap(node);
-    const c = n && ts.isAwaitExpression(n) ? unwrap(n.expression) : null;
-    return c && ts.isCallExpression(c) && c.expression.kind === ts.SyntaxKind.ImportKeyword && c.arguments[0] && isText(c.arguments[0]) ? c.arguments[0].text : null;
-  };
-  /** The function a declaration (or, without one, an import) of a name gives. */
-  const declared = (f, hit, name, seen) => {
-    if (!hit) {
-      const i = f.imports.get(name);
-      return i && i.name !== "*" ? exported(moduleOf(f, i.from), i.name, seen) : null;
-    }
-    if (ts.isFunctionDeclaration(hit.decl)) return hit.decl;
-    const init = hit.decl.initializer && unwrap(hit.decl.initializer);
-    if (!init || !ts.isVariableDeclaration(hit.decl)) return null;
-    const from = importedModule(init);
-    if (from !== null) return hit.key ? exported(moduleOf(f, from), hit.key, seen) : null;
-    return !hit.key && isFn(init) ? init : null;
-  };
-  /** The function a call means: the one its name stands for where the call is, or a module's by `module.name`. */
+  const returning = new Map(); // a function whose result is the block -> its name
+  const params = new Set(); // parameters that are given the block
+
+  /** The function a call means: one of the file, or of the file a named relative import leads to. */
   const callee = (f, call) => {
     const c = unwrap(call.expression);
-    if (ts.isIdentifier(c)) return declared(f, f.lookup(c), c.text);
-    const a = access(c);
-    if (!a) return null;
-    const base = unwrap(a.base);
-    let from = importedModule(base);
-    if (from === null && ts.isIdentifier(base)) {
-      const hit = f.lookup(base);
-      const i = hit ? null : f.imports.get(base.text);
-      from = hit ? (hit.key || !ts.isVariableDeclaration(hit.decl) ? null : importedModule(hit.decl.initializer)) : i?.name === "*" ? i.from : null;
-    }
-    return from === null ? null : exported(moduleOf(f, from), a.name);
+    if (!ts.isIdentifier(c)) return null;
+    const decl = f.lookup(c);
+    if (decl) return functionOf(decl);
+    const i = f.imports.get(c.text);
+    if (!i?.from.startsWith(".")) return null;
+    const path = posix.join(posix.dirname(f.rel), i.from).replace(/\.[mc]?[jt]sx?$/, "");
+    const rel = [".ts", ".tsx", ".mjs", "/index.ts"].map((end) => path + end).find((p) => texts.has(p));
+    return rel ? (open(rel).exports.get(i.name) ?? null) : null;
   };
-  /** The names a function can be imported by: its exports' and re-exports', or its module's for a default export. */
-  const importNames = (fn) => {
-    const names = new Set();
-    for (const f of [...parsed]) {
-      for (const name of f.exports.keys()) {
-        if (!name || exported(f, name) !== fn) continue;
-        const base = posix.basename(f.rel).replace(/\.[^.]+$/, "");
-        names.add(name !== "default" ? name : base === "index" ? posix.basename(posix.dirname(f.rel)) : base);
-      }
-    }
-    return names;
-  };
-
-  const isMetadata = (f, node, depth = 0) => {
+  /** Whether a value is what `test` accepts, itself or through a variable that is set once. */
+  const comesFrom = (f, node, test, depth = 0) => {
     for (const n of sources(node)) {
-      const a = access(n);
-      if (a) {
-        if (a.name === "metadata") return true;
-      } else if (ts.isIdentifier(n)) {
-        const hit = f.lookup(n);
-        if (hit?.key === "metadata") return true;
-        if (hit && !hit.key && depth < 5 && ts.isVariableDeclaration(hit.decl) && hit.decl.initializer) {
-          if (isMetadata(f, hit.decl.initializer, depth + 1)) return true;
-        } else if (METADATA_NAMES.has(n.text)) return true;
-      }
+      if (test(n)) return true;
+      if (!ts.isIdentifier(n) || depth > 8) continue;
+      const decl = f.lookup(n);
+      if (decl && ts.isVariableDeclaration(decl) && decl.initializer && !f.assigned.has(decl) && comesFrom(f, decl.initializer, test, depth + 1)) return true;
     }
     return false;
   };
-  const isBlock = (f, node, depth = 0) => {
-    for (const n of sources(node)) {
+  const isMetadata = (f, node) => comesFrom(f, node, (n) => access(n)?.name === "metadata");
+  const isBlock = (f, node) =>
+    comesFrom(f, node, (n) => {
       const a = access(n);
-      if (a) {
-        if (a.name === "cinatra" && isMetadata(f, a.base)) return true;
-      } else if (ts.isIdentifier(n) && depth < 8) {
-        const hit = f.lookup(n);
-        if (!hit) continue;
-        if (params.has(hit.decl) && !hit.key) return true;
-        const init = hit.decl.initializer;
-        if (init && (hit.key ? hit.key === "cinatra" && isMetadata(f, init) : isBlock(f, init, depth + 1))) return true;
-      } else if (ts.isCallExpression(n) && returning.has(callee(f, n))) return true;
-    }
-    return false;
-  };
+      if (a) return a.name === "cinatra" && isMetadata(f, a.base);
+      if (ts.isIdentifier(n)) return params.has(f.lookup(n));
+      return ts.isCallExpression(n) && returning.has(callee(f, n));
+    });
 
   for (let changed = true; changed; ) {
-    changed = false;
-    const before = parsed.length;
-    for (const f of [...parsed]) {
+    const before = returning.size + params.size + parsed.size;
+    for (const f of [...parsed.values()]) {
       for (const n of f.nodes) {
-        let value = null;
-        let fn = null;
-        if (ts.isReturnStatement(n) && n.expression) {
-          value = n.expression;
-          fn = n.parent;
-          while (fn && !isFn(fn)) fn = fn.parent;
-        } else if (ts.isArrowFunction(n) && !ts.isBlock(n.body)) {
-          value = n.body;
-          fn = n;
+        if (ts.isCallExpression(n)) {
+          n.arguments.forEach((arg, i) => {
+            if (!isBlock(f, arg)) return;
+            const p = callee(f, n)?.parameters[i];
+            if (p && ts.isIdentifier(p.name)) params.add(p);
+          });
         }
-        if (value && fn && !returning.has(fn) && isBlock(f, value)) {
-          returning.add(fn);
-          changed = true;
-        }
-      }
-      for (const call of f.calls) {
-        call.arguments.forEach((arg, i) => {
-          if (!isBlock(f, arg)) return;
-          const p = callee(f, call)?.parameters[i];
-          if (!p || params.has(p)) return;
-          params.add(p);
-          changed = true;
-        });
+        const value = ts.isReturnStatement(n) ? n.expression : ts.isArrowFunction(n) && !ts.isBlock(n.body) ? n.body : null;
+        if (!value || !isBlock(f, value)) continue;
+        let fn = n;
+        while (fn && !isFn(fn)) fn = fn.parent;
+        const name = fn && (fn.name ?? (ts.isVariableDeclaration(above(fn).parent) ? above(fn).parent.name : null));
+        if (name) returning.set(fn, name.getText(f.sf));
       }
     }
-    const names = new Set([...returning].flatMap((fn) => [...importNames(fn)]));
-    if (names.size) {
-      const word = new RegExp(`(?<![\\w$])(?:${[...names].map((n) => n.replace(/[^\w]/g, "\\$&")).join("|")})(?![\\w$])`);
-      take((text) => word.test(text));
-    }
-    changed ||= parsed.length > before;
+    if (returning.size) take(new RegExp(`\\b(?:${[...returning.values()].join("|")})\\b`));
+    changed = returning.size + params.size + parsed.size > before;
   }
 
-  /** What a value is written as: itself, or the initializer of the constant it names. */
-  const written = (f, node) => {
-    const n = unwrap(node);
-    const init = ts.isIdentifier(n) ? f.lookup(n)?.decl.initializer : null;
-    return init ? unwrap(init) : n;
-  };
-  /**
-   * The texts a computed key of `base` can be: a constant's, those of a list a
-   * loop goes through, or those the callers of its function pass beside the block.
-   */
-  const keyTexts = (f, node, base) => {
-    const n = written(f, node);
-    if (isText(n)) return [n.text];
-    const hit = ts.isIdentifier(n) ? f.lookup(n) : null;
-    if (!hit || hit.key) return [];
-    if (ts.isVariableDeclaration(hit.decl)) {
-      const loop = hit.decl.parent.parent;
-      const list = ts.isForOfStatement(loop) ? written(f, loop.expression) : null;
-      return list && ts.isArrayLiteralExpression(list) ? list.elements.filter(isText).map((e) => e.text) : [];
-    }
-    const { parameters } = hit.decl.parent;
-    const i = parameters.indexOf(hit.decl);
-    const given = ts.isIdentifier(unwrap(base)) ? parameters.indexOf(f.lookup(unwrap(base))?.decl) : -1;
-    const texts = [];
-    for (const g of parsed) {
-      for (const call of g.calls) {
-        const arg = call.arguments[i] && unwrap(call.arguments[i]);
-        if (!arg || !isText(arg) || callee(g, call) !== hit.decl.parent) continue;
-        if (given < 0 || (call.arguments[given] && isBlock(g, call.arguments[given]))) texts.push(arg.text);
+  const keys = new Map();
+  const notes = [];
+  const add = (key, f) => keys.set(key, new Set([...(keys.get(key) ?? []), f.rel]));
+  /** The texts the callers of a function pass for the parameter it reads the block by (beside the block, where that is a parameter too); null when the key is no parameter. */
+  const passedKeys = (f, node, base) => {
+    const p = ts.isIdentifier(unwrap(node)) ? f.lookup(unwrap(node)) : null;
+    const given = ts.isIdentifier(unwrap(base)) ? f.lookup(unwrap(base)) : null;
+    if (!p || !ts.isParameter(p)) return null;
+    const [i, j] = [p, given].map((d) => p.parent.parameters.indexOf(d));
+    const out = [];
+    for (const g of parsed.values()) {
+      for (const n of g.nodes) {
+        if (ts.isCallExpression(n) && n.arguments[i] && isText(unwrap(n.arguments[i])) && callee(g, n) === p.parent && (j < 0 || isBlock(g, n.arguments[j]))) out.push(unwrap(n.arguments[i]).text);
       }
     }
-    return texts;
+    return out;
   };
 
-  const reads = new Map();
-  const admits = new Map();
-  const add = (map, key, f) => map.set(key, new Set([...(map.get(key) ?? []), f.rel]));
-  for (const f of parsed) {
+  for (const f of parsed.values()) {
     for (const n of f.nodes) {
       const a = access(n);
-      if (a) {
-        if (!isWritten(n) && isBlock(f, a.base)) add(reads, a.name, f);
-      } else if (ts.isElementAccessExpression(n)) {
-        if (isWritten(n) || !isBlock(f, n.expression)) continue;
-        for (const key of keyTexts(f, n.argumentExpression, n.expression)) add(reads, key, f);
-      } else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.InKeyword && isText(n.left)) {
-        if (isBlock(f, n.right)) add(reads, n.left.text, f);
-      } else if (ts.isCallExpression(n) && n.arguments.length >= 2 && isText(n.arguments[1]) && /\b(hasOwn|hasOwnProperty\.call)$/.test(n.expression.getText(f.sf))) {
-        if (isBlock(f, n.arguments[0])) add(reads, n.arguments[1].text, f);
-      } else if (ts.isVariableDeclaration(n) && ts.isObjectBindingPattern(n.name) && n.initializer && isBlock(f, n.initializer)) {
-        for (const el of n.name.elements) {
-          const key = el.dotDotDotToken ? null : propertyName(el.propertyName ?? el.name);
-          if (key) add(reads, key, f);
-        }
-      } else if (ts.isPropertyAssignment(n) && propertyName(n.name) === "cinatra") {
+      const note = (what) => notes.push(`${f.at(n)}: ${what}`);
+      if (a && isBlock(f, a.base)) {
+        const { child, parent } = above(n);
+        if (isRead(n)) add(a.name, f);
+        else if (ts.isCallExpression(parent) && parent.expression === child) note(`a method of the block is called (.${a.name})`);
+      } else if (!a && ts.isElementAccessExpression(n) && isRead(n) && isBlock(f, n.expression)) {
+        const given = passedKeys(f, n.argumentExpression, n.expression);
+        if (given) for (const key of given) add(key, f);
+        else note("the block is read by a key that is worked out");
+      } else if (ts.isCallExpression(n)) {
+        const name = n.expression.getText(f.sf);
+        n.arguments.forEach((arg, i) => {
+          if (!isBlock(f, ts.isSpreadElement(arg) ? arg.expression : arg)) return;
+          if (i === 0 && OWN_KEY.test(name) && n.arguments[1] && isText(n.arguments[1])) add(n.arguments[1].text, f);
+          else if (i === 0 && OWN_KEY.test(name) && params.has(f.lookup(unwrap(arg)))) return; // a helper: its callers name the key
+          else if (!LOOKS_ONLY.test(name) && !params.has(callee(f, n)?.parameters[i])) note(`the block is handed to ${name}`);
+        });
+      } else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.InKeyword && isBlock(f, n.right)) {
+        if (isText(unwrap(n.left))) add(unwrap(n.left).text, f);
+        else note("a key that is worked out is looked for in the block with `in`");
+      } else if (isLogicSource(n) && isBlock(f, n.operatorToken.kind === ts.SyntaxKind.BarBarToken ? n.left : n.right)) note("the block is the result of `||` or `&&`");
+      else if (isAssignment(n) && isBlock(f, n.right)) note(`the block is assigned to ${n.left.getText(f.sf).slice(0, 40)}`);
+      else if (ts.isVariableDeclaration(n) && n.initializer && isBlock(f, n.initializer)) {
+        if (!ts.isIdentifier(n.name)) note("the block is taken apart in a declaration");
+        else if (f.assigned.has(n)) note(`the block goes into ${n.name.text}, which is assigned again`);
+      } else if ((ts.isSpreadAssignment(n) && isBlock(f, n.expression)) || (ts.isPropertyAssignment(n) && isBlock(f, n.initializer))) note("the block goes into an object");
+      else if (ts.isPropertyAssignment(n) && propertyName(n.name) === "cinatra") {
         // A zod shape: `metadata: z.object({ cinatra: z.object({ <key>: … }) })`.
         let up = n.parent;
         while (up && !ts.isPropertyAssignment(up) && !ts.isVariableDeclaration(up)) up = up.parent;
         if (!up || propertyName(up.name) !== "metadata") continue;
-        let c = unwrap(n.initializer);
-        while (ts.isCallExpression(c) && ts.isPropertyAccessExpression(c.expression)) {
+        for (let c = unwrap(n.initializer); ts.isCallExpression(c) && ts.isPropertyAccessExpression(c.expression); c = unwrap(c.expression.expression)) {
           const shape = c.arguments[0] && unwrap(c.arguments[0]);
-          if (/^(object|strictObject|looseObject|extend)$/.test(c.expression.name.text) && shape && ts.isObjectLiteralExpression(shape)) {
-            for (const p of shape.properties) {
-              const key = propertyName(p.name);
-              if (key) add(admits, key, f);
-            }
-          }
-          c = unwrap(c.expression.expression);
+          if (c.expression.name.text !== "object" || !shape) continue;
+          if (ts.isObjectLiteralExpression(shape)) for (const p of shape.properties) if (propertyName(p.name)) add(propertyName(p.name), f);
+          if (!ts.isObjectLiteralExpression(shape)) note("the schema takes the block's shape from a constant");
         }
       }
     }
   }
-  return { reads, admits };
+  return { keys, notes };
 }
 
 /**
@@ -452,7 +311,7 @@ function pySplit(code, word) {
   return [...parts, code.slice(from).trim()];
 }
 
-/** The expressions a Python value can come from, through `or`, `and`, `a if c else b` and brackets. */
+/** The expressions a Python value can come from, through `or`, `a if c else b` and brackets. */
 function* pySources(code) {
   const c = code.trim();
   const [then, rest] = pySplit(c, /^if\b/);
@@ -463,8 +322,7 @@ function* pySources(code) {
   }
   const any = pySplit(c, /^or\b/);
   if (any.length > 1) for (const e of any) yield* pySources(e);
-  else if (pySplit(c, /^and\b/).length > 1) yield* pySources(pySplit(c, /^and\b/).at(-1));
-  else if (c.startsWith("(") && pyPast(c, 0) === c.length) yield* pySources(/^\(\s*\w+\s*:=/.test(c) ? c.slice(c.indexOf(":=") + 2, -1) : c.slice(1, -1));
+  else if (c.startsWith("(") && pyPast(c, 0) === c.length) yield* pySources(c.slice(1, -1));
   else yield c;
 }
 
@@ -481,7 +339,7 @@ function pyChain(code) {
   return parts;
 }
 
-const PY_KEY = /^["'](\w+)["']/;
+const PY_KEY = /^["']([^"']+)["']/;
 /** The key the last part of a chain takes: `.get("k")`, `.setdefault("k", …)`, `["k"]`. Returns `{ key, base }`, else null. */
 function pyTaken(parts) {
   const last = parts?.at(-1);
@@ -491,67 +349,72 @@ function pyTaken(parts) {
   return /^\.(?:get|setdefault)$/.test(parts.at(-2) ?? "") ? { key, base: parts.slice(0, -2).join("") } : null;
 }
 
-/** The keys a set of Python files reads on `metadata.cinatra`, as a Map from the key to its files. */
+/**
+ * The keys a set of Python files reads on `metadata.cinatra`. Returns
+ * `{ keys, notes }` like `tsFlowKeys`.
+ */
 export function pyFlowKeys(files) {
-  const reads = new Map();
+  const keys = new Map();
+  const notes = [];
   for (const { rel, text } of files) {
-    const add = (k) => reads.set(k, new Set([...(reads.get(k) ?? []), rel]));
-    // Each line with the function it stands in; a name is looked up outwards.
-    const top = { name: null, up: null, blocks: new Set() };
-    const stack = [{ indent: -1, fn: top }];
-    const lines = [];
-    for (const { indent, code } of pyLines(text)) {
-      while (stack.at(-1).indent >= indent) stack.pop();
-      const def = /^(?:async\s+)?def (\w+)/.exec(code)?.[1];
-      lines.push({ code, fn: stack.at(-1).fn });
-      if (def) stack.push({ indent, fn: { name: def, up: stack.at(-1).fn, blocks: new Set() } });
-    }
+    const add = (k) => keys.set(k, new Set([...(keys.get(k) ?? []), rel]));
     const givers = new Set(); // functions that return a name that holds the block
-    const isBlock = (code, fn) => {
+    const isBlock = (code, held) => {
       for (const e of pySources(code)) {
-        if (/^\w+$/.test(e)) {
-          for (let s = fn; s; s = s.up) if (s.blocks.has(e)) return true;
-          continue;
-        }
+        if (/^\w+$/.test(e) ? held.has(e) : false) return true;
         const parts = pyChain(e);
         if (parts?.length === 2 && givers.has(parts[0]) && parts[1].startsWith("(")) return true;
         if (pyTaken(parts)?.key === "cinatra") return true;
       }
       return false;
     };
-    for (let changed = true; changed; ) {
-      changed = false;
-      for (const { code, fn } of lines) {
+    const lines = pyLines(text);
+    /** Go through the file from the top; a name holds the block from the line that sets it to the line that sets it to something else. */
+    const walk = (each) => {
+      const stack = [{ indent: -1, name: null, held: new Set(), back: [] }];
+      for (const { indent, code } of lines) {
+        while (stack.at(-1).indent >= indent) stack.pop();
+        const fn = stack.at(-1);
+        // Behind a branch that set a name to something else, the name holds the block again.
+        while (fn.back.length && fn.back.at(-1).indent > indent) fn.held.add(fn.back.pop().name);
+        each(code, fn);
         const set = /^(\w+)\s*(?::[^=]+)?=(?!=)(.*)$/.exec(code);
-        const named = [...(set ? [[set[1], set[2]]] : []), ...[...code.matchAll(/\((\w+)\s*:=/g)].map((m) => [m[1], code.slice(m.index + m[0].length, pyPast(code, m.index) - 1)])];
-        for (const [name, value] of named) {
-          if (fn.blocks.has(name) || !isBlock(value, fn)) continue;
-          fn.blocks.add(name);
-          changed = true;
+        if (set && isBlock(set[2], fn.held)) {
+          fn.held.add(set[1]);
+          fn.sets ??= new Map();
+          fn.sets.set(set[1], indent);
+        } else if (set && fn.held.has(set[1]) && !/^\s*(?:\{\}|None|dict\(\))\s*$/.test(set[2])) {
+          fn.held.delete(set[1]);
+          if (indent > fn.sets.get(set[1])) fn.back.push({ indent, name: set[1] });
         }
-        const back = /^return (.*)$/.exec(code)?.[1];
-        if (back && fn.name && !givers.has(fn.name) && [...pySources(back)].some((e) => /^\w+$/.test(e) && isBlock(e, fn))) {
-          givers.add(fn.name);
-          changed = true;
-        }
+        const def = /^(?:async\s+)?def (\w+)/.exec(code)?.[1];
+        if (def) stack.push({ indent, name: def, held: new Set(), back: [] });
       }
+    };
+    for (let before = -1; before < givers.size; ) {
+      before = givers.size;
+      walk((code, fn) => {
+        const back = /^return (.*)$/.exec(code)?.[1];
+        if (back && fn.name && [...pySources(back)].some((e) => /^\w+$/.test(e) && fn.held.has(e))) givers.add(fn.name);
+      });
     }
-    for (const { code, fn } of lines) {
-      for (const m of code.matchAll(/\.\s*(?:get|setdefault|pop)\(\s*["'](\w+)["']|\[\s*["'](\w+)["']\s*\]/g)) {
+    walk((code, { held }) => {
+      for (const m of code.matchAll(/\.\s*(?:get|setdefault|pop)\(\s*["']([^"']+)["']|\[\s*["']([^"']+)["']\s*\]/g)) {
         const isIndex = m[2] !== undefined;
         const after = code.slice(m.index + m[0].length);
-        if (isIndex && (/^\s*=(?!=)/.test(after) || /^del\b/.test(code) && /^\s*(?:,|$)/.test(after))) continue;
-        if (isBlock(pyBefore(code, m.index), fn)) add(m[1] ?? m[2]);
+        if (isIndex && (/^\s*=(?!=)/.test(after) || (/^del\b/.test(code) && /^\s*(?:,|$)/.test(after)))) continue;
+        if (isBlock(pyBefore(code, m.index), held)) add(m[1] ?? m[2]);
       }
-      for (const m of code.matchAll(/["'](\w+)["']\s+(?:not\s+)?in\s+/g)) {
+      for (const m of code.matchAll(/["']([^"']+)["']\s+(?:not\s+)?in\s+/g)) {
         const rest = code.slice(m.index + m[0].length);
         let end = 0;
         while (end < rest.length && /[\w.([]/.test(rest[end])) end = pyPast(rest, end);
-        if (isBlock(rest.slice(0, end), fn)) add(m[1]);
+        if (isBlock(rest.slice(0, end), held)) add(m[1]);
       }
-    }
+      if (/^for\b/.test(code) && held.size && isBlock(/\sin\s(.*):$/.exec(code)?.[1]?.replace(/\.(?:items|keys)\(\)$/, "") ?? "", held)) notes.push(`${rel}: a loop goes over the block (${code.slice(0, 60)})`);
+    });
   }
-  return reads;
+  return { keys, notes };
 }
 
 /** The primary that ends at `end`: what a `.get(` or an index there is taken of. */
