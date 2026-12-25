@@ -8,7 +8,10 @@
 // Canonical layout is extensions/cinatra-ai/<slug>/cinatra/oas.json, the only
 // definition file the product reads (#4920). An agent that ships only the old
 // cinatra/agent.json fails with a message naming the file to move.
-// Limit: only a folder whose package.json declares cinatra.kind "agent" is checked.
+// Limits: only a folder whose package.json declares cinatra.kind "agent" is
+// checked. The check reads the accepted agentspec_version and the keys the
+// compiler's flow schema requires (validateOasDefinition); it is not a compile,
+// so a definition that passes can still be refused for what its nodes hold.
 
 import { readdir, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -23,6 +26,9 @@ import {
   hasAssistantBlock,
   validateAssistantConfig,
 } from "./audit/connector-access-config-gate.mjs";
+// The values the compiler itself reads. A .ts file with node: imports only, which
+// node loads with nothing installed.
+import { OAS_AGENTSPEC_VERSION, OAS_CINATRA_TYPES } from "../packages/agents/src/agent-definition-order.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(__dirname, "..");
@@ -32,9 +38,28 @@ const agentsDir = join(projectRoot, "extensions", "cinatra-ai");
 const NOT_A_FLOW_MESSAGE =
   'cinatra/oas.json must be an OAS Flow document (component_type "Flow" with an agentspec_version string)';
 
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const isReference = (value) => isObject(value) && typeof value.$component_ref === "string";
+const isPort = (value) => isObject(value) && typeof value.title === "string" && typeof value.type === "string";
+const isControlFlowEdge = (value) =>
+  isObject(value)
+  && value.component_type === "ControlFlowEdge"
+  && typeof value.name === "string"
+  && isReference(value.from_node)
+  && isReference(value.to_node);
+
+/** The lists the compiler's flow schema requires, and what it requires of each entry. */
+const REQUIRED_LISTS = [
+  ["inputs", isPort, "an object with a string title and a string type"],
+  ["outputs", isPort, "an object with a string title and a string type"],
+  ["nodes", isReference, 'a component reference ({"$component_ref": "<id>"})'],
+  ["control_flow_connections", isControlFlowEdge, "a ControlFlowEdge with a string name and the references from_node and to_node"],
+];
+
 /**
- * Check one parsed cinatra/oas.json. It must be an OAS Flow; any other document
- * fails. Pure + exported for unit testing.
+ * Check one parsed cinatra/oas.json. It must be an OAS Flow with the version and
+ * the required keys the compiler takes; any other document fails. Pure +
+ * exported for unit testing.
  *
  * @param {unknown} content the parsed JSON of cinatra/oas.json
  * @returns {string[]} the errors; empty when the document passes
@@ -46,7 +71,13 @@ export function validateOasDefinition(content) {
 
   const errors = [];
 
-  // OAS Flow v26.1.0 schema
+  // What the compiler's flow schema (packages/agents/src/oas-compiler.ts) requires.
+  // The test of this script compares the two at every position of a small Flow.
+  if (content.agentspec_version !== OAS_AGENTSPEC_VERSION) {
+    errors.push(
+      `agentspec_version must be "${OAS_AGENTSPEC_VERSION}", the one version the compiler accepts (found ${JSON.stringify(content.agentspec_version)})`,
+    );
+  }
   if (!content.id || typeof content.id !== "string") {
     errors.push("id is required and must be a non-empty string");
   }
@@ -57,6 +88,10 @@ export function validateOasDefinition(content) {
   if (!cinatra || typeof cinatra !== "object" || Array.isArray(cinatra)) {
     errors.push("metadata.cinatra object is required for OAS-format agents");
   } else {
+    if (!OAS_CINATRA_TYPES.includes(cinatra.type)) {
+      const accepted = OAS_CINATRA_TYPES.map((type) => `"${type}"`).join(", ");
+      errors.push(`metadata.cinatra.type is required and must be one of ${accepted}`);
+    }
     // packageName/packageVersion in metadata.cinatra are
     // optional — they live in the sibling package.json by convention.
     // When present in metadata.cinatra, validate type only.
@@ -67,11 +102,20 @@ export function validateOasDefinition(content) {
       errors.push("metadata.cinatra.packageVersion must be a string when present");
     }
   }
-  if (content.inputs !== undefined && !Array.isArray(content.inputs)) {
-    errors.push("inputs must be an array (when present)");
+  for (const [field, isEntry, entry] of REQUIRED_LISTS) {
+    const list = content[field];
+    if (!Array.isArray(list)) {
+      errors.push(`${field} is required and must be an array`);
+      continue;
+    }
+    const bad = list.findIndex((value) => !isEntry(value));
+    if (bad !== -1) errors.push(`${field}[${bad}] must be ${entry}`);
   }
-  if (content.outputs !== undefined && !Array.isArray(content.outputs)) {
-    errors.push("outputs must be an array (when present)");
+  if (!isReference(content.start_node)) {
+    errors.push('start_node is required and must be a component reference ({"$component_ref": "<id>"})');
+  }
+  if (!isObject(content.$referenced_components)) {
+    errors.push("$referenced_components is required and must be an object");
   }
 
   return errors;
