@@ -45,10 +45,12 @@
 //
 //   A RESTARTED run keeps its id and check suite, and the check runs of the
 //   earlier attempt stay listed until the new attempt creates its own
-//   (cinatra#6863). While the latest run of a workflow is a restart and has not
-//   completed, a check run of it that started before the restart is not a
-//   result, green or red: its context is pending. Once a restarted run is seen
-//   completed, the check runs are read once more, after that listing.
+//   (cinatra#6863). A restarted run, running or completed, vouches only for a
+//   check run that started in its latest attempt. An earlier start is read only
+//   when the run has completed AND the check runs were asked for after that, by
+//   GitHub's own clock; otherwise its context is pending, never green or red.
+//   The two listings are read at different moments, so nothing here rests on
+//   which one was read later without comparing those times.
 //
 //   It fails on missing, failed, cancelled, duplicate-source or timed-out
 //   checks. The single exception is a `skipped` conclusion on a context the
@@ -723,17 +725,23 @@ export function readWorkflowRuns(listing, headSha) {
  * workflow path is that workflow's latest run; a check run of an older run is
  * marked `superseded`, and the evaluation ignores it: neither a failure nor a
  * pass. A re-run keeps its run id and check suite, so the attempts of one run
- * stay one run here; while its latest attempt has not completed, a check run
- * that started before that attempt carries `restart` (cinatra#6863). A check
- * run names no attempt, so its start against the run's `run_started_at` is what
- * tells them apart. A check run maps to its run through its check suite, as
+ * stay one run here. A check run names no attempt, so its start against the
+ * run's `run_started_at` tells them apart (cinatra#6863): a check run of a
+ * restarted run that started before the latest attempt carries `restart`,
+ * unless the run has completed and the check runs were asked for after its
+ * `updated_at` (a job that a partial re-run did not repeat keeps its start). A
+ * time that cannot be read vouches for nothing. A check run maps to its run
+ * through its check suite, as
  * resolveCheckWorkflows maps it to its workflow; a check run no listed run
  * owns (an app outside Actions) is left exactly as that leaves it.
  *
  * @param {Array} checks check runs as checkRunFromApi shapes them
  * @param {Array} runs   the head's workflow runs, as readWorkflowRuns accepted them
+ * @param {object} [read]
+ * @param {number|null} [read.checksAskedAfter]  a time on GitHub's clock that had passed when the
+ *        check runs were asked for (milliseconds); null when none is known
  */
-export function resolveLatestRuns(checks, runs) {
+export function resolveLatestRuns(checks, runs, { checksAskedAfter = null } = {}) {
   const latestByWorkflow = new Map();
   for (const r of runs) {
     const seen = latestByWorkflow.get(r.path);
@@ -744,9 +752,11 @@ export function resolveLatestRuns(checks, runs) {
     const run = c.workflowResolved === true ? runBySuite.get(c.checkSuiteId) : undefined;
     if (run === undefined) return c;
     const latest = latestByWorkflow.get(run.path);
-    const restarting = run.id === latest.id && run.run_attempt > 1 && run.status !== "completed";
-    // A start that cannot be read is not one of the running attempt.
-    const earlier = restarting && !(Date.parse(c.startedAt ?? "") >= Date.parse(run.run_started_at ?? ""));
+    const restarted = run.id === latest.id && run.run_attempt > 1;
+    const ofLatestAttempt = () => Date.parse(c.startedAt ?? "") >= Date.parse(run.run_started_at ?? "");
+    // Both times are whole seconds: only a later second is after the completion.
+    const askedOnceCompleted = () => run.status === "completed" && checksAskedAfter > Date.parse(run.updated_at ?? "");
+    const earlier = restarted && !ofLatestAttempt() && !askedOnceCompleted();
     return {
       ...c,
       runId: run.id,
@@ -890,8 +900,10 @@ export function evaluateReadiness({ inventory, checks, changedPaths, previousPat
       continue;
     }
     if (run.restart) {
+      const { attempt, status } = run.restart;
+      const state = status === "completed" ? "completed, but the check runs were not asked for after it" : `still '${status}'`;
       pending.push(
-        `pending: '${e.context}' is not yet reported by attempt ${run.restart.attempt} of run ${run.runId} of ${run.workflow} (still '${run.restart.status}') after ${waited} minutes — not a failure`,
+        `pending: '${e.context}' is not yet reported by attempt ${attempt} of run ${run.runId} of ${run.workflow} (${state}) after ${waited} minutes — not a failure`,
       );
       continue;
     }
@@ -978,7 +990,7 @@ export function exitCodeFor(result) {
  * A workflow that does not run for the base (#3653) is not waited for. A
  * check run of a superseded workflow run never settles a context
  * (cinatra#3673); of the rest, the one the evaluation reads decides, and one
- * from before an unfinished restart does not settle it (cinatra#6863).
+ * of an earlier attempt of a restarted run does not settle it (cinatra#6863).
  */
 export function isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef = null }) {
   const applicable = applicableTo({ inventory, changedPaths, previousPaths, runs, baseRef });
@@ -1055,6 +1067,10 @@ export function renderReadFrom(result) {
  * CLI (the only part that talks to the GitHub API)
  * ------------------------------------------------------------------ */
 
+// GitHub's clock, from the `date` header of the newest answer. A request sent
+// from then on is sent after that time.
+let serverTime = null;
+
 const api = async (token, urlPath) => {
   const res = await fetch(`https://api.github.com${urlPath}`, {
     headers: {
@@ -1065,6 +1081,8 @@ const api = async (token, urlPath) => {
     },
   });
   if (!res.ok) throw new Error(`merge-readiness: GET ${urlPath} -> ${res.status} ${res.statusText}`);
+  const answeredAt = Date.parse(res.headers?.get("date") ?? "");
+  if (!Number.isNaN(answeredAt)) serverTime = answeredAt;
   return res.json();
 };
 
@@ -1157,7 +1175,9 @@ async function main() {
   let checks = [];
   let runs = [];
   for (;;) {
-    let listed = await listChecks(token, repo, lookupSha);
+    // Taken before the request: it has passed when the check runs are asked for.
+    const checksAskedAfter = serverTime;
+    const listed = await listChecks(token, repo, lookupSha);
     const expired = readOnce || Date.now() >= deadline;
     // The wait can end only once every applicable context has a completed
     // check run somewhere at the head; from then on each poll also reads the
@@ -1168,13 +1188,7 @@ async function main() {
     const completed = listed.filter((c) => c.status === "completed");
     if (expired || isSettled({ inventory, checks: completed, changedPaths, baseRef })) {
       runs = await listWorkflowRuns(token, repo, lookupSha);
-      // A restarted run may have completed between the two reads, with the
-      // earlier attempt's result still in the first: read both again.
-      if (runs.some((r) => r.run_attempt > 1 && r.status === "completed")) {
-        listed = await listChecks(token, repo, lookupSha);
-        runs = await listWorkflowRuns(token, repo, lookupSha);
-      }
-      checks = resolveLatestRuns(listed, runs);
+      checks = resolveLatestRuns(listed, runs, { checksAskedAfter });
       if (expired || isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef })) break;
     }
     await new Promise((r) => setTimeout(r, intervalMs));
