@@ -9,14 +9,12 @@
  *                  its v1 methods are never touched.
  *   - V1 ONLY    — an adapter without `batchV2` is refused and its v1 methods are
  *                  never called, for every provider alike.
- *   - V1 ENTRY   — the v1 entry points ignore `batchV2` entirely.
  *   - SEAM       — `outputSchema` is sanitized ONCE, core-side.
  *   - MIXED      — succeeded/errored/canceled/expired all land, and a partial
  *                  success keeps its successful rows.
  *
- * Harness mirrors `batch-api.test.ts` (the v1 dispatch suite) so the two read
- * as one story; adapters are supplied through the connector-registered surface
- * exactly as in production.
+ * Adapters are supplied through the connector-registered surface exactly as in
+ * production.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -93,7 +91,7 @@ import {
   orchestrateRetrieveBatchV2,
   orchestrateDownloadBatchOutcomesV2,
   orchestrateCancelBatchV2,
-  orchestrateSubmitBatch,
+  BatchNotSupportedError,
   isBatchNotSupportedError,
 } from "../index";
 import type { LlmBatchV2Request } from "../index";
@@ -277,6 +275,12 @@ describe("an adapter that carries ONLY the v1 methods is refused, never driven",
 // NO SURFACE — the unchanged capability-routing signal
 // ---------------------------------------------------------------------------
 describe("a provider with NEITHER surface keeps raising BatchNotSupportedError", () => {
+  it("the error carries its stable code and the provider", () => {
+    const err = new BatchNotSupportedError("gemini");
+    expect(err).toBeInstanceOf(Error);
+    expect(err).toMatchObject({ code: "batch_not_supported", provider: "gemini" });
+  });
+
   it("all four v2 entry points raise the signal a capability router already handles", async () => {
     h.adaptersByProvider.gemini = batchlessAdapter("gemini");
     for (const call of [
@@ -311,24 +315,6 @@ describe("a provider with NEITHER surface keeps raising BatchNotSupportedError",
       (e: unknown) => e,
     );
     expect(isBatchNotSupportedError(err)).toBe(true);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// V1 ENTRY — the v1 entry points
-// ---------------------------------------------------------------------------
-describe("the v1 entry points ignore batchV2 entirely", () => {
-  it("orchestrateSubmitBatch (v1) still forwards the caller's native body verbatim", async () => {
-    h.adaptersByProvider.openai = migratedAdapter("openai");
-    const adapterResult = { batchId: "batch_1", inputFileId: "file_in", status: "validating" };
-    h.v1.submitBatch.mockResolvedValue(adapterResult);
-    const requests = [{ customId: "abc", body: { model: "gpt-4o-mini", messages: [] } }];
-
-    const result = await orchestrateSubmitBatch({ provider: "openai", requests });
-
-    expect(h.v1.submitBatch).toHaveBeenCalledWith({ requests });
-    expect(result).toBe(adapterResult);
-    expect(h.v2.submit).not.toHaveBeenCalled();
   });
 });
 

@@ -43,13 +43,6 @@ export type {
   OrchestrateFileInputGenerateInput,
   OrchestrateUploadFileInput,
   OrchestrateDeleteFileInput,
-  // Batch API surface — v1 (OpenAI-canonical, shipped ABI)
-  LlmBatchRequest,
-  LlmBatchSubmitInput,
-  LlmBatchSubmitResult,
-  LlmBatchResult,
-  LlmBatchStatus,
-  LlmBatchOutputLine,
   // Batch API surface — v2 (provider-neutral, additive; cinatra#2396)
   LlmBatchV2Message,
   LlmBatchV2Request,
@@ -1737,95 +1730,13 @@ export async function generateWithFileInput(
 }
 
 // ---------------------------------------------------------------------------
-// Batch API dispatch
-//
-// Provider-transparent wrappers around adapter.submitBatch / retrieveBatch /
-// downloadBatchResults / cancelBatch. Each takes a `provider` discriminator
-// (required — there is no default-provider fallback for batch since the cost
-// shape is provider-specific). When the resolved adapter does not implement
-// the method (anthropic/gemini stubs throw internally; future provider may
-// simply omit it), we throw `BatchNotSupportedError` with the provider name.
-// ---------------------------------------------------------------------------
-
-import type {
-  LlmBatchSubmitInput,
-  LlmBatchSubmitResult,
-  LlmBatchResult,
-  LlmBatchOutputLine,
-  LlmBatchStatus,
-} from "./types";
-import { BatchNotSupportedError } from "./errors";
-
-export type OrchestrateSubmitBatchInput = LlmBatchSubmitInput & StepToolPolicyInput & {
-  provider: LlmProvider;
-};
-
-export type OrchestrateRetrieveBatchInput = {
-  provider: LlmProvider;
-  batchId: string;
-};
-
-export type OrchestrateDownloadBatchResultsInput = {
-  provider: LlmProvider;
-  fileId: string;
-};
-
-export type OrchestrateCancelBatchInput = {
-  provider: LlmProvider;
-  batchId: string;
-};
-
-export async function orchestrateSubmitBatch(
-  input: OrchestrateSubmitBatchInput,
-): Promise<LlmBatchSubmitResult> {
-  const adapter = await getAdapter(input.provider);
-  if (!adapter.submitBatch) {
-    throw new BatchNotSupportedError(input.provider);
-  }
-  if (resolveStepToolPolicy(input.stepToolPolicy)?.kind === "declared") throw new Error("step_tool_batch_abi_unavailable");
-  const { provider: _provider, stepToolPolicy: _stepToolPolicy, ...adapterInput } = input;
-  void _stepToolPolicy;
-  return adapter.submitBatch(adapterInput);
-}
-
-export async function orchestrateRetrieveBatch(
-  input: OrchestrateRetrieveBatchInput,
-): Promise<LlmBatchResult> {
-  const adapter = await getAdapter(input.provider);
-  if (!adapter.retrieveBatch) {
-    throw new BatchNotSupportedError(input.provider);
-  }
-  return adapter.retrieveBatch(input.batchId);
-}
-
-export async function orchestrateDownloadBatchResults(
-  input: OrchestrateDownloadBatchResultsInput,
-): Promise<LlmBatchOutputLine[]> {
-  const adapter = await getAdapter(input.provider);
-  if (!adapter.downloadBatchResults) {
-    throw new BatchNotSupportedError(input.provider);
-  }
-  return adapter.downloadBatchResults(input.fileId);
-}
-
-export async function orchestrateCancelBatch(
-  input: OrchestrateCancelBatchInput,
-): Promise<{ batchId: string; status: LlmBatchStatus }> {
-  const adapter = await getAdapter(input.provider);
-  if (!adapter.cancelBatch) {
-    throw new BatchNotSupportedError(input.provider);
-  }
-  return adapter.cancelBatch(input.batchId);
-}
-
-// ---------------------------------------------------------------------------
-// Batch API dispatch — v2 (provider-neutral), cinatra#2396
+// Batch API dispatch (provider-neutral), cinatra#2396
 //
 // Each wrapper resolves the adapter once and takes the neutral `batchV2` surface
 // it declares. A provider that declares none raises `BatchNotSupportedError`, so
 // a capability router keeps its signal for "take the synchronous fan-out path".
-// The v1 methods never stand in for it: their body and result rows are one
-// provider's native format, which core does not build or read (cinatra#5112).
+// Core never calls an adapter's v1 batch methods: their body and result rows are
+// one provider's native format, which core does not build or read (cinatra#5112).
 // ---------------------------------------------------------------------------
 
 import type {
@@ -1835,6 +1746,7 @@ import type {
   LlmBatchV2SubmitResult,
   LlmBatchV2Surface,
 } from "./types";
+import { BatchNotSupportedError } from "./errors";
 import { assertValidBatchV2Requests, countOutcomes, sanitizeBatchV2Requests } from "./batch-v2";
 
 /**
