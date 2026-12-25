@@ -9,6 +9,12 @@
 // It composes the shared pieces of this package and brings no look of its own.
 // Where the data leaves a drawing question open, it does what the application's
 // declared-form renderer does.
+//
+// The supplied page is the truth. What the drawer remembers about a part of it
+// (the answer of an action, an open confirmation) is tied to the node object of
+// the checked copy, so it ends with that page: nothing is matched by position.
+// A typed value and the open tab are kept by name, and only while each page
+// still has that field or tab.
 
 import { useId, useMemo, useState, useSyncExternalStore } from "react";
 import { RefreshCwIcon, Unplug } from "lucide-react";
@@ -114,33 +120,50 @@ async function runOnce(
 
 type InputNode = SetupPageFieldNode | SetupPageSecretFieldNode;
 
-/** One status card of the page. `id` keeps across a new order of the tabs. */
-type Card = { id: string; node: SetupPageStatusCardNode };
-
-/** What an action said about a card, over the status the page gave at that time. */
-type Outcome = { seed: "connected" | "disconnected"; status: "connected" | "disconnected" };
+/** The two states a page can give a status card. */
+type Status = "connected" | "disconnected";
 
 /** The field nodes of the whole page and the status card of each `columns`. */
 function readPage(page: SetupPageNode) {
   const inputs: InputNode[] = [];
-  const cards = new Map<SetupPageColumnsNode, Card>();
-  const walk = (nodes: readonly SetupPageAnyNode[], scope: string) => {
-    let columns = 0;
+  const cards = new Map<SetupPageColumnsNode, SetupPageStatusCardNode>();
+  const walk = (nodes: readonly SetupPageAnyNode[]) => {
     for (const node of nodes) {
       if (node.component === "field" || node.component === "secret-field") inputs.push(node);
-      else if (node.component === "tabs") walk(node.children, scope);
-      else if (node.component === "tab") walk(node.children, node.props.id);
+      else if (node.component === "tabs" || node.component === "tab") walk(node.children);
       else if (node.component === "columns") {
         for (const child of node.children) {
-          if (child.component === "status-card") cards.set(node, { id: `${scope}:${columns}`, node: child });
+          if (child.component === "status-card") cards.set(node, child);
         }
-        columns += 1;
-        walk(node.children, scope);
+        walk(node.children);
       }
     }
   };
-  walk(page.children, "");
+  walk(page.children);
   return { inputs, cards };
+}
+
+/** A value the person typed or chose, and the kind of field it was given to. */
+type Typed = { kind: string; value: string };
+
+const kindOf = (node: InputNode): string => (node.component === "secret-field" ? "secret" : node.props.kind);
+
+/**
+ * The typed values that a newly supplied page can still take: a field of the
+ * same name and kind, and for a select an option it still offers. All else is
+ * dropped for good, so a field that a later page brings back starts afresh.
+ */
+function stillTaken(typed: ReadonlyMap<string, Typed>, inputs: readonly InputNode[]): Map<string, Typed> {
+  const kept = new Map<string, Typed>();
+  for (const node of inputs) {
+    const entry = typed.get(node.props.name);
+    if (!entry || entry.kind !== kindOf(node)) continue;
+    if (node.component === "field" && node.props.kind === "select") {
+      if (!node.props.options.some((option) => option.value === entry.value)) continue;
+    }
+    kept.set(node.props.name, entry);
+  }
+  return kept;
 }
 
 type Draw = {
@@ -151,24 +174,42 @@ type Draw = {
   /** Runs the action with the field values of the page. */
   run: (actionId: string) => Promise<SetupPageActionResult | null>;
   /** The card a role button of these columns reads; outside columns, the only card. */
-  cardFor: (columns: SetupPageColumnsNode | undefined) => Card | undefined;
-  outcomeOf: (card: Card) => "connected" | "disconnected";
-  setOutcome: (card: Card, status: "connected" | "disconnected") => void;
+  cardFor: (columns: SetupPageColumnsNode | undefined) => SetupPageStatusCardNode | undefined;
+  statusOf: (card: SetupPageStatusCardNode) => Status;
+  /** What an action answered for a card. It is shown until the next page is supplied. */
+  setOutcome: (card: SetupPageStatusCardNode, status: Status) => void;
 };
 
 /**
- * The connected state of a card: what the last action said, until the page
- * gives another status; "checking" while its check runs.
+ * The state of a card: what the last action on this supplied page answered, else
+ * what the page gives; "checking" while its check action runs.
  */
-function useCardStatus(draw: Draw, card: Card | undefined): ConnectionStatus | undefined {
-  const checking = useIsRunning(draw.pageKey, card?.node.props.checkActionId);
+function useCardStatus(draw: Draw, card: SetupPageStatusCardNode | undefined): ConnectionStatus | undefined {
+  const checking = useIsRunning(draw.pageKey, card?.props.checkActionId);
   if (!card) return undefined;
-  return checking ? "checking" : draw.outcomeOf(card);
+  return checking ? "checking" : draw.statusOf(card);
+}
+
+/**
+ * The open state of a confirmation. It is open for the node it was opened on, so
+ * a newly supplied page closes it and it can never confirm another node.
+ */
+function useOpenFor(node: object) {
+  const [openFor, setOpenFor] = useState<object>();
+  return [openFor === node, (next: boolean) => setOpenFor(next ? node : undefined)] as const;
 }
 
 /** The status card. Check sends no field value, as the application's card does. */
-function StatusCard({ card, draw, check }: { card: Card; draw: Draw; check: SetupPageRunAction }) {
-  const { status: given, label, checkActionId } = card.node.props;
+function StatusCard({
+  card,
+  draw,
+  check,
+}: {
+  card: SetupPageStatusCardNode;
+  draw: Draw;
+  check: SetupPageRunAction;
+}) {
+  const { status: given, label, checkActionId } = card.props;
   const status = useCardStatus(draw, card) ?? given;
   return (
     <ConnectionStatusCard
@@ -199,7 +240,7 @@ function StatusCard({ card, draw, check }: { card: Card; draw: Draw; check: Setu
 function ActionButton({ node, draw }: { node: SetupPageActionButtonNode; draw: Draw }) {
   const { actionId, label, confirm, description } = node.props;
   const pending = useIsRunning(draw.pageKey, actionId);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useOpenFor(node);
   const run = async () => {
     if (await draw.run(actionId)) setOpen(false);
   };
@@ -247,7 +288,13 @@ function ActionButton({ node, draw }: { node: SetupPageActionButtonNode; draw: D
   );
 }
 
-function ConnectButton({ node, draw, card }: { node: SetupPageActionButtonNode; draw: Draw; card: Card | undefined }) {
+type RoleButtonProps = {
+  node: SetupPageActionButtonNode;
+  draw: Draw;
+  card: SetupPageStatusCardNode | undefined;
+};
+
+function ConnectButton({ node, draw, card }: RoleButtonProps) {
   const { actionId, label } = node.props;
   const pending = useIsRunning(draw.pageKey, actionId);
   return (
@@ -266,11 +313,11 @@ function ConnectButton({ node, draw, card }: { node: SetupPageActionButtonNode; 
 }
 
 /** Disabled unless its status card says connected; it always asks first. */
-function DisconnectButton({ node, draw, card }: { node: SetupPageActionButtonNode; draw: Draw; card: Card | undefined }) {
+function DisconnectButton({ node, draw, card }: RoleButtonProps) {
   const { actionId, label } = node.props;
   const pending = useIsRunning(draw.pageKey, actionId);
   const connected = useCardStatus(draw, card) === "connected";
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useOpenFor(node);
   const run = async () => {
     const result = await draw.run(actionId);
     if (!result) return;
@@ -399,6 +446,9 @@ function Columns({ node, draw, check }: { node: SetupPageColumnsNode; draw: Draw
 function TabSet({ node, draw, check }: { node: SetupPageTabsNode; draw: Draw; check: SetupPageRunAction }) {
   const [chosen, setChosen] = useState<string>();
   const ids = node.children.map((tab) => tab.props.id);
+  // A tab that the supplied page no longer has is forgotten, so it does not
+  // open by itself when a later page has it again.
+  if (chosen !== undefined && !ids.includes(chosen)) setChosen(undefined);
   const open = chosen !== undefined && ids.includes(chosen) ? chosen : ids[0];
   return (
     <Tabs value={open} onValueChange={setChosen} className="gap-6">
@@ -497,18 +547,19 @@ function NodeList({
 function CheckedPage({ page, pageKey, onRunAction }: SetupPageProps) {
   const idPrefix = useId();
   const { inputs, cards } = useMemo(() => readPage(page), [page]);
-  // By field name. `secret` is kept so that text typed into a masked field never
-  // shows in a field of another kind that later takes the same name.
-  const [typed, setTyped] = useState<ReadonlyMap<string, { secret: boolean; value: string }>>(() => new Map());
-  const [outcomes, setOutcomes] = useState<ReadonlyMap<string, Outcome>>(() => new Map());
+  // By field name. Each newly supplied page drops what it can no longer take.
+  const [held, setHeld] = useState(() => ({ page, typed: new Map<string, Typed>() }));
+  if (held.page !== page) setHeld({ page, typed: stillTaken(held.typed, inputs) });
+  // By the card node of one checked page: the nodes of a later page are other
+  // objects, so no answer outlives its page or moves to another card.
+  const [outcomes, setOutcomes] = useState<ReadonlyMap<SetupPageStatusCardNode, Status>>(() => new Map());
 
   const read = (node: InputNode): string => {
-    const entry = typed.get(node.props.name);
-    const own = entry && entry.secret === (node.component === "secret-field") ? entry.value : undefined;
-    if (node.component === "secret-field") return own ?? "";
-    if (node.props.kind !== "select") return own ?? node.props.defaultValue ?? "";
-    const { options, defaultValue } = node.props;
-    return own !== undefined && options.some((o) => o.value === own) ? own : (defaultValue ?? options[0].value);
+    const entry = held.typed.get(node.props.name);
+    if (entry) return entry.value;
+    if (node.component === "secret-field") return "";
+    if (node.props.kind !== "select") return node.props.defaultValue ?? "";
+    return node.props.defaultValue ?? node.props.options[0].value;
   };
 
   const draw: Draw = {
@@ -516,20 +567,17 @@ function CheckedPage({ page, pageKey, onRunAction }: SetupPageProps) {
     idPrefix,
     read,
     setValue: (node, value) =>
-      setTyped((current) =>
-        new Map(current).set(node.props.name, { secret: node.component === "secret-field", value }),
-      ),
+      setHeld((current) => ({
+        page: current.page,
+        typed: new Map(current.typed).set(node.props.name, { kind: kindOf(node), value }),
+      })),
     run: (actionId) => {
       const values = Object.fromEntries(inputs.map((node) => [node.props.name, read(node)]));
       return runOnce(pageKey, actionId, () => onRunAction(actionId, values));
     },
     cardFor: (columns) => (columns ? cards.get(columns) : cards.size === 1 ? [...cards.values()][0] : undefined),
-    outcomeOf: (card) => {
-      const outcome = outcomes.get(card.id);
-      return outcome && outcome.seed === card.node.props.status ? outcome.status : card.node.props.status;
-    },
-    setOutcome: (card, status) =>
-      setOutcomes((current) => new Map(current).set(card.id, { seed: card.node.props.status, status })),
+    statusOf: (card) => outcomes.get(card) ?? card.props.status,
+    setOutcome: (card, status) => setOutcomes((current) => new Map(current).set(card, status)),
   };
 
   return (

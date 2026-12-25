@@ -257,9 +257,11 @@ describe("SetupPage Connect and Disconnect", () => {
     const onRunAction = ok();
     const { rerender } = render(<SetupPage page={page()} pageKey="a" onRunAction={onRunAction} />);
     await click(button("Connect"));
-    rerender(<SetupPage page={page("connected")} pageKey="a" onRunAction={onRunAction} />);
     expect(cardStatus()).toBe("connected");
+    rerender(<SetupPage page={page("disconnected")} pageKey="a" onRunAction={onRunAction} />);
+    expect(cardStatus()).toBe("disconnected");
     expect(screen.getByText("Signed in")).toBeTruthy();
+    expect(button("Disconnect").disabled).toBe(true);
   });
 });
 
@@ -315,6 +317,193 @@ describe("SetupPage keeps what was typed", () => {
   });
 });
 
+const pageOf = (...children: object[]) =>
+  ({ component: "page", props: { title: "Made-up" }, children }) as SetupPageNode;
+
+/** One connection in its own columns. `shared` gives every connection the same action ids. */
+const account = (id: string, status: Status = "disconnected", shared = false) => {
+  const own = shared ? "" : `-${id}`;
+  return {
+    component: "columns",
+    children: [
+      { component: "action-button", props: { actionId: `save${own}`, label: `Connect ${id}`, role: "connect" } },
+      { component: "action-button", props: { actionId: `remove${own}`, label: `Disconnect ${id}`, role: "disconnect" } },
+      { component: "status-card", props: { status, checkActionId: `probe${own}` } },
+    ],
+  };
+};
+
+const cardStatuses = () =>
+  [...document.querySelectorAll('[data-slot="connection-status-badge"]')].map((badge) =>
+    badge.getAttribute("data-status"),
+  );
+
+const supply = (first: SetupPageNode, onRunAction: () => Promise<SetupPageActionResult> = ok()) => {
+  const view = render(<SetupPage page={first} pageKey="a" onRunAction={onRunAction} />);
+  return (next: SetupPageNode) => view.rerender(<SetupPage page={next} pageKey="a" onRunAction={onRunAction} />);
+};
+
+describe("SetupPage shows the status that the supplied page holds", () => {
+  it("does not bring an old answer back when a page gives the first status again", async () => {
+    const next = supply(pageOf(account("x")));
+    await click(button("Connect x"));
+    expect(cardStatuses()).toEqual(["connected"]);
+    next(pageOf(account("x", "connected")));
+    next(pageOf(account("x", "disconnected")));
+    expect(cardStatuses()).toEqual(["disconnected"]);
+    expect(button("Disconnect x").disabled).toBe(true);
+  });
+
+  it("does not move an answer to another card when the columns are reversed", async () => {
+    const next = supply(pageOf(account("x"), account("y")));
+    await click(button("Connect x"));
+    expect(cardStatuses()).toEqual(["connected", "disconnected"]);
+    next(pageOf(account("y"), account("x")));
+    expect(cardStatuses()).toEqual(["disconnected", "disconnected"]);
+    expect(button("Disconnect x").disabled).toBe(true);
+    expect(button("Disconnect y").disabled).toBe(true);
+  });
+
+  it("does not move an answer to another card when its columns are removed", async () => {
+    const next = supply(pageOf(account("x"), account("y")));
+    await click(button("Connect x"));
+    next(pageOf(account("y")));
+    expect(cardStatuses()).toEqual(["disconnected"]);
+    expect(button("Disconnect y").disabled).toBe(true);
+    next(pageOf(account("x"), account("y")));
+    expect(cardStatuses()).toEqual(["disconnected", "disconnected"]);
+  });
+
+  it("drops the answer of a check when a page reorders or removes the cards", async () => {
+    const next = supply(pageOf(account("x"), account("y")));
+    await click(screen.getAllByRole("button", { name: "Check" })[0]);
+    expect(cardStatuses()).toEqual(["connected", "disconnected"]);
+    next(pageOf(account("y"), account("x")));
+    expect(cardStatuses()).toEqual(["disconnected", "disconnected"]);
+    await click(screen.getAllByRole("button", { name: "Check" })[0]);
+    next(pageOf(account("x")));
+    expect(cardStatuses()).toEqual(["disconnected"]);
+  });
+
+  it.each(["Connect x", "Check"])("ignores an answer to %s that arrives after a newer page", async (name) => {
+    const { onRunAction, answer } = held();
+    const next = supply(pageOf(account("x", "disconnected", true)), onRunAction);
+    await click(button(name));
+    next(pageOf(account("y", "disconnected", true)));
+    await answer();
+    expect(cardStatuses()).toEqual(["disconnected"]);
+    expect(button("Disconnect y").disabled).toBe(true);
+  });
+});
+
+describe("SetupPage never confirms on another node", () => {
+  it.each([
+    ["reorders", [account("y", "connected", true), account("x", "connected", true)]],
+    ["removes", [account("y", "connected", true)]],
+  ])("closes the Disconnect confirmation when a page %s the columns", async (_what, columns) => {
+    const onRunAction = ok();
+    const next = supply(pageOf(account("x", "connected", true), account("y", "connected", true)), onRunAction);
+    await click(button("Disconnect x"));
+    expect(dialog()).toBeTruthy();
+    next(pageOf(...columns));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(onRunAction).not.toHaveBeenCalled();
+  });
+
+  const reset = (confirm?: string, label = "Reset") => ({
+    component: "action-button",
+    props: { actionId: "reset", label, ...(confirm ? { confirm } : {}) },
+  });
+
+  it.each([
+    ["reorders", [reset("Second.", "Reset two"), reset("First.", "Reset one")]],
+    ["removes", [reset("Second.", "Reset two")]],
+    ["drops the confirmation of", [reset(undefined, "Reset one"), reset("Second.", "Reset two")]],
+  ])("closes the confirmation of a button when a page %s it", async (_what, buttons) => {
+    const onRunAction = ok();
+    const both = [reset("First.", "Reset one"), reset("Second.", "Reset two")];
+    const next = supply(pageOf(...both), onRunAction);
+    await click(button("Reset one"));
+    next(pageOf(...buttons));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    next(pageOf(...both));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(onRunAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("SetupPage keeps a typed value only while the page can take it", () => {
+  const text = (kind = "text") => ({ component: "field", props: { kind, name: "k", label: "K" } });
+  const secret = { component: "secret-field", props: { name: "k", label: "K" } };
+  const other = { component: "text", props: { text: "other" } };
+  const send = { component: "action-button", props: { actionId: "send", label: "Send" } };
+
+  it.each([
+    ["a text field that was removed", text(), other],
+    ["a secret field that was removed", secret, other],
+    ["a secret field that was a text field in between", secret, text()],
+    ["a text field that was a secret field in between", text(), secret],
+    ["a text field that was a url field in between", text(), text("url")],
+  ])("starts %s afresh", async (_what, field, between) => {
+    const onRunAction = ok();
+    const next = supply(pageOf(field, send), onRunAction);
+    type("K", "typed");
+    next(pageOf(between, send));
+    next(pageOf(field, send));
+    expect(input("K").value).toBe("");
+    await click(button("Send"));
+    expect(onRunAction).toHaveBeenCalledWith("send", { k: "" });
+  });
+
+  it("sends no value of a removed field, and keeps one over a new order of the fields", async () => {
+    const onRunAction = ok();
+    const second = { component: "field", props: { kind: "text", name: "j", label: "J" } };
+    const next = supply(pageOf(text(), second, send), onRunAction);
+    type("K", "typed");
+    type("J", "too");
+    next(pageOf(send, second, text()));
+    expect(input("K").value).toBe("typed");
+    next(pageOf(second, send));
+    await click(button("Send"));
+    expect(onRunAction).toHaveBeenCalledWith("send", { j: "too" });
+  });
+
+  it("forgets a choice that the select no longer offers", () => {
+    const select = (...values: string[]) => ({
+      component: "field",
+      props: { kind: "select", name: "k", label: "K", options: values.map((v) => ({ value: v, label: v })) },
+    });
+    const next = supply(pageOf(select("one", "two")));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "K" }), { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("option", { name: "two" }), { key: "Enter" });
+    next(pageOf(select("two", "one")));
+    expect(screen.getByRole("combobox", { name: "K" }).textContent).toBe("two");
+    next(pageOf(select("one")));
+    next(pageOf(select("one", "two")));
+    expect(screen.getByRole("combobox", { name: "K" }).textContent).toBe("one");
+  });
+});
+
+describe("SetupPage keeps the open tab only while the page has it", () => {
+  it("shows the first tab when the open one is removed, also after it is back", () => {
+    const tab = (id: string) => ({
+      component: "tab",
+      props: { id, label: id },
+      children: [{ component: "text", props: { text: id } }],
+    });
+    const tabs = (...ids: string[]) => pageOf({ component: "tabs", children: ids.map(tab) });
+    const openTab = () => screen.getByRole("tab", { selected: true }).textContent;
+    const next = supply(tabs("one", "two"));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "two" }));
+    next(tabs("two", "one"));
+    expect(openTab()).toBe("two");
+    next(tabs("one"));
+    expect(openTab()).toBe("one");
+    next(tabs("one", "two"));
+    expect(openTab()).toBe("one");
+  });
+});
+
 describe("SetupPage never runs an action twice at once", () => {
   it("ignores a second press, also after leaving the page and coming back", async () => {
     const { onRunAction, answer } = held();
@@ -334,6 +523,35 @@ describe("SetupPage never runs an action twice at once", () => {
 
     await answer();
     expect(button("Sync now").disabled).toBe(false);
+  });
+
+  it("follows the action, not the place, when a page reorders or removes the buttons", async () => {
+    const { onRunAction, answer } = held();
+    const named = (actionId: string) => ({ component: "action-button", props: { actionId, label: actionId } });
+    const next = supply(pageOf(named("one"), named("two")), onRunAction);
+    await click(button("one"));
+    next(pageOf(named("two"), named("one")));
+    expect(button("one").disabled).toBe(true);
+    expect(button("two").disabled).toBe(false);
+    next(pageOf(named("two")));
+    next(pageOf(named("one"), named("two")));
+    expect(button("one").disabled).toBe(true);
+    await click(button("one"));
+    expect(onRunAction).toHaveBeenCalledTimes(1);
+    await answer();
+    expect(button("one").disabled).toBe(false);
+  });
+
+  it("starts one run for two presses before the buttons are drawn again", async () => {
+    const { onRunAction, answer } = held();
+    render(<SetupPage page={page()} pageKey="a" onRunAction={onRunAction} />);
+    const sync = button("Sync now");
+    await act(async () => {
+      fireEvent.click(sync);
+      fireEvent.click(sync);
+    });
+    expect(onRunAction).toHaveBeenCalledTimes(1);
+    await answer();
   });
 
   it("holds a second drawing of the same page too", async () => {
