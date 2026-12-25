@@ -5,6 +5,7 @@ import {
   readAgentRunByTaskId,
   resolveDefaultOrgId,
   enforceRunAccess,
+  withRunAccess,
 } from "@cinatra-ai/agents";
 import { subscribeToAgUiEvents } from "@cinatra-ai/agent-ui-protocol/server";
 
@@ -212,11 +213,9 @@ export async function POST(req: Request): Promise<Response> {
             // any failure falls through to the plain A2A stream (the catch
             // below), so the A2A contract is never broken by AG-UI authz.
             await enforceRunAccess(
-              // Carry the run's persisted OBO ceiling (W2/#1051) for uniformity
-              // — the verified-A2A actor here carries no `oboCeiling`, so the
-              // ceiling gate is inert on this path, but every real-run access
-              // site forwards it so the invariant holds.
-              { id: run.id, runBy: run.runBy, orgId: run.orgId, oboCeiling: run.oboCeiling },
+              // The whole run with the access set on it (cinatra#6964), its
+              // persisted OBO ceiling included.
+              await withRunAccess(run),
               primitiveActorFromVerifiedA2A(resolvedActorContext),
               "read",
               resolvedActorContext.organizationId !== undefined

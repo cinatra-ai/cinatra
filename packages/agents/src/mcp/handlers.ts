@@ -41,8 +41,6 @@ import {
   readAllHitlPromptsForRun,
   updateHitlPromptsExcludedForRunAgent,
   type HitlPromptRecord,
-  readRunCoOwners,
-  resolveRunCoOwnerUserIds,
   readAgentRunsByTemplateRaw,
   readAgentRunByIdempotencyKey,
   type AgentRunRecord,
@@ -133,6 +131,7 @@ import {
 import { preflightAgentCreation, type AgentCreationPreflightResult } from "../preflight-agent-creation";
 import { refuseIfCreationPreflightFails } from "../run-start-creation-preflight";
 import { resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
+import { withRunAccess } from "../run-access";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
 // packageName alias resolver for agent_run.
 import { aliasPackageNameToCanonicalScope } from "../package-name-alias";
@@ -1388,7 +1387,7 @@ async function handleAgentBuilderRunUpdate(
     // Reload with "execute" enforcement (readAgentRunById uses "read"
     // by default). Mutation requires execute.
     await enforceRunAccess(
-      { ...run, coOwnerUserIds: undefined },
+      await withRunAccess(run),
       actor,
       "execute",
       roles,
@@ -1480,7 +1479,7 @@ async function handleAgentBuilderRunMoveWithOutputs(
     if (!run) return { error: `Run not found: ${runId}` };
 
     await enforceRunAccess(
-      { ...run, coOwnerUserIds: undefined },
+      await withRunAccess(run),
       actor,
       "execute",
       roles,
@@ -1833,15 +1832,7 @@ async function handleAgentBuilderRunList(
       const allowedItems: typeof rawPage.items = [];
       for (const row of rawPage.items) {
         try {
-          const coOwnerUserIds = await resolveRunCoOwnerUserIds(row.id);
-          const template = await readAgentTemplateById(row.templateId);
-          const effectivePolicy = template?.agentAuthPolicy ?? null;
-          await enforceRunAccess(
-            { ...row, effectivePolicy, coOwnerUserIds },
-            actor,
-            "read",
-            roles,
-);
+          await enforceRunAccess(await withRunAccess(row), actor, "read", roles);
           allowedItems.push(row);
         } catch (rowErr) {
           if (rowErr instanceof AuthzError) {
@@ -1886,10 +1877,7 @@ async function handleAgentBuilderRunList(
       const allowedItems: typeof rawPage.items = [];
       for (const row of rawPage.items) {
         try {
-          const coOwnerUserIds = await resolveRunCoOwnerUserIds(row.id);
-          const template = await readAgentTemplateById(row.templateId);
-          const effectivePolicy = row.authPolicy ?? template?.agentAuthPolicy ?? null;
-          await enforceRunAccess({ ...row, effectivePolicy, coOwnerUserIds }, actor, "read", roles);
+          await enforceRunAccess(await withRunAccess(row), actor, "read", roles);
           allowedItems.push(row);
         } catch (rowErr) {
           if (rowErr instanceof AuthzError) {
@@ -2039,16 +2027,8 @@ async function handleAgentBuilderRunResume(
     // pending_approval run via the RunSharingPanel can read the run
     // (readAgentRunById loads + threads co-owners internally) but cannot
     // resume / approve HITL on it.
-    const coOwnerRows = await readRunCoOwners(run.id);
-    const coOwnerUserIds = coOwnerRows.map((r) => r.userId);
-    // Load effectivePolicy for run_resume so the
-    // write-tier enforceRunAccess calls below actually evaluate runExecuteVisibility
-    // and approveHitl policy fields. Without this, effectivePolicy was undefined
-    // on the spread and the policy gate was silently skipped for every actor
-    // that passed the kernel can() check.
     const resumeTemplate = await readAgentTemplateById(run.templateId);
-    const resumeEffectivePolicy = run.authPolicy ?? resumeTemplate?.agentAuthPolicy ?? null;
-    const runWithCoOwners = { ...run, effectivePolicy: resumeEffectivePolicy, coOwnerUserIds };
+    const runWithCoOwners = await withRunAccess(run, resumeTemplate);
 
     // The previous code rewrote any A2A service identity's actor to
     // `{ ...actor, userId: run.runBy }` before the execute / approveHitl checks.
@@ -2307,16 +2287,8 @@ async function handleAgentBuilderRunStop(
     // governed by the COOWNER_OPS set in auth-policy.ts ("execute" is IN —
     // co-owner stop matches the existing behavior; if a future change narrows
     // COOWNER_OPS to drop "execute", this call site will respect that).
-    const coOwnerRows = await readRunCoOwners(run.id);
-    const coOwnerUserIds = coOwnerRows.map((r) => r.userId);
-    // Load effectivePolicy for run_stop so the
-    // execute-tier enforceRunAccess call evaluates runExecuteVisibility.
-    // Without this, effectivePolicy was undefined and the policy gate silently
-    // skipped for any actor passing the kernel can() check.
-    const stopTemplate = await readAgentTemplateById(run.templateId);
-    const stopEffectivePolicy = run.authPolicy ?? stopTemplate?.agentAuthPolicy ?? null;
     // explicit execute-tier check before terminal-state shortcut.
-    await enforceRunAccess({ ...run, effectivePolicy: stopEffectivePolicy, coOwnerUserIds }, actor, "execute", roles);
+    await enforceRunAccess(await withRunAccess(run), actor, "execute", roles);
     if (["stopped", "completed", "failed"].includes(run.status)) {
       return { runId, status: run.status, message: `Run already in terminal state: ${run.status}` };
     }
@@ -2405,11 +2377,7 @@ async function handleAgentBuilderRunsStop(
         try {
           const run = await readAgentRunById(rid, actor, roles);
           if (!run) continue; // hidden by read gate — skip silently
-          const coOwnerRows = await readRunCoOwners(run.id);
-          const coOwnerUserIds = coOwnerRows.map((r) => r.userId);
-          const tpl = await readAgentTemplateById(run.templateId);
-          const effectivePolicy = run.authPolicy ?? tpl?.agentAuthPolicy ?? null;
-          await enforceRunAccess({ ...run, effectivePolicy, coOwnerUserIds }, actor, "execute", roles);
+          await enforceRunAccess(await withRunAccess(run), actor, "execute", roles);
           allowedIds.push(rid);
         } catch (rowErr) {
           if (rowErr instanceof AuthzError) {
@@ -5609,11 +5577,8 @@ async function handleAgentRunHitlPromptsExclude(
     // user SHARED into the run — respondToHitl is a co-owner op — passes,
     // exactly like agent_run_resume; without the co-owner list the bare record's
     // co-owner branch silently misses and a legitimate co-owner is denied.
-    const coOwnerRows = await readRunCoOwners(run.id);
-    const coOwnerUserIds = coOwnerRows.map((r) => r.userId);
-    const effectivePolicy = run.authPolicy ?? template?.agentAuthPolicy ?? null;
     await enforceRunAccess(
-      { ...run, effectivePolicy, coOwnerUserIds },
+      await withRunAccess(run, template),
       actor,
       "respondToHitl",
       roles,
@@ -6148,9 +6113,21 @@ export type AgentListItem = AgentRunItem;
 
 export function createAgentsPrimitiveHandlers() {
   return {
-    "agents_list": async (_request: PrimitiveRequest<unknown>): Promise<AgentRunItem[]> => {
+    "agents_list": async (request: PrimitiveRequest<unknown>): Promise<AgentRunItem[]> => {
       const orgId = await resolveDefaultOrgId();
-      const page = await readAgentRuns({ limit: 200, organizationId: orgId ?? undefined });
+      const all = await readAgentRuns({ limit: 200, organizationId: orgId ?? undefined });
+      // Only the runs the caller may see (cinatra#6964); a refused run is left out.
+      const actor = request.actor as PrimitiveActorContext;
+      const roles = await resolveRoleHintsFromSession(request.actor as Parameters<typeof resolveRoleHintsFromSession>[0]);
+      const page = { items: [] as typeof all.items };
+      for (const run of all.items) {
+        try {
+          await enforceRunAccess(await withRunAccess(run), actor, "list", roles);
+          page.items.push(run);
+        } catch (err) {
+          if (!(err instanceof AuthzError)) throw err;
+        }
+      }
 
       // Batch-load templates so we can resolve display names and package-based hrefs.
       const uniqueTemplateIds = [...new Set(page.items.map((r) => r.templateId))];
