@@ -326,7 +326,7 @@ const nextConfig: NextConfig = {
     // leaves it unset, and anything but "1" states the option as off.
     // ---------------------------------------------------------------------
     turbopackFileSystemCacheForBuild: process.env.CINATRA_TURBOPACK_BUILD_FS_CACHE === "1",
-    // The dev server would otherwise ask an outside advisory service at each start
+    // The dev server and the build can otherwise ask an outside advisory service
     // and print upgrade instructions for coding agents. Renovate raises the
     // framework here.
     agentUpgrade: false,

@@ -171,10 +171,12 @@ describe("design-visual-verify.yml pixel-diff: the runner-local build cache", ()
   });
 
   it("turns the framework's build cache on in next.config.ts for exactly \"1\"", () => {
-    // Stated in every case, so a new default of the framework changes nothing.
-    expect(buildCache(undefined)).toEqual({ resolved: false, stated: false });
     expect(buildCache("1")).toEqual({ resolved: true, stated: true });
-    expect(buildCache("0")).toEqual({ resolved: false, stated: false });
+    // Unset, the empty text the workflow passes when a job may not use the
+    // cache, and other values. The config states the option as off for each.
+    for (const other of [undefined, "", "0", "true"]) {
+      expect(buildCache(other), `switch ${JSON.stringify(other)}`).toEqual({ resolved: false, stated: false });
+    }
   }, 60_000);
 });
 
