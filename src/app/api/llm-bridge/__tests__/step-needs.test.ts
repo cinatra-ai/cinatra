@@ -294,9 +294,9 @@ describe("web search", () => {
     expect(answer.moved).toBeUndefined();
   });
 
-  it("excludes only a provider that states false, and prefers one that states true", async () => {
-    search = { gemini: false, anthropic: true };
-    expect(await step({ toolbox_ids: ["web_search"] })).toMatchObject({ moved: "anthropic" });
+  it("excludes only a provider that states false", async () => {
+    search = { gemini: false };
+    expect(await step({ toolbox_ids: ["web_search"] })).toMatchObject({ moved: "openai" });
   });
 
   it("stays on a default that states nothing although another states true", async () => {
@@ -354,42 +354,96 @@ describe("capability-only routing", () => {
   });
 });
 
-describe("a default provider that does not resolve", () => {
-  /** Exact failover: the stored default is off, so only a named provider resolves. */
-  async function stepWithoutDefault(body: Record<string, unknown>, connected = ["openai", "anthropic"]) {
-    resolveConfiguredLlmRuntimeMock.mockImplementation((async (input?: { preferredProviders?: string[] }) =>
-      input?.preferredProviders ? { provider: input.preferredProviders[0], model: "m" } : null) as never);
-    resolveProviderAdapterMock.mockImplementation(
-      resolveProviderAdapterImpl({
-        openai: connected.includes("openai"),
-        anthropic: connected.includes("anthropic"),
-        gemini: connected.includes("gemini"),
-      }),
+// The one decision, as a table: the configured default (openai, anthropic or
+// gemini), who is connected, what each states about web search, what the step
+// needs. The default resolves only when it is connected (exact failover).
+type Row = {
+  name: string;
+  fallback: LlmProviderId;
+  connected: LlmProviderId[];
+  states?: Record<string, boolean>;
+  body: Record<string, unknown>;
+  runs?: LlmProviderId;
+  refused?: Record<string, unknown>;
+};
+
+const MCP = { toolbox_ids: ["cinatra-mcp"] };
+const SEARCH = { toolbox_ids: ["web_search"] };
+const BOTH = { toolbox_ids: ["cinatra-mcp", "web_search"] };
+const NONE_NAMED = { toolbox_ids: [] };
+const NATIVE = { cinatra_llm: { capabilityRequired: "native_mcp" }, toolbox_ids: [] };
+const lacks = (capability: string, effectiveProvider?: string) => ({
+  code: "CAPABILITY_UNSATISFIABLE",
+  capability,
+  ...(effectiveProvider ? { effectiveProvider } : {}),
+});
+const NO_PROVIDER = { code: "NO_LLM_PROVIDER" };
+
+const ROWS: Row[] = [
+  // the default is connected
+  { name: "nothing named", fallback: "gemini", connected: ["gemini", "openai"], body: {}, runs: "gemini" },
+  { name: "an empty list", fallback: "gemini", connected: ["gemini", "openai"], body: NONE_NAMED, runs: "gemini" },
+  { name: "tools the default carries", fallback: "anthropic", connected: ["openai", "anthropic"], body: MCP, runs: "anthropic" },
+  { name: "tools the default cannot carry", fallback: "gemini", connected: ["gemini", "anthropic"], body: MCP, runs: "anthropic" },
+  { name: "tools nobody connected carries", fallback: "gemini", connected: ["gemini"], body: MCP, refused: lacks("native_mcp", "gemini") },
+  { name: "search, the default states nothing", fallback: "openai", connected: ["openai", "anthropic"], states: { anthropic: true }, body: SEARCH, runs: "openai" },
+  { name: "search, the default states false", fallback: "gemini", connected: ["gemini", "anthropic"], states: { gemini: false }, body: SEARCH, runs: "anthropic" },
+  { name: "search, all state false", fallback: "gemini", connected: ["gemini", "openai"], states: { gemini: false, openai: false }, body: SEARCH, refused: lacks("web_search", "gemini") },
+  { name: "both, the other states false", fallback: "gemini", connected: ["gemini", "openai"], states: { openai: false }, body: BOTH, refused: lacks("native_mcp", "gemini") },
+  { name: "a declared capability", fallback: "gemini", connected: ["gemini", "openai"], body: NATIVE, runs: "openai" },
+  { name: "a declared capability nobody has", fallback: "gemini", connected: ["gemini"], body: NATIVE, refused: lacks("native_mcp") },
+  // the default is not connected
+  { name: "no default, nothing named", fallback: "openai", connected: ["anthropic", "gemini"], body: {}, refused: NO_PROVIDER },
+  { name: "no default, an empty list", fallback: "openai", connected: ["anthropic"], body: NONE_NAMED, refused: NO_PROVIDER },
+  { name: "no default, tools another carries", fallback: "openai", connected: ["anthropic"], body: MCP, runs: "anthropic" },
+  { name: "no default, only Gemini for tools", fallback: "openai", connected: ["gemini"], body: MCP, refused: lacks("native_mcp", "gemini") },
+  { name: "no default, search another carries", fallback: "openai", connected: ["gemini"], body: SEARCH, runs: "gemini" },
+  { name: "no default, search, all state false", fallback: "openai", connected: ["gemini"], states: { gemini: false }, body: SEARCH, refused: lacks("web_search", "gemini") },
+  { name: "no default, a declared capability", fallback: "gemini", connected: ["openai"], body: NATIVE, runs: "openai" },
+  { name: "no default, nobody for tools", fallback: "openai", connected: [], body: MCP, refused: NO_PROVIDER },
+  { name: "no default, nobody for a declared capability", fallback: "openai", connected: [], body: NATIVE, refused: lacks("native_mcp") },
+];
+
+/** The provider the model call was made for: the named one, else the runtime's. */
+function ranOn(): unknown {
+  const call = firstDispatchCallArg();
+  return call.preferredProvider ?? (call.runtime as { provider: string }).provider;
+}
+
+describe("the provider is decided once", () => {
+  function instance(fallback: LlmProviderId, connected: LlmProviderId[]) {
+    resolveConfiguredLlmRuntimeMock.mockResolvedValue(
+      (connected.includes(fallback) ? { provider: fallback, model: "m" } : null) as never,
     );
-    const res = await POST(makeReq({ user: "hi", ...body }));
-    const answer = (await res.json()) as Record<string, unknown>;
-    return { status: res.status, body: answer, moved: res.status === 200 ? firstDispatchCallArg().preferredProvider : undefined };
+    resolveImplicitGlobalProviderOrderMock.mockReturnValue({ providers: [fallback], storedProvider: fallback, policy: "exact" });
+    resolveProviderAdapterMock.mockImplementation(async (p) => (connected.includes(p) ? { provider: p } : null));
   }
 
-  it("runs a step with named tools on a connected provider that can carry them", async () => {
-    expect(await stepWithoutDefault({ toolbox_ids: ["cinatra-mcp"] })).toMatchObject({ status: 200, moved: "openai" });
+  it.each(ROWS)("$name", async (row) => {
+    search = row.states ?? {};
+    instance(row.fallback, row.connected);
+    const res = await POST(makeReq({ user: "hi", ...row.body }));
+    if (row.refused) {
+      expect([res.status, await res.json()]).toMatchObject([503, row.refused]);
+      expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+      return;
+    }
+    expect(res.status).toBe(200);
+    expect(ranOn()).toBe(row.runs);
   });
 
-  it("runs a step with a declared capability on a connected provider that has it", async () => {
-    expect(
-      await stepWithoutDefault({ cinatra_llm: { capabilityRequired: "native_mcp" }, toolbox_ids: [] }),
-    ).toMatchObject({ status: 200, moved: "openai" });
-  });
-
-  it("answers NO_LLM_PROVIDER for a step that names nothing", async () => {
-    expect(await stepWithoutDefault({})).toMatchObject({ status: 503, body: { code: "NO_LLM_PROVIDER" } });
-  });
-
-  it("answers NO_LLM_PROVIDER when no connected provider can carry the tools either", async () => {
-    expect(await stepWithoutDefault({ toolbox_ids: ["cinatra-mcp"] }, [])).toMatchObject({
-      status: 503,
-      body: { code: "NO_LLM_PROVIDER" },
-    });
+  it.each([
+    ["a named toolbox", MCP],
+    ["nothing named", {}],
+  ])("reads the default once and runs on what it read, with %s", async (_name, body) => {
+    instance("openai", ["openai", "anthropic", "gemini"]);
+    resolveConfiguredLlmRuntimeMock
+      .mockReset()
+      .mockResolvedValueOnce({ provider: "openai", model: "m" } as never)
+      .mockResolvedValue({ provider: "gemini", model: "m" } as never);
+    expect((await POST(makeReq({ user: "hi", ...body }))).status).toBe(200);
+    expect(ranOn()).toBe("openai");
+    expect(resolveConfiguredLlmRuntimeMock).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -406,14 +460,6 @@ describe("one reading of the needs, on every road", () => {
       ).toMatchObject({ status: 400, body: { code: "MEDIA-STEP-CARRIES-NO-TOOLS" } });
       expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
     }
-  });
-
-  it.each([
-    ["declared", { cinatra_llm: { capabilityRequired: "native_mcp" }, toolbox_ids: ["web_search"] }],
-    ["read from the toolbox", { toolbox_ids: ["cinatra-mcp", "web_search"] }],
-  ])("prefers the provider that states web search, native MCP %s", async (_name, body) => {
-    search = { anthropic: true };
-    expect(await step(body)).toMatchObject({ status: 200, moved: "anthropic" });
   });
 
   it("tells the adapter that a named toolbox requires native MCP", async () => {

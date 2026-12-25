@@ -4308,6 +4308,17 @@ function checkChatViews(pkgDir, pkg, rules) {
   return findings;
 }
 
+// An optional capability statement is understood from the SDK ABI that added it.
+// An older host refuses the whole declaration, so the range must admit none.
+const OPTIONAL_CAPABILITY_SDK_FLOORS = Object.freeze({ web_search: [2, 18, 0] });
+
+function admitsSdkAbiBelow(range, floor) {
+  const lower = typeof range === "string" ? sdkAbiRangeBounds(range.trim())?.lower : undefined;
+  if (!lower) return true; // absent, "*" or unreadable: nothing is excluded
+  const differs = lower.findIndex((part, i) => part !== floor[i]);
+  return differs !== -1 && lower[differs] < floor[differs];
+}
+
 // cinatra.llmProvider LLM-provider declaration (cinatra#1712, epic #1711 S1
 // AC1): the top-level provider field an LLM connector (openai/anthropic/gemini)
 // ships to declare its OWN capability matrix + model catalog. FAIL-CLOSED at the
@@ -4321,17 +4332,6 @@ function checkChatViews(pkgDir, pkg, rules) {
 // never re-listed — the #979 addendum principle, exactly as checkArtifactUi /
 // checkChatViews do. Run cross-kind (returns [] when absent) so it is never
 // LOOSER than the leaf/host verdict.
-// An optional capability statement is understood from the SDK ABI that added it.
-// An older host refuses the whole declaration, so the range must admit none.
-const OPTIONAL_CAPABILITY_SDK_FLOORS = Object.freeze({ web_search: [2, 18, 0] });
-
-function admitsSdkAbiBelow(range, floor) {
-  const lower = typeof range === "string" ? sdkAbiRangeBounds(range.trim())?.lower : undefined;
-  if (!lower) return true; // absent, "*" or unreadable: nothing is excluded
-  const differs = lower.findIndex((part, i) => part !== floor[i]);
-  return differs !== -1 && lower[differs] < floor[differs];
-}
-
 function checkLlmProvider(pkg, rules) {
   const findings = [];
   const file = "package.json";

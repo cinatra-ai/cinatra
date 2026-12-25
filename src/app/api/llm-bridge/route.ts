@@ -10,8 +10,6 @@ import { z } from "zod";
 import { NextResponse } from "next/server";
 import {
   runResolvedSkillAwareDeterministicLlmTask,
-  resolveConfiguredLlmRuntime,
-  resolveImplicitGlobalProviderOrder,
   resolveProviderAdapter,
   createLocalSkillShellTool,
   deliverInjectedSkillsInline,
@@ -1606,19 +1604,17 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   //   - "dispatch"    (call orchestration with explicit preferredProvider)
   //   - "error"       (400 model_provider_mismatch OR 503 capability_unsatisfiable)
   // ---------------------------------------------------------------------------
-  const isAdapterAvailable = async (provider: LlmProvider): Promise<boolean> => {
-    const adapter = await resolveProviderAdapter(provider).catch(() => null);
-    return adapter !== null;
-  };
-  // cinatra#6978: `needs` (declared and read from the step's tools) is worked out
-  // once, here; the provider choice, the media road and the model call read it.
-  const { needs, dispatch } = await resolveStepDispatch(
+  // cinatra#6978: the step's provider is decided ONCE, here, from what it
+  // declares and the tools it carries. Everything below runs `runtime` and
+  // `dispatch` as decided and reads `needs`; nothing resolves a provider again.
+  const decision = await resolveStepDispatch(
     { cinatraLlm: body.cinatra_llm, toolboxIds: body.toolbox_ids, hasMedia: body.media !== undefined, runId: body.agent_run_id },
-    isAdapterAvailable,
+    async (provider) => resolveProviderAdapter(provider).catch(() => null),
   );
-  if (dispatch.kind === "error") {
-    return NextResponse.json(dispatch.body, { status: dispatch.status });
+  if (decision.refused) {
+    return NextResponse.json(decision.refused.body, { status: decision.refused.status });
   }
+  const { needs, dispatch, runtime: resolvedRuntime } = decision;
   // Soft fallback log: single machine-parseable warn line.
   if (dispatch.kind === "passthrough" && dispatch.requestedProvider !== null) {
     console.warn(
@@ -1925,40 +1921,6 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         { status: 500 },
       );
     }
-  }
-
-  // PURPOSE POLICY: exact-default (llm-purpose-policy.ts, purpose
-  // "llm-bridge-passthrough"). An agent that states no `preferredProvider` is
-  // asking for "the instance's provider" — so S6 (cinatra#2093) binds this to
-  // the STORED provider exactly. When it is unavailable the 503 now NAMES it
-  // instead of the undifferentiated "No LLM provider configured", which was
-  // indistinguishable from "this instance was never set up" and sent operators
-  // to the wrong place.
-  let resolvedRuntime = await resolveConfiguredLlmRuntime().catch((e: unknown) => {
-    console.error("[llm-bridge] resolveConfiguredLlmRuntime threw:", e);
-    return null;
-  });
-  // cinatra#6978: a step already routed to a provider runs there, whether or not
-  // the instance's default resolves.
-  if (!resolvedRuntime && dispatch.kind === "dispatch") {
-    resolvedRuntime = await resolveConfiguredLlmRuntime({
-      preferredProviders: [dispatch.effectiveProvider],
-    }).catch(() => null);
-  }
-  if (!resolvedRuntime) {
-    const { storedProvider, policy } = resolveImplicitGlobalProviderOrder();
-    return NextResponse.json(
-      {
-        error:
-          policy === "exact"
-            ? `The configured default LLM provider "${storedProvider}" is not available`
-            : `No LLM provider is available (configured default "${storedProvider}", ordered failover found no alternative)`,
-        code: "NO_LLM_PROVIDER",
-        provider: storedProvider,
-        failoverPolicy: policy,
-      },
-      { status: 503 },
-    );
   }
 
   // cinatra#2910 — the runtime the resolver returned may be the DETERMINISTIC

@@ -260,7 +260,7 @@ export type StepNeeds = {
   readonly declared: LlmCapability | undefined;
   /** Capabilities the provider must state: the declared one, and `native_mcp` for a named MCP toolbox. */
   readonly capabilities: readonly LlmCapability[];
-  /** The step names web search: a provider that states it cannot is out, one that states it can goes first. */
+  /** The step names web search: a provider that states it cannot is out. */
   readonly webSearch: boolean;
   /** The requirement the adapter is told at the model call. */
   readonly adapterRequirement: LlmCapability | undefined;
@@ -268,7 +268,8 @@ export type StepNeeds = {
 
 export type StepRouting = {
   needs: StepNeeds;
-  defaultProvider: () => Promise<LlmProvider | null>;
+  /** The one reading of the instance's default runtime (`scripted` is the test runtime). */
+  defaultRuntime: () => Promise<{ provider: LlmProvider | "scripted" } | null>;
 };
 
 // ---------------------------------------------------------------------------
@@ -306,7 +307,7 @@ export type CinatraLlmDispatchOutcome =
 export async function resolveCinatraLlmDispatch(
   cinatraLlm: OasCinatraLlm,
   isAdapterAvailable: AdapterAvailabilityProbe,
-  /** cinatra#6978: the step's needs and the provider asked first; without it only the declaration is read. */
+  /** cinatra#6978: the step's needs and the default asked first; without it only the declaration is read. */
   routing?: StepRouting,
 ): Promise<CinatraLlmDispatchOutcome> {
   const declared = cinatraLlm?.capabilityRequired;
@@ -377,13 +378,16 @@ export async function resolveCinatraLlmDispatch(
   }
 
   // Branch B — the step needs something. Never silently fall back: the default
-  // provider first, then the others, or 503.
-  const first = (await routing?.defaultProvider()) ?? null;
-  const rank = (p: LlmProvider) => (webSearch && providerWebSearchStatement(p) !== true ? 1 : 0);
-  const others = LLM_PROVIDERS.filter((p) => p !== first).sort((a, b) => rank(a) - rank(b));
-  for (const candidate of first ? [first, ...others] : others) {
-    if (lacking(candidate)) continue;
-    if (!(await isAdapterAvailable(candidate))) continue;
+  // provider first, then the others in their order, or 503.
+  const runtime = (await routing?.defaultRuntime()) ?? null;
+  // The test runtime stands for the default: tools a step names do not move it.
+  if (runtime?.provider === "scripted" && !declared) return { kind: "passthrough", requestedProvider };
+  const first = runtime && runtime.provider !== "scripted" ? runtime.provider : null;
+  const order = first ? [first, ...LLM_PROVIDERS.filter((p) => p !== first)] : LLM_PROVIDERS;
+  const connected = async (provider: LlmProvider) => provider === first || isAdapterAvailable(provider);
+
+  for (const candidate of order) {
+    if (lacking(candidate) || !(await connected(candidate))) continue;
     if (declared) return finalizeDispatch(candidate, requestedProvider);
     // A step that declares no capability keeps the default's own path, and a
     // model it names is not carried to another provider.
@@ -397,12 +401,15 @@ export async function resolveCinatraLlmDispatch(
     };
   }
 
-  // No default resolves and no provider can carry the step's tools: the route's
-  // own NO_LLM_PROVIDER answer stands.
-  if (first === null && !declared) return { kind: "passthrough", requestedProvider };
-  // More than the declaration is needed: name what the default provider lacks.
-  if (first !== null && (!declared || capabilities.length > 1 || webSearch)) {
-    return refusal(lacking(first) ?? capabilities[0] ?? "web_search", first);
+  // No connected provider can run the step. When it needs more than it declares,
+  // name what a connected one lacks (the default first).
+  if (routing && (!declared || capabilities.length > 1 || webSearch)) {
+    for (const provider of order) {
+      const missing = lacking(provider);
+      if (missing && (await connected(provider))) return refusal(missing, provider);
+    }
+    // No provider is connected at all: the NO_LLM_PROVIDER answer stands.
+    if (!declared) return { kind: "passthrough", requestedProvider };
   }
   const capability = declared as LlmCapability;
   return {

@@ -1,7 +1,9 @@
 // cinatra#6978: what a step needs is read from what it declares and from the
-// tools it carries, so an author does not have to declare it. It is worked out
-// ONCE (`readStepNeeds`) and every road reads that one value: provider choice,
-// failover, the media road and the requirement the adapter is told.
+// tools it carries, so an author does not have to declare it. The provider of a
+// step is decided ONCE, here: the needs, one reading of the instance's default,
+// at most one look at each other provider, and one answer — the provider the
+// step runs on, or one named refusal. The route runs that answer and resolves
+// no provider again.
 //
 //   - Tools the step NAMES (`toolbox_ids`: an MCP toolbox, web search) are
 //     required. The default provider is used when it can carry them, else the
@@ -16,15 +18,17 @@ import {
   type LlmProvider,
   type OasCinatraLlm,
 } from "@cinatra-ai/agents";
-import { resolveConfiguredLlmRuntime } from "@cinatra-ai/llm";
+import { resolveConfiguredLlmRuntime, resolveImplicitGlobalProviderOrder } from "@cinatra-ai/llm";
 import {
   resolveCinatraLlmDispatch,
-  type AdapterAvailabilityProbe,
   type CinatraLlmDispatchOutcome,
   type StepNeeds,
 } from "./_llm-dispatch";
 
 const WEB_SEARCH = "web_search";
+
+type Runtime = NonNullable<Awaited<ReturnType<typeof resolveConfiguredLlmRuntime>>>;
+type Refusal = Extract<CinatraLlmDispatchOutcome, { kind: "error" }>;
 
 export type StepNeedsInput = {
   cinatraLlm: OasCinatraLlm;
@@ -33,6 +37,16 @@ export type StepNeedsInput = {
   hasMedia: boolean;
   runId: string | undefined;
 };
+
+export type StepDecision =
+  | { refused: Refusal }
+  | {
+      refused: null;
+      needs: StepNeeds;
+      dispatch: Exclude<CinatraLlmDispatchOutcome, Refusal>;
+      /** The runtime the step runs on; the provider was checked against the needs. */
+      runtime: Runtime;
+    };
 
 export function readStepNeeds(cinatraLlm: OasCinatraLlm, toolboxIds: readonly string[] | undefined): StepNeeds {
   const declared = cinatraLlm?.capabilityRequired;
@@ -49,23 +63,16 @@ export function readStepNeeds(cinatraLlm: OasCinatraLlm, toolboxIds: readonly st
   };
 }
 
-async function instanceDefaultProvider(): Promise<LlmProvider | null> {
-  const runtime = await resolveConfiguredLlmRuntime().catch(() => null);
-  const provider = runtime?.provider;
-  return !provider || provider === "scripted" ? null : provider;
-}
+/** The route's look at one provider: its adapter, or null when it is not connected. */
+export type AdapterReader = (provider: LlmProvider) => Promise<{ defaultModel: string } | null>;
 
-export async function resolveStepDispatch(
-  step: StepNeedsInput,
-  isAdapterAvailable: AdapterAvailabilityProbe,
-): Promise<{ needs: StepNeeds; dispatch: CinatraLlmDispatchOutcome }> {
+export async function resolveStepDispatch(step: StepNeedsInput, readAdapter: AdapterReader): Promise<StepDecision> {
   const needs = readStepNeeds(step.cinatraLlm, step.toolboxIds);
   // The media road hands the model the file and its instructions, and no tools.
   const sendsMedia = needs.declared === "media_input" && step.hasMedia;
   if (sendsMedia && step.toolboxIds !== undefined && step.toolboxIds.length > 0) {
     return {
-      needs,
-      dispatch: {
+      refused: {
         kind: "error",
         status: 400,
         body: {
@@ -79,19 +86,61 @@ export async function resolveStepDispatch(
     };
   }
 
-  const dispatch = await resolveCinatraLlmDispatch(step.cinatraLlm, isAdapterAvailable, {
-    needs,
-    defaultProvider: instanceDefaultProvider,
+  // PURPOSE POLICY: exact-default (llm-purpose-policy.ts, purpose
+  // "llm-bridge-passthrough"): a step that needs nothing more runs on "the
+  // instance's provider", bound to the STORED provider exactly (S6,
+  // cinatra#2093). This is the one reading of it for the call.
+  const read: Runtime | null = await resolveConfiguredLlmRuntime().catch((e: unknown) => {
+    console.error("[llm-bridge] resolveConfiguredLlmRuntime threw:", e);
+    return null;
   });
-  if (dispatch.kind === "error" || sendsMedia || step.toolboxIds !== undefined) return { needs, dispatch };
+  const adapters = new Map<LlmProvider, ReturnType<AdapterReader>>();
+  const adapterOf = (provider: LlmProvider) => {
+    const known = adapters.get(provider) ?? readAdapter(provider);
+    adapters.set(provider, known);
+    return known;
+  };
 
-  const current = dispatch.kind === "dispatch" ? dispatch.effectiveProvider : await instanceDefaultProvider();
-  if (current !== null && !canProviderSatisfyCapability(current, "native_mcp")) {
+  const dispatch = await resolveCinatraLlmDispatch(
+    step.cinatraLlm,
+    async (provider) => (await adapterOf(provider)) !== null,
+    { needs, defaultRuntime: async () => read },
+  );
+  if (dispatch.kind === "error") return { refused: dispatch };
+
+  // A chosen provider runs whether or not the instance's default resolves.
+  const runtime: Runtime | null =
+    dispatch.kind === "passthrough" || read?.provider === dispatch.effectiveProvider
+      ? read
+      : { provider: dispatch.effectiveProvider, model: (await adapterOf(dispatch.effectiveProvider))!.defaultModel };
+  if (!runtime) {
+    // NAME the unavailable default instead of an undifferentiated "No LLM
+    // provider configured", which read like "this instance was never set up".
+    const { storedProvider, policy } = resolveImplicitGlobalProviderOrder();
+    return {
+      refused: {
+        kind: "error",
+        status: 503,
+        body: {
+          error:
+            policy === "exact"
+              ? `The configured default LLM provider "${storedProvider}" is not available`
+              : `No LLM provider is available (configured default "${storedProvider}", ordered failover found no alternative)`,
+          code: "NO_LLM_PROVIDER",
+          provider: storedProvider,
+          failoverPolicy: policy,
+        },
+      },
+    };
+  }
+
+  const runsOn = runtime.provider === "scripted" ? undefined : runtime.provider;
+  if (step.toolboxIds === undefined && !sendsMedia && runsOn && !canProviderSatisfyCapability(runsOn, "native_mcp")) {
     console.warn(
       "[llm-bridge] run %s: this step ran without Cinatra's tools because its model's provider (%s) cannot use them",
       step.runId ?? "unknown",
-      current,
+      runsOn,
     );
   }
-  return { needs, dispatch };
+  return { refused: null, needs, dispatch, runtime };
 }
