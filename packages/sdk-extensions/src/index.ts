@@ -50,6 +50,7 @@ export type {
   HostUsageEvent,
   HostLlmUsageEvent,
   HostApolloUsageEvent,
+  HostServiceUsageEvent,
   ExtensionHostContext,
   HostPortName,
   HostPortTier,

@@ -54,6 +54,7 @@ export {
 export type { ModelPricingRow } from "./store";
 
 // --- LiteLLM sync ---
+export { hasStoredPriceList } from "./price-list-record";
 export { runLiteLlmSync, runLiteLlmPricingSyncJob } from "./litellm-sync";
 export type { LiteLlmSyncResult } from "./litellm-sync";
 

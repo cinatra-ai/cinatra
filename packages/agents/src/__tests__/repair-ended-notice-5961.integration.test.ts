@@ -200,7 +200,7 @@ describe.skipIf(!HAS_DB)("cinatra#5961 — the escalation of a repair whose run 
   // red-first-expect: is not a function
   it("two escalations racing on two connections: exactly one commits, and the notice is owed once", async () => {
     const s = await seed({ status: "completed", legEnded: true });
-    const nothing = async () => true;
+    const nothing = async () => "it wrote nothing";
     const results = await Promise.all([
       dispatchStore.escalateRepairOfEndedRun(s.repairId, nothing),
       dispatchStore.escalateRepairOfEndedRun(s.repairId, nothing),
@@ -212,17 +212,17 @@ describe.skipIf(!HAS_DB)("cinatra#5961 — the escalation of a repair whose run 
   // red-first-expect: is not a function
   it("a run whose last leg recorded no end (a new leg started) escalates nothing", async () => {
     const s = await seed({ status: "running", legEnded: false });
-    expect(await dispatchStore.escalateRepairOfEndedRun(s.repairId, async () => true)).toBe(false);
+    expect(await dispatchStore.escalateRepairOfEndedRun(s.repairId, async () => "it wrote nothing")).toBe(false);
     await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET status='failed' WHERE id=$1`, [s.repairRunId]);
     // Moved to failed by another writer while its leg still runs: still no end recorded.
-    expect(await dispatchStore.escalateRepairOfEndedRun(s.repairId, async () => true)).toBe(false);
+    expect(await dispatchStore.escalateRepairOfEndedRun(s.repairId, async () => "it wrote nothing")).toBe(false);
     expect(await repairRow(s.repairId)).toEqual({ status: "dispatched", ended_notice: null });
   });
 
   // red-first-expect: is not a function
   it("a claim that finds an answer when it is asked again under the lock escalates nothing", async () => {
     const s = await seed({ status: "completed", legEnded: true });
-    expect(await dispatchStore.escalateRepairOfEndedRun(s.repairId, async () => false)).toBe(false);
+    expect(await dispatchStore.escalateRepairOfEndedRun(s.repairId, async () => null)).toBe(false);
     expect(await repairRow(s.repairId)).toEqual({ status: "dispatched", ended_notice: null });
   });
 });
@@ -236,7 +236,7 @@ describe.skipIf(!HAS_DB)("cinatra#5961 — the notice is told once, on the real 
   // red-first-expect: does not exist
   it("three passes: no notifier leaves it owed; the real notifier writes one row and marks it sent; the third writes nothing", async () => {
     const s = await seed({ status: "completed", legEnded: true });
-    expect(await dispatchStore.escalateRepairOfEndedRun(s.repairId, async () => true)).toBe(true);
+    expect(await dispatchStore.escalateRepairOfEndedRun(s.repairId, async () => "it wrote nothing")).toBe(true);
 
     // Pass 1: no notifier wired (a host that is down, a process that stops): still owed, nothing written.
     await completion.sendOwedRepairEndedNotices();
