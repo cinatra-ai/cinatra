@@ -607,16 +607,12 @@ const NO_CONNECTED_APPS: FieldRendererContext = Object.freeze({ connectedApps: [
 /**
  * THE READER'S CONNECTED SENDING ACCOUNTS, on a host that can ask for them.
  *
- * WHY THE CARD HAS TO LOAD THIS. Some shipped renderer conditions are gated on
- * connectivity — the Gmail sender picker matches only when `connectedApps`
- * names gmail AND the reader has aliases — and inside a conversation the run
- * panel now STANDS DOWN in favour of this card. The panel loads this context
- * for its own screen; without the card loading it too, a signed-in reader with
- * Gmail connected would reach a sender gate in `/chat` and be handed the plain
- * schema fallback instead of their alias picker. That is a regression on a
- * COOKIE host, caused by moving the drawing, and it is fixed by moving the
- * context with it — through the SAME shipped action the panel calls, so the two
- * surfaces cannot resolve a different context for the same reader.
+ * WHY THE CARD HAS TO LOAD THIS. A renderer's condition or its component may
+ * read the reader's connectivity, and inside a conversation the run panel
+ * STANDS DOWN in favour of this card. The panel loads this context for its own
+ * screen; without the card loading it too, the two surfaces would hand the same
+ * renderer a different context for the same reader. So it is loaded through the
+ * SAME shipped action the panel calls.
  *
  * ONLY WHERE THERE IS A SESSION TO ASK WITH. The action is cookie-bound. On a
  * credential-declaring host it is never called — that is the ambient-cookie
@@ -627,16 +623,13 @@ const NO_CONNECTED_APPS: FieldRendererContext = Object.freeze({ connectedApps: [
  * prove.
  */
 function useFieldRendererContext(runId: string, cookieSession: boolean): FieldRendererContext {
-  const [loaded, setLoaded] = useState<{
-    connectedApps: string[];
-    gmailAliases?: { sendAsEmail: string; displayName?: string }[];
-  } | null>(null);
+  const [loaded, setLoaded] = useState<{ connectedApps: string[] } | null>(null);
   useEffect(() => {
     if (!cookieSession) return;
     let live = true;
     void getFieldRendererContextForAgentBuilderAction()
       .then((data) => {
-        if (live) setLoaded({ connectedApps: data.connectedApps, gmailAliases: data.gmailAliases });
+        if (live) setLoaded({ connectedApps: data.connectedApps });
       })
       .catch(() => {
         // A context that could not be read is not a context: the card keeps the
@@ -651,7 +644,6 @@ function useFieldRendererContext(runId: string, cookieSession: boolean): FieldRe
     if (!cookieSession || loaded === null) return NO_CONNECTED_APPS;
     return {
       connectedApps: loaded.connectedApps,
-      ...(loaded.gmailAliases ? { gmailAliases: loaded.gmailAliases } : {}),
       runId,
     };
   }, [cookieSession, loaded, runId]);

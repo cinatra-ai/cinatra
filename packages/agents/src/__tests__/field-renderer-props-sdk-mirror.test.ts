@@ -6,12 +6,12 @@
 //   2. the re-exported types are type-identical to the sdk-ui leaf.
 
 import { describe, it, expect, expectTypeOf } from "vitest";
+import { readFile } from "node:fs/promises";
 import { FIELD_RENDERER_PROPS_API_VERSION as VERSION_FROM_SDK } from "@cinatra-ai/sdk-ui/field-renderer-props";
 import type {
   FieldRendererProps as SdkProps,
   FieldRendererContext as SdkContext,
   RendererMode as SdkMode,
-  GmailSendAsAliasOption as SdkAlias,
 } from "@cinatra-ai/sdk-ui/field-renderer-props";
 // The host mirror surface (field-renderer-components re-exports the version;
 // field-renderer-registry re-exports the types).
@@ -20,7 +20,6 @@ import type {
   FieldRendererProps as AgentsProps,
   FieldRendererContext as AgentsContext,
   RendererMode as AgentsMode,
-  GmailSendAsAliasOption as AgentsAlias,
 } from "../field-renderer-registry";
 
 describe("field-renderer props — host mirror of @cinatra-ai/sdk-ui", () => {
@@ -29,10 +28,16 @@ describe("field-renderer props — host mirror of @cinatra-ai/sdk-ui", () => {
     expect(VERSION_FROM_AGENTS).toBe(VERSION_FROM_SDK);
   });
 
-  it("re-exports type-identical props/context/mode/alias from the SDK leaf", () => {
+  it("re-exports type-identical props/context/mode from the SDK leaf", () => {
     expectTypeOf<AgentsProps>().toEqualTypeOf<SdkProps>();
     expectTypeOf<AgentsContext>().toEqualTypeOf<SdkContext>();
     expectTypeOf<AgentsMode>().toEqualTypeOf<SdkMode>();
-    expectTypeOf<AgentsAlias>().toEqualTypeOf<SdkAlias>();
+  });
+
+  it("re-exports the three props types of the SDK leaf and no other", async () => {
+    const source = await readFile(new URL("../field-renderer-registry.ts", import.meta.url), "utf8");
+    const block = /export type \{([^}]*)\} from "@cinatra-ai\/sdk-ui\/field-renderer-props";/.exec(source)?.[1] ?? "";
+    const names = block.split(",").map((name) => name.trim()).filter(Boolean).sort();
+    expect(names).toEqual(["FieldRendererContext", "FieldRendererProps", "RendererMode"]);
   });
 });
