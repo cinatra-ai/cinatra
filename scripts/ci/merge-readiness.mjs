@@ -1081,17 +1081,36 @@ async function listWorkflowRuns(token, repo, sha) {
   return readWorkflowRuns({ total_count: total, workflow_runs: runs }, sha);
 }
 
-/** Both names of the pull request's listed files: the current ones, and the old names of renamed ones. */
+/**
+ * Both names of the pull request's listed files: the current ones, and the old
+ * names of renamed ones. As on the queue road (readQueuedFiles), the listed
+ * files are counted against the pull request's own `changed_files`, and a list
+ * that does not match is refused (cinatra#6863). The count is read beside the
+ * listing, not from the event payload, which a re-run of this job repeats as it
+ * was. GitHub's files listing returns at most 3000 files, so a larger pull
+ * request is refused.
+ */
 async function listChangedPaths(token, repo, prNumber) {
+  const endpoint = `/repos/${repo}/pulls/${prNumber}`;
+  const reported = (await api(token, endpoint)).changed_files;
   const changedPaths = [];
   const previousPaths = [];
-  for (let page = 1; page <= 30; page++) {
-    const body = await api(token, `/repos/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`);
+  let complete = false;
+  // 31 pages, as on the queue road: 3000 files fill 30, and the 31st ends the listing.
+  for (let page = 1; page <= 31; page++) {
+    const body = await api(token, `${endpoint}/files?per_page=100&page=${page}`);
     for (const f of body) {
       changedPaths.push(f.filename);
       if (f.previous_filename) previousPaths.push(f.previous_filename);
     }
-    if (body.length < 100) break;
+    if (body.length < 100) { complete = true; break; }
+  }
+  if (!complete || changedPaths.length !== reported) {
+    const pageLimit = complete ? "" : " and reached its page limit";
+    const apiLimit = reported > 3000 ? " (it returns at most 3000)" : "";
+    throw new Error(
+      `merge-readiness: the pull request reports ${reported} changed files and the files listing gave ${changedPaths.length}${pageLimit}${apiLimit} — refusing to judge on a file list that does not match (failing closed)`,
+    );
   }
   return { changedPaths, previousPaths };
 }
