@@ -35,7 +35,7 @@ const PKG_CONTENT = JSON.stringify({
 });
 
 // License files on this in-memory disk, by absolute path, and the declared license.
-const { licenseDisk } = vi.hoisted(() => ({ licenseDisk: { license: "Apache-2.0", files: new Map<string, Buffer>() } }));
+const { licenseDisk } = vi.hoisted(() => ({ licenseDisk: { license: "Apache-2.0", notes: "", files: new Map<string, Buffer>() } }));
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -46,7 +46,7 @@ vi.mock("node:fs", async (importOriginal) => {
 vi.mock("node:fs/promises", () => ({
   readFile: vi.fn(async (p: string) => {
     if (p === AGENT_JSON_PATH) return OAS_CONTENT;
-    if (p.endsWith("/package.json")) return JSON.stringify({ ...JSON.parse(PKG_CONTENT), license: licenseDisk.license });
+    if (p.endsWith("/package.json")) return JSON.stringify({ ...JSON.parse(PKG_CONTENT), license: licenseDisk.license, notes: licenseDisk.notes });
     if (licenseDisk.files.has(p)) return licenseDisk.files.get(p);
     const err = new Error("ENOENT") as Error & { code: string };
     err.code = "ENOENT";
@@ -124,5 +124,16 @@ describe("ensureAgentPackageFromGitFile — carries cinatra.produces through the
     for (const license of ["SEE LICENSE IN oas.json", "UNLICENSED"]) {
       expect([...readZipFiles(await filesFor(license)).keys()].sort()).toEqual(["cinatra/oas.json", "manifest.json", "package.json"]);
     }
+  });
+
+  it("refuses a manifest above 1 MiB instead of importing the smaller one it would write (cinatra#6986)", async () => {
+    readAgentTemplateByPackageNameMock.mockResolvedValue(undefined);
+    licenseDisk.license = "MIT";
+    licenseDisk.notes = "n".repeat(1024 * 1024);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await ensureAgentPackageFromGitFile({ oasSourcePath: AGENT_JSON_PATH })).toMatchObject({ skipped: true });
+    expect(importAgentTemplateCoreMock).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("larger than 1 MiB"));
+    warn.mockRestore();
   });
 });

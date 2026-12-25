@@ -948,6 +948,8 @@ export async function resolveSuppliedPackageTree(
   }
   const prefix = strippedPrefix === null ? "" : `${strippedPrefix}/`;
 
+  assertPackageJsonSize(entries.get(`${prefix}package.json`));
+
   const td = new TextDecoder("utf-8");
   const deliveredEntries = new Map<string, Uint8Array>();
   const files = new Map<string, string>();
@@ -1059,6 +1061,19 @@ export async function resolveSuppliedPackageTree(
 // is refused (packages/extensions/src/license-detection.ts).
 // ---------------------------------------------------------------------------
 
+/** Above this many characters a declaration is unclear, whatever it holds. */
+export const MAX_LICENSE_DECLARATION_LENGTH = 1000;
+
+/** A package.json above this size is refused, not cut and not accepted unread. */
+export const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
+export const PACKAGE_JSON_TOO_LARGE =
+  "The package.json is larger than 1 MiB, so its license is not read. Make the file smaller.";
+
+/** Each road calls this with the raw file, before it parses it and before it writes one of its own. */
+export function assertPackageJsonSize(raw: { length: number } | null | undefined): void {
+  if (raw && raw.length > MAX_PACKAGE_JSON_BYTES) throw new Error(PACKAGE_JSON_TOO_LARGE);
+}
+
 /** Root files that count as the license text of a package (compared without regard to case). */
 export const LICENSE_TEXT_FILE_NAMES: readonly string[] = ["license", "license.md", "license.txt", "copying"];
 
@@ -1079,15 +1094,14 @@ export function readDeclaredLicense(packageJson: unknown): string {
   const raw = pkg.license ?? pkg.licenses;
   const nameOf = (entry: unknown): string => {
     const name = entry !== null && typeof entry === "object" ? (entry as { type?: unknown }).type : entry;
-    return typeof name === "string" && hasVisibleText(name) ? name.replace(/^[\p{Z}\p{C}]+|[\p{Z}\p{C}]+$/gu, "") : "";
+    if (typeof name !== "string" || !hasVisibleText(name)) return "";
+    // The length is judged as declared: a value above the limit is handed on untouched.
+    return name.length > MAX_LICENSE_DECLARATION_LENGTH ? name : name.trim();
   };
   if (!Array.isArray(raw)) return nameOf(raw);
   const names = raw.map(nameOf).filter((name) => name !== "");
   return names.length > 1 ? `(${names.join(" OR ")})` : (names[0] ?? "");
 }
-
-/** Above this many characters a declaration is unclear, whatever it holds. */
-export const MAX_LICENSE_DECLARATION_LENGTH = 1000;
 
 /**
  * The file a `SEE LICENSE IN <file>` declaration names, as npm describes it: a
@@ -1097,11 +1111,24 @@ export const MAX_LICENSE_DECLARATION_LENGTH = 1000;
  * file, or a file with a meaning of its own).
  */
 export function licenseFileNamedBy(declared: string): string | null | undefined {
-  const match = /^SEE[\s\p{Z}\p{Cf}]+LICEN[SC]E[\s\p{Z}\p{Cf}]+IN(?![\p{L}\p{N}])([^]*)$/iu.exec(declared.trim());
-  if (!match || declared.length > MAX_LICENSE_DECLARATION_LENGTH) return undefined;
-  const file = match[1].trim().replace(/^(?:<([^]+)>|"([^]+)"|'([^]+)')$/, "$1$2$3").trim().replace(/^(?:\.\/+)+/, "");
+  if (declared.length > MAX_LICENSE_DECLARATION_LENGTH) return undefined;
+  let rest = declared.trim();
+  for (const words of [["see"], ["license", "licence"], ["in"]]) {
+    const word = words.find((candidate) => rest.toLowerCase().startsWith(candidate));
+    if (word === undefined || /[\p{L}\p{N}]/u.test(rest.charAt(word.length))) return undefined;
+    rest = rest.slice(word.length).trimStart();
+  }
+  const quoted = ["<>", '""', "''"].some((pair) => rest.length > 2 && rest[0] === pair[0] && rest.endsWith(pair[1]));
+  let file = quoted ? rest.slice(1, -1).trim() : rest;
+  if (file.startsWith("./")) file = file.slice(2);
   if (file === "" || file === "." || file === ".." || /[\\/\p{C}]/u.test(file)) return null;
-  return /^(?:\.env.*|(?:package|manifest|agent)\.json)$/i.test(file) ? null : file;
+  const name = file.toLowerCase();
+  return name.startsWith(".env") || ["package.json", "manifest.json", "agent.json"].includes(name) ? null : file;
+}
+
+/** npm's word for "no license is granted": the terms stand in a license text of the package. */
+export function isUnlicensed(declared: string): boolean {
+  return ["unlicensed", "unlicenced"].includes(declared.toLowerCase());
 }
 
 /**

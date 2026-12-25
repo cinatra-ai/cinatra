@@ -295,6 +295,21 @@ describe("cinatra#6400: a package published by the source tools to the own regis
     expect(await judge(`@lantern-ns/${slug}`, "1.2.0", `sha512-${"R".repeat(86)}==`)).toBe("hidden");
   });
 
+  it.each(["artifact", "skill"] as const)("%s: a package.json above 1 MiB is refused at publishing (cinatra#6986)", async (kind) => {
+    const slug = `lantern-large-${kind}`;
+    await writeAndPublish(kind, slug);
+    publisher.publishExtensionPackageFromDir.mockClear();
+    const file = (await fs.readdir(tmpRoot, { recursive: true })).find((name) => name.endsWith(`${slug}/package.json`));
+    const target = path.join(tmpRoot, file ?? "");
+    await fs.writeFile(target, JSON.stringify({ ...JSON.parse(await fs.readFile(target, "utf8")), notes: "n".repeat(1024 * 1024) }));
+
+    const handlers = createAgentBuilderPrimitiveHandlers() as unknown as Handlers;
+    const out = (await handlers[`${kind}_source_publish`](req(`${kind}_source_publish`, { packageSlug: slug }))) as { error?: string };
+
+    expect(out.error).toMatch(/package\.json is larger than 1 MiB/);
+    expect(publisher.publishExtensionPackageFromDir).not.toHaveBeenCalled();
+  });
+
   it("a version the registry already held is not recorded: its bytes may be someone else's", async () => {
     state.publish.alreadyPublished = true;
 

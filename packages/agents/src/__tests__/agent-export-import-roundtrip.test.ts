@@ -131,6 +131,21 @@ vi.mock("@cinatra-ai/extensions/permissions-actions", () => ({
 
 // import-agent-core module-level imports that the no-destination path never
 // calls but which must be loadable without a host app.
+// License detection runs for real; what the import staged for it is kept, by name.
+const staged = vi.hoisted(() => ({ files: new Map<string, Buffer>() }));
+vi.mock("@cinatra-ai/extensions/license-detection", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@cinatra-ai/extensions/license-detection")>();
+  const { readdir, readFile } = await import("node:fs/promises");
+  return {
+    ...actual,
+    detectSpdxLicense: async (dir: string) => {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        if (entry.isFile()) staged.files.set(entry.name, await readFile(`${dir}/${entry.name}`));
+      }
+      return actual.detectSpdxLicense(dir);
+    },
+  };
+});
 vi.mock("@cinatra-ai/extensions/destination-resolver", () => ({
   resolvePublishDestination: vi.fn(async () => ({ registryUrl: "http://unused" })),
 }));
@@ -847,12 +862,23 @@ describe("the declared license at import and publishing", () => {
     expect(state.createCalls).toHaveLength(0);
   });
 
-  it("exports a license file that is not UTF-8 byte for byte", async () => {
+  it("carries a license file that is not UTF-8 through export and a real import, byte for byte", async () => {
     const bytes = Buffer.from("\u00a9 M\u00fcller, alle Rechte", "latin1");
     await publishWith("SEE LICENSE IN EULA.txt", { "EULA.txt": bytes });
     seedTemplate();
     const exported = await runExport("tpl-1");
-    expect(Buffer.from(exported.zipBase64 as string, "base64").includes(bytes)).toBe(true);
+    staged.files.clear();
     expect((await runImport(exported.zipBase64 as string)).error).toBeUndefined();
+    expect(staged.files.get("EULA.txt")).toEqual(bytes);
+  });
+
+  it("refuses a package.json above 1 MiB on every road", async () => {
+    const large = { "package.json": JSON.stringify({ name: PACKAGE_NAME, version: "1.2.3", license: "MIT", notes: "n".repeat(1024 * 1024) }) };
+    const imported = await importWith("MIT", large).then((r) => String(r.error), (e: Error) => e.message);
+    const { result, published } = await publishWith("MIT", large);
+    seedTemplate();
+    const exported = await runExport("tpl-1");
+    expect([imported, result.error, exported.error]).toEqual(Array(3).fill(expect.stringMatching(/package\.json is larger than 1 MiB/)));
+    expect(published).toBe(false);
   });
 });

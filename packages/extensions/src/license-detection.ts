@@ -9,16 +9,19 @@
 // UNLICENSED and SEE LICENSE IN <file> need the license text in the package.
 // No legal inference. No per-file scanning. Sources checked in this order:
 //   1. package.json#license field
-//   2. LICENSE / LICENSE.md / LICENSE.txt / COPYING with SPDX-License-Identifier header
+//   2. LICENSE / LICENSE.md / COPYING with SPDX-License-Identifier header
 //   3. .spdx manifest with SPDX-License-Identifier header
 
 import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   hasVisibleText,
+  isUnlicensed,
   licenseFileNamedBy,
   licenseTextFileNames,
   MAX_LICENSE_DECLARATION_LENGTH,
+  MAX_PACKAGE_JSON_BYTES,
+  PACKAGE_JSON_TOO_LARGE,
   readDeclaredLicense,
 } from "@cinatra-ai/extension-types";
 
@@ -71,12 +74,10 @@ const COPYLEFT_PREFIXES = ["GPL-", "AGPL-", "LGPL-"];
 
 // The operators and parentheses of an SPDX license expression.
 const EXPRESSION_RE = /\b(AND|OR|WITH|and|or|with)\b|\(|\)/;
-// Inside another text these two forms say nothing certain. "Unlicense" is a license of its own.
-const UNCLEAR_RE = /(?:^|[^\p{L}\p{N}_.-])(?:UNLICEN[SC]ED|SEE[\s\p{Z}]+LICEN[SC]E[\s\p{Z}]+IN)(?![\p{L}\p{N}_-])/iu;
 const EXPRESSION_ID_RE = /^(?:DocumentRef-[A-Za-z0-9.-]+:)?[A-Za-z0-9][A-Za-z0-9.-]*\+?$/;
 
-// SPDX-License-Identifier header line in a text file.
-const SPDX_HEADER_RE = /^SPDX-License-Identifier:\s*(.+)$/m;
+// Starts the header line of a license file; the identifier stands on the same line.
+const SPDX_HEADER = "SPDX-License-Identifier:";
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -99,12 +100,28 @@ function termsOfId(raw: string): Terms {
   return id.startsWith("mpl-2.0") ? "copyleft" : "other";
 }
 
+/** The words and parentheses of a declaration. */
+const tokensOf = (text: string) => text.split(/([\s()])/).filter((token) => token.trim() !== "");
+
+/** Does another text hold UNLICENSED or SEE LICENSE IN as words? There they say nothing certain. "Unlicense" is a license of its own. */
+function holdsWholeValue(text: string): boolean {
+  const words = text
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}_.-]/u)
+    .filter((word) => word !== "")
+    .map((word) => word.split(".")[0]);
+  return words.some(
+    (word, at) =>
+      isUnlicensed(word) || (word === "see" && ["license", "licence"].includes(words[at + 1]) && words[at + 2] === "in"),
+  );
+}
+
 /**
  * The terms of an SPDX expression, or null when the text does not parse as one.
  * AND: copyleft when one side is. OR: copyleft only when every side is.
  */
 function termsOfExpression(text: string): Terms | null {
-  const tokens = text.match(/[()]|[^\s()]+/g) ?? [];
+  const tokens = tokensOf(text);
   let at = 0;
   const operator = (name: string) => (tokens[at] === name || tokens[at] === name.toLowerCase()) && ++at > 0;
   const id = (): string | null => {
@@ -142,26 +159,26 @@ function termsOfExpression(text: string): Terms | null {
   return terms !== null && at === tokens.length ? terms : null;
 }
 
-function classify(raw: string): LicenseDetectionResult {
-  const spdxId = raw.trim();
+function classify(spdxId: string): LicenseDetectionResult {
+  const plain = spdxId.replace(/\p{Default_Ignorable_Code_Point}/gu, ""); // judged as a person sees it
   const tooLong = spdxId.length > MAX_LICENSE_DECLARATION_LENGTH;
-  if (tooLong || UNCLEAR_RE.test(spdxId.replace(/\p{Default_Ignorable_Code_Point}/gu, ""))) {
+  if (tooLong || holdsWholeValue(plain)) {
     // Never split to find a file. It passes with a warning; a copyleft license in it still asks for the acknowledgement.
     const why = tooLong
       ? `it is longer than ${MAX_LICENSE_DECLARATION_LENGTH} characters`
       : "it holds UNLICENSED or SEE LICENSE IN inside another text";
-    console.warn(`[license-detection] The declared license "${spdxId.slice(0, 80)}" is unclear: ${why}.`);
-    const copyleft = (spdxId.match(/[^\s()]+/g) ?? []).some((word) => termsOfId(word) === "copyleft");
-    return copyleft ? { tier: "copyleft", spdxId } : { tier: "declared", license: spdxId, unclear: true };
+    console.warn(`[license-detection] The declared license ${JSON.stringify(spdxId.slice(0, 80))} is unclear: ${why}.`);
+    const copyleft = tokensOf(plain).some((word) => termsOfId(word) === "copyleft");
+    return copyleft ? { tier: "copyleft", spdxId: spdxId.slice(0, MAX_LICENSE_DECLARATION_LENGTH) } : { tier: "declared", license: spdxId, unclear: true };
   }
-  const terms = EXPRESSION_RE.test(spdxId) ? termsOfExpression(spdxId) : termsOfId(spdxId);
+  const terms = EXPRESSION_RE.test(plain) ? termsOfExpression(plain) : termsOfId(plain);
   return terms === "permissive" || terms === "copyleft"
     ? { tier: terms, spdxId }
     : { tier: "declared", license: spdxId };
 }
 
-/** A license text or a package.json above this size is refused, not cut and not accepted unread. */
-const MAX_READ_BYTES = 1024 * 1024;
+/** A license text above this size is refused, not accepted unread. */
+const MAX_LICENSE_TEXT_BYTES = 1024 * 1024;
 
 function decodeText(bytes: Uint8Array): string {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
@@ -182,7 +199,7 @@ async function missingText(packageDir: string, license: string): Promise<License
   for (const file of files) {
     const info = await lstat(join(packageDir, file));
     if (!info.isFile()) continue; // a symlink is never shipped, so it is no license text
-    if (info.size > MAX_READ_BYTES) tooLarge = file;
+    if (info.size > MAX_LICENSE_TEXT_BYTES) tooLarge = file;
     else if (hasVisibleText(decodeText(await readFile(join(packageDir, file))))) return null;
   }
   if (tooLarge !== undefined) return { tier: "reject", reason: "text-too-large", license, file: tooLarge };
@@ -191,24 +208,34 @@ async function missingText(packageDir: string, license: string): Promise<License
 
 /** The license as declared; a declaration that points at a text needs that text in the package. */
 async function classifyDeclared(packageDir: string, license: string): Promise<LicenseDetectionResult> {
-  if (licenseFileNamedBy(license) === undefined && !/^UNLICEN[SC]ED$/i.test(license)) return classify(license);
+  if (licenseFileNamedBy(license) === undefined && !isUnlicensed(license)) return classify(license);
   return (await missingText(packageDir, license)) ?? { tier: "declared", license };
 }
 
 async function tryReadFile(filePath: string): Promise<string | null> {
   try {
-    if (!(await lstat(filePath)).isFile()) return null;
     // Read the file; truncate to first 10KB to guard against large LICENSE files.
     const content = await readFile(filePath, "utf8");
-    return content.length > 10 * 1024 ? content.slice(0, 10 * 1024) : content;
+    if (content.length <= 10 * 1024) return content;
+    const head = content.slice(0, 10 * 1024);
+    return head.slice(0, head.lastIndexOf("\n") + 1); // never half a line: "MIT AND GPL-3.0" must not read as "MIT"
   } catch {
     return null;
   }
 }
 
-function extractSpdxFromContent(content: string): string | null {
-  const match = SPDX_HEADER_RE.exec(content);
-  return match && hasVisibleText(match[1]) ? match[1].trim() : null;
+/**
+ * The license the header line of a license file names, or null when it has
+ * none. Every identifier in it must be a known one: a header never declares a
+ * custom license, UNLICENSED or SEE LICENSE IN.
+ */
+function licenseOfHeader(content: string): LicenseDetectionResult | null {
+  const line = content.split(/[\r\n]/).find((candidate) => candidate.startsWith(SPDX_HEADER));
+  if (line === undefined) return null;
+  const spdxId = line.slice(SPDX_HEADER.length).trim();
+  const known = tokensOf(spdxId).every((token) => ["(", ")", "and", "or"].includes(token.toLowerCase()) || termsOfId(token) !== "other");
+  const terms = known && spdxId.length <= MAX_LICENSE_DECLARATION_LENGTH ? termsOfExpression(spdxId) : null;
+  return terms === "permissive" || terms === "copyleft" ? { tier: terms, spdxId } : { tier: "reject", reason: "missing" };
 }
 
 // ---------------------------------------------------------------------------
@@ -220,7 +247,7 @@ function extractSpdxFromContent(content: string): string | null {
  *
  * Sources checked in order (first hit wins):
  *   1. package.json#license
- *   2. LICENSE / LICENSE.md / LICENSE.txt / COPYING with SPDX-License-Identifier header
+ *   2. LICENSE / LICENSE.md / COPYING with SPDX-License-Identifier header
  *   3. .spdx manifest with SPDX-License-Identifier header
  *
  * Returns LicenseDetectionResult discriminated by tier:
@@ -235,7 +262,7 @@ export async function detectSpdxLicense(packageDir: string): Promise<LicenseDete
   // ---------------------------------------------------------------------------
   const packageJsonPath = join(packageDir, "package.json");
   const packageJsonSize = await stat(packageJsonPath).then((info) => info.size, () => 0);
-  if (packageJsonSize > MAX_READ_BYTES) return { tier: "reject", reason: "manifest-too-large" };
+  if (packageJsonSize > MAX_PACKAGE_JSON_BYTES) return { tier: "reject", reason: "manifest-too-large" };
   const packageJsonContent = await readFile(packageJsonPath, "utf8").catch(() => null);
   if (packageJsonContent) {
     try {
@@ -248,13 +275,13 @@ export async function detectSpdxLicense(packageDir: string): Promise<LicenseDete
   }
 
   // ---------------------------------------------------------------------------
-  // Source 2: LICENSE / LICENSE.md / LICENSE.txt / COPYING with SPDX header
+  // Source 2: LICENSE / LICENSE.md / COPYING with SPDX header
   // ---------------------------------------------------------------------------
-  for (const fileName of ["LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"]) {
+  for (const fileName of ["LICENSE", "LICENSE.md", "COPYING"]) {
     const content = await tryReadFile(join(/* turbopackIgnore: true */ packageDir, fileName));
     if (content) {
-      const result = extractSpdxFromContent(content);
-      if (result) return await classifyDeclared(packageDir, result);
+      const result = licenseOfHeader(content);
+      if (result) return result;
       // File present but no SPDX header — continue to next candidate.
     }
   }
@@ -264,8 +291,8 @@ export async function detectSpdxLicense(packageDir: string): Promise<LicenseDete
   // ---------------------------------------------------------------------------
   const spdxContent = await tryReadFile(join(packageDir, ".spdx"));
   if (spdxContent) {
-    const result = extractSpdxFromContent(spdxContent);
-    if (result) return await classifyDeclared(packageDir, result);
+    const result = licenseOfHeader(spdxContent);
+    if (result) return result;
   }
 
   // No source found.
@@ -293,7 +320,7 @@ function licenseRejectionMessage(rejection: LicenseRejection): string {
     return 'The package names no license. Add a "license" field to package.json. Every type of license is accepted: an SPDX identifier such as "MIT", the name of another license, "SEE LICENSE IN <file>" for a text of your own, or "UNLICENSED" with a LICENSE file.';
   }
   if (rejection.reason === "manifest-too-large") {
-    return "The package.json is larger than 1 MiB, so its license is not read. Make the file smaller.";
+    return PACKAGE_JSON_TOO_LARGE;
   }
   if (rejection.reason === "text-too-large") {
     return `The license file "${rejection.file}" is larger than 1 MiB. Put the license text in a smaller file.`;

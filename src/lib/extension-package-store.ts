@@ -340,13 +340,14 @@ export async function materializePackageToStore(
     await assertNoUnsafeEntries(extractDir);
 
     // 4. validate it is a Cinatra extension + the bundled-deps gate.
-    const pkgJsonRaw = await readFile(path.join(extractDir, "package.json"), "utf8").catch(() => null);
-    if (!pkgJsonRaw) {
+    const pkgJsonRaw = await readFile(path.join(extractDir, "package.json")).catch(() => null);
+    (await import("@cinatra-ai/extension-types")).assertPackageJsonSize(pkgJsonRaw);
+    if (!pkgJsonRaw?.length) {
       throw new Error(`[package-store] tarball for ${input.packageName} has no package.json`);
     }
     let pkgJson: Record<string, unknown>;
     try {
-      pkgJson = JSON.parse(pkgJsonRaw) as Record<string, unknown>;
+      pkgJson = JSON.parse(pkgJsonRaw.toString("utf8")) as Record<string, unknown>;
     } catch {
       throw new Error(`[package-store] ${input.packageName}: package.json is not valid JSON`);
     }

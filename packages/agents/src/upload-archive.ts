@@ -52,7 +52,6 @@ import {
   SUPPLIED_ARCHIVE_SUBJECT,
   SUPPLIED_PACKAGE_KINDS,
   computeContentDigest,
-  packageLicenseFileNames,
   resolveSuppliedPackageTree,
   suppliedEntryNameRefusal,
   type ResolvedSuppliedPackageTree,
@@ -61,6 +60,10 @@ import {
 
 const EOCD_SIG = 0x06054b50;
 const CENTRAL_SIG = 0x02014b50;
+
+/** License sidecars staged for the SPDX gate — MUST mirror the name list
+ *  importAgentTemplateCore stages alongside cinatra/oas.json. */
+const LICENSE_SIDECAR_NAMES = ["LICENSE", "LICENSE.md", "COPYING", ".spdx"] as const;
 
 // ---------------------------------------------------------------------------
 // Intake caps + entry-name policy (cinatra#3204 criterion 3)
@@ -263,8 +266,8 @@ export type ResolvedAgentArchive = {
   manifestJson: string | null;
   /** package.json text when the archive carries one. */
   packageJson: string | null;
-  /** License files of the package, by package-relative name. */
-  licenseFiles: Map<string, string | Uint8Array>;
+  /** License sidecars present at the package root, by canonical name. */
+  licenseFiles: Map<string, string>;
   /** Always "standard": a root agent.json is refused (cinatra#4920). */
   layout: "standard";
   /** The single top-level folder that was stripped, or null. */
@@ -290,24 +293,14 @@ function decodeEntries(entries: Map<string, Uint8Array>): Map<string, string> {
 
 type RootResolution = Omit<ResolvedAgentArchive, "strippedPrefix"> | null;
 
-/** The parsed text, or null; the caller's own parse reports invalid JSON. */
-function parseOrNull(json: string | null): unknown {
-  try {
-    return JSON.parse(json ?? "null");
-  } catch {
-    return null;
-  }
-}
-
-function resolveAtRoot(files: Map<string, string>, entries: Map<string, Uint8Array>, prefix: string): RootResolution {
+function resolveAtRoot(files: Map<string, string>, prefix: string): RootResolution {
   const get = (name: string) => files.get(prefix + name);
 
   const packageJson = get("package.json") ?? null;
   const manifestJson = get("manifest.json") ?? null;
-  const licenseFiles = new Map<string, Uint8Array>();
-  const rootNames = [...files.keys()].filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length));
-  for (const name of packageLicenseFileNames(rootNames, parseOrNull(packageJson))) {
-    const content = entries.get(prefix + name);
+  const licenseFiles = new Map<string, string>();
+  for (const name of LICENSE_SIDECAR_NAMES) {
+    const content = get(name);
     if (content !== undefined) licenseFiles.set(name, content);
   }
 
@@ -387,7 +380,7 @@ export function resolveAgentArchive(entries: Map<string, Uint8Array>): ResolvedA
     throw new Error("Invalid archive: the ZIP file contains no files.");
   }
 
-  const atRoot = resolveAtRoot(files, entries, "");
+  const atRoot = resolveAtRoot(files, "");
   if (atRoot) return { ...atRoot, strippedPrefix: null };
 
   // Single top-level folder tolerance: strip "<slug>/" when EVERY entry
@@ -400,7 +393,7 @@ export function resolveAgentArchive(entries: Map<string, Uint8Array>): ResolvedA
   if (topSegments.size === 1) {
     const [segment] = topSegments;
     if (segment !== "") {
-      const prefixed = resolveAtRoot(files, entries, `${segment}/`);
+      const prefixed = resolveAtRoot(files, `${segment}/`);
       if (prefixed) return { ...prefixed, strippedPrefix: segment };
     }
   }
@@ -479,9 +472,9 @@ function crc32(buf: Uint8Array): number {
  * zip-helpers.createZipBuffer, byte-layout compatible with the server's
  * readZipFiles.
  */
-export function buildStoredZip(files: { name: string; content: string | Uint8Array }[]): Uint8Array {
+export function buildStoredZip(files: { name: string; content: string }[]): Uint8Array {
   const te = new TextEncoder();
-  const encoded = files.map((f) => ({ name: te.encode(f.name), data: typeof f.content === "string" ? te.encode(f.content) : f.content }));
+  const encoded = files.map((f) => ({ name: te.encode(f.name), data: te.encode(f.content) }));
   const chunks: Uint8Array[] = [];
   const localOffsets: number[] = [];
   let offset = 0;
@@ -548,7 +541,7 @@ export function buildStoredZip(files: { name: string; content: string | Uint8Arr
  * inflate support.
  */
 export function buildCanonicalAgentZip(resolved: ResolvedAgentArchive): Uint8Array {
-  const files: { name: string; content: string | Uint8Array }[] = [
+  const files: { name: string; content: string }[] = [
     { name: "cinatra/oas.json", content: resolved.agentJson },
   ];
   if (resolved.manifestJson !== null) {

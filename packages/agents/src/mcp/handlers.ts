@@ -4676,8 +4676,9 @@ async function validateArtifactPackageOnDisk(
   let pkgCinatra: Record<string, unknown> = {};
   let pkgName: unknown;
   try {
-    const pkgRaw = await readFile(join(packageRoot, "package.json"), "utf8");
-    const pkg = JSON.parse(pkgRaw) as Record<string, unknown>;
+    const pkgRaw = await readFile(join(packageRoot, "package.json"));
+    (await import("@cinatra-ai/extension-types")).assertPackageJsonSize(pkgRaw);
+    const pkg = JSON.parse(pkgRaw.toString("utf8")) as Record<string, unknown>;
     pkgName = pkg.name;
     if (pkg.cinatra && typeof pkg.cinatra === "object" && !Array.isArray(pkg.cinatra)) {
       pkgCinatra = pkg.cinatra as Record<string, unknown>;
@@ -4992,8 +4993,9 @@ async function validateSkillPackageOnDisk(
 ): Promise<{ valid: boolean; errors: string[] }> {
   let pkgCinatra: { kind?: unknown; capabilities?: unknown } = {};
   try {
-    const pkgRaw = await readFile(join(packageRoot, "package.json"), "utf8");
-    const pkg = JSON.parse(pkgRaw) as Record<string, unknown>;
+    const pkgRaw = await readFile(join(packageRoot, "package.json"));
+    (await import("@cinatra-ai/extension-types")).assertPackageJsonSize(pkgRaw);
+    const pkg = JSON.parse(pkgRaw.toString("utf8")) as Record<string, unknown>;
     if (pkg.cinatra && typeof pkg.cinatra === "object" && !Array.isArray(pkg.cinatra)) {
       pkgCinatra = pkg.cinatra as typeof pkgCinatra;
     }

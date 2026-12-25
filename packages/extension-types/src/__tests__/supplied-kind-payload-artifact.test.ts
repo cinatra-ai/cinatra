@@ -97,4 +97,12 @@ describe("the artifact branch takes the inline cinatra.artifact declaration (cin
       ).rejects.toThrow(/does not contain the entrypoint "" that package\.json names/);
     }
   });
+
+  it("refuses a package.json above 1 MiB, also below the package's own folder (cinatra#6986)", async () => {
+    const large = JSON.stringify({ ...JSON.parse(manifest({ artifact: INLINE_BLOCK })), notes: "n".repeat(1024 * 1024) });
+    for (const path of ["package.json", "thing-artifact/package.json"]) {
+      const outcome = await resolveSuppliedPackageTree(tree({ [path]: large })).then(() => "accepted", (e: Error) => e.message);
+      expect(outcome).toMatch(/package\.json is larger than 1 MiB/);
+    }
+  });
 });

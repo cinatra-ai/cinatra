@@ -130,6 +130,15 @@ describe("materializePackageToStore — step 4.7 plan execution", () => {
     ).toBe(false);
   });
 
+  it("refuses a package.json above 1 MiB before it is parsed (cinatra#6986)", async () => {
+    const ext = await makeTarball({ name: EXT, version: VER, cinatra: { kind: "connector" }, notes: "n".repeat(1024 * 1024) });
+    const outcome = await materializePackageToStore(
+      { packageName: EXT, version: VER, expectedIntegrity: sriForBytes(ext), storeRoot: await tempDir("store-") },
+      { fetchTarball: async () => ({ bytes: ext, integrity: sriForBytes(ext) }) },
+    ).then(() => "accepted", (e: Error) => e.message);
+    expect(outcome).toMatch(/package\.json is larger than 1 MiB/);
+  });
+
   it("DETERMINISM: the same (tarball, plan) materialized into two distinct store roots yields the IDENTICAL content hash", async () => {
     const leftPad = await leftPadBytes();
     const ext = await makeClosureExtension();

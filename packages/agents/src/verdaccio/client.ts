@@ -47,7 +47,7 @@ import {
   agentLifecycleDeclarationSchema,
   type AgentLifecycleDeclaration,
 } from "./package-contract";
-import { licenseFileNamedBy, licenseTextFileNames, readDeclaredLicense } from "@cinatra-ai/extension-types";
+import { isUnlicensed, licenseFileNamedBy, licenseTextFileNames, readDeclaredLicense } from "@cinatra-ai/extension-types";
 // The AUTHORITATIVE `cinatra.consumes` parser is imported DYNAMICALLY inside
 // carryManifestConsumes (route-graph ratchet: keeps the sdk consumes module
 // off every locked route's static graph); only the erased type rides here.
@@ -447,7 +447,7 @@ function assertLicenseTextShips(license: string | undefined, relPaths: readonly 
   const file = licenseFileNamedBy(license ?? "");
   const ships =
     file === undefined
-      ? !/^UNLICEN[SC]ED$/i.test(license ?? "") || licenseTextFileNames(relPaths).length > 0
+      ? !isUnlicensed(license ?? "") || licenseTextFileNames(relPaths).length > 0
       : file !== null && relPaths.includes(file);
   if (!ships) {
     throw new Error(`${packageName}: the license text of "${license}" does not ship in the tarball; put it in a regular file at the package root.`);

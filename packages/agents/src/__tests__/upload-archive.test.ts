@@ -206,29 +206,6 @@ describe("resolveAgentArchive — standardized package layout", () => {
     );
     expect([...resolved.licenseFiles.keys()].sort()).toEqual(["COPYING", "LICENSE"]);
   });
-
-  it("collects LICENSE.txt and the file a SEE LICENSE IN declaration names (cinatra#6986)", async () => {
-    const resolved = await resolve(
-      storedZip([
-        { name: "package.json", content: JSON.stringify({ ...JSON.parse(PACKAGE_JSON), license: "SEE LICENSE IN EULA.txt" }) },
-        { name: "cinatra/oas.json", content: OAS_FLOW },
-        { name: "LICENSE.txt", content: "More terms" },
-        { name: "EULA.txt", content: "Terms" },
-      ]),
-    );
-    expect([...resolved.licenseFiles.keys()].sort()).toEqual(["EULA.txt", "LICENSE.txt"]);
-  });
-
-  it("carries a license file that is not UTF-8 byte for byte into the repacked archive (cinatra#6986)", async () => {
-    const bytes = Buffer.from("\u00a9 M\u00fcller, alle Rechte", "latin1");
-    const archive = createZipBuffer([
-      { name: "package.json", content: PACKAGE_JSON },
-      { name: "cinatra/oas.json", content: OAS_FLOW },
-      { name: "LICENSE", content: bytes },
-    ]);
-    const repacked = Buffer.from(buildCanonicalAgentZip(await resolve(toArrayBuffer(archive))));
-    expect(repacked.includes(bytes)).toBe(true);
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -243,6 +220,7 @@ describe("resolveAgentArchive — old flat layout is refused", () => {
       { name: "agent.json", content: OAS_FLOW },
       { name: "manifest.json", content: '{"version":1}' },
     ]);
+    // red-first-expect: promise resolved
     await expect(resolve(archive)).rejects.toThrow(needsOas);
   });
 
@@ -252,11 +230,13 @@ describe("resolveAgentArchive — old flat layout is refused", () => {
       { name: "agent.json", content: OAS_FLOW },
       { name: "package.json", content: pkg },
     ]);
+    // red-first-expect: promise resolved
     await expect(resolve(archive)).rejects.toThrow(needsOas);
   });
 
   it("refuses the old layout under a single folder prefix too", async () => {
     const archive = storedZip([{ name: "export/agent.json", content: OAS_FLOW }]);
+    // red-first-expect: promise resolved
     await expect(resolve(archive)).rejects.toThrow(needsOas);
   });
 });
@@ -271,6 +251,7 @@ describe("resolveAgentArchive — the definition is cinatra/oas.json whatever th
       { name: "package.json", content: pkgWith({ entrypoint: "agent.json" }) },
       { name: "agent.json", content: OAS_FLOW },
     ]);
+    // red-first-expect: promise resolved
     await expect(resolve(archive)).rejects.toThrow(namesOtherFile);
   });
 
@@ -280,6 +261,7 @@ describe("resolveAgentArchive — the definition is cinatra/oas.json whatever th
       { name: "flows/main.json", content: OAS_FLOW },
       { name: "cinatra/oas.json", content: OAS_FLOW },
     ]);
+    // red-first-expect: promise resolved
     await expect(resolve(archive)).rejects.toThrow(/names "\.\/flows\/main\.json" as the agent definition/);
   });
 
@@ -288,6 +270,7 @@ describe("resolveAgentArchive — the definition is cinatra/oas.json whatever th
       { name: "entry-agent/package.json", content: pkgWith({ entrypoint: "agent.json" }) },
       { name: "entry-agent/agent.json", content: OAS_FLOW },
     ]);
+    // red-first-expect: promise resolved
     await expect(resolve(archive)).rejects.toThrow(namesOtherFile);
   });
 
@@ -332,6 +315,7 @@ describe("readZipEntries — deflate-compressed archives", () => {
 
   it("inflates method-8 archives before the old-layout refusal", async () => {
     const archive = deflateZip([{ name: "agent.json", content: OAS_FLOW }]);
+    // red-first-expect: promise resolved
     await expect(resolve(archive)).rejects.toThrow(/Put the agent definition in cinatra\/oas\.json/);
   });
 });

@@ -16,7 +16,7 @@ import {
 } from "@/lib/lifecycle/lifecycle-policy";
 import { isReservedWorkspaceSlug } from "./reserved-workspace-slugs";
 import { readZipBytes, readZipFiles, createZipBuffer } from "./zip-helpers";
-import { readDeclaredLicense } from "@cinatra-ai/extension-types";
+import { assertPackageJsonSize, readDeclaredLicense } from "@cinatra-ai/extension-types";
 import { listPackageLicenseFiles } from "./package-license-files";
 import { importAgentTemplateCore } from "./import-agent-core";
 import { assertStoredRegenerateHonoured, packageNameFromAgentLayout } from "./retained-regenerate";
@@ -278,6 +278,8 @@ export async function ensureAgentPackage(opts: {
   // packageName / packageVersion live in package.json, not cinatra/oas.json;
   // the OAS compiler reads them from the sibling package.json. If the input ZIP
   // doesn't already carry a package.json, synthesize one from opts.
+  const bytes = readZipBytes(zipBuf);
+  assertPackageJsonSize(bytes.get("package.json")); // before it is written anew below
   const files = readZipFiles(zipBuf);
   const agentRaw = files.get("cinatra/oas.json");
   if (!agentRaw) {
@@ -295,7 +297,6 @@ export async function ensureAgentPackage(opts: {
 
   // Rebuild ZIP — keep every non-oas.json / non-package.json file verbatim;
   // inject the synthetic package.json and the (possibly renamed) cinatra/oas.json.
-  const bytes = readZipBytes(zipBuf);
   const allFiles: { name: string; content: string | Uint8Array }[] = [];
   let packageJsonInjected = false;
   // Did the ZIP carry a REAL, parseable author manifest — or is the
@@ -407,7 +408,9 @@ function siblingManifestPath(oasSourcePath: string): string {
 async function readSiblingPackageJsonIdentity(oasSourcePath: string): Promise<SiblingRead> {
   let raw: string;
   try {
-    raw = await readFile(siblingManifestPath(oasSourcePath), "utf8");
+    const bytes = await readFile(siblingManifestPath(oasSourcePath));
+    assertPackageJsonSize(bytes); // the file itself, before the import ZIP gets a smaller one
+    raw = bytes.toString("utf8");
   } catch (err) {
     // ENOENT — this layout's manifest genuinely does not exist. Identity falls
     // back to the OAS and the synthesized ZIP honestly declares nothing.

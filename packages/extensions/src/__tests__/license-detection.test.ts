@@ -217,11 +217,50 @@ describe("detectSpdxLicense - any other declared license", () => {
     expect(warn).not.toHaveBeenCalled();
     expect(await detectSpdxLicense(createPackageDir(of(1001)))).toEqual({ tier: "declared", license: of(1001), unclear: true });
     expect(await detectSpdxLicense(createPackageDir(`SEE LICENSE IN ${of(1001)}`))).toMatchObject({ tier: "declared", unclear: true });
+    expect(await detectSpdxLicense(createPackageDir(`MIT${" ".repeat(998)}`))).toMatchObject({ tier: "declared", unclear: true });
     const mit = Array(200).fill("MIT").join(" OR ");
     expect(await detectSpdxLicense(createPackageDir(mit))).toMatchObject({ tier: "declared", unclear: true });
     const gpl = Array(80).fill("GPL-3.0-only").join(" OR ");
-    expect(await detectSpdxLicense(createPackageDir(gpl))).toEqual({ tier: "copyleft", spdxId: gpl });
+    expect(await detectSpdxLicense(createPackageDir(gpl))).toEqual({ tier: "copyleft", spdxId: gpl.slice(0, 1000) });
     warn.mockRestore();
+  });
+
+  it("judges a long declaration of blanks in linear time", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const blanks = " \t\u00a0".repeat(300_000);
+    for (const license of [`a${blanks}b`, `SEE${blanks}LICENSE`, `SEE LICENSE IN ${blanks}x`]) {
+      const started = performance.now();
+      const dir = createPackageDir(undefined, { "package.json": JSON.stringify({ license: license.slice(0, 500_000) }) });
+      expect(await detectSpdxLicense(dir)).toMatchObject({ tier: "declared", unclear: true });
+      expect(performance.now() - started).toBeLessThan(2_000);
+    }
+    warn.mockRestore();
+  });
+
+  it("asks for the acknowledgement when invisible characters stand in a copyleft identifier", async () => {
+    expect(await detectSpdxLicense(createPackageDir("GPL-\u200b3.0\u2060"))).toMatchObject({ tier: "copyleft" });
+  });
+
+  it("takes only known identifiers from the header line of a license file", async () => {
+    const header = (value: string, files: Record<string, string> = {}) =>
+      detectSpdxLicense(createPackageDir(undefined, { LICENSE: `SPDX-License-Identifier:${value}`, ...files }));
+    expect(await header(" MIT OR GPL-3.0-only\nText")).toEqual({ tier: "permissive", spdxId: "MIT OR GPL-3.0-only" });
+    expect(await header(" MIT AND GPL-3.0")).toEqual({ tier: "copyleft", spdxId: "MIT AND GPL-3.0" });
+    for (const value of [
+      "\nCopyright 2026 Acme",
+      " \r\nMIT",
+      " Acme Commercial License",
+      " BUSL-1.1",
+      " GPL-3.0 AND Acme",
+      " MIT OR",
+      " UNLICENSED",
+      " SEE LICENSE IN EULA.txt",
+    ]) {
+      // The first header line decides, as before: a later file does not overrule it.
+      expect(await header(value, { "EULA.txt": "Terms.", COPYING: "SPDX-License-Identifier: MIT" }), value).toEqual({ tier: "reject", reason: "missing" });
+    }
+    const cut = `${"x".repeat(10 * 1024 - 28)}\nSPDX-License-Identifier: MIT AND GPL-3.0`;
+    expect(await detectSpdxLicense(createPackageDir(undefined, { LICENSE: cut }))).toEqual({ tier: "reject", reason: "missing" });
   });
 
   it("reads package.json whole, and refuses one above 1 MiB", async () => {

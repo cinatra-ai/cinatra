@@ -34,6 +34,7 @@ import {
   readManifestLifecycle,
   serializeLifecycleConfig,
 } from "@/lib/lifecycle/lifecycle-policy";
+import { assertPackageJsonSize } from "@cinatra-ai/extension-types";
 import { readZipBytes, readZipFiles } from "./zip-helpers";
 import { compileOasAgentJson } from "./oas-compiler";
 import { assertStoredRegenerateHonoured } from "./retained-regenerate";
@@ -171,6 +172,8 @@ export async function importAgentTemplateCore(
   const effectiveOrgId =
     options?.orgId ?? agentTemplateIdentityClaimOrgToRecord(claim, options?.orgId);
   const zipBuf = Buffer.from(zipBase64, "base64");
+  const members = readZipBytes(zipBuf);
+  assertPackageJsonSize(members.get("package.json"));
   const files = readZipFiles(zipBuf);
 
   // cinatra#4920: `cinatra/oas.json` is the one definition file of an agent. A
@@ -281,7 +284,7 @@ export async function importAgentTemplateCore(
   // directory are refused rather than written. A root `agent.json` is not
   // staged: it is not part of the package any more (cinatra#4920).
   const stagedAgentRoot = join(tmpRoot, "agents", slug);
-  for (const [entryName, entryContent] of readZipBytes(zipBuf)) {
+  for (const [entryName, entryContent] of members) {
     if (
       entryName === "agent.json" ||
       entryName === OAS_ARCHIVE_ENTRY ||
