@@ -2586,6 +2586,13 @@ The rules the helper holds for every gate:
   elsewhere; the change's run cannot see that, the base's run after the merge
   does. Required checks do not require a branch up to date with the base, so
   this limit holds for every check.
+- **One base read, three answers**: `workspace-dep-cycles` (array `cycles`)
+  and `artifact-ui-boundary-gate` (array `entries`) compare with the merge base
+  by the same rule (`floorComparisonBase`) and read the base copy with
+  `readBaseFloor`. It answers absent (git lists the commit's tree and the file
+  is not in it: no constraint), the floor's value, or a problem that fails the
+  gate: unreadable, over 64 MiB (`BASE_FLOOR_MAX_BYTES`, also the limit of the
+  byte comparison), zero bytes, not JSON, or JSON of another shape.
 - **A route-graph ceiling rises with its record** (cinatra#3848): a raise
   passes in the pull request that carries an `absorbs` record matching it
   exactly (`from` the base's ceiling, `to` the committed one), and the gate
