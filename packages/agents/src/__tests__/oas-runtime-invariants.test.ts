@@ -14,8 +14,7 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFile, readdir } from "node:fs/promises";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,7 +43,6 @@ vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => "re
 const HERE = dirname(fileURLToPath(import.meta.url));
 // packages/agents/src/__tests__/ → cinatra repo root
 const REPO_ROOT = join(HERE, "..", "..", "..", "..");
-const AGENTS_DIR = join(REPO_ROOT, "extensions", "cinatra-ai");
 
 /**
  * Agents known to violate runtime invariants. Each entry documents the
@@ -60,18 +58,12 @@ const AGENTS_DIR = join(REPO_ROOT, "extensions", "cinatra-ai");
 // same allowlist is honored by the parity test and blog-*-validates tests too
 // (single source of truth for the documented runtime-backed-agent exception).
 
-async function loadAuthoredOas(): Promise<Array<{ slug: string; oas: Record<string, unknown> }>> {
-  if (!existsSync(AGENTS_DIR)) return [];
-  const slugs = await readdir(AGENTS_DIR, { withFileTypes: true });
-  const out: Array<{ slug: string; oas: Record<string, unknown> }> = [];
-  for (const dirent of slugs) {
-    if (!dirent.isDirectory()) continue;
-    const oasPath = join(AGENTS_DIR, dirent.name, "cinatra", "oas.json");
-    if (!existsSync(oasPath)) continue;
-    const raw = await readFile(oasPath, "utf8");
-    const oas = JSON.parse(raw) as Record<string, unknown>;
-    out.push({ slug: dirent.name, oas });
-  }
+/** Every pinned agent's flow, read at its pinned commit by the shared reader. */
+function loadAuthoredOas(): Array<{ packageName: string; oas: Record<string, unknown> }> {
+  const out: Array<{ packageName: string; oas: Record<string, unknown> }> = [];
+  forEachPinnedAgentFlow(REPO_ROOT, (packageName: string, oas: Record<string, unknown>) => {
+    out.push({ packageName, oas });
+  });
   return out;
 }
 
@@ -85,30 +77,30 @@ describe("pyagentspec runtime invariants", () => {
   // POSITIVE — every shipped OAS must pass.
   // -------------------------------------------------------------------------
   describe("authored OAS files in extensions/cinatra-ai/**/cinatra/oas.json", () => {
-    it("produces zero blocker findings for every authored agent", async () => {
-      const authored = await loadAuthoredOas();
+    it("produces zero blocker findings for every authored agent", () => {
+      const authored = loadAuthoredOas();
       expect(authored.length).toBeGreaterThan(0); // sanity: discovery worked
 
       const breakdown: Array<{
-        slug: string;
+        packageName: string;
         blockers: ReviewFinding[];
       }> = [];
 
       const unexpectedClean: string[] = [];
       const codeDrift: Array<{
-        slug: string;
+        packageName: string;
         expected: string[];
         actual: string[];
       }> = [];
       const countDrift: Array<{
-        slug: string;
+        packageName: string;
         expectedCount: number;
         actualCount: number;
       }> = [];
-      for (const { slug, oas } of authored) {
+      for (const { packageName, oas } of authored) {
         const findings = scanOasForRuntimeInvariantFindings(oas);
         const blockers = findings.filter((f) => f.severity === "blocker");
-        const allowlistEntry = KNOWN_BROKEN_AGENTS[slug];
+        const allowlistEntry = KNOWN_BROKEN_AGENTS[packageName];
         if (blockers.length > 0) {
           if (allowlistEntry) {
             // Tighten: the actual codes must exactly match the allowlist's
@@ -121,7 +113,7 @@ describe("pyagentspec runtime invariants", () => {
               actualCodes.length !== expected.length ||
               actualCodes.some((c, i) => c !== expected[i])
             ) {
-              codeDrift.push({ slug, expected, actual: actualCodes });
+              codeDrift.push({ packageName, expected, actual: actualCodes });
             }
             // Also track count. Set-equality on unique codes hides
             // "3 of 4 blockers disappeared" — useful for catching partial
@@ -129,16 +121,16 @@ describe("pyagentspec runtime invariants", () => {
             // (e.g. 4 A2AAgents = 4 OAS-RUNTIME-008 blockers).
             if (blockers.length !== allowlistEntry.expectedBlockerCount) {
               countDrift.push({
-                slug,
+                packageName,
                 expectedCount: allowlistEntry.expectedBlockerCount,
                 actualCount: blockers.length,
               });
             }
             continue; // intentional, tracked.
           }
-          breakdown.push({ slug, blockers });
+          breakdown.push({ packageName, blockers });
         } else if (allowlistEntry) {
-          unexpectedClean.push(slug);
+          unexpectedClean.push(packageName);
         }
       }
 
@@ -146,7 +138,7 @@ describe("pyagentspec runtime invariants", () => {
         const detail = breakdown
           .map(
             (b) =>
-              `${b.slug}:\n${formatFindings(b.blockers)}`,
+              `${b.packageName}:\n${formatFindings(b.blockers)}`,
           )
           .join("\n\n");
         throw new Error(
@@ -175,7 +167,7 @@ describe("pyagentspec runtime invariants", () => {
         const detail = codeDrift
           .map(
             (d) =>
-              `${d.slug}: expected codes [${d.expected.join(", ")}], ` +
+              `${d.packageName}: expected codes [${d.expected.join(", ")}], ` +
               `actual codes [${d.actual.join(", ")}].`,
           )
           .join("\n");
@@ -193,7 +185,7 @@ describe("pyagentspec runtime invariants", () => {
         const detail = countDrift
           .map(
             (d) =>
-              `${d.slug}: expectedBlockerCount=${d.expectedCount}, actualBlockerCount=${d.actualCount}.`,
+              `${d.packageName}: expectedBlockerCount=${d.expectedCount}, actualBlockerCount=${d.actualCount}.`,
           )
           .join("\n");
         throw new Error(

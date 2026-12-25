@@ -4,6 +4,9 @@
   "component_type": "Flow",
   "id": "context-ideaContext-subflow",
   "name": "Context Agent (ideaContext)",
+  "metadata": {
+   "madeUpFlow": true
+  },
   "inputs": [
    {
     "title": "parentRunId",

@@ -1,8 +1,7 @@
 """cinatra#4264 slice B1b: the runtime runs one step and its filing node.
 
-T9 derivation (pure): the blog pipeline document of blog-pipeline-agent
-b529ea6 (its three subflows reduced to their inputs and outputs) plus the note
-edges slice C adds (``start.note -> draft_flow.note``, ``start.prompt ->
+T9 derivation (pure): a made-up pipeline (a draft is written and filed, then a
+picture of it; ``start.note -> draft_flow.note``, ``start.prompt ->
 image_flow.prompt``) derives the segments ``(image_flow, file_image,
 prompt)`` and ``(draft_flow, write_draft, note)``; a step that is its own
 filing node derives; node ids and ports with ``:`` derive; every refusal of
@@ -41,7 +40,7 @@ import pytest
 import regenerate_segment as rs
 
 HERE = Path(__file__).resolve().parent
-PIPELINE = json.loads((HERE / "fixtures" / "regenerate-segment-blog-pipeline.json").read_text(encoding="utf-8"))
+PIPELINE = json.loads((HERE / "fixtures" / "regenerate-segment-made-up-pipeline.json").read_text(encoding="utf-8"))
 RECEIPTS = json.loads((HERE / "fixtures" / "regenerate-segment-receipt-vectors.json").read_text(encoding="utf-8"))
 LOADER_SOURCE = (HERE.parent / "agent_loader.py").read_text(encoding="utf-8")
 FLOW = "f" * 64
@@ -119,14 +118,14 @@ def test_the_picture_segment_of_the_pipeline():
         rs.SEGMENT_END_ID,
         "image_flow",
         "file_image",
-        "blog-image-generator-agent-subflow",
+        "picture-maker-subflow",
     }
     # The start outputs are reserved names only.
     titles = [i["title"] for i in _refs(doc)[rs.SEGMENT_START_ID]["inputs"]]
     assert all(t == "cinatra_run_id" or t.startswith("cinatra_seg_") for t in titles)
     assert [i["title"] for i in doc["inputs"]] == titles
     # The derivation never changes the mounted document.
-    assert PIPELINE == json.loads((HERE / "fixtures" / "regenerate-segment-blog-pipeline.json").read_text("utf-8"))
+    assert PIPELINE == json.loads((HERE / "fixtures" / "regenerate-segment-made-up-pipeline.json").read_text("utf-8"))
 
 
 def test_the_draft_segment_of_the_pipeline():

@@ -4,21 +4,6 @@
     "docker/wayflow/tests/fixtures/hand_authored_context_subflow.json": {
       "@cinatra-ai/context-selection-agent": 1
     },
-    "docker/wayflow/tests/fixtures/pinned_blog_draft_writer_context_subflow.json": {
-      "@cinatra-ai/context-selection-agent": 1
-    },
-    "docker/wayflow/tests/fixtures/regenerate-segment-blog-pipeline.json": {
-      "@cinatra-ai/blog-draft-writer-agent": 5,
-      "@cinatra-ai/blog-idea-artifact": 3,
-      "@cinatra-ai/blog-image-generator-agent": 5,
-      "@cinatra-ai/blog-linkedin-writer-agent": 2,
-      "@cinatra-ai/blog-pipeline-agent": 12,
-      "@cinatra-ai/blog-post-artifact": 4,
-      "@cinatra-ai/brand-voice-artifact": 1,
-      "@cinatra-ai/context-selection-agent": 1,
-      "@cinatra-ai/image-artifact": 4,
-      "@cinatra-ai/linkedin-artifacts": 2
-    },
     "packages/a2a/src/__tests__/agent-card-route.test.ts": {
       "@cinatra-ai/email-delivery-agent": 2,
       "@cinatra-ai/email-outreach-agent": 1
@@ -133,9 +118,6 @@
     "packages/agents/src/__tests__/artifact-review-resume-delivery.test.ts": {
       "@cinatra-ai/web-research-agent": 2
     },
-    "packages/agents/src/__tests__/auditor-subflow-parity.test.ts": {
-      "@cinatra-ai/email-drafting-agent": 1
-    },
     "packages/agents/src/__tests__/blog-idea-selection-binding.test.tsx": {
       "@cinatra-ai/blog-pipeline-agent": 1
     },
@@ -177,9 +159,6 @@
     "packages/agents/src/__tests__/drafts-review-gate-resolution.test.ts": {
       "@cinatra-ai/email-drafting-agent": 1,
       "@cinatra-ai/email-follow-up-agent": 1
-    },
-    "packages/agents/src/__tests__/email-drafting-auditor-wiring.test.ts": {
-      "@cinatra-ai/email-drafting-agent": 1
     },
     "packages/agents/src/__tests__/email-outreach-agent-followup-cleanup.test.ts": {
       "@cinatra-ai/email-follow-up-agent": 1,
