@@ -22,8 +22,9 @@
  *   3. Top-bar edge anchoring (from cinatra#1284, reverses #1091 / PR #1153).
  *      The top-bar control row spans the full available width (the SidebarInset
  *      area = viewport minus the persistent sidebar) with only the standard edge
- *      gutters (px-5 → sm:px-8): the LEFT element anchors flush to the far-left
- *      available edge + gutter and the RIGHT element flush to the far-right edge
+ *      gutters (px-5 → sm:px-8): the FIRST element (the sidebar toggle, the
+ *      breadcrumb directly behind it) anchors flush to the far-left available
+ *      edge + gutter and the RIGHT element flush to the far-right edge
  *      − gutter, independent of the `max-w-7xl` content cap. A regression back to
  *      the centred `mx-auto max-w-7xl` stage (the #1091 behaviour) pulls both
  *      elements IN toward the content column on any viewport wider than the cap —

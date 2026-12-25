@@ -923,7 +923,7 @@ export function AppShell({
               NOT the centred max-w-7xl content stage (reverses #1091 / PR #1153,
               per owner direction). The control row spans the full available width
               (the SidebarInset area = viewport minus the persistent sidebar) with
-              only the standard edge gutters (px-5 → sm:px-8): the left element sits
+              only the standard edge gutters (px-5 → sm:px-8): the first element (the sidebar toggle) sits
               flush to the far-left edge + gutter, the right element flush to the
               far-right edge − gutter, independent of the content cap. The header
               itself stays full-bleed (border-b spans edge to edge). Content BELOW
