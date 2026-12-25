@@ -5,6 +5,15 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "./db";
 import { agentRunModels } from "./schema";
 
+/** The model run `runId` keeps for `provider`, or undefined while it keeps none. */
+export async function readRunModel(runId: string, provider: string): Promise<string | undefined> {
+  const [row] = await db
+    .select({ models: agentRunModels.models })
+    .from(agentRunModels)
+    .where(eq(agentRunModels.runId, runId));
+  return row?.models[provider];
+}
+
 /**
  * The model run `runId` keeps for `provider`. When it keeps none yet, `currentDefault` becomes that model. One statement
  * adds it only where none stands and answers what stands there, so of two calls at once the first one written counts.
@@ -15,8 +24,7 @@ export async function keepRunModel(
   currentDefault: () => Promise<string>,
 ): Promise<string> {
   const { models } = agentRunModels;
-  const [before] = await db.select({ models }).from(agentRunModels).where(eq(agentRunModels.runId, runId));
-  const kept = before?.models[provider];
+  const kept = await readRunModel(runId, provider);
   if (kept) return kept;
   const [row] = await db
     .insert(agentRunModels)

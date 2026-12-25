@@ -88,14 +88,19 @@ describe.skipIf(!HAS_DB)("cinatra#6978: the model a run keeps", () => {
     await gate.query(`LOCK TABLE ${T("agent_run_models")} IN SHARE MODE`);
     const providers = ["one", "two", "one", "one", "two"];
     const calls = providers.map((provider, i) => store.keepRunModel(id, provider, is(`${provider}-${i}`)));
-    for (let waiting = 0; waiting < calls.length; ) {
-      const { rows } = await gate.query(
-        `SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND relation = '${T("agent_run_models")}'::regclass`,
-      );
-      waiting = rows[0].n;
+    try {
+      const until = Date.now() + 10_000;
+      for (let waiting = 0; waiting < calls.length; ) {
+        if (Date.now() > until) throw new Error(`only ${waiting} of ${calls.length} inserts reached the lock`);
+        const { rows } = await gate.query(
+          `SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND relation = '${T("agent_run_models")}'::regclass`,
+        );
+        waiting = rows[0].n;
+      }
+    } finally {
+      await gate.query("COMMIT");
+      await gate.end();
     }
-    await gate.query("COMMIT");
-    await gate.end();
     const answers = await Promise.all(calls);
     const [{ models }] = await rowOf(id);
     expect(Object.keys(models).sort()).toEqual(["one", "two"]);

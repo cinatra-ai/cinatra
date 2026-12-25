@@ -680,6 +680,16 @@ export type DeterministicLlmExecutionInput = StepToolPolicyInput & {
 
 export type SkillAwareDeterministicLlmExecutionInput = DeterministicLlmExecutionInput & {
   /**
+   * cinatra#6978: the model a run keeps for the provider of the adapter that
+   * makes this call, given only for a call that names no model. `read` decides
+   * nothing; `keep` is asked directly before that adapter is called, so a call
+   * that is refused first keeps nothing.
+   */
+  runModel?: {
+    read(provider: LlmProvider): Promise<string | undefined>;
+    keep(provider: LlmProvider, currentDefault: string): Promise<string | undefined>;
+  };
+  /**
    * The AUTHORITATIVE injected-skill set for this request (cinatra#2091, epic
    * #2086 S4). This replaces the former `skillIds: string[]` /
    * `customSkillContent` / `customSkillId` triple platform-wide.
@@ -1118,6 +1128,7 @@ export async function runSkillAwareDeterministicLlmTask(input: SkillAwareDetermi
 
 async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterministicLlmExecutionInput) {
   const adapter = await getAdapter(input.provider);
+  const keptModel = await input.runModel?.read(input.provider);
 
   let skillTools: LlmTool[] = [];
   let skillContext = "";
@@ -1248,7 +1259,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     attachments: input.attachments,
     ports: input.attachmentResolverPorts,
     provider: input.provider,
-    model: input.model ?? adapter.defaultModel,
+    model: keptModel ?? input.model ?? adapter.defaultModel,
     system: input.system,
     declaredAttachmentInput: adapter.attachmentInput,
   });
@@ -1317,6 +1328,8 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
   // The spending names the first member that was DELIVERED: one dropped by the
   // inline budget never reached the model (cinatra#6800).
   const deliveredSkillIds = new Set(skillExposure.map((e) => e.skillId));
+  // cinatra#6978: every refusal of this function lies above.
+  const runModel = await input.runModel?.keep(input.provider, adapter.defaultModel);
   const response = await withUsageAttribution(
     {
       skillLabel:
@@ -1328,7 +1341,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     () => adapter.generate({
     system,
     prompt: input.user,
-    model: input.model,
+    model: runModel ?? input.model,
     tools: execTools.length > 0 ? execTools : undefined,
     // Injected calls carry the tool-aware budget from applyExecutionInjection
     // (≥1 post-tool step, never lowering a larger request); non-injected calls

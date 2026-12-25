@@ -1,7 +1,7 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
 import type { StepToolReading } from "@cinatra-ai/agents/store";
-import { keepRunModel } from "@cinatra-ai/agents/run-model-store";
+import { keepRunModel, readRunModel } from "@cinatra-ai/agents/run-model-store";
 import { runModelWithdrawnBody, type RunModel } from "./_run-model";
 import "server-only";
 
@@ -2617,17 +2617,19 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         userId: runForPorts?.runBy,
         runId: runForPorts?.id,
       });
-      const textRunModel = await modelOfRun(telemetryEffectiveProvider, async () => {
-        if (dispatch.kind !== "dispatch") return resolvedRuntime.model;
-        const adapter = await resolveProviderAdapter(dispatch.effectiveProvider);
-        if (!adapter) {
-          throw new PreferredProviderUnavailableError(dispatch.effectiveProvider, "adapter_not_resolvable");
-        }
-        return adapter.defaultModel;
-      });
+      // cinatra#6978: the orchestration asks for the run's model once the adapter
+      // that makes the call is resolved.
+      const textRunModel =
+        namesModel || !runFromToken
+          ? undefined
+          : {
+              read: (provider: LlmProvider) => readRunModel(runFromToken!.id, provider),
+              keep: (provider: LlmProvider, currentDefault: string) => modelOfRun(provider, async () => currentDefault),
+            };
       result = await runResolvedSkillAwareDeterministicLlmTask({
         runtime: resolvedRuntime,
-        model: body.model_id ?? textRunModel,
+        model: body.model_id,
+        runModel: textRunModel,
         declaredToolboxIds: mcpToolboxIds,
         // The AUTHORITATIVE injected set (cinatra#2091 S4) — already ranked and
         // capped at 8 TOTAL including the personal delta. There is no

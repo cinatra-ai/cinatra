@@ -19,7 +19,8 @@ const RUN = { id: "run-0", orgId: "org-1", runBy: null, templateId: "tpl", sourc
 const store = vi.hoisted(() => ({ keepRunModel: vi.fn() }));
 vi.mock("@cinatra-ai/agents/run-model-store", async (original) => {
   const { keepRunModel } = await original<typeof import("@cinatra-ai/agents/run-model-store")>();
-  return { keepRunModel: store.keepRunModel.mockImplementation(keepRunModel) };
+  const { readRunModel } = await original<typeof import("@cinatra-ai/agents/run-model-store")>();
+  return { readRunModel, keepRunModel: store.keepRunModel.mockImplementation(keepRunModel) };
 });
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/llm", () => ({
@@ -112,8 +113,17 @@ const sent = () => {
   return { provider: input.preferredProvider ?? input.runtime.provider, model: input.preferredModel ?? input.model };
 };
 
+/** Asks for the run's model as the real orchestration does before it calls the adapter. */
+async function orchestrate(input: Record<string, unknown>) {
+  const asked = input as { preferredProvider?: string; runtime: Runtime; model?: string; runModel?: { keep(p: string, d: string): Promise<string | undefined> } };
+  const provider = asked.preferredProvider ?? asked.runtime.provider;
+  if (provider !== "scripted") asked.model = (await asked.runModel?.keep(provider, latest[provider]!)) ?? asked.model;
+  return { text: "ok", artifacts: [] };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  llm.runTask.mockImplementation(orchestrate);
   RUN.id = `run-${Number(RUN.id.slice(4)) + 1}`;
   process.env.CINATRA_BRIDGE_TOKEN = "bridge-token";
   latest = { one: "big-1", two: "other-1", three: "third-1" };
@@ -134,7 +144,7 @@ beforeEach(() => {
     const provider = input?.preferredProviders?.[0] ?? instanceDefault;
     return latest[provider] ? { provider, model: latest[provider] } : null;
   });
-  llm.runTask.mockResolvedValue({ text: "ok", artifacts: [] });
+  llm.runTask.mockImplementation(orchestrate);
 });
 
 describe("the model of a run (cinatra#6978)", () => {
@@ -225,26 +235,17 @@ describe("the model of a run (cinatra#6978)", () => {
     expect(store.keepRunModel).not.toHaveBeenCalled();
   });
 
-  it("is not made, and no model is called, when the provider goes away meanwhile", async () => {
-    const available = llm.resolveAdapter.getMockImplementation()!;
-    // The dispatch finds the provider, the next look does not.
-    llm.resolveAdapter.mockImplementationOnce(available).mockResolvedValueOnce(null);
-    const answer = await call({ cinatra_llm: { preferredProvider: "two" } });
-    expect(answer).toMatchObject({ status: 503, body: { code: "PREFERRED_PROVIDER_UNAVAILABLE", requestedProvider: "two" } });
-    expect(llm.runTask).not.toHaveBeenCalled();
-    latest.two = "other-2";
-    await call({ cinatra_llm: { preferredProvider: "two" } });
-    expect(sent()).toEqual({ provider: "two", model: "other-2" });
-  });
-
   it("is named in a plain sentence when the provider no longer offers it, and the run is not moved", async () => {
     await call();
     latest.one = "big-2";
-    llm.runTask.mockRejectedValue(Object.assign(new Error("model big-1 was not found"), { status: 404 }));
+    llm.runTask.mockImplementation(async (input) => {
+      await orchestrate(input);
+      throw Object.assign(new Error("model big-1 was not found"), { status: 404 });
+    });
     const answer = await call();
     expect(answer).toMatchObject({ status: 503, body: { code: "RUN_MODEL_WITHDRAWN", provider: "one", model: "big-1" } });
     expect(answer.body.message).toContain('This run started with the model "big-1"');
-    llm.runTask.mockResolvedValue({ text: "ok", artifacts: [] });
+    llm.runTask.mockImplementation(orchestrate);
     await call();
     expect(sent()).toEqual({ provider: "one", model: "big-1" });
     generate.mockRejectedValueOnce(Object.assign(new Error("no other-1 here"), { status: 404 }));

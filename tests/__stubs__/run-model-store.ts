@@ -2,6 +2,10 @@
 // packages/agents/src/run-model-store.ts, whose own test runs on a real one.
 const rows = new Map<string, string>();
 
+export async function readRunModel(runId: string, provider: string): Promise<string | undefined> {
+  return rows.get(JSON.stringify([runId, provider]));
+}
+
 export async function keepRunModel(runId: string, provider: string, currentDefault: () => Promise<string>): Promise<string> {
   const key = JSON.stringify([runId, provider]);
   const kept = rows.get(key);
