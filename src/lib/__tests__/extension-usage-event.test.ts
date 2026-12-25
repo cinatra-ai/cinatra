@@ -1,8 +1,8 @@
 /**
  * cinatra#5066 — an extension reports a billed call together with its cost
  * through `ctx.telemetry.emitUsage`. The host names the provider, checks the
- * event at the call, and drops and counts a malformed one. Every other usage
- * event passes the host as it is.
+ * event at the call, and drops and counts a malformed one. A model or Apollo
+ * event passes unchecked; a source the SDK does not declare is dropped.
  *
  * The event leaves the host through the real `createExtensionHostContext`; only
  * the emitter behind it is replaced.
@@ -289,30 +289,14 @@ describe("the check cannot be passed by a later change", () => {
   });
 });
 
-describe("every other event", () => {
-  // red-first-pin: leaves the host as the very object the extension passed, with its key byte for byte
-  it("leaves the host as the very object the extension passed, with its key byte for byte", async () => {
-    // What main does: nothing is read, copied, prefixed or dropped.
-    const unreadable = Object.defineProperty({ ...apollo }, "source", {
-      get() {
-        throw new Error("no");
-      },
-    });
-    const keys = ["call-1", `service:${PKG}:call-1`, "k".repeat(2660), "\u20ac \ud800", 5];
-    const events: unknown[] = [
-      ...keys.flatMap((idempotencyKey) => [
-        { ...llm, idempotencyKey },
-        { ...apollo, idempotencyKey },
-      ]),
-      { source: "graphiti", idempotencyKey: "graphiti:episode:1" },
-      unreadable,
-      null,
-    ];
-    for (const event of events) {
-      const key = (event as { idempotencyKey?: unknown } | null)?.idempotencyKey;
-      const out = await sent(event);
-      expect(out).toBe(event);
-      expect(out?.idempotencyKey).toBe(key);
+describe("a model or Apollo event", () => {
+  // red-first-pin: leaves the host with every field, its key byte for byte
+  it("leaves the host with every field, its key byte for byte", async () => {
+    for (const idempotencyKey of ["call-1", `service:${PKG}:call-1`, "k".repeat(2660), "\u20ac \ud800", 5]) {
+      for (const event of [{ ...llm, idempotencyKey }, { ...apollo, idempotencyKey }]) {
+        const out = await sent(event);
+        for (const [name, value] of Object.entries(event)) expect(out[name]).toBe(value);
+      }
     }
     expect(drops()).toEqual([]);
   });

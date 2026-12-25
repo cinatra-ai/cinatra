@@ -157,8 +157,8 @@ export type GraphitiUsageEvent = {
  * sets it from the identity it loaded the extension under, and it checks every
  * other field before the event reaches this bus.
  *
- * `source` is not the word the extension uses ("service"), so an object of an
- * extension that reaches the bus unread is never taken for a checked event.
+ * `source` is not the word the extension uses ("service"). The host lets no
+ * extension send this one, so it names a checked event only.
  */
 export type ServiceUsageEvent = {
   source: "extension-service";

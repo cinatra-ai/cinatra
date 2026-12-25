@@ -1,14 +1,19 @@
-// A billed call that an extension reports through `ctx.telemetry` together with
-// its cost (cinatra#5066). Every other usage event passes the host unread.
+// What an extension may put on the usage bus through `ctx.telemetry`
+// (cinatra#5066).
 //
 // The object an extension passes is its own code: a getter can throw or answer
 // differently each time, and the object can change after the call. So the host
-// reads each field the SDK declares once, by name, at the call, checks it and
-// builds its own event. Nothing else of the object is read, copied or logged.
+// reads the source once, at the call, and only a source that the SDK declares
+// goes on:
+//   - a `service` event, a billed call with its cost. The host reads each
+//     declared field once, checks it and builds its own event. This is the only
+//     place that makes an `extension-service` event;
+//   - an `llm` or `apollo` event passes unchecked, as before, with its source
+//     fixed to the one read here.
 
 import { createHash } from "node:crypto";
-import type { HostServiceUsageEvent } from "@cinatra-ai/sdk-extensions";
-import type { ServiceUsageEvent } from "@cinatra-ai/metric-usage-api";
+import type { HostServiceUsageEvent, HostUsageEvent } from "@cinatra-ai/sdk-extensions";
+import type { ServiceUsageEvent, UsageEvent } from "@cinatra-ai/metric-usage-api";
 import { z } from "zod";
 
 const OPERATION_MAX = 200;
@@ -25,6 +30,9 @@ const AHEAD_MAX_MS = 24 * 60 * 60 * 1000;
 
 /** The forms `occurredAt` may have: a date that exists, a time and a zone. */
 const INSTANT = z.string().datetime({ offset: true });
+
+/** The sources an extension may send; the type makes a missing or extra one an error. */
+const SOURCES: Record<HostUsageEvent["source"], true> = { llm: true, apollo: true, service: true };
 
 /** The declared fields; the type makes a missing or extra name an error. */
 const FIELDS: Record<Exclude<keyof HostServiceUsageEvent, "source">, true> = {
@@ -71,25 +79,31 @@ function isInstant(value: unknown): value is string {
   return at >= EARLIEST_MS && at <= Date.now() + AHEAD_MAX_MS;
 }
 
-/** Whether `emitted` is a service event. Never throws. */
-export function isServiceUsageEvent(emitted: unknown): emitted is HostServiceUsageEvent {
-  try {
-    return (emitted as HostServiceUsageEvent).source === "service";
-  } catch {
-    return false;
-  }
-}
-
-export type ServiceUsageReading =
-  | { ok: true; event: ServiceUsageEvent }
+export type UsageReading<Event extends UsageEvent = UsageEvent> =
+  | { ok: true; event: Event }
   /** `field` is the first field that breaks its rule; never the value. */
   | { ok: false; field: string };
 
-/** Read the service event the extension `packageName` emitted. Never throws. */
-export function readServiceUsageEvent(
+/** Read the usage event the extension `packageName` emitted. Never throws. */
+export function readExtensionUsageEvent(packageName: string, emitted: unknown): UsageReading {
+  let source: unknown;
+  try {
+    source = (emitted as HostUsageEvent).source;
+  } catch {
+    return { ok: false, field: "source" };
+  }
+  if (typeof source !== "string" || !Object.hasOwn(SOURCES, source)) {
+    return { ok: false, field: "source" };
+  }
+  if (source === "service") return readServiceUsageEvent(packageName, emitted as HostServiceUsageEvent);
+  // Every other field is still the extension's own object answering.
+  return { ok: true, event: Object.create(emitted as object, { source: { value: source, enumerable: true } }) };
+}
+
+function readServiceUsageEvent(
   packageName: string,
   emitted: HostServiceUsageEvent,
-): ServiceUsageReading {
+): UsageReading<ServiceUsageEvent> {
   let field = "";
   const read: Record<string, unknown> = {};
   try {
