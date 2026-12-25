@@ -19,8 +19,8 @@ const PROVIDER_FLASH_TOASTS: SearchParamToastConfig[] = [
 ];
 
 /**
- * The provider choice of each capability several installed connectors provide
- * (cinatra#5122). Row and section layout of the email connectors page; the
+ * The provider choice of each capability several installed connectors provide,
+ * and of each one with a stored choice (cinatra#5122). Row and section layout of the email connectors page; the
  * select is the design system's own, with no style of its own. Draws no
  * section when there is nothing to choose. The caller renders it for a platform
  * admin only; the action checks the admin again.
@@ -35,7 +35,10 @@ export function CapabilityProviderSection({ choices }: { choices: CapabilityProv
         <section data-testid="capability-providers" className="soft-panel mt-6 rounded-panel p-5">
           <p className="text-base font-semibold text-foreground">Providers</p>
           <p className="mt-1 text-sm text-muted-foreground">
-            More than one installed connector offers each of these. Choose which one is used.
+            {choices.some((choice) => choice.fewerThanTwo)
+              ? null
+              : "More than one installed connector offers each of these. "}
+            Choose which one is used.
           </p>
 
           <div className="mt-4 flex flex-col gap-5">

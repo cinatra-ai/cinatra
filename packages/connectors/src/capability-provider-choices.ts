@@ -16,6 +16,9 @@ export type CapabilityProviderChoice = {
   stored: string;
   /** The usable providers, plus the stored one when it is gone or not usable. */
   options: { value: string; label: string }[];
+  /** Set when fewer than two installed connectors offer the capability: it is
+   *  listed only for its stored choice. */
+  fewerThanTwo?: boolean;
 };
 
 /** Whether the host's chooser reads a stored provider choice for this capability. */
@@ -26,10 +29,11 @@ export function takesProviderChoice(capability: string): boolean {
 /**
  * The capabilities an admin can choose a provider for (cinatra#5122): the
  * chooser (`src/lib/pm-work-store-selection.ts`) reads a stored choice for
- * them AND it could use two or more installed connectors. With one usable
- * connector there is nothing to choose: the chooser uses it whatever is
- * stored. With several installed it is listed all the same while the stored choice
- * names one the chooser passes over, so that an admin sees that and can clear it.
+ * them AND it could use two or more installed connectors, OR a choice is
+ * stored. A stored choice is listed whatever the registry says, also when its
+ * connector is not usable or not installed: an admin must see it and be able to
+ * clear it, or it takes effect again when that connector returns. Without a
+ * stored choice and with one usable connector there is nothing to choose.
  *
  * Other capabilities also have several providers, but all of them are used
  * together or the caller names one, so a stored choice would have no effect.
@@ -40,11 +44,9 @@ export function listCapabilityProviderChoices(
   const choices: CapabilityProviderChoice[] = [];
   for (const { capability, label } of CHOSEN_PROVIDER_CAPABILITIES) {
     const providers = listCapabilityProviderStates(capability);
-    if (providers.length < 2) continue;
     const usable = providers.filter((p) => p.usable).map((p) => p.packageName);
     const stored = getCapabilityProviderChoice(capability) ?? "";
-    const storedUnusable = providers.some((p) => p.packageName === stored && !p.usable);
-    if (usable.length < 2 && !storedUnusable) continue;
+    if (!stored && usable.length < 2) continue;
 
     const options = usable
       .map((packageName) => ({ value: packageName, label: displayName(packageName) }))
@@ -56,10 +58,13 @@ export function listCapabilityProviderChoices(
           ? `Automatic uses ${options[0]!.label}, the only one that can be used.`
           : "None of the installed connectors can be used.";
     if (stored && !usable.includes(stored)) {
-      const reason = storedUnusable ? "not usable" : "not installed";
+      const reason = providers.some((p) => p.packageName === stored)
+        ? "not usable"
+        : "not installed";
       options.push({ value: stored, label: `${displayName(stored)} (${reason})` });
     }
-    choices.push({ capability, label, automatic, stored, options });
+    const fewerThanTwo = providers.length < 2 ? { fewerThanTwo: true } : {};
+    choices.push({ capability, label, automatic, stored, options, ...fewerThanTwo });
   }
   return choices;
 }

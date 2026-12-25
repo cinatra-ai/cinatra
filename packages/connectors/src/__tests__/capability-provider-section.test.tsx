@@ -12,6 +12,8 @@ vi.mock("server-only", () => ({}));
 
 const state = vi.hoisted(() => ({
   store: new Map<string, unknown>(),
+  /** Every write and delete of the settings store, also one that changes nothing. */
+  writes: [] as string[],
   admin: true,
 }));
 
@@ -19,9 +21,11 @@ vi.mock("@/lib/database", () => ({
   readConnectorConfigFromDatabase: (key: string, fallback: unknown) =>
     state.store.has(key) ? state.store.get(key) : fallback,
   writeConnectorConfigToDatabase: (key: string, value: unknown) => {
+    state.writes.push(`write ${key}`);
     state.store.set(key, value);
   },
   deleteConnectorConfig: (key: string) => {
+    state.writes.push(`delete ${key}`);
     state.store.delete(key);
   },
 }));
@@ -60,7 +64,14 @@ import { CapabilityProviderSection } from "../capability-provider-section";
 const ACME = "@acme/journal";
 const ZETA = "@zeta/gazette";
 const GONE = "@gone/removed";
-const NAMES: Record<string, string> = { [ACME]: "Acme Journal", [ZETA]: "Zeta Gazette" };
+const BROKEN = "@nil/sheet";
+const CRACKED = "@null/page";
+const NAMES: Record<string, string> = {
+  [ACME]: "Acme Journal",
+  [ZETA]: "Zeta Gazette",
+  [BROKEN]: "Broken Sheet",
+  [CRACKED]: "Cracked Page",
+};
 const nameOf = (packageName: string) => NAMES[packageName] ?? packageName;
 const KEY = `capability_provider_choice:${BLOG_SYSTEM_CAPABILITY}`;
 
@@ -98,6 +109,10 @@ async function submit(capability: string, packageName: string): Promise<string> 
   const form = new FormData();
   form.set("capability", capability);
   form.set("packageName", packageName);
+  return post(form);
+}
+
+async function post(form: FormData): Promise<string> {
   return setCapabilityProviderAction(form).then(
     () => "returned",
     (error: Error) => error.message,
@@ -107,6 +122,7 @@ async function submit(capability: string, packageName: string): Promise<string> 
 beforeEach(() => {
   __resetCapabilityRegistry();
   state.store.clear();
+  state.writes.length = 0;
   state.admin = true;
 });
 afterEach(cleanup);
@@ -134,9 +150,8 @@ describe("which capabilities the section lists", () => {
     expect(listCapabilityProviderChoices(nameOf)).toEqual([]);
   });
 
-  it("draws no section when no capability has several providers", () => {
+  it("draws no section when no capability has several providers or a stored choice", () => {
     provide(BLOG_SYSTEM_CAPABILITY, ACME);
-    state.store.set(KEY, GONE);
     expect(draw()).toBeNull();
   });
 });
@@ -295,5 +310,134 @@ describe.each(FACADES)("a connector core cannot use for $capability", ({ capabil
     expect(
       within(draw()!).getByText("None of the installed connectors can be used."),
     ).toBeTruthy();
+  });
+});
+
+const SEVERAL = "More than one installed connector offers each of these.";
+const AUTOMATIC_NONE_WHILE_MANY = "Automatic uses none while more than one can be used.";
+const AUTOMATIC_ACME = "Automatic uses Acme Journal, the only one that can be used.";
+const AUTOMATIC_NO_ONE = "None of the installed connectors can be used.";
+
+type Row = { shown: string; offered: string[]; automatic: string; several: boolean };
+
+/** The registered connectors (usable, unusable) by the stored choice; null = no row. */
+const COMBINATIONS: [string, string[], string[], string | null, Row | null][] = [
+  ["no connector, nothing stored", [], [], null, null],
+  ["no connector, a missing one stored", [], [], GONE,
+    { shown: `${GONE} (not installed)`, offered: [GONE], automatic: AUTOMATIC_NO_ONE, several: false }],
+  ["one usable, nothing stored", [ACME], [], null, null],
+  ["one usable, it is stored", [ACME], [], ACME,
+    { shown: "Acme Journal", offered: [ACME], automatic: AUTOMATIC_ACME, several: false }],
+  ["one usable, a missing one stored", [ACME], [], GONE,
+    { shown: `${GONE} (not installed)`, offered: [ACME, GONE], automatic: AUTOMATIC_ACME, several: false }],
+  ["one unusable, nothing stored", [], [BROKEN], null, null],
+  ["one unusable, it is stored", [], [BROKEN], BROKEN,
+    { shown: "Broken Sheet (not usable)", offered: [BROKEN], automatic: AUTOMATIC_NO_ONE, several: false }],
+  ["one unusable, a missing one stored", [], [BROKEN], GONE,
+    { shown: `${GONE} (not installed)`, offered: [GONE], automatic: AUTOMATIC_NO_ONE, several: false }],
+  ["two usable, nothing stored", [ACME, ZETA], [], null,
+    { shown: "Automatic", offered: [ACME, ZETA], automatic: AUTOMATIC_NONE_WHILE_MANY, several: true }],
+  ["two usable, one stored", [ACME, ZETA], [], ZETA,
+    { shown: "Zeta Gazette", offered: [ACME, ZETA], automatic: AUTOMATIC_NONE_WHILE_MANY, several: true }],
+  ["two usable, a missing one stored", [ACME, ZETA], [], GONE,
+    { shown: `${GONE} (not installed)`, offered: [ACME, ZETA, GONE], automatic: AUTOMATIC_NONE_WHILE_MANY, several: true }],
+  ["usable and unusable, nothing stored", [ACME], [BROKEN], null, null],
+  ["usable and unusable, the usable one stored", [ACME], [BROKEN], ACME,
+    { shown: "Acme Journal", offered: [ACME], automatic: AUTOMATIC_ACME, several: true }],
+  ["usable and unusable, the unusable one stored", [ACME], [BROKEN], BROKEN,
+    { shown: "Broken Sheet (not usable)", offered: [ACME, BROKEN], automatic: AUTOMATIC_ACME, several: true }],
+  ["usable and unusable, a missing one stored", [ACME], [BROKEN], GONE,
+    { shown: `${GONE} (not installed)`, offered: [ACME, GONE], automatic: AUTOMATIC_ACME, several: true }],
+  ["two unusable, nothing stored", [], [BROKEN, CRACKED], null, null],
+  ["two unusable, one stored", [], [BROKEN, CRACKED], BROKEN,
+    { shown: "Broken Sheet (not usable)", offered: [BROKEN], automatic: AUTOMATIC_NO_ONE, several: true }],
+  ["two unusable, a missing one stored", [], [BROKEN, CRACKED], GONE,
+    { shown: `${GONE} (not installed)`, offered: [GONE], automatic: AUTOMATIC_NO_ONE, several: true }],
+];
+
+describe.each(COMBINATIONS)("registered and stored: %s", (_name, usable, unusable, stored, row) => {
+  beforeEach(() => {
+    provide(BLOG_SYSTEM_CAPABILITY, ...usable);
+    for (const packageName of unusable) provideUnusable(BLOG_SYSTEM_CAPABILITY, packageName);
+    if (stored) state.store.set(KEY, stored);
+  });
+
+  it("shows the row, or none", () => {
+    const section = draw();
+    if (!row) {
+      expect(section).toBeNull();
+      return;
+    }
+    expect(within(section!).getByRole("combobox").textContent).toBe(row.shown);
+    expect([...nativeSelect(section!).options].map((o) => o.value)).toEqual(["", ...row.offered]);
+    expect(within(section!).getByText(row.automatic)).toBeTruthy();
+    expect(section!.textContent).toContain("Choose which one is used.");
+    expect(section!.textContent!.includes(SEVERAL)).toBe(row.several);
+  });
+
+  it.runIf(row)("keeps the stored choice when the drawn form is saved unchanged", async () => {
+    const form = new FormData(draw()!.querySelector("form")!);
+    expect(form.getAll("packageName")).toEqual([stored ?? ""]);
+    expect(await post(form)).toBe("REDIRECT /connectors?saved=provider");
+    expect(state.store.get(KEY)).toBe(stored ?? undefined);
+    if (stored) expect(state.writes).toEqual([]);
+  });
+
+  it.runIf(row)("clears on Automatic, sets a usable one and refuses any other", async () => {
+    for (const packageName of [...unusable, GONE].filter((name) => name !== stored)) {
+      expect(await submit(BLOG_SYSTEM_CAPABILITY, packageName)).toMatch(
+        /error=provider-not-(usable|installed)$/,
+      );
+    }
+    expect(state.writes).toEqual([]);
+    for (const packageName of [...usable, ""]) {
+      expect(await submit(BLOG_SYSTEM_CAPABILITY, packageName)).toBe(
+        "REDIRECT /connectors?saved=provider",
+      );
+      expect(state.store.get(KEY)).toBe(packageName || undefined);
+    }
+  });
+});
+
+describe("a submission that is not one capability and one provider", () => {
+  beforeEach(() => {
+    provide(BLOG_SYSTEM_CAPABILITY, ACME, ZETA);
+    state.store.set(KEY, ZETA);
+  });
+
+  const BLOG: [string, string] = ["capability", BLOG_SYSTEM_CAPABILITY];
+
+  it.each<[string, [string, string | Blob][]]>([
+    ["without the provider field", [BLOG]],
+    ["with the provider field twice, both empty", [BLOG, ["packageName", ""], ["packageName", ""]]],
+    ["with the provider field twice, two names", [BLOG, ["packageName", ACME], ["packageName", ZETA]]],
+    ["with a file as the provider", [BLOG, ["packageName", new Blob([""])]]],
+    ["without the capability field", [["packageName", ""]]],
+    ["with the capability field twice", [BLOG, BLOG, ["packageName", ""]]],
+  ])("is refused and writes nothing: %s", async (_name, fields) => {
+    const form = new FormData();
+    for (const [name, value] of fields) form.append(name, value);
+    expect(await post(form)).toBe("REDIRECT /connectors?error=unknown-capability");
+    expect(state.writes).toEqual([]);
+    expect(state.store.get(KEY)).toBe(ZETA);
+  });
+
+  it("takes only the empty string as Automatic: blanks are a name nothing has", async () => {
+    for (const packageName of [" ", ` ${ACME} `]) {
+      expect(await submit(BLOG_SYSTEM_CAPABILITY, packageName)).toBe(
+        "REDIRECT /connectors?error=provider-not-installed",
+      );
+    }
+    expect(state.writes).toEqual([]);
+  });
+
+  it("refuses a name for a capability no connector is registered for", async () => {
+    expect(await submit(CRM_LIST_READER_CAPABILITY_ID, ACME)).toBe(
+      "REDIRECT /connectors?error=provider-not-installed",
+    );
+    expect(await submit("made-up-capability", "")).toBe(
+      "REDIRECT /connectors?error=unknown-capability",
+    );
+    expect(state.writes).toEqual([]);
   });
 });
