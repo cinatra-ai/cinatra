@@ -1,8 +1,7 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
 import type { StepToolReading } from "@cinatra-ai/agents/store";
-import { keepRunModel, readRunModel, type RunModel } from "@cinatra-ai/agents/run-model-store";
-import { runModelWithdrawnBody } from "./_run-model";
+import { dispatchForRun, runModelWithdrawnBody } from "./_run-model";
 import "server-only";
 
 import * as path from "node:path";
@@ -1608,11 +1607,30 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   //   - "dispatch"    (call orchestration with explicit preferredProvider)
   //   - "error"       (400 model_provider_mismatch OR 503 capability_unsatisfiable)
   // ---------------------------------------------------------------------------
-  const isAdapterAvailable = async (provider: LlmProvider): Promise<boolean> => {
+  const defaultModelOf = async (provider: LlmProvider): Promise<string | null> => {
     const adapter = await resolveProviderAdapter(provider).catch(() => null);
-    return adapter !== null;
+    return adapter ? adapter.defaultModel : null;
   };
-  const dispatch = await resolveCinatraLlmDispatch(body.cinatra_llm, isAdapterAvailable);
+  const isAdapterAvailable = async (provider: LlmProvider) => (await defaultModelOf(provider)) !== null;
+  const configuredRuntimeOrNull = () =>
+    resolveConfiguredLlmRuntime().catch((e: unknown) => {
+      console.error("[llm-bridge] resolveConfiguredLlmRuntime threw:", e);
+      return null;
+    });
+  // cinatra#6978: a run keeps the provider and model of its first calls. A call
+  // that names its own model, or that belongs to no run, neither reads nor
+  // writes what a run keeps.
+  const namesModel = body.model_id !== undefined || body.cinatra_llm?.preferredModel !== undefined;
+  const { dispatch, kept: runModel } =
+    runFromToken && !namesModel
+      ? await dispatchForRun(runFromToken.id, body.cinatra_llm, {
+          defaultModelOf,
+          instanceDefault: async () => {
+            const provider = (await configuredRuntimeOrNull())?.provider;
+            return !provider || provider === "scripted" ? null : provider;
+          },
+        })
+      : { dispatch: await resolveCinatraLlmDispatch(body.cinatra_llm, isAdapterAvailable), kept: null };
   if (dispatch.kind === "error") {
     return NextResponse.json(dispatch.body, { status: dispatch.status });
   }
@@ -1659,7 +1677,6 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       }
       throw err;
     }
-    let mediaRunModel: RunModel | null = null;
     try {
     // The provider's adapter, resolved ONCE before any decision or fetch
     // (cinatra#5113): its own statement says which media types it accepts by
@@ -1717,14 +1734,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       .filter((s) => s && s.length > 0)
       .join("\n\n");
 
-    // cinatra#6978: a step that names no model runs on the one its run keeps.
-    if (dispatch.preferredModel === undefined && runFromToken) {
-      mediaRunModel = await keepRunModel(runFromToken.id, dispatch.effectiveProvider, {
-        provider: dispatch.effectiveProvider,
-        model: adapter.defaultModel,
-      });
-    }
-    const mediaModel = dispatch.preferredModel ?? mediaRunModel?.model;
+    const mediaModel = dispatch.preferredModel ?? runModel?.model;
     const dispatchRequestedProvider = dispatch.requestedProvider;
     // What the metering seam cannot infer for this branch: which agent is
     // spending, and which provider the dispatcher resolved.
@@ -1915,7 +1925,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       // code. The run context isn't set until later in the route, so no
       // cleanup is needed here.
       console.error("[llm-bridge] media branch failed:", err);
-      const withdrawn = runModelWithdrawnBody(err, mediaRunModel);
+      const withdrawn = runModelWithdrawnBody(err, runModel);
       if (withdrawn) return NextResponse.json(withdrawn, { status: 503 });
       if (err instanceof BridgeUrlError) {
         return NextResponse.json(
@@ -1941,32 +1951,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // instead of the undifferentiated "No LLM provider configured", which was
   // indistinguishable from "this instance was never set up" and sent operators
   // to the wrong place.
-  // cinatra#6978: a run keeps the provider and model of its first call that
-  // names none; the instance's default is read only before that call. A call
-  // that names its own model neither reads nor writes what the run keeps.
-  const asksForDefaultModel =
-    body.model_id === undefined &&
-    (dispatch.kind === "dispatch" ? dispatch.preferredModel === undefined : true);
-  const usesInstanceDefault = asksForDefaultModel && dispatch.kind !== "dispatch";
-  const keptDefault =
-    usesInstanceDefault && runFromToken ? await readRunModel(runFromToken.id, null) : null;
-  const configuredRuntime = await resolveConfiguredLlmRuntime(
-    keptDefault ? { preferredProviders: [keptDefault.provider as LlmProvider] } : undefined,
-  ).catch((e: unknown) => {
-    console.error("[llm-bridge] resolveConfiguredLlmRuntime threw:", e);
-    return null;
-  });
-  if (!configuredRuntime && keptDefault) {
-    return NextResponse.json(
-      {
-        error: `This run started with the LLM provider "${keptDefault.provider}", which is not available`,
-        code: "NO_LLM_PROVIDER",
-        provider: keptDefault.provider,
-      },
-      { status: 503 },
-    );
-  }
-  if (!configuredRuntime) {
+  // cinatra#6978: a run that keeps a provider for this call does not read it.
+  const resolvedRuntime =
+    runModel && dispatch.kind === "passthrough" ? runModel : await configuredRuntimeOrNull();
+  if (!resolvedRuntime) {
     const { storedProvider, policy } = resolveImplicitGlobalProviderOrder();
     return NextResponse.json(
       {
@@ -1981,25 +1969,6 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       { status: 503 },
     );
   }
-
-  let runModel: RunModel | null = keptDefault;
-  if (!runModel && asksForDefaultModel && runFromToken) {
-    if (dispatch.kind === "dispatch") {
-      const adapter = await resolveProviderAdapter(dispatch.effectiveProvider);
-      if (adapter) {
-        runModel = await keepRunModel(runFromToken.id, dispatch.effectiveProvider, {
-          provider: dispatch.effectiveProvider,
-          model: adapter.defaultModel,
-        });
-      }
-    } else if (configuredRuntime.provider !== "scripted") {
-      runModel = await keepRunModel(runFromToken.id, null, configuredRuntime);
-    }
-  }
-  const resolvedRuntime =
-    usesInstanceDefault && runModel
-      ? { provider: runModel.provider as LlmProvider, model: runModel.model }
-      : configuredRuntime;
 
   // cinatra#2910 — the runtime the resolver returned may be the DETERMINISTIC
   // TEST runtime (scripted), which is not a provider: it has no capability

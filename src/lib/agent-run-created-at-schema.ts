@@ -197,21 +197,18 @@ export function agentRunOptionalStepFailureSchemaQueries(schemaName: string): { 
 // `agent_run_models` (cinatra#6978). A new table: the bootstrap carries it, and no migration artifact is required
 // (migrations/README.md, "Additive").
 //
-// WHAT ONE ROW IS. The provider and model one run keeps for its calls that ask for one provider, or for the instance's
-// default ('' in requested_provider). The run's first model call that names no model writes it
-// (packages/agents/src/run-model-store.ts); the primary key lets one of two calls at once win.
+// WHAT ONE ROW IS. What one run keeps of its first model calls (packages/agents/src/run-model-store.ts): `providers` maps
+// what a call asked for to the provider it got, `models` maps each provider the run uses to its model. One row per run and
+// one value per key, so two calls at once cannot keep two.
 //
 // HOW LONG IT LIVES. As long as its run (ON DELETE CASCADE).
 export function agentRunModelSchemaQueries(schemaName: string): { text: string }[] {
   const s = schemaName.replaceAll('"', '""');
   return [
     { text: `CREATE TABLE IF NOT EXISTS "${s}"."agent_run_models" (
-  run_id              text NOT NULL REFERENCES "${s}"."agent_runs"(id) ON DELETE CASCADE,
-  requested_provider  text NOT NULL,
-  provider            text NOT NULL,
-  model               text NOT NULL,
-  created_at          timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (run_id, requested_provider)
+  run_id     text PRIMARY KEY REFERENCES "${s}"."agent_runs"(id) ON DELETE CASCADE,
+  providers  jsonb NOT NULL DEFAULT '{}'::jsonb,
+  models     jsonb NOT NULL DEFAULT '{}'::jsonb
 )` },
   ];
 }

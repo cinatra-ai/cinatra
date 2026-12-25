@@ -1375,18 +1375,14 @@ export const agentRunOptionalStepFailures = cinatraSchema.table("agent_run_optio
   onceIdx: uniqueIndex("agent_run_optional_step_failures_once_idx").on(t.runId, t.executionAttemptId, t.nodeId),
 }));
 
-/** cinatra#6978: the provider and model a run started with, one row per run and requested provider ('' = the instance's
- * default). Written by the run's first model call that names no model, read by every later one. Removed with the run
- * (ON DELETE CASCADE). DDL: agentRunModelSchemaQueries. */
+/** cinatra#6978: what a run keeps of its first model calls, one row per run. `providers`: the provider each request got;
+ * `models`: the model of each provider the run uses. Written by run-model-store.ts. Removed with the run (ON DELETE
+ * CASCADE). DDL: agentRunModelSchemaQueries. */
 export const agentRunModels = cinatraSchema.table("agent_run_models", {
-  runId:             text("run_id").notNull().references(() => agentRuns.id, { onDelete: "cascade" }),
-  requestedProvider: text("requested_provider").notNull(),
-  provider:          text("provider").notNull(),
-  model:             text("model").notNull(),
-  createdAt:         timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-}, (t) => ({
-  pk: primaryKey({ columns: [t.runId, t.requestedProvider] }),
-}));
+  runId:             text("run_id").primaryKey().references(() => agentRuns.id, { onDelete: "cascade" }),
+  providers:         jsonb("providers").$type<Record<string, string>>().notNull().default({}),
+  models:            jsonb("models").$type<Record<string, string>>().notNull().default({}),
+});
 
 /** ROUTED ADDITION — the AC-6 rejected-recommendation efficacy row (S3 computed it
  * transiently in summarizeRecommendationEfficacy and DROPPED it). Mirrors

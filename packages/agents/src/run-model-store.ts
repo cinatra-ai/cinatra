@@ -1,41 +1,36 @@
 import "server-only";
-// cinatra#6978: the provider and model a run started with. The default model of a provider is the latest one, so it can
-// change while a run goes on; a run reads its own row instead and keeps the model of its first call.
-import { and, eq, sql } from "drizzle-orm";
+// cinatra#6978: what a run keeps of its first model calls. The default provider can change and a provider's default model
+// is the latest one, so both can change while a run goes on; a run reads its own row instead.
+import { eq, sql } from "drizzle-orm";
 import { db } from "./db";
 import { agentRunModels } from "./schema";
 
-export type RunModel = { provider: string; model: string };
+/** `providers`: the provider each request got, by request. `models`: the model of each provider the run uses, by provider. */
+export type RunModels = { providers: Record<string, string>; models: Record<string, string> };
 
-/** How a row names the call that asked for the instance's default provider and not for a certain one. */
-const INSTANCE_DEFAULT = "";
-
-/** What the run keeps for calls that ask for `requestedProvider` (null: the instance's default), or null before the first. */
-export async function readRunModel(runId: string, requestedProvider: string | null): Promise<RunModel | null> {
+export async function readRunModels(runId: string): Promise<RunModels> {
   const [row] = await db
-    .select({ provider: agentRunModels.provider, model: agentRunModels.model })
+    .select({ providers: agentRunModels.providers, models: agentRunModels.models })
     .from(agentRunModels)
-    .where(and(eq(agentRunModels.runId, runId), eq(agentRunModels.requestedProvider, requestedProvider ?? INSTANCE_DEFAULT)));
-  return row ?? null;
+    .where(eq(agentRunModels.runId, runId));
+  return row ?? { providers: {}, models: {} };
 }
 
 /**
- * Keep `current` for the run unless a call has already kept one, and answer what is kept. Two calls at once: the
- * primary key lets one insert win, and both read that row back. A provider the run already uses under another request
- * keeps its model there too.
+ * Add `first` to what the run keeps and answer all of it; a value the run already keeps stays. One statement: of two calls
+ * at once the second waits for the row of the first and merges into it.
  */
-export async function keepRunModel(runId: string, requestedProvider: string | null, current: RunModel): Promise<RunModel> {
-  await db
+export async function keepForRun(runId: string, first: Partial<RunModels>): Promise<RunModels> {
+  const [row] = await db
     .insert(agentRunModels)
-    .values({
-      runId,
-      requestedProvider: requestedProvider ?? INSTANCE_DEFAULT,
-      provider: current.provider,
-      model: sql`COALESCE((SELECT kept.model FROM ${agentRunModels} kept WHERE kept.run_id = ${runId}
-        AND kept.provider = ${current.provider} ORDER BY kept.created_at LIMIT 1), ${current.model})`,
+    .values({ runId, ...first })
+    .onConflictDoUpdate({
+      target: agentRunModels.runId,
+      set: {
+        providers: sql`excluded.providers || ${agentRunModels.providers}`,
+        models: sql`excluded.models || ${agentRunModels.models}`,
+      },
     })
-    .onConflictDoNothing({ target: [agentRunModels.runId, agentRunModels.requestedProvider] });
-  const kept = await readRunModel(runId, requestedProvider);
-  if (!kept) throw new Error("The model of the run could not be read back.");
-  return kept;
+    .returning({ providers: agentRunModels.providers, models: agentRunModels.models });
+  return row!;
 }

@@ -1,6 +1,6 @@
 /**
  * cinatra#6978: a run keeps the provider and model it started with, on the text road and on the media road. The store's
- * own behaviour (one winner of two calls at once, rows that go with their run) is proven on a real database in
+ * own behaviour (the first value stays, also of calls at once; rows go with their run) is proven on a real database in
  * packages/agents/src/__tests__/run-model-store.integration.test.ts.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,7 +33,7 @@ vi.mock("@cinatra-ai/skills", () => ({
   resolveDeclaredSkillEdgeForExtensionDir: async () => null,
   getCustomSkillForCurrentUserAndAgent: async () => null,
 }));
-vi.mock("@cinatra-ai/agents/llm-provider-policy", () => ({ canProviderSatisfyCapability: (_provider: string, capability: string) => capability === "media_input" }));
+vi.mock("@cinatra-ai/agents/llm-provider-policy", () => ({ canProviderSatisfyCapability: (provider: string, _capability: string) => provider !== "one" }));
 vi.mock("@cinatra-ai/agents", async () => {
   const { z } = await import("zod");
   return {
@@ -48,11 +48,11 @@ vi.mock("@cinatra-ai/agents", async () => {
     readAgentTemplateVersionById: async () => null,
     readAgentTemplateVersionBySemver: async () => null,
     PinnedRunSnapshotUnreachableError: class extends Error {},
-    canProviderSatisfyCapability: () => true,
+    canProviderSatisfyCapability: (provider: string) => provider !== "one",
     describeCapabilityRequirement: () => "",
-    LLM_PROVIDERS: ["one", "two"],
+    LLM_PROVIDERS: ["one", "two", "three"],
     LLM_CAPABILITIES: ["media_input"],
-    ALLOWED_MODEL_IDS: { one: ["fixed"], two: ["fixed"] },
+    ALLOWED_MODEL_IDS: { one: ["fixed"], two: ["fixed"], three: ["fixed"] },
     OasCinatraLlmSchema: z
       .object({
         preferredProvider: z.string().optional(),
@@ -84,6 +84,14 @@ async function call(body: Record<string, unknown> = {}, token: string | null = "
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
+/** A step that names a provider and hands it a video. */
+function media(llm: Record<string, unknown> = {}) {
+  return {
+    cinatra_llm: { preferredProvider: "two", capabilityRequired: "media_input", ...llm },
+    media: { url: "https://video.example/a", kind: "url" },
+  };
+}
+
 /** The provider and model of the last text call, as the orchestration layer receives them. */
 const sent = () => {
   const input = llm.runTask.mock.calls.at(-1)![0] as { runtime: Runtime; preferredProvider?: string; preferredModel?: string; model?: string };
@@ -94,7 +102,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   RUN.id = `run-${Number(RUN.id.slice(4)) + 1}`;
   process.env.CINATRA_BRIDGE_TOKEN = "bridge-token";
-  latest = { one: "big-1", two: "other-1" };
+  latest = { one: "big-1", two: "other-1", three: "third-1" };
   instanceDefault = "one";
   llm.resolveAdapter.mockImplementation(async (provider: string) =>
     latest[provider]
@@ -150,14 +158,44 @@ describe("the model of a run (cinatra#6978)", () => {
   });
 
   it("stays the same on the media road", async () => {
-    const step = {
-      cinatra_llm: { preferredProvider: "two", capabilityRequired: "media_input" },
-      media: { url: "https://video.example/a", kind: "url" },
-    };
-    expect((await call(step)).status).toBe(200);
+    expect((await call(media())).status).toBe(200);
     latest.two = "other-2";
-    await call(step);
+    await call(media());
     expect(generate.mock.calls.map(([input]) => input.model)).toEqual(["other-1", "other-1"]);
+  });
+
+  it("is one per provider, whichever way and road a call asks for it", async () => {
+    instanceDefault = "two";
+    await call();
+    latest.two = "other-2";
+    await call({ cinatra_llm: { preferredProvider: "two" } });
+    expect(sent()).toEqual({ provider: "two", model: "other-1" });
+    await call(media());
+    expect(generate.mock.calls.at(-1)![0].model).toBe("other-1");
+  });
+
+  it("does not serve a media call that names its own model, and is not made by one", async () => {
+    // The media road runs on the provider's current default there, as before.
+    await call({ ...media(), model_id: "gpt-4o" });
+    latest.two = "other-2";
+    await call(media());
+    latest.two = "other-3";
+    await call({ ...media(), model_id: "gpt-4o" });
+    await call(media({ preferredModel: "fixed" }));
+    await call(media());
+    expect(generate.mock.calls.map(([input]) => input.model)).toEqual([undefined, "other-2", undefined, "fixed", "other-2"]);
+  });
+
+  it("does not serve a text call with model_id", async () => {
+    await call({ model_id: "gpt-4o" });
+    expect(sent()).toEqual({ provider: "one", model: "gpt-4o" });
+    latest.one = "big-2";
+    await call();
+    instanceDefault = "two";
+    await call({ model_id: "gpt-4o" });
+    expect(sent()).toEqual({ provider: "two", model: "gpt-4o" });
+    await call();
+    expect(sent()).toEqual({ provider: "one", model: "big-2" });
   });
 
   it("ends the run with a plain sentence when the provider no longer offers it", async () => {
@@ -178,12 +216,85 @@ describe("the model of a run (cinatra#6978)", () => {
     expect((await call()).status).toBe(500);
   });
 
-  it("names the kept provider when it is not connected any more", async () => {
-    await call();
-    latest.one = null;
-    instanceDefault = "two";
-    const answer = await call();
+});
+
+describe("the provider of a run (cinatra#6978)", () => {
+  const gone = async (body: Record<string, unknown>, provider: string) => {
+    const texts = llm.runTask.mock.calls.length;
+    const medias = generate.mock.calls.length;
+    const answer = await call(body);
     expect(answer.status).toBe(503);
-    expect(answer.body).toMatchObject({ code: "NO_LLM_PROVIDER", provider: "one" });
+    expect(answer.body).toMatchObject({ code: "NO_LLM_PROVIDER", provider });
+    expect([llm.runTask.mock.calls.length, generate.mock.calls.length]).toEqual([texts, medias]);
+  };
+
+  it.each([
+    ["the instance's default", {}, "one"],
+    ["a step that names it", { cinatra_llm: { preferredProvider: "two" } }, "two"],
+    ["a step that needs a capability", { cinatra_llm: { capabilityRequired: "native_mcp" } }, "two"],
+    ["a media step", media(), "two"],
+  ])("is never replaced when it is not connected any more: %s", async (_case, body, provider) => {
+    expect((await call(body)).status).toBe(200);
+    latest[provider] = null;
+    instanceDefault = "three";
+    await gone(body, provider);
+  });
+
+  it("is never replaced for a provider the run used under another request", async () => {
+    await call({ cinatra_llm: { preferredProvider: "two" } });
+    latest.two = null;
+    await gone(media(), "two");
+  });
+
+  it("is another one only for a step that needs a capability the first one lacks, and both stay", async () => {
+    const capable = { cinatra_llm: { capabilityRequired: "native_mcp" } };
+    await call();
+    expect(sent()).toEqual({ provider: "one", model: "big-1" });
+    await call(capable);
+    expect(sent()).toEqual({ provider: "two", model: "other-1" });
+    latest = { one: "big-2", two: "other-2", three: "third-2" };
+    instanceDefault = "three";
+    await call();
+    expect(sent()).toEqual({ provider: "one", model: "big-1" });
+    await call(capable);
+    expect(sent()).toEqual({ provider: "two", model: "other-1" });
+  });
+
+  it("stays the one a call fell back to when the one it names comes back", async () => {
+    const step = { cinatra_llm: { preferredProvider: "two" } };
+    latest.two = null;
+    await call(step);
+    expect(sent()).toEqual({ provider: "one", model: "big-1" });
+    latest.two = "other-1";
+    await call(step);
+    expect(sent()).toEqual({ provider: "one", model: "big-1" });
+    // The same for a media step, whose capability a third provider has.
+    latest.two = null;
+    await call(media());
+    latest.two = "other-1";
+    latest.three = "third-2";
+    await call(media());
+    expect(generate.mock.calls.map(([input]) => input.model)).toEqual(["third-1", "third-1"]);
+  });
+
+  it("does not answer a request it has no capability for", async () => {
+    await call({ cinatra_llm: { preferredProvider: "one" } });
+    const answer = await call({ cinatra_llm: { preferredProvider: "one", capabilityRequired: "native_mcp" } });
+    expect(answer.body).toMatchObject({ code: "CAPABILITY_UNSATISFIABLE", effectiveProvider: "one" });
+  });
+
+  it("is the one of the first of two calls at once that find different defaults", async () => {
+    let open!: () => void;
+    const both = new Promise<void>((resolve) => (open = resolve));
+    const defaults = ["one", "two"];
+    llm.resolveRuntime.mockImplementation(async () => {
+      const provider = defaults.shift()!;
+      if (defaults.length === 0) open();
+      await both;
+      return { provider, model: latest[provider] };
+    });
+    await Promise.all([call(), call()]);
+    const runtimes = llm.runTask.mock.calls.map(([input]) => [(input as { runtime: Runtime }).runtime.provider, input.model]);
+    expect(runtimes[0]).toEqual(runtimes[1]);
   });
 });
