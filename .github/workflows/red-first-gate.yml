@@ -29,4 +29,5 @@ jobs:
       install: node scripts/ci/sync-dev-extensions.mjs --pinned --shallow && pnpm install --frozen-lockfile
       vitest: pnpm exec vitest run --no-coverage --maxWorkers=3
       exclude: "tests/e2e/**/*.spec.*, **/*.integration.test.*"
+      test_support: "scripts/audit/core-pack-tree-gate.baseline.json, scripts/audit/core-pack-pin-gate.baseline.json, scripts/ci/core-extension-border-baseline.json, scripts/ci/required-only-*-suite.list.json, scripts/ci/required-only-root-integration-files.list.json, scripts/ci/required-only-tiers-not-yet-run.list.json, docker/wayflow/tests/**"
       timeout_minutes: 45
