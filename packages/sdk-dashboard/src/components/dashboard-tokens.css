@@ -215,12 +215,61 @@
   stroke: var(--dc-border);
 }
 
-/* Two colours the library writes INLINE, so `!important` is needed. The white
- * tooltip. */
+/* Colours the library writes INLINE, so `!important` is needed. The white
+ * tooltip, which also has a shadow: a chart draws none. */
 [data-cinatra-read-only-composition] .recharts-default-tooltip {
   background-color: var(--popover) !important;
   border-color: var(--border) !important;
   color: var(--popover-foreground) !important;
+  box-shadow: none !important;
+}
+
+/* The library's two filled buttons, Retry of a failed query and Try Again of a
+ * chart that failed to draw: the default Button (src/components/ui/button.tsx).
+ * The library writes a white label, which cannot be read on a light primary. */
+[data-cinatra-read-only-composition] :is(.dc\:p-4.dc\:border.dc\:rounded-sm, .dc\:h-full.dc\:border-dashed) button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  height: 2rem;
+  padding: 0 0.75rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-2xl);
+  background-color: var(--primary) !important;
+  background-clip: padding-box;
+  color: var(--primary-foreground);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+[data-cinatra-read-only-composition] :is(.dc\:p-4.dc\:border.dc\:rounded-sm, .dc\:h-full.dc\:border-dashed) button:hover {
+  background-color: color-mix(in oklab, var(--primary) 80%, transparent) !important;
+  opacity: 1;
+}
+
+[data-cinatra-read-only-composition] :is(.dc\:p-4.dc\:border.dc\:rounded-sm, .dc\:h-full.dc\:border-dashed) button:focus-visible {
+  border-color: var(--ring);
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 30%, transparent);
+}
+
+/* The two notices those buttons stand in have the corner of the Alert. */
+[data-cinatra-read-only-composition] :is(.dc\:p-4.dc\:border.dc\:rounded-sm, .dc\:h-full.dc\:border-dashed) {
+  border-radius: var(--radius-2xl);
+}
+
+/* The query in the second one stands on a fixed pale green, inline, which hides
+ * the light text of the dark mode. */
+[data-cinatra-read-only-composition] .dc\:h-full.dc\:border-dashed pre {
+  background-color: var(--muted) !important;
+}
+
+/* The placeholder of a portlet that loads is the Skeleton: the library gives it
+ * the colour of the card, on which it cannot be seen. */
+[data-cinatra-read-only-composition] .dc\:animate-pulse {
+  border-radius: var(--radius-2xl);
+  background-color: var(--muted);
 }
 
 /* And the value of a KPI card, near-black when no palette is given, which cannot

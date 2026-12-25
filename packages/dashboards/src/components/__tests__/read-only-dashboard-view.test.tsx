@@ -135,6 +135,39 @@ function cardFrame(mode: string): string[] {
   ];
 }
 
+/** Holds the button against the classes of the application's default Button. */
+function expectDefaultButton(button: Element) {
+  const source = readFileSync(join(__dirname, "..", "..", "..", "..", "..", "src", "components", "ui", "button.tsx"), "utf8");
+  for (const classes of [
+    "inline-flex shrink-0 items-center justify-center rounded-2xl border border-transparent bg-clip-padding text-sm font-medium",
+    "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30",
+    "bg-primary text-primary-foreground hover:bg-primary/80",
+    "h-8 gap-1.5 px-3 ",
+  ]) {
+    expect(source, "the Button changed: change the rule of the read-only view with it").toContain(classes);
+  }
+  const state = (pseudo: string) =>
+    place.rules
+      .filter((rule) => rule.selector.endsWith(pseudo) && button.matches(rule.selector.slice(0, -pseudo.length)))
+      .map((rule) => rule.declarations);
+  expect(declared(button, "background-color")).toBe("var(--primary) !important");
+  expect(declared(button, "color")).toBe("var(--primary-foreground)");
+  expect(declared(button, "border-radius")).toBe("var(--radius-2xl)");
+  expect(declared(button, "height")).toBe("2rem");
+  expect(declared(button, "padding")).toBe("0 0.75rem");
+  expect(declared(button, "font-size")).toBe("0.875rem");
+  expect(state(":hover")).toEqual([
+    { "background-color": "color-mix(in oklab, var(--primary) 80%, transparent) !important", opacity: "1" },
+  ]);
+  expect(state(":focus-visible")).toEqual([
+    {
+      "border-color": "var(--ring)",
+      outline: "none",
+      "box-shadow": "0 0 0 3px color-mix(in oklab, var(--ring) 30%, transparent)",
+    },
+  ]);
+}
+
 /** The elements of the view that are given a frame. */
 function framed(container: HTMLElement): Element[] {
   const parts = ["box-shadow", "outline", "border-width", "border-radius"];
@@ -339,6 +372,10 @@ describe.each([
       expect(container.textContent).toContain("This data is not available.");
       const card = expectReachable(container, last);
       expect(card.textContent).toContain("This data is not available.");
+      expect(declared(card, "border-radius")).toBe("var(--radius-2xl)");
+      const buttons = [...card.querySelectorAll("button")];
+      expect(buttons.map((button) => button.textContent)).toEqual(["Retry"]);
+      expectDefaultButton(buttons[0]);
       expect(homeRulesReaching(container)).toEqual([]);
     }, 30_000);
 
@@ -356,9 +393,30 @@ describe.each([
       const answer = rows([{ "agent_runs.agent_name": "a", "agent_runs.count": 1 }]);
       const { container, last } = await openDetails(answer, "cannot-draw", width, layoutMode);
       expect(container.textContent).toContain("This chart cannot be drawn.");
-      expect(declared(expectReachable(container, last), "justify-content")).toBe("safe center");
+      const card = expectReachable(container, last);
+      expect(declared(card, "justify-content")).toBe("safe center");
+      expect(declared(card, "border-radius")).toBe("var(--radius-2xl)");
+      const buttons = [...card.querySelectorAll("button")];
+      expect(buttons.map((button) => button.textContent)).toEqual(["Try Again"]);
+      expectDefaultButton(buttons[0]);
+      const blocks = [...card.querySelectorAll("pre")].filter((block) => block.style.backgroundColor);
+      expect(blocks.length).toBeGreaterThan(0);
+      expect(new Set(blocks.map((block) => declared(block, "background-color")))).toEqual(new Set(["var(--muted) !important"]));
       expect(homeRulesReaching(container)).toEqual([]);
     }, 30_000);
+  });
+
+  it("a portlet that waits to be loaded shows the Skeleton", async () => {
+    vi.stubGlobal("IntersectionObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const container = await drawPortlet({}, () => new Promise(() => {}), {}, { eagerLoad: false });
+    const placeholder = container.querySelector(".dc\\:animate-pulse");
+    expect(placeholder).not.toBeNull();
+    expect(declared(placeholder!, "background-color")).toBe("var(--muted)");
+    expect(declared(placeholder!, "border-radius")).toBe("var(--radius-2xl)");
   });
 
   describe("a bar chart", () => {
@@ -441,6 +499,8 @@ describe.each([
       expect(declared(tooltip, "background-color")).toBe("var(--popover) !important");
       expect(declared(tooltip, "border-color")).toBe("var(--border) !important");
       expect(declared(tooltip, "color")).toBe("var(--popover-foreground) !important");
+      expect(tooltip.style.boxShadow, "the library still gives it a shadow, inline").not.toBe("");
+      expect(declared(tooltip, "box-shadow")).toBe("none !important");
     });
   });
 
