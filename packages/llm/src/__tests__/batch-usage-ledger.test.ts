@@ -90,7 +90,7 @@ vi.mock("../tools/skills", () => ({
   buildMcpTools: vi.fn(),
 }));
 
-import { orchestrateDownloadBatchOutcomesV2, withUsageAttribution } from "../index";
+import { isBatchNotSupportedError, orchestrateDownloadBatchOutcomesV2, withUsageAttribution } from "../index";
 
 const USAGE = {
   inputTokens: 120,
@@ -149,10 +149,11 @@ describe("batch outcomes reach the usage ledger", () => {
   it("reads no result and records nothing for an adapter that declares no neutral surface", async () => {
     h.adaptersByProvider.openai = { provider: "openai", defaultModel: "m", ...h.v1 };
 
-    await expect(
-      orchestrateDownloadBatchOutcomesV2({ provider: "openai", batchId: "batch_1" }),
-    ).rejects.toMatchObject({ code: "batch_not_supported" });
+    const refusal = await orchestrateDownloadBatchOutcomesV2({ provider: "openai", batchId: "batch_1" }).catch(
+      (err: unknown) => err,
+    );
 
+    expect(isBatchNotSupportedError(refusal)).toBe(true);
     for (const method of Object.values(h.v1)) expect(method).not.toHaveBeenCalled();
     expect(rows()).toEqual([]);
   });
