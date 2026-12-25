@@ -191,11 +191,13 @@ export function createCoreMarked(hooks: CoreMarkedHooks) {
           // Strip the first <p> wrapper (loose-list items wrap content in <p class="my-2">,
           // whose top margin detaches the number/bullet from its text).
           const inner = content.replace(/^<p[^>]*>([\s\S]*?)<\/p>/, "$1");
+          // `min-w-0`: without it this flex child is never narrower than its
+          // longest word, and a long address pushes the chat sideways (#6942).
           if (token.ordered) {
             const num = (typeof token.start === "number" ? token.start : 1) + i;
-            return `<div class="flex gap-2 my-0.5"><span class="text-muted-foreground shrink-0">${num}.</span><span>${inner}</span></div>`;
+            return `<div class="flex gap-2 my-0.5"><span class="text-muted-foreground shrink-0">${num}.</span><span class="min-w-0">${inner}</span></div>`;
           }
-          return `<div class="flex gap-2 my-0.5"><span class="text-muted-foreground shrink-0">&bull;</span><span>${inner}</span></div>`;
+          return `<div class="flex gap-2 my-0.5"><span class="text-muted-foreground shrink-0">&bull;</span><span class="min-w-0">${inner}</span></div>`;
         });
         return items.join("");
       },
