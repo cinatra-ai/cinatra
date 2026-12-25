@@ -156,19 +156,21 @@ describe("the platform role of a caller", () => {
 
 // The input names nothing that exists, so a tool that lets the caller through ends without a write.
 const INPUT = { packageSlug: "made-up-missing-slug", agentId: "made-up-missing", templateId: "made-up-missing" };
-const ADMIN_ONLY = [
-  "agent_source_write",
-  "agent_source_write_files",
-  "agent_source_compile",
-  "agent_source_publish",
-  "artifact_source_write",
-  "artifact_source_compile",
-  "artifact_source_publish",
-  "skill_source_write",
-  "skill_source_compile",
-  "skill_source_publish",
-  "agent_registry_publish",
-] as const;
+// Beside each tool: its own answer to that input, given only behind the administrator check.
+const ANSWER_BEHIND_CHECK = {
+  agent_source_write: /^content is required/,
+  agent_source_write_files: /^packageJson is required/,
+  agent_source_compile: /^Agent file not found: .*made-up-missing-slug/,
+  agent_source_publish: /^Agent directory not found for slug: made-up-missing-slug$/,
+  artifact_source_write: /^packageJson is required/,
+  artifact_source_compile: /^Artifact package not found: .*made-up-missing-slug/,
+  artifact_source_publish: /^artifact package not found: .*made-up-missing-slug/,
+  skill_source_write: /^packageJson is required/,
+  skill_source_compile: /^Skill package not found: .*made-up-missing-slug/,
+  skill_source_publish: /^skill package not found: .*made-up-missing-slug/,
+  agent_registry_publish: /^semver is required/,
+} as const;
+const ADMIN_ONLY = Object.keys(ANSWER_BEHIND_CHECK) as Array<keyof typeof ANSWER_BEHIND_CHECK>;
 const REFUSED = /Unauthorized.*admin session required/i;
 
 async function call(name: string, actor: PrimitiveActorContext, input: Record<string, unknown> = INPUT): Promise<string> {
@@ -177,7 +179,9 @@ async function call(name: string, actor: PrimitiveActorContext, input: Record<st
     const result = (await handlers[name]!({ primitiveName: name, input, actor, mode: "deterministic" })) as { error?: string };
     return result?.error ?? "";
   } catch (error) {
-    return String(error);
+    // A refusal may be thrown; anything else that is thrown fails the test.
+    if (REFUSED.test(String(error))) return String(error);
+    throw error;
   }
 }
 
@@ -201,14 +205,14 @@ describe.each(ADMIN_ONLY)("%s asks for the caller's own role", (name) => {
   // Catches: this tool refusing an administrator whose role is only in the store.
   it("an administrator that states no role passes beside a member's session", async () => {
     signIn(MEMBER);
-    expect(await call(name, model({ userId: ADMIN }))).not.toMatch(REFUSED);
+    expect(await call(name, model({ userId: ADMIN }))).toMatch(ANSWER_BEHIND_CHECK[name]);
   });
 });
 
 // Catches: a tool that no longer lets a stated administrator through.
 it("a stated administrator passes every administrator-only tool", async () => {
   for (const name of ADMIN_ONLY) {
-    expect(await call(name, model({ userId: ADMIN, platformRole: "platform_admin" })), name).not.toMatch(REFUSED);
+    expect(await call(name, model({ userId: ADMIN, platformRole: "platform_admin" })), name).toMatch(ANSWER_BEHIND_CHECK[name]);
   }
 });
 

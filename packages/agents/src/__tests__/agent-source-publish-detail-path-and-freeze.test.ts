@@ -222,6 +222,9 @@ vi.mock("@cinatra-ai/mcp-client", () => ({
 import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
 import { resolvePublishDestination } from "@cinatra-ai/extensions/destination-resolver";
 import { updateAgentTemplateOrigin } from "../store";
+import { getAuthSession } from "@/lib/auth-session";
+import { preflightAgentPublishClaim } from "../agent-template-identity";
+import { installAgentFromPackage } from "../install-from-package";
 
 const TEST_SLUG = "source-publish-freeze-test";
 let tmpRoot: string;
@@ -858,5 +861,56 @@ describe("agent_source_publish — an agent the runtime could not mount is repor
 
     expect(result.published).toBe(true);
     expect(result.warnings).toBeUndefined();
+  });
+});
+
+describe("agent_source_publish: the organization of the publisher", () => {
+  /** A public publish by `u-admin`, who states no organization, while `signedIn` is signed in. */
+  async function publishBeside(signedIn: string) {
+    vi.mocked(getAuthSession).mockResolvedValue({ user: { id: signedIn }, session: { activeOrganizationId: "org-session" } } as never);
+    vi.mocked(installAgentFromPackage).mockClear();
+    vi.mocked(preflightAgentPublishClaim).mockClear();
+    await fs.writeFile(
+      path.join(tmpRoot, "cinatra-ai", TEST_SLUG, "package.json"),
+      JSON.stringify({ name: `@cinatra/${TEST_SLUG}`, version: "0.1.0" }),
+    );
+    mockPublishAgentPackageFromGitDir.mockResolvedValueOnce({
+      packageName: `@cinatra/${TEST_SLUG}`,
+      packageVersion: "0.1.0",
+      registryUrl: "http://registry.invalid",
+      published: true,
+      alreadyPublished: false,
+    });
+    const request = buildSourcePublishRequest();
+    try {
+      const result = await getSourcePublishHandler()({
+        ...request,
+        input: { ...request.input, destination: "public", licenseAcknowledged: true },
+      });
+      expect(result).toMatchObject({ published: true });
+    } finally {
+      vi.mocked(getAuthSession).mockResolvedValue(null);
+    }
+    expect(installAgentFromPackage).toHaveBeenCalledTimes(1);
+    return {
+      claimedFor: vi.mocked(preflightAgentPublishClaim).mock.calls[0]?.[0].publisherOrgId,
+      installed: vi.mocked(installAgentFromPackage).mock.calls[0]?.[0],
+    };
+  }
+
+  // Catches: asking for the organization without naming the publisher, so the claim
+  // before the publish sees none and the installed agent belongs to the person.
+  // red-first-pin: a public publish belongs to the organization of the publisher's own session
+  it("a public publish belongs to the organization of the publisher's own session", async () => {
+    const { claimedFor, installed } = await publishBeside("u-admin");
+    expect(claimedFor).toBe("org-session");
+    expect(installed).toMatchObject({ orgId: "org-session", ownerLevel: "organization", ownerId: "org-session" });
+  });
+
+  // Catches: publishing for the organization of another person who is signed in.
+  it("a public publish beside another person's session does not belong to that person's organization", async () => {
+    const { claimedFor, installed } = await publishBeside("u-other");
+    expect(claimedFor).toBeUndefined();
+    expect(installed).toMatchObject({ orgId: undefined, ownerLevel: "user", ownerId: "u-admin" });
   });
 });

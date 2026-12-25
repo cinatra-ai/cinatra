@@ -380,7 +380,7 @@ describe("handleEmailOutreachRecipientsUpdate", () => {
 
   it("ignores the forgeable ambient runId and scopes to verifiedRunScopeId", async () => {
     await withVerifiedRun(RUN_ID, () => invoke({ removedRecipients: [] }));
-    expect(storeMock.readAgentRunById).toHaveBeenCalledWith(RUN_ID, expect.anything(), undefined);
+    expect(storeMock.readAgentRunById).toHaveBeenCalledWith(RUN_ID, expect.anything(), expect.objectContaining({ actorOrganizationId: ORG_ID }));
   });
 
   it("rejects a run whose declaring package is NOT a recipients-review gate (registry-derived, not hardcoded)", async () => {
@@ -476,7 +476,7 @@ describe("handleEmailOutreachRecipientsUpdate", () => {
       expect.objectContaining({ id: RUN_ID, coOwnerUserIds: [] }),
       expect.anything(),
       "respondToHitl",
-      undefined,
+      expect.objectContaining({ actorOrganizationId: ORG_ID }),
     );
   });
 

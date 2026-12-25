@@ -119,7 +119,7 @@ async function resolveOrgIdFromSession(
    * read gate can let chat users enumerate workspace-level skill bodies
    * cross-org. The envelope is server-only and unforgeable.
    */
-  actor?: { orgId?: string | null } | null | undefined,
+  actor: { orgId?: string | null } | null | undefined,
 ): Promise<string | undefined> {
   try {
     const actorOrgId = actor?.orgId;

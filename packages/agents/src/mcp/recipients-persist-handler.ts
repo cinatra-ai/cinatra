@@ -66,6 +66,7 @@ import { enforceRunAccess } from "../auth-policy";
 import {
   authzErrorToResponse,
   resolveRoleHintsFromSession,
+  type RoleHintsActor,
   resolveRunScopedRunId,
   type PrimitiveRequest,
 } from "./handlers";
@@ -283,7 +284,7 @@ export async function handleEmailOutreachRecipientsUpdate(
   const surfacedCount = approvedCount + rawRemovedCount;
 
   const actor = request.actor as PrimitiveActorContext;
-  const roles = await resolveRoleHintsFromSession();
+  const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
   try {
     // read-enforced load (readAgentRunById applies enforceRunAccess("read")).
     const run = await readAgentRunById(runId, actor, roles);

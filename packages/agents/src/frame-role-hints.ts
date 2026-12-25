@@ -117,14 +117,15 @@ export async function resolveCallerPlatformRole(
  * ACTOR'S OWN user id in the run's organization. Never the cookie session: on a
  * same-origin frame that may belong to another signed-in person, and a model
  * envelope carries no memberships. An actor without a user id, or a failed
- * read, has no team or project memberships (fail closed).
+ * read, has no team or project memberships (fail closed). The platform role is
+ * the one `resolveCallerPlatformRole` answers.
  */
 export async function resolveStartProbeRoleHints(
   actor: PrimitiveActorContext,
   organizationId: string,
 ): Promise<ActorRoleHints> {
   const standing: ActorRoleHints = {
-    platformRole: actor.platformRole === "platform_admin" ? "platform_admin" : "member",
+    platformRole: (await resolveCallerPlatformRole(actor)) ?? "member",
     actorOrganizationId: organizationId,
     teamIds: [],
     projectGrants: [],

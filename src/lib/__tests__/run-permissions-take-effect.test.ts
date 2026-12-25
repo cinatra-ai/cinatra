@@ -55,6 +55,10 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
     isPlatformAdmin: () => false,
     resolveOrgRoleForSession: async () => PEOPLE[signedIn.id]!.orgRole,
     resolveOrgRoleForUser: async (_org: string, id: string) => PEOPLE[id]!.orgRole,
+    resolveActorGrantsForUserInOrg: async (id: string) => ({
+      teamIds: PEOPLE[id]!.teams, orgRole: PEOPLE[id]!.orgRole,
+      projectGrants: PEOPLE[id]!.projects.map((p) => ({ projectId: p, effectiveRole: "read", accessSource: "user" })),
+    }),
   };
 });
 vi.mock("@/lib/authz", async (importOriginal) => ({

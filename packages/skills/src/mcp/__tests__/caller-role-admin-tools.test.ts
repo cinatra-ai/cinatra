@@ -14,12 +14,25 @@ const state = vi.hoisted(() => ({
   session: null as unknown,
   actorContexts: [] as Array<{ organizationId?: string; platformRole?: string }>,
 }));
+// The work of each tool, all of it behind the administrator check.
+const work = vi.hoisted(() => ({
+  install: vi.fn(async (): Promise<unknown> => {
+    throw new Error("made-up repository");
+  }),
+  uninstall: vi.fn(async () => false),
+  refresh: vi.fn(async () => ({ matches: [{}, {}], matchedAt: "made-up time" })),
+  readSchedule: vi.fn(async () => ({ enabled: false, cronExpression: null, timezone: "UTC" })),
+  writeSchedule: vi.fn(async (next: unknown) => next),
+  mintRunContext: vi.fn(async () => null),
+  readAgents: vi.fn(async () => []),
+  cancel: vi.fn(async () => ({ ok: false, reason: "not_found" })),
+}));
 
 vi.mock("server-only", () => ({}));
 vi.mock("../../skills-store", () => ({
   readSkillsCatalog: vi.fn(async () => ({ skills: [], skillPackages: [] })),
   resolveEffectiveSkillAccessPolicy: () => null,
-  uninstallSkillPackage: vi.fn(),
+  uninstallSkillPackage: work.uninstall,
   listCustomSkills: vi.fn(async () => []),
   getCustomSkillById: vi.fn(async () => null),
   upsertCustomSkill: vi.fn(),
@@ -27,6 +40,8 @@ vi.mock("../../skills-store", () => ({
   deleteCustomSkill: vi.fn(),
   listCustomSkillsForAgent: vi.fn(async () => []),
 }));
+vi.mock("../../github", () => ({ installSkillPackageFromGitHub: work.install }));
+vi.mock("@/lib/anthropic-skill-config-service", () => ({ snapshotSkillPackageIds: () => [] }));
 vi.mock("../../personal-skills", () => ({
   createOrUpdateCustomSkillForAgent: vi.fn(),
   resolveCustomSkillContent: vi.fn(),
@@ -46,7 +61,8 @@ vi.mock("@/lib/agents-store", () => ({
     state.actorContexts.push(ctx);
     return [];
   }),
-  matchAgentsToSkills: vi.fn(async () => []),
+  matchAgentsToSkills: work.refresh,
+  readAgentsForSkillMatching: work.readAgents,
   readAgentsCatalog: vi.fn(async () => []),
 }));
 vi.mock("@/lib/auth-session", () => ({
@@ -65,8 +81,10 @@ vi.mock("../../llm-matching", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   evaluatePair: vi.fn(),
   estimateBatchCost: vi.fn(() => ({ pairCount: 0, estimatedUsd: 0 })),
-  readSchedule: vi.fn(async () => ({ enabled: false, cronExpression: null, timezone: "UTC" })),
-  writeSchedule: vi.fn(),
+  readSchedule: work.readSchedule,
+  writeSchedule: work.writeSchedule,
+  mintSkillMatchRunContext: work.mintRunContext,
+  cancelBatchRun: work.cancel,
   registerSkillMatchScheduleAtBoot: vi.fn(),
 }));
 
@@ -77,61 +95,71 @@ const signIn = (id: string, role: string) => {
 };
 const actor = (over: Record<string, unknown> = {}) => ({ actorType: "model", source: "agent", ...over });
 
-/** "refused" for the administrator refusal; anything else means the check let the caller through. */
-async function call(name: string, who: Record<string, unknown>, input: unknown = {}): Promise<string> {
+/** The tool's result, or the code (else the message) of the error it throws. */
+async function call(name: string, who: Record<string, unknown>, input: unknown): Promise<unknown> {
   const handlers = createSkillsPrimitiveHandlers() as unknown as Record<string, (req: unknown) => Promise<unknown>>;
   try {
-    await handlers[name]!({ primitiveName: name, input, actor: who, mode: "deterministic" });
-    return "passed";
+    return await handlers[name]!({ primitiveName: name, input, actor: who, mode: "deterministic" });
   } catch (error) {
-    return (error as { code?: string }).code === "not_admin" ? "refused" : "passed";
+    return (error as { code?: string }).code ?? (error as Error).message;
   }
 }
 
 beforeEach(() => {
+  vi.clearAllMocks();
   state.session = null;
   state.actorContexts = [];
 });
 
-const ADMIN_ONLY = [
-  "skills_packages_install_from_github",
-  "skills_packages_uninstall",
-  "skills_matches_refresh",
-  "skills_match_schedule_get",
-  "skills_match_schedule_set",
-  "skills_match_batch_run_now",
-  "skills_match_evaluate_pair",
-  "skills_match_batch_cancel",
-] as const;
+const SCHEDULE = { enabled: false, cronExpression: null, timezone: "UTC" };
+/** Each tool with a valid input, the work it must reach, and its answer. */
+const ADMIN_ONLY: Array<[name: string, input: unknown, reached: ReturnType<typeof vi.fn>, answer: unknown]> = [
+  ["skills_packages_install_from_github", { repoRef: "made-up/repo" }, work.install, "made-up repository"],
+  ["skills_packages_uninstall", { packageId: "made-up" }, work.uninstall, { ok: false }],
+  ["skills_matches_refresh", {}, work.refresh, { matchCount: 2, matchedAt: "made-up time" }],
+  ["skills_match_schedule_get", {}, work.readSchedule, SCHEDULE],
+  ["skills_match_schedule_set", SCHEDULE, work.writeSchedule, SCHEDULE],
+  ["skills_match_batch_run_now", { dryRun: true }, work.mintRunContext, expect.objectContaining({ dryRun: true, totalPairs: 0 })],
+  ["skills_match_evaluate_pair", { agentId: "made-up", skillId: "made-up" }, work.readAgents, "agent_not_found"],
+  ["skills_match_batch_cancel", { batchId: "made-up" }, work.cancel, "batch_not_found"],
+];
 
-describe.each(ADMIN_ONLY)("%s asks for the caller's own role", (name) => {
+describe.each(ADMIN_ONLY)("%s asks for the caller's own role", (name, input, reached, answer) => {
+  const refused = async (who: Record<string, unknown>) => {
+    expect(await call(name, who, input)).toBe("not_admin");
+    expect(reached).not.toHaveBeenCalled();
+  };
+
   // Catches: a session read beside the caller coming back into the check.
   it("a caller that states no role and names no user is refused beside an administrator's session", async () => {
     signIn("user-admin", "admin");
-    expect(await call(name, actor())).toBe("refused");
+    await refused(actor());
   });
 
   it("a member that states no role is refused beside an administrator's session", async () => {
     signIn("user-admin", "admin");
-    expect(await call(name, actor({ userId: "user-member" }))).toBe("refused");
+    await refused(actor({ userId: "user-member" }));
   });
 
   it("an administrator with a member credential is refused beside their own session", async () => {
     signIn("user-admin", "admin");
-    expect(await call(name, actor({ userId: "user-admin", platformRole: "member" }))).toBe("refused");
+    await refused(actor({ userId: "user-admin", platformRole: "member" }));
   });
 
   // Catches: refusing an administrator whose role is only in the store.
   it("an administrator that states no role passes beside a member's session", async () => {
     signIn("user-member", "user");
-    expect(await call(name, actor({ userId: "user-admin" }))).toBe("passed");
+    expect(await call(name, actor({ userId: "user-admin" }), input)).toEqual(answer);
+    expect(reached).toHaveBeenCalledTimes(1);
   });
 });
 
 // Catches: a tool that no longer lets a stated administrator through.
 it("a stated administrator passes every administrator-only tool", async () => {
-  for (const name of ADMIN_ONLY) {
-    expect(await call(name, actor({ userId: "user-admin", platformRole: "platform_admin" })), name).toBe("passed");
+  for (const [name, input, reached, answer] of ADMIN_ONLY) {
+    reached.mockClear();
+    expect(await call(name, actor({ userId: "user-admin", platformRole: "platform_admin" }), input), name).toEqual(answer);
+    expect(reached, name).toHaveBeenCalledTimes(1);
   }
 });
 
