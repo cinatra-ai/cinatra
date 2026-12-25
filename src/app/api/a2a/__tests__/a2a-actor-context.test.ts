@@ -31,7 +31,12 @@ describe("resolveA2AActorContext (buildActorContextFromRun contract)", () => {
   it("never takes the owner of the run a request names for the caller", async () => {
     for (const params of [{ id: "task-1" }, { message: { taskId: "task-1" } }]) {
       const request = { authResult: { ok: true as const, subject: "dev-bypass" }, body: { params } };
-      const deps = { resolveDefaultOrgId: vi.fn(async () => "org-dev") };
+      // The run and its owner are there to be found; the resolver must not ask for them.
+      const deps = {
+        resolveDefaultOrgId: vi.fn(async () => "org-dev"),
+        readAgentRunByTaskId: vi.fn(async () => ({ id: "run-1", runBy: "owner", orgId: "org-dev" })),
+        buildActorContextFromRun: vi.fn(async () => ({ ...svcCtx, principalType: "HumanUser" as const, principalId: "owner" })),
+      };
       const refused = await resolveA2AActorContext({ ...request, env: {}, deps });
       expect(refused).toMatchObject({ kind: "error", code: "ACTOR_CONTEXT_UNRESOLVABLE" });
       const local = await resolveA2AActorContext({ ...request, env: { A2A_DEV_BYPASS: "true" }, deps });
