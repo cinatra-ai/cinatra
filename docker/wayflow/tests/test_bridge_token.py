@@ -171,6 +171,22 @@ def test_capability_503_missing_message_uses_default(monkeypatch):
     assert "Install and configure" in str(exc.value)
 
 
+def test_withdrawn_run_model_503_raises_its_sentence(monkeypatch):
+    """Bridge 503 + RUN_MODEL_WITHDRAWN → RuntimeError(the bridge's sentence) (cinatra#6978)."""
+    msg = 'This run started with the model "made-up-1", which is no longer offered.'
+    resp = _FakeResp(503, {"code": "RUN_MODEL_WITHDRAWN", "message": msg})
+    FakeApiCallStep = _install_patch_returning(monkeypatch, resp)
+
+    instance = FakeApiCallStep()
+    request: Dict[str, Any] = {"url": "http://x:3000/api/llm-bridge"}
+
+    import pytest as _pytest
+
+    with _pytest.raises(RuntimeError) as exc:
+        asyncio.run(instance._execute_request(request))
+    assert str(exc.value) == msg
+
+
 def test_non_capability_503_passes_through(monkeypatch):
     """A 503 that is NOT a capability error is returned unchanged (no raise)."""
     resp = _FakeResp(503, {"error": "service_unavailable"})

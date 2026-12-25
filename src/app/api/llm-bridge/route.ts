@@ -1,6 +1,8 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
 import type { StepToolReading } from "@cinatra-ai/agents/store";
+import { keepRunModel } from "@cinatra-ai/agents/run-model-store";
+import { runModelWithdrawnBody, type RunModel } from "./_run-model";
 import "server-only";
 
 import * as path from "node:path";
@@ -1622,6 +1624,21 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     );
   }
 
+  // cinatra#6978: a call that names no model runs on the model its run keeps for
+  // the provider that answers it. Asked for directly before the model is called,
+  // so a request that is refused before decides nothing. A call that names its
+  // own model, or that belongs to no run, never touches what a run keeps.
+  const namesModel = body.model_id !== undefined || body.cinatra_llm?.preferredModel !== undefined;
+  let runModel: RunModel | null = null;
+  const modelOfRun = async (
+    provider: LlmProvider | null,
+    currentDefault: () => Promise<string>,
+  ): Promise<string | undefined> => {
+    if (namesModel || !runFromToken || provider === null) return undefined;
+    runModel = { provider, model: await keepRunModel(runFromToken.id, provider, currentDefault) };
+    return runModel.model;
+  };
+
   // ---------------------------------------------------------------------------
   // Media-input dispatch (skill-aware, telemetry-emitting). Activates ONLY
   // when all four gates are true:
@@ -1739,11 +1756,12 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       // adapter.generate path, which reads it itself.
       const nativeUrlRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
       if (nativeUrlRead.refused) return nativeUrlRead.refused;
+      const nativeUrlRunModel = await modelOfRun(dispatch.effectiveProvider, async () => adapter.defaultModel);
       const result = await withUsageAttribution(mediaUsageAttribution, () =>
         adapter.generate({
           system: combinedSystem,
           prompt: body.media!.url,
-          model: dispatchPreferredModel,
+          model: dispatchPreferredModel ?? nativeUrlRunModel,
           maxSteps: 1,
         }),
       );
@@ -1872,12 +1890,13 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       // the same adapter's generateFromMediaFile accepts it as mediaFileUri.
       const fileRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
       if (fileRead.refused) return fileRead.refused;
+      const fileRunModel = await modelOfRun(dispatch.effectiveProvider, async () => adapter.defaultModel);
       const result = await withUsageAttribution(mediaUsageAttribution, () =>
         adapter.generateFromMediaFile!({
           system: combinedSystem,
           mediaFileUri: fileRef.id,
           mimeType,
-          model: dispatchPreferredModel,
+          model: dispatchPreferredModel ?? fileRunModel,
           logLabel: mediaCallerLabel,
         }),
       );
@@ -1905,6 +1924,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       // code. The run context isn't set until later in the route, so no
       // cleanup is needed here.
       console.error("[llm-bridge] media branch failed:", err);
+      const withdrawn = runModelWithdrawnBody(err, runModel);
+      if (withdrawn) return NextResponse.json(withdrawn, { status: 503 });
       if (err instanceof BridgeUrlError) {
         return NextResponse.json(
           { error: err.message, code: err.code, url: body.media?.url ?? null },
@@ -2596,9 +2617,17 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         userId: runForPorts?.runBy,
         runId: runForPorts?.id,
       });
+      const textRunModel = await modelOfRun(telemetryEffectiveProvider, async () => {
+        if (dispatch.kind !== "dispatch") return resolvedRuntime.model;
+        const adapter = await resolveProviderAdapter(dispatch.effectiveProvider);
+        if (!adapter) {
+          throw new PreferredProviderUnavailableError(dispatch.effectiveProvider, "adapter_not_resolvable");
+        }
+        return adapter.defaultModel;
+      });
       result = await runResolvedSkillAwareDeterministicLlmTask({
         runtime: resolvedRuntime,
-        model: body.model_id,
+        model: body.model_id ?? textRunModel,
         declaredToolboxIds: mcpToolboxIds,
         // The AUTHORITATIVE injected set (cinatra#2091 S4) — already ranked and
         // capped at 8 TOTAL including the personal delta. There is no
@@ -2731,6 +2760,11 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       );
     }
   } catch (err) {
+    const withdrawn = runModelWithdrawnBody(err, runModel);
+    if (withdrawn) {
+      console.error("[llm-bridge] the model of a run is no longer offered:", err);
+      return NextResponse.json(withdrawn, { status: 503 });
+    }
     const message = err instanceof Error ? err.message : "Internal server error";
     const stack = err instanceof Error ? err.stack : undefined;
     console.error("[llm-bridge] LLM task failed:", message, stack);
