@@ -47,7 +47,9 @@ export {
   CONNECTION_SERVICE_SETUP_CAPABILITY,
   SIGN_IN_CLIENT_CAPABILITY,
   MODEL_PRICE_LIST_CAPABILITY,
+  CHOSEN_PROVIDER_CAPABILITIES,
 } from "./host-connector-services-contract";
+export type { HostChosenCapabilityId } from "./host-connector-services-contract";
 
 export { CHAT_USER_CONTEXT_CAPABILITY_ID } from "./chat-user-context-contract";
 export { CRM_LIST_READER_CAPABILITY_ID } from "./crm-list-reader-contract";

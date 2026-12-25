@@ -25,9 +25,14 @@ import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registr
 import {
   listPmWorkStores,
   lookupPmWorkStore,
+  type CapabilityContractMap,
   type HostChosenCapabilityProvider,
   type PmWorkStore,
 } from "@cinatra-ai/sdk-extensions";
+import {
+  CHOSEN_PROVIDER_CAPABILITIES,
+  type HostChosenCapabilityId,
+} from "@cinatra-ai/sdk-extensions/internal";
 
 export type PmWorkStoreSelection =
   | {
@@ -165,6 +170,30 @@ export function setCapabilityProviderChoice(capability: string, packageName: str
   }
 }
 
+/** A registered provider of a capability, and whether the host can use it. */
+export type CapabilityProviderState = { packageName: string; usable: boolean };
+
+/**
+ * The registered providers of a capability a choice is read for, each checked
+ * with the check the chooser below applies (`accepts` of
+ * `CHOSEN_PROVIDER_CAPABILITIES`), so a screen never offers a provider the
+ * chooser would pass over.
+ */
+export function listCapabilityProviderStates(capability: string): CapabilityProviderState[] {
+  const accepts = capabilityCheck(capability);
+  return resolveCapabilityProviders(capability).map((provider) => ({
+    packageName: provider.packageName,
+    usable: accepts(provider.impl),
+  }));
+}
+
+function capabilityCheck(capability: string): (impl: unknown) => boolean {
+  return (
+    CHOSEN_PROVIDER_CAPABILITIES.find((entry) => entry.capability === capability)?.accepts ??
+    isAnyImpl
+  );
+}
+
 /**
  * Choose the provider impl for a capability (cinatra#4850, the owner's rule,
  * the same as the platform mail chooser): the configured choice when it names
@@ -173,13 +202,16 @@ export function setCapabilityProviderChoice(capability: string, packageName: str
  * result as no provider at all: the first registered provider never wins by
  * order. Never throws for a missing, stale or unreadable choice (a stale or
  * unreadable choice counts as no choice).
+ *
+ * Takes only a capability `CHOSEN_PROVIDER_CAPABILITIES` declares with a check:
+ * a facade for any other one does not compile, so every capability this serves
+ * is also on the screen that sets the choice (cinatra#5122).
  */
-export function chooseCapabilityProvider<T>(
-  capability: string,
-  isEligible: (impl: unknown) => impl is T,
-): T | null {
-  const choice = decideCapabilityProvider(capability, isEligible);
-  return choice.kind === "chosen" ? choice.impl : null;
+export function chooseCapabilityProvider<Id extends HostChosenCapabilityId>(
+  capability: Id,
+): CapabilityContractMap[Id] | null {
+  const choice = decideCapabilityProvider(capability, capabilityCheck(capability));
+  return choice.kind === "chosen" ? (choice.impl as CapabilityContractMap[Id]) : null;
 }
 
 /**
@@ -196,24 +228,23 @@ export function chosenCapabilityProviderId(capability: string): HostChosenCapabi
   return choice.kind === "chosen" ? { kind: "chosen", providerId: choice.providerId } : choice;
 }
 
-function isAnyImpl(impl: unknown): impl is unknown {
-  void impl;
+function isAnyImpl(): boolean {
   return true;
 }
 
-type CapabilityProviderDecision<T> =
-  | { kind: "chosen"; providerId: string; impl: T }
+type CapabilityProviderDecision =
+  | { kind: "chosen"; providerId: string; impl: unknown }
   | { kind: "none" }
   | { kind: "ambiguous" };
 
 // The one rule behind both readers above: the configured choice when it names
 // a registered eligible provider, else the only registered eligible provider;
 // several eligible providers and no valid choice is "ambiguous", none is "none".
-function decideCapabilityProvider<T>(
+function decideCapabilityProvider(
   capability: string,
-  isEligible: (impl: unknown) => impl is T,
-): CapabilityProviderDecision<T> {
-  const eligible = new Map<string, T>();
+  isEligible: (impl: unknown) => boolean,
+): CapabilityProviderDecision {
+  const eligible = new Map<string, unknown>();
   for (const provider of resolveCapabilityProviders(capability)) {
     if (isEligible(provider.impl) && !eligible.has(provider.packageName)) {
       eligible.set(provider.packageName, provider.impl);
@@ -221,7 +252,7 @@ function decideCapabilityProvider<T>(
   }
   if (eligible.size === 0) return { kind: "none" };
   if (eligible.size === 1) {
-    const [providerId, impl] = eligible.entries().next().value as [string, T];
+    const [providerId, impl] = eligible.entries().next().value as [string, unknown];
     return { kind: "chosen", providerId, impl };
   }
 
@@ -232,7 +263,7 @@ function decideCapabilityProvider<T>(
     configured = null;
   }
   if (configured !== null && eligible.has(configured)) {
-    return { kind: "chosen", providerId: configured, impl: eligible.get(configured) as T };
+    return { kind: "chosen", providerId: configured, impl: eligible.get(configured) };
   }
   return { kind: "ambiguous" };
 }

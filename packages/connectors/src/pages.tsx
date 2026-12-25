@@ -38,6 +38,8 @@ import {
 import { isConnectorVisibleToActor } from "@/lib/connector-policy";
 import { connectorCatalogDefaultVisibility } from "@/lib/connector-access-config-host";
 
+import { listCapabilityProviderChoices } from "./capability-provider-choices";
+import { CapabilityProviderSection } from "./capability-provider-section";
 import {
   resolveReadinessFailSoft,
   type ReadinessSnapshot,
@@ -163,7 +165,8 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
   // the catalog default-visibility axis fail-closes an undeclared package to
   // "admin", which would misclassify EVERY runtime-only card as an admin-tier
   // match — the admin-tier axis is a catalog-card concept (codex round-2).
-  const runtimeOnlyCards = (await listRuntimeOnlyConnectorCards(actor)).filter(
+  const allRuntimeOnlyCards = await listRuntimeOnlyConnectorCards(actor);
+  const runtimeOnlyCards = allRuntimeOnlyCards.filter(
     (card) =>
       isDefaultScopeSelection(effectiveScopeTokens) ||
       (scopeEntriesByPackage.get(card.packageName) ?? []).some((scopeEntry) =>
@@ -211,6 +214,18 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
   // hold, so a non-admin is never shown a control that leads nowhere.
   const canReachMarketplace = isPlatformAdmin(session);
 
+  // cinatra#5122: which connector provides a capability is an instance-wide
+  // setting, so only a platform admin sees it (its action checks the admin
+  // again) and the card scope filter does not apply to it.
+  const providerChoices = isPlatformAdmin(session)
+    ? listCapabilityProviderChoices(
+        (packageName) =>
+          STATIC_EXTENSION_MANIFEST[packageName]?.displayName ??
+          allRuntimeOnlyCards.find((card) => card.packageName === packageName)?.displayName ??
+          packageName,
+      )
+    : null;
+
   return (
     <Main className="min-h-screen">
       <PageHeader
@@ -225,6 +240,7 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
           scopes={scopes}
           canReachMarketplace={canReachMarketplace}
         />
+        {providerChoices ? <CapabilityProviderSection choices={providerChoices} /> : null}
       </PageContent>
     </Main>
   );

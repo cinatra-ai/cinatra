@@ -13,17 +13,11 @@ import type { SocialMediaSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { SOCIAL_MEDIA_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { chooseCapabilityProvider } from "@/lib/pm-work-store-selection";
 
-// Structural guard: a capability impl is `unknown` by contract.
-function isSocialMediaSystemProvider(impl: unknown): impl is SocialMediaSystemProvider {
-  if (typeof impl !== "object" || impl === null) return false;
-  return typeof (impl as { publishPost?: unknown }).publishPost === "function";
-}
-
 /** The live social-media publish facade: the configured choice
  *  (pm-work-store-selection) among several providers, else the only registered
  *  provider, else null (no provider, or several and no valid choice). */
 export function resolveSocialMediaSystem(): SocialMediaSystemProvider | null {
-  return chooseCapabilityProvider(SOCIAL_MEDIA_SYSTEM_CAPABILITY, isSocialMediaSystemProvider);
+  return chooseCapabilityProvider(SOCIAL_MEDIA_SYSTEM_CAPABILITY);
 }
 
 /** Fail-loud resolution for features that cannot proceed without the facade. */

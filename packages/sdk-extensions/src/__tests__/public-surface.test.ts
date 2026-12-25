@@ -50,6 +50,7 @@ const FENCED_CAPABILITY_CONSTANTS = [
   "CONNECTION_SERVICE_SETUP_CAPABILITY",
   "SIGN_IN_CLIENT_CAPABILITY",
   "MODEL_PRICE_LIST_CAPABILITY",
+  "CHOSEN_PROVIDER_CAPABILITIES",
 ] as const;
 
 // A capability-id constant follows one of these naming shapes. Catches any

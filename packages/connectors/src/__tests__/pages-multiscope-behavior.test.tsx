@@ -116,24 +116,31 @@ vi.mock("@/lib/connector-access-config-host", () => ({
 vi.mock("../readiness-fail-soft", () => ({
   resolveReadinessFailSoft: vi.fn(async () => ({ connected: false })),
 }));
+vi.mock("../capability-provider-choices", () => ({
+  listCapabilityProviderChoices: vi.fn(() => []),
+}));
 
+import { isPlatformAdmin } from "@/lib/auth-session";
 import { ConnectorsPage } from "../pages";
 import { ConnectorsClient } from "../connectors-client";
 
-/** Walk the (un-rendered) element tree for the stubbed <ConnectorsClient>. */
-function findClientElement(node: ReactNode): ReactElement | null {
+/** Walk the (un-rendered) element tree for one component, by default the stubbed <ConnectorsClient>. */
+function findClientElement(
+  node: ReactNode,
+  type: ReactElement["type"] = ConnectorsClient,
+): ReactElement | null {
   if (node === null || typeof node !== "object") return null;
   if (Array.isArray(node)) {
     for (const child of node) {
-      const found = findClientElement(child);
+      const found = findClientElement(child, type);
       if (found) return found;
     }
     return null;
   }
   const element = node as ReactElement;
-  if (element.type === ConnectorsClient) return element;
+  if (element.type === type) return element;
   const props = element.props as { children?: ReactNode } | undefined;
-  return props?.children !== undefined ? findClientElement(props.children) : null;
+  return props?.children !== undefined ? findClientElement(props.children, type) : null;
 }
 
 async function visibleSlugs(scope?: string): Promise<string[]> {
@@ -197,5 +204,19 @@ describe("ConnectorsPage multi-scope ?scope= OR-filter (behavioral, cinatra#1074
     expect(await visibleSlugs("team:t1,team:evil,bogus")).toEqual(["rt-team", "team-connector"]);
     expect(await visibleSlugs("workspace,team:t1")).toEqual(await visibleSlugs());
     expect(await visibleSlugs("bogus")).toEqual(await visibleSlugs());
+  });
+});
+
+describe("ConnectorsPage capability providers (cinatra#5122)", () => {
+  it("renders the provider section for a platform admin and not for anyone else", async () => {
+    // red-first-expect: Cannot find module
+    const { CapabilityProviderSection } = await import("../capability-provider-section");
+    expect(findClientElement(await ConnectorsPage({}), CapabilityProviderSection)).toBeNull();
+    vi.mocked(isPlatformAdmin).mockReturnValue(true);
+    try {
+      expect(findClientElement(await ConnectorsPage({}), CapabilityProviderSection)).not.toBeNull();
+    } finally {
+      vi.mocked(isPlatformAdmin).mockReturnValue(false);
+    }
   });
 });
