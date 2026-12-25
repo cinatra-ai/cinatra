@@ -22,8 +22,10 @@
 //      `readOutwardStatement` (packages/mcp-server/src/capability-plan.ts): the same
 //      reading the host's capability plan uses ("acts-outward", "none", "unstated").
 //   4. Core's own tools: the host's MCP registration pass (`registerAllCapabilities`)
-//      runs against a recording server; a registration whose name no extension road
-//      above registered is core's.
+//      runs against a recording server. A registration is an extension's when a
+//      connector MCP module makes it or when the host stamped it with an extension's
+//      identity (the replay of the host registry); every other one is core's, also
+//      when an extension registered the same name, which the pass then skips.
 // A pack pinned only for development that is not on disk (the tree pruned to the
 // required extensions) is not read; a pack of the required lock that is not on disk
 // fails. Alone: `pnpm exec vitest run --config vitest.config.ts src/lib/__tests__/extension-tools-state-outward.test.ts`.
@@ -33,7 +35,8 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 
-import { readOutwardStatement } from "@cinatra-ai/mcp-server/capability-plan";
+import { readOutwardStatement, readPrimitiveProvenance } from "@cinatra-ai/mcp-server/capability-plan";
+import * as connectorModules from "@/lib/connector-mcp-registration.server";
 
 // The boot loader's two lifecycle reads answer "every bundled record is live", as in
 // the tool-name border test; nothing else of the loader is replaced.
@@ -50,14 +53,14 @@ type Statement = "acts-outward" | "none" | "unstated";
 /** One registration of an extension's tool: its owning package, its name and what it states. */
 type ReadTool = { owner: string; name: string; statement: Statement };
 /** What the reading returns: the extensions' registrations, and the statement of each of core's with its name (same order). */
-type Reading = { extension: ReadTool[]; core: Statement[]; coreNames?: string[] };
+type Reading = { extension: ReadTool[]; core: Statement[]; coreNames: string[] };
 type OutwardStatusList = { items: string[]; core: number };
 type Judgement = { ok: boolean; lines: string[]; counts: Record<string, number>; fresh: string[]; stale: string[] };
 type Gate = {
   ISSUE: string;
   parseList: (text: string) => OutwardStatusList;
   listGrowth: (base: OutwardStatusList, head: OutwardStatusList) => string[];
-  judge: (reading: Reading, list: OutwardStatusList, notRead?: readonly string[]) => Judgement;
+  judge: (reading: Pick<Reading, "extension" | "core">, list: OutwardStatusList, notRead?: readonly string[]) => Judgement;
   readList: (repoRoot?: string) => OutwardStatusList;
   compareListWithBase: (o?: { repoRoot?: string }) => { ok: boolean; lines: string[] };
 };
@@ -144,18 +147,42 @@ async function readAll(): Promise<Reading> {
     extension.push(...(await readModuleTools(owner, factory(hostOptions) as { registerCapabilities: (s: never) => unknown })));
   }
 
-  const extensionNames = new Set(extension.map((t) => t.name));
+  return { extension, ...(await readCoreTools()) };
+}
+
+type ConnectorModules = Awaited<ReturnType<typeof connectorModules.loadConnectorMcpModules>>;
+
+/** The registrations of the host's own pass that are core's, by who makes each one, never by its name. `added`: made-up connector modules. */
+async function readCoreTools(added: ConnectorModules = []): Promise<{ core: Statement[]; coreNames: string[] }> {
   const { registerAllCapabilities } = await import("@/lib/mcp-server");
   const core: Statement[] = [];
   const coreNames: string[] = [];
-  await registerAllCapabilities(
-    recordingServer((name, config) => {
-      if (extensionNames.has(name)) return;
-      core.push(readOutwardStatement(config).statement);
-      coreNames.push(name);
-    }),
-  );
-  return { extension, core, coreNames };
+  let inConnectorModule = false;
+  const load = connectorModules.loadConnectorMcpModules;
+  const spy = vi.spyOn(connectorModules, "loadConnectorMcpModules").mockImplementation(async (options) =>
+    [...(await load(options)), ...added].map((mod) => ({
+      registerCapabilities: async (server) => {
+        inConnectorModule = true;
+        try {
+          await mod.registerCapabilities(server);
+        } finally {
+          inConnectorModule = false;
+        }
+      },
+    })));
+  try {
+    await registerAllCapabilities(
+      recordingServer((name, config) => {
+        if (inConnectorModule || readPrimitiveProvenance(config).kind !== "absent") return;
+        core.push(readOutwardStatement(config).statement);
+        coreNames.push(name);
+      }),
+    );
+    expect(spy, "the pass builds the connector MCP modules through the loader that is read here").toHaveBeenCalledTimes(1);
+  } finally {
+    spy.mockRestore();
+  }
+  return { core, coreNames };
 }
 
 /** The boot loader activates each extension once per run. */
@@ -182,10 +209,32 @@ describe("every tool registration of a pinned extension states whether it acts o
     expect(result.ok, result.lines.join("\n")).toBe(true);
   }, 300_000);
 
+  it("reads a core tool as core's when an extension registers its name too, and an extension's tool never as core's", async () => {
+    const { coreNames: before } = await reading();
+    const { registerExtensionMcpTool, removeExtensionMcpToolsForPackage } = await import("@/lib/extension-mcp-registry");
+    const PKG = "@example-org/same-name-connector";
+    const shared = before[0]!;
+    for (const name of [shared, "example_org_same_name_other"]) {
+      registerExtensionMcpTool(PKG, { name, inputSchema: z.object({}), handler: async () => ({}) });
+    }
+    try {
+      const madeUpModule = {
+        registerCapabilities: (server: { registerTool: (n: string, c: unknown, h: unknown) => void }) => {
+          for (const name of [shared, "example_org_same_name_module"]) server.registerTool(name, { description: name }, async () => ({}));
+        },
+      };
+      const { coreNames } = await readCoreTools([madeUpModule as never]);
+      expect(coreNames).toEqual(before);
+      expect(coreNames).toContain(shared);
+    } finally {
+      removeExtensionMcpToolsForPackage(PKG);
+    }
+  }, 300_000);
+
   /** Core's tools whose real registration states that they act outward. */
   const coreOutward = async () => {
     const r = await reading();
-    return new Set((r.coreNames ?? []).filter((_, i) => r.core[i] === "acts-outward"));
+    return new Set(r.coreNames.filter((_, i) => r.core[i] === "acts-outward"));
   };
   const audit = async <T>(file: string): Promise<T> => {
     try {

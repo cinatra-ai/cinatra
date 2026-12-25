@@ -1,8 +1,8 @@
 {
-  "note": "The extension tools that core once held by name on an agent run's frame. Core holds no such list any more (cinatra#6473): each of these tools is held because its own registration, at the pinned version of its package, states that it acts outward. send-tools-carry-recorded-decision.test.ts beside this file fails by name when one of them states it no longer. Nothing in the product reads this file. It only shrinks against the base branch: an entry leaves when no pinned extension registers the tool, and the file goes with the `outward` statement (cinatra#6471).",
+  "note": "The extension tools that core once held by name on an agent run's frame. Core holds no such list any more (cinatra#6473): each of these tools is held because its own registration, at the pinned version of its package, states that it acts outward. send-tools-carry-recorded-decision.test.ts beside this file fails by name when one of them states it no longer; `package` names the extension that registers the tool, whose tools are read whenever it is on disk. Nothing in the product reads this file. It only shrinks against the base branch: an entry leaves when its package registers the tool no longer, and the file goes with the `outward` statement (cinatra#6471).",
   "entries": [
-    { "name": "email_send", "issue": "cinatra#6471" },
-    { "name": "gmail_email_send", "issue": "cinatra#6471" },
-    { "name": "linkedin_post_publish", "issue": "cinatra#6471" }
+    { "name": "email_send", "package": "@cinatra-ai/email-connector", "issue": "cinatra#6471" },
+    { "name": "gmail_email_send", "package": "@cinatra-ai/gmail-connector", "issue": "cinatra#6471" },
+    { "name": "linkedin_post_publish", "package": "@cinatra-ai/linkedin-connector", "issue": "cinatra#6471" }
   ]
 }

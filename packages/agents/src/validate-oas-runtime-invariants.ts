@@ -2837,10 +2837,14 @@ const READ_ACTIONS: ReadonlySet<string> = new Set(["read", "list"]);
  * sandbox_execution) run code or touch files and stay unclassified, so an optional step cannot name them.
  */
 const BUILTIN_READ_TOOLS: ReadonlySet<string> = new Set(["web_search"]);
-/** Why a tool that is classified as a read is refused for what its registration states, or null (cinatra#6473). A built-in kind has no registration. */
-function outwardRefusal(tool: string, readings: OptionalStepToolReadings): string | null {
-  if (BUILTIN_READ_TOOLS.has(tool)) return null;
+/**
+ * Why a tool that is classified as a read is refused for what its registration states, or null (cinatra#6473). Only a
+ * model step can name a built-in kind (`builtin`), which needs no registration; a tool registered under that name is
+ * judged by its registration on either step.
+ */
+function outwardRefusal(tool: string, readings: OptionalStepToolReadings, builtin = false): string | null {
   if (readings.outwardToolNames === null) {
+    if (builtin) return null;
     return "names a tool, and what the tools' registrations state could not be read, so it cannot be proven to only read";
   }
   return readings.outwardToolNames.has(tool)
@@ -3069,7 +3073,7 @@ function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | un
         if (namesAWrite(tool) || action === undefined || !READ_ACTIONS.has(action)) {
           return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} names a tool that core does not classify as a read; an optional step only reads`;
         }
-        const outward = outwardRefusal(tool, readings);
+        const outward = outwardRefusal(tool, readings, BUILTIN_READ_TOOLS.has(tool));
         if (outward !== null) return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} ${outward}`;
       }
       continue;

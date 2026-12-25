@@ -311,9 +311,13 @@ describe("cinatra#6415 — OPTIONAL_NOT_READ_ONLY (fail closed: what cannot be p
       expect(error).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "step" inside node "site_flow" names a tool whose registration states that it acts outward/);
     }
     for (const error of judged(null)) expect(error).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "step" .*could not be read, so it cannot be proven/);
-    // The built-in web search is no registration.
-    const search = checkOptionalSteps(optionalAround([modelStep("step", ["web_search"])]), { ...READINGS, outwardToolNames: null });
-    expect(search.ok).toBe(true);
+    // The built-in web search of a model step needs no registration. A passthrough step calls a registered tool, never a
+    // built-in kind, and a tool registered under that name is judged by what its registration states.
+    const search = (step: Node, outwardToolNames: ReadonlySet<string> | null) =>
+      checkOptionalSteps(optionalAround([step]), { ...READINGS, passthroughToolAction: () => "read", outwardToolNames }).ok;
+    const [model, passthrough] = [modelStep("step", ["web_search"]), passthroughStep("step", "web_search")];
+    expect([null, new Set<string>(), new Set(["web_search"])].map((names) => search(model, names))).toEqual([true, true, false]);
+    expect([null, new Set<string>(), new Set(["web_search"])].map((names) => search(passthrough, names))).toEqual([false, true, false]);
   });
   it("any other call that is not a GET is refused", () => {
     expect(check(optionalAround([apiNode("post", { riskClass: "read_only" }, { http_method: "POST" })]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "post" .*method other than GET/);
