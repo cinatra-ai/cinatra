@@ -448,6 +448,10 @@ describe("dynamic-select-options after an action of the form", () => {
   /** The models on offer; null when the list cannot be read. */
   let offered: string[] | null;
   let saveResult: object;
+  /** A load of the options waits for this. */
+  let loading: Promise<void>;
+  /** What each save sent. */
+  let saves: Record<string, string>[];
 
   const show = (initialValues: Record<string, string>) =>
     renderForm({ installId: "i1", packageName: "@x/c", surface, initialValues });
@@ -471,8 +475,12 @@ describe("dynamic-select-options after an action of the form", () => {
   beforeEach(() => {
     offered = [];
     saveResult = {};
-    stubActions(async (actionId) => {
+    loading = Promise.resolve();
+    saves = [];
+    const { calls } = stubActions(async (actionId) => {
+      if (actionId === "save") saves.push(calls[calls.length - 1].body);
       if (actionId !== "listModels") return Response.json({ result: actionId === "save" ? saveResult : {} });
+      await loading;
       if (!offered) return Response.json({ error: "no list" }, { status: 500 });
       return Response.json({ result: { options: offered.map((value) => ({ value, label: value })) } });
     });
@@ -525,6 +533,60 @@ describe("dynamic-select-options after an action of the form", () => {
     expect(submittedValue("model")).toBe("alpha");
     await press("Save");
     expect(submittedValue("model")).toBe("alpha");
+  });
+
+  describe.each([
+    ["cannot be read", null],
+    ["comes back empty", []],
+  ])("while the list %s", (_case, outage) => {
+    it.each([
+      ["a chosen option, without a saved value", "", "b", "beta"],
+      ["a chosen option, with a saved value", "alpha", "b", "beta"],
+      ["the option it showed, without a saved value", "", null, "latest"],
+      ["the saved value", "alpha", null, "alpha"],
+    ])("the field keeps %s, also for the next press", async (_kept, saved, letter, kept) => {
+      offered = ["latest", "alpha", "beta"];
+      saveResult = { banner: "error", message: "Not reachable." };
+      await show(saved ? { model: saved } : {});
+      await settle();
+      if (letter) await choose(letter);
+      offered = outage;
+      await press("Save");
+      expect(picker()).toBeNull();
+      expect(submittedValue("model")).toBe(kept);
+      await press("Save");
+      expect(saves.map(({ model }) => model)).toEqual([kept, kept]);
+      // The list is back, and the field still shows it.
+      offered = ["latest", "alpha", "beta"];
+      await press("Save");
+      expect(submittedValue("model")).toBe(kept);
+      expect(picker()!.textContent).toBe(kept);
+    });
+  });
+
+  it("sends the option it showed while the options are loaded again", async () => {
+    offered = ["latest", "alpha"];
+    await show({});
+    await settle();
+    loading = new Promise(() => {});
+    await press("Save");
+    expect(container.querySelector('[data-testid="dynamic-select-loading"]')).not.toBeNull();
+    expect(submittedValue("model")).toBe("latest");
+  });
+
+  it("forgets a value the page no longer has, as after a clear", async () => {
+    offered = ["latest", "beta"];
+    await show({ model: "latest" });
+    await settle();
+    await choose("b");
+    await press("Save");
+    await show({ model: "beta" });
+    await settle();
+    offered = [];
+    await press("Clear");
+    await show({});
+    await settle();
+    expect(submittedValue("model")).toBe("");
   });
 
   it("drops a choice that is no longer on offer", async () => {

@@ -1537,14 +1537,23 @@ function DynamicSelectRow({
   // (the openai `listModels` case: the options action calls the live provider
   // and fails on a rejected key, yet the form is still saveable).
   const [value, setValue] = useState<string | undefined>(initialValue || undefined);
-  // The option the USER has chosen. It outranks the hydrated value while a (re)load
-  // is running, and it stays after a reload that still offers it: a save reloads the
-  // options before the page brings the newly saved value. A newly hydrated value ends it.
+  // The option the USER has chosen. It outranks the hydrated value while a (re)load is
+  // running, and it stays after it: a save reloads the options before the page brings the
+  // newly saved value. That value ends it, and so do options that lack it. A load that
+  // fails or offers nothing says nothing about it.
   const picked = useRef<string | undefined>(undefined);
   const loadedFor = useRef(initialValue);
 
   useEffect(() => {
     let active = true;
+    const newlyHydrated = loadedFor.current !== initialValue;
+    // Without options to choose from the field keeps what it has: the user's choice, else
+    // the saved value, else the option it showed. An unloadable picker must not rewrite
+    // any of them, and the connector checks what it gets.
+    const keepValue = () => {
+      const choice = picked.current;
+      setValue((shown) => choice || initialValue || (newlyHydrated ? undefined : shown));
+    };
     void (async () => {
       // Defer the first setState past a microtask so it is never a synchronous
       // setState inside the effect body (mirrors RecordListRow.fetchRows).
@@ -1552,40 +1561,33 @@ function DynamicSelectRow({
       if (!active) return;
       setLoading(true);
       setError(null);
-      // A fresh options load starts from the CURRENT hydrated value, so a
-      // re-render carrying newly hydrated values never submits the previous
+      // Without a choice, a fresh options load starts from the CURRENT hydrated value,
+      // so a re-render carrying newly hydrated values never submits the previous
       // one while the load is in flight (or hangs indefinitely).
-      if (picked.current === undefined) setValue(initialValue || undefined);
+      keepValue();
       const r = await invokeAction(installId, field.optionsAction, {});
       if (!active) return;
       setLoading(false);
-      if (loadedFor.current !== initialValue) picked.current = undefined;
+      if (newlyHydrated) picked.current = undefined;
       loadedFor.current = initialValue;
-      if (!r.ok) {
-        picked.current = undefined;
-        setOptions([]);
-        // Bounded, non-technical: never the raw action-dispatch text (see the
+      const opts = r.ok ? optionsFromResult(r.result) : [];
+      setOptions(opts);
+      // Bounded, non-technical: never the raw action-dispatch text (see the
       // render branch below for why).
-      setError("options-unavailable");
-        // Keep the saved value: an unloadable picker must not rewrite it. Set
-        // it (rather than only relying on the seed) so a re-run after the
-        // hydrated value changed still carries the CURRENT saved value.
-        setValue(initialValue || undefined);
+      if (!r.ok) setError("options-unavailable");
+      if (opts.length === 0) {
+        keepValue();
         return;
       }
-      const opts = optionsFromResult(r.result);
-      setOptions(opts);
       if (!opts.some((o) => o.value === picked.current)) picked.current = undefined;
       // Choose the selected value only from the fetched options: the user's choice,
       // else the saved value, else the declared defaultValue, else the first option.
-      // With NO servable option the saved value is kept as-is rather than cleared — the empty
-      // state renders no picker either.
       const pick =
         picked.current ||
         (initialValue && opts.some((o) => o.value === initialValue) && initialValue) ||
         (field.defaultValue && opts.some((o) => o.value === field.defaultValue) && field.defaultValue) ||
-        opts[0]?.value;
-      setValue(pick || initialValue || undefined);
+        opts[0].value;
+      setValue(pick);
     })();
     return () => {
       active = false;
