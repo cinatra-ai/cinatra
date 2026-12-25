@@ -87,7 +87,7 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   // A concluded failure already makes the gate red; stop dependent browser
   // work after that failure (retries still get their normal opportunity).
-  maxFailures: process.env.CI ? 1 : 0,
+  maxFailures: 0,
   // Workers per family (cinatra#3770; the number and its measured reason live in
   // ./design-workers.mjs). The functional-acceptance family holds 448 of the
   // 762 tests and about three quarters of the suite's time, so it runs in its
