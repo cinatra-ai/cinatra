@@ -44,6 +44,7 @@ import {
   enforceAnsweredGateProvenance,
 } from "./answered-gate-provenance";
 import { shapeObjectsUpdateInput } from "./objects-update-seam";
+import { shapeLaterRunStarts, startLaterRuns, type LaterRunStart } from "./start-later-runs";
 import { EXTENSION_SCOPED_TOOLS, shapeObjectsSaveManyInput } from "@/lib/extension-scoped-tools";
 import { EXTENSION_TOOL_REVIEW_TARGETS_KEY } from "@/lib/extension-tool-dispatch";
 import { EXTENSION_TOOL_STEP_UNPROVEN } from "@/lib/extension-scoped-tools-refusals";
@@ -151,6 +152,12 @@ const ALLOWED_TOOLS = new Set([
   // administrator's instant grant — the proposal waits at `proposed` and an
   // administrator decides on the approvals screen.
   "agent_creation_request_propose",
+  // LATER RUNS OF OTHER AGENTS (cinatra#6834). A flow step sets up to thirty
+  // starts, each with a time, inputs and a key. Dispatched below to the host's
+  // own `agent_run` handler, once per start, as the PROVEN run's owner and with
+  // that run as the starter. `agent_run` itself, which can start a run now and
+  // without a key, is not admitted.
+  "agent_runs_start_later",
 ]);
 
 // Tools that must execute inside an mcpRequestContextStorage frame carrying the
@@ -283,6 +290,9 @@ TOOL_INPUT_SHAPERS.email_outreach_recipients_update = (raw) =>
 // ./objects-update-seam parses into the record the handler merges, refusing
 // anything but a plain object (the shaper-throw contract answers HTTP 400).
 TOOL_INPUT_SHAPERS.objects_update = (raw) => shapeObjectsUpdateInput(raw);
+
+// Later starts (cinatra#6834): the whole list is read before the first start.
+TOOL_INPUT_SHAPERS.agent_runs_start_later = (raw) => shapeLaterRunStarts(raw);
 
 /** cinatra#4762: a publishing call holds its released decision until its answer is built, whatever it is
  *  (publishCallAllowed), so no output or review of its run is written while its effect runs. The release is awaited
@@ -866,6 +876,21 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       if (!outcome.ok) {
         return NextResponse.json({ error: outcome.error }, { status: outcome.status });
       }
+      result = outcome.result;
+    } else if (tool === "agent_runs_start_later") {
+      // cinatra#6834: each start is one call of the host's `agent_run` handler, in the frame of the run PROVEN above,
+      // so that run is the starter, and with its owner's teams and project grants, which the handler asks for a run
+      // in a project, as the MCP transport stamps them.
+      const { agent_run: agentRun } = await collectAllPrimitiveHandlers();
+      const { teamIds, projectGrants, projectIds } = alsActorContext;
+      const starter = { ...actor, teamIds, projectGrants, projectIds } as PrimitiveActorContext;
+      const outcome = await mcpRequestContextStorage.run(
+        { ...mcpRequestContextStorage.getStore(), verifiedRunScopeId: binding.runId },
+        () => withActorContext(alsActorContext, () =>
+          startLaterRuns(input.starts as LaterRunStart[], (start) =>
+            agentRun({ primitiveName: "agent_run", input: start, actor: starter, mode: "agentic" }))),
+      );
+      if (!outcome.ok) return NextResponse.json({ error: outcome.error, runs: outcome.runs }, { status: 422 });
       result = outcome.result;
     } else if (authorProposal) {
       // cinatra#6322: the released text, rebuilt above, used up above. The role check, the draft gate and the filing

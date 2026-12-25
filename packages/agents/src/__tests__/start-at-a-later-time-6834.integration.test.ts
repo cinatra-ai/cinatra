@@ -8,13 +8,18 @@
  * session, the runtime probe, the execution queue, and the job queue, which is a
  * clock this file moves: each job is delivered once, when its delay is over.
  *
+ * The same start from a flow step without a model goes through the real route of
+ * such steps, with the run's bound flow and its signed step proof. Stand-ins
+ * there: the bridge token check, and the tool map, which holds this package's
+ * own handlers only.
+ *
  * The person's project grant is a real row. Each write of a schedule can be made
  * to fail once, before or after it lands, or to take long, and the undo can fail.
  *
  * DB-gated: skips when SUPABASE_DB_URL is unset (matches agent-run-start-key).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
@@ -41,6 +46,10 @@ vi.mock("@/lib/agent-run-enqueue", async (importOriginal) => ({
     h.executed.push(runId);
     return { runId, jobId: runId, status: "queued" };
   }),
+}));
+vi.mock("@/lib/wayflow-bridge-auth", () => ({ isAuthorizedBridgeRequest: () => true }));
+vi.mock("@/lib/primitive-handlers", () => ({
+  collectAllPrimitiveHandlers: async () => (await import("../mcp/handlers")).createAgentBuilderPrimitiveHandlers(),
 }));
 vi.mock("../wayflow-preflight", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../wayflow-preflight")>()),
@@ -312,6 +321,58 @@ async function withClock(body: (forward: (ms: number) => void) => Promise<void>)
 async function setTime(runId: string, at: number) {
   const { setRunTriggerForActor } = await import("../trigger-service");
   return setRunTriggerForActor({ userId: PERSON, source: "ui" }, { runId, triggerType: "scheduled", scheduledAt: iso(at).slice(0, -1), timezone: "UTC" });
+}
+
+const STEP_KEY = "step-attest-key-under-test";
+const STEP = "plan_later_runs";
+const FLOW = JSON.stringify({
+  component_type: "Flow", agentspec_version: "26.1.0", id: "flow", name: "flow",
+  start_node: { $component_ref: "start" }, nodes: ["start", STEP, "end"].map((id) => ({ $component_ref: id })),
+  control_flow_connections: [], data_flow_connections: [],
+  $referenced_components: {
+    start: { component_type: "StartNode", id: "start", name: "start" },
+    [STEP]: {
+      component_type: "ApiNode", id: STEP, name: STEP, url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", http_method: "POST",
+      data: { tool: "agent_runs_start_later", input: { starts: "{{ starts }}" }, agent_run_id: "{{ agent_run_id }}" },
+    },
+    end: { component_type: "EndNode", id: "end", name: "end" },
+  },
+});
+
+/** A running starter whose bound flow has a step without a model, and the call of that step as the flow runtime signs it. */
+async function flowStep() {
+  const serde = await import("../agent-run-serde");
+  const starter = await makeStarter();
+  const [contextId, attempt] = [`ctx-${randomUUID()}`, randomUUID()];
+  await sql(
+    `UPDATE "${SCHEMA}"."agent_runs" SET status = 'running', execution_attempt_id = $2, a2a_context_id = $3, execution_deadline_at = now() + interval '1 hour' WHERE id = $1`,
+    [starter, attempt, contextId],
+  );
+  const policy = serde.createRunStepToolPolicy({ contextId, rawSource: FLOW });
+  await serde.bindRunStepToolPolicy({ orgId: ORG, runId: starter, executionAttemptId: attempt, authority, policy });
+  return {
+    starter,
+    runs: () => sql(`SELECT id, status FROM "${SCHEMA}"."agent_runs" WHERE started_by_run_id = $1`, [starter]),
+    async call(starts: object[], { runId = starter, signed = true }: { runId?: string; signed?: boolean } = {}) {
+      const { POST } = await import("@/app/api/agents/passthrough/route");
+      const expiry = Math.floor(Date.now() / 1000) + 300;
+      const proof = [contextId, STEP, attempt, policy.sourceSha256, policy.executedSourceSha256, policy.declarationSourceSha256, expiry].join("\n");
+      const response = await POST(new Request("http://localhost:3000/api/agents/passthrough", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json", "x-cinatra-a2a-context-id": contextId,
+          ...(signed ? {
+            "x-cinatra-step-node": STEP, "x-cinatra-execution-attempt": attempt,
+            "x-cinatra-step-attestation": `s2:${expiry}:${createHmac("sha256", STEP_KEY).update(`s2\n${proof}`).digest("hex")}`,
+            "x-cinatra-raw-source": policy.sourceSha256, "x-cinatra-executed-source": policy.executedSourceSha256,
+            "x-cinatra-declaration-source": policy.declarationSourceSha256,
+          } : {}),
+        },
+        body: JSON.stringify({ tool: "agent_runs_start_later", input: { starts: JSON.stringify(starts) }, agent_run_id: runId }),
+      }));
+      return { status: response.status, body: (await response.json()) as { error?: string; runs?: Answer[] } };
+    },
+  };
 }
 
 describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinatra#6834)", () => {
@@ -673,5 +734,67 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
       error: expect.stringContaining("at most three digits"),
     });
     expect(await runs()).toEqual([]);
+  }, 120_000);
+});
+
+describe.skipIf(!hasDb)("a flow step without a model starts later runs (cinatra#6834)", () => {
+  const before = process.env.CINATRA_CONTEXT_ATTEST_KEY;
+  beforeAll(() => { process.env.CINATRA_CONTEXT_ATTEST_KEY = STEP_KEY; });
+  afterAll(() => {
+    if (before === undefined) delete process.env.CINATRA_CONTEXT_ATTEST_KEY;
+    else process.env.CINATRA_CONTEXT_ATTEST_KEY = before;
+  });
+
+  /** A made-up agent, a flow step, and the two starts the step asks for. */
+  async function plan(name: string) {
+    const packageName = `${LATER_AGENT}-step-${name}`;
+    await makeTemplate(packageName);
+    const step = await flowStep();
+    const t0 = Date.now();
+    const start = (key: string, startAt: number) => ({ packageName, startAt: iso(startAt), idempotencyKey: `${step.starter}:${key}`, inputParams: { note: key } });
+    return { ...step, t0, start, two: [start("first", t0 + HOUR), start("second", t0 + 2 * HOUR)] };
+  }
+
+  it("two later runs with their own inputs start at their times and not before, and a repeat of the step starts none", async () => {
+    const { starter, call, runs, t0, two } = await plan("two");
+    const made = await call(two);
+    expect(made).toMatchObject({ status: 200, body: { runs: [{ status: "armed", startAt: iso(t0 + HOUR) }, { status: "armed", startAt: iso(t0 + 2 * HOUR) }] } });
+    const [first, second] = made.body.runs!.map((run) => run.runId!);
+    for (const [id, note] of [[first, "first"], [second, "second"]] as const) {
+      expect(await runOf(id!)).toMatchObject({ runBy: PERSON, orgId: ORG, projectId: PROJECT, startedByRunId: starter, inputParams: { note } });
+    }
+
+    expect(await call(two)).toMatchObject({ status: 200, body: { runs: [{ runId: first, alreadyStarted: true }, { runId: second, alreadyStarted: true }] } });
+    expect(await runs()).toHaveLength(2);
+    expect(h.jobs.size).toBe(2);
+
+    await reach(t0 + HOUR - 1);
+    expect(h.executed).toEqual([]);
+    await reach(t0 + HOUR + 1_000);
+    expect(h.executed).toEqual([first]);
+    await reach(t0 + 2 * HOUR + 1_000);
+    expect(h.executed).toEqual([first, second]);
+  }, 120_000);
+
+  it("a time that is over is refused, the other starts of the list are set, and the step fails", async () => {
+    const { call, runs, t0, start, two } = await plan("past");
+    const answer = await call([start("over", t0 - HOUR), ...two]);
+    expect(answer).toMatchObject({ status: 422, body: {
+      error: expect.stringContaining("1 of 3 later starts were refused"),
+      runs: [{ error: expect.stringContaining("startAt is in the past") }, { status: "armed" }, { status: "armed" }],
+    } });
+    expect(await runs()).toHaveLength(2);
+  }, 120_000);
+
+  it("nothing starts for another run, without the step's proof, beyond thirty, or without access to the run's project", async () => {
+    const { call, runs, t0, start, two } = await plan("refused");
+    const other = await flowStep();
+    expect((await call(two, { runId: other.starter })).status).toBe(403);
+    expect((await call(two, { signed: false })).status).toBe(403);
+    expect((await call(Array.from({ length: 31 }, (_, n) => start(`n${n}`, t0 + HOUR)))).status).toBe(400);
+    await sql(`DELETE FROM "${SCHEMA}"."project_access" WHERE project_id = $1`, [PROJECT]);
+    expect(await call(two)).toMatchObject({ status: 422, body: { error: expect.stringContaining("Missing project_access grant for project context.") } });
+    expect([...(await runs()), ...(await other.runs())]).toEqual([]);
+    expect(h.jobs.size).toBe(0);
   }, 120_000);
 });
