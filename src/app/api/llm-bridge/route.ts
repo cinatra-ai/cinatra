@@ -2536,8 +2536,11 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       // `disabled` and no current agent declares an environment, so this stays a
       // no-op L0 until the service is `ready` + a declared env lands.
       let runEnvBinding: Awaited<ReturnType<typeof resolveRunExecutionBinding>> | undefined;
+      // cinatra#6956: a person switched execution off for this agent on its settings page.
+      let agentExecutionOff = false;
       if (runForPorts?.templateId) {
         const envTemplate = await readAgentTemplateById(runForPorts.templateId);
+        agentExecutionOff = envTemplate?.executionEnabled === false;
         runEnvBinding = await resolveRunExecutionBinding({
           liveTemplateEnvironment: envTemplate?.executionEnvironment,
           // cinatra#1708 slice B: the per-agent execution posture authored on
@@ -2646,6 +2649,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         // boot-wired broker executor. Rollout flag off ⇒ an empty spread ⇒
         // byte-identical dispatch.
         ...runExecutionBinding,
+        // cinatra#6956: switched off for this agent, the model call is offered no
+        // sandbox. Switched on, or without a setting, the call is unchanged.
+        ...(agentExecutionOff ? { executionAvailability: "disabled" as const } : {}),
         // exec-plane S3 A2 (cinatra#1708): supply the broker executor + opaque
         // mount ONLY when a declared environment resolved to a signed layer; the
         // broker re-verifies the signed provenance fail-closed before every
