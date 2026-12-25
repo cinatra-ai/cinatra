@@ -24,7 +24,8 @@ const issued: Issued[] = [];
 let orgRow: { id: string; slug: string | null } | null;
 /** null = active org; a date = archived (drives the kernel's locked state read). */
 let orgArchivedAt: Date | string | null;
-let actorIsOwner: boolean;
+/** The stored membership of the actor; null = no membership. */
+let actorRole: string | null;
 let counts: FakeRow;
 let orgDeleteRowCount: number;
 
@@ -49,10 +50,10 @@ function fakeExecute(query: unknown): Promise<{ rows: FakeRow[]; rowCount: numbe
   if (text.includes("FOR UPDATE")) {
     return Promise.resolve({ rows: orgRow ? [orgRow] : [], rowCount: orgRow ? 1 : 0 });
   }
-  if (text.includes("AS is_owner")) {
+  if (text.includes("AS actor_role")) {
     return Promise.resolve({
-      rows: actorIsOwner ? [{ is_owner: 1 }] : [],
-      rowCount: actorIsOwner ? 1 : 0,
+      rows: actorRole === null ? [] : [{ actor_role: actorRole }],
+      rowCount: actorRole === null ? 0 : 1,
     });
   }
   if (text.includes('AS "teams"')) {
@@ -86,9 +87,10 @@ vi.mock("@/lib/authz/policies", () => ({
   roleHasPermission: (...a: unknown[]) => roleHasPermission(...a),
 }));
 
-vi.mock("@/lib/better-auth-db", async () => {
+vi.mock("@/lib/better-auth-db", async (importOriginal) => {
   const { pgTable, text } = await import("drizzle-orm/pg-core");
   return {
+    ...(await importOriginal<object>()),
     betterAuthOrganizations: pgTable("organization", {
       id: text("id").primaryKey(),
       slug: text("slug"),
@@ -143,7 +145,7 @@ beforeEach(() => {
   issued.length = 0;
   orgRow = { id: ORG, slug: "acme" };
   orgArchivedAt = null; // active by default
-  actorIsOwner = true;
+  actorRole = "owner";
   counts = { ...ZERO_COUNTS };
   orgDeleteRowCount = 1;
   isSingleOrgMode.mockReset();
@@ -225,7 +227,7 @@ describe("deleteOrganizationReferenceGuarded — the exclusive-fence statement s
     const forUpdate = texts.find((t) => t.includes("FOR UPDATE"));
     expect(forUpdate).toContain('FROM public."organization"');
     // 4. Owner re-verify + recount under the fence.
-    expect(texts.some((t) => t.includes("AS is_owner") && t.includes("role = 'owner'"))).toBe(true);
+    expect(texts.some((t) => t.includes("AS actor_role"))).toBe(true);
     expect(texts.some((t) => t.includes('AS "teams"'))).toBe(true);
     // 5. Furniture: default dashboards + the two kernel tables + BA rows.
     expect(texts.some((t) => t.includes(`DELETE FROM "${SCHEMA}"."dashboards"`) && t.includes("is_default = true"))).toBe(true);
@@ -292,11 +294,21 @@ describe("deleteOrganizationReferenceGuarded — the exclusive-fence statement s
   });
 
   it("actor no longer an owner (demoted/removed mid-flight): denied under the fence, nothing written", async () => {
-    actorIsOwner = false;
+    actorRole = "admin";
     const result = await deleteOrganizationReferenceGuarded(ORG, ACTOR);
     expect(result).toEqual({ ok: false, reason: "denied" });
     expect(issued.some((s) => s.text.startsWith("DELETE"))).toBe(false);
     expect(issued.some((s) => s.text.startsWith("UPDATE"))).toBe(false);
+  });
+
+  it.each([
+    ["owner,admin", { ok: true }],
+    ["admin, owner", { ok: true }],
+    ["admin,member", { ok: false, reason: "denied" }],
+    [null, { ok: false, reason: "denied" }],
+  ])("a stored membership %j is read role by role under the fence", async (stored, expected) => {
+    actorRole = stored;
+    expect(await deleteOrganizationReferenceGuarded(ORG, ACTOR)).toEqual(expected);
   });
 
   it("org-row delete affecting != 1 rows: assertion failure → error result (tx rolled back)", async () => {

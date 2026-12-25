@@ -1085,6 +1085,18 @@ export async function readOrgsWithTeamsForUserActiveOnly(
   return readOrgsWithTeamsForUserImpl(userId, { activeOnly: true });
 }
 
+/**
+ * The roles in a stored organization membership. Better Auth stores several
+ * roles of one person as comma-joined text ("owner,admin"), so the whole text is
+ * never compared with one role.
+ */
+export function storedMembershipRoles(stored: string | null | undefined): string[] {
+  return (stored ?? "")
+    .split(",")
+    .map((role) => role.trim())
+    .filter(Boolean);
+}
+
 export async function readTeamCreatableOrganizationsForUser(
   userId: string,
   userRole?: string | null,
@@ -1117,7 +1129,11 @@ export async function readTeamCreatableOrganizationsForUser(
     );
 
   return rows
-    .filter((row) => isPlatformAdmin || row.role === "owner" || row.role === "admin")
+    .filter(
+      (row) =>
+        isPlatformAdmin ||
+        storedMembershipRoles(row.role).some((role) => role === "owner" || role === "admin"),
+    )
     .map((row) => ({ id: row.id, name: row.name ?? "" }))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
 }
