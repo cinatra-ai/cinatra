@@ -13,7 +13,6 @@
 // failed read with a retry and the second send are made-up frames. Each
 // expected answer is written out here.
 //
-// red-first-expect: expected +0 to be 3
 import React from "react";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";

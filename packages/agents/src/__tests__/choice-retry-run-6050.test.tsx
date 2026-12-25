@@ -22,8 +22,6 @@ import path from "node:path";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// red-first-expect: the failed read offers Try again
-// red-first-pin: a declaration without a retry value draws the failed read as before
 // red-first-pin: a row whose id is the retry value is sent as a pick
 
 vi.mock("@cinatra-ai/sdk-ui", () => ({ LoadingSpinner: () => null, PromptField: () => null }));

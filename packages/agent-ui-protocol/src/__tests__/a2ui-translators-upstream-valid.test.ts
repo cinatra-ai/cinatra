@@ -4,7 +4,6 @@
 // and no binding of an older spec (upstreamMessageProblems). Made-up inputs,
 // one per state each translator has.
 //
-// red-first-expect: the translator's messages are valid under the upstream checks
 import { describe, expect, it } from "vitest";
 import { installedUpstreamFolder, upstreamMessageProblems } from "./upstream-spec-support";
 import { translateHintToA2UiMessages, translateSetupGroupToA2UiMessages } from "../a2ui-translator";

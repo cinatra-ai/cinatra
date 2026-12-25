@@ -300,7 +300,6 @@ describe("cinatra#5666 — a root gate's choice is compiled and published at its
 
   // cinatra#5951: a step pause carries the drawing hint key, null when the step
   // has none; a choice step still publishes its choice surface with it.
-  // red-first-expect: expected undefined to be null
   it("a choice step's pause carries the drawing hint key as null and still publishes its choice surface", async () => {
     const policy = await compiledPolicy();
     const args = await pauseAt(policy, gateMessage(listA));

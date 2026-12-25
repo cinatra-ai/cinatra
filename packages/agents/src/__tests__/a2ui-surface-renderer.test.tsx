@@ -269,7 +269,6 @@ describe("what the reader refuses", () => {
 
   it("a date input, now a component of the catalogue, is drawn instead of the line for a view that cannot be drawn", async () => {
     const { container } = await draw(surfaceWith([{ id: "root", component: "DateTimeInput", label: "Zorbel day", enableDate: true, value: { "@path": "/day" } }], { day: "" }));
-    // red-first-expect: the date input is drawn
     expect(container.textContent, "the date input is drawn").not.toBe("This view could not be rendered");
     expect(screen.getByRole("button", { name: "Zorbel day" }).getAttribute("data-slot")).toBe("date-picker-trigger");
   });
