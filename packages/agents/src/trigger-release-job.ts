@@ -21,6 +21,7 @@ import {
 import { deletePmLinkByRunId } from "./pm-link-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { markTriggerReleased } from "./trigger-gate";
+import { laterStartJobId } from "./later-start-job";
 
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across the dynamic
@@ -80,9 +81,21 @@ import { readOrgArchivedAtForDispatch } from "@/lib/org-write/dispatch-freeze";
 
 export async function runAgentRunTriggerReleaseJob(
   data: { runId: string },
-  _jobId: string,
+  jobId: string,
 ): Promise<void> {
-  const trigger = await readRunTriggerByRunId(data.runId);
+  // THE JOB OF A LATER START ANSWERS TO THE ROW THAT NAMES IT (cinatra#6834).
+  // That start hands its job to the queue first and writes its row last, under
+  // the claim. So its job waits for the claim here, and starts nothing when no
+  // row names it: the start reported a failure, or a person set another time.
+  // No other schedule has a job with this id, so none is read differently.
+  const ofLaterStart = jobId === laterStartJobId(data.runId);
+  const trigger = ofLaterStart
+    ? await withTriggerClaim(data.runId, async (live) => live)
+    : await readRunTriggerByRunId(data.runId);
+  if (ofLaterStart && trigger?.jobSchedulerId !== jobId) {
+    console.warn("[trigger-release] no schedule names the job of this later start — skipping run", data.runId);
+    return;
+  }
   if (!trigger) {
     console.warn(
       `[trigger-release] no trigger row for run ${data.runId} — skipping`,
@@ -438,7 +451,8 @@ export async function runAgentRunTriggerReleaseJob(
         !live ||
         live.stoppedAt ||
         !live.enabled ||
-        live.triggerType === "recurring"
+        live.triggerType === "recurring" ||
+        (ofLaterStart && live.jobSchedulerId !== jobId)
       ) {
         console.log(
           `[trigger-release] one-off schedule for run ${data.runId} reads stopped, disabled or replaced — not releasing`,
