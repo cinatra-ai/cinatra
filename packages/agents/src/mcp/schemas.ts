@@ -241,7 +241,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     }),
   },
   "agent_export": {
-    description: "Export an agent template's canonical on-disk OAS source package as a portable ZIP archive (base64-encoded). The ZIP contains cinatra/oas.json (the OAS Flow 26.1.0 agent definition), manifest.json with format metadata, and — when present on disk — the package's real sidecar files: package.json (package identity + SPDX license) and LICENSE/LICENSE.md/COPYING/.spdx (required by agent_import's license gate). Use agent_import to restore the agent on any Cinatra instance. Fails with an explicit error (no ZIP) when the template has no canonical on-disk OAS source (e.g. a DB-only template without a packageName): the DB row is a derived cache and cannot be inverted into an importable definition — materialize the source package first via agent_source_write + agent_source_compile.",
+    description: "Export an agent template's canonical on-disk OAS source package as a portable ZIP archive (base64-encoded). The ZIP contains cinatra/oas.json (the OAS Flow 26.1.0 agent definition), manifest.json with format metadata, and — when present on disk — the package's real sidecar files: package.json (package identity + declared license) and the license files (LICENSE, LICENSE.md, LICENSE.txt, COPYING, .spdx and a file named by SEE LICENSE IN; read by agent_import's license gate). Use agent_import to restore the agent on any Cinatra instance. Fails with an explicit error (no ZIP) when the template has no canonical on-disk OAS source (e.g. a DB-only template without a packageName): the DB row is a derived cache and cannot be inverted into an importable definition — materialize the source package first via agent_source_write + agent_source_compile.",
     inputSchema: z.object({
       templateId: z.string().describe("ID of the agent template to export."),
     }),
@@ -447,7 +447,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .boolean()
         .optional()
         .describe(
-          "Set to true after user acknowledges a copyleft license in the LicenseWarningDialog. Required when package has a copyleft license (GPL/AGPL/LGPL/MPL-2.0).",
+          "Set to true after user acknowledges a copyleft license in the LicenseWarningDialog. Required when package has a copyleft license (GPL/AGPL/LGPL/MPL-2.0), alone or in every choice of an SPDX expression. Any other declared license needs no acknowledgement; only a missing license is refused.",
         ),
     }),
   },
@@ -511,7 +511,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       licenseAcknowledged: z
         .boolean()
         .optional()
-        .describe("Set to true after the user acknowledges a copyleft license. Required when the package has a copyleft license (GPL/AGPL/LGPL/MPL-2.0)."),
+        .describe("Set to true after the user acknowledges a copyleft license. Required when the package has a copyleft license (GPL/AGPL/LGPL/MPL-2.0), alone or in every choice of an SPDX expression. Any other declared license needs no acknowledgement; only a missing license is refused."),
     }),
   },
   // ----------------------------------------------------------------------
@@ -576,7 +576,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       licenseAcknowledged: z
         .boolean()
         .optional()
-        .describe("Set to true after the user acknowledges a copyleft license. Required when the package has a copyleft license (GPL/AGPL/LGPL/MPL-2.0)."),
+        .describe("Set to true after the user acknowledges a copyleft license. Required when the package has a copyleft license (GPL/AGPL/LGPL/MPL-2.0), alone or in every choice of an SPDX expression. Any other declared license needs no acknowledgement; only a missing license is refused."),
     }),
   },
   // Single review surface for chat-driven agent authoring.

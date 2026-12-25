@@ -16,6 +16,8 @@ import {
 } from "@/lib/lifecycle/lifecycle-policy";
 import { isReservedWorkspaceSlug } from "./reserved-workspace-slugs";
 import { readZipFiles, createZipBuffer } from "./zip-helpers";
+import { readDeclaredLicense } from "@cinatra-ai/extension-types";
+import { listPackageLicenseFiles } from "./package-license-files";
 import { importAgentTemplateCore } from "./import-agent-core";
 import { assertStoredRegenerateHonoured, packageNameFromAgentLayout } from "./retained-regenerate";
 
@@ -420,7 +422,7 @@ async function readSiblingPackageJsonIdentity(oasSourcePath: string): Promise<Si
     const version =
       typeof parsed.version === "string" && parsed.version ? parsed.version : undefined;
     const description = typeof parsed.description === "string" && parsed.description ? parsed.description : undefined;
-    const license = typeof parsed.license === "string" && parsed.license ? parsed.license : undefined;
+    const license = readDeclaredLicense(parsed) || undefined;
     const cinatraBlock =
       parsed.cinatra && typeof parsed.cinatra === "object" && !Array.isArray(parsed.cinatra)
         ? (parsed.cinatra as Record<string, unknown>)
@@ -779,24 +781,13 @@ export async function ensureAgentPackageFromGitFile(opts: {
   // git-file loader synthesizes a license-less zip and EVERY agent that needs
   // re-import (version bumped vs DB) gets rejected with LicenseDetectionRejectedError.
   const licenseEntries: Array<{ name: string; content: string }> = [];
-  for (const licenseFile of ["LICENSE", "LICENSE.md", "COPYING", ".spdx"]) {
-    try {
-      const licenseContent = await readFile(
-        join(dirname(opts.oasSourcePath), "..", licenseFile),
-        "utf8",
-      );
-      licenseEntries.push({ name: licenseFile, content: licenseContent });
-    } catch {
-      // try a license file beside oas.json inside cinatra/ (not a flat-layout rung)
-      try {
-        const licenseContent = await readFile(
-          join(/* turbopackIgnore: true */ dirname(opts.oasSourcePath), licenseFile),
-          "utf8",
-        );
-        licenseEntries.push({ name: licenseFile, content: licenseContent });
-      } catch {
-        // not present, skip
-      }
+  const oasDir = dirname(opts.oasSourcePath);
+  // The package root, then beside oas.json inside cinatra/ (not a flat-layout rung).
+  for (const licenseDir of [join(oasDir, ".."), oasDir]) {
+    for (const name of await listPackageLicenseFiles(licenseDir, { license: sibling?.license })) {
+      if (licenseEntries.some((entry) => entry.name === name)) continue;
+      const content = await readFile(join(/* turbopackIgnore: true */ licenseDir, name), "utf8");
+      licenseEntries.push({ name, content });
     }
   }
   const zipBuf = createZipBuffer([

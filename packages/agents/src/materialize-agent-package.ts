@@ -27,6 +27,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { moveDirExdevSafe } from "./exdev-safe-move";
+import { listPackageLicenseFiles } from "./package-license-files";
 
 // ---------------------------------------------------------------------------
 // Process-local re-entrant serialization of the install transaction for the
@@ -351,6 +352,11 @@ async function _copyRuntimeFiles(srcRoot: string, dstRoot: string): Promise<void
     { rel: "NOTICE", recursive: false, required: false },
     { rel: "NOTICE.md", recursive: false, required: false },
   ];
+  // The other license files detection reads: LICENSE.txt, another spelling, and
+  // the file a SEE LICENSE IN declaration names (cinatra#6986).
+  for (const rel of await listPackageLicenseFiles(srcRoot)) {
+    if (!sourcesToCopy.some((entry) => entry.rel === rel)) sourcesToCopy.push({ rel, recursive: false, required: false });
+  }
   for (const entry of sourcesToCopy) {
     const src = path.join(/* turbopackIgnore: true */ srcRoot, entry.rel);
     const dst = path.join(/* turbopackIgnore: true */ dstRoot, entry.rel);

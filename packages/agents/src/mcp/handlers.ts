@@ -2595,7 +2595,7 @@ async function handleAgentBuilderExport(
       { name: "cinatra/oas.json", content: agentJson },
       { name: "manifest.json", content: manifestJson },
     ];
-    for (const sidecar of ["package.json", "LICENSE", "LICENSE.md", "COPYING", ".spdx"]) {
+    for (const sidecar of ["package.json", ...(await (await import("../package-license-files")).listPackageLicenseFiles(resolved.rootDir))]) {
       try {
         zipEntries.push({
           name: sidecar,
@@ -4222,7 +4222,7 @@ async function handleAgentBuilderGitPublish(
   try {
     const licenseResult = await detectSpdxLicense(agentDir);
     if (licenseResult.tier === "reject") {
-      throw new LicenseDetectionRejectedError(licenseResult.reason);
+      throw new LicenseDetectionRejectedError(licenseResult);
     }
     if (licenseResult.tier === "copyleft" && !licenseAcknowledged) {
       throw new LicenseAcknowledgementRequiredError(licenseResult.spdxId);
@@ -5320,7 +5320,7 @@ async function publishDeclarativePackage(
   try {
     const licenseResult = await detectSpdxLicense(resolved.rootDir);
     if (licenseResult.tier === "reject") {
-      throw new LicenseDetectionRejectedError(licenseResult.reason);
+      throw new LicenseDetectionRejectedError(licenseResult);
     }
     if (licenseResult.tier === "copyleft" && !licenseAcknowledged) {
       throw new LicenseAcknowledgementRequiredError(licenseResult.spdxId);

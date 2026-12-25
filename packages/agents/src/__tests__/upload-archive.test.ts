@@ -206,6 +206,18 @@ describe("resolveAgentArchive — standardized package layout", () => {
     );
     expect([...resolved.licenseFiles.keys()].sort()).toEqual(["COPYING", "LICENSE"]);
   });
+
+  it("collects LICENSE.txt and the file a SEE LICENSE IN declaration names (cinatra#6986)", async () => {
+    const resolved = await resolve(
+      storedZip([
+        { name: "package.json", content: JSON.stringify({ ...JSON.parse(PACKAGE_JSON), license: "SEE LICENSE IN terms/EULA.txt" }) },
+        { name: "cinatra/oas.json", content: OAS_FLOW },
+        { name: "LICENSE.txt", content: "More terms" },
+        { name: "terms/EULA.txt", content: "Terms" },
+      ]),
+    );
+    expect([...resolved.licenseFiles.keys()].sort()).toEqual(["LICENSE.txt", "terms/EULA.txt"]);
+  });
 });
 
 // ---------------------------------------------------------------------------

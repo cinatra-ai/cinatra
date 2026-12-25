@@ -316,7 +316,7 @@ export async function importAgentTemplateCore(
   const licenseResult = await detectSpdxLicense(tmpAgentDir);
   if (licenseResult.tier === "reject") {
     await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
-    throw new LicenseDetectionRejectedError(licenseResult.reason);
+    throw new LicenseDetectionRejectedError(licenseResult);
   }
   if (licenseResult.tier === "copyleft" && !options?.licenseAcknowledged) {
     await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});

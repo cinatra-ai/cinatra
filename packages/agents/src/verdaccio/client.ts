@@ -47,6 +47,7 @@ import {
   agentLifecycleDeclarationSchema,
   type AgentLifecycleDeclaration,
 } from "./package-contract";
+import { licenseFileNamedBy, readDeclaredLicense } from "@cinatra-ai/extension-types";
 // The AUTHORITATIVE `cinatra.consumes` parser is imported DYNAMICALLY inside
 // carryManifestConsumes (route-graph ratchet: keeps the sdk consumes module
 // off every locked route's static graph); only the erased type rides here.
@@ -441,6 +442,14 @@ export async function isVersionPublished(
   }
 }
 
+/** The license text a `SEE LICENSE IN <file>` declaration names must ship with the package (cinatra#6986). */
+function assertNamedLicenseFileShips(license: string | undefined, relPaths: readonly string[], packageName: string): void {
+  const file = licenseFileNamedBy(license ?? "");
+  if (file && !relPaths.includes(file)) {
+    throw new Error(`${packageName}: the license file ${file} does not ship in the tarball; move it to the package root.`);
+  }
+}
+
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
@@ -773,10 +782,9 @@ export async function publishAgentPackageFromGitDir(
   // post-publish reinstall (which atomically replaces the source dir with the
   // materialized tarball contents) and breaks the NEXT publish with
   // "License could not be determined (missing)". Carry it through.
-  const license =
-    typeof gitPkgJson.license === "string" && gitPkgJson.license.trim().length > 0
-      ? gitPkgJson.license
-      : undefined;
+  // Any declared license is carried as declared, the deprecated object and
+  // array forms included (cinatra#6986).
+  const license = readDeclaredLicense(gitPkgJson) || undefined;
 
   // Carry the source `cinatra.logo` through the generated distribution manifest
   // (cinatra#2469). Same class of trap as `produces`/`consumes`/`license` above:
@@ -985,6 +993,7 @@ export async function publishAgentPackageFromGitDir(
       relPaths: publishableFiles.filter(shipsInTarball).map((f) => f.relPath),
       packageName,
     });
+    assertNamedLicenseFileShips(license, publishableFiles.filter(shipsInTarball).map((f) => f.relPath), packageName);
     // cinatra#4264: the tarball must ship the compiled OAS source, as the exact
     // bytes compiled. The walk can leave it out (a generated directory, a
     // blocked file), and then the publish is refused.
@@ -1143,8 +1152,7 @@ export async function publishExtensionPackageFromDir(
     return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: false, alreadyPublished: true };
   }
 
-  const license =
-    typeof pkgJson.license === "string" && pkgJson.license.trim().length > 0 ? pkgJson.license : undefined;
+  const license = readDeclaredLicense(pkgJson) || undefined;
 
   // Distribution manifest carries the declarative `cinatra` block through
   // verbatim (kind + apiVersion are authoritative; additive fields such as
@@ -1191,6 +1199,7 @@ export async function publishExtensionPackageFromDir(
       relPaths: publishableFiles.filter(extShipsInTarball).map((f) => f.relPath),
       packageName,
     });
+    assertNamedLicenseFileShips(license, publishableFiles.filter(extShipsInTarball).map((f) => f.relPath), packageName);
     for (const file of publishableFiles) {
       // package.json is synthesized below (distManifest); .env* files must not ship.
       if (!extShipsInTarball(file)) continue;

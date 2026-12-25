@@ -107,7 +107,11 @@ vi.mock("../store", () => ({
   updateAgentTemplateOrigin: vi.fn(async () => undefined),
   resolveDefaultOrgId: vi.fn(async () => "org-1"),
 }));
-vi.mock("../agent-template-identity", async () => identityClaimMockFrom((n: string) => (state.templatesByPackageName.get(n) ?? null) as never));
+vi.mock("../agent-template-identity", async () => ({
+  ...(await identityClaimMockFrom((n: string) => (state.templatesByPackageName.get(n) ?? null) as never)),
+  // The claim preflight reads the database; publishing here is about the license.
+  preflightAgentPublishClaim: vi.fn(async () => null),
+}));
 
 // Auth seams: handlers.ts (session reads) + import-export-actions
 // (requireAdminSession before importAgentTemplateCore).
@@ -228,7 +232,8 @@ vi.mock("../auth-policy", () => ({
 
 import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
 import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
-import { readZipFiles } from "../zip-helpers";
+import { createZipBuffer, readZipFiles } from "../zip-helpers";
+import { publishAgentPackageFromGitDir } from "../verdaccio/client";
 import { __resetRegistryCacheForTests } from "../oas-compiler";
 
 // ---------------------------------------------------------------------------
@@ -719,5 +724,85 @@ describe("schema doc drift (#130)", () => {
   it("agent_import description documents upsert-by-packageName", () => {
     const desc = AGENT_BUILDER_TOOL_META["agent_import"].description;
     expect(desc).toMatch(/upsert/i);
+  });
+});
+
+// cinatra#6986: every type of license is accepted at import and at publishing;
+// only a missing one is refused. License detection runs for real here.
+describe("the declared license at import and publishing", () => {
+  const importWith = (license: string | undefined, extra: Record<string, string> = {}) =>
+    runImport(
+      createZipBuffer(
+        Object.entries({
+          "cinatra/oas.json": JSON.stringify(buildOasFlow()),
+          "manifest.json": JSON.stringify({ version: 1 }),
+          "package.json": JSON.stringify({ name: PACKAGE_NAME, version: "1.2.3", license }),
+          ...extra,
+        }).map(([name, content]) => ({ name, content })),
+      ).toString("base64"),
+    );
+
+  const publishWith = async (license: string | undefined, extra: Record<string, string> = {}) => {
+    stageCanonicalPackage();
+    const dir = path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG);
+    rmSync(path.join(dir, "LICENSE"));
+    writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "1.2.3", license }));
+    for (const [name, content] of Object.entries(extra)) {
+      mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      writeFileSync(path.join(dir, name), content);
+    }
+    const publish = vi.mocked(publishAgentPackageFromGitDir);
+    publish.mockReset();
+    publish.mockResolvedValue({ packageName: PACKAGE_NAME, packageVersion: "1.2.3" } as never);
+    const result = (await handlers["agent_source_publish"]({
+      ...buildRequest("agent_source_publish", { packageSlug: PACKAGE_SLUG, destination: "private" }),
+      actor: { actorType: "user", source: "ui", userId: "u-admin", platformRole: "platform_admin" },
+    } as never)) as Record<string, unknown>;
+    return { result, published: publish.mock.calls.length > 0 };
+  };
+
+  const EULA = { "terms/EULA.txt": "You may use this agent." };
+  const accepted: Array<[string, Record<string, string>]> = [
+    ["BUSL-1.1", {}],
+    ["Acme Commercial License", {}],
+    ["MIT OR Apache-2.0", {}],
+    ["MIT OR GPL-3.0", {}],
+    ["UNLICENSED", { LICENSE: "All rights reserved." }],
+    ["SEE LICENSE IN terms/EULA.txt", EULA],
+  ];
+  it.each(accepted)("imports an agent under %s", async (license, extra) => {
+    expect((await importWith(license, extra)).error).toBeUndefined();
+    expect(state.createCalls).toHaveLength(1);
+  });
+  it.each(accepted)("publishes an agent under %s", async (license, extra) => {
+    const { result, published } = await publishWith(license, extra);
+    expect(result.code).toBeUndefined();
+    expect(published).toBe(true);
+  });
+
+  const refused: Array<[string | undefined, RegExp]> = [
+    [undefined, /names no license/],
+    ["UNLICENSED", /holds no license text/],
+    ["SEE LICENSE IN terms/EULA.txt", /no file "terms\/EULA\.txt"/],
+    ["SEE LICENSE IN ../EULA.txt", /no license file inside the package/],
+    ["MIT AND GPL-3.0", /MIT AND GPL-3\.0 requires explicit acknowledgement/],
+  ];
+  it.each(refused)("refuses %s at import and says why", async (license, message) => {
+    const outcome = await importWith(license).then((r) => String(r.error), (e: Error) => e.message);
+    expect(outcome).toMatch(message);
+    expect(state.createCalls).toHaveLength(0);
+  });
+  it.each(refused)("refuses %s at publishing and says why", async (license, message) => {
+    const { result, published } = await publishWith(license);
+    expect(result.error).toMatch(message);
+    expect(published).toBe(false);
+  });
+
+  it("carries the license file a declaration names through export and import", async () => {
+    await publishWith("SEE LICENSE IN terms/EULA.txt", EULA);
+    seedTemplate();
+    const exported = await runExport("tpl-1");
+    expect(readZipFiles(Buffer.from(exported.zipBase64 as string, "base64")).get("terms/EULA.txt")).toBe(EULA["terms/EULA.txt"]);
+    expect((await runImport(exported.zipBase64 as string)).error).toBeUndefined();
   });
 });

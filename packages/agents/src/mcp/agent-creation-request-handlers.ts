@@ -1914,10 +1914,10 @@ async function buildProposalPackage(input: {
     await mkdir(join(dir, "cinatra"), { mode: 0o700 });
     await writeFile(join(dir, "package.json"), `${JSON.stringify(packageJson, null, 2)}\n`, { mode: 0o600 });
     await writeFile(join(dir, "cinatra", "oas.json"), `${JSON.stringify(oas, null, 2)}\n`, { mode: 0o600 });
-    const { detectSpdxLicense } = await import("@cinatra-ai/extensions/license-detection");
+    const { detectSpdxLicense, licenseRefusalWithoutAcknowledgement } = await import("@cinatra-ai/extensions/license-detection");
     const license = await detectSpdxLicense(dir);
-    if (license.tier !== "permissive") {
-      return { error: "package.json#license must name one permissive license (for example MIT).", code: "proposal_license_refused" };
+    if (license.tier === "reject" || license.tier === "copyleft") {
+      return { code: "proposal_license_refused", error: licenseRefusalWithoutAcknowledgement(license) ?? "" };
     }
     const { preflightAgentPublishClaim } = await import("../agent-template-identity");
     const claim = await preflightAgentPublishClaim({ agentDir: dir, publisherOrgId: orgId, registry: config });

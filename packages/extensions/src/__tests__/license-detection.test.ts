@@ -1,10 +1,11 @@
 // SPDX license detection tests.
 
-import { describe, it, expect } from "vitest";
-import { detectSpdxLicense, type LicenseDetectionResult } from "@cinatra-ai/extensions/license-detection";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { describe, it, expect, vi } from "vitest";
+import { licenseTextFileNames, packageLicenseFileNames } from "@cinatra-ai/extension-types";
+import { detectSpdxLicense, LicenseDetectionRejectedError, type LicenseDetectionResult } from "@cinatra-ai/extensions/license-detection";
+import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 function createPackageDir(
   license: string | undefined,
@@ -48,23 +49,150 @@ describe("detectSpdxLicense - reject", () => {
     expect(result).toEqual({ tier: "reject", reason: "missing" });
   });
 
-  it("returns tier: 'reject' reason: 'unknown' for unrecognized SPDX id", async () => {
-    const dir = createPackageDir("Proprietary-Closed");
-    const result = await detectSpdxLicense(dir);
-    expect(result).toEqual({ tier: "reject", reason: "unknown" });
-  });
-
-  it("returns tier: 'reject' reason: 'multi-license' for SPDX expression 'MIT OR Apache-2.0'", async () => {
-    const dir = createPackageDir("MIT OR Apache-2.0");
-    const result = await detectSpdxLicense(dir);
-    expect(result).toEqual({ tier: "reject", reason: "multi-license" });
-  });
-
   it("falls back to LICENSE file with SPDX header when package.json#license is absent", async () => {
     const dir = createPackageDir(undefined, {
       LICENSE: "SPDX-License-Identifier: MIT\n\nMIT License text here.",
     });
     const result = await detectSpdxLicense(dir);
     expect(result).toEqual<LicenseDetectionResult>({ tier: "permissive", spdxId: "MIT" });
+  });
+});
+
+// cinatra#6986: every type of license is accepted; only a missing one is refused.
+describe("detectSpdxLicense - any other declared license", () => {
+  it.each(["BUSL-1.1", "Proprietary-Closed", "Acme Commercial License 2.0", "LicenseRef-Acme", "Free for personal use (ask us)"])(
+    "passes %s as declared",
+    async (license) => {
+      expect(await detectSpdxLicense(createPackageDir(license))).toEqual({ tier: "declared", license });
+    },
+  );
+
+  it.each([
+    ["MIT OR Apache-2.0", "permissive"],
+    ["(MIT AND ISC)", "permissive"],
+    ["MIT OR GPL-3.0", "permissive"],
+    ["Apache-2.0 WITH LLVM-exception", "permissive"],
+    ["MIT AND GPL-3.0", "copyleft"],
+    ["GPL-3.0-only OR AGPL-3.0-only", "copyleft"],
+    ["(MIT OR GPL-3.0) AND LGPL-2.1", "copyleft"],
+    ["GPL-2.0 WITH Classpath-exception-2.0", "copyleft"],
+    ["BUSL-1.1 AND GPL-3.0", "copyleft"],
+  ])("reads the expression %s as %s", async (license, tier) => {
+    expect(await detectSpdxLicense(createPackageDir(license))).toEqual({ tier, spdxId: license });
+  });
+
+  it.each(["BUSL-1.1 OR GPL-3.0", "MIT AND", "(GPL-3.0", "GPL-3.0 (see file)"])(
+    "passes %s as declared: one choice needs no acknowledgement, or it is no expression",
+    async (license) => {
+      expect(await detectSpdxLicense(createPackageDir(license))).toEqual({ tier: "declared", license });
+    },
+  );
+
+  it("reads the deprecated object and array forms", async () => {
+    const withLicense = (license: unknown) =>
+      createPackageDir(undefined, { "package.json": JSON.stringify({ name: "x", version: "1.0.0", license }) });
+    expect(await detectSpdxLicense(withLicense({ type: "MIT", url: "https://example.com" }))).toEqual({ tier: "permissive", spdxId: "MIT" });
+    expect(await detectSpdxLicense(withLicense([{ type: "MIT" }, { type: "GPL-3.0" }]))).toEqual({
+      tier: "permissive",
+      spdxId: "(MIT OR GPL-3.0)",
+    });
+    expect(await detectSpdxLicense(withLicense({}))).toEqual({ tier: "reject", reason: "missing" });
+    expect(await detectSpdxLicense(withLicense("  "))).toEqual({ tier: "reject", reason: "missing" });
+  });
+
+  it("asks UNLICENSED and SEE LICENSE IN for the license text", async () => {
+    const see = "SEE LICENSE IN terms/EULA.txt";
+    expect(await detectSpdxLicense(createPackageDir("UNLICENSED"))).toEqual({ tier: "reject", reason: "text-missing", license: "UNLICENSED" });
+    expect(await detectSpdxLicense(createPackageDir("UNLICENSED", { "License.txt": "All rights reserved." }))).toEqual({
+      tier: "declared",
+      license: "UNLICENSED",
+    });
+    expect(await detectSpdxLicense(createPackageDir("UNLICENSED", { LICENSE: " \n" }))).toMatchObject({ reason: "text-missing" });
+    expect(await detectSpdxLicense(createPackageDir(see, { LICENSE: "Another text." }))).toEqual({
+      tier: "reject",
+      reason: "text-missing",
+      license: see,
+      file: "terms/EULA.txt",
+    });
+    expect(await detectSpdxLicense(createPackageDir("SEE LICENSE IN ./EULA.txt", { "EULA.txt": "Terms." }))).toEqual({
+      tier: "declared",
+      license: "SEE LICENSE IN ./EULA.txt",
+    });
+  });
+
+  it("takes everything after SEE LICENSE IN as one file name", async () => {
+    for (const file of ["Terms and Conditions.txt", "TERMS AND CONDITIONS.txt"]) {
+      const license = `See Licence in ${file}`;
+      expect(await detectSpdxLicense(createPackageDir(license, { [file]: "Terms." }))).toEqual({ tier: "declared", license });
+      expect(await detectSpdxLicense(createPackageDir(license, { [file.split(" ")[0]]: "Terms." }))).toMatchObject({ reason: "text-missing", file });
+    }
+  });
+
+  it("reads a SEE LICENSE IN declaration across a line break, and names no file with one inside", async () => {
+    const files = { "EULA.txt": "Terms." };
+    expect(await detectSpdxLicense(createPackageDir("SEE LICENSE IN\nEULA.txt", files))).toMatchObject({ tier: "declared" });
+    expect(await detectSpdxLicense(createPackageDir("SEE LICENSE IN EULA.txt\nEULA.txt", files))).toMatchObject({
+      reason: "text-missing",
+      file: null,
+    });
+  });
+
+  it("never follows a license file name out of the package folder", async () => {
+    const outside = createPackageDir("MIT", { "outside.txt": "Text outside." });
+    for (const file of [`../${basename(outside)}/outside.txt`, join(outside, "outside.txt"), "a/../../x", ".env"]) {
+      expect(await detectSpdxLicense(createPackageDir(`SEE LICENSE IN ${file}`))).toMatchObject({ reason: "text-missing", file: null });
+    }
+    const linked = createPackageDir("SEE LICENSE IN EULA.txt");
+    symlinkSync(join(outside, "outside.txt"), join(linked, "EULA.txt"));
+    expect(await detectSpdxLicense(linked)).toMatchObject({ reason: "text-missing", file: "EULA.txt" });
+  });
+
+  it("never splits a text that holds UNLICENSED or SEE LICENSE IN: it passes as unclear", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const license of ["MIT OR(UNLICENSED)", "MIT and UNLICENCED", "MIT AND SEE LICENSE IN LICENSE.txt", "(SEE LICENSE IN EULA.txt)"]) {
+      expect(await detectSpdxLicense(createPackageDir(license))).toEqual({ tier: "declared", license, unclear: true });
+    }
+    expect(warn).toHaveBeenCalledTimes(4);
+    const listed = createPackageDir(undefined, {
+      "package.json": JSON.stringify({ name: "x", version: "1.0.0", licenses: [{ type: "MIT" }, { type: "SEE LICENSE IN EULA.txt" }] }),
+    });
+    expect(await detectSpdxLicense(listed)).toMatchObject({ license: "(MIT OR SEE LICENSE IN EULA.txt)", unclear: true });
+    const copyleft = "GPL-3.0 AND SEE LICENSE IN X.txt";
+    expect(await detectSpdxLicense(createPackageDir(copyleft))).toEqual({ tier: "copyleft", spdxId: copyleft });
+    warn.mockRestore();
+    expect(await detectSpdxLicense(createPackageDir("Unlicense"))).toEqual({ tier: "permissive", spdxId: "Unlicense" });
+  });
+
+  it("reads a declaration without a visible character as none", async () => {
+    for (const license of ["\u3164", "\u200b\u2060", "\u00a0"]) {
+      expect(await detectSpdxLicense(createPackageDir(license))).toEqual({ tier: "reject", reason: "missing" });
+    }
+  });
+
+  it("reads at most eight spellings of the license file name", () => {
+    const names = Array.from({ length: 128 }, (_, n) => [..."license"].map((c, i) => (n & (1 << i) ? c.toUpperCase() : c)).join(""));
+    expect(licenseTextFileNames([...names, ...names])).toHaveLength(8);
+    expect(packageLicenseFileNames([...names, ".spdx"], { license: "SEE LICENSE IN EULA.txt" })).toHaveLength(10);
+  });
+
+  it("counts a file as license text only when a person can see something in it", async () => {
+    const see = "SEE LICENSE IN EULA.txt";
+    const withText = (content: string | Buffer) => {
+      const dir = createPackageDir(see);
+      writeFileSync(join(dir, "EULA.txt"), content);
+      return detectSpdxLicense(dir);
+    };
+    for (const blank of [" \n\t", "\u00a0\u2003\u3000", "\u200b\u2060\ufeff", "\u3164", Buffer.from([0xff, 0xfe, 0x20, 0x00])]) {
+      expect(await withText(blank)).toMatchObject({ reason: "text-missing", file: "EULA.txt" });
+    }
+    expect(await withText(Buffer.from([0xa9, 0x20, 0x4d, 0xfc]))).toEqual({ tier: "declared", license: see });
+    expect(await withText("a".repeat(1024 * 1024 + 1))).toEqual({ tier: "reject", reason: "text-too-large", license: see, file: "EULA.txt" });
+  });
+
+  it("says what is missing", () => {
+    expect(new LicenseDetectionRejectedError({ tier: "reject", reason: "missing" }).message).toMatch(/names no license/);
+    expect(
+      new LicenseDetectionRejectedError({ tier: "reject", reason: "text-missing", license: "SEE LICENSE IN EULA.txt", file: "EULA.txt" }).message,
+    ).toContain('holds no file "EULA.txt"');
   });
 });

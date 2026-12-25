@@ -83,6 +83,24 @@ describe("materializeAgentPackageToDisk", () => {
     expect(written).toBe(SAMPLE_OAS);
   });
 
+  it("copies the license file a SEE LICENSE IN declaration names, and LICENSE.txt (cinatra#6986)", async () => {
+    writeFileSync(
+      path.join(tempDir, "package.json"),
+      JSON.stringify({ name: "@cinatra/test-agent", version: "1.0.0", license: "SEE LICENSE IN terms/EULA.txt" }),
+    );
+    mkdirSync(path.join(tempDir, "terms"));
+    writeFileSync(path.join(tempDir, "terms", "EULA.txt"), "Terms\n");
+    writeFileSync(path.join(tempDir, "LICENSE.txt"), "More terms\n");
+    const result = await materializeAgentPackageToDisk({
+      extractedTempDir: tempDir,
+      packageName: "@cinatra/test-agent",
+      agentInstallDir: agentsRoot,
+    });
+    if (!result.materialized) throw new Error("not materialized");
+    expect(readFileSync(path.join(result.targetDir, "terms", "EULA.txt"), "utf-8")).toBe("Terms\n");
+    expect(readFileSync(path.join(result.targetDir, "LICENSE.txt"), "utf-8")).toBe("More terms\n");
+  });
+
   it("copies LICENSE + LICENSE.md + COPYING + NOTICE + .spdx legal-metadata files on fresh install", async () => {
     // Regression guard: agent_source_publish's post-publish reinstall used to
     // silently DROP tracked legal-metadata files from the agent source dir,

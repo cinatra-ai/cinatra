@@ -856,13 +856,13 @@ export function resolveSuppliedKindPayload(
     if (!serverEntry) {
       return { missing: 'a package.json "cinatra.serverEntry"' };
     }
-    const module = get(serverEntry);
-    if (module === undefined) {
+    const serverModule = get(serverEntry);
+    if (serverModule === undefined) {
       return { missing: `the serverEntry "${serverEntry}" that package.json names` };
     }
     // READ, never run. The module's TEXT is carried so the caller can show what
     // the package ships; nothing imports or evaluates it here.
-    payload.set(serverEntry, module);
+    payload.set(serverEntry, serverModule);
     return { payload };
   }
 
@@ -1051,4 +1051,71 @@ export async function resolveSuppliedPackageTree(
     strippedPrefix,
     deliveredEntries,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Declared license (cinatra#6986): every road reads the same value and carries
+// the same license files. Any type of license is accepted; only a missing one
+// is refused (packages/extensions/src/license-detection.ts).
+// ---------------------------------------------------------------------------
+
+/** Root files that count as the license text of a package (compared without regard to case). */
+export const LICENSE_TEXT_FILE_NAMES: readonly string[] = ["license", "license.md", "license.txt", "copying"];
+
+/** Does the text hold a character a person can see? Spaces, controls, invisible characters and lone marks do not count. */
+export function hasVisibleText(text: string): boolean {
+  return /[^\p{Z}\p{C}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/u.test(text);
+}
+
+/**
+ * The license a package.json declares, trimmed, or "" when it declares none.
+ * Reads the `license` string, the deprecated object form (`{"type":"MIT"}`) and
+ * the deprecated array; several entries of an array are a choice, which npm
+ * writes as `(MIT OR Apache-2.0)`.
+ */
+export function readDeclaredLicense(packageJson: unknown): string {
+  if (packageJson === null || typeof packageJson !== "object") return "";
+  const pkg = packageJson as { license?: unknown; licenses?: unknown };
+  const raw = pkg.license ?? pkg.licenses;
+  const nameOf = (entry: unknown): string => {
+    const name = entry !== null && typeof entry === "object" ? (entry as { type?: unknown }).type : entry;
+    return typeof name === "string" && hasVisibleText(name) ? name.replace(/^[\p{Z}\p{C}]+|[\p{Z}\p{C}]+$/gu, "") : "";
+  };
+  if (!Array.isArray(raw)) return nameOf(raw);
+  const names = raw.map(nameOf).filter((name) => name !== "");
+  return names.length > 1 ? `(${names.join(" OR ")})` : (names[0] ?? "");
+}
+
+/**
+ * The file a `SEE LICENSE IN <file>` declaration names, relative to the package
+ * root: everything after IN, taken whole. `undefined`: the declaration has another form. `null`: it names no file
+ * that may be read as a license text (none, one outside the package folder, an
+ * env file, or a file with a meaning of its own).
+ */
+export function licenseFileNamedBy(declared: string): string | null | undefined {
+  const match = /^SEE LICEN[SC]E IN\b([^]*)$/i.exec(declared.trim());
+  if (!match) return undefined;
+  const file = match[1].replace(/^[\s<>"']+|[\s<>"']+$/g, "").replace(/^(?:\.\/+)+/, "");
+  if (file === "" || /[\\\p{C}]/u.test(file) || /^[A-Za-z]:/.test(file)) return null;
+  const segments = file.split("/");
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) return null;
+  if (segments[segments.length - 1].toLowerCase().startsWith(".env")) return null;
+  if (["package.json", "manifest.json", "agent.json", "cinatra/oas.json"].includes(file.toLowerCase())) return null;
+  return file;
+}
+
+/**
+ * The root files that may hold the license text, at most eight: a package can
+ * carry many spellings of one name, and each is read.
+ */
+export function licenseTextFileNames(rootNames: Iterable<string>): string[] {
+  return [...new Set(rootNames)].filter((name) => LICENSE_TEXT_FILE_NAMES.includes(name.toLowerCase())).sort().slice(0, 8);
+}
+
+/** The license files a package carries: those present at its root, and the file its declaration names. */
+export function packageLicenseFileNames(rootNames: Iterable<string>, packageJson: unknown): string[] {
+  const present = [...rootNames];
+  const named = licenseFileNamedBy(readDeclaredLicense(packageJson));
+  const names = [...licenseTextFileNames(present), ...(present.includes(".spdx") ? [".spdx"] : []), ...(named ? [named] : [])];
+  return [...new Set(names)];
 }

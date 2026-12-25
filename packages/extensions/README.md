@@ -35,7 +35,7 @@ Named sub-entry points (see `package.json` `exports`):
 - `./lifecycle-primitive` — the only permitted writer of `installed_extension.status`.
 - `./dependency-closure`, `./purge`, `./purge-deps` — closure checks and removal flows.
 - `./required-in-prod`, `./registry-immutability`, `./system-extension-inventory` — protection policies.
-- `./license-detection`, `./destination-resolver`, `./publish-authority` — publish routing helpers.
+- `./license-detection`, `./destination-resolver`, `./publish-authority` — publish routing helpers. Every package names a license and any type of license is accepted: only a missing license, or a declared license text that is not in the package, is refused. A copyleft license asks for an acknowledgement.
 - `./actions`, `./screens`, `./lifecycle-ui`, `./components/*`, `./mcp-module` — UI, server actions, and MCP wiring.
 - `./screens/marketplace-listing-card`, `./screens/marketplace-detail-modal`,
   `./screens/installed-empty-states`, `./screens/marketplace-card-model` — the

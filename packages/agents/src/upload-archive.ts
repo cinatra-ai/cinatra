@@ -52,6 +52,7 @@ import {
   SUPPLIED_ARCHIVE_SUBJECT,
   SUPPLIED_PACKAGE_KINDS,
   computeContentDigest,
+  packageLicenseFileNames,
   resolveSuppliedPackageTree,
   suppliedEntryNameRefusal,
   type ResolvedSuppliedPackageTree,
@@ -60,10 +61,6 @@ import {
 
 const EOCD_SIG = 0x06054b50;
 const CENTRAL_SIG = 0x02014b50;
-
-/** License sidecars staged for the SPDX gate — MUST mirror the name list
- *  importAgentTemplateCore stages alongside cinatra/oas.json. */
-const LICENSE_SIDECAR_NAMES = ["LICENSE", "LICENSE.md", "COPYING", ".spdx"] as const;
 
 // ---------------------------------------------------------------------------
 // Intake caps + entry-name policy (cinatra#3204 criterion 3)
@@ -266,7 +263,7 @@ export type ResolvedAgentArchive = {
   manifestJson: string | null;
   /** package.json text when the archive carries one. */
   packageJson: string | null;
-  /** License sidecars present at the package root, by canonical name. */
+  /** License files of the package, by package-relative name. */
   licenseFiles: Map<string, string>;
   /** Always "standard": a root agent.json is refused (cinatra#4920). */
   layout: "standard";
@@ -293,13 +290,23 @@ function decodeEntries(entries: Map<string, Uint8Array>): Map<string, string> {
 
 type RootResolution = Omit<ResolvedAgentArchive, "strippedPrefix"> | null;
 
+/** The parsed text, or null; the caller's own parse reports invalid JSON. */
+function parseOrNull(json: string | null): unknown {
+  try {
+    return JSON.parse(json ?? "null");
+  } catch {
+    return null;
+  }
+}
+
 function resolveAtRoot(files: Map<string, string>, prefix: string): RootResolution {
   const get = (name: string) => files.get(prefix + name);
 
   const packageJson = get("package.json") ?? null;
   const manifestJson = get("manifest.json") ?? null;
   const licenseFiles = new Map<string, string>();
-  for (const name of LICENSE_SIDECAR_NAMES) {
+  const rootNames = [...files.keys()].filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length));
+  for (const name of packageLicenseFileNames(rootNames, parseOrNull(packageJson))) {
     const content = get(name);
     if (content !== undefined) licenseFiles.set(name, content);
   }

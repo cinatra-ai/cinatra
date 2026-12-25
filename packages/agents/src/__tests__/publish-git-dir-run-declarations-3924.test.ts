@@ -255,3 +255,35 @@ describe("publishAgentPackageFromGitDir carries the run-read declarations (cinat
     expect(puts).toHaveLength(0);
   });
 });
+
+// cinatra#6986: the published manifest names the license as the source declares it.
+describe("publishAgentPackageFromGitDir: the declared license", () => {
+  const publishWith = async (license: unknown, files: Record<string, string> = {}) => {
+    const agentDir = await writeAgentDir({});
+    const file = path.join(agentDir, "package.json");
+    await fs.writeFile(file, JSON.stringify({ ...JSON.parse(await fs.readFile(file, "utf8")), license }));
+    for (const [rel, content] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(agentDir, rel)), { recursive: true });
+      await fs.writeFile(path.join(agentDir, rel), content);
+    }
+    return publishAgentPackageFromGitDir({ agentDir }, CONFIG);
+  };
+
+  // red-first-pin: a custom license string was carried before and stays carried
+  it("carries a commercial license as declared", async () => {
+    await publishWith("Acme Commercial License");
+    const { packument, tarball } = await publishedManifests();
+    expect(packument.license).toBe("Acme Commercial License");
+    expect(tarball.license).toBe("Acme Commercial License");
+  });
+
+  it("carries the deprecated object form instead of dropping it", async () => {
+    await publishWith({ type: "BUSL-1.1", url: "https://example.com/terms" });
+    expect((await publishedManifests()).tarball.license).toBe("BUSL-1.1");
+  });
+
+  it("refuses a named license file that does not ship", async () => {
+    await expect(publishWith("SEE LICENSE IN dist/EULA.txt", { "dist/EULA.txt": "Terms." })).rejects.toThrow(/dist\/EULA\.txt does not ship/);
+    expect(puts).toHaveLength(0);
+  });
+});
