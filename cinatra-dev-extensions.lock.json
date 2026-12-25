@@ -250,7 +250,7 @@
     {
       "packageName": "@cinatra-ai/google-appointment-schedules-connector",
       "repo": "cinatra-ai/google-appointment-schedules-connector",
-      "resolvedSha": "d8d0b644c29b50e9456c9d1be9c0b180d714cdc0"
+      "resolvedSha": "167fc448582fe85dd6c4e95fc2d4c3cba621c333"
     },
     {
       "packageName": "@cinatra-ai/google-calendar-connector",
