@@ -427,8 +427,9 @@ describe("UpdateAvailableChip (§III blue action-accent chip)", () => {
     // Blue action accent = --info token, NOT the green success used by Active.
     expect(html).toContain("text-info");
     expect(html).not.toContain("text-success");
-    // Reuses the canonical badge kicker (named tokens, no arbitrary utilities).
-    expect(html).toContain("text-badge-2xs");
+    // The 12px badge size of the Badge primitive, as the status labels
+    // (retro: badge-2xs through --extension-badge-size).
+    expect(html).toContain("[font-size:var(--extension-badge-size,var(--text-xs))]");
   });
 });
 

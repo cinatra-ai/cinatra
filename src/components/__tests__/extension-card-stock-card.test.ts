@@ -125,7 +125,7 @@ describe("the retro pack keeps the retro extension card", () => {
       "--extension-meta-size: var(--text-badge-xs);",
       "--extension-card-button-height: calc(var(--spacing) * 7);",
       "--extension-card-button-gap: calc(var(--spacing) * 1);",
-      "--extension-card-button-icon-pad: calc(var(--spacing) * 2);",
+      "--extension-card-button-icon-pad: calc(var(--spacing) * 1.5);",
       "--extension-card-button-radius: min(var(--radius-md), 12px);",
       "--extension-card-button-text: 0.8rem;",
       "--extension-card-button-icon-size: calc(var(--spacing) * 3.5);",
@@ -148,6 +148,7 @@ describe("the retro pack keeps the retro extension card", () => {
       "--extension-eyebrow-case: uppercase;",
       "--extension-eyebrow-tracking: var(--tracking-wider);",
       "--extension-picker-ground: var(--color-background);",
+      "--extension-picker-ground-dark: color-mix(in oklab, var(--input-fill) 30%, transparent);",
       "--extension-picker-edge: var(--color-line);",
     ]) expect(PACK).toContain(decl);
   });
@@ -228,7 +229,11 @@ describe("the marketplace listing card and the installed card", () => {
   });
 
   it("draws the installed right panel 176px with 14px 16px padding and the needs-review strip at 14px", () => {
-    expect(INSTALLED).toContain("md:w-[176px]");
+    // The installed card's panel is 176px; the agent card's panel is 208px
+    // (the extensions drawing, section IV).
+    expect(INSTALLED).toContain('actionsPanel === "agent" ? "md:w-[208px]" : "md:w-[176px]"');
+    const AGENT = readFileSync(join(ROOT, "src", "components", "extensions", "agent-all-card.tsx"), "utf8");
+    expect(AGENT).toMatch(/<InstalledExtensionCard[\s\S]*?actionsPanel="agent"/);
     expect(INSTALLED).toContain("px-4 py-[var(--extension-actions-pad-y,14px)]");
     expect(INSTALLED).toContain("[font-size:var(--extension-strip-size,var(--text-sm))]");
     expect(INSTALLED).toContain("py-[var(--extension-strip-pad-y,9px)]");
@@ -243,7 +248,10 @@ describe("the marketplace listing card and the installed card", () => {
   it("draws the install side: the eyebrow is 12px sans, the picker is a filled field without an edge", () => {
     const PANEL = readFileSync(join(ROOT, "packages", "extensions", "src", "screens", "extension-install-scope-panel.tsx"), "utf8");
     expect(PANEL).toContain("[font-family:var(--extension-eyebrow-font,var(--font-sans))] [font-size:var(--extension-eyebrow-size,var(--text-xs))] [font-weight:var(--extension-eyebrow-weight,var(--font-weight-medium))] [text-transform:var(--extension-eyebrow-case,none)] [letter-spacing:var(--extension-eyebrow-tracking,normal)]");
-    expect(PANEL).toContain('triggerClassName="bg-[var(--extension-picker-ground,color-mix(in_oklab,var(--input)_50%,transparent))] border-[var(--extension-picker-edge,transparent)]"');
+    // The field fill of the Input and Select primitives (bg-input/50) in both
+    // modes. The dark: ground replaces the outline Button's dark:bg-transparent,
+    // which would otherwise win in dark mode.
+    expect(PANEL).toContain('triggerClassName="bg-[var(--extension-picker-ground,color-mix(in_oklab,var(--input)_50%,transparent))] dark:bg-[var(--extension-picker-ground-dark,color-mix(in_oklab,var(--input)_50%,transparent))] border-[var(--extension-picker-edge,transparent)]"');
     const COMBO = readFileSync(join(ROOT, "packages", "sdk-ui", "src", "access-combobox.tsx"), "utf8");
     expect(COMBO).toContain('className={cn("w-full justify-between rounded-control border-line font-normal", triggerClassName)}');
   });
@@ -267,6 +275,15 @@ describe("the card ring in dark mode", () => {
     expect(TOKENS).toMatch(/:where\(:root\),\s*\[data-mode="light"\] \{\s*--card-ring-alpha: 5%;/);
     expect(TOKENS).toMatch(/:where\(\.dark\),\s*\[data-mode="dark"\] \{\s*--card-ring-alpha: 10%;/);
     expect(THEME).toContain("--color-card-ring: color-mix(in oklab, var(--foreground) var(--card-ring-alpha), transparent);");
+  });
+});
+
+describe("the update chip of the installed card", () => {
+  it("draws the 12px badge size, as the other status labels", () => {
+    const INST = readFileSync(join(ROOT, "src", "components", "extensions", "installed-extension-card.tsx"), "utf8");
+    const chip = INST.match(/export function UpdateAvailableChip[\s\S]*?<\/span>/)?.[0] ?? "";
+    expect(chip).toContain("[font-size:var(--extension-badge-size,var(--text-xs))] [letter-spacing:var(--extension-badge-tracking,normal)]");
+    expect(chip).not.toContain("text-badge-2xs");
   });
 });
 
