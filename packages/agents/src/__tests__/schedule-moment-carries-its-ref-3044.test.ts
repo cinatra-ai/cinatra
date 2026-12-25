@@ -47,6 +47,12 @@ const triggerStoreMock = vi.hoisted(() => ({
   readRunTriggerByRunId: vi.fn(async (): Promise<{ triggerType: string } | null> => null),
 }));
 vi.mock("../trigger-store", () => triggerStoreMock);
+// The setup hand-off decides under the trigger claim (cinatra#6940); here nobody else asks for it.
+vi.mock("../trigger-claim", async (orig) => ({
+  ...(await orig<typeof import("../trigger-claim")>()),
+  withTriggerClaim: async (_runId: string, body: (live: unknown) => Promise<unknown>) =>
+    body(await triggerStoreMock.readRunTriggerByRunId()),
+}));
 
 /**
  * The coordinator is the SEAM this suite reads, so it is observed rather than
