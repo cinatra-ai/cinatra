@@ -2,6 +2,10 @@
 //
 // The cleaning step of a declared logo (cinatra#4517): a vendor mark keeps its
 // colours and its shape.
+//
+// The cleaning did this before the letter tile: the case holds it, it does not
+// prove a fix.
+// red-first-pin: keeps gradients, definitions, clip paths and own fills, byte for byte
 
 import { describe, expect, it } from "vitest";
 import { sanitizeSvgToDataUri } from "../../../../scripts/extensions/generate-extension-manifest.mjs";
