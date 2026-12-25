@@ -1060,9 +1060,12 @@ module that faces connectors to a module that creates an artifact.
 
 - The connector-facing modules are `packages/extensions/src/connector-handler.ts`
   and every capability the application publishes: a
-  `registerCapabilityProvider` call (or a call of a local wrapper that forwards
-  its first parameter to it) in a module under `src/` whose provider identity
-  is the application's own (`HOST_PROVIDER_PACKAGE`). Its capability id is
+  `registerCapabilityProvider` call (or a call of a local wrapper in the same
+  file that hands its parameters on to it: the id, the options, or `impl` or
+  `packageName` inside them, at any position) in a module under `src/` whose
+  provider identity is the application's own (`HOST_PROVIDER_PACKAGE`);
+  `packageName` and `impl` are read through a spread of an object literal too,
+  the last write wins. Its capability id is
   resolved from an inline literal, a same-module constant, a member of
   `HOST_CONNECTOR_SERVICE_CAPABILITIES` or an imported SDK constant; an id the
   gate cannot resolve, and a direct call whose options are neither an object
@@ -1073,7 +1076,7 @@ module that faces connectors to a module that creates an artifact.
 - A creating module calls a builder of `src/lib/artifacts/artifact-writer-witness.ts`
   (the witness every host writer that mints an artifact emits), also through a
   module that re-exports it, or passes a claimed type id as the value of a
-  `typeHint` property.
+  `typeHint` property (a literal, a constant, or a shorthand property).
 - The reach follows value-import edges only (static imports and re-exports,
   side-effect imports, literal dynamic `import()`, `require()`; `import type`
   and `export type` are skipped), resolved through `@/`, relative paths and

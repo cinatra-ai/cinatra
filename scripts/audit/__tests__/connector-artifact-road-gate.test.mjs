@@ -9,6 +9,9 @@
 //   T-B2 a capability that reaches its work through a globalThis slot;
 //   T-B3 the declaration of every published capability;
 //   T-B4 the floor mechanics and the edge rule;
+//   T-B6 the typeHint form through a constant and a shorthand property;
+//   T-B7 local wrappers, read by the position of their parameters;
+//   T-B8 the provider identity and the impl through an object spread;
 //   T-B5 the test of record over the real tree — this file runs in the root
 //        suite on every pull request, so the floor is held there.
 //
@@ -375,6 +378,129 @@ describe("T-B4 the floor mechanics and the edge rule", () => {
     expect(sdkRoadsProblems([REVIEW, "example_tool"], capabilities, [HOST])).toEqual([]);
     expect(sdkRoadsProblems(["example_tool"], capabilities, [HOST]).join("\n")).toMatch(/example-review/);
     expect(sdkRoadsProblems(null, capabilities, [HOST])).toEqual([]);
+  });
+});
+
+describe("T-B6 the typeHint form reads a constant and a shorthand property", () => {
+  const capture = (...body) => ({
+    ...CASE_TWO,
+    "src/lib/example-review-capture.ts": [`import { saveObject } from "@/lib/example-objects";`, ...body, ""].join("\n"),
+  });
+  const write = (row) => `export const captureStagedWrite = (input: { content: unknown }) => saveObject(${row});`;
+
+  it("a claimed type id held in a constant of the same module is the creating form", () => {
+    const bodies = [
+      [`const CARD = "@example-org/widget:card";`, write(`{ typeHint: CARD, rawData: input.content }`)],
+      [`const TYPES = { card: "@example-org/widget:card" } as const;`, write(`{ typeHint: TYPES.card, rawData: input.content }`)],
+    ];
+    for (const body of bodies) expect(Object.keys(scan(capture(...body)).roads), body[0]).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("a shorthand typeHint bound to a claimed type id is the creating form", () => {
+    const live = scan(capture(`const typeHint = "@example-org/widget:card";`, write(`{ typeHint, rawData: input.content }`)));
+    expect(Object.keys(live.roads)).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("a type id that arrives as a value, or a constant no extension claims, creates nothing", () => {
+    const bodies = [
+      [`export const captureStagedWrite = (typeHint: string) => saveObject({ typeHint });`],
+      [`export function captureStagedWrite(input: { typeHint: string }) {`, `  const { typeHint } = input;`, `  return saveObject({ typeHint });`, `}`],
+      [write(`{ typeHint: (input as { typeHint: string }).typeHint }`)],
+      [`const typeHint = "@example-org/unclaimed:card";`, write(`{ typeHint }`)],
+    ];
+    for (const body of bodies) expect(scan(capture(...body)).roads, body.join(" ")).toEqual({});
+  });
+});
+
+// A registration module of its own around the capture module of case two.
+const registration = (...body) => ({
+  ...CASE_TWO,
+  "src/lib/register-example-review.ts": [
+    `import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";`,
+    `import { captureStagedWrite } from "@/lib/example-review-capture";`,
+    ...body,
+    "",
+  ].join("\n"),
+});
+
+describe("T-B7 a local wrapper is read by the position of its parameters", () => {
+  const published = (...body) => [...scan(registration(...body)).published.keys()];
+
+  it("a wrapper that hands on a later parameter as the capability id is read at its call sites", () => {
+    const live = scan(
+      registration(
+        `const register = (impl: unknown, capability: string) => registerCapabilityProvider(capability, { packageName: "${HOST}", impl });`,
+        `register({ captureStagedWrite }, "${REVIEW}");`,
+      ),
+    );
+    expect(Object.keys(live.roads)).toEqual([CASE_TWO_ROAD]);
+    expect(declarationProblems(live, {}).join("\n")).toMatch(/published but not declared/);
+  });
+
+  it("a wrapper that hands on the whole options, or writes them into a constant first, is read", () => {
+    const passed = scan(
+      registration(
+        `function publish(capability: string, options: unknown) { registerCapabilityProvider(capability, options); }`,
+        `publish("${REVIEW}", { packageName: "${HOST}", impl: { captureStagedWrite } });`,
+      ),
+    );
+    expect(Object.keys(passed.roads)).toEqual([CASE_TWO_ROAD]);
+    const bound = scan(
+      registration(
+        `const register = (capability: string, impl: unknown) => {`,
+        `  const options = { packageName: "${HOST}", impl };`,
+        `  registerCapabilityProvider(capability, options);`,
+        `};`,
+        `register("${REVIEW}", { captureStagedWrite });`,
+      ),
+    );
+    expect(Object.keys(bound.roads)).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("a provider identity handed in by position decides whose capability it is", () => {
+    const wrapper = `function publish(provider: string, capability: string, impl: unknown) { registerCapabilityProvider(capability, { packageName: provider, impl }); }`;
+    expect(published(wrapper, `publish("${HOST}", "${REVIEW}", { captureStagedWrite });`)).toEqual([REVIEW]);
+    expect(published(wrapper, `publish("@example-org/some-connector", "${REVIEW}", { captureStagedWrite });`)).toEqual([]);
+  });
+
+  it("options the gate cannot read at a wrapper's call site are a scanner error", () => {
+    const files = registration(
+      `const makeOptions = () => ({ packageName: "${HOST}", impl: { captureStagedWrite } });`,
+      `const publish = (capability: string, options: unknown) => registerCapabilityProvider(capability, options);`,
+      `publish("${REVIEW}", makeOptions());`,
+    );
+    expect(() => scan(files)).toThrow(/register-example-review\.ts:5: cannot read the options/);
+  });
+});
+
+describe("T-B8 the provider identity and the impl are read through an object spread", () => {
+  const DEFAULTS = `const hostDefaults = { packageName: "${HOST}" };`;
+  const register = (options) => `registerCapabilityProvider("${REVIEW}", ${options});`;
+
+  it("a provider identity that comes in through a spread publishes the capability", () => {
+    for (const body of [
+      [DEFAULTS, register(`{ ...hostDefaults, impl: { captureStagedWrite } }`)],
+      [DEFAULTS, register(`{ packageName: "@example-org/some-connector", ...hostDefaults, impl: { captureStagedWrite } }`)],
+      [DEFAULTS, `const copy = { ...hostDefaults };`, register(`{ packageName: copy.packageName, impl: { captureStagedWrite } }`)],
+      [`const extra = () => ({});`, register(`{ packageName: "${HOST}", ...extra(), impl: { captureStagedWrite } }`)],
+    ]) {
+      expect(Object.keys(scan(registration(...body)).roads), body.join(" ")).toEqual([CASE_TWO_ROAD]);
+    }
+  });
+
+  it("an impl that comes in through a spread is read, so its slot asks for entries", () => {
+    const body = [
+      `const BASE = { impl: { run: () => (globalThis as { __exampleSeam?: () => unknown }).__exampleSeam?.() } };`,
+      register(`{ ...BASE, packageName: "${HOST}" }`),
+    ];
+    const capabilities = { [REVIEW]: { createsArtifact: true } };
+    const live = scan(registration(...body), capabilities);
+    expect(declarationProblems(live, capabilities).join("\n")).toMatch(/reads a globalThis slot/);
+  });
+
+  it("the last write wins: a later property replaces what the spread gave", () => {
+    const body = [DEFAULTS, register(`{ ...hostDefaults, packageName: "@example-org/some-connector", impl: { captureStagedWrite } }`)];
+    expect(scan(registration(...body)).published.size).toBe(0);
   });
 });
 

@@ -11,10 +11,12 @@
 //   - The connector-facing modules (the ROOTS): packages/extensions/src/
 //     connector-handler.ts, and every capability the application PUBLISHES to
 //     connectors — a registerCapabilityProvider call (or a call of a local
-//     wrapper whose body forwards its first parameter to it) in a module under
-//     src/ whose provider identity (`packageName`) is the application's own
+//     wrapper in the same file that hands its parameters on to it: the id, the
+//     options, or `impl` / `packageName` inside them, at any position) in a
+//     module under src/ whose provider identity (`packageName`) is the application's own
 //     (the value of HOST_PROVIDER_PACKAGE in src/lib/register-host-connector-
-//     services.ts). A capability's roots are the modules that define its impl
+//     services.ts; `packageName` and `impl` are read through a spread of an
+//     object literal too, the last write wins). A capability's roots are the modules that define its impl
 //     members (an imported identifier roots at its import's module; a member
 //     defined in the registering module roots there) plus the modules its
 //     declaration names as `entries` (the modules that bind a globalThis slot
@@ -23,7 +25,8 @@
 //     src/lib/artifacts/artifact-writer-witness.ts (the one witness every host
 //     writer that mints an artifact representation emits), or that passes a
 //     claimed object type id (lib/claimed-type-vocabulary.mjs) as the value of
-//     a `typeHint` property.
+//     a `typeHint` property: written as a literal, through a constant, or as a
+//     shorthand property.
 //   - The REACH: value-import edges only (static imports and re-exports,
 //     side-effect imports, literal dynamic import(), require(); `import type`
 //     and `export type` are skipped), resolved through `@/` to src/, relative
@@ -352,13 +355,8 @@ function resolveValue(modules, mod, expr, depth = 0) {
   if (ts.isPropertyAccessExpression(e)) {
     const obj = resolveValue(modules, mod, e.expression, depth + 1);
     if (!obj || !ts.isObjectLiteralExpression(obj.node)) return null;
-    for (const p of obj.node.properties) {
-      const pname = p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) ? p.name.text : null;
-      if (pname !== e.name.text) continue;
-      if (ts.isPropertyAssignment(p)) return resolveValue(modules, obj.mod, p.initializer, depth + 1);
-      if (ts.isShorthandPropertyAssignment(p)) return resolveValue(modules, obj.mod, p.name, depth + 1);
-    }
-    return null;
+    const hit = propertyOf(modules, obj.mod, obj.node, e.name.text, depth + 1);
+    return hit ? resolveValue(modules, hit.mod, hit.node, depth + 1) : null;
   }
   return { mod, node: e };
 }
@@ -372,14 +370,26 @@ function lineOf(mod, node) {
   return mod.sf.getLineAndCharacterOfPosition(node.getStart(mod.sf)).line + 1;
 }
 
-function propertyOf(obj, name) {
+/**
+ * The value of property `name` of the object literal `obj`, as { node, mod } or
+ * null. Read in source order, so the last write wins: a property, a shorthand,
+ * or the same property of a spread that resolves to an object literal. A spread
+ * the gate cannot resolve is not read.
+ */
+function propertyOf(modules, mod, obj, name, depth = 0) {
+  let found = null;
   for (const p of obj.properties) {
+    if (ts.isSpreadAssignment(p)) {
+      const v = resolveValue(modules, mod, p.expression, depth + 1);
+      if (v && ts.isObjectLiteralExpression(v.node)) found = propertyOf(modules, v.mod, v.node, name, depth + 1) ?? found;
+      continue;
+    }
     const pname = p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) ? p.name.text : null;
     if (pname !== name) continue;
-    if (ts.isPropertyAssignment(p)) return p.initializer;
-    if (ts.isShorthandPropertyAssignment(p)) return p.name;
+    if (ts.isPropertyAssignment(p)) found = { node: p.initializer, mod };
+    else if (ts.isShorthandPropertyAssignment(p)) found = { node: p.name, mod };
   }
-  return null;
+  return found;
 }
 
 /** The application's provider identities: the value of HOST_PROVIDER_PACKAGE in the host registration module. */
@@ -512,10 +522,12 @@ function creatingForm(modules, rel, builders, vocabulary) {
         form = "witness";
       }
     }
-    if (hasTypeHint && ts.isPropertyAssignment(node)) {
+    if (hasTypeHint && (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node))) {
       const pname = ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name) ? node.name.text : null;
-      const v = unwrap(node.initializer);
-      if (pname === "typeHint" && ts.isStringLiteralLike(v) && isVocabularyId(v.text, vocabulary)) form = "typeHint";
+      if (pname === "typeHint") {
+        const hint = resolveString(modules, mod, ts.isPropertyAssignment(node) ? node.initializer : node.name);
+        if (hint !== null && isVocabularyId(hint, vocabulary)) form = "typeHint";
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -596,22 +608,39 @@ function implRoots(modules, mod, implExpr) {
   return { roots, text: impl };
 }
 
-/** Local wrappers of registerCapabilityProvider in a module: name -> { idParam, implIndex, packageNameExpr }. */
-function localWrappers(sf) {
+/**
+ * Local wrappers of registerCapabilityProvider in a module, by the position of
+ * the parameters they hand on: name -> { idIndex, optionsIndex } for a wrapper
+ * that hands its options on whole, else { idIndex, implIndex, packageIndex,
+ * packageName } for options it writes itself.
+ */
+function localWrappers(modules, mod) {
   const wrappers = new Map();
   const consider = (name, fn) => {
     if (!fn.parameters?.length) return;
-    const params = fn.parameters.map((p) => (ts.isIdentifier(p.name) ? p.name.text : null));
+    /** The position of the parameter of `fn` that `expr` names, or -1. */
+    const position = (expr) => {
+      const e = expr && unwrap(expr);
+      if (!e || !ts.isIdentifier(e)) return -1;
+      const b = findBinding(e.text, e);
+      return b?.kind === "param" && b.decl.parent === fn ? fn.parameters.indexOf(b.decl) : -1;
+    };
     let hit = null;
     const visit = (n) => {
       if (hit) return;
       if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === REGISTER_FN && n.arguments.length >= 2) {
-        const first = unwrap(n.arguments[0]);
-        const opts = unwrap(n.arguments[1]);
-        if (ts.isIdentifier(first) && first.text === params[0] && ts.isObjectLiteralExpression(opts)) {
-          const implExpr = propertyOf(opts, "impl");
-          const implName = implExpr && ts.isIdentifier(unwrap(implExpr)) ? unwrap(implExpr).text : null;
-          hit = { implIndex: implName ? params.indexOf(implName) : -1, packageNameExpr: propertyOf(opts, "packageName") };
+        const idIndex = position(n.arguments[0]);
+        if (idIndex >= 0) {
+          const optionsIndex = position(n.arguments[1]);
+          if (optionsIndex >= 0) hit = { idIndex, optionsIndex };
+          else {
+            const opts = resolveValue(modules, mod, n.arguments[1]);
+            if (opts && ts.isObjectLiteralExpression(opts.node)) {
+              const impl = propertyOf(modules, opts.mod, opts.node, "impl");
+              const packageName = propertyOf(modules, opts.mod, opts.node, "packageName");
+              hit = { idIndex, optionsIndex: -1, implIndex: position(impl?.node), packageIndex: position(packageName?.node), packageName };
+            }
+          }
         }
       }
       ts.forEachChild(n, visit);
@@ -627,7 +656,7 @@ function localWrappers(sf) {
     }
     ts.forEachChild(n, visit);
   };
-  visit(sf);
+  visit(mod.sf);
   return wrappers;
 }
 
@@ -638,47 +667,55 @@ function publishedCapabilities(modules, files, hostIdentities) {
     if (!rel.startsWith("src/") || isExemptFile(rel)) continue;
     const mod = modules.get(rel);
     if (!mod || !mod.text.includes(REGISTER_FN)) continue;
-    const wrappers = localWrappers(mod.sf);
+    const wrappers = localWrappers(modules, mod);
+    // The options: an inline object literal, or a constant bound to one. Anything else
+    // cannot be read, and an unread registration is a scanner error, never a pass.
+    const readOptions = (call, expr) => {
+      const opts = resolveValue(modules, mod, expr);
+      if (!opts || !ts.isObjectLiteralExpression(opts.node)) {
+        throw new RoadScannerError(
+          `${rel}:${lineOf(mod, call)}: cannot read the options of a ${REGISTER_FN} call (neither an object ` +
+            `literal nor a constant bound to one), so the gate cannot tell whether the application publishes it.`,
+        );
+      }
+      return {
+        impl: propertyOf(modules, opts.mod, opts.node, "impl"),
+        packageName: propertyOf(modules, opts.mod, opts.node, "packageName"),
+      };
+    };
     const visit = (node) => {
       if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
         const callee = node.expression.text;
         let idExpr = null;
-        let implExpr = null;
-        let pkgExpr = null;
-        let pkgMod = mod;
+        let impl = null; // { node, mod }
+        let packageName = null; // { node, mod }
+        const argument = (index) => (node.arguments[index] ? { node: node.arguments[index], mod } : null);
         if (callee === REGISTER_FN && node.arguments.length >= 2) {
           // The wrapper's own inner call forwards its parameters; it is read at the wrapper's call sites.
           const first = unwrap(node.arguments[0]);
           const insideWrapper = ts.isIdentifier(first) && findBinding(first.text, first)?.kind === "param";
           if (!insideWrapper) {
-            // The options: an inline object literal, or a constant bound to one. Anything else
-            // cannot be read, and an unread registration is a scanner error, never a pass.
-            const optsVal = resolveValue(modules, mod, node.arguments[1]);
-            if (!optsVal || !ts.isObjectLiteralExpression(optsVal.node)) {
-              throw new RoadScannerError(
-                `${rel}:${lineOf(mod, node)}: cannot read the options of a ${REGISTER_FN} call (neither an object ` +
-                  `literal nor a constant bound to one), so the gate cannot tell whether the application publishes it.`,
-              );
-            }
+            ({ impl, packageName } = readOptions(node, node.arguments[1]));
             idExpr = node.arguments[0];
-            implExpr = propertyOf(optsVal.node, "impl");
-            pkgExpr = propertyOf(optsVal.node, "packageName");
-            pkgMod = optsVal.mod;
           }
-        } else if (wrappers.has(callee) && node.arguments.length >= 1) {
+        } else if (wrappers.has(callee)) {
           const w = wrappers.get(callee);
-          idExpr = node.arguments[0];
-          implExpr = w.implIndex >= 0 ? node.arguments[w.implIndex] ?? null : null;
-          pkgExpr = w.packageNameExpr;
+          idExpr = node.arguments[w.idIndex] ?? null;
+          if (idExpr && w.optionsIndex >= 0) {
+            ({ impl, packageName } = readOptions(node, node.arguments[w.optionsIndex] ?? node));
+          } else if (idExpr) {
+            impl = w.implIndex >= 0 ? argument(w.implIndex) : null;
+            packageName = w.packageIndex >= 0 ? argument(w.packageIndex) : w.packageName;
+          }
         }
-        if (idExpr && pkgExpr) {
-          const provider = resolveString(modules, pkgMod, pkgExpr);
+        if (idExpr && packageName) {
+          const provider = resolveString(modules, packageName.mod, packageName.node);
           if (provider !== null && hostIdentities.includes(provider)) {
             const id = resolveString(modules, mod, idExpr);
             if (id === null) {
               throw new RoadScannerError(`${rel}:${lineOf(mod, node)}: cannot resolve the capability id the application publishes.`);
             }
-            const { roots, text } = implExpr ? implRoots(modules, pkgMod, implExpr) : { roots: new Set([rel]), text: null };
+            const { roots, text } = impl ? implRoots(modules, impl.mod, impl.node) : { roots: new Set([rel]), text: null };
             const entry = published.get(id) ?? { file: rel, line: lineOf(mod, node), roots: new Set(), readsSlot: false };
             for (const r of roots) entry.roots.add(r);
             if (text && readsGlobalSlot(mod, text)) entry.readsSlot = true;
