@@ -36,7 +36,8 @@
  *   - The stores, the queue, Redis and the trigger claim are doubles in memory.
  *     The run store double moves a status only along the real table of legal
  *     moves and only from the status the run is in; the queue double delivers a
- *     job once, at its time, and drops a second job of an id it has seen. The
+ *     job once, at its time, to the handler core's own job name stands for,
+ *     fails on any other name, and drops a second job of an id it has seen. The
  *     times of a recurring schedule are worked out by the cron parser core
  *     uses, from the pattern and time zone core registered.
  *   - Every required connection counts as configured, every declared sub-agent
@@ -52,8 +53,10 @@
  *   - What the flow runtime does after the start is not read.
  *   - An agent pack without a flow has no compiled declaration and is not read.
  *
- * Run `node scripts/ci/sync-dev-extensions.mjs --pinned` before this suite or
- * its fleet cases fail by design.
+ * Run `node scripts/ci/sync-dev-extensions.mjs --pinned` before this suite: a
+ * pinned pack that is not checked out fails it. Only in the required-only jobs
+ * (`requiredOnlyTree()`, scripts/ci/required-only-root-suite.mjs) a pack pinned
+ * for development alone may be absent; it is then named as not read.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -191,8 +194,9 @@ vi.mock("../../../packages/agents/src/trigger-claim", async (orig) => ({
 vi.mock("../../../packages/agents/src/pm-link-store", () => ({ deletePmLinkByRunId: async () => undefined }));
 
 // --- the queue and Redis ----------------------------------------------------
-vi.mock("@/lib/background-jobs", () => ({
-  BACKGROUND_JOB_NAMES: { AGENT_RUN_TRIGGER_RELEASE: "release", AGENT_BUILDER_EXECUTION: "execute" },
+vi.mock("@/lib/background-jobs", async () => ({
+  // The real names: the worker's registry (src/lib/background-jobs-registry.ts) finds its handler by them.
+  BACKGROUND_JOB_NAMES: (await import("@/lib/background-jobs-names")).BACKGROUND_JOB_NAMES,
   enqueueBackgroundJob: async (name: string, data: Record<string, unknown>, options: { jobId?: string; delay?: number } = {}) => {
     const id = options.jobId ?? `job-${state.seenJobIds.size}`;
     // The queue keeps the id of a finished job and drops a second job of it.
@@ -284,8 +288,10 @@ import { runAgentRunTriggerReleaseJob } from "../../../packages/agents/src/trigg
 import { runAgentBuilderExecutionJob, TriggerGateClosedError } from "../../../packages/agents/src/execution";
 import { resolveAgentRuntimeMountDir } from "../../../packages/agents/src/agent-runtime-mount";
 import { compileOasAgentJson, type CompiledAgentOas } from "../../../packages/agents/src/oas-compiler";
+import { BACKGROUND_JOB_NAMES } from "@/lib/background-jobs-names";
 import { readManifestLifecycle, serializeLifecycleConfig } from "@/lib/lifecycle/lifecycle-policy";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
+import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs";
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 /** The cron parser of the agents package, which core checks a recurring schedule with. */
@@ -390,15 +396,16 @@ function answeredSetup(compiled: CompiledAgentOas): Record<string, unknown> {
   return Object.fromEntries(asked.map((field) => [field, valueOf(schema.properties?.[field]?.type)]));
 }
 
-/** Delivers every job that is due now, in order, as the worker does. */
+/** Delivers every job that is due now, in order, as the worker does: by the job's name, and a name without a handler fails. */
 async function deliverDueJobs(): Promise<void> {
   for (;;) {
     const i = jobs.findIndex((j) => j.dueAt <= Date.now());
     if (i < 0) return;
     const [job] = jobs.splice(i, 1) as [Job];
     try {
-      if (job.name === "release") await runAgentRunTriggerReleaseJob(job.data as never, job.id);
-      else await runAgentBuilderExecutionJob(job.data as never, job.id);
+      if (job.name === BACKGROUND_JOB_NAMES.AGENT_RUN_TRIGGER_RELEASE) await runAgentRunTriggerReleaseJob(job.data as never, job.id);
+      else if (job.name === BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION) await runAgentBuilderExecutionJob(job.data as never, job.id);
+      else throw new Error(`the job ${job.id} is queued as "${job.name}", which starts neither a release nor a run`);
     } catch (err) {
       // A run that is held for its trigger goes back to the queue with a delay.
       if (err instanceof TriggerGateClosedError) jobs.push({ ...job, dueAt: Date.now() + 60_000 });
@@ -444,7 +451,7 @@ async function scheduleFindings(who: string, compiled: CompiledAgentOas, manifes
       versionId: null, packageVersion: null, sourceType: "agent_builder", parentRunId: null, humanPresent: true, createdAt: new Date(),
     });
     // The person sends the last setup answer: the run waits at its schedule step and has not started.
-    jobs.push({ id: "resume-1", name: "execute", data: { runId: RUN, resumedFromSetup: true }, dueAt: Date.now() });
+    jobs.push({ id: "resume-1", name: BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION, data: { runId: RUN, resumedFromSetup: true }, dueAt: Date.now() });
     await deliverDueJobs();
     const waiting = runs.get(RUN)!;
     if (waiting.status !== "pending_trigger") {
@@ -553,41 +560,56 @@ describe("made-up agents: the schedule a person sets starts the runs, whatever t
     const compiled = await compile(MADE_UP, flowOf(hidden), MANIFEST);
     const findings = await scheduleFindings(MADE_UP, compiled, MANIFEST);
     expect(findings).toHaveLength(ANSWERS.length);
-    for (const [i, { label }] of ANSWERS.entries()) expect(findings[i]).toContain(`${MADE_UP}: ${label}: after setup the run is failed`);
+    for (const [i, { label }] of ANSWERS.entries()) {
+      expect(findings[i]).toContain(`${MADE_UP}: ${label}: after setup the run is failed`);
+      // For this reason and no other: the executor's own words on a hidden input nothing can supply.
+      expect(findings[i]).toContain(`${MADE_UP} declares hidden input(s) "secret" with no default`);
+    }
   });
 });
 
 describe("every pinned agent: the schedule a person sets starts its runs", () => {
   // red-first-pin: starts at the person's times, with the inputs of the scheduled run
   it("starts at the person's times, with the inputs of the scheduled run", async () => {
+    // Only a run in the tree pruned to the required extensions may miss a pack pinned for development alone;
+    // everywhere else (the full-tree jobs, a developer's checkout) a missing pinned pack fails, by name.
+    const requiredOnly = requiredOnlyTree();
     const required = new Set<string>(
       (JSON.parse(readFileSync(path.join(REPO_ROOT, REQUIRED_LOCK), "utf8")).packages ?? []).map((p: { packageName: string }) => p.packageName),
     );
+    const pinned = pinnedPacks(REPO_ROOT) as Array<{ name: string; sha: string }>;
     const findings: string[] = [];
-    const notRead: string[] = [];
-    let agents = 0;
-    let held = 0;
-    for (const { name, sha } of pinnedPacks(REPO_ROOT) as Array<{ name: string; sha: string }>) {
+    const missing: string[] = [];
+    const count = { read: 0, notAnAgent: 0, withoutFlow: 0, agents: 0, held: 0 };
+    for (const { name, sha } of pinned) {
       let pack: { dir: string; rel: string };
       try {
         pack = packCheckout(REPO_ROOT, name, sha);
       } catch (err) {
-        // A pack pinned for development only may be absent (the required-only tree); any other refusal stands.
-        if (required.has(name) || !String((err as Error).message).includes("is not checked out at")) throw err;
-        notRead.push(name);
+        if (!String((err as Error).message).includes("is not checked out at")) throw err;
+        missing.push(name);
         continue;
       }
+      count.read += 1;
       const entries = new Map((packFiles(pack.dir, sha, pack.rel) as Array<{ rel: string; mode: string }>).map((e) => [e.rel, e]));
       const manifest = readPinnedJson(pack.dir, sha, entries.get("package.json"), `${pack.rel}/package.json`) as Manifest;
-      if (manifest.cinatra?.kind !== "agent" || !entries.has(FLOW_REL)) continue;
-      const compiled = await compile(name, readPinnedJson(pack.dir, sha, entries.get(FLOW_REL), `${pack.rel}/${FLOW_REL}`), manifest);
-      agents += 1;
-      if (compiled.gatedSteps.length > 0) held += 1;
-      findings.push(...(await scheduleFindings(name, compiled, manifest)));
+      if (manifest.cinatra?.kind !== "agent") count.notAnAgent += 1;
+      else if (!entries.has(FLOW_REL)) count.withoutFlow += 1;
+      else {
+        const compiled = await compile(name, readPinnedJson(pack.dir, sha, entries.get(FLOW_REL), `${pack.rel}/${FLOW_REL}`), manifest);
+        count.agents += 1;
+        if (compiled.gatedSteps.length > 0) count.held += 1;
+        findings.push(...(await scheduleFindings(name, compiled, manifest)));
+      }
     }
-    process.stdout.write(`[schedule-setting] ${agents} pinned agents (${held} with a held step), ${ANSWERS.length} answers each; ${notRead.length} packs not checked out\n`);
-    // Refuse to pass vacuously: with every pinned pack read, there are agents.
-    if (notRead.length === 0) expect(agents).toBeGreaterThan(0);
+    process.stdout.write(
+      `[schedule-setting] ${count.read} of ${pinned.length} pinned packs read: ${count.agents} agents with a flow (${count.held} with a held step), ` +
+        `${count.withoutFlow} agents without one, ${count.notAnAgent} other packs\n` +
+        (requiredOnly ? `[schedule-setting] NOT READ (the tree holds only the required extensions): ${missing.join(", ") || "none"}\n` : ""),
+    );
+    expect(missing.filter((name) => !requiredOnly || required.has(name)), "pinned packs that are not checked out").toEqual([]);
+    if (!requiredOnly) expect(count.read).toBe(pinned.length);
+    expect(count.agents).toBeGreaterThan(0);
     expect(findings).toEqual([]);
   }, 600_000);
 });
