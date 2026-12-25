@@ -61,6 +61,30 @@
      theme gives the stock shadcn scale. */
   [data-theme="retro"] {
     --retro-radius-scale: 1;
+    /* The retro status chip: the solid tone with its foreground ink. The
+       tint tokens (theme.css) read the ground, the ink and the border. The
+       connector badge reads the weight. Outside the retro pack each variable
+       falls back to the stock tint value. */
+    --status-chip-success: var(--success);
+    --status-chip-success-ink: var(--success-foreground);
+    --status-chip-destructive: var(--destructive);
+    --status-chip-destructive-ink: var(--destructive-foreground);
+    --status-chip-weight: var(--font-weight-semibold);
+    /* The connectors filter group has the 7px corner. The connectors page
+       draws the 2xl radius of the default-theme toolbar. */
+    --connector-filter-radius: 7px;
+    /* The connectors filter group is 34px high (the 32px segments of the
+       retro drawing and the border). The default theme draws 32px. */
+    --connector-filter-height: 34px;
+    /* The page-header rule sits 24px below the page head. The
+       PageHeaderRule file draws the 14px gap of the default theme. */
+    --page-header-rule-gap: calc(var(--spacing) * 6);
+    /* The connector card has 20px of padding. The connectors page draws
+       the 16px padding of the Card primitive in the default theme. */
+    --connector-card-padding: calc(var(--spacing) * 5);
+    /* The access picker popover has the 8px corner of every retro popover.
+       The default theme draws the 2xl radius of the popover drawing. */
+    --access-popover-radius: var(--radius-lg);
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
      wide tracking. A class that a call site sets wins against each value. */
@@ -2037,24 +2061,21 @@
 
   /* Toolbar: the retro toolbar is a ground with no border. It is 48px high,
      and its controls sit 7px from its edge. */
-  :where([data-theme="retro"] [data-slot="toolbar"]).min-h-10 {
+  :where([data-theme="retro"] [data-slot="toolbar"]).min-h-12 {
     min-height: calc(var(--spacing) * 12);
   }
-  :where([data-theme="retro"] [data-slot="toolbar"]).rounded-lg {
+  :where([data-theme="retro"] [data-slot="toolbar"]).rounded-2xl {
     border-radius: var(--radius-chip);
   }
-  :where([data-theme="retro"] [data-slot="toolbar"]).border {
-    border-width: 0;
-  }
-  :where([data-theme="retro"] [data-slot="toolbar"]).bg-background {
+  :where([data-theme="retro"] [data-slot="toolbar"]).bg-muted {
     background-color: var(--toolbar);
   }
-  :where([data-theme="retro"] [data-slot="toolbar"]).p-1 {
+  :where([data-theme="retro"] [data-slot="toolbar"]).p-2 {
     padding: 7px;
   }
   /* Child toolbar: each level is lower, and its ground is nearer to the page
      ground. */
-  :where([data-theme="retro"] [data-slot="toolbar-child"]).rounded-lg {
+  :where([data-theme="retro"] [data-slot="toolbar-child"]).rounded-2xl {
     border-radius: var(--radius-chip);
   }
   :where([data-theme="retro"] [data-slot="toolbar-child"]).border {
@@ -2083,10 +2104,10 @@
   :where([data-theme="retro"] [data-slot="toolbar-separator"]).mx-2 {
     margin-inline: 7px;
   }
-  :where([data-theme="retro"] [data-slot="toolbar-separator"]).bg-border {
+  :where([data-theme="retro"] [data-slot="toolbar-separator"]).bg-foreground\/22 {
     background-color: color-mix(in oklab, var(--line-strong) 20%, transparent);
   }
-  :where([data-theme="retro"] [data-slot="toolbar-separator"]).bg-border:is(.dark *, [data-mode="dark"] *) {
+  :where([data-theme="retro"] [data-slot="toolbar-separator"]).bg-foreground\/22:is(.dark *, [data-mode="dark"] *) {
     background-color: var(--line);
   }
   /* Toolbar button: 34px high (30px in a child toolbar) with a 7px corner
@@ -2477,6 +2498,24 @@
 [data-theme="retro"] [data-slot="table-head"][class~="px-2"]:has([role="checkbox"]) {
   padding-right: 0;
 }
+
+/* Page-header description: the retro description is muted. The PageHeader
+   files draw the description of the default theme in the foreground colour. */
+[data-theme="retro"] [data-slot="page-description"] {
+  color: var(--muted-foreground);
+}
+
+/* Picker trigger prefix: the retro prefix is the mono 10px uppercase label
+   with the 0.08em tracking. The access picker draws the prefix of the
+   default theme: a 12px muted label in the face of the value. */
+[data-theme="retro"] [data-slot="access-trigger-prefix"] {
+  font-family: var(--font-mono);
+  font-size: var(--badge-text-xs);
+  text-transform: uppercase;
+  letter-spacing: var(--picker-prefix-tracking);
+}
+
+
 
 /* Badge line border: the neutral chip (`secondary`, on the surface-muted
    ground) gets the hairline of the drawing. The stock badge holds the 1px

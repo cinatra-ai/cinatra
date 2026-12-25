@@ -54,19 +54,12 @@ describe("ConnectorBadge shared component", () => {
     expect(SRC).not.toContain("<PlugZap");
   });
 
-  it("renders the connected state as a SOLID success-variant badge wrapping PlugConnected (cinatra#1014, glyph #2356)", () => {
-    // Still `variant="success"` (the shared ui/badge.tsx primitive is
-    // vendored verbatim into 5 extension repos and stays untouched — see the
-    // #1014 describe block below), but with a `className` override that
-    // replaces the variant's default soft bg-success/10 tint with a SOLID
-    // bg-success + white text-success-foreground chip. #2356 changed the GLYPH
-    // inside the chip only; the #1014 solid treatment is unchanged.
+  it("renders the connected state as a success-variant badge wrapping PlugConnected (glyph cinatra#2356)", () => {
     expect(SRC).toMatch(/variant="success"[\s\S]*?<PlugConnected\b/);
   });
 
-  it("renders the disconnected state as a SOLID destructive-variant badge wrapping Unplug (cinatra#1014)", () => {
-    // Untouched by #2356: `Unplug` IS the disconnected mark, and the new
-    // connected glyph is derived from it.
+  it("renders the disconnected state as a destructive-variant badge wrapping Unplug", () => {
+    // `Unplug` IS the disconnected mark; the connected glyph is derived from it.
     expect(SRC).toMatch(/variant="destructive"[\s\S]*?<Unplug\b/);
   });
 
@@ -81,35 +74,121 @@ describe("ConnectorBadge shared component", () => {
     expect(PKG.dependencies?.["@cinatra-ai/sdk-ui"]).toBe("workspace:*");
   });
 
-  it("labels the badge for assistive tech (connected count / not connected)", () => {
-    expect(SRC).toMatch(/aria-label=\{label \? `Connected \(\$\{label\}\)` : "Connected"\}/);
+  it("centres the glyph of an icon-only badge: no data-icon without a text", () => {
+    // Stock shadcn sets data-icon on a badge glyph only when a text follows
+    // it. The Badge rule `has-data-[icon=inline-start]:pl-1.5` gives 6px left
+    // padding against the 8px right padding of `px-2`, so an icon-only badge
+    // with data-icon draws its glyph 1px left of the centre.
+    const disconnected = SRC.match(/<Badge\s+variant="destructive"[\s\S]*?<\/Badge>/);
+    expect(disconnected).not.toBeNull();
+    expect(disconnected![0]).toMatch(/<Unplug\b/);
+    expect(disconnected![0]).not.toContain("data-icon");
+    // The connected badge is icon-only when it has no label: the glyph gets
+    // the inline-start slot only when the label text follows.
+    expect(SRC).toContain(
+      '<PlugConnected data-icon={label ? "inline-start" : undefined} aria-hidden="true" />',
+    );
+    expect(SRC).not.toContain('<PlugConnected data-icon="inline-start"');
+  });
+
+  it("draws the icon-only badge as the round 24px chip of the spec, with a 14px glyph", () => {
+    // The spec draws the card status badge as a round icon-only chip: 24px
+    // by 24px, no padding, a full radius, and a 14px glyph in the centre.
+    // The stock Badge stays: only the size classes are added. The stock
+    // `[&>svg]:size-3!` rule is overridden with the same important modifier.
+    expect(SRC).toContain('const ICON_ONLY_CHIP = "size-6 p-0 rounded-full [&>svg]:size-3.5!";');
+    // The disconnected badge is always icon-only.
+    const disconnected = SRC.match(/<Badge\s+variant="destructive"[\s\S]*?>/);
+    expect(disconnected).not.toBeNull();
+    expect(disconnected![0]).toContain("className={cn(DISCONNECTED_CHIP, ICON_ONLY_CHIP)}");
+    // The connected badge is icon-only only without a label. The
+    // "Connected (n)" badge with a text keeps the stock size.
+    const connected = SRC.match(/<StatusBadge\s+variant="success"[\s\S]*?>/);
+    expect(connected).not.toBeNull();
+    expect(connected![0]).toContain("className={cn(CONNECTED_CHIP, !label && ICON_ONLY_CHIP)}");
+  });
+
+  it("labels the badge for assistive tech: the spec names, with the count after a comma", () => {
+    // The connectors drawing names the two states "Connected" and
+    // "Not connected". An icon-only badge still says how many connections
+    // it stands for: "Connected, 2 connections".
+    expect(SRC).toMatch(/aria-label=\{label \? `Connected, \$\{label\}` : "Connected"\}/);
+    expect(SRC).not.toContain("Connected (");
     expect(SRC).toContain('aria-label="Not connected"');
   });
 
-  describe("cinatra#1014 — the badge is SOLID via a className override, not a shared-primitive edit", () => {
-    it("overrides the connected badge to a filled bg-success + white text-success-foreground chip", () => {
-      // The success tone is a tone of the application: `StatusBadge` holds it
-      // (cinatra#5902 made ui/badge.tsx the stock shadcn file).
+  describe("the stock tint in the default theme, the solid chip in the retro pack (replaces cinatra#1014)", () => {
+    const RETRO_SRC = readFileSync(
+      join(__dirname, "..", "..", "..", "design", "src", "retro.css"),
+      "utf8",
+    );
+    const THEME_SRC = readFileSync(
+      join(__dirname, "..", "..", "..", "design", "src", "theme.css"),
+      "utf8",
+    );
+    const TOKENS_SRC = readFileSync(
+      join(__dirname, "..", "..", "..", "design", "src", "tokens.css"),
+      "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//g, "");
+    // The PACK rule of the retro stylesheet: the values of the retro root.
+    const RETRO_PACK = (/\[data-theme="retro"\]\s*\{([^}]*)\}/.exec(RETRO_SRC.replace(/\/\*[\s\S]*?\*\//g, "")) ?? [])[1] ?? "";
+
+    it("gives the connected StatusBadge the chip class: the tint token, the chip ink, the chip weight", () => {
       const openTag = SRC.match(/<StatusBadge\s+variant="success"[\s\S]*?>/);
       expect(openTag).not.toBeNull();
-      expect(openTag![0]).toMatch(/className="[^"]*\bbg-success\b[^"]*"/);
-      expect(openTag![0]).toMatch(/className="[^"]*\btext-success-foreground\b[^"]*"/);
-      expect(openTag![0]).toMatch(/className="[^"]*\bdark:bg-success\b[^"]*"/);
+      expect(openTag![0]).toContain("className={cn(CONNECTED_CHIP, !label && ICON_ONLY_CHIP)}");
+      expect(SRC).toContain(
+        '"bg-success-tint! text-success-tint-foreground [font-weight:var(--status-chip-weight,var(--font-weight-medium))]!"',
+      );
     });
 
-    it("overrides the disconnected badge to a filled bg-destructive + white text-destructive-foreground chip", () => {
+    it("gives the disconnected Badge the chip class: the tint token and the chip ink", () => {
       const openTag = SRC.match(/<Badge\s+variant="destructive"[\s\S]*?>/);
       expect(openTag).not.toBeNull();
-      expect(openTag![0]).toMatch(/className="[^"]*\bbg-destructive\b[^"]*"/);
-      expect(openTag![0]).toMatch(/className="[^"]*\btext-destructive-foreground\b[^"]*"/);
-      expect(openTag![0]).toMatch(/className="[^"]*\bdark:bg-destructive\b[^"]*"/);
+      expect(openTag![0]).toContain("className={cn(DISCONNECTED_CHIP, ICON_ONLY_CHIP)}");
+      expect(SRC).toContain(
+        '"bg-destructive-tint! text-destructive-tint-foreground"',
+      );
     });
 
-    it("adds no solid variant to the badge files: the solid look is a class of this call site", () => {
-      // ui/badge.tsx is the stock shadcn file (cinatra#5902). The soft success
-      // tone is a tone of the application and lives in status-badge.tsx. #1014
-      // makes the solid look with a `className` at the connector-badge.tsx
-      // call site, so no badge file has a solid variant.
+    it("draws the stock tint in the default theme: each fallback is the stock value", () => {
+      // The tint token is 10% of the tone in light mode and 20% in dark mode,
+      // the values of `bg-<tone>/10 dark:bg-<tone>/20`. The ink is the tone,
+      // the weight is the stock `font-medium`.
+      const alphas = [...TOKENS_SRC.matchAll(/([^{}]*)\{[^{}]*--status-tint-alpha:\s*([^;]+);[^{}]*\}/g)].map(
+        ([, selectors, alpha]) => [selectors.trim().replace(/\s+/g, " "), alpha.trim()],
+      );
+      expect(alphas).toEqual([
+        [':where(:root), [data-mode="light"]', "10%"],
+        [':where(.dark), [data-mode="dark"]', "20%"],
+      ]);
+      expect(THEME_SRC).toContain(
+        "--color-success-tint: var(--status-chip-success, color-mix(in oklab, var(--success) var(--status-tint-alpha), transparent));",
+      );
+      expect(THEME_SRC).toContain(
+        "--color-destructive-tint: var(--status-chip-destructive, color-mix(in oklab, var(--destructive) var(--status-tint-alpha), transparent));",
+      );
+      expect(THEME_SRC).toContain("--color-success-tint-foreground: var(--status-chip-success-ink, var(--success));");
+      expect(THEME_SRC).toContain("--color-destructive-tint-foreground: var(--status-chip-destructive-ink, var(--destructive));");
+      // No `dark:` utility in the code (the comments name the stock one).
+      expect(SRC.replace(/\/\/.*$/gm, "")).not.toMatch(/\bdark:/);
+      expect(SRC).not.toContain("text-success-foreground");
+      expect(SRC).not.toContain("text-destructive-foreground");
+    });
+
+    it("draws the solid chip of the retro drawing in the retro pack", () => {
+      // The frozen retro drawing: the connected chip is the solid green, the
+      // disconnected chip the solid red, each with the foreground ink.
+      expect(RETRO_PACK).toMatch(/--status-chip-success:\s*var\(--success\);/);
+      expect(RETRO_PACK).toMatch(/--status-chip-success-ink:\s*var\(--success-foreground\);/);
+      expect(RETRO_PACK).toMatch(/--status-chip-destructive:\s*var\(--destructive\);/);
+      expect(RETRO_PACK).toMatch(/--status-chip-destructive-ink:\s*var\(--destructive-foreground\);/);
+      expect(RETRO_PACK).toMatch(/--status-chip-weight:\s*var\(--font-weight-semibold\);/);
+    });
+
+    it("keeps the stock tint strings in the badge files, with no solid variant", () => {
+      // ui/badge.tsx is the stock shadcn file (cinatra#5902). The success
+      // tone is a tone of the application and lives in status-badge.tsx.
       expect(STATUS_BADGE_SRC).toContain(
         "bg-success/10 text-success focus-visible:ring-success/20 dark:bg-success/20 dark:focus-visible:ring-success/40 [a]:hover:bg-success/20",
       );

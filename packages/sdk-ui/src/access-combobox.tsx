@@ -335,8 +335,14 @@ export function resolveAccessLabel(
 // the @theme block): the scale carried no 0.08em lane and this repo's
 // design-system gate refuses the bracket literal (`tracking-[0.08em]` is a
 // no-restricted-syntax ERROR), so the drawing's value is NAMED, never arbitrary.
+//
+// The default theme draws the prefix as a 12px muted label in the face of the
+// value (the picker drawing of the default theme: `.pfx { font-size: 12px;
+// color: var(--muted-foreground) }`). The retro drawing above (mono, 10px,
+// uppercase, 0.08em) is a rule of retro.css on the `access-trigger-prefix`
+// slot, so this class list holds the default-theme values only.
 const TRIGGER_PREFIX_CLASS =
-  "font-mono text-badge-xs uppercase tracking-picker-prefix text-muted-foreground shrink-0";
+  "text-xs text-muted-foreground shrink-0";
 
 export function AccessCombobox(props: AnyAccessComboboxProps) {
   if (props.selectionMode === "multiple") {
@@ -810,14 +816,18 @@ function AccessComboboxSingleSelect({
           <Button
             id={id}
             type="button"
-            variant="outline"
+            variant="ghost"
             role="combobox"
             aria-expanded={open}
             disabled={disabled}
             // No `h-9` override: the shared form-control height is the Button
             // default (`h-8`), matching Input + the multi-select trigger
             // (cinatra#1509 §3.2 — the mechanism behind #1505's misaligned rows).
-            className="w-full justify-between rounded-control border-line font-normal"
+            // The picker trigger of the components drawing has the Input
+            // chrome: filled with the input colour at 50%, the transparent
+            // border and the 2xl radius of the button base, in light and dark
+            // mode, as the multiple-mode trigger below.
+            className="w-full justify-between bg-input/50 font-normal"
           >
             {/* Trigger ≡ row, verbatim (spec c-3.1): EVERY kind carries its
                 `<Type>:` prefix, in the SAME casing as the row — the prefix
@@ -831,7 +841,7 @@ function AccessComboboxSingleSelect({
             <span className="flex items-center min-w-0 gap-1">
               {selected.type && (
                 <>
-                  <span className={TRIGGER_PREFIX_CLASS}>
+                  <span data-slot="access-trigger-prefix" className={TRIGGER_PREFIX_CLASS}>
                     {selected.type}:
                   </span>{" "}
                 </>
@@ -844,7 +854,7 @@ function AccessComboboxSingleSelect({
         <PopoverContent
           align="start"
           collisionPadding={overlayCollisionPadding()}
-          className="w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[min(28rem,calc(100vw-2rem))] p-0"
+          className="w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[min(28rem,calc(100vw-2rem))] rounded-[var(--access-popover-radius,var(--radius-2xl))] p-0"
         >
           <Command shouldFilter={false}>
             <CommandList className="max-h-72">
@@ -1100,7 +1110,7 @@ function AccessComboboxMultiSelect({
   const renderMultiTriggerLabel = () =>
     multiTriggerParts?.type ? (
       <span className="flex items-center gap-1 truncate">
-        <span className={TRIGGER_PREFIX_CLASS}>{multiTriggerParts.type}:</span>{" "}
+        <span data-slot="access-trigger-prefix" className={TRIGGER_PREFIX_CLASS}>{multiTriggerParts.type}:</span>{" "}
         <span className="text-foreground truncate">{multiTriggerParts.name}</span>
       </span>
     ) : (
@@ -1113,11 +1123,16 @@ function AccessComboboxMultiSelect({
     <Button
       id={id ?? "access"}
       type="button"
-      variant="outline"
+      variant="ghost"
       role="combobox"
       aria-expanded={open}
       disabled={disabled}
-      className="w-auto justify-between bg-surface-strong font-normal"
+      // The scope filter of a list toolbar: the picker trigger of the
+      // components drawing, filled with the input colour at 50% and with a
+      // transparent border at rest (the Input chrome). The ghost button
+      // has the transparent border and no ground of its own in either
+      // mode, so bg-input/50 is the ground in light and dark mode.
+      className="w-auto justify-between bg-input/50 font-normal"
     >
       {renderMultiTriggerLabel()}
       <ChevronDown className="size-4 opacity-50 shrink-0" />
@@ -1158,7 +1173,7 @@ function AccessComboboxMultiSelect({
       <PopoverContent
         align="start"
         collisionPadding={overlayCollisionPadding()}
-        className="w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[min(28rem,calc(100vw-2rem))] p-0 bg-surface-strong"
+        className="w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[min(28rem,calc(100vw-2rem))] rounded-[var(--access-popover-radius,var(--radius-2xl))] p-0 bg-surface-strong"
       >
         <Command shouldFilter={false} className="bg-surface-strong">
           <div className="p-2 border-b border-line">
@@ -1169,7 +1184,7 @@ function AccessComboboxMultiSelect({
                 placeholder="Search…"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="bg-surface-strong h-8 pr-7"
+                className="h-8 pr-7"
               />
               {search ? (
                 <Button

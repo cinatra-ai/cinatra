@@ -9,22 +9,20 @@ import { cn } from "./lib/utils";
 //
 // design/specs/app-connectors.html §II ("Connector setup page"): the setup
 // page's Connection status card, the multi-connection Connections-status
-// roll-up, and each Connections-tab row all speak ONE badge language — the
-// SAME solid green / red status language as the §I connector cards + filter.
+// roll-up, and each Connections-tab row all speak ONE badge language: the
+// SAME green / red status tint as the §I connector cards + filter.
 //
 // This is the sdk-ui-local, dependency-light counterpart of the host-package
 // `@cinatra-ai/connectors` `ConnectorBadge` (the /connectors card + top-of-page
 // badge). sdk-ui sits BELOW `@cinatra-ai/connectors` in the dependency graph,
 // so it cannot import that component; instead the two are kept in visual
 // lockstep by using the IDENTICAL design tokens:
-//   connected    → SOLID green chip, white JOINED plug (`bg-success` +
-//                  `text-success-foreground`, the first-party `PlugConnected`
-//                  glyph from `./icons` — cinatra#2356: the two halves of
-//                  `Unplug` with the gap closed, so the connected and
-//                  disconnected marks read as one pair) — matches
-//                  ConnectorBadge.
-//   disconnected → SOLID red chip, white unplug (`bg-destructive` +
-//                  `text-destructive-foreground`, Unplug) — matches ConnectorBadge.
+//   connected    → green tint, the JOINED plug (`PlugConnected` from
+//                  `./icons`, cinatra#2356). `bg-success-tint` is the
+//                  stock `success` badge ground (10% light, 20% dark).
+//                  Matches ConnectorBadge.
+//   disconnected → red tint, Unplug. `bg-destructive-tint` is the stock
+//                  `destructive` badge ground. Matches ConnectorBadge.
 //   checking     → TRANSIENT indigo-tint chip with a spinning loader
 //                  (`border-primary/30 bg-primary/10 text-primary`), the state
 //                  the setup card's Check action swaps in until the probe
@@ -43,9 +41,9 @@ const badgeVariants = cva(
     variants: {
       status: {
         connected:
-          "border-transparent bg-success text-success-foreground",
+          "border-transparent bg-success-tint text-success-tint-foreground",
         disconnected:
-          "border-transparent bg-destructive text-destructive-foreground",
+          "border-transparent bg-destructive-tint text-destructive-tint-foreground",
         checking: "border-primary/30 bg-primary/10 text-primary",
       },
     },

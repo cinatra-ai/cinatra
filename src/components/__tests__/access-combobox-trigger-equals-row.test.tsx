@@ -13,6 +13,8 @@
 //   pnpm exec vitest run src/components/__tests__/access-combobox-trigger-equals-row.test.tsx
 
 import "./access-picker-jsdom-shims";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, it, expect } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import {
@@ -331,13 +333,32 @@ describe("AccessCombobox — the helper line is gone from the picker itself", ()
 // Both selection modes share the closed trigger, so both are pinned here.
 // ---------------------------------------------------------------------------
 
-const PREFIX_TREATMENT = [
-  "font-mono",
-  "text-badge-xs",
-  "uppercase",
-  "tracking-picker-prefix",
-  "text-muted-foreground",
-];
+// The default theme draws the prefix of the closed trigger as a 12px muted
+// label in the face of the value (the picker drawing of the default theme:
+// ".pfx { font-size: 12px; color: var(--muted-foreground); }"). The retro
+// pack keeps the mono 10px uppercase prefix with the 0.08em tracking:
+// retro.css holds that rule on the `access-trigger-prefix` slot.
+const PREFIX_TREATMENT = ["text-xs", "text-muted-foreground"];
+const RETRO_ONLY = ["font-mono", "text-badge-xs", "uppercase", "tracking-picker-prefix"];
+
+describe("AccessCombobox: the prefix of the default theme and the retro pack", () => {
+  it("draws no retro class on the prefix, and names its slot", () => {
+    render(<AccessCombobox value="workspace" onValueChange={() => {}} availableScopes={SCOPES} isAdmin />);
+    const { prefix } = closedTriggerParts();
+    expect(prefix.getAttribute("data-slot")).toBe("access-trigger-prefix");
+    for (const cls of RETRO_ONLY) expect(Array.from(prefix.classList)).not.toContain(cls);
+  });
+
+  it("keeps the retro prefix in retro.css", () => {
+    const retro = readFileSync(resolve(process.cwd(), "packages/design/src/retro.css"), "utf8");
+    const rule = retro.match(/\[data-theme="retro"\] \[data-slot="access-trigger-prefix"\] \{([^}]*)\}/);
+    expect(rule).not.toBeNull();
+    expect(rule![1]).toContain("font-family: var(--font-mono);");
+    expect(rule![1]).toContain("font-size: var(--badge-text-xs);");
+    expect(rule![1]).toContain("text-transform: uppercase;");
+    expect(rule![1]).toContain("letter-spacing: var(--picker-prefix-tracking);");
+  });
+});
 
 const MULTI_SCOPES: AvailableScopes = {
   orgs: [{ id: "org-acme", name: "Acme Corp", teams: [{ id: "t1", name: "Revenue" }] }],

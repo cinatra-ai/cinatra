@@ -763,3 +763,26 @@
   --table-band: flat;
   --kicker-display: block;
 }
+
+/* =====================================================================
+   STATUS TINT: the mode axis of the stock badge tint.
+
+     --status-tint-alpha   10% in light mode, 20% in dark mode
+
+   The stock shadcn badge draws a status tone as `bg-<tone>/10` with
+   `dark:bg-<tone>/20`. `bg-success-tint` and `bg-destructive-tint`
+   (theme.css) mix the tone with this alpha, so a status chip gets the
+   same ground without a `dark:` utility. The selectors are the selectors
+   of the `dark:` variant (src/app/globals.css). `:where()` keeps the
+   palette scopes `:root` and `.dark` out of these blocks: the value is
+   the same in every pack, and it is not a colour.
+   ===================================================================== */
+:where(:root),
+[data-mode="light"] {
+  --status-tint-alpha: 10%;
+}
+
+:where(.dark),
+[data-mode="dark"] {
+  --status-tint-alpha: 20%;
+}

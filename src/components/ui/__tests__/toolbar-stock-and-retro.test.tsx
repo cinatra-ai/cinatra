@@ -82,6 +82,28 @@ describe("the stock form of the toolbar", () => {
     expect(getByRole("toolbar", { name: "Mine" }).getAttribute("data-level")).toBe("3");
   });
 
+  it("the bar is the toolbar ground of the components drawing: the muted ground, no border, 48px, 8px inside", () => {
+    // The components drawing: "ground var(--toolbar)", "no border", 48px
+    // high. In the neutral pack --toolbar is --surface-muted, the ground of
+    // the stock bg-muted. p-2 and the 32px controls give 48px.
+    const { getByRole } = bar();
+    const t = tokens(getByRole("toolbar", { name: "Library" }));
+    expect(t).toEqual(expect.arrayContaining(["bg-muted", "min-h-12", "p-2"]));
+    expect(t).not.toContain("border");
+    expect(t).not.toContain("bg-background");
+  });
+
+  it("the bar and each child bar have the 2xl radius of the components drawing", () => {
+    // The components drawing gives the toolbar "2xl radius" (18px in the
+    // default pack). rounded-2xl is the stock class of that radius.
+    const { getByRole } = bar();
+    for (const name of ["Library", "Drafts", "Mine"]) {
+      const el = getByRole("toolbar", { name });
+      expect(tokens(el), name).toContain("rounded-2xl");
+      expect(tokens(el), name).not.toContain("rounded-lg");
+    }
+  });
+
   it("a child bar sits below its parent, one step in for each level", () => {
     const { getByRole } = bar();
     expect(tokens(getByRole("toolbar", { name: "Drafts" }))).toEqual(expect.arrayContaining(["mt-1.5", "ml-5"]));
@@ -118,12 +140,14 @@ describe("the stock form of the toolbar", () => {
     expect(link.hasAttribute("aria-pressed")).toBe(false);
   });
 
-  it("the separator is the stock separator, upright and centred", () => {
+  it("the separator is the stock separator, upright and centred, in the foreground at 22%", () => {
+    // The components drawing draws the toolbar separator in the foreground
+    // colour at 22% ("oklch(0.145 0 0 / .22)"), not in the border colour.
     const { container } = bar();
     const el = container.querySelector('[data-slot="toolbar-separator"]') as HTMLElement;
     expect(el.getAttribute("data-orientation")).toBe("vertical");
-    const base = stock(<Separator orientation="vertical" />).filter((t) => t !== "data-vertical:self-stretch");
-    expect(tokens(el)).toEqual([...base, "mx-2", "data-vertical:h-6", "data-vertical:self-center"].sort());
+    const base = stock(<Separator orientation="vertical" />).filter((t) => t !== "data-vertical:self-stretch" && t !== "bg-border");
+    expect(tokens(el)).toEqual([...base, "bg-foreground/22", "mx-2", "data-vertical:h-6", "data-vertical:self-center"].sort());
   });
 
   it("the search field is the stock input group with a search icon and a named search box", () => {
@@ -133,6 +157,13 @@ describe("the stock form of the toolbar", () => {
     const group = box.closest('[data-slot="input-group"]') as HTMLElement;
     expect(group).not.toBeNull();
     expect(group.querySelector('[data-slot="input-group-addon"] svg.lucide-search')).not.toBeNull();
+    // The components drawing: a 15px magnifier 10px inside the field, the
+    // text 8px after it.
+    const icon = group.querySelector('[data-slot="input-group-addon"] svg.lucide-search') as SVGElement;
+    expect(tokens(icon)).toContain("size-3.75");
+    expect(tokens(group.querySelector('[data-slot="input-group-addon"]') as HTMLElement)).toContain("pl-2.5");
+    expect(tokens(group)).toContain("has-[>[data-align=inline-start]]:[&>input]:pl-2");
+    expect(tokens(group)).not.toContain("has-[>[data-align=inline-start]]:[&>input]:pl-1.5");
     const wrapper = group.parentElement as HTMLElement;
     expect(wrapper.getAttribute("data-slot")).toBe("toolbar-search");
     expect(tokens(wrapper)).toEqual(["contents"]);
@@ -157,11 +188,10 @@ describe("the retro form of the toolbar", () => {
   const mix = (token: string, percent: number) => `color-mix(in oklab, var(--${token}) ${percent}%, transparent)`;
 
   it("the bar is the toolbar ground with no border, 48px high, 7px inside", () => {
-    expect(retroRemap("toolbar", "bg-background")).toBe("background-color: var(--toolbar);");
-    expect(retroRemap("toolbar", "border")).toBe("border-width: 0;");
-    expect(retroRemap("toolbar", "rounded-lg")).toBe("border-radius: var(--radius-chip);");
-    expect(retroRemap("toolbar", "min-h-10")).toBe("min-height: calc(var(--spacing) * 12);");
-    expect(retroRemap("toolbar", "p-1")).toBe("padding: 7px;");
+    expect(retroRemap("toolbar", "bg-muted")).toBe("background-color: var(--toolbar);");
+    expect(retroRemap("toolbar", "rounded-2xl")).toBe("border-radius: var(--radius-chip);");
+    expect(retroRemap("toolbar", "min-h-12")).toBe("min-height: calc(var(--spacing) * 12);");
+    expect(retroRemap("toolbar", "p-2")).toBe("padding: 7px;");
   });
 
   it("each child level has its own ground, height and inner space", () => {
@@ -173,6 +203,7 @@ describe("the retro form of the toolbar", () => {
     expect(retroRemapOn(level(3), "min-h-9")).toBe("min-height: calc(var(--spacing) * 10);");
     expect(retroRemapOn(level(3), "p-1")).toBe("padding: 5px;");
     expect(retroRemap("toolbar-child", "border")).toBe("border-width: 0;");
+    expect(retroRemap("toolbar-child", "rounded-2xl")).toBe("border-radius: var(--radius-chip);");
   });
 
   it("a control is 34px high (30px in a child bar), 7px round, 12.5px on the line height of the face", () => {
@@ -191,8 +222,8 @@ describe("the retro form of the toolbar", () => {
   });
 
   it("the separator is the strong line at a fifth, and the line in dark mode", () => {
-    expect(retroRemap("toolbar-separator", "bg-border")).toBe(`background-color: ${mix("line-strong", 20)};`);
-    expect(retroRemap("toolbar-separator", "bg-border", RETRO_DARK)).toBe("background-color: var(--line);");
+    expect(retroRemap("toolbar-separator", "bg-foreground/22")).toBe(`background-color: ${mix("line-strong", 20)};`);
+    expect(retroRemap("toolbar-separator", "bg-foreground/22", RETRO_DARK)).toBe("background-color: var(--line);");
     expect(retroRemap("toolbar-separator", "mx-2")).toBe("margin-inline: 7px;");
   });
 

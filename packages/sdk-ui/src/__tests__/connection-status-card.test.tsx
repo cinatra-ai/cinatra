@@ -45,13 +45,13 @@ describe("connection-status primitives — module load", () => {
   });
 });
 
-describe("ConnectionStatusBadge — solid green/red language + Checking transient (§II)", () => {
+describe("ConnectionStatusBadge — green/red stock tint + Checking transient (§II)", () => {
   it("has the three connection statuses", () => {
     expect(badgeSrc).toMatch(
       /"connected"\s*\|\s*"disconnected"\s*\|\s*"checking"/,
     );
   });
-  it("connected is a SOLID green chip with the JOINED plug — byte-parity with ConnectorBadge (cinatra#2356)", () => {
+  it("connected is a green tint chip with the JOINED plug — byte-parity with ConnectorBadge (cinatra#2356)", () => {
     // RE-SPECIFIED by cinatra#2356 (epic #2353; design/specs/app-connectors.html
     // 0.7.0, pinned at design@3d33cc800): the connected glyph is the
     // first-party `PlugConnected` mark (the two halves of `Unplug` with the gap
@@ -59,15 +59,41 @@ describe("ConnectionStatusBadge — solid green/red language + Checking transien
     // point of the swap: this badge and the @cinatra-ai/connectors
     // `ConnectorBadge` must draw the SAME glyph, which is only structurally
     // guaranteed because both import the ONE definition from ./icons.
-    expect(badgeSrc).toContain("bg-success text-success-foreground");
+    // The tint copies the stock success badge tone (replaces cinatra#1014).
+    // The retro pack sets --status-chip-* (retro.css): there the chip is the
+    // solid green with the foreground ink, as the retro drawing has it.
+    expect(badgeSrc).toContain("bg-success-tint text-success-tint-foreground");
+    expect(badgeSrc).not.toContain("text-success-foreground");
     expect(badgeSrc).toMatch(/import \{ PlugConnected \} from "\.\/icons"/);
     expect(badgeSrc).toContain("<PlugConnected ");
     expect(badgeSrc).not.toContain("PlugZap");
   });
-  it("disconnected is a SOLID red chip with an unplug — byte-parity with ConnectorBadge", () => {
+  it("disconnected is a red tint chip with an unplug — byte-parity with ConnectorBadge", () => {
     // Untouched by #2356 — `Unplug` is the mark the connected glyph derives from.
-    expect(badgeSrc).toContain("bg-destructive text-destructive-foreground");
+    // The tint copies the stock destructive badge variant.
+    expect(badgeSrc).toContain("bg-destructive-tint text-destructive-tint-foreground");
+    expect(badgeSrc).not.toContain("text-destructive-foreground");
     expect(badgeSrc).toContain("Unplug");
+  });
+  it("the chips are the stock tint in the default theme and solid in the retro pack", () => {
+    // The default theme: the tint token falls back to 10% / 20% of the tone,
+    // the ink to the tone. The retro pack: the solid tone, the foreground ink.
+    const design = join(SRC_DIR, "..", "..", "design", "src");
+    const theme = readFileSync(join(design, "theme.css"), "utf8");
+    const retro = readFileSync(join(design, "retro.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const pack = (/\[data-theme="retro"\]\s*\{([^}]*)\}/.exec(retro) ?? [])[1] ?? "";
+    expect(theme).toContain(
+      "--color-success-tint: var(--status-chip-success, color-mix(in oklab, var(--success) var(--status-tint-alpha), transparent));",
+    );
+    expect(theme).toContain(
+      "--color-destructive-tint: var(--status-chip-destructive, color-mix(in oklab, var(--destructive) var(--status-tint-alpha), transparent));",
+    );
+    expect(theme).toContain("--color-success-tint-foreground: var(--status-chip-success-ink, var(--success));");
+    expect(theme).toContain("--color-destructive-tint-foreground: var(--status-chip-destructive-ink, var(--destructive));");
+    expect(pack).toMatch(/--status-chip-success:\s*var\(--success\);/);
+    expect(pack).toMatch(/--status-chip-success-ink:\s*var\(--success-foreground\);/);
+    expect(pack).toMatch(/--status-chip-destructive:\s*var\(--destructive\);/);
+    expect(pack).toMatch(/--status-chip-destructive-ink:\s*var\(--destructive-foreground\);/);
   });
   it("checking is the transient indigo-tint chip with a SPINNING loader", () => {
     expect(badgeSrc).toContain("bg-primary/10 text-primary");

@@ -57,10 +57,12 @@ type ModalUpdatePlanFlowProps = {
 };
 
 /** §II plan-member tag colours: Update --blue / Install --green /
- *  Side-by-side --olive (the app's warning mustard) / Rebound --muted. */
+ *  Side-by-side --olive (the app's warning mustard) / Rebound --muted.
+ *  Install uses the stock success badge tint; the retro pack draws it
+ *  solid (--status-chip-*, retro.css). */
 const MEMBER_TAG_CLASS: Record<UpdatePlanMemberAction, string> = {
   update: "bg-info text-info-foreground",
-  install: "bg-success text-success-foreground",
+  install: "bg-success-tint text-success-tint-foreground",
   "side-by-side": "bg-warning text-warning-foreground",
   rebound: "bg-muted-foreground text-background",
 };
@@ -165,7 +167,7 @@ export function ModalUpdatePlanFlow({
           <span className="text-foreground">Failed</span> · category-mapped, compensated
         </div>
         <div className="flex flex-col gap-2.25 rounded-[8px] border border-line bg-surface-strong px-4 py-3.5">
-          <span className="self-start rounded-full bg-destructive px-2 py-0.75 font-mono text-badge-2xs font-bold uppercase text-destructive-foreground">
+          <span className="self-start rounded-full bg-destructive-tint px-2 py-0.75 font-mono text-badge-2xs font-bold uppercase text-destructive-tint-foreground">
             Failed
           </span>
           <p className="text-xs leading-relaxed text-foreground">{failureCopy}</p>

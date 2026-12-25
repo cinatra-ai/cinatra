@@ -31,6 +31,7 @@ import { iconForSlug } from "@/components/connector-brand-icons";
 import { CinatraLogo } from "@/app/cinatra-logo";
 import { ScopeFilterCombobox } from "@/components/scope-filter-combobox";
 import type { AvailableScopes } from "@/components/access-combobox";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { cn } from "@/lib/utils";
 
 // ---------------------------------------------------------------------------
@@ -205,13 +206,22 @@ export function ConnectorsClient({
           connection-state ToggleGroup LEADS · search · scope-filter Select ·
           + Connector (hairline dividers before AND after it) · flex-1 spacer ·
           sort dropdown anchored far right. The Toolbar replaces the section
-          rule under PageHeader (PageHeader divider stays default because the
-          connectors page does not need a banner). */}
+          rule under PageHeader, so the page head passes divider={false}
+          (components drawing: "A toolbar replaces the header rule"). */}
       <Toolbar aria-label="Connectors filters">
         <ToolbarGroup>
           {/* Design-system Toggle / Toggle-group spec (#604, refined #1014):
-              one outer hairline border with hairline dividers between
-              segments, no gaps, 7px radius. Each segment carries its OWN
+              one outer hairline border, no hairline between the segments
+              (the connectors drawing gives each segment "border: 0"), no
+              gaps. Each segment has 10px of side padding, a 6px gap and a
+              13px glyph. The padding classes carry the variant of the
+              ToggleGroupItem padding (group-data-[spacing=0]/toggle-group:),
+              so cn() replaces that class; a class with a shorter variant
+              would lose in the browser. The group is 32px high with its
+              border, the toolbar control height of the components drawing;
+              the segments fill it. The retro pack sets 34px. The radius is the 2xl radius of the default
+              theme toolbar; the retro pack rule (retro.css) sets
+              --connector-filter-radius to its 7px. Each segment carries its OWN
               semantic status colour at all times — never grey (§VII): the
               idle state is a muted tint of that colour and the selected
               state is the SOLID colour with a white icon + label (replacing
@@ -223,7 +233,7 @@ export function ConnectorsClient({
             value={filterType}
             onValueChange={(v) => v && setFilterType(v as FilterType)}
             aria-label="Filter by connection state"
-            className="overflow-hidden rounded-[7px] border border-line [&>*:not(:first-child)]:border-l [&>*:not(:first-child)]:border-line"
+            className="h-[var(--connector-filter-height,calc(var(--spacing)*8))] overflow-hidden rounded-[var(--connector-filter-radius,var(--radius-2xl))] border border-line"
           >
             {/* Each STATUS item leads with the SAME plug glyph the cards use
                 (#605): connected → PlugConnected (cinatra#2356 — the joined
@@ -246,36 +256,42 @@ export function ConnectorsClient({
             <ToggleGroupItem
               value="all"
               data-conformance-id="connector-connection-filter"
-              className="rounded-none bg-foreground/10 text-foreground hover:bg-foreground/15 data-[state=on]:bg-foreground data-[state=on]:text-surface-strong data-[state=on]:hover:bg-foreground"
+              className="rounded-none h-full gap-1.5 focus-visible:ring-inset group-data-[spacing=0]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-2.5 bg-foreground/10 text-foreground hover:bg-foreground/15 data-[state=on]:bg-foreground data-[state=on]:text-surface-strong data-[state=on]:hover:bg-foreground"
             >
-              <LayoutGrid data-icon="inline-start" aria-hidden="true" />
+              <LayoutGrid className="size-[13px]" data-icon="inline-start" aria-hidden="true" />
               All
             </ToggleGroupItem>
             <ToggleGroupItem
               value="connected"
-              className="rounded-none bg-success/10 text-success hover:bg-success/15 data-[state=on]:bg-success data-[state=on]:text-success-foreground data-[state=on]:hover:bg-success"
+              className="rounded-none h-full gap-1.5 focus-visible:ring-inset group-data-[spacing=0]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-2.5 bg-success/15 text-success hover:bg-success/20 data-[state=on]:bg-success data-[state=on]:text-success-foreground data-[state=on]:hover:bg-success"
             >
-              <PlugConnected data-icon="inline-start" aria-hidden="true" />
+              <PlugConnected className="size-[13px]" data-icon="inline-start" aria-hidden="true" />
               Connected
             </ToggleGroupItem>
             <ToggleGroupItem
               value="available"
-              className="rounded-none bg-destructive/10 text-destructive hover:bg-destructive/15 data-[state=on]:bg-destructive data-[state=on]:text-destructive-foreground data-[state=on]:hover:bg-destructive"
+              className="rounded-none h-full gap-1.5 focus-visible:ring-inset group-data-[spacing=0]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-2.5 bg-destructive/12 text-destructive hover:bg-destructive/20 data-[state=on]:bg-destructive data-[state=on]:text-destructive-foreground data-[state=on]:hover:bg-destructive"
             >
-              <Unplug data-icon="inline-start" aria-hidden="true" />
+              <Unplug className="size-[13px]" data-icon="inline-start" aria-hidden="true" />
               Disconnected
             </ToggleGroupItem>
           </SegmentedToggleGroup>
         </ToolbarGroup>
         <ToolbarSeparator />
-        <ToolbarGroup>
+        <ToolbarGroup className="min-w-48 shrink basis-[300px]">
           {/* Search field (§VII): renamed placeholder + a small ✕ that clears
               the query, shown only while the field holds text. It is the
-              toolbar's own search pill (app-components.html §Toolbar:
-              "embedded controls: borderless"; the search field keeps its white
-              surface), not a standalone bordered Input. `type="text"` keeps
-              the browser's own search clear glyph off, so only this ✕ shows. */}
-          <div className="relative w-[180px] lg:w-[260px]">
+              toolbar's own filled search field (the components drawing:
+              "embedded controls: borderless"), not a standalone bordered
+              Input. `type="text"` keeps the browser's own search clear glyph
+              off, so only this ✕ shows. The toolbar does not wrap, so the
+              search group is the one group that shrinks: it starts at the
+              300px of the connectors drawing and gives way first, and every
+              other control stays in view in a narrow window. It stops at
+              192px (min-w-48), where the magnifier and the whole placeholder
+              still show (also at the 16px text below md); a narrower
+              toolbar scrolls. */}
+          <div className="relative w-full min-w-0">
             <ToolbarSearchInput
               type="text"
               placeholder="Search connectors"
@@ -323,16 +339,21 @@ export function ConnectorsClient({
           <>
             <ToolbarSeparator />
             <ToolbarGroup>
-              <Button asChild variant="ghost" size="sm">
+              {/* The 32px default size and a 13px + glyph, with 12px of
+                  side padding: the toolbar action of the components
+                  drawing. */}
+              <Button asChild variant="ghost">
                 <Link href="/configuration/marketplace?tab=connector">
-                  <Plus data-icon="inline-start" aria-hidden="true" />
+                  <Plus className="size-[13px]" aria-hidden="true" />
                   Connector
                 </Link>
               </Button>
             </ToolbarGroup>
           </>
         ) : null}
-        <ToolbarSeparator />
+        {/* One divider before the sort control. A second divider in front of
+            the spacer would stand next to it when the spacer is narrow and
+            read as a double line. */}
         <div aria-hidden className="flex-1" />
         <ToolbarSeparator />
         {/* Sort control anchors the FAR right of the toolbar (§VII). */}
@@ -341,7 +362,6 @@ export function ConnectorsClient({
             <DropdownMenuTrigger asChild>
               <Button
                 variant="ghost"
-                size="sm"
                 className="text-muted-foreground"
                 aria-label="Sort connectors"
               >
@@ -373,35 +393,40 @@ export function ConnectorsClient({
         // the reader may see) and offers the remedy for each. This panel
         // carries the SINGLE install CTA; the bottom button is suppressed
         // beneath it (see `showInstallCta`).
-        <section
+        // The stock Empty of the components drawing: centred, the 1px dashed
+        // border (`border` on the stock border-dashed), 48px of padding, the
+        // 3xl radius, an 18px title at 500 and a 14px muted description.
+        <Empty
           data-conformance-id="connector-empty-panel"
           data-state="empty"
           data-testid="connectors-empty-panel"
-          className="soft-panel rounded-card mt-4 flex flex-col items-center justify-center gap-4 py-16 text-center"
+          className="mt-4 border"
         >
-          <h2 className="text-lg font-semibold">No connectors to show</h2>
-          {canReachMarketplace ? (
-            <p className="text-muted-foreground text-sm max-w-md">
-              Nothing is visible in this view. It may be that nothing is
-              installed here yet, that what is installed sits outside the scope
-              you have selected, or that it sits outside what you are allowed
-              to see. Try a wider scope, ask for access to what you cannot see,
-              or install a connector from the marketplace.
-            </p>
-          ) : (
-            // Same panel, no button: the gating that hides both install
-            // buttons hides this one too, and the final clause swaps the
-            // install remedy for the one this reader can actually act on. An
-            // empty panel whose only action leads nowhere would be worse than
-            // none.
-            <p className="text-muted-foreground text-sm max-w-md">
-              Nothing is visible in this view. It may be that nothing is
-              installed here yet, that what is installed sits outside the scope
-              you have selected, or that it sits outside what you are allowed
-              to see. Try a wider scope, or ask an administrator for access —
-              or for an install.
-            </p>
-          )}
+          <EmptyHeader>
+            <EmptyTitle role="heading" aria-level={2}>No connectors to show</EmptyTitle>
+            {canReachMarketplace ? (
+              <EmptyDescription>
+                Nothing is visible in this view. It may be that nothing is
+                installed here yet, that what is installed sits outside the scope
+                you have selected, or that it sits outside what you are allowed
+                to see. Try a wider scope, ask for access to what you cannot see,
+                or install a connector from the marketplace.
+              </EmptyDescription>
+            ) : (
+              // Same panel, no button: the gating that hides both install
+              // buttons hides this one too, and the final clause swaps the
+              // install remedy for the one this reader can actually act on. An
+              // empty panel whose only action leads nowhere would be worse than
+              // none.
+              <EmptyDescription>
+                Nothing is visible in this view. It may be that nothing is
+                installed here yet, that what is installed sits outside the scope
+                you have selected, or that it sits outside what you are allowed
+                to see. Try a wider scope, or ask an administrator for access —
+                or for an install.
+              </EmptyDescription>
+            )}
+          </EmptyHeader>
           {canReachMarketplace ? (
             <Button
               asChild
@@ -414,53 +439,35 @@ export function ConnectorsClient({
               </Link>
             </Button>
           ) : null}
-        </section>
+        </Empty>
       ) : showConnectedEmptyState ? (
         // Connected + 0. The #1092 panel stands, held to the same scope-neutral
         // discipline (cinatra#2357): its title and body no longer claim the
         // reader has connected nothing — what is connected may simply sit
         // outside this scope. Its action is unchanged and is NOT the install
         // CTA, so the bottom button keeps rendering beneath it.
-        <section
+        <Empty
           data-testid="connectors-connected-empty-panel"
-          className="soft-panel rounded-card mt-4 flex flex-col items-center justify-center gap-4 py-16 text-center"
+          className="mt-4 border"
         >
-          <h2 className="text-lg font-semibold">No connected services in this view</h2>
-          <p className="text-muted-foreground text-sm max-w-md">
-            Nothing here is connected. Either nothing is installed in this scope
-            yet, or what is connected sits outside it. Connect a service to
-            start using it across your agents and skills.
-          </p>
+          <EmptyHeader>
+            <EmptyTitle role="heading" aria-level={2}>No connected services in this view</EmptyTitle>
+            <EmptyDescription>
+              Nothing here is connected. Either nothing is installed in this scope
+              yet, or what is connected sits outside it. Connect a service to
+              start using it across your agents and skills.
+            </EmptyDescription>
+          </EmptyHeader>
           <Button type="button" onClick={() => setFilterType("available")}>
             <Plus data-icon="inline-start" aria-hidden="true" />
             Connect a service
           </Button>
-        </section>
+        </Empty>
       ) : (
-      // FADE CONTAINMENT (cinatra#2357 scope 3). `.faded-bottom` is an
-      // `after:absolute` overlay, so it resolves against the nearest POSITIONED
-      // ancestor — this <ul> had none, so the band escaped the list entirely
-      // and landed against the initial containing block. `relative` makes the
-      // list itself the containing block, which is also what keeps the fade off
-      // the CTA: the button is a SIBLING below this element, never a
-      // descendant, and nothing positioned wraps the two together.
-      //
-      // The `pb-16` rework is the other half of containing it, and it is
-      // EXACTLY as conditional as the band itself. The overlay is `after:h-32`
-      // anchored to this element's bottom, so wherever it renders the trailing
-      // gutter must be at least that tall or the band washes the final card row
-      // (with the old 64px gutter it would have tinted ~26px of that row the
-      // moment `relative` made it land here — a regression the page has never
-      // actually shown). But the utility is `md:after:block`: below `md` there
-      // is no band, and a 128px gutter there would be pure dead space above the
-      // CTA. And with no cards there is nothing to fade at all, so an empty
-      // list must not reserve the gutter either. Hence: the fade, its
-      // positioning and its gutter ride together, only when there are cards,
-      // and the 128px only from `md` up. The CTA then takes the spec's 24px of
-      // clearance below the list box.
-      // `packages/connectors/src/__tests__/connectors-client-design.test.ts`
-      // reads the utility out of globals.css and fails if the gutter and the
-      // band's height ever diverge.
+      // The spec draws the grid with no bottom padding: the closing CTA
+      // sits 24px (its own `mt-6`) below the last card row. The grid has no
+      // bounded height and does not scroll, so it carries no fade band and
+      // no bottom gutter.
       <ul
         // Conformance stable-id contract (cinatra#2355, testid-contract.json):
         // the LIST CONTAINER itself is identified, not just its cards. The
@@ -472,7 +479,6 @@ export function ConnectorsClient({
         data-conformance-id="connector-grid"
         className={cn(
           "no-scrollbar grid gap-4 overflow-auto pt-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5",
-          filteredConnectors.length > 0 && "faded-bottom relative pb-4 md:pb-32",
         )}
       >
         {filteredConnectors.map((connector) => {
@@ -487,7 +493,7 @@ export function ConnectorsClient({
               data-testid="connector-card"
               data-connector-slug={connector.slug}
               data-connected={connector.connected ? "" : undefined}
-              className="group flex flex-col gap-4 rounded-card border border-line bg-surface p-5 shadow-sm transition hover:border-foreground/30 hover:bg-surface-muted cursor-pointer"
+              className="group flex flex-col gap-4 rounded-card border border-line bg-surface p-[var(--connector-card-padding,calc(var(--spacing)*4))] shadow-sm transition hover:border-foreground/30 hover:bg-surface-muted cursor-pointer"
               onClick={() => router.push(connector.href)}
             >
               <div className="flex items-start justify-between gap-3">
@@ -549,11 +555,10 @@ export function ConnectorsClient({
           installed, and installing more is the way out of the page rather than
           its main act.
 
-          It is a SIBLING of the list, outside the positioned block the fade
-          lives in, so the two can never overlap — and it carries the spec's
-          24px of clearance (`mt-6`) above it. */}
+          It is a SIBLING of the list and carries the spec's 24px of
+          clearance (`mt-6`) above it and 4px (`mb-1`) below it. */}
       {showInstallCta ? (
-        <div className="mt-6 flex justify-center pb-4">
+        <div className="mt-6 flex justify-center mb-1">
           <Button
             asChild
             variant="outline"

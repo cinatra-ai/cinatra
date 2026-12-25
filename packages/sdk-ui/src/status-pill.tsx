@@ -34,8 +34,10 @@ const pillVariants = cva(
         queued:         "border-primary/30 bg-primary/8 text-primary",
         idle:           "border-line bg-transparent text-muted-foreground",
         archived:       "border-line bg-transparent text-muted-foreground opacity-70",
-        failed:         "border-destructive bg-destructive text-destructive-foreground",
-        declined:       "border-destructive bg-destructive text-destructive-foreground",
+        // Failed and Declined use the stock destructive badge tint. The
+        // retro pack draws them solid (--status-chip-*, retro.css).
+        failed:         "border-destructive-tint-border bg-destructive-tint text-destructive-tint-foreground",
+        declined:       "border-destructive-tint-border bg-destructive-tint text-destructive-tint-foreground",
       },
     },
     defaultVariants: { status: "idle" },

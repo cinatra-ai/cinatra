@@ -105,7 +105,7 @@ export function PageHeader({
             {title}
           </h1>
           {description && (
-            <p className="mt-1 max-w-[64ch] text-sm text-pretty leading-[1.55] text-muted-foreground">
+            <p data-slot="page-description" className="mt-1 max-w-[64ch] text-sm text-pretty leading-[1.55] text-foreground">
               {description}
             </p>
           )}

@@ -94,9 +94,8 @@
  *             CTA — render ONLY for an actor who can reach the marketplace;
  *             the destination is admin-gated, so "+ Connector" was a dead
  *             action for every non-admin and the pair is fixed together.
- *           · The `.faded-bottom` overlay is CONTAINED to the list (the <ul>
- *             becomes the positioned block) and the CTA sits outside it, so
- *             the fade can never wash over the button.
+ *           · The CTA is a sibling of the list, 24px below the last card
+ *             row (spec margin 24px 0 4px). The list has no fade band.
  *   #2355 (epic #2353) adopts that spec version into the checking machinery
  *         and owns the rationale of every lock the epic re-specified. Nothing
  *         in this file asserts the artifact — that is the conformance suite's
@@ -114,6 +113,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
+import { cn } from "@/lib/utils";
 
 const SRC = readFileSync(
   join(__dirname, "..", "connectors-client.tsx"),
@@ -130,13 +130,18 @@ const BADGE_SRC = readFileSync(
   "utf8",
 );
 
-// The app stylesheet, read for the ONE cross-file invariant this suite owns:
-// the `.faded-bottom` overlay's height and the list's trailing gutter are a
-// single decision split across two files (cinatra#2357 scope 3).
-const GLOBALS = readFileSync(
-  join(__dirname, "..", "..", "..", "..", "src", "app", "globals.css"),
-  "utf8",
-);
+describe("the toolbar replaces the page-header rule on the connectors page", () => {
+  // The components drawing: "A toolbar replaces the header rule". The
+  // connectors toolbar sits directly below the page head, so the page head
+  // draws no rule (divider={false}).
+  const PAGES = readFileSync(join(__dirname, "..", "pages.tsx"), "utf8");
+  it("opts the connectors page head out of its divider", () => {
+    const head = PAGES.match(/<PageHeader\b[\s\S]*?\/>/);
+    expect(head).not.toBeNull();
+    expect(head![0]).toContain('title="Connectors"');
+    expect(head![0]).toMatch(/divider=\{false\}/);
+  });
+});
 
 describe("ConnectorsClient design-system contract", () => {
   it("is a client component", () => {
@@ -154,11 +159,72 @@ describe("ConnectorsClient design-system contract", () => {
       expect(openTag![0]).not.toMatch(/variant\s*=\s*"outline"/);
     });
 
-    it("composes a single outer hairline border with 7px radius and no gaps", () => {
-      expect(SRC).toContain("rounded-[7px]");
+    it("composes a single outer hairline border and no gaps; the radius is the 2xl radius in the default pack, 7px in retro", () => {
+      // The default-theme toolbar draws the filter group with the 2xl
+      // radius (18px). The retro pack rule sets --connector-filter-radius
+      // to its 7px.
+      expect(SRC).toContain("rounded-[var(--connector-filter-radius,var(--radius-2xl))]");
+      expect(SRC).not.toContain("rounded-[7px]");
+      const retro = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8");
+      expect(retro).toMatch(/\[data-theme="retro"\] \{[^}]*--connector-filter-radius: 7px;[^}]*\}/);
       expect(SRC).toContain("border border-line");
-      // hairline dividers between segments (every item after the first)
-      expect(SRC).toContain("[&>*:not(:first-child)]:border-l");
+      // The connectors drawing has no hairline between the segments
+      // (app-connectors.html: each segment has "border: 0").
+      expect(SRC).not.toContain("[&>*:not(:first-child)]:border-l");
+    });
+
+    it("draws each segment as the connectors drawing: 10px side padding, 6px gap, 13px glyph, tints 15% and 12%", () => {
+      const groupStart = SRC.indexOf("<SegmentedToggleGroup");
+      const groupEnd = SRC.indexOf("</SegmentedToggleGroup>");
+      const block = SRC.slice(groupStart, groupEnd);
+      const items = block.match(/<ToggleGroupItem\b[\s\S]*?<\/ToggleGroupItem>/g) ?? [];
+      expect(items).toHaveLength(3);
+      // The classes a segment gets: the ToggleGroupItem base, the toggle
+      // base and sm size (toggle.tsx), then the call-site classes, merged
+      // with cn() as ToggleGroupItem does. A call-site class must survive
+      // the merge, or the ToggleGroupItem class that holds the same place
+      // wins in the browser (it has the higher specificity).
+      const UI = join(__dirname, "..", "..", "..", "..", "src", "components", "ui");
+      const groupItemSrc = readFileSync(join(UI, "toggle-group.tsx"), "utf8");
+      const toggleSrc = readFileSync(join(UI, "toggle.tsx"), "utf8");
+      const itemBase = groupItemSrc.match(/data-slot="toggle-group-item"[\s\S]*?cn\(\s*"([^"]+)"/)![1];
+      const toggleBase = toggleSrc.match(/cva\(\s*"([^"]+)"/)![1];
+      const toggleSm = toggleSrc.match(/\bsm:\s*"([^"]+)"/)![1];
+      for (const item of items) {
+        const own = item.match(/className="([^"]+)"/)![1];
+        const merged = cn(itemBase, toggleBase, toggleSm, own).split(/\s+/);
+        // 10px each side, also with a leading glyph; 6px gap; the full
+        // height of the 32px group.
+        expect(merged).toContain("group-data-[spacing=0]/toggle-group:px-2.5");
+        expect(merged).toContain("group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-2.5");
+        expect(merged).not.toContain("group-data-[spacing=0]/toggle-group:px-2");
+        expect(merged).not.toContain("group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-1.5");
+        expect(merged).toContain("gap-1.5");
+        expect(merged).not.toContain("gap-1");
+        expect(merged).toContain("h-full");
+        expect(merged).not.toContain("h-7");
+        // The focus ring is drawn inside the segment, so the group (which
+        // clips its segments to its radius) does not cut it off.
+        expect(merged).toContain("focus-visible:ring-inset");
+        // The hover tint is the status tint at 20%, not the stock muted ground.
+        expect(merged).not.toContain("hover:bg-muted");
+        expect(item).toMatch(/<(LayoutGrid|PlugConnected|Unplug) className="size-\[13px\]"/);
+      }
+      // The group is 32px high with its border (border-box), as the toolbar
+      // controls of the components drawing. The retro pack sets 34px.
+      // The group tag holds an arrow function (=>), so read its className.
+      const groupClass = block.match(/aria-label="Filter by connection state"\s*className="([^"]+)"/)![1];
+      expect(groupClass).toContain("h-[var(--connector-filter-height,calc(var(--spacing)*8))]");
+      const retro = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8");
+      expect(retro).toMatch(/\[data-theme="retro"\] \{[^}]*--connector-filter-height: 34px;[^}]*\}/);
+      const [all, connected, disconnected] = items;
+      expect(all).toContain("bg-foreground/10");
+      expect(connected).toContain("bg-success/15");
+      expect(connected).toContain("hover:bg-success/20");
+      expect(disconnected).toContain("hover:bg-destructive/20");
+      expect(connected).not.toContain("bg-success/10");
+      expect(disconnected).toContain("bg-destructive/12");
+      expect(disconnected).not.toContain("bg-destructive/10");
     });
 
     it("cinatra#1014: no longer renders rest (idle) segments in slate — each keeps its own status colour", () => {
@@ -192,24 +258,19 @@ describe("ConnectorsClient design-system contract", () => {
       expect(SRC).not.toContain("PlugZap");
     });
 
-    it("renders the connected plug in a SOLID success-variant badge (cinatra#1014, glyph re-specified by #2356)", () => {
-      // The connected branch is a <Badge variant="success"> wrapping
-      // <PlugConnected>, with a className override
-      // (bg-success/text-success-foreground) making it a filled solid chip
-      // rather than the variant's default soft tint (see #682 / #1014). The
-      // badge now lives in the shared connector-badge.tsx. Only the GLYPH
-      // changed in #2356 — the solid-chip treatment is untouched.
+    it("renders the connected plug in a success-variant badge (glyph re-specified by #2356)", () => {
+      // The connected branch is a <StatusBadge variant="success"> wrapping
+      // <PlugConnected>, in the stock tint (the tint token, solid in the
+      // retro pack). The badge lives in the shared connector-badge.tsx.
       expect(BADGE_SRC).toMatch(/variant="success"[\s\S]*?<PlugConnected\b/);
-      expect(BADGE_SRC).toContain("bg-success text-success-foreground");
+      expect(BADGE_SRC).not.toContain("text-success-foreground");
     });
 
-    it("renders the disconnected plug in a SOLID destructive-variant badge (cinatra#1014)", () => {
+    it("renders the disconnected plug in a destructive-variant badge", () => {
       // The disconnected branch is a <Badge variant="destructive"> wrapping
-      // <Unplug>, overridden to a filled bg-destructive + white text chip.
-      // #2356 leaves the DISCONNECTED mark exactly as it was — `Unplug` is the
-      // glyph the new connected mark was derived from.
+      // <Unplug>, in the stock tint (the tint token, solid in the retro pack).
       expect(BADGE_SRC).toMatch(/variant="destructive"[\s\S]*?<Unplug\b/);
-      expect(BADGE_SRC).toContain("bg-destructive text-destructive-foreground");
+      expect(BADGE_SRC).not.toContain("text-destructive-foreground");
     });
 
     it("keeps the connectedLabel count alongside the connected plug", () => {
@@ -247,18 +308,18 @@ describe("ConnectorsClient design-system contract", () => {
       expect(BADGE_SRC).toMatch(/<Badge\b/);
     });
 
-    it("renders the connected state as a SOLID green/success-background badge (cinatra#1014)", () => {
-      // The className override resolves to a FILLED bg-success + white
-      // text-success-foreground — not the variant's default soft bg-success/10
-      // tint (the shared badge.tsx primitive itself is untouched — it is
-      // vendored into 5 extension repos).
+    it("renders the connected state as a stock success-tint badge", () => {
       // The stock badge has no success variant (cinatra#5902): the status
-      // tone comes from the host component StatusBadge.
-      expect(BADGE_SRC).toMatch(/<StatusBadge[^>]*variant="success"[^>]*bg-success text-success-foreground/);
+      // tone comes from the host component StatusBadge. The chip class reads
+      // the tint token, so the default theme draws the stock tint and the
+      // retro pack the solid chip (replaces cinatra#1014).
+      expect(BADGE_SRC).toMatch(/<StatusBadge\s+variant="success"[^>]*className=\{cn\(CONNECTED_CHIP\b/);
+      expect(BADGE_SRC).toMatch(/const CONNECTED_CHIP =\s*"bg-success-tint! /);
     });
 
-    it("renders the disconnected state as a SOLID red/destructive-background badge (cinatra#1014)", () => {
-      expect(BADGE_SRC).toMatch(/<Badge[^>]*variant="destructive"[^>]*bg-destructive text-destructive-foreground/);
+    it("renders the disconnected state as a stock destructive-tint badge", () => {
+      expect(BADGE_SRC).toMatch(/<Badge\s+variant="destructive"[^>]*className=\{cn\(DISCONNECTED_CHIP\b/);
+      expect(BADGE_SRC).toMatch(/const DISCONNECTED_CHIP =\s*"bg-destructive-tint! /);
     });
   });
 
@@ -375,17 +436,25 @@ describe("ConnectorsClient design-system contract", () => {
       expect(spacerIdx).toBeLessThan(sortIdx);
     });
 
-    it("flanks the + Connector action with a hairline ToolbarSeparator on both sides", () => {
+    it("puts a hairline ToolbarSeparator between the scope dropdown and + Connector", () => {
       const scopeIdx = SRC.indexOf("<ScopeFilterCombobox");
       const sepBeforeIdx = SRC.indexOf("<ToolbarSeparator />", scopeIdx);
       const connectorIdx = SRC.indexOf('href="/configuration/marketplace?tab=connector"');
-      const sepAfterIdx = SRC.indexOf("<ToolbarSeparator />", connectorIdx);
-      const spacerIdx = SRC.indexOf('<div aria-hidden className="flex-1" />');
 
       expect(sepBeforeIdx).toBeGreaterThan(scopeIdx);
       expect(sepBeforeIdx).toBeLessThan(connectorIdx);
-      expect(sepAfterIdx).toBeGreaterThan(connectorIdx);
-      expect(sepAfterIdx).toBeLessThan(spacerIdx);
+    });
+
+    it("draws ONE divider between + Connector and the sort control, after the spacer", () => {
+      // Two dividers around the flex-1 spacer stand next to each other when
+      // the spacer is narrow and read as a double line. Only the divider
+      // before the sort control stays.
+      const connectorIdx = SRC.indexOf('href="/configuration/marketplace?tab=connector"');
+      const spacerIdx = SRC.indexOf('<div aria-hidden className="flex-1" />');
+      const sortIdx = SRC.indexOf("<SlidersHorizontal");
+      const between = SRC.slice(connectorIdx, sortIdx);
+      expect(between.match(/<ToolbarSeparator \/>/g) ?? []).toHaveLength(1);
+      expect(SRC.indexOf("<ToolbarSeparator />", connectorIdx)).toBeGreaterThan(spacerIdx);
     });
 
     it("also flanks the flex-1 spacer with a hairline ToolbarSeparator before the sort control (§VII)", () => {
@@ -397,6 +466,53 @@ describe("ConnectorsClient design-system contract", () => {
 
       expect(sepAfterSpacerIdx).toBeGreaterThan(spacerIdx);
       expect(sepAfterSpacerIdx).toBeLessThan(sortIdx);
+    });
+
+    it("draws + Connector and the sort control at the 32px default size of the toolbar drawing", () => {
+      // The components drawing: toolbar controls are 32px pills with 12px
+      // of side padding; the + glyph of a toolbar action is 13px.
+      const connector = SRC.match(/<Button asChild variant="ghost"[^>]*>\s*<Link href="\/configuration\/marketplace\?tab=connector">[\s\S]*?<\/Link>/);
+      expect(connector).not.toBeNull();
+      expect(connector![0]).not.toMatch(/size="sm"/);
+      expect(connector![0]).toMatch(/<Plus className="size-\[13px\]" aria-hidden="true" \/>/);
+      const sort = SRC.match(/<Button\s+variant="ghost"[^>]*aria-label="Sort connectors"/);
+      expect(sort).not.toBeNull();
+      expect(sort![0]).not.toMatch(/size="sm"/);
+    });
+
+    it("gives the search field the 300px of the connectors drawing and lets it shrink so no control is cut", () => {
+      // The toolbar does not wrap (components drawing). The search group
+      // starts at 300px and is the one group that shrinks, so the sort
+      // control stays in view in a narrow window.
+      const group = SRC.match(/<ToolbarGroup className="([^"]+)">\s*\{\/\*[\s\S]*?\*\/\}\s*<div className="relative ([^"]+)">\s*<ToolbarSearchInput/);
+      expect(group).not.toBeNull();
+      // The group stops at 192px (min-w-48): the magnifier, its insets and
+      // the whole "Search connectors" placeholder (16px below md) stay
+      // visible, and a
+      // narrower toolbar scrolls instead of letting the field run under the
+      // separator and the picker beside it.
+      expect(group![1].split(/\s+/)).toEqual(["min-w-48", "shrink", "basis-[300px]"]);
+      expect(group![2].split(/\s+/)).toEqual(["w-full", "min-w-0"]);
+    });
+
+    it("draws both empty panels as the stock Empty with its dashed border", () => {
+      // The components drawing, Empty: centred, a dashed border, 48px of
+      // padding, the 3xl radius, an 18px title at 500, a 14px muted
+      // description. The stock Empty draws these; `border` gives the 1px
+      // dashed line.
+      expect(SRC).toMatch(/import \{[^}]*\bEmpty\b[^}]*\} from "@\/components\/ui\/empty"/);
+      for (const id of ['data-testid="connectors-empty-panel"', 'data-testid="connectors-connected-empty-panel"']) {
+        const at = SRC.indexOf(id);
+        expect(at).toBeGreaterThan(-1);
+        const open = SRC.lastIndexOf("<", at);
+        expect(SRC.slice(open, open + 6)).toBe("<Empty");
+        const tag = SRC.slice(open, SRC.indexOf(">", at) + 1);
+        expect(tag).toMatch(/className="mt-4 border"/);
+        expect(tag).not.toMatch(/soft-panel|rounded-card|py-16/);
+      }
+      expect(SRC).toMatch(/<EmptyTitle role="heading" aria-level=\{2\}>No connectors to show<\/EmptyTitle>/);
+      expect(SRC).toMatch(/<EmptyTitle role="heading" aria-level=\{2\}>No connected services in this view<\/EmptyTitle>/);
+      expect(SRC).not.toMatch(/<h2 className="text-lg font-semibold">/);
     });
 
     it("renames the search placeholder to 'Search connectors'", () => {
@@ -417,8 +533,8 @@ describe("ConnectorsClient design-system contract", () => {
       // `(?!-)` after the token guards against a regression that dropped the
       // idle `text-success`/`text-destructive` class and left only the
       // selected `-foreground` variant — `-` alone satisfies a bare `\b`.
-      expect(toggleBlock).toMatch(/value="connected"[\s\S]*?bg-success\/10[\s\S]*?text-success(?!-)\b/);
-      expect(toggleBlock).toMatch(/value="available"[\s\S]*?bg-destructive\/10[\s\S]*?text-destructive(?!-)\b/);
+      expect(toggleBlock).toMatch(/value="connected"[\s\S]*?bg-success\/15[\s\S]*?text-success(?!-)\b/);
+      expect(toggleBlock).toMatch(/value="available"[\s\S]*?bg-destructive\/12[\s\S]*?text-destructive(?!-)\b/);
     });
 
     it("uses the SOLID status colour + white text/icon on the selected segment, not primary/indigo", () => {
@@ -443,7 +559,7 @@ describe("ConnectorsClient design-system contract", () => {
 
   // -------------------------------------------------------------------------
   // cinatra#2357 — three-state All-default filter · empty-state matrix ·
-  // closing install CTA · shared marketplace-access gating · fade containment.
+  // closing install CTA · shared marketplace-access gating · CTA clearance.
   // -------------------------------------------------------------------------
 
   describe("cinatra#2357 three-state filter, All first and default", () => {
@@ -493,6 +609,16 @@ describe("ConnectorsClient design-system contract", () => {
       const allSegment = SRC.slice(allIdx, connectedIdx);
       expect(allSegment).not.toContain("<PlugConnected");
       expect(allSegment).not.toContain("<Unplug");
+    });
+
+    it("gives the connector card the 16px padding of the Card primitive; the retro pack keeps 20px", () => {
+      const card = SRC.match(/data-testid="connector-card"[\s\S]*?className="([^"]+)"/);
+      expect(card).not.toBeNull();
+      const c = card![1].split(/\s+/);
+      expect(c).toContain("p-[var(--connector-card-padding,calc(var(--spacing)*4))]");
+      expect(c).not.toContain("p-5");
+      const retro = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8");
+      expect(retro).toMatch(/\[data-theme="retro"\] \{[^}]*--connector-card-padding: calc\(var\(--spacing\) \* 5\);[^}]*\}/);
     });
 
     it("dresses All in the page's own navy — solid selected, soft tint idle", () => {
@@ -623,63 +749,34 @@ describe("ConnectorsClient design-system contract", () => {
     });
   });
 
-  describe("cinatra#2357 fade containment", () => {
-    // The live overlap proof is the Playwright viewport check on the running
-    // page; these are the STRUCTURAL facts that make the overlap impossible,
-    // each of which a refactor could silently undo.
-    // The fade, its positioning and its gutter are ONE conditional class
-    // group — they must never be separable, which is what these read.
-    const fadeGroup = () => {
-      const m = SRC.match(/"(faded-bottom[^"]*)"/);
+  describe("the spec's 24px clearance above the closing CTA", () => {
+    // The spec draws the grid with no bottom padding and the CTA row with
+    // `margin: 24px 0 4px`, so the CTA sits 24px below the last card row.
+    // The grid does not scroll (it has no bounded height), so a fade band
+    // over its bottom gutter draws nothing and the gutter is only empty
+    // space. The list has no fade and no bottom gutter.
+    const listClass = () => {
+      const m = SRC.match(/data-conformance-id="connector-grid"[\s\S]*?className=\{cn\(([\s\S]*?)\)\}/);
       expect(m).not.toBeNull();
       return m![1];
     };
 
-    it("makes the faded list its OWN positioned containing block", () => {
-      // `after:absolute` resolves against the nearest positioned ancestor —
-      // without `relative` on the same element the band escapes the list.
-      expect(fadeGroup()).toContain("relative");
+    it("gives the list no fade band and no bottom gutter", () => {
+      expect(listClass()).not.toContain("faded-bottom");
+      expect(listClass()).not.toMatch(/\b(md:)?pb-\d+/);
     });
 
-    it("gives the fade a trailing gutter AT LEAST as tall as the band itself", () => {
-      // The rework that matters: a contained band is anchored to this
-      // element's bottom, so anything shorter than the band's own height gets
-      // washed. Read the utility's height out of globals.css rather than
-      // restating it — the two are ONE decision, and a future change to either
-      // side alone is exactly the regression this guards.
-      const utility = GLOBALS.match(/@utility faded-bottom \{[\s\S]*?\n\}/);
-      expect(utility).not.toBeNull();
-      const bandHeight = Number(utility![0].match(/after:h-(\d+)\b/)![1]);
-      // The band is `md:after:block` — hidden below `md` — so the 128px gutter
-      // must be `md:`-scoped too, or it is dead space on a phone.
-      expect(utility![0]).toContain("md:after:block");
-      const gutter = fadeGroup().match(/\bmd:pb-(\d+)\b/);
-      expect(gutter).not.toBeNull();
-      expect(Number(gutter![1])).toBeGreaterThanOrEqual(bandHeight);
-      // …and it is genuinely a rework of the old value, not the old value.
-      expect(fadeGroup()).not.toContain("pb-16");
+    it("puts the CTA 24px below the list and 4px above the page end", () => {
+      expect(SRC).toContain('<div className="mt-6 flex justify-center mb-1">');
     });
 
-    it("reserves the fade and its gutter ONLY when there are cards to fade", () => {
-      // An empty grid (Disconnected+0, or a search that matches nothing) has
-      // nothing to fade, so it must not reserve the band's gutter above the
-      // CTA either.
-      expect(SRC).toMatch(
-        /filteredConnectors\.length > 0 && "faded-bottom relative pb-\d+ md:pb-\d+"/,
-      );
-    });
-
-    it("places the CTA OUTSIDE that block, and wraps neither in a positioned parent", () => {
+    it("places the CTA OUTSIDE the list, and wraps neither in a positioned parent", () => {
       const ulClose = SRC.indexOf("</ul>");
       const ctaIdx = SRC.indexOf('data-testid="connectors-install-cta"');
       expect(ulClose).toBeGreaterThan(-1);
       expect(ctaIdx).toBeGreaterThan(ulClose);
-      // Between the list's close and the CTA there is no positioned wrapper —
-      // the two are siblings under the component's bare fragment, so nothing
-      // can establish a shared containing block for the overlay.
       const between = SRC.slice(ulClose, ctaIdx);
       expect(between).not.toMatch(/className="[^"]*\b(relative|absolute|fixed|sticky)\b/);
-      expect(SRC).not.toMatch(/<div className="[^"]*relative[^"]*">\s*<ul className="[^"]*faded-bottom/);
     });
   });
 

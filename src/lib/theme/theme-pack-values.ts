@@ -5,7 +5,7 @@
 // value beside each override. Both read the two baselines the design gates
 // already keep in step with `packages/design/src/tokens.css`:
 //
-//   - scripts/design/baselines/token-names.json    the 241 pinned names
+//   - scripts/design/baselines/token-names.json    the 246 pinned names
 //   - scripts/design/baselines/tokens-snapshot.json the value of every token
 //                                                    per scope (`pnpm design:tokens:check`)
 //
@@ -16,6 +16,10 @@
 //   retro    light `:root` + the `.cinatra` scope, dark `:root` + `.dark`
 //            (the retro blocks keep those two names in their selector lists);
 //   neutral  light `:root` + NEUTRAL_LIGHT_SCOPE, dark `:root` + NEUTRAL_DARK_SCOPE.
+//
+// Two more sources hold values that no pack block carries: the status tint of
+// the mode (tokens.css, the same in each pack) and the retro pack rule
+// (retro.css). Their names are not pinned, so no operator can set them.
 //
 // The validator, the operator layer and the builder all read the pack the
 // instance runs through `packValues(pack, mode)`.
@@ -35,6 +39,11 @@ const RULES = (tokensSnapshot as { rules: Rules }).rules;
 /** The neutral pack's two blocks, by the selector each block lists first. */
 export const NEUTRAL_LIGHT_SCOPE = ':root[data-theme="neutral"]:not([data-mode="dark"])';
 export const NEUTRAL_DARK_SCOPE = ':root[data-theme="neutral"][data-mode="dark"]';
+
+/** The status tint of each mode, by the selector its block lists first. */
+const TINT_SCOPE: Record<Mode, string> = { light: ":where(:root)", dark: ":where(.dark)" };
+/** The pack rule of the retro stylesheet. */
+const RETRO_RULE_SCOPE = '[data-theme="retro"]';
 
 /** The scopes whose names are raw tokens an operator may address. The neutral
  *  blocks declare only names these scopes already pin (the pin test holds it). */
@@ -98,8 +107,14 @@ export function tokensOfKind(kind: TokenKind): string[] {
 }
 
 const PACK_SCOPES: Record<ThemePack, Record<Mode, readonly string[]>> = {
-  neutral: { light: [":root", NEUTRAL_LIGHT_SCOPE], dark: [":root", NEUTRAL_DARK_SCOPE] },
-  retro: { light: [":root", ".cinatra"], dark: [":root", ".dark"] },
+  neutral: {
+    light: [":root", NEUTRAL_LIGHT_SCOPE, TINT_SCOPE.light],
+    dark: [":root", NEUTRAL_DARK_SCOPE, TINT_SCOPE.dark],
+  },
+  retro: {
+    light: [":root", ".cinatra", TINT_SCOPE.light, RETRO_RULE_SCOPE],
+    dark: [":root", ".dark", TINT_SCOPE.dark, RETRO_RULE_SCOPE],
+  },
 };
 
 /**

@@ -52,12 +52,12 @@ describe("cinatra#4288 — /connectors: a segmented group inside a toolbar keeps
     expect(toolbar.getAttribute("aria-label")).toBe("Connectors filters");
   });
 
-  it("the rendered group carries the one outer hairline border (border + border-line, 7px radius)", () => {
+  it("the rendered group carries the one outer hairline border (border + border-line, the stock radius; retro 7px through --connector-filter-radius)", () => {
     const { group } = renderGroup();
     const classes = group.className.split(/\s+/);
     expect(classes).toContain("border");
     expect(classes).toContain("border-line");
-    expect(classes).toContain("rounded-[7px]");
+    expect(classes).toContain("rounded-[var(--connector-filter-radius,var(--radius-2xl))]");
     expect(classes).not.toContain("border-0");
     expect(classes).not.toContain("border-none");
   });
