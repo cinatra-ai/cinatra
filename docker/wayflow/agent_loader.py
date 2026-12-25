@@ -1237,9 +1237,18 @@ class StepDeclaredFailureError(RuntimeError):
     never enters ``str()`` / ``repr()``: those, and so every log line and
     traceback that prints this error (``_print_task_exception``), show only the
     step's error code, JSON-escaped (printable ASCII, no newline), and bounded.
+
+    ``host_sentence`` is the one exception: a sentence of the bridge's own that
+    holds no model text (``_step_output_mismatch_answer``) and is shown instead.
     """
 
-    def __init__(self, step_error_code: Optional[str], sentence: str) -> None:
+    def __init__(
+        self,
+        step_error_code: Optional[str],
+        sentence: str,
+        host_sentence: Optional[str] = None,
+    ) -> None:
+        self._host_sentence = host_sentence
         self.step_error_code = (
             step_error_code[:_STEP_FAILURE_CODE_MAX] if step_error_code else None
         )
@@ -1247,6 +1256,8 @@ class StepDeclaredFailureError(RuntimeError):
         super().__init__(self._log_text())
 
     def _log_text(self) -> str:
+        if self._host_sentence:
+            return self._host_sentence
         if self.step_error_code:
             # JSON escaping leaves DEL (0x7f) as is; escape it too.
             shown = _json_escape(self.step_error_code).replace("\x7f", "\\u007f")
@@ -1267,9 +1278,42 @@ class _StepDeclaredFailureAnswer(Exception):
     ``StepDeclaredFailureError`` at once. Its text is the code only too.
     """
 
-    def __init__(self, step_error_code: Optional[str], sentence: str) -> None:
-        self.failure = StepDeclaredFailureError(step_error_code, sentence)
+    def __init__(
+        self,
+        step_error_code: Optional[str],
+        sentence: str,
+        host_sentence: Optional[str] = None,
+    ) -> None:
+        self.failure = StepDeclaredFailureError(step_error_code, sentence, host_sentence)
         super().__init__(str(self.failure))
+
+
+#: The step error code of an answer that does not hold the declared outputs.
+_STEP_OUTPUT_MISMATCH_CODE = "output_mismatch"
+
+
+def _step_output_mismatch_answer(response: Any) -> Optional[str]:
+    """The sentence of a 422 STEP_OUTPUT_MISMATCH answer; None for every other.
+
+    The model's answer does not hold the outputs the step declares
+    (cinatra#7092). The step ends as one that answered a failure: it is not
+    asked again, and a step declared optional tolerates it where it tolerates a
+    reported failure. The bridge's sentence names the output and holds no model
+    text. It is kept to one bounded line of printable ASCII, whatever the answer
+    holds: it reaches the run's error and the logs.
+    """
+    if getattr(response, "status_code", None) != 422:
+        return None
+    try:
+        body = response.json()
+    except Exception:  # noqa: BLE001 — any decode/parse error → not that answer
+        return None
+    if not isinstance(body, dict) or body.get("code") != "STEP_OUTPUT_MISMATCH":
+        return None
+    message = body.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return "The step's answer does not hold the outputs the step declares."
+    return re.sub(r"[^ -~]", "?", message.strip()[:_STEP_FAILURE_SENTENCE_MAX])
 
 
 def _step_declared_failure_answer(
@@ -1335,6 +1379,11 @@ def _step_declared_failure_auth(own_auth: Any = None) -> Any:
             answer = _step_declared_failure_answer(response)
             if answer is not None:
                 raise _StepDeclaredFailureAnswer(*answer)
+            mismatch = _step_output_mismatch_answer(response)
+            if mismatch is not None:
+                raise _StepDeclaredFailureAnswer(
+                    _STEP_OUTPUT_MISMATCH_CODE, mismatch, mismatch
+                )
 
         class _CallableAuth(httpx.Auth):
             # httpx's own reading of a callable auth: it rewrites the request.
@@ -4691,14 +4740,17 @@ def _read_bridge_token() -> Optional[str]:
 # EMPTY object, a JSON string the caller parses, or an enumerated key set. The
 # last two are not this pass's to take — it would have to invent the keys, or
 # change the TYPE the calling node declared and every consumer of that output
-# reads (the host route spreads the answer's keys). Dropping strictness is not
-# per-node either: the schema is submitted as one strict request. So the pass
-# emits the closed empty object — `{"type": "object", "properties": {},
-# "required": [], "additionalProperties": false}` — which asks for an object and
-# promises nothing inside it. That is exactly what the declaration said, and it
-# is the shape the issue's own desired outcome names.
+# reads (the host route spreads the answer's keys). The closed empty object was
+# sent until cinatra#7092: a provider that enforces it can answer nothing but
+# `{}` there, and the step reported success with an empty output.
 #
-# An answer therefore still carries nothing there, and the pass SAYS SO — each
+# So the schema of a node with such a level is not enforced by a provider at
+# all. The level stays OPEN, and the node carries the shape under
+# `open_output_schema` instead of `output_schema`. The bridge describes the
+# outputs in the request, reads the answer and checks it, and stops the step
+# when it does not fit (`src/app/api/llm-bridge/_open-outputs.ts`).
+#
+# The pass SAYS SO — each
 # such path is named in the per-node report and printed at load. That disclosure
 # is the actionable half: the fix for a free-form member is one line in the
 # AGENT's own OAS (`json_schema.items` / `json_schema.properties`), which is the
@@ -4771,6 +4823,14 @@ def _declared_types(node: Any) -> List[str]:
     return []
 
 
+class _OpenObjectLevel(str):
+    """The path of an OBJECT level without declared members (cinatra#7092).
+
+    A plain path in the same list is an array without `items`: reported too, but
+    a provider can still be asked to enforce the schema around it.
+    """
+
+
 def _strict_declared_subschema(
     node: Any, path: str, free_form: List[str]
 ) -> Any:
@@ -4782,15 +4842,15 @@ def _strict_declared_subschema(
     `additionalProperties: False`. Everything else the author wrote rides
     through byte-for-byte.
 
-    An object level that declares NO members (`{"type": "object"}`) gets both
-    keywords too, over an EMPTY member map (cinatra#3133): the strict contract
-    has no open map, so a node without `additionalProperties` makes the provider
-    refuse the whole schema, and the closed empty object is the honest shape for
-    a declaration that says nothing about its inside. No member is invented. An
-    ARRAY with no `items` at all is a different case — the strict contract asks
-    nothing of it, and inventing an element shape would send a list the agent
-    never declared — so that one is left exactly as declared. Both are appended
-    to ``free_form``, so the caller reports what the request cannot promise.
+    An object level that declares NO members (`{"type": "object"}`) stays OPEN
+    (cinatra#7092): the strict contract has no open map, so the caller does not
+    have the schema enforced then. The level keeps what the author wrote on it,
+    minus an empty member map and an `additionalProperties: false`, which would
+    say the opposite of "any fields". No member is invented. An ARRAY with no
+    `items` at all is a different case — the strict contract asks nothing of it,
+    and inventing an element shape would send a list the agent never declared —
+    so that one is left exactly as declared. Both are appended to
+    ``free_form``, the open object as an ``_OpenObjectLevel``.
 
     An OBJECT level is recognised in either spelling — `"object"` and the
     nullable `["object", "null"]` — and object levels reached through `anyOf` /
@@ -4819,15 +4879,11 @@ def _strict_declared_subschema(
         shape["required"] = list(shape["properties"])
         shape["additionalProperties"] = False
     elif "object" in _declared_types(node):
-        # No members declared. The closed EMPTY object is the only shape the
-        # strict contract can carry for "an object this declaration says nothing
-        # about" — see the block comment above (cinatra#3133). The same two
-        # keywords the declared branch supplies, over an empty member map: no
-        # member is invented, and the path is still reported.
-        shape["properties"] = {}
-        shape["required"] = []
-        shape["additionalProperties"] = False
-        free_form.append(path)
+        # No members declared: any fields may stand here (cinatra#7092).
+        shape.pop("properties", None)
+        if shape.get("additionalProperties") is False:
+            del shape["additionalProperties"]
+        free_form.append(_OpenObjectLevel(path))
     for keyword in _BRANCH_KEYWORDS:
         branches = node.get(keyword)
         if isinstance(branches, list):
@@ -4864,9 +4920,8 @@ def _output_property_json_schema(
     the shipped OAS files use — a top-level key and the `json_schema` nesting —
     the same fallback the host compiler applies. The declared member shapes are
     carried down to every level by `_strict_declared_subschema`; a level that
-    declares no members is emitted as the closed EMPTY object the strict
-    contract requires (cinatra#3133), and its path lands in ``free_form`` for
-    the caller to report.
+    declares no members stays open (cinatra#7092), and its path lands in
+    ``free_form`` for the caller to report.
     """
     if not isinstance(prop, dict):
         return None
@@ -4894,12 +4949,9 @@ def _output_property_json_schema(
         shape["required"] = list(shape["properties"])
         shape["additionalProperties"] = False
     elif type_ == "object":
-        # A whole declared output of type `object` naming no members: the same
-        # closed EMPTY object, for the same reason (cinatra#3133).
-        shape["properties"] = {}
-        shape["required"] = []
-        shape["additionalProperties"] = False
-        collected.append(title)
+        # A whole declared output of type `object` naming no members: open, for
+        # the same reason (cinatra#7092).
+        collected.append(_OpenObjectLevel(title))
     items = _declared_items(prop)
     if isinstance(items, list):
         # The tuple spelling: one declaration per position, each carried down
@@ -4918,7 +4970,8 @@ def _output_property_json_schema(
 def _derive_bridge_output_schemas(
     doc: Any, label: str
 ) -> List[Dict[str, Any]]:
-    """Give every bridge ApiNode that DECLARES outputs an `output_schema`.
+    """Give every bridge ApiNode that DECLARES outputs an `output_schema`, or an
+    `open_output_schema` when it names no fields for an object it declares.
 
     Mutates ``doc`` in place; returns a per-node report (empty when nothing was
     derived). Walks the WHOLE document, so a bridge ApiNode nested in a subflow
@@ -4936,10 +4989,13 @@ def _derive_bridge_output_schemas(
     The root names every declared output in ``required`` and sets
     ``additionalProperties: False`` — see the block comment above for why that
     is load-bearing at the real provider and not cosmetic. EVERY object level
-    below the root gets the same two keywords, including one that declares no
-    members (emitted as the closed EMPTY object, cinatra#3133); such a level is
-    still named in that node's report entry (and printed), because the request
-    can then promise nothing about its contents.
+    below the root that declares members gets the same two keywords.
+
+    A node with an object level that declares NO members gets the same shape
+    under `open_output_schema`, with that level left open, and no
+    `output_schema` (cinatra#7092): the bridge has no provider enforce it. Such
+    a level is named in that node's report entry (and printed), because the
+    request can then promise nothing about its contents.
     """
     report: List[Dict[str, Any]] = []
 
@@ -4959,7 +5015,10 @@ def _derive_bridge_output_schemas(
         data = node.get("data")
         if not isinstance(data, dict):
             return
-        if data.get("output_schema") is not None:
+        if (
+            data.get("output_schema") is not None
+            or data.get("open_output_schema") is not None
+        ):
             return  # authored override — never overwritten
         outputs = node.get("outputs")
         if not isinstance(outputs, list) or not outputs:
@@ -4977,7 +5036,8 @@ def _derive_bridge_output_schemas(
                 )
                 return
             properties[shape["title"]] = shape
-        data["output_schema"] = {
+        is_open = any(isinstance(path, _OpenObjectLevel) for path in free_form)
+        data["open_output_schema" if is_open else "output_schema"] = {
             "type": "object",
             "properties": properties,
             # Every declared output, and nothing else — the strict
@@ -4990,17 +5050,19 @@ def _derive_bridge_output_schemas(
         if free_form:
             # Not a defect in this pass: the agent declared no members here, so
             # the request cannot promise what is inside. Said out loud because
-            # it is exactly what an answer will come back EMPTY inside — and
-            # because the fix is one declaration in the agent's own OAS.
+            # the fix is one declaration in the agent's own OAS.
+            open_note = (
+                " No provider enforces this step's schema: the bridge describes "
+                "the outputs in the request and checks the answer."
+                if is_open
+                else ""
+            )
             print(
                 f"[agent_loader] NOTE: {label}: bridge ApiNode {_quote_node_id(node_id)} "
                 f"declares no members for {', '.join(free_form)}; the request "
-                f"can promise nothing about them. An object level with no "
-                f"declared members is sent CLOSED and EMPTY (the strict "
-                f"structured-output contract has no open map), so an answer "
-                f"carries nothing there. Declare the members in the agent's own "
-                f"OAS (`json_schema.items` / `json_schema.properties`) to close "
-                f"it properly."
+                f"can promise nothing about them.{open_note} Declare the members "
+                f"in the agent's own OAS (`json_schema.items` / "
+                f"`json_schema.properties`) to have them enforced."
             )
         report.append(
             {

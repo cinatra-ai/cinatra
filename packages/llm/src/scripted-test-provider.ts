@@ -1287,7 +1287,8 @@ function scriptedEmptyCodeFollowsAnswer(schema: unknown, depth: number): boolean
  *    first member's shape;
  *  - `type` — `object` (the members named in `required`, or every declared
  *    property when `required` is absent; a required name with no declared
- *    property schema still appears), `array` (see below), `string`,
+ *    property schema still appears; an object with neither keyword answers one
+ *    field, `value`), `array` (see below), `string`,
  *    `number` / `integer`, `boolean`, `null`. A node with no usable type
  *    yields a string;
  *  - `array` — a STRING array (its `items` declares `type: "string"`, or a
@@ -1359,6 +1360,9 @@ function scriptedValueForSchema(
       const required = Array.isArray(node.required)
         ? (node.required as string[])
         : null;
+      // An object that names no fields at all, not even an empty map, may hold
+      // any: one scripted field, because a model fills it in (cinatra#7092).
+      if (node.properties === undefined && node.required === undefined) return { value: scriptedString };
       // Required-only when the schema names required members (the minimal
       // conforming object); otherwise every declared property. A required name
       // with no declared property schema still appears — omitting it would

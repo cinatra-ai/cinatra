@@ -201,6 +201,23 @@ describe("/api/llm-bridge under the scripted test provider (cinatra#2910)", () =
     expect(String(body.title)).toContain(UAT_SENTINEL);
   });
 
+  it("answers a step with an open output with filled entries, so a scripted run goes on (cinatra#7092)", async () => {
+    const res = await POST(
+      bridgeRequest({
+        user: "collect the rows",
+        agent_id: "collector",
+        open_output_schema: {
+          type: "object",
+          required: ["rows"],
+          properties: { rows: { type: "array", items: { type: "object" } } },
+          additionalProperties: false,
+        },
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ rows: [{ value: expect.stringContaining(UAT_SENTINEL) }] });
+  });
+
   it("answers a STRING-ARRAY output with five members, each opening with a Title: line", async () => {
     // The blog idea generator's bridge node: `ideas` is fanned out one
     // artifact per member, titled from each member's first line behind

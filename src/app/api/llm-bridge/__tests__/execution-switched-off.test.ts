@@ -22,9 +22,10 @@ const HASH = "a".repeat(64);
 const FLOW = JSON.stringify({ component_type: "Flow", $referenced_components: { [STEP]: { component_type: "ApiNode", id: STEP, metadata: { cinatra: {} } } } });
 
 type Row = Record<string, unknown>;
-const { rows, offers, runFor } = vi.hoisted(() => ({
+const { rows, offers, runFor, answer: modelAnswer } = vi.hoisted(() => ({
   rows: [] as Row[],
-  offers: [] as { provider: string; tools: { type?: string }[] }[],
+  offers: [] as { provider: string; tools: { type?: string }[]; schema?: unknown; system?: string }[],
+  answer: { text: "ok" },
   runFor: { templateId: "" },
 }));
 
@@ -112,9 +113,9 @@ vi.mock("@/lib/llm-provider-surfaces", async (importOriginal) => ({
     createAdapter: async () => ({
       provider: providerId,
       defaultModel: "m",
-      generate: async (input: { tools?: { type?: string }[] }) => {
-        offers.push({ provider: providerId, tools: input.tools ?? [] });
-        return { text: "ok", artifacts: [] };
+      generate: async (input: { tools?: { type?: string }[]; outputSchema?: unknown; system?: string }) => {
+        offers.push({ provider: providerId, tools: input.tools ?? [], schema: input.outputSchema, system: input.system });
+        return { text: modelAnswer.text, artifacts: [] };
       },
       stream: vi.fn(),
     }),
@@ -141,6 +142,7 @@ beforeEach(() => {
   vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", ATTEST_KEY);
   registerExecutionExecutorFactory(() => async () => []);
   offers.length = 0;
+  modelAnswer.text = "ok";
   rows.splice(0, rows.length, ...[AGENT, OTHER].map((t) => ({
     ...t, name: t.id, status: "published", type: "leaf", compiledPlan: "[]", inputSchema: "{}", approvalPolicy: '{"steps":[]}',
     executionEnabled: null, executionEnvironment: null, createdAt: new Date(0), updatedAt: new Date(0),
@@ -156,7 +158,7 @@ const save = (packageName: string, executionEnabled: "inherit" | "on" | "off") =
   saveAgentExecutionConfigAction({ packageName, submission: { executionEnabled, os: "", pip: "", npm: "" } });
 
 /** One model step of a run of the agent, as the flow runtime sends it: the provider it reached and the kinds of tool it was offered. */
-async function modelStep(road: Record<string, unknown>): Promise<{ provider: string; sandbox: boolean }> {
+async function modelStep(road: Record<string, unknown>, answer: unknown = { output: "ok" }): Promise<{ provider: string; sandbox: boolean }> {
   offers.length = 0;
   const expiry = Math.floor(Date.now() / 1000) + 60;
   const signature = createHmac("sha256", ATTEST_KEY).update(["s2", CTX, STEP, ATTEMPT, HASH, HASH, HASH, expiry].join("\n")).digest("hex");
@@ -176,7 +178,7 @@ async function modelStep(road: Record<string, unknown>): Promise<{ provider: str
     },
     body: JSON.stringify({ user: "hi", toolbox_ids: [], ...road }),
   }));
-  expect({ status: res.status, body: await res.json() }).toEqual({ status: 200, body: { output: "ok" } });
+  expect({ status: res.status, body: await res.json() }).toEqual({ status: 200, body: answer });
   expect(offers).toHaveLength(1);
   return { provider: offers[0]!.provider, sandbox: offers[0]!.tools.some((t) => t.type === "sandbox_execution") };
 }
@@ -206,5 +208,21 @@ describe("execution switched off on the agent's settings page (cinatra#6956)", (
   it("a run of an agent with no setting is offered the sandbox, also when another agent is switched off", async () => {
     expect(await save(OTHER.packageName, "off")).toEqual({ ok: true });
     expect(await offeredOnEachRoad()).toEqual({ "the configured provider": true, "the provider the step pins": true });
+  });
+});
+
+describe("a step with an output whose fields it does not name (cinatra#7092)", () => {
+  // The whole road down to the adapter: what the provider's connector is handed, on each road to it.
+  it("hands the provider no schema, describes the output in the system text, and offers no sandbox", async () => {
+    const schema = { type: "object", properties: { items: { type: "array", items: { type: "object" } } }, required: ["items"] };
+    const answer = { items: [{ name: "Made-up Ltd" }] };
+    modelAnswer.text = JSON.stringify(answer);
+    for (const road of [{}, { cinatra_llm: { preferredProvider: "anthropic" } }]) {
+      const step = await modelStep({ system: "List the companies.", open_output_schema: schema, ...road }, answer);
+      expect(step.sandbox).toBe(false);
+      expect(offers[0]!.schema).toBeUndefined();
+      expect(offers[0]!.system).toContain("List the companies.");
+      expect(offers[0]!.system).toContain(JSON.stringify(schema));
+    }
   });
 });

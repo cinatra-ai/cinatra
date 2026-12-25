@@ -100,6 +100,16 @@ def _write_node(doc):
     return doc["$referenced_components"]["write"]
 
 
+def _derived_open_schema(outputs):
+    """The schema of a step with an open output — and proof that the request
+    carries no `output_schema`, which a provider would be asked to enforce."""
+    doc = _bridge_oas(outputs)
+    agent_loader._derive_bridge_output_schemas(doc, "fixture/bridge")
+    data = _write_node(doc)["data"]
+    assert "output_schema" not in data
+    return data["open_output_schema"]
+
+
 # ---------------------------------------------------------------------------
 # The derivation itself
 # ---------------------------------------------------------------------------
@@ -326,6 +336,12 @@ def _shipped_oas(package_dir: str):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _asked_schema(node):
+    """What the request says of the node's outputs, enforced or not."""
+    data = node.get("data", {})
+    return data.get("output_schema") or data.get("open_output_schema")
+
+
 @pytest.mark.parametrize(
     "package_dir",
     ["cinatra-ai/blog-draft-writer-agent", "cinatra-ai/blog-pipeline-agent"],
@@ -356,7 +372,7 @@ def test_shipped_agents_ask_for_the_shape_they_declare(package_dir):
     walk(doc)
     assert declared_nodes, f"{package_dir} declares no bridge node with outputs"
     for node in declared_nodes:
-        schema = node.get("data", {}).get("output_schema")
+        schema = _asked_schema(node)
         assert isinstance(schema, dict), (
             f"{package_dir}: bridge node {node.get('id')!r} declares outputs but "
             f"would still ask for shapeless prose"
@@ -568,131 +584,114 @@ def test_a_narrower_authored_required_is_widened_to_every_declared_member():
 
 
 # ---------------------------------------------------------------------------
-# A declaration that names no members is CLOSED for the strict contract — and
-# is still said out loud
+# A declaration that names no members stays OPEN, is enforced by no provider —
+# and is still said out loud (cinatra#7092)
 # ---------------------------------------------------------------------------
 
 
-def test_a_free_form_object_member_is_closed_for_the_strict_contract():
-    """cinatra#3133 — `{"type": "object"}` says nothing about what is inside,
-    and the strict structured-output contract has no way to ask for that: it
-    requires `additionalProperties: false` on EVERY object node, so there is no
-    open map to request and ONE node missing the keyword makes the provider
-    refuse the whole schema ("'additionalProperties' is required to be supplied
-    and to be false").
-
-    The pass therefore emits the CLOSED EMPTY object — it asks for an object and
-    promises nothing inside it, which is exactly what the declaration said. It
-    still invents no member, and it still names the path in the report so the
-    load-time note can ask for the one declaration in the AGENT's own OAS that
-    gives an answer somewhere to put its content.
+def test_a_list_of_objects_without_named_fields_is_not_sent_as_an_enforced_schema():
+    """The strict structured-output contract has no open map: every object node
+    must be closed (cinatra#3133), and a closed node without members permits
+    only `{}`. Enforced, it empties the list the step was asked for.
     """
-    doc = _bridge_oas(
-        [{"title": "ideas", "type": "array", "json_schema": {"items": {"type": "object"}}}]
+    schema = _derived_open_schema(
+        [
+            {"title": "ideas", "type": "array", "json_schema": {"items": {"type": "object"}}},
+            {"title": "notes", "type": "string"},
+        ]
     )
-    agent_loader._derive_bridge_output_schemas(doc, "fixture/bridge")
-    prop = _write_node(doc)["data"]["output_schema"]["properties"]["ideas"]
-    assert prop["items"] == {
+    assert schema == {
         "type": "object",
-        "properties": {},
-        "required": [],
+        "properties": {
+            "ideas": {"type": "array", "title": "ideas", "items": {"type": "object"}},
+            "notes": {"type": "string", "title": "notes"},
+        },
+        "required": ["ideas", "notes"],
         "additionalProperties": False,
     }
 
 
-def test_a_free_form_object_output_is_closed_for_the_strict_contract():
+def test_an_object_output_without_named_fields_is_not_sent_as_an_enforced_schema():
     """The OTHER branch, one level up: a whole declared OUTPUT of type `object`
-    that names no members goes through `_output_property_json_schema`, not
-    `_strict_declared_subschema`, and has to reach the provider just as closed.
+    goes through `_output_property_json_schema`, not `_strict_declared_subschema`.
     """
-    doc = _bridge_oas([{"title": "draft", "type": "object"}])
-    agent_loader._derive_bridge_output_schemas(doc, "fixture/bridge")
-    assert _write_node(doc)["data"]["output_schema"]["properties"]["draft"] == {
-        "type": "object",
-        "title": "draft",
-        "properties": {},
-        "required": [],
-        "additionalProperties": False,
-    }
+    schema = _derived_open_schema([{"title": "draft", "type": "object"}])
+    assert schema["properties"]["draft"] == {"type": "object", "title": "draft"}
 
 
-def test_a_memberless_object_cannot_keep_a_contradictory_authored_shape():
-    """The two keywords are SUPPLIED, not merely defaulted (cinatra#3133).
-
-    An author can write a `required` naming keys the node never declares, or an
-    `additionalProperties: true`; both are refused by the strict contract, and
-    both used to ride through untouched because this branch set nothing at all.
-    The emitted node now says the same thing its (empty) member map says.
+def test_one_open_level_deep_inside_a_declared_output_opens_the_step():
+    """One closed empty level anywhere empties that level, so the place of the
+    open level must not matter; the declared levels around it stay as they are.
     """
-    doc = _bridge_oas(
+    schema = _derived_open_schema(
         [
             {
-                "title": "draft",
+                "title": "sheet",
                 "type": "object",
                 "json_schema": {
-                    "items": None,
+                    "properties": {"lang": {"type": "string"}, "meta": {"type": "object"}}
                 },
             }
         ]
     )
-    _write_node(doc)["outputs"][0] = {
-        "title": "draft",
+    assert schema["properties"]["sheet"] == {
         "type": "object",
-        "required": ["headline"],
-        "additionalProperties": True,
-    }
-    agent_loader._derive_bridge_output_schemas(doc, "fixture/bridge")
-    assert _write_node(doc)["data"]["output_schema"]["properties"]["draft"] == {
-        "type": "object",
-        "title": "draft",
-        "properties": {},
-        "required": [],
+        "title": "sheet",
+        "properties": {"lang": {"type": "string"}, "meta": {"type": "object"}},
+        "required": ["lang", "meta"],
         "additionalProperties": False,
     }
 
 
-def test_an_object_node_behind_a_branch_or_a_nullable_type_is_closed_too():
-    """cinatra#3133 — `properties` and a single `items` are not the only roads
-    to an object node. A branch list (`anyOf` / `oneOf` / `allOf`), the nullable
-    `["object", "null"]` spelling and the tuple spelling of `items` all put an
-    object where the provider validates one, and ONE such node without
-    `additionalProperties` refuses the whole schema just as loudly. None of the
-    shipped agents writes these forms today; the pass closes them anyway,
-    because the cost of missing one is the entire request.
+def test_an_open_level_does_not_say_it_is_closed():
+    """An empty member map and `additionalProperties: false` tell the model that
+    nothing may stand there; what else the author wrote on the level stays.
     """
-    doc = _bridge_oas(
+    schema = _derived_open_schema(
         [
-            {
-                "title": "branches",
-                "type": "array",
-                "json_schema": {
-                    "items": {"anyOf": [{"type": "object"}, {"type": "null"}]}
-                },
-            },
             {
                 "title": "rows",
                 "type": "array",
-                "json_schema": {"items": {"type": ["object", "null"]}},
-            },
-            {
-                "title": "pairs",
-                "type": "array",
-                "json_schema": {"items": [{"type": "object"}, {"type": "string"}]},
-            },
+                "json_schema": {
+                    "items": {
+                        "type": "object",
+                        "description": "One row.",
+                        "properties": {},
+                        "additionalProperties": False,
+                    }
+                },
+            }
         ]
     )
-    agent_loader._derive_bridge_output_schemas(doc, "fixture/bridge")
-    props = _write_node(doc)["data"]["output_schema"]["properties"]
-
-    closed = {
+    assert schema["properties"]["rows"]["items"] == {
         "type": "object",
-        "properties": {},
-        "required": [],
-        "additionalProperties": False,
+        "description": "One row.",
     }
-    assert props["branches"]["items"]["anyOf"] == [closed, {"type": "null"}]
-    assert props["rows"]["items"] == dict(closed, type=["object", "null"])
-    assert props["pairs"]["items"] == [closed, {"type": "string"}]
+
+
+def test_an_open_object_behind_a_branch_or_a_nullable_type_is_not_enforced_either():
+    """`properties` and a single `items` are not the only roads to an object
+    node: a branch list, the nullable `["object", "null"]` spelling and the
+    tuple spelling of `items` put one where a provider validates it too.
+    """
+    for items in (
+        {"anyOf": [{"type": "object"}, {"type": "null"}]},
+        {"type": ["object", "null"]},
+        [{"type": "object"}, {"type": "string"}],
+    ):
+        schema = _derived_open_schema(
+            [{"title": "rows", "type": "array", "json_schema": {"items": items}}]
+        )
+        assert schema["properties"]["rows"]["items"] == items
+
+
+def test_an_authored_open_output_schema_wins():
+    authored = {"type": "object", "properties": {"draft": {"type": "object"}}}
+    doc = _bridge_oas([{"title": "draft", "type": "object"}])
+    _write_node(doc)["data"]["open_output_schema"] = authored
+    assert agent_loader._derive_bridge_output_schemas(doc, "fixture/bridge") == []
+    assert _write_node(doc)["data"]["open_output_schema"] is authored
+    assert "output_schema" not in _write_node(doc)["data"]
 
 
 def test_a_reference_is_carried_as_written_because_the_pass_resolves_none():
@@ -751,15 +750,15 @@ def _object_nodes(node, path="$"):
 
 
 def test_every_object_node_in_an_emitted_schema_is_strict():
-    """The WHOLE emitted tree, not one branch (cinatra#3133): walk it and demand
-    both strict keywords on every object node — the root, declared member maps
-    and free-form levels alike — because that is what the provider validates and
-    a single node without `additionalProperties` refuses the entire request.
+    """The WHOLE tree a provider is asked to enforce, not one branch
+    (cinatra#3133): walk it and demand both strict keywords on every object node,
+    because that is what the provider validates and a single node without
+    `additionalProperties` refuses the entire request. A node with an open level
+    never gets here (cinatra#7092).
     """
+    lang = {"lang": {"type": "string"}}
     doc = _bridge_oas(
         [
-            {"title": "ideas", "type": "array", "json_schema": {"items": {"type": "object"}}},
-            {"title": "draft", "type": "object"},
             {"title": "sheets", "type": "array", "json_schema": {"items": IDEA_ITEM}},
             {
                 "title": "meta",
@@ -771,13 +770,17 @@ def test_every_object_node_in_an_emitted_schema_is_strict():
                 "title": "branches",
                 "type": "array",
                 "json_schema": {
-                    "items": {"anyOf": [{"type": "object"}, {"type": "null"}]}
+                    "items": {
+                        "anyOf": [{"type": "object", "properties": lang}, {"type": "null"}]
+                    }
                 },
             },
             {
                 "title": "rows",
                 "type": "array",
-                "json_schema": {"items": {"type": ["object", "null"]}},
+                "json_schema": {
+                    "items": {"type": ["object", "null"], "properties": lang}
+                },
             },
         ]
     )
@@ -789,8 +792,6 @@ def test_every_object_node_in_an_emitted_schema_is_strict():
     # run cannot mean the walk simply found nothing to check.
     assert [path for path, _ in walked] == [
         "$",
-        "$.ideas[]",
-        "$.draft",
         "$.sheets[]",
         "$.meta",
         "$.branches[]|anyOf[0]",
@@ -941,7 +942,7 @@ def test_every_shipped_agent_asks_for_exactly_the_members_it_declares(package_di
     reported = {r["node"]: set(r["free_form"]) for r in report}
 
     for node in _bridge_nodes_with_outputs(doc):
-        schema = node.get("data", {}).get("output_schema")
+        schema = _asked_schema(node)
         assert isinstance(schema, dict), (
             f"{package_dir}: bridge node {node.get('id')!r} declares outputs but "
             f"would still ask for shapeless prose"
@@ -962,13 +963,13 @@ def test_every_shipped_agent_asks_for_exactly_the_members_it_declares(package_di
                 for name, sub in members.items():
                     check(derived["properties"][name], sub, f"{path}.{name}")
             elif derived.get("type") == "object":
-                # Nothing declared inside: the request asks for the CLOSED EMPTY
-                # object the strict contract can carry (cinatra#3133) — no member
-                # invented — and the pass must still have SAID so.
-                assert derived["properties"] == {}
-                assert derived["required"] == []
-                assert derived["additionalProperties"] is False
+                # Nothing declared inside: the level stays open, no provider is
+                # asked to enforce the schema around it (cinatra#7092), and the
+                # pass must still have SAID so.
+                assert "properties" not in derived
+                assert derived.get("additionalProperties") is not False
                 assert path in free_form
+                assert "output_schema" not in node["data"]
             declared_items = _declared_items(declared)
             if declared_items is not None:
                 check(derived["items"], declared_items, f"{path}[]")
@@ -1006,3 +1007,29 @@ def test_every_reported_free_form_path_is_genuinely_undeclared(package_dir):
                 f"{package_dir}: {path} is reported free-form but the file "
                 f"declares its members"
             )
+
+
+def test_the_outputs_shipped_agents_leave_open_on_purpose_are_enforced_by_no_provider():
+    """An output whose own description records that it stays open ("intentionally
+    free-form") is the case of cinatra#7092. Read from the files, so no agent is
+    named here; which outputs the pins hold is stated in the host's suite
+    (packages/agents/src/__tests__/lifecycle-d-w6-bridge-output-declarations.test.ts).
+    """
+    recorded = []
+    for package_dir in _shipped_agent_dirs():
+        doc = _shipped_oas(package_dir)
+        agent_loader._derive_bridge_output_schemas(doc, package_dir)
+        for node in _bridge_nodes_with_outputs(doc):
+            for output in node["outputs"]:
+                if "intentionally free-form" not in str(output.get("description", "")).lower():
+                    continue
+                where = f"{package_dir} {node.get('id')}/{output['title']}"
+                recorded.append(where)
+                assert "output_schema" not in node["data"], where
+                prop = node["data"]["open_output_schema"]["properties"][output["title"]]
+                level = prop["items"] if prop["type"] == "array" else prop
+                assert level["type"] == "object", where
+                assert "properties" not in level, where
+                assert level.get("additionalProperties") is not False, where
+    if not recorded:
+        pytest.skip("no mounted agent leaves an output open on purpose")

@@ -372,6 +372,20 @@ describe("the scripted structured-output contract — conforming by TYPE, not by
       ).toEqual({ undeclared: expect.stringContaining(UAT_SENTINEL) });
     });
 
+    // Without a field, every scripted run of a step with such an output would end stopped (cinatra#7092).
+    it("an object that names no fields at all answers one scripted field", () => {
+      expect(
+        scriptedOutputFor({ type: "object", required: ["rows"], properties: { rows: { type: "array", items: { type: "object" } } } }),
+      ).toEqual({ rows: [{ value: expect.stringContaining(UAT_SENTINEL) }] });
+    });
+
+    // red-first-pin: a closed object without fields still answers an empty object
+    it("a closed object without fields still answers an empty object", () => {
+      expect(
+        scriptedOutputFor({ type: "object", required: [], properties: {}, additionalProperties: false }),
+      ).toEqual({});
+    });
+
     it("each scalar type takes its minimal value and every string carries the sentinel", () => {
       expect(
         scriptedOutputFor({
