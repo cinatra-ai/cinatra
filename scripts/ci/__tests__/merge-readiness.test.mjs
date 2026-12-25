@@ -1358,7 +1358,7 @@ esac
     return { PATH: `${bin}:/usr/bin:/bin` };
   }
 
-  function runEvaluator(polls, eventName = "pull_request") {
+  function runEvaluator(polls, eventName = "pull_request", row = null) {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "readiness-cli-")));
     const queued = eventName === "merge_group";
     try {
@@ -1368,7 +1368,7 @@ esac
         ? { merge_group: { head_sha: GROUP, base_sha: BASE, base_ref: "refs/heads/main" } }
         : { pull_request: { number: 7, base: { ref: "main" } } }));
       const { state } = queueTransport();
-      const file = { filename: "src/app/page.tsx", status: "modified", sha: HEAD, additions: 1, deletions: 0, changes: 1 };
+      const file = row ?? { filename: "src/app/page.tsx", status: "modified", sha: HEAD, additions: 1, deletions: 0, changes: 1 };
       fs.writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ polls, pull: state.pull, file }));
       fs.writeFileSync(path.join(dir, "sleeps"), "");
       fs.writeFileSync(path.join(dir, "fetch-standin.mjs"), FETCH_STANDIN);
@@ -1430,7 +1430,6 @@ esac
     expect(status).toBe(1);
   });
 
-  // red-first-expect: slept on a pull request
   it("on a pull request: ends at once as pending while one check still runs", () => {
     const { status, stdout, stderr, sleeps } = runEvaluator([buildRunning(), allGreen()]);
     expect(sleeps, "slept on a pull request").toEqual([]);
@@ -1440,7 +1439,6 @@ esac
     expect(status).toBe(EXIT_PENDING);
   });
 
-  // red-first-expect: slept on a pull request
   it("on a pull request: an expected check that is not registered yet is pending, not missing", () => {
     const { status, stdout, stderr, sleeps } = runEvaluator([poll([release(), ...otherChecks()], "in_progress"), allGreen()]);
     expect(sleeps, "slept on a pull request").toEqual([]);
@@ -1451,7 +1449,6 @@ esac
     expect(status).toBe(EXIT_PENDING);
   });
 
-  // red-first-expect: slept on a pull request
   it("on a pull request: a failed check beside a running one is named, and judged only on the re-run", () => {
     const { status, stderr, sleeps } = runEvaluator([
       poll([checkRun(1001, 1000, 100, "build", "completed", "failure"), checkRun(1002, 1000, 100, "Create GitHub Release", "queued"), ...otherChecks()], "in_progress"),
@@ -1462,7 +1459,6 @@ esac
     expect(status).toBe(EXIT_PENDING);
   });
 
-  // red-first-expect: slept on a pull request
   it("on a pull request: a check that never registers stays pending and named, never green", () => {
     for (const p of [poll([release(), ...otherChecks()]), { checkRuns: [], runs: listing([SELF_RUN]) }]) {
       const { status, stdout, stderr, sleeps } = runEvaluator([p]);
@@ -1484,7 +1480,6 @@ esac
     expect(status).toBe(0);
   });
 
-  // red-first-expect: slept on a pull request
   it("passes a draft pull request made ready seconds later on the re-run after the newer run is green", () => {
     const [first, second] = [
       // The first read: the first run of gates.yml was cancelled, its build killed;
@@ -1534,5 +1529,58 @@ esac
       expect(stdout).not.toContain("merge-readiness: PASS");
       expect(status).toBe(1);
     }
+  });
+
+  // A renamed file is listed under its new name, with the old one beside it
+  // (cinatra#6863). `design-visual-verify` is expected for `src/**` only.
+  const renamed = (from, to) => ({ filename: to, previous_filename: from, status: "renamed", sha: HEAD, additions: 0, deletions: 0, changes: 0 });
+  const movedOut = () => renamed("src/app/page.tsx", "docs/page.tsx");
+  const withoutDesign = () => ({
+    checkRuns: [checkRun(1001, 1000, 100, "build"), release(), otherChecks()[0]],
+    runs: listing([workflowRun(100, 1000, GATES), SELF_RUN, otherRuns()[0]]),
+  });
+  const withDesign = (status, conclusion) => ({
+    checkRuns: [...withoutDesign().checkRuns, checkRun(4001, 4000, 400, "design-visual-verify", status, conclusion)],
+    runs: listing([...withoutDesign().runs.workflow_runs, workflowRun(400, 4000, DESIGN, status, conclusion)]),
+  });
+
+  // red-first-expect: the old name of a renamed file was not counted
+  it("on a pull request: a file moved out of a check's paths keeps that check, and its failure fails the job", () => {
+    const { status, stderr } = runEvaluator([withDesign("completed", "failure")], "pull_request", movedOut());
+    expect(status, "the old name of a renamed file was not counted").toBe(1);
+    expect(stderr).toContain("::error::merge-readiness: failed: 'design-visual-verify'");
+  });
+
+  // red-first-expect: the old name of a renamed file was not counted
+  it("on a pull request: a file moved out of a check's paths keeps that check, and is pending while it runs", () => {
+    const { status, stderr } = runEvaluator([withDesign("in_progress")], "pull_request", movedOut());
+    expect(status, "the old name of a renamed file was not counted").toBe(EXIT_PENDING);
+    expect(stderr).toContain("pending: 'design-visual-verify' is still 'in_progress'");
+    expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+  });
+
+  it("on a pull request: a file moved out of the paths of a workflow with no run at the head expects nothing from it", () => {
+    const { status, stdout, stderr } = runEvaluator([withoutDesign()], "pull_request", movedOut());
+    expect(stdout).toContain("merge-readiness: PASS");
+    expect(stdout).toContain('not applicable to this candidate (paths ["src/**"]): design-visual-verify');
+    expect(stderr).not.toContain("::error::");
+    expect(status).toBe(0);
+  });
+
+  it("on a pull request: a new name in a check's paths expects the check, with a run of its workflow or without one", () => {
+    const movedIn = renamed("docs/page.tsx", "src/app/page.tsx");
+    const failed = runEvaluator([withDesign("completed", "failure")], "pull_request", movedIn);
+    expect(failed.stderr).toContain("::error::merge-readiness: failed: 'design-visual-verify'");
+    expect(failed.status).toBe(1);
+    const absent = runEvaluator([withoutDesign()], "pull_request", movedIn);
+    expect(absent.stderr).toContain("not judged yet: missing: no check run named 'design-visual-verify'");
+    expect(absent.status).toBe(EXIT_PENDING);
+  });
+
+  it("on a pull request: a row without an old name is read by its name alone", () => {
+    const row = { filename: "docs/page.tsx", status: "modified", sha: HEAD, additions: 1, deletions: 0, changes: 1 };
+    const { status, stdout } = runEvaluator([withDesign("completed", "failure")], "pull_request", row);
+    expect(stdout).toContain("merge-readiness: PASS");
+    expect(status).toBe(0);
   });
 });
