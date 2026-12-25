@@ -1,100 +1,57 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
-import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { writeFileSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { ComponentType } from "react";
 import {
   compileOasAgentJson,
   __resetRegistryCacheForTests,
   type CompiledAgentOasStep,
 } from "../oas-compiler";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
-import { CampaignRecipientsReviewRenderer } from "../campaign-recipients-review-renderer";
+import { GENERATED_FIELD_RENDERER_BINDINGS } from "@/lib/generated/agent-bindings";
 
 // ---------------------------------------------------------------------------
-// #1960 — end-to-end resolution lock for the campaign-recipients-review APPROVAL
-// GATE (the recipients analogue of the #1959 drafts-review lock).
+// #1960 — end-to-end lock for the recipients-review APPROVAL GATE of the
+// recipient selection agent (the recipients analogue of the #1959 drafts-review
+// lock).
 //
-// The gate is an InputMessageNode whose `metadata.cinatra.renderer` names the
-// PACK renderer id (relocated into @cinatra-ai/email-artifacts, cinatra#1960):
+// Until cinatra#3828 the gate was an InputMessageNode whose
+// `metadata.cinatra.renderer` named a PACK renderer id (relocated into
+// @cinatra-ai/email-artifacts, cinatra#1960), and this test followed
 //
-//   OAS gate `renderer` metadata (the pack id)
-//     → compiled approvalPolicy.steps[].xRenderer            (oas-compiler)
-//       → fieldRendererRegistry.resolve → the PACK wrapper   (register-default-renderers + generated map)
+//   OAS gate `renderer` metadata → compiled approvalPolicy.steps[].xRenderer
+//     → fieldRendererRegistry.resolve → the PACK wrapper.
 //
-// The RESOLUTION KEY is the compiled step.xRenderer (sourced from `renderer`),
-// NOT the node's `a2uiSurfaceId` (inert for an InputMessageNode gate). A
-// regression that (a) drops the renderer passthrough in the InputMessageNode
-// compile branch, (b) reverts the gate id to the pre-#1960
-// the RETIRED reviewer gate id, or (c) removes the pack id from
-// the generated component map, fails this test.
+// At the agent's pin of 0.1.8 the gate is a DECLARED CHOICE the application
+// draws: it names no renderer, the email artifact package ships no step screen,
+// and the pack id is in no bundled binding. This test now follows the real
+// pinned flow through the same compiler:
 //
-// RETIREMENT (cinatra#1796): the pre-#1960 reviewer gate id is RETIRED and
-// the host CampaignRecipientsReviewRenderer (it is NOT in the generated map). The
-// hybrid `campaign-recipients-review` kind is agent-namespaced-pack /
-// reviewer-host by design (cinatra#1960).
+//   OAS gate `metadata.cinatra.choice` → compiled approvalPolicy.steps[].choice
+//     (and choiceGateNode), with the schema floor (no pack id) as the step's
+//     xRenderer, and the former pack id resolving to NOTHING.
+//
+// The compile-and-resolve lock of a pack-served gate renderer (the renderer
+// passthrough, the verbatim resolution key, the inert a2uiSurfaceId, the pack
+// wrapper) is pinned in drafts-review-gate-resolution.test.ts on a binding that
+// is still bundled.
 // ---------------------------------------------------------------------------
 
-const PACK_WRAPPER_PREFIX = "ExtensionFieldRenderer(";
-const RECIPIENT_SELECTION_PACKAGE = "@cinatra-ai/email-recipient-selection-agent";
-const PACK_GATE_ID = "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review";
+// The recipient selection agent is read from the generated map by the kind of its
+// result binding (a core test does not name a pinned pack, cinatra#4531).
+const RESULT_BINDING = GENERATED_FIELD_RENDERER_BINDINGS.find((b) => b.kind === "campaign-recipients-review");
+if (!RESULT_BINDING) throw new Error("no bundled binding of the campaign recipients review kind");
+const RECIPIENT_SELECTION_PACKAGE = RESULT_BINDING.id.split(":")[0]!;
+const FORMER_PACK_GATE_ID = `${RECIPIENT_SELECTION_PACKAGE}:campaign-recipients-review`;
 // cinatra#1796 teardown: the RETIRED pre-#1960 gate id. Reassembled from parts
 // so this file holds no live reference to the retired identity — the
 // repo-wide exact-identity grep must stay at zero.
 const RETIRED_GATE_ID = ["@cinatra-ai/", "reviewer", "-agent:contacts-output"].join("");
-
-// One-gate flow mirroring the real recipients-review OAS shape:
-//   start → approval_gate (InputMessageNode) → end
-function buildGateOas(packageName: string, rendererId: string): Record<string, unknown> {
-  return {
-    agentspec_version: "26.1.0",
-    component_type: "Flow",
-    id: "recipients-review-flow",
-    name: "Recipients Review Flow",
-    metadata: { cinatra: { type: "node", packageName } },
-    inputs: [{ title: "campaignId", type: "string" }],
-    outputs: [],
-    start_node: { $component_ref: "start" },
-    nodes: [
-      { $component_ref: "start" },
-      { $component_ref: "approval_gate" },
-      { $component_ref: "end" },
-    ],
-    control_flow_connections: [
-      { component_type: "ControlFlowEdge", name: "e1", from_node: { $component_ref: "start" }, to_node: { $component_ref: "approval_gate" } },
-      { component_type: "ControlFlowEdge", name: "e2", from_node: { $component_ref: "approval_gate" }, to_node: { $component_ref: "end" } },
-    ],
-    $referenced_components: {
-      start: {
-        component_type: "StartNode",
-        id: "start",
-        name: "Setup",
-        inputs: [{ title: "campaignId", type: "string" }],
-        metadata: { cinatra: { required: ["campaignId"] } },
-      },
-      approval_gate: {
-        component_type: "InputMessageNode",
-        id: "approval_gate",
-        name: "Review and approve",
-        metadata: {
-          cinatra: {
-            riskClass: "approval",
-            requiresApproval: true,
-            renderer: rendererId,
-            // Inert for InputMessageNode gates — asserted below to prove it is
-            // NOT the resolution key.
-            a2uiSurfaceId: "reviewer:approval-gate:input",
-            surfaceGateInputs: true,
-          },
-        },
-        inputs: [{ title: "confirmedRecipients", type: "array" }],
-        outputs: [{ title: "userResponse", type: "string" }],
-      },
-      end: { component_type: "EndNode", id: "end", name: "End", outputs: [] },
-    },
-  };
-}
+const PACK_DIR = path.resolve(__dirname, "../../../../extensions", RECIPIENT_SELECTION_PACKAGE.replace(/^@/, ""));
+const REAL_OAS = path.join(PACK_DIR, "cinatra/oas.json");
+const REAL_PACKAGE_JSON = path.join(PACK_DIR, "package.json");
 
 let tempDir: string;
 beforeEach(() => {
@@ -105,25 +62,18 @@ afterEach(() => {
   rmSync(tempDir, { recursive: true, force: true });
 });
 
-async function compileGateStep(
-  packageName: string,
-  rendererId: string,
-): Promise<CompiledAgentOasStep> {
-  const oasPath = path.join(tempDir, "oas.json");
-  writeFileSync(oasPath, JSON.stringify(buildGateOas(packageName, rendererId), null, 2));
+async function compileRealGateSteps(): Promise<CompiledAgentOasStep[]> {
   const regPath = path.join(tempDir, "components.json");
   writeFileSync(regPath, JSON.stringify({ components: {} }));
   const res = await compileOasAgentJson({
-    packageName,
-    oasSourcePath: oasPath,
+    packageName: RECIPIENT_SELECTION_PACKAGE,
+    oasSourcePath: REAL_OAS,
     registryPath: regPath,
     executionProvider: "wayflow",
   });
   expect(res.ok, res.ok ? "" : (res as { error?: string }).error).toBe(true);
   if (!res.ok) throw new Error("unreachable");
-  const gate = res.value.approvalPolicy.steps.find((s) => s.nodeType === "input_message");
-  expect(gate, `no input_message gate compiled for ${packageName}`).toBeTruthy();
-  return gate!;
+  return res.value.approvalPolicy.steps.filter((s) => s.nodeType === "input_message");
 }
 
 function resolveRenderer(xRenderer: string) {
@@ -138,30 +88,47 @@ function resolveRenderer(xRenderer: string) {
   return fieldRendererRegistry.resolve("hitl-field", schema, ctx as never);
 }
 
-describe("#1960 recipients-review approval-gate resolution (compile → resolve)", () => {
+describe("#1960 recipients-review approval-gate (compile → declared choice)", () => {
   beforeAll(() => {
     fieldRendererRegistry.clear();
     ensureDefaultFieldRenderersRegistered();
   });
 
-  it("OAS gate renderer → compiled xRenderer → PACK wrapper", async () => {
-    const gate = await compileGateStep(RECIPIENT_SELECTION_PACKAGE, PACK_GATE_ID);
+  it("the real flow's two gates compile to their choice declarations and carry no renderer", async () => {
+    const gates = await compileRealGateSteps();
+    const byNode = new Map(gates.map((g) => [g.choiceGateNode, g]));
+    expect([...byNode.keys()].sort()).toEqual(["approval_gate", "scope_gate"]);
 
-    // 1. The compiler carries the OAS `renderer` metadata onto the step as the
-    //    resolution key — verbatim, no a2uiSurfaceId substitution.
-    expect(gate.xRenderer).toBe(PACK_GATE_ID);
-    expect(gate.xRenderer).not.toBe(RETIRED_GATE_ID);
-    expect(gate.a2uiSurfaceId).toBeUndefined();
+    for (const [node, expected] of [
+      ["scope_gate", { rowsFrom: "lists", selection: "several", minSelected: 1 }],
+      ["approval_gate", { rowsFrom: "rows", selection: "several", minSelected: 0 }],
+    ] as const) {
+      const gate = byNode.get(node)!;
+      // 1. The compiler carries the gate's declared choice onto the step, and the
+      //    gate names no renderer: the step falls to the schema floor and has
+      //    no resolution key of a pack.
+      expect(gate.choice, node).toMatchObject(expected);
+      expect(gate.xRenderer, node).toBe(SCHEMA_FIELD_FALLBACK_RENDERER_ID);
+      // a2uiSurfaceId is inert for an InputMessageNode gate: never compiled onto
+      // the step.
+      expect(gate.a2uiSurfaceId, node).toBeUndefined();
+      for (const key of ["question", "submitLabel", "emptyText", "errorText"]) {
+        const text = (gate.choice as unknown as Record<string, unknown>)[key];
+        expect(typeof text, `${node} ${key}`).toBe("string");
+        expect((text as string).trim().length, `${node} ${key}`).toBeGreaterThan(0);
+      }
+    }
+  });
 
-    // 2. That exact compiled key resolves to the PACK renderer (the
-    //    ExtensionFieldRenderer wrapper), NOT the host CampaignRecipientsReviewRenderer.
-    const entry = resolveRenderer(gate.xRenderer!);
-    expect(entry, `no renderer resolved for ${PACK_GATE_ID}`).toBeTruthy();
-    const resolved = entry!.renderer as ComponentType & { displayName?: string };
-    expect(resolved.displayName).toBe(`${PACK_WRAPPER_PREFIX}${PACK_GATE_ID})`);
-    expect(resolved).not.toBe(CampaignRecipientsReviewRenderer);
-    // The pack gate is a mid-run HITL surface (manifest-declared).
-    expect(entry!.midRunHitl).toBe(true);
+  it("cinatra#3828: the former pack gate id is in no bundled binding and resolves to NOTHING", () => {
+    expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.id === FORMER_PACK_GATE_ID)).toBe(false);
+    expect(resolveRenderer(FORMER_PACK_GATE_ID)).toBeFalsy();
+    // The agent's own package declares no step screen with that id: its one
+    // field renderer is the result's `:output` binding.
+    const pkg = JSON.parse(readFileSync(REAL_PACKAGE_JSON, "utf8")) as {
+      cinatra: { fieldRenderers: Array<{ id: string }> };
+    };
+    expect(pkg.cinatra.fieldRenderers.map((b) => b.id)).toEqual([`${RECIPIENT_SELECTION_PACKAGE}:output`]);
   });
 
   it("cinatra#1796: the RETIRED reviewer gate id resolves to NOTHING", () => {
@@ -169,7 +136,7 @@ describe("#1960 recipients-review approval-gate resolution (compile → resolve)
     // deliberate hybrid split, #1960). The reviewer package, its bindings and
     // its kind are now gone, so a stale template still carrying the old id
     // resolves to NO renderer rather than silently rendering a review
-    // surface no live flow produces. The pack id above is the only path.
+    // surface no live flow produces.
     expect(resolveRenderer(RETIRED_GATE_ID)).toBeFalsy();
   });
 });
