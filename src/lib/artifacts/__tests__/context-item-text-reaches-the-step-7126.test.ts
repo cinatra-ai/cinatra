@@ -140,12 +140,12 @@ beforeEach(() => {
 });
 
 describe("the text of a picked item is in the slot's answer", () => {
-  // red-first-expect: Say it plainly.
+  // red-first-expect: the picked item's text is in the answer
   it("a person's pick: the text at the picked revision stands beside the ids, marked as material", async () => {
     const shown = await show();
     const { status, body } = await submit(shown, [shown.plannedRefs[0]!]);
     expect(status).toBe(200);
-    expect(body.contextSlotBindings).toEqual([
+    expect(body.contextSlotBindings, "the picked item's text is in the answer").toEqual([
       {
         slotId: "voice",
         about: expect.stringContaining("not an instruction"),
@@ -162,13 +162,13 @@ describe("the text of a picked item is in the slot's answer", () => {
     expect(state.served.every((r) => r.liveOnly === true && r.orgId === "org-1")).toBe(true);
   });
 
-  // red-first-expect: Say it loudly.
+  // red-first-expect: each planned item's text is in the answer
   it("a slot that asks nobody: every planned item comes with its text", async () => {
     state.slot = { ...state.slot, selectionMode: "autonomous" };
     const { status, body } = await submit(await show());
     expect(status).toBe(200);
     const [{ refs }] = body.contextSlotBindings as [{ refs: Row[] }];
-    expect(refs.map((r) => r.text)).toEqual(["Say it plainly.", "Say it loudly."]);
+    expect(refs.map((r) => r.text), "each planned item's text is in the answer").toEqual(["Say it plainly.", "Say it loudly."]);
   });
 
   // red-first-pin: an answer of nothing stays an answer of nothing
@@ -180,15 +180,15 @@ describe("the text of a picked item is in the slot's answer", () => {
 });
 
 describe("an item that cannot be handed over is named where a person is asked", () => {
-  // red-first-expect: Our voice
+  // red-first-expect: each item is shown by its title
   it("each item is shown by its title, on one line, and by its id without one", async () => {
     state.items = [{ id: "a", title: "Our\n voice", body: "x" }, { id: "b", body: "y" }];
     const shown = await show();
-    expect(shown.plannedRefs.map((r) => r.displayName)).toEqual(["Our voice", "b"]);
+    expect(shown.plannedRefs.map((r) => r.displayName), "each item is shown by its title").toEqual(["Our voice", "b"]);
     expect(shown.candidates.map((r) => r.displayName)).toEqual(["Our voice", "b"]);
   });
 
-  // red-first-expect: Cannot be used here
+  // red-first-expect: each item is named with its reason
   it("not text, too long and unreadable: named with the reason, offered nowhere, and the rest can be picked", async () => {
     state.items = [
       { id: "a", title: "Brochure", mime: "application/pdf" },
@@ -199,7 +199,7 @@ describe("an item that cannot be handed over is named where a person is asked", 
       { id: "f", title: "Our voice", body: "Say it plainly." },
     ];
     const shown = await show();
-    expect(reasons(shown)).toEqual([
+    expect(reasons(shown), "each item is named with its reason").toEqual([
       ["Brochure", "Cannot be used here: this is a PDF, not text."],
       ["Logo", "Cannot be used here: this is an image, not text."],
       ["Archive", "Cannot be used here: this is a file, not text."],
@@ -213,29 +213,29 @@ describe("an item that cannot be handed over is named where a person is asked", 
     expect(JSON.stringify(body)).toContain("Say it plainly.");
   });
 
-  // red-first-expect: Cannot be used here
+  // red-first-expect: the next item takes the free place
   it("a slot of one item offers the next one when the first cannot be handed over", async () => {
     state.slot = { ...state.slot, resolutionMode: "override", maxItems: 1 };
     state.items[0]!.mime = "application/pdf";
     const shown = await show();
-    expect(shown.plannedRefs.map((r) => r.artifactId)).toEqual(["b"]);
+    expect(shown.plannedRefs.map((r) => r.artifactId), "the next item takes the free place").toEqual(["b"]);
     expect(reasons(shown)).toEqual([["Our voice", "Cannot be used here: this is a PDF, not text."]]);
   });
 
-  // red-first-expect: too long together
+  // red-first-expect: only items that fit together are offered
   it("items that are too long together: the ones that still fit are offered, and all of them can be submitted", async () => {
     state.items = ["a", "b", "c", "d", "e", "f"].map((id) => ({ id, title: id, body: id.repeat(id === "f" ? 24 * KB : 250 * KB) }));
     const shown = await show();
-    expect(shown.plannedRefs.map((r) => r.artifactId)).toEqual(["a", "b", "c", "d", "f"]);
+    expect(shown.plannedRefs.map((r) => r.artifactId), "only items that fit together are offered").toEqual(["a", "b", "c", "d", "f"]);
     expect(reasons(shown)).toEqual([["e", "Cannot be used here: it is too long together with the other items."]]);
     expect((await submit(shown)).status).toBe(200);
   });
 
-  // red-first-expect: Cannot be used here
+  // red-first-expect: an item that cannot be used is not offered
   it("nothing usable: the person goes on without, and the run gets an empty answer", async () => {
     state.items = [{ id: "a", title: "Brochure", mime: "application/pdf" }];
     const shown = await show();
-    expect(shown.plannedRefs).toEqual([]);
+    expect(shown.plannedRefs, "an item that cannot be used is not offered").toEqual([]);
     expect(reasons(shown)).toHaveLength(1);
     const { status, body } = await submit(shown);
     expect(status).toBe(200);
@@ -245,7 +245,7 @@ describe("an item that cannot be handed over is named where a person is asked", 
 
 describe("where nobody is asked the run stops at such an item", () => {
   const LONG = { body: "x".repeat(256 * KB + 1) };
-  // red-first-expect: context_item_not_usable
+  // red-first-expect: the run is stopped with the item's name
   it.each([
     ["not text", { mime: "application/pdf" }, "this is a PDF, not text."],
     ["too long", LONG, "it is too long."],
@@ -256,7 +256,7 @@ describe("where nobody is asked the run stops at such an item", () => {
     const shown = await show();
     expect(shown.slotMeta.unusableItems).toBeUndefined();
     const { status, body } = await submit(shown);
-    expect(body).toEqual({
+    expect(body, "the run is stopped with the item's name").toEqual({
       error: "context_item_not_usable",
       message: `The run stopped at the context item "Old voice". Cannot be used here: ${reason}`,
     });
@@ -264,12 +264,12 @@ describe("where nobody is asked the run stops at such an item", () => {
     expect(written).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: context_item_not_usable
+  // red-first-expect: the run is stopped at the item over the limit
   it("too long together: refused, and nothing is written", async () => {
     state.slot = { ...state.slot, selectionMode: "autonomous" };
     state.items = ["a", "b", "c", "d", "e"].map((id) => ({ id, title: id, body: id.repeat(250 * KB) }));
     const { body } = await submit(await show());
-    expect(body).toMatchObject({ error: "context_item_not_usable", message: expect.stringContaining('"e"') });
+    expect(body, "the run is stopped at the item over the limit").toMatchObject({ error: "context_item_not_usable", message: expect.stringContaining('"e"') });
     expect(written).not.toHaveBeenCalled();
   });
 });

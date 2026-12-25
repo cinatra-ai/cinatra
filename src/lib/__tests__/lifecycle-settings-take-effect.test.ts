@@ -1615,7 +1615,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(contextConsumerSteps(flow).map((s) => s.id)).toEqual(["data-tools", "empty-list", "no-list", "publishing"]);
     const r = await contextStepFindings(MADE_UP, flow, (t) => CONTEXT_SERVED.has(t));
     expect(r.steps).toBe(4);
-    expect(r.findings).toEqual([]);
+    expect(r.findings, r.findings.join("\n")).toEqual([]);
   }, 60_000);
 
   // red-first-expect: the provider call does not hold the text of the context bound to notes
@@ -1630,7 +1630,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     );
     const r = await contextStepFindings(MADE_UP, flow, (t) => CONTEXT_SERVED.has(t));
     expect(r.steps).toBe(3);
-    expect(r.findings).toEqual([]);
+    expect(r.findings, r.findings.join("\n")).toEqual([]);
   }, 60_000);
 
   // red-first-pin: (f) a consuming step whose prompt leaves the answer out does not get the context and is a finding
@@ -1854,6 +1854,6 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     }
     console.info(`[lifecycle-settings] (f) ${steps} model steps that consume a slot, ${WAYS.length} provider ways each`);
     if (fleet.notRead.length === 0) expect(steps).toBeGreaterThan(0);
-    expect(findings).toEqual([]);
+    expect(findings, findings.join("\n")).toEqual([]);
   }, 600_000);
 });
