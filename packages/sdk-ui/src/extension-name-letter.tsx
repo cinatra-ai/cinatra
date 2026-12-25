@@ -16,26 +16,35 @@ export function firstLetterOf(name: string): string | null {
   return null;
 }
 
+// The size of the avatar letter scaled to the tile: 24px on a 56px tile, so 20px
+// on the 46px marketplace tile, 17px on the 40px card and 14px on the 32px step.
+const SIZE_CLASS = { listing: "text-xl", card: "text-[17px]", step: "text-sm" } as const;
+
 /**
- * The letter of a name; `fallback` for a name without a letter. Each tile gives
- * its own type; the colour is that of the tile. The name stands beside the tile, so the letter is decoration.
+ * The letter of a name; `fallback` for a name without a letter. Face, style and
+ * weight are those of the avatar tile on every surface; only the size differs by
+ * tile. The retro theme restyles the data slot (retro.css), with its size by
+ * `data-tile`. The colour is that of the tile. The name stands beside the tile,
+ * so the letter is decoration.
  */
 export function ExtensionNameLetter({
   name,
   fallback = null,
-  className = "font-sans text-xl leading-none font-semibold",
-  slot = "extension-card-letter",
+  tile = "listing",
 }: {
   name: string;
   fallback?: React.ReactNode;
-  className?: string;
-  /** The retro theme restyles the default slot, the one of the marketplace card. */
-  slot?: string;
+  tile?: keyof typeof SIZE_CLASS;
 }) {
   const letter = firstLetterOf(name);
   if (!letter) return <>{fallback}</>;
   return (
-    <span aria-hidden="true" data-slot={slot} className={className}>
+    <span
+      aria-hidden="true"
+      data-slot="extension-card-letter"
+      data-tile={tile}
+      className={`font-sans ${SIZE_CLASS[tile]} leading-none font-semibold`}
+    >
       {letter}
     </span>
   );

@@ -30,13 +30,6 @@ const TILE_CLASS = {
   step: "flex size-8 shrink-0 items-center justify-center rounded-md border border-line bg-logo-tile text-brand-navy",
 } as const;
 
-// The letter of a tile without a logo (spec app-extensions §I): the display
-// face, italic, 800, at 26/56 of the tile, the ratio of the spec's avatar tile.
-const LETTER_CLASS = {
-  card: "font-display text-[19px] font-extrabold italic leading-none",
-  step: "font-display text-[15px] font-extrabold italic leading-none",
-} as const;
-
 /** The letter as a connector tile draws it; also the bracketed mark of a paired tile. */
 export function ConnectorLogoLetter({
   name,
@@ -47,7 +40,7 @@ export function ConnectorLogoLetter({
   size?: keyof typeof TILE_CLASS;
   fallback?: React.ReactNode;
 }) {
-  return <ExtensionNameLetter name={name} className={LETTER_CLASS[size]} slot="connector-logo-letter" fallback={fallback} />;
+  return <ExtensionNameLetter name={name} tile={size} fallback={fallback} />;
 }
 
 export interface ConnectorLogoTileProps extends Omit<React.HTMLAttributes<HTMLElement>, "className"> {

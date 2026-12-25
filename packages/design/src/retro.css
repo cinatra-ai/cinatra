@@ -2498,3 +2498,11 @@
   font-weight: var(--font-weight-extrabold);
   font-size: 21px;
 }
+
+/* The same letter on the connector tiles: 26/56 of the 40px and of the 32px tile. */
+:where([data-theme="retro"]) [data-slot="extension-card-letter"][data-tile="card"] {
+  font-size: 19px;
+}
+:where([data-theme="retro"]) [data-slot="extension-card-letter"][data-tile="step"] {
+  font-size: 15px;
+}

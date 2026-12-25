@@ -40,7 +40,7 @@ function tileFor(card: Partial<ConnectorCardData> & { slug: string; name: string
   return container.querySelector<HTMLElement>('[data-slot="connector-logo-tile"]')!;
 }
 
-const letterOf = (tile: HTMLElement) => tile.querySelector('[data-slot="connector-logo-letter"], [data-slot="extension-card-letter"]')?.textContent;
+const letterOf = (tile: HTMLElement) => tile.querySelector('[data-slot="extension-card-letter"]')?.textContent;
 
 describe("/connectors: a connector without a usable logo shows the first letter of its name", () => {
   it.each([
