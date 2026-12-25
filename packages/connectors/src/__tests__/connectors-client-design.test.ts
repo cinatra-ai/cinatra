@@ -689,15 +689,19 @@ describe("ConnectorsClient design-system contract", () => {
       // the aspect-ratio contract cannot rest on the asset's own viewBox /
       // preserveAspectRatio: `fill` is the CSS initial value, and a non-square
       // mark under it is stretched to the box. `object-contain` letterboxes it.
-      const img = SRC.match(/<img\s+src=\{connector\.logo\}[\s\S]*?\/>/);
+      const component = readFileSync(
+        new URL("../../../../src/components/extension-name-letter.tsx", import.meta.url),
+        "utf8",
+      );
+      const img = component.match(/<img\s+key=\{src\}[\s\S]*?\/>/);
       expect(img).not.toBeNull();
       expect(img![0]).toMatch(/className="size-5 object-contain"/);
     });
 
-    it("keeps the host icon map as the FALLBACK for a connector that declares none", () => {
-      // The self-describing tier is additive: no cinatra.logo → the render is
-      // byte-identical to what it was before the rollout.
-      expect(SRC).toMatch(/\{connector\.logo \? \([\s\S]*?\) : \(\s*iconForSlug\(connector\.slug\)/);
+    it("hands the declared logo and the name to the tile, with no host table behind them", () => {
+      // cinatra#4517: a connector that declares no logo shows the first letter.
+      expect(SRC).toMatch(/<LogoOrLetter\s+src=\{connector\.logo\}\s+name=\{connector\.name\}/);
+      expect(SRC).not.toContain("iconForSlug");
     });
   });
 });
