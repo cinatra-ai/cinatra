@@ -161,11 +161,11 @@ const AGENTS = [
 const runOf = (agent: { id: string }) => `run-of-${agent.id}`;
 const EVERYONE_IN_THE_ORGANIZATION = ["owner", "teammate", "project member", "organization admin", "organization member"];
 
-/** The access a person can choose when approving an agent, with who can start the agent then. */
-const CHOICES: { target: { level: "organization" | "team" | "project"; id: string }; starts: string[] }[] = [
-  { target: { level: "team", id: TEAM }, starts: ["owner", "teammate"] },
-  { target: { level: "project", id: PROJECT }, starts: ["owner", "project member"] },
-  { target: { level: "organization", id: ORG }, starts: EVERYONE_IN_THE_ORGANIZATION },
+/** The access a person can choose when approving an agent: what the agent stores then, and who can start it. */
+const CHOICES: { target: { level: "organization" | "team" | "project"; id: string }; stored: string[]; starts: string[] }[] = [
+  { target: { level: "team", id: TEAM }, stored: [`team:${TEAM}`], starts: ["owner", "teammate"] },
+  { target: { level: "project", id: PROJECT }, stored: [`project:${PROJECT}`], starts: ["owner", "project member"] },
+  { target: { level: "organization", id: ORG }, stored: ["workspace"], starts: EVERYONE_IN_THE_ORGANIZATION },
 ];
 
 /** Each selection of a run's Permissions screen, with who may answer the run then. */
@@ -186,6 +186,12 @@ const policy = (selection: string[]) => ({
 
 function setOwnerOnly(templateId: string): void {
   tables.agent_templates!.find((t) => t.id === templateId)!.agentAuthPolicy = JSON.stringify(policy(["owner"]));
+}
+
+/** The access stored on the row of an agent or of a run. */
+function storedAccess(table: "agent_templates" | "agent_runs", id: string): unknown {
+  const row = tables[table]!.find((one) => one.id === id)!;
+  return JSON.parse(String(row[table === "agent_runs" ? "authPolicy" : "agentAuthPolicy"]));
 }
 
 async function tool(name: "agent_run" | "agent_run_resume", input: Row): Promise<Row> {
@@ -260,12 +266,13 @@ describe("the access a person sets (cinatra#6457)", () => {
   // red-first-pin: the access chosen at the approval of an agent decides who starts it
   it("the access chosen at the approval of an agent decides who starts it", async () => {
     for (const agent of AGENTS) {
-      for (const { target, starts } of CHOICES) {
+      for (const { target, stored, starts } of CHOICES) {
         setOwnerOnly(agent.id);
         // Before the choice the agent is its creator's alone, so a choice that is lost cannot look like this one.
         expect({ agent: agent.id, target, starts: await whoStarts(agent.id) }).toEqual({ agent: agent.id, target, starts: ["owner"] });
 
         expect(await applyAgentApprovalAccess({ agentTemplateId: agent.id, target, userId: "owner" })).toBeNull();
+        expect(storedAccess("agent_templates", agent.id)).toEqual(policy(stored));
         expect({ agent: agent.id, target, starts: await whoStarts(agent.id) }).toEqual({ agent: agent.id, target, starts });
       }
     }
@@ -277,14 +284,18 @@ describe("the access a person sets (cinatra#6457)", () => {
       // The agent is open to the whole workspace, so the screen may offer every selection for its runs.
       tables.agent_templates!.find((t) => t.id === agent.id)!.agentAuthPolicy = JSON.stringify(policy(["workspace"]));
       for (const { selection, answers } of SELECTIONS) {
-        // Start from an access with other people, so a save that is lost cannot look like this one.
-        const before = selection[0] === "owner" ? [`org:${ORG}`] : ["owner"];
-        const people = selection[0] === "owner" ? EVERYONE_IN_THE_ORGANIZATION : ["owner"];
+        // Start from an access that lets other people answer, so a save that is lost cannot look like this one:
+        // the whole organization where the selection leaves the answer to the owner, the owner alone otherwise.
+        const ownerAnswersAlone = answers.length === 1;
+        const before = ownerAnswersAlone ? [`org:${ORG}`] : ["owner"];
+        const people = ownerAnswersAlone ? EVERYONE_IN_THE_ORGANIZATION : ["owner"];
         tables.agent_runs!.find((run) => run.id === runOf(agent))!.authPolicy = JSON.stringify(policy(before));
         expect({ agent: agent.id, selection, before, answers: await whoAnswers(runOf(agent)) }).toEqual({ agent: agent.id, selection, before, answers: people });
 
         signedIn.id = "owner";
         expect(await saveExtensionAccessPolicy("agent_run", runOf(agent), policy(selection) as never)).toEqual({ ok: true });
+        // Two selections can give the same people, so the stored selection is read as well.
+        expect(storedAccess("agent_runs", runOf(agent))).toEqual(policy(selection));
         expect({ agent: agent.id, selection, answers: await whoAnswers(runOf(agent)) }).toEqual({ agent: agent.id, selection, answers });
       }
     }
@@ -293,17 +304,21 @@ describe("the access a person sets (cinatra#6457)", () => {
   // red-first-pin: a run with no setting of its own is answered by the access its agent has
   it("a run with no setting of its own is answered by the access its agent has", async () => {
     for (const agent of AGENTS) {
-      for (const { target, starts } of CHOICES) {
+      for (const { target, stored, starts } of CHOICES) {
         setOwnerOnly(agent.id);
         expect({ agent: agent.id, target, answers: await whoAnswers(runOf(agent)) }).toEqual({ agent: agent.id, target, answers: ["owner"] });
 
         expect(await applyAgentApprovalAccess({ agentTemplateId: agent.id, target, userId: "owner" })).toBeNull();
+        expect(storedAccess("agent_templates", agent.id)).toEqual(policy(stored));
         // The people who may start the agent are the ones who may answer the owner's run of it.
         expect({ agent: agent.id, target, answers: await whoAnswers(runOf(agent)) }).toEqual({ agent: agent.id, target, answers: starts });
       }
       // Set on the agent's own Permissions screen: an admin of the organization reads the run, answering stays with its owner.
+      // The last choice above left the agent open to the whole organization, so a lost save would show.
+      expect(storedAccess("agent_templates", agent.id)).toEqual(policy(["workspace"]));
       signedIn.id = "owner";
       expect(await saveExtensionAccessPolicy("agent_template", agent.id, policy(["admin"]) as never)).toEqual({ ok: true });
+      expect(storedAccess("agent_templates", agent.id)).toEqual(policy(["admin"]));
       expect({ agent: agent.id, answers: await whoAnswers(runOf(agent)) }).toEqual({ agent: agent.id, answers: ["owner"] });
     }
   });
