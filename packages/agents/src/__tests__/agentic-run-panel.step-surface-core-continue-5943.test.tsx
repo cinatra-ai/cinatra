@@ -13,7 +13,6 @@
 // failed read with a retry and the second send are made-up frames. Each
 // expected answer is written out here.
 //
-// red-first-expect: expected +0 to be 3
 import React from "react";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -231,7 +230,6 @@ describe("core's Continue below a step surface (cinatra#5943)", () => {
       selection: "one",
       minSelected: 1,
       emptyText: "Nothing to pick yet.",
-      errorText: "This list could not be read.",
       read: "failed",
       submitAction: { name: "submit", label: "Use these" },
       retryAction: { name: "retry", label: "Try again" },
@@ -362,7 +360,7 @@ describe("core's Continue below a step surface (cinatra#5943)", () => {
     const failed = (retry: boolean) =>
       translateChoiceGateToA2Ui({
         surfaceId: SURFACE_ID, question: "Which entries?", rows: [], selection: "one", minSelected: 1,
-        emptyText: "Nothing to pick yet.", errorText: "This list could not be read.", read: "failed",
+        emptyText: "Nothing to pick yet.", read: "failed",
         submitAction: { name: "submit", label: "Use these" }, ...(retry ? { retryAction: { name: "retry", label: "Try again" } } : {}),
       }).map((m) => readA2UiFrame(m, RUN));
     await mountPanel(failed(false));
