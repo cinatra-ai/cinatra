@@ -177,6 +177,7 @@ vi.mock("@/lib/assistant-runtime/tool-manifest-report", async (importOriginal) =
 
 vi.mock("@/lib/assistant-assigned-skills-delivery", () => ({
   resolveAssistantAssignedSkillIds: (...a: unknown[]) => reads.resolveAssistantAssignedSkillIds(...a),
+  readThreadAssignmentScope: () => null,
 }));
 
 vi.mock("@cinatra-ai/llm", () => {
@@ -225,6 +226,7 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   bindThreadContainerIfUnbound: writes.bindThreadContainerIfUnbound,
   freezeAssistantThreadAssignmentScopeIfAbsent: writes.freezeAssistantThreadAssignmentScopeIfAbsent,
   getAssistantThread: vi.fn(() => null),
+  buildThreadAssignmentScopeSnapshotText: (input: unknown) => ({ derivedFrom: input }),
   touchAssistantThread: vi.fn(),
 }));
 vi.mock("@cinatra-ai/a2a", () => ({
@@ -754,6 +756,21 @@ describe("one snapshot", () => {
     expect(sessions[0]).toBe(THREAD_ID);
     expect(sessions[1]).not.toBe(THREAD_ID);
     expect(sessions[1]).toMatch(/^assistant-turn:/);
+  });
+
+  it("hands the delivery the scopes a new thread is created with, and leaves the window's to its own read", async () => {
+    await get();
+    const calls = reads.resolveAssistantAssignedSkillIds.mock.calls;
+    expect(calls.map((call) => call.length)).toEqual([2, 2]);
+    const [composer, window] = calls.map(
+      (call) => (call[1] as { readThreadScope: (id: string) => unknown }).readThreadScope,
+    );
+    const scopeActor = await reads.requireActorContext.mock.results[0].value;
+    expect(composer(THREAD_ID)).toEqual({
+      snapshot: { derivedFrom: { orgId: "o1", scopeActor } },
+      orgId: "o1",
+    });
+    expect(window("assistant-turn:any")).toBeNull();
   });
 
   it("both roads ask for the assigned skills under the assistant's own package, not the skill namespace", async () => {

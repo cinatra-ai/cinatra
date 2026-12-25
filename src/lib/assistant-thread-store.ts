@@ -1070,41 +1070,16 @@ function frozenScopeTextFromRow(row: {
 }
 
 /**
- * The scopes the NEXT turn of a conversation will read, WITHOUT writing them
- * (cinatra#7008), for a report that must name what that turn gets.
- *
- * `creation` is what the turn hands to {@link createAssistantThread} when the
- * conversation has no row yet, and null when it has one. A row that already
- * carries its frozen scopes answers with them. A row that carries none answers
- * with what {@link freezeAssistantThreadAssignmentScopeIfAbsent} would write.
- * Null means there is no such row.
+ * The scopes {@link freezeAssistantThreadAssignmentScopeIfAbsent} would write
+ * for this conversation, WITHOUT writing them (cinatra#7008): for a report that
+ * names what the next turn gets. Null when there is no such row or nothing to
+ * freeze. A caller asks only for a row that carries no frozen scopes.
  */
-export function readAssistantThreadScopeOfNextTurn(
-  threadId: string,
-  creation: { orgId: string | null; scopeActor: RunCreationScopeActor } | null,
-): { snapshot: unknown; orgId: string | null } | null {
-  if (creation) {
-    return { snapshot: buildThreadAssignmentScopeSnapshotText(creation), orgId: creation.orgId };
-  }
-  ensurePostgresSchema();
-  const [res] = runPostgresQueriesSync({
-    connectionString: getPostgresConnectionString(),
-    queries: [
-      {
-        text: `SELECT owner_user_id, org_id, assignment_scope_snapshot
-               FROM "${schemaIdent()}"."assistant_threads" WHERE id = $1`,
-        values: [threadId],
-      },
-    ],
-  });
-  const row = (res?.rows ?? [])[0] as
-    | { owner_user_id?: string | null; org_id?: string | null; assignment_scope_snapshot?: unknown }
-    | undefined;
-  if (!row) return null;
-  return {
-    snapshot: row.assignment_scope_snapshot ?? frozenScopeTextFromRow(row),
-    orgId: row.org_id ?? null,
-  };
+export function previewAssistantThreadAssignmentScopeText(threadId: string): string | null {
+  const thread = getAssistantThread(threadId);
+  return thread
+    ? frozenScopeTextFromRow({ owner_user_id: thread.ownerUserId, org_id: thread.orgId })
+    : null;
 }
 
 /**
