@@ -1054,6 +1054,59 @@ export function bindThreadContainerIfUnbound(
   return verdict === "bindable" ? { kind: "raced" } : { kind: verdict };
 }
 
+/** The scopes the freeze derives for a row from its OWN creation-time columns. */
+function frozenScopeTextFromRow(row: {
+  owner_user_id?: string | null;
+  org_id?: string | null;
+}): string | null {
+  const ownerUserId = typeof row.owner_user_id === "string" ? row.owner_user_id.trim() : "";
+  return buildThreadAssignmentScopeSnapshotText({
+    orgId: row.org_id ?? null,
+    // No project, deliberately: see the freeze below.
+    scopeActor: ownerUserId
+      ? { principalType: "HumanUser", principalId: ownerUserId, teamIds: [] }
+      : null,
+  });
+}
+
+/**
+ * The scopes the NEXT turn of a conversation will read, WITHOUT writing them
+ * (cinatra#7008), for a report that must name what that turn gets.
+ *
+ * `creation` is what the turn hands to {@link createAssistantThread} when the
+ * conversation has no row yet, and null when it has one. A row that already
+ * carries its frozen scopes answers with them. A row that carries none answers
+ * with what {@link freezeAssistantThreadAssignmentScopeIfAbsent} would write.
+ * Null means there is no such row.
+ */
+export function readAssistantThreadScopeOfNextTurn(
+  threadId: string,
+  creation: { orgId: string | null; scopeActor: RunCreationScopeActor } | null,
+): { snapshot: unknown; orgId: string | null } | null {
+  if (creation) {
+    return { snapshot: buildThreadAssignmentScopeSnapshotText(creation), orgId: creation.orgId };
+  }
+  ensurePostgresSchema();
+  const [res] = runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `SELECT owner_user_id, org_id, assignment_scope_snapshot
+               FROM "${schemaIdent()}"."assistant_threads" WHERE id = $1`,
+        values: [threadId],
+      },
+    ],
+  });
+  const row = (res?.rows ?? [])[0] as
+    | { owner_user_id?: string | null; org_id?: string | null; assignment_scope_snapshot?: unknown }
+    | undefined;
+  if (!row) return null;
+  return {
+    snapshot: row.assignment_scope_snapshot ?? frozenScopeTextFromRow(row),
+    orgId: row.org_id ?? null,
+  };
+}
+
 /**
  * Freeze a conversation's assignment scopes when the row carries none
  * (cinatra#2815 S3, epic #2812).
@@ -1109,14 +1162,7 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
       | { owner_user_id?: string | null; org_id?: string | null }
       | undefined;
     if (!row) return false;
-    const ownerUserId = typeof row.owner_user_id === "string" ? row.owner_user_id.trim() : "";
-    const snapshotText = buildThreadAssignmentScopeSnapshotText({
-      orgId: row.org_id ?? null,
-      // No project, deliberately: see above.
-      scopeActor: ownerUserId
-        ? { principalType: "HumanUser", principalId: ownerUserId, teamIds: [] }
-        : null,
-    });
+    const snapshotText = frozenScopeTextFromRow(row);
     if (snapshotText === null) return false;
     const [res] = runPostgresQueriesSync({
       connectionString: getPostgresConnectionString(),

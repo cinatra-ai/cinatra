@@ -8,6 +8,7 @@ import { xaddRunEvent, readRecentRunEventsReverse, expireRunStream } from "@cina
 import { resolveAssistantHandles, lookupAssistantHandlesByIds } from "@/lib/better-auth-db";
 import {
   createAssistantThread,
+  freezeAssistantThreadAssignmentScopeIfAbsent,
   getAssistantThread,
   listAssistantThreadsForOrg,
   listAssistantThreadsForOrgVisibleTo,
@@ -574,17 +575,32 @@ async function handleSend(input: unknown) {
     return notFound();
   }
 
+  // The caller's FULL actor context (teams, project grants), resolved
+  // server-side from the verified identity. It is read BEFORE the thread is
+  // created: a new conversation freezes its person and teams once, at creation,
+  // so a caller whose teams cannot be read creates none.
+  const userCtx = await resolveUserContextForUserId(caller.userId, {
+    activeOrganizationId: caller.orgId,
+    platformRole: caller.platformRole,
+  });
+
   // Resolve or create the structured thread (owner = the verified caller).
   let thread = auth.thread;
   let priorTurns: AssistantTurn[] = [];
   if (thread) {
     priorTurns = listAssistantTurns(thread.id);
+    // A row without frozen scopes records them from its own columns before the
+    // turn reads them, as the HTTP chat road does.
+    freezeAssistantThreadAssignmentScopeIfAbsent(thread.id);
   } else {
     thread = createAssistantThread({
       assistantUserId: target.assistantUserId,
       ownerUserId: caller.userId,
       orgId: caller.orgId,
       title: message.slice(0, 60),
+      // The scopes this conversation is created under, as the HTTP chat road
+      // hands them in: the person and their teams.
+      scopeActor: userCtx.actorContext,
     });
   }
 
@@ -625,6 +641,7 @@ async function handleSend(input: unknown) {
       threadId: thread.id,
       runtimeConfig: configRes.runtimeConfig,
       caller,
+      userCtx,
       messages: [...history, { role: "user", content: message }],
     });
   } catch (err) {
@@ -689,20 +706,14 @@ async function driveTurn(args: {
   threadId: string;
   runtimeConfig: AssistantRuntimeConfig;
   caller: ResolvedCaller;
+  userCtx: Awaited<ReturnType<typeof resolveUserContextForUserId>>;
   messages: Array<{ role: "user" | "assistant"; content: string }>;
 }): Promise<TurnOutcome> {
-  const { runId, turnId, threadId, runtimeConfig, caller, messages } = args;
+  const { runId, turnId, threadId, runtimeConfig, caller, userCtx, messages } = args;
   let text = "";
   let runtimeError: string | null = null;
   const toolResults: Array<{ name: string; resultLabel: string }> = [];
   try {
-    // The caller's FULL actor context (teams, project grants) — resolved
-    // server-side from the verified identity, exactly like the legacy MCP
-    // send path (packages/chat/src/mcp/handlers.ts step 5).
-    const userCtx = await resolveUserContextForUserId(caller.userId, {
-      activeOrganizationId: caller.orgId,
-      platformRole: caller.platformRole,
-    });
     await runAssistantTurn(runtimeConfig, {
       messages,
       actorContext: userCtx.actorContext,

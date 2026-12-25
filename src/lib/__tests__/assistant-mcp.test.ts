@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => {
     resolveAssistantHandles: vi.fn(),
     lookupAssistantHandlesByIds: vi.fn(),
     createAssistantThread: vi.fn(),
+    freezeAssistantThreadAssignmentScopeIfAbsent: vi.fn(),
     getAssistantThread: vi.fn(),
     listAssistantThreadsForOrg: vi.fn(),
     listAssistantThreadsForOrgVisibleTo: vi.fn(),
@@ -70,6 +71,7 @@ vi.mock("@/lib/better-auth-db", () => ({
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
   createAssistantThread: mocks.createAssistantThread,
+  freezeAssistantThreadAssignmentScopeIfAbsent: mocks.freezeAssistantThreadAssignmentScopeIfAbsent,
   getAssistantThread: mocks.getAssistantThread,
   listAssistantThreadsForOrg: mocks.listAssistantThreadsForOrg,
   listAssistantThreadsForOrgVisibleTo: mocks.listAssistantThreadsForOrgVisibleTo,
@@ -537,6 +539,14 @@ describe("assistant_send", () => {
     const types = mocks.xaddRunEvent.mock.calls.map((c) => c[1].type);
     expect(types).toEqual(["user_message", "final_message"]);
     expect(mocks.expireRunStream).toHaveBeenCalledWith(out.runId);
+  });
+
+  it("creates no thread when the caller's teams cannot be read, and says nothing of the cause", async () => {
+    mocks.resolveUserContextForUserId.mockRejectedValue(new Error("secret store detail"));
+    const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+    expect(out.status).toBe("failed");
+    expect(JSON.stringify(out)).not.toContain("secret store detail");
+    expect(mocks.createAssistantThread).not.toHaveBeenCalled();
   });
 
   it("times out into status running + runId + streamRef, then STILL finalizes server-side", async () => {

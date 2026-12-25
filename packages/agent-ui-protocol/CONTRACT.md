@@ -347,8 +347,13 @@ read the way that road reads them, with the config
   `isPlatformAdmin(session)`; `sessionOrgId` from the session's
   `activeOrganizationId`; `sessionId` = `threadId`, after
   `authorizeThreadForTurn` (`src/lib/assistant-runtime/ag-ui-stream-route.ts`)
-  admits the thread. A thread with no row is assembled as a new thread (no
-  assignment scope); the route never claims or writes it.
+  admits the thread. A thread with no row is assembled as a new thread: its
+  assignment scopes are derived as the turn freezes them, by the same function
+  from the same verified actor. A row without frozen scopes gets the ones that
+  the turn would freeze from its columns; frozen scopes always count. The route
+  never claims or writes a row. A new chat that is opened in a project gets the
+  project's layer when it is first saved; before that the route cannot know the
+  project.
 - Window — `runWindowTurn` (`src/lib/lifecycle/run-window-turn.ts`): the actor
   that `requireRunWindowAccess(runId, "read")` resolves;
   `resolveUserContextForUserId(actor.userId, { activeOrganizationId:

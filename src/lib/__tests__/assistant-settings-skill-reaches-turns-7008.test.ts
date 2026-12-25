@@ -12,8 +12,11 @@
  * REAL here: the write (`assignScopeSkill`) with its target resolution and
  * authority, the config resolution for both kinds of assistant, the assigned
  * skill tier with its scope chain, the delivery seam, the injection contract,
- * the tool assembly, `runAssistantTurn` and the manifest route.
- * FAKE: the assignment table (in memory, one for both ends), the thread row,
+ * the tool assembly, `runAssistantTurn`, the manifest route, the thread store
+ * with its scope freeze, the chat road's thread authorization and streaming
+ * harness, and `assistant_send`.
+ * FAKE: the assignment table (in memory, one for both ends), the thread table
+ * (in memory, behind the store's own statements), the event log,
  * the assistants' template records, the skill catalog's verdict, the provider
  * call and the session. The built-in assistant's record is a draft without an
  * install row, so the installed-agent read below does not list it, exactly as
@@ -22,13 +25,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ME = "user_me";
+const OTHER = "user_other";
 const ORG = "org_acme";
+const TEAM = "team_me";
+const OTHER_TEAM = "team_other";
 const THREAD = "thread-7008";
 const BUILT_IN = "@cinatra-ai/cinatra-assistant";
 const HELPER = "@acme-made-up/helper-assistant";
 const HELPER_PRINCIPAL = "principal-helper";
 const BUILT_IN_SKILL = "@acme-made-up/skills:for-the-built-in";
 const HELPER_SKILL = "@acme-made-up/skills:for-the-helper";
+const TEAM_SKILL = "@acme-made-up/skills:for-my-team";
+const OTHERS_SKILL = "@acme-made-up/skills:for-another-person";
+const OTHER_TEAM_SKILL = "@acme-made-up/skills:for-another-team";
 const CHAT_CORE_SKILL = "@cinatra-ai/chat:chat-assistant-core";
 
 type Row = {
@@ -45,7 +54,8 @@ type Row = {
 
 const state = vi.hoisted(() => ({
   rows: [] as unknown[],
-  threadSnapshot: null as unknown,
+  // assistant_threads, by id.
+  threads: new Map<string, Record<string, unknown>>(),
   delivered: [] as string[][],
   streamed: 0,
 }));
@@ -108,20 +118,42 @@ vi.mock("@cinatra-ai/skills/agent-skill-assignability", () => ({
     ),
 }));
 
-// The thread row: the conversation's frozen scopes.
+// The thread table: it answers the statements the real store sends.
 vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => {} }));
 vi.mock("@/lib/postgres-config", () => ({
   getPostgresConnectionString: () => "postgres://unused",
   postgresSchema: "cinatra",
 }));
 vi.mock("@/lib/postgres-sync", () => ({
-  runPostgresQueriesSync: ({ queries }: { queries: Array<{ values?: unknown[] }> }) =>
-    queries.map((query) => ({
-      rows:
-        query.values?.[0] === "thread-7008"
-          ? [{ assignment_scope_snapshot: state.threadSnapshot, org_id: "org_acme" }]
-          : [],
-    })),
+  runPostgresQueriesSync: ({ queries }: { queries: Array<{ text: string; values?: unknown[] }> }) =>
+    queries.map(({ text, values = [] }) => {
+      const id = values[0] as string;
+      if (/INSERT INTO [^(]*"assistant_turns"/.test(text)) {
+        return { rows: [{ id: "turn-row", role: "assistant", status: "running" }], rowCount: 1 };
+      }
+      if (/INSERT INTO [^(]*"assistant_threads"/.test(text)) {
+        const row = {
+          id,
+          assistant_user_id: values[1],
+          owner_user_id: values[2],
+          org_id: values[3],
+          assignment_scope_snapshot: values[10] ? JSON.parse(values[10] as string) : null,
+        };
+        state.threads.set(id, row);
+        return { rows: [row], rowCount: 1 };
+      }
+      const row = state.threads.get(id);
+      if (!row || !/"assistant_threads"\s+(SET [^;]*)?WHERE id = \$1/.test(text)) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (/assignment_scope_snapshot IS NULL/.test(text) && row.assignment_scope_snapshot) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (/SET assignment_scope_snapshot/.test(text)) {
+        row.assignment_scope_snapshot = JSON.parse(values[1] as string);
+      }
+      return { rows: [row], rowCount: 1 };
+    }),
 }));
 
 // The made-up assistant's own template record. Both reader names are served, so
@@ -249,16 +281,38 @@ vi.mock("@/lib/auth-session", () => ({
     user: { id: "user_me", role: "user" },
     session: { activeOrganizationId: "org_acme" },
   }),
-  requireActorContext: async () => ({ userId: "user_me" }),
-  resolveUserContextForUserId: async () => ({
-    actorContext: { userId: "user_me" },
+  requireActorContext: async () => ({
+    principalType: "HumanUser",
+    principalId: "user_me",
+    teamIds: ["team_me"],
+  }),
+  resolveUserContextForUserId: async (userId: string) => ({
+    actorContext: {
+      principalType: "HumanUser",
+      principalId: userId,
+      teamIds: [userId === "user_me" ? "team_me" : "team_other"],
+    },
     platformRole: "member",
     sessionOrgId: "org_acme",
   }),
   isPlatformAdmin: () => false,
 }));
-vi.mock("@/lib/assistant-runtime/ag-ui-stream-route", () => ({
-  authorizeThreadForTurn: () => ({ ok: true, mirrorOrgId: "org_acme", needsStructuredRow: true }),
+// The event log. The tail ends at once; the harness then waits for the turn.
+vi.mock("@cinatra-ai/a2a", () => ({
+  xaddRunEvent: async () => "1-1",
+  expireRunStream: async () => undefined,
+  readRecentRunEventsReverse: async () => [],
+}));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
+  subscribeToAgUiEventsWithId: async function* () {},
+}));
+// The handle registry and the audience behind `assistant_send`.
+vi.mock("@/lib/better-auth-db", () => ({
+  resolveAssistantHandles: async () => new Map([["cinatra", "principal-cinatra"]]),
+  lookupAssistantHandlesByIds: async () => new Map([["principal-cinatra", "cinatra"]]),
+}));
+vi.mock("@/lib/assistant-audience-closure", () => ({
+  isAssistantInCallerAudience: async () => true,
 }));
 vi.mock("@/lib/lifecycle/run-window-turn", () => ({
   requireRunWindowAccess: async () => ({
@@ -269,7 +323,13 @@ vi.mock("@cinatra-ai/agents/run-window-conversation-store", () => ({
   RUN_WINDOW_SURFACES: ["run-page", "step-by-step", "schedule", "armed-trigger", "review"],
 }));
 
+import { mcpRequestContextStorage, type McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import { GET as getToolManifest } from "@/app/api/assistants/chat/tool-manifest/route";
+import { registerAssistantMcpPrimitives } from "@/lib/assistant-mcp";
+import {
+  authorizeThreadForTurn,
+  streamAgUiChatTurn,
+} from "@/lib/assistant-runtime/ag-ui-stream-route";
 import { getCinatraAssistantRuntimeConfig } from "@/lib/assistant-runtime/cinatra-assistant-config";
 import type { AssistantRuntimeConfig } from "@/lib/assistant-runtime/ports";
 import { resolveAssistantRuntimeConfigByPrincipal } from "@/lib/assistant-runtime/resolve-runtime-config";
@@ -283,31 +343,35 @@ import {
 } from "@/lib/scope-assignment/scope-assignment-writes.server";
 import { buildAssignmentScopeSnapshot } from "../../../packages/agents/src/assignment-scope-snapshot";
 
-/** The page's own write, signed in as one person; its store call is the real
- *  default one and lands in the table above. */
-const writeDeps: ScopeAssignmentWriteDeps = {
+/** The page's own write, signed in as one person with one team; its store call
+ *  is the real default one and lands in the table above. */
+const writeDepsOf = (userId: string, teamId: string): ScopeAssignmentWriteDeps => ({
   ...defaultScopeAssignmentWriteDeps,
   withInstallLock: (async (_pkg: string, fn: () => Promise<unknown>) => fn()) as never,
   target: {
-    readSession: async () => ({ userId: ME, activeOrgId: ORG }),
+    readSession: async () => ({ userId, activeOrgId: ORG }),
     readBaseActor: async () =>
       ({
         principalType: "HumanUser",
-        principalId: ME,
+        principalId: userId,
         authSource: "ui",
         policyVersion: "v2",
         organizationId: ORG,
         platformRole: "member",
         orgRole: "member",
-        teamIds: [],
+        teamIds: [teamId],
         projectGrants: [],
       }) as unknown as ActorContext,
-    readGrantsInOrg: async () => ({ projectGrants: [], teamIds: [] }),
+    readGrantsInOrg: async () => ({
+      projectGrants: [],
+      teamIds: [teamId],
+      teamRoles: { [teamId]: "team_admin" },
+    }),
     readMembership: async () => ({
       vantage: buildWorkspaceVantage({
-        userId: ME,
+        userId,
         memberships: [{ orgId: ORG }],
-        teamIdsByOrg: { [ORG]: [] },
+        teamIdsByOrg: { [ORG]: [teamId] },
         projectIdsByOrg: { [ORG]: [] },
       }),
       scopeNames: {},
@@ -320,14 +384,31 @@ const writeDeps: ScopeAssignmentWriteDeps = {
       ] as never,
     assertWriteTarget: async () => ({ ok: true }),
   },
-};
+});
 
 const assign = (vendor: string, name: string, skillId: string) =>
   assignScopeSkill(
     { surface: "assistant", scope: { kind: "personal" }, vendor, name },
     skillId,
-    writeDeps,
+    writeDepsOf(ME, TEAM),
   );
+
+/** One personal and one team assignment of each of two people. */
+async function assignForTwoPeople(): Promise<void> {
+  for (const [userId, teamId, personalSkill, teamSkill] of [
+    [ME, TEAM, BUILT_IN_SKILL, TEAM_SKILL],
+    [OTHER, OTHER_TEAM, OTHERS_SKILL, OTHER_TEAM_SKILL],
+  ]) {
+    const target = { surface: "assistant", vendor: "cinatra-ai", name: "cinatra" } as const;
+    const deps = writeDepsOf(userId, teamId);
+    expect(
+      await assignScopeSkill({ ...target, scope: { kind: "personal" } }, personalSkill, deps),
+    ).toEqual({ ok: true });
+    expect(
+      await assignScopeSkill({ ...target, scope: { kind: "team", id: teamId } }, teamSkill, deps),
+    ).toEqual({ ok: true });
+  }
+}
 
 async function helperConfig(): Promise<AssistantRuntimeConfig> {
   const resolved = await resolveAssistantRuntimeConfigByPrincipal({
@@ -362,6 +443,64 @@ async function offeredInTurn(
   return state.delivered[0];
 }
 
+/** The skills MY next turn in this thread is offered on the chat road. */
+async function offeredInChatTurn(threadId: string): Promise<string[]> {
+  state.delivered = [];
+  const authz = authorizeThreadForTurn({
+    threadId,
+    callerId: ME,
+    isAdmin: false,
+    sessionOrgId: ORG,
+  });
+  if (!authz.ok) throw new Error("the thread was refused");
+  const config = await getCinatraAssistantRuntimeConfig();
+  const actorContext = { principalType: "HumanUser", principalId: ME, teamIds: [TEAM] };
+  const response = await streamAgUiChatTurn({
+    request: new Request("http://localhost/api/assistants/chat", { method: "POST" }),
+    threadId,
+    scopeActor: actorContext,
+    mirrorOrgId: authz.mirrorOrgId,
+    needsStructuredRow: authz.needsStructuredRow,
+    userId: ME,
+    isAdmin: false,
+    container: { assistantPackage: BUILT_IN, instanceId: null },
+    runProducer: (send, signal, turnIdentity) =>
+      runAssistantTurn(config, {
+        messages: [{ role: "user", content: "hi" }],
+        actorContext: actorContext as never,
+        userId: ME,
+        platformRole: "member",
+        sessionOrgId: ORG,
+        sessionId: threadId,
+        send,
+        signal,
+        turnIdentity,
+      }),
+  });
+  await response.text();
+  expect(state.delivered).toHaveLength(1);
+  return state.delivered[0];
+}
+
+/** The skills one `assistant_send` turn of this person is offered. */
+async function offeredInAssistantSend(userId: string, threadId?: string): Promise<string[]> {
+  state.delivered = [];
+  let send: ((input: unknown) => Promise<{ structuredContent: Record<string, unknown> }>) | null =
+    null;
+  registerAssistantMcpPrimitives({
+    registerTool: (name: string, _config: unknown, handler: never) => {
+      if (name === "assistant_send") send = handler;
+    },
+  } as unknown as McpRuntimeToolServer);
+  const out = await mcpRequestContextStorage.run(
+    { userId, orgId: ORG, platformRole: "member" } as never,
+    () => send!({ handle: "cinatra", message: "hi", ...(threadId ? { threadId } : {}) }),
+  );
+  expect(out.structuredContent.status).toBe("completed");
+  expect(state.delivered).toHaveLength(1);
+  return state.delivered[0];
+}
+
 /** The skills the manifest route names for the composer, on its one shell tool. */
 async function composerManifest(): Promise<string[]> {
   const res = await getToolManifest(
@@ -378,14 +517,27 @@ async function composerManifest(): Promise<string[]> {
   return shell[0].skillIds ?? [];
 }
 
+/** My conversation, as an earlier request left it. */
+function addThread(snapshot: unknown): void {
+  state.threads.set(THREAD, {
+    id: THREAD,
+    owner_user_id: ME,
+    org_id: ORG,
+    assignment_scope_snapshot: snapshot,
+  });
+}
+
 beforeEach(() => {
   state.rows = [];
-  state.threadSnapshot = buildAssignmentScopeSnapshot({
-    orgId: ORG,
-    projectId: null,
-    teamIds: [],
-    originatingHumanUserId: ME,
-  });
+  state.threads.clear();
+  addThread(
+    buildAssignmentScopeSnapshot({
+      orgId: ORG,
+      projectId: null,
+      teamIds: [],
+      originatingHumanUserId: ME,
+    }),
+  );
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
@@ -414,6 +566,58 @@ describe("a skill set on an assistant's settings page", () => {
     expect(helper).toContain(HELPER_SKILL);
     expect(helper).not.toContain(BUILT_IN_SKILL);
     expect(await composerManifest()).not.toContain(HELPER_SKILL);
+  });
+});
+
+describe("the scopes of the conversation, on every road that opens or continues one", () => {
+  const mine = [BUILT_IN_SKILL, TEAM_SKILL];
+
+  it("a conversation that assistant_send creates gets its person's and team's skills, nobody else's", async () => {
+    await assignForTwoPeople();
+    const { skillIds } = await getCinatraAssistantRuntimeConfig();
+    expect(await offeredInAssistantSend(ME)).toEqual([...skillIds, ...mine]);
+    expect(await offeredInAssistantSend(OTHER)).toEqual([
+      ...skillIds,
+      OTHERS_SKILL,
+      OTHER_TEAM_SKILL,
+    ]);
+  });
+
+  it("the manifest of a thread that does not exist yet names the skills of its first turn, and writes nothing", async () => {
+    await assignForTwoPeople();
+    state.threads.clear();
+    const { skillIds } = await getCinatraAssistantRuntimeConfig();
+
+    const before = await composerManifest();
+    expect(before).toEqual([...skillIds, ...mine]);
+    expect(state.threads.size).toBe(0);
+
+    expect(await offeredInChatTurn(THREAD)).toEqual(before);
+    expect(state.threads.size).toBe(1);
+    expect(await composerManifest()).toEqual(before);
+  });
+
+  it("a thread without frozen scopes: the manifest and the next turn of both roads name the same skills", async () => {
+    await assignForTwoPeople();
+    const { skillIds } = await getCinatraAssistantRuntimeConfig();
+    // Such a row vouches for its owner and for no team.
+    const expected = [...skillIds, BUILT_IN_SKILL];
+
+    addThread(null);
+    expect(await composerManifest()).toEqual(expected);
+    expect(state.threads.get(THREAD)?.assignment_scope_snapshot).toBeNull();
+    expect(await offeredInChatTurn(THREAD)).toEqual(expected);
+
+    addThread(null);
+    expect(await offeredInAssistantSend(ME, THREAD)).toEqual(expected);
+  });
+
+  it("frozen scopes count, not the teams of today", async () => {
+    await assignForTwoPeople();
+    const { skillIds } = await getCinatraAssistantRuntimeConfig();
+    expect(await composerManifest()).toEqual([...skillIds, BUILT_IN_SKILL]);
+    expect(await offeredInChatTurn(THREAD)).toEqual([...skillIds, BUILT_IN_SKILL]);
+    expect(await offeredInAssistantSend(ME, THREAD)).toEqual([...skillIds, BUILT_IN_SKILL]);
   });
 });
 

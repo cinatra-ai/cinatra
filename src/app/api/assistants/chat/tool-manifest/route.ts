@@ -18,6 +18,7 @@ import {
   resolveUserContextForUserId,
 } from "@/lib/auth-session";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import { readAssistantThreadScopeOfNextTurn } from "@/lib/assistant-thread-store";
 import { authorizeThreadForTurn } from "@/lib/assistant-runtime/ag-ui-stream-route";
 import { getCinatraAssistantRuntimeConfig } from "@/lib/assistant-runtime/cinatra-assistant-config";
 import { selectAdapterProvider } from "@/lib/assistant-runtime/model-routing";
@@ -236,12 +237,16 @@ function createRequestSnapshot() {
           }),
       );
     },
-    assignedSkillIds(agentId: string, sessionId: string): Promise<readonly string[]> {
+    assignedSkillIds(
+      agentId: string,
+      sessionId: string,
+      readThreadScope: RoadInputs["readThreadScope"],
+    ): Promise<readonly string[]> {
       return memoized(assignedSkills, JSON.stringify([agentId, sessionId]), async () => {
         const { resolveAssistantAssignedSkillIds } = await import(
           "@/lib/assistant-assigned-skills-delivery"
         );
-        return resolveAssistantAssignedSkillIds({ agentId, sessionId });
+        return resolveAssistantAssignedSkillIds({ agentId, sessionId }, { readThreadScope });
       });
     },
   };
@@ -253,6 +258,8 @@ type RoadInputs = {
   platformRole: "platform_admin" | "member";
   sessionOrgId: string | null;
   sessionId: string;
+  /** The scopes the road's next turn reads; absent = the delivery's own read. */
+  readThreadScope?: (threadId: string) => { snapshot: unknown; orgId: string | null } | null;
 };
 
 /**
@@ -281,7 +288,7 @@ async function assembleRoad(
       sessionId: road.sessionId,
       requiredSkillIds: runtimeConfig.skillIds,
       resolveAssignedSkillIdsForSession: (sessionId) =>
-        snapshot.assignedSkillIds(assistantAgentId, sessionId),
+        snapshot.assignedSkillIds(assistantAgentId, sessionId, road.readThreadScope),
     }),
     reads: snapshot.assemblyReads,
   });
@@ -449,6 +456,16 @@ async function answerManifest(
     platformRole: composerPlatformRole,
     sessionOrgId: composerOrgId,
     sessionId: threadId,
+    // The turn freezes the scopes of a conversation that has none yet, from
+    // this same verified actor, BEFORE it reads the assigned skills. The report
+    // derives the same scopes and writes nothing.
+    readThreadScope: (id) =>
+      readAssistantThreadScopeOfNextTurn(
+        id,
+        threadAuthorization.needsStructuredRow
+          ? { orgId: threadAuthorization.mirrorOrgId, scopeActor: composerActorContext }
+          : null,
+      ),
   });
   const windowRoad = await assembleRoad(snapshot, adapter, runtimeConfig, {
     userId: windowActor.userId,
