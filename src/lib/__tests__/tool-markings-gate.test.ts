@@ -413,7 +413,12 @@ type ValuesGate = {
   loosenedWithoutReason: (base: Values, head: Values) => string[];
   compareValuesWithBase: (o?: { repoRoot?: string; env?: Record<string, string> }) => { ok: boolean; lines: string[] };
 };
-const loadValuesGate = async () => (await loadGate()) as unknown as ValuesGate;
+/** The check with its recorded values, loaded inside each test, so a tree without them fails the test by an assertion. */
+async function loadValuesGate(): Promise<ValuesGate> {
+  const gate = (await loadGate()) as unknown as ValuesGate;
+  expect(typeof gate.judgeValues, "the tool-markings check compares the recorded values").toBe("function");
+  return gate;
+}
 
 describe("the recorded values of the pinned connectors' tools (cinatra#7223)", () => {
   const PKG = "@example-org/values-connector";
