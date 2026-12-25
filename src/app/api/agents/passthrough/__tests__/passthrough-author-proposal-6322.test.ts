@@ -12,7 +12,7 @@
  *
  *   pnpm exec vitest run --config vitest.config.ts src/app/api/agents/passthrough/__tests__/passthrough-author-proposal-6322.test.ts
  */
-// red-first-expect: rememberFiledAnswer is not a function
+// red-first-expect: openFiledAnswer is not a function
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
 

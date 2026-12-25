@@ -304,7 +304,13 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
   return answer(res, 200, { ...pkg, "dist-tags": distTags });
 }
 
+// The builds' folders are compared before and after, so this file has a temporary folder of its own: other test files
+// build proposals at the same time.
+const sharedTmp = process.env.TMPDIR;
+let ownTmp = "";
 beforeAll(async () => {
+  ownTmp = await mkdtemp(path.join(tmpdir(), "publish-then-approve-"));
+  process.env.TMPDIR = ownTmp;
   registry.server = createServer((req, res) => void serve(req, res));
   await new Promise<void>((resolve) => registry.server!.listen(0, "127.0.0.1", resolve));
   state.registryUrl = `http://127.0.0.1:${(registry.server.address() as AddressInfo).port}`;
@@ -312,6 +318,9 @@ beforeAll(async () => {
 afterAll(async () => {
   registry.server?.closeAllConnections();
   registry.server?.close();
+  if (sharedTmp === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = sharedTmp;
+  await rm(ownTmp, { recursive: true, force: true });
 });
 
 // ---------------------------------------------------------------------------
@@ -377,6 +386,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
     registry.hangPublishOf.clear();
     registry.failPublishOf.clear();
     registry.puts = [];
+    registry.onPut = null;
     if (state.sourceRoot) await rm(state.sourceRoot, { recursive: true, force: true });
     state.sourceRoot = await mkdtemp(path.join(tmpdir(), "lantern-source-tree-"));
     reviewMock.handleAgentCreationReview.mockResolvedValue({ blockers: [], warnings: [], suggestions: [], findings: [] });
@@ -665,7 +675,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
       expect(registry.puts).toEqual([]);
     });
 
-    // red-first-expect: expected 'rejected' to be 'published'
+    // red-first-expect: expected undefined to be truthy
     it("refuses a rejection that arrives while the approved package is written", async () => {
       const out = await fileFromRun(proposal("lantern-notes-agent", "0.1.0"));
       let rejection: Answer | undefined;
