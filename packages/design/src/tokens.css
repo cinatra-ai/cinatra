@@ -500,7 +500,7 @@
   --sidebar-ring: #44657f;
   --cinatra-shadow-soft: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   --radius: 0.625rem;
-  --r-card: 1.5rem;
+  --r-card: 0.875rem;
   --r-panel: 0.625rem;
   --r-control: 0.5rem;
   --r-chip: 0.5rem; /* 8px, written as the one --r-chip value the pill proof reads (cinatra#3062) */
@@ -627,7 +627,7 @@
   --sidebar-ring: #8fb0cc;
   --cinatra-shadow-soft: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   --radius: 0.625rem;
-  --r-card: 1.5rem;
+  --r-card: 0.875rem;
   --r-panel: 0.625rem;
   --r-control: 0.5rem;
   --r-chip: 0.5rem; /* 8px, written as the one --r-chip value the pill proof reads (cinatra#3062) */

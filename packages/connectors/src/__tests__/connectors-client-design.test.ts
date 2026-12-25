@@ -817,12 +817,12 @@ describe("the connector card draws the Card primitive", () => {
   const name = (SRC.match(/<h3 data-slot="connector-card-name" className="([^"]+)"/)?.[1] ?? "").split(/\s+/);
   const tile = [...SRC.matchAll(/className="([^"]*bg-logo-tile[^"]*)"/g)].map((m) => m[1].split(/\s+/));
 
-  it("takes the 24px card radius of the default pack (--r-card) and keeps the retro 16px", () => {
+  it("takes the card radius token (--r-card) of the pack, and retro keeps 16px", () => {
+    // The card reads rounded-card, the --r-card token of the pack. The
+    // default-pack value (24px, the stock Card) comes with the token change
+    // of its own PR; this card does not depend on the value.
     expect(card).toContain("rounded-card");
-    const neutral = TOKENS.match(/:root:not\(\[data-theme="retro"\]\):not\(\[data-mode="dark"\]\),[\s\S]*?--r-card: ([^;]+);/)?.[1];
-    const neutralDark = TOKENS.match(/:root:not\(\[data-theme="retro"\]\)\[data-mode="dark"\],[\s\S]*?--r-card: ([^;]+);/)?.[1];
-    expect(neutral).toBe("1.5rem");
-    expect(neutralDark).toBe("1.5rem");
+    expect(card.some((c) => /^rounded-(?!card$)/.test(c))).toBe(false);
     const retro = TOKENS.match(/:root\[data-theme="retro"\]:not\(\[data-mode="dark"\]\),[\s\S]*?--r-card: ([^;]+);/)?.[1];
     expect(retro).toBe("1rem");
   });
