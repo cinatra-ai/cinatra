@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, packageTree, readLicenseMarker, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
 import { checkManifest, loadLiveRules } from "../lib/conformance-rules.mjs";
 
@@ -47,30 +48,115 @@ function onDisk(files) {
 
 const rulesOf = (result) => result.findings.map((f) => f.rule).sort();
 
-/** The specifiers of the static imports and re-exports of a module text. */
-const importsOf = (code) => [...code.matchAll(/^(?:import|export)\b(?:[^;"']*?\bfrom)?\s*(["'])([^"'\n]+)\1/gm)].map((m) => m[2]);
+/**
+ * What `code` (the package file `rel`) loads that the package must not, read from
+ * its syntax tree: an import or re-export from outside the folder other than the
+ * allowed Node modules, a dynamic `import()`, a `require()` of anything but the
+ * parser, and every use of `createRequire` but the load of the parser.
+ */
+function forbiddenLoads(rel, code) {
+  const sf = ts.createSourceFile(rel, code, ts.ScriptTarget.Latest, true);
+  expect(sf.parseDiagnostics, rel).toEqual([]);
+  // `node:module` stays: the parser is loaded through it, on demand.
+  const allowed = new Set(["node:module", "node:path"]);
+  const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
+  const constants = new Map();
+  const found = [];
+  const text = (node) => (node && ts.isStringLiteralLike(node) ? node.text : node && ts.isIdentifier(node) ? constants.get(node.text) : undefined);
+  const refuse = (node) => found.push(node.getText(sf));
+  const isLoaderCall = (node) => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "createRequire";
+  const visit = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isStringLiteralLike(node.initializer)) {
+      constants.set(node.name.text, node.initializer.text);
+    }
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const from = node.moduleSpecifier;
+      if (from && !inside(from.text) && !allowed.has(from.text)) refuse(node);
+      // Of `node:module` only `createRequire`, under its own name.
+      if (from?.text === "node:module" && !/^import \{ createRequire \} from "node:module";$/.test(node.getText(sf))) refuse(node);
+      return;
+    }
+    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) refuse(node);
+    if (ts.isImportTypeNode(node)) refuse(node);
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      if (callee.kind === ts.SyntaxKind.ImportKeyword) refuse(node);
+      if (isLoaderCall(callee)) {
+        if (text(node.arguments[0]) !== "typescript") refuse(node);
+        ts.forEachChild(callee, (child) => (child === callee.expression ? undefined : visit(child)));
+        for (const argument of node.arguments) visit(argument);
+        return;
+      }
+      const required = (ts.isIdentifier(callee) && callee.text === "require") || (ts.isPropertyAccessExpression(callee) && callee.name.text === "require");
+      if (required && text(node.arguments[0]) !== "typescript") refuse(node);
+    }
+    // Any other use of the two names, such as a loader kept in a variable. A
+    // property of that name (`entry.require`, not `module.require`) loads nothing.
+    if (ts.isIdentifier(node) && (node.text === "createRequire" || node.text === "require")) {
+      const up = node.parent;
+      const called = node.text === "require" && ts.isCallExpression(up) && up.expression === node;
+      const property = up.name === node && (ts.isPropertyAssignment(up) || (ts.isPropertyAccessExpression(up) && up.expression.getText(sf) !== "module"));
+      if (!called && !property) refuse(up);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+}
 
 describe("the extension check package stands alone", () => {
-  // `node:module` stays: the TypeScript parser is loaded through it, on demand.
   it("imports no Node module for files, processes or network, and nothing from outside its folder but the parser", () => {
-    const allowed = new Set(["node:module", "node:path"]);
     const modules = readdirSync(PACKAGE_DIR, { recursive: true })
       .map(String)
       .filter((rel) => /\.[cm]?[jt]s$/.test(rel) && !rel.split("/").includes("node_modules"));
     expect(modules.length).toBeGreaterThanOrEqual(5);
     for (const rel of modules) {
-      const code = readFileSync(join(PACKAGE_DIR, rel), "utf8").replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "");
-      for (const specifier of importsOf(code)) {
-        const inside = specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
-        expect(inside || allowed.has(specifier), `${rel} imports ${specifier}`).toBe(true);
-      }
-      expect(code.match(/\bimport\(|\brequire\(\s*["'`](?!typescript["'`])|\bprocess\.|\bfetch\(/g), rel).toBeNull();
+      const code = readFileSync(join(PACKAGE_DIR, rel), "utf8");
+      expect(forbiddenLoads(rel, code), rel).toEqual([]);
+      expect(code.replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "").match(/\bprocess\.|\bfetch\(/g), rel).toBeNull();
     }
   });
 
-  it("sees an import from outside the folder in each form", () => {
-    const code = ['import a from "../x.mjs";', "export * from '../../y.mjs';", 'import "z";', 'import {\n  b,\n} from "@scope/w";'].join("\n");
-    expect(importsOf(code)).toEqual(["../x.mjs", "../../y.mjs", "z", "@scope/w"]);
+  it.each([
+    ['import fs from "node:fs";'],
+    ['  import fs from "node:fs";'],
+    ['\timport { readFileSync } from "fs";'],
+    ['const a = 1; import fs from "fs";'],
+    ['import "node:child_process";'],
+    ['import {\n  b,\n} from "@scope/w";'],
+    ['import a from "../../x.mjs";'],
+    ['export * from "node:fs";'],
+    ['  export { readFile } from "fs/promises";'],
+    ["export * as y from '../../y.mjs';"],
+    ['const a = await import("node:fs");'],
+    ['  await import("fs");'],
+    ['await import("./inside.mjs");'],
+    ['export const load = (name) => import(name);'],
+    ['const fs = require("node:fs");'],
+    ['  require("fs");'],
+    ['module.require("net");'],
+    ['export const load = (name) => require(name);'],
+    ['const load = require;'],
+    ['const load = module.require;'],
+    ['createRequire(import.meta.url)("node:fs");'],
+    ['createRequire(import.meta.url)("fs");'],
+    ['const load = createRequire(import.meta.url);\nload("fs");'],
+    ['import { createRequire as make } from "node:module";'],
+    ['import * as loader from "node:module";'],
+    ['import path from "path";'],
+  ])("refuses %j", (code) => {
+    expect(forbiddenLoads("src/x.mjs", code)).not.toEqual([]);
+  });
+
+  it.each([
+    ['import { createRequire } from "node:module";\nconst NAME = "typescript";\nexport const load = () => createRequire(import.meta.url)(NAME);'],
+    ['import { posix } from "node:path";'],
+    ['  export * from "./rules.mjs";'],
+    ['require("typescript");'],
+    ['export const of = (entry) => entry.require ?? { require: entry };'],
+    ['// import fs from "node:fs";\nexport const text = \'import fs from "node:fs"; require("fs")\';'],
+  ])("takes %j", (code) => {
+    expect(forbiddenLoads("src/x.mjs", code)).toEqual([]);
   });
 
   it("names no other package of this repository, and the parser at one exact version, the one core installs", () => {

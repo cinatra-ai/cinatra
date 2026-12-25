@@ -551,3 +551,47 @@ describe("the list against the base", () => {
     expect(step).toContain("node scripts/extensions/conformance-gate.mjs --list-against-base || status=1");
   });
 });
+
+// The rules of the base are copied out of the base and run, so they must come with the files they import.
+describe("a split is proven with the rules of the base and the files they import", () => {
+  const PINNED = JSON.stringify({ name: AGENT, cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [], tools: [{ name: "alpha", module: "./cinatra/tools/alpha.json" }] } });
+  const headList = JSON.stringify({ [AGENT]: { [toolKey("alpha")]: "example#1" } });
+  // A made-up base reader of the form before one key per crossing (its finding names no item), with a value in a second file.
+  const reader = (from) =>
+    `import { FILE } from "${from}";\nexport const checkAgentKindRoles = (pkg) => pkg.cinatra.tools.map((t) => ({ rule: "roles.host-run-code-declared-in-agent", file: FILE, detail: \`a package of kind "agent" declares the tool \${JSON.stringify(t.name)}: made-up wording\` }));\n`;
+  const NAMES = 'export const FILE = "package.json";\n';
+  const at = {
+    "in the package folder": ["packages/extensions/check/src/conformance-rules.mjs", "./names.mjs", "packages/extensions/check/src/names.mjs"],
+    "at the old path": ["scripts/extensions/lib/conformance-rules.mjs", "../../audit/names.mjs", "scripts/audit/names.mjs"],
+  };
+  const baseOf = ([rules, from, names]) => ({
+    [rules]: reader(from),
+    [names]: NAMES,
+    "cinatra-required-extensions.lock.json": "{}",
+    "cinatra-dev-extensions.lock.json": "{}",
+    [LIST_REL]: JSON.stringify({ [AGENT]: { [HOST_RUN_KEY]: "example#1" } }),
+    "extensions/example-org/sample-agent/package.json": PINNED,
+  });
+
+  async function compare(files) {
+    const m = await gate();
+    const repo = makeFloorRepo({ base: files, head: { [LIST_REL]: headList } });
+    temps.push(repo.root);
+    const env = { GITHUB_EVENT_NAME: "", GITHUB_BASE_REF: "", [m.BASELINE_BASE_VAR]: "origin/main" };
+    return m.checkBaselineAgainstBase({ repoRoot: repo.root, env, headList: m.parseBaseline(headList) });
+  }
+
+  it.each(Object.keys(at))("admits the split that the base's rules %s prove", async (where) => {
+    const result = await compare(baseOf(at[where]));
+    expect(result.lines.join("\n")).toContain("splits the base entry");
+    expect(result).toMatchObject({ ok: true, status: "held" });
+  }, TIMEOUT);
+
+  it.each(Object.keys(at))("admits nothing when the base lacks a file that its rules %s import", async (where) => {
+    const without = baseOf(at[where]);
+    delete without[at[where][2]];
+    const result = await compare(without);
+    expect(result.lines.join("\n")).not.toContain("splits the base entry");
+    expect(result.ok).toBe(false);
+  }, TIMEOUT);
+});

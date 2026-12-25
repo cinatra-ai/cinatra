@@ -59,9 +59,9 @@
 // (CONNECTOR_ARTIFACT_BORDER_FLOOR, CONNECTOR_KNOWN_FINDINGS_FLOOR): per
 // package, file and rule, reported as KNOWN, shrink-only.
 
-import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   loadLiveRules,
@@ -80,6 +80,7 @@ import {
   SETUP_PAGE_FILES,
   setupPageExportFindings,
   loadTypeScriptParser,
+  moduleSpecifiers,
   checkAgentKindRoles,
   extensionKindFindings,
   uiImportFindings,
@@ -974,10 +975,35 @@ export const PIN_LOCK_FILES = Object.freeze(["cinatra-required-extensions.lock.j
 // from before the move, at the old path.
 const MANIFEST_RULES_RELS = Object.freeze(["packages/extensions/check/src/conformance-rules.mjs", "scripts/extensions/lib/conformance-rules.mjs"]);
 
-/** The rules file at the base `ref`, as `readFileAtBase` answers. */
+/** The rules file at the base `ref`, as `readFileAtBase` answers, with the path it was read from. */
 function rulesFileAtBase(repoRoot, ref, readFileAtBase) {
-  const first = readFileAtBase(repoRoot, ref, MANIFEST_RULES_RELS[0]);
-  return first.ok ? first : readFileAtBase(repoRoot, ref, MANIFEST_RULES_RELS[1]);
+  const [moved, old] = MANIFEST_RULES_RELS;
+  const first = readFileAtBase(repoRoot, ref, moved);
+  return first.ok ? { ...first, rel: moved } : { ...readFileAtBase(repoRoot, ref, old), rel: old };
+}
+
+/**
+ * Writes the module `rel` of the base `ref` into `dir` at its repository path, and with it every
+ * module it names by a relative path. Returns the module's path in `dir`, or null when one of them
+ * cannot be read.
+ */
+function writeModulesAtBase({ dir, repoRoot, ref, rel, readFileAtBase }) {
+  const wanted = [rel];
+  const written = new Set();
+  while (wanted.length > 0) {
+    const next = wanted.pop();
+    if (written.has(next)) continue;
+    const read = next.startsWith("../") ? { ok: false } : readFileAtBase(repoRoot, ref, next);
+    if (!read.ok) return null;
+    const to = join(dir, ...next.split("/"));
+    mkdirSync(dirname(to), { recursive: true });
+    writeFileSync(to, read.text);
+    written.add(next);
+    for (const specifier of moduleSpecifiers(next, read.text)) {
+      if (specifier.startsWith(".")) wanted.push(posix.join(posix.dirname(next), specifier));
+    }
+  }
+  return join(dir, ...rel.split("/"));
 }
 
 // A JSON string literal, as `JSON.stringify` writes one into a finding's message.
@@ -1137,10 +1163,10 @@ async function proveSplitsAtBase({ repoRoot, ref, base, head }) {
   if (!rulesAtBase.ok) return [];
   const tmp = mkdtempSync(join(tmpdir(), "conformance-base-rules-"));
   try {
-    const at = join(tmp, "conformance-rules.mjs");
-    writeFileSync(at, rulesAtBase.text);
     let baseRules;
     try {
+      const at = writeModulesAtBase({ dir: tmp, repoRoot, ref, rel: rulesAtBase.rel, readFileAtBase });
+      if (at === null) return [];
       baseRules = await import(pathToFileURL(at).href);
     } catch {
       return [];

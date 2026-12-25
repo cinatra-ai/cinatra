@@ -221,7 +221,7 @@ import {
   redactRemote,
   remoteAddressHoldsUserPart,
 } from "../audit/lib/floor-base-guard.mjs";
-import { RULE_DAYS } from "../../packages/extensions/check/src/conformance-rules.mjs";
+import { moduleSpecifiers, RULE_DAYS } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { matchesBranchFilter } from "./merge-readiness.mjs";
 
 // ---------------------------------------------------------------------------
@@ -1349,8 +1349,9 @@ export function ruleNamesIn(text) {
 
 /**
  * The shared rules at a commit of core (or "HEAD": the files of the checkout), from `run` (git) in
- * `repoRoot`: `{ ok: true, names }`, or `{ ok: false, reason }` when a file cannot be read there or
- * the files name no rule. The caller of this function has the commit in the checkout already
+ * `repoRoot`: `{ ok: true, names }`, or `{ ok: false, reason }` when a file cannot be read or parsed
+ * there or the files name no rule. The package rules file is read when a shared rule file names it,
+ * read from that file's syntax tree. The caller of this function has the commit in the checkout already
  * (readCommitTime fetches it).
  */
 export function readSharedRules({ repoRoot, sha, run = gitStrict }) {
@@ -1361,7 +1362,8 @@ export function readSharedRules({ repoRoot, sha, run = gitStrict }) {
     try {
       const text = sha === "HEAD" ? fs.readFileSync(path.join(repoRoot, file), "utf8") : run(repoRoot, ["show", `${sha}:${file}`]);
       for (const name of ruleNamesIn(text)) names.add(name);
-      if (text.includes(`${PACKAGE_RULES_FILE}"`) && !files.includes(PACKAGE_RULES_FILE)) files.push(PACKAGE_RULES_FILE);
+      const named = moduleSpecifiers(file, text).filter((s) => s.startsWith(".")).map((s) => path.posix.join(path.posix.dirname(file), s));
+      if (named.includes(PACKAGE_RULES_FILE) && !files.includes(PACKAGE_RULES_FILE)) files.push(PACKAGE_RULES_FILE);
     } catch (e) {
       return { ok: false, reason: `the shared rules (${file}) cannot be read at ${where} (${saidBy(e)})` };
     }
