@@ -109,8 +109,40 @@ test("unsupported hops, downgrades, and unknown services exit fail-closed 3", ()
 
 test("the redis path covers every redis service of the matrix, and only those", () => {
   const { services } = JSON.parse(readFileSync(resolve(REPO_ROOT, "config/upgrade/upgrade-matrix.json"), "utf8"));
+  const redis = ["platform-redis", "twenty-redis"];
   const ids = services.filter((s) => s.family === "redis" || s.id.endsWith("-redis")).map((s) => s.id);
-  assert.deepEqual(ids.sort(), ["platform-redis", "twenty-redis"]);
+  assert.deepEqual(ids.sort(), redis);
+
+  // Run the path itself for every service of the matrix, over a transition the
+  // matrix supports. A stub stands in for Docker: it notes the call and fails,
+  // so a service that passes the family check stops at "volume does not exist",
+  // before any mutation.
+  const dir = mkdtempSync(join(tmpdir(), "uf-redis-cover-"));
+  const calls = join(dir, "docker-calls");
+  writeFileSync(join(dir, "docker"), `#!/bin/sh\necho "$*" >> '${calls}'\nexit 1\n`, { mode: 0o755 });
+  const ledger = join(dir, "never.json");
+  const passed = [];
+  let refused = 0;
+  for (const { id, transitions } of services) {
+    const hop = transitions.find((t) => t.supported);
+    assert.ok(hop, `${id}: the matrix lists no supported transition to run the path with`);
+    const r = runBash(
+      [REDIS_PATH, "--service", id, "--volume", "v", "--from", hop.from, "--to", hop.to, "--backup-dir", dir],
+      { PATH: `${dir}:${process.env.PATH}`, UPGRADE_LEDGER_FILE: ledger },
+    );
+    assert.equal(r.status, 3, `${id}: expected a refusal before any mutation: ${r.stderr}`);
+    if (r.stderr.includes("volume 'v' does not exist")) {
+      passed.push(id);
+    } else {
+      assert.match(r.stderr, /not redis — wrong path for this service/, `${id}: ${r.stderr}`);
+      refused += 1;
+    }
+  }
+  assert.deepEqual(passed.sort(), redis, "the path takes every redis service and no other");
+  assert.equal(refused, services.length - redis.length);
+  assert.ok(refused > 0, "no other service was run through the family check");
+  assert.equal(readFileSync(calls, "utf8"), "volume inspect v\n".repeat(redis.length));
+  assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
 });
 
 test("a matrix-revision skew is fail-closed (exit 3), never acted on", () => {

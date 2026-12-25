@@ -7,11 +7,12 @@
 // update, or a reintroduced floating tag reds a required check.
 //
 // The injected-regression tests below prove the gate is not a no-op.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 import { collectProblems, parseCompose } from "../../check-upgrade-matrix.mjs";
 import {
@@ -30,13 +31,77 @@ const schema = JSON.parse(readFileSync(path.join(REPO_ROOT, "config/upgrade/upgr
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
+// Every compose file at the repository root, read as YAML, so that each syntax
+// compose accepts is seen: an inline list, a block list, a merge key. A profile
+// written as one string is counted too.
+const composeFiles = readdirSync(REPO_ROOT)
+  .filter((name) => /^(docker-)?compose(\.[\w.-]+)?\.ya?ml$/.test(name))
+  .sort()
+  .map((name) => ({ name, text: readFileSync(path.join(REPO_ROOT, name), "utf8") }));
+
+// Every service of those files with the profiles it starts under.
+function coreServices(files) {
+  const services = {};
+  for (const { name, text } of files) {
+    const doc = parseYaml(text, { merge: true });
+    // `include` and `extends` bring services or profiles in from elsewhere,
+    // which this reading does not follow. Core uses neither.
+    if (doc.include !== undefined) throw new Error(`${name}: include is not read`);
+    for (const [service, body] of Object.entries(doc.services ?? {})) {
+      if (body?.extends !== undefined) throw new Error(`${name}: ${service}: extends is not read`);
+      const profiles = [body?.profiles ?? []].flat();
+      services[service] = [...new Set([...(services[service] ?? []), ...profiles])].sort();
+    }
+  }
+  return services;
+}
+
+// An empty list is a service that starts on a bare `docker compose up`.
+const CORE_SERVICES = {
+  postgres: [],
+  redis: [],
+  verdaccio: [],
+  "nango-db": [],
+  "nango-server": [],
+  neo4j: [],
+  "kg-embedder": [],
+  graphiti: [],
+  wayflow: ["drupal", "wayflow", "wordpress"],
+  "wordpress-db": ["wordpress"],
+  wordpress: ["wordpress"],
+  "drupal-db": ["drupal"],
+  drupal: ["drupal"],
+  "twenty-db": ["twenty"],
+  "twenty-redis": ["twenty"],
+  "twenty-server": ["twenty"],
+  "twenty-worker": ["twenty"],
+  "a2a-peer-helloworld": ["a2a-peers"],
+  "a2a-peer-number-alice": ["a2a-peers"],
+  "a2a-peer-number-bob": ["a2a-peers-disabled"],
+  "a2a-peer-number-carol": ["a2a-peers"],
+  "a2a-peer-dice-rest": ["a2a-peers"],
+  "a2a-peer-signing": ["a2a-peers"],
+  "a2a-peer-adk-reimbursement": ["a2a-peers"],
+  "cinatra-exec-broker": ["exec"],
+  "cinatra-exec-worker": ["exec"],
+  "cinatra-exec-gateway": ["exec"],
+};
+
 describe("the services core brings up itself (cinatra#5374)", () => {
-  it("start under the profiles of the bundled apps only; a connector declares its own services", () => {
-    const profiles = [...composeText.matchAll(/^    profiles: \[([^\]]+)\]/gm)]
-      .flatMap((m) => m[1].split(",").map((p) => p.trim().replace(/"/g, "")));
-    expect([...new Set(profiles)].sort()).toEqual([
-      "a2a-peers", "a2a-peers-disabled", "drupal", "twenty", "wordpress",
-    ]);
+  it("are exactly these, each under these profiles; a connector declares its own services", () => {
+    expect(coreServices(composeFiles)).toEqual(CORE_SERVICES);
+  });
+
+  it.each([
+    ["a block list", "    profiles:\n      - plane\n"],
+    ["an inline list", "    profiles: [plane]\n"],
+    ["one string", "    profiles: plane\n"],
+    ["a merge key", "    <<: { profiles: [plane] }\n"],
+    ["no profile at all", ""],
+  ])("sees a further service whose profile is written as %s", (_syntax, lines) => {
+    const added = composeText.replace(/^services:\n/m, `services:\n  plane-web:\n    image: repo/web:v1\n${lines}`);
+    expect(added).not.toBe(composeText);
+    expect(coreServices([{ name: "docker-compose.yml", text: added }])["plane-web"]).toEqual(lines ? ["plane"] : []);
   });
 });
 

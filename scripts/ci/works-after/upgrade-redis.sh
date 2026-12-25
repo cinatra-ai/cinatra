@@ -174,10 +174,15 @@ node "$RESOLVE" platform-redis "$FROM_MAJOR" "$TO_MAJOR" >/dev/null \
 
 # The path itself refuses an unlisted hop, before any mutation.
 rc=0
-UPGRADE_LEDGER_FILE="${WORK}/never-written.json" bash "$PATH_SH" \
+refusal="$(UPGRADE_LEDGER_FILE="${WORK}/never-written.json" bash "$PATH_SH" \
   --service twenty-redis --volume "does-not-exist-${RUN_ID}" \
-  --from 7 --to 8 --backup-dir "$BACKUPS" >/dev/null 2>&1 || rc=$?
+  --from 7 --to 8 --backup-dir "$BACKUPS" 2>&1 >/dev/null)" || rc=$?
 [ "$rc" -eq 3 ] || fail "unlisted hop through the path exited ${rc}, expected fail-closed 3."
+# The exit code alone does not tell: a missing volume refuses with 3 as well.
+case "$refusal" in
+  *"matrix refuses twenty-redis"*) ;;
+  *) fail "the unlisted hop was not refused by the matrix: ${refusal}" ;;
+esac
 [ ! -f "${WORK}/never-written.json" ] || fail "a refused hop must not touch the ledger."
 
 # ── 1. fixture ───────────────────────────────────────────────────────────────
