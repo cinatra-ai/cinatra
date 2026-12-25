@@ -34,6 +34,7 @@ import {
   trustedActivationHosts,
   allowMarketplaceBootstrapTrust,
 } from "@/lib/extension-trust-config";
+import { resolveDeclaredLogoInPackage } from "../../scripts/extensions/lib/declared-logo.mjs";
 
 /** A live install row is `active` or `locked` — never `archived`. */
 const LIVE_STATUSES = new Set(["active", "locked"]);
@@ -537,8 +538,8 @@ async function resolveTrustedRuntimeStoreRecord(
  * (`@<vendor>/<slug>`), NEVER from self-described manifest metadata, so a
  * connector cannot spoof another connector's route. Only the DISPLAY-only fields
  * (displayName, logo) come from the manifest — and only AFTER the trust gate
- * passes — and the logo is sanitized to a safe data-URI (host-side, the same
- * allowlist the static path applies).
+ * passes — and the logo is sanitized to a safe data-URI by the reader the
+ * manifest generator uses.
  */
 export type RuntimeConnectorCardRecord = {
   packageName: string;
@@ -553,19 +554,6 @@ export type RuntimeConnectorCardRecord = {
   /** The connector's declared UI surface (schema-config / bundled-react / null). */
   uiSurface: ConnectorUiManifest["uiSurface"];
 };
-
-/** A self-describing logo is rendered as an <img src>; accept ONLY a small,
- *  raster `data:` URI (no `svg`, no remote URL, no `javascript:`) — identical
- *  posture to the static card path's logo handling. */
-function sanitizeSelfDescribedLogo(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const value = raw.trim();
-  if (!/^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(value)) {
-    return null;
-  }
-  // Cap the size so a card payload can't be abused as a multi-MB blob.
-  return value.length <= 64_000 ? value : null;
-}
 
 /** Derive `{ vendor, slug }` from a scoped package name `@<vendor>/<slug>`. */
 export function deriveVendorSlugFromPackageName(
@@ -609,7 +597,9 @@ export async function resolveRuntimeConnectorCardRecord(
     typeof cinatra?.displayName === "string" && cinatra.displayName.trim()
       ? cinatra.displayName
       : derived.slug;
-  const logo = sanitizeSelfDescribedLogo(cinatra?.logo);
+  // The declared SVG, read from the verified package through the generator's own
+  // reader (containment, size cap, sanitizer). Anything it refuses is no logo.
+  const { dataUri: logo } = resolveDeclaredLogoInPackage(record.storeDir, cinatra?.logo);
 
   return {
     packageName,
