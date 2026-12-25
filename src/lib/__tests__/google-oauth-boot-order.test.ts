@@ -1,12 +1,10 @@
-// BOOT-ORDER PIN (cinatra#151 Stage 1, design item 9a / risk R-B): auth.ts
-// executes `await readBootGoogleOAuthSettings()` at module TOP LEVEL, which
-// reaches nango via getGoogleOAuthSettings -> getNangoOAuth2IntegrationCredentials
-// BEFORE static-bundle activation registers the nango-system surface. The ONE
-// sanctioned pre-activation path must DEGRADE (unresolved surface =>
+// BEFORE ACTIVATION (cinatra#151 Stage 1, design item 9a / risk R-B): a read of
+// the Google OAuth settings that reaches the nango-system surface before
+// static-bundle activation registered it must DEGRADE (unresolved surface =>
 // nangoCredentials = null, DB-stored fallback) — never throw — and
-// post-activation reads must see live Nango values. getGoogleOAuthSettings is
-// the only nango-reaching call in auth's module-eval chain (audited in the
-// frozen design); pinning it pins the auth module-eval behavior.
+// post-activation reads must see live Nango values. The auth module no longer
+// reads the settings while it loads (`@/lib/sign-in-clients`), but the
+// development server answers requests while the boot still runs.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
@@ -36,7 +34,7 @@ beforeEach(() => {
   configRows.clear();
 });
 
-describe("getGoogleOAuthSettings pre-activation (the auth.ts module-eval path)", () => {
+describe("getGoogleOAuthSettings pre-activation", () => {
   it("NEVER throws while the nango surface is unresolved — degrades to the stored DB row", async () => {
     configRows.set("google_oauth", {
       clientId: "db-client-id",
