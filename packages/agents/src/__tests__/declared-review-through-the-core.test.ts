@@ -303,6 +303,8 @@ describe("the declared review asks the one core before it pins anything", () => 
       // The run's own pin travels with the question: a template that has moved
       // on must not answer with a skip this run never started under.
       packageVersion: null,
+      // This road cannot pass a waived step, so no person's waiver is looked for.
+      waivableRunId: null,
       targets: TARGETS,
     });
     // …and only THEN the gate. The order is the claim: nothing is pinned for

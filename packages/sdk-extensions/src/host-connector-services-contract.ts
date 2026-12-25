@@ -1192,6 +1192,14 @@ export type HostEmailRoutingService = {
     receipt: unknown;
     routing: {
       connectorId: string;
+      /**
+       * The package the provider that sent registered under (ABI 2.16.0,
+       * cinatra#5121). Two providers may share a connector id; this names the
+       * one that sent, so that a later reply lookup can ask it. The host keeps
+       * the value on the sent-email record and does not interpret it. Absent
+       * when the sender is not known by a package.
+       */
+      providerPackageName?: string;
       senderIdentityId?: string;
       userId?: string;
       orgId?: string;
@@ -1606,7 +1614,9 @@ export type LlmProviderSurface = {
   /**
    * PRICES (ABI 2.13.0, cinatra#5329 S6). OPTIONAL: the provider's price per
    * model, in US dollars, as of `asOf`. A model without a price shows an
-   * unknown cost. A host of this ABI does not read it yet.
+   * unknown cost. The host reads it when it records a call: after a price a
+   * person entered, before the price list. An entry prices text only with both
+   * `inputPerMillion` and `outputPerMillion`; `batchMultiplier` may stand alone.
    */
   readPricing?(): Array<{
     model: string; inputPerMillion?: number; outputPerMillion?: number;
@@ -1786,3 +1796,10 @@ export const CONNECTION_SERVICE_SETUP_CAPABILITY = "connection-service-setup";
  * host capability ids.
  */
 export const SIGN_IN_CLIENT_CAPABILITY = "sign-in-client";
+
+/**
+ * A price list of models in US dollars per million tokens (ABI 2.15.0,
+ * cinatra#5066). The host asks the chosen provider, checks every row and
+ * stores the prices; the shape is in model-price-list-contract.ts.
+ */
+export const MODEL_PRICE_LIST_CAPABILITY = "model-price-list";

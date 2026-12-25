@@ -37,6 +37,7 @@
 import {
   normalizeReviewTargets,
   type ArtifactReviewTarget,
+  type ReviewAnswerEntry,
 } from "@/lib/artifacts/artifact-review-target";
 
 import {
@@ -46,6 +47,7 @@ import {
   type LifecycleOriginKind,
   type OrgPolicyRule,
   type PolicyDecision,
+  type ReviewWaiverInForce,
   type RunElevation,
 } from "./lifecycle-policy";
 import type { ProducedEventAxes } from "./lifecycle-orchestration";
@@ -238,6 +240,8 @@ export type ReviewPolicyInput = {
   readonly humanPresent: boolean;
   readonly orgRule: OrgPolicyRule;
   readonly manifest?: CompiledManifestLifecycle;
+  /** A person's waiver in force for this work (cinatra#6436). */
+  readonly waiver?: ReviewWaiverInForce;
   readonly elevation?: RunElevation;
 };
 
@@ -263,8 +267,23 @@ export function decideReviewPolicy(input: ReviewPolicyInput): PolicyDecision {
     humanPresent: input.humanPresent,
     orgRule: input.orgRule,
     manifest: input.manifest,
+    waiver: input.waiver,
     elevation: input.elevation,
   });
+}
+
+/**
+ * Would a person's waiver take this review away (cinatra#6436)? Asked of the policy
+ * itself, before a caller looks for a waiver: true only where the review would be
+ * asked and the policy's own answer changes once a waiver is in force. An
+ * organization bound, a destination outside the instance and a run's elevation
+ * therefore each answer false here, by the one table.
+ */
+export function reviewCanBeWaived(input: Omit<ReviewPolicyInput, "waiver">): boolean {
+  return (
+    decideReviewPolicy(input).fired &&
+    !decideReviewPolicy({ ...input, waiver: { waiverId: "probe" } }).fired
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -319,21 +338,35 @@ export type DeclaredReviewDecision =
       readonly review: true;
       readonly targets: readonly ArtifactReviewTarget[];
       readonly reason: string;
+      /**
+       * What the answer of the step states, in the order the step named it: `targets`
+       * and the artifacts whose review a person's setting takes away while the others
+       * keep theirs (cinatra#6846), by the same rule as `waived` below. Absent when no
+       * review is taken away. A target dropped for another reason (an agent's own
+       * declared skip) is not in it.
+       */
+      readonly answerOrder?: readonly ReviewAnswerEntry[];
     }
   /**
    * No review. The caller falls open to its ordinary human gate — the run is a
    * template step that asked for a person either way, and a declined review must
    * never dead-end it.
    *
-   * `waived` (cinatra#6532) is true ONLY when the organization's own policy
-   * forbids the review for EVERY named target: what a person set on the review
-   * policy screen. A waived review passes the step as the waiver says, with no
+   * `waived` (cinatra#6532) is true ONLY when a person's setting takes the review
+   * away for EVERY named target: the organization's own policy forbids it (the
+   * review policy screen), or a waiver of the run's scope is in force for it
+   * (cinatra#6436). A waived review passes the step as the waiver says, with no
    * human gate. Every other decline (an unusable marker, an agent's own declared
    * skip, a missing policy answer, a mix) is not a waiver and keeps the
    * ordinary human gate. A policy that cannot be read never reaches here: it
    * throws.
    */
   | { readonly review: false; readonly why: string; readonly waived: boolean };
+
+/** THE PERSON'S WAIVER, told from every other decline by the policy's own answer: an
+ * organization bound that forbids the review, or a waiver of the run's scope. */
+const isWaived = (decision: PolicyDecision): boolean =>
+  (decision.outcome === "forbidden" && decision.decidedBy === "org-bound") || decision.decidedBy === "waiver";
 
 /**
  * Decide a declared review from a proved binding and one policy answer per
@@ -371,9 +404,10 @@ export function decideDeclaredReview(input: {
     };
   }
   const firing: ArtifactReviewTarget[] = [];
+  const answerOrder: ReviewAnswerEntry[] = [];
   let firedReason: string | null = null;
-  binding.targets.forEach((target, i) => {
-    const decision = input.perTarget[i];
+  binding.targets.forEach((target, index) => {
+    const decision = input.perTarget[index];
     // NO ANSWER IS NOT A REFUSAL. A caller that resolved fewer answers than
     // targets has failed to decide, not decided against — and dropping a target
     // for a resolver fault would quietly narrow what a person reviews. The
@@ -381,7 +415,10 @@ export function decideDeclaredReview(input: {
     // as an unfiltered target rather than an invisible omission.
     if (decision === undefined || decision.fired) {
       firing.push(target);
+      answerOrder.push({ ...target, waived: false });
       if (decision?.fired && firedReason === null) firedReason = decision.reason;
+    } else if (isWaived(decision)) {
+      answerOrder.push({ ...target, waived: true });
     }
   });
   if (firing.length === 0) {
@@ -391,19 +428,17 @@ export function decideDeclaredReview(input: {
       why: first
         ? `the policy opens no review for this work: ${first.reason}`
         : "no policy answer was resolved for the named artifacts",
-      // THE PERSON'S WAIVER, told from every other decline by the policy's own
-      // answer: an organization bound that forbids the review, for every target.
+      // The person's waiver, for every target.
       waived:
         input.perTarget.length === binding.targets.length &&
         input.perTarget.length > 0 &&
-        input.perTarget.every(
-          (decision) => decision.outcome === "forbidden" && decision.decidedBy === "org-bound",
-        ),
+        input.perTarget.every(isWaived),
     };
   }
   return {
     review: true,
     targets: firing,
     reason: firedReason ?? "the policy opens a review for this work",
+    ...(answerOrder.some((entry) => entry.waived) ? { answerOrder } : {}),
   };
 }

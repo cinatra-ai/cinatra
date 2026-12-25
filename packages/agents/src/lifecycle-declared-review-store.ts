@@ -22,6 +22,7 @@ import {
   DECLARED_REVIEW_DESTINATION_CLASS,
   DECLARED_REVIEW_ORIGIN_KIND,
   decideReviewPolicy,
+  reviewCanBeWaived,
   type DeclaredReviewDecision,
 } from "@/lib/lifecycle/lifecycle-review-core";
 import {
@@ -49,6 +50,9 @@ export type DeclaredReviewRequest = {
   readonly templateId: string | null;
   /** The version the RUN is pinned to, so a moved-on template cannot speak for it. */
   readonly packageVersion: string | null;
+  /** The run whose step this is, on a road that can pass a waived step; absent on
+   * every other road, where a person's waiver is not looked for (cinatra#6436). */
+  readonly waivableRunId?: string | null;
   /** The raw value of the flow input the gate's marker names. */
   readonly targets: unknown;
 };
@@ -88,20 +92,31 @@ export async function decideDeclaredReviewForGate(
             destinationClass: DECLARED_REVIEW_DESTINATION_CLASS,
             originKind: DECLARED_REVIEW_ORIGIN_KIND,
           });
-    perTarget.push(
-      decideReviewPolicy({
-        artifactType: artifactType ?? "",
-        destinationClass: DECLARED_REVIEW_DESTINATION_CLASS,
-        originKind: DECLARED_REVIEW_ORIGIN_KIND,
-        // Review's core default does not branch on presence (only the
-        // recommendation checkpoint does), so this is inert for this checkpoint;
-        // it is passed to keep the pure input total, exactly as the produced
-        // side passes it.
-        humanPresent: false,
-        orgRule,
-        manifest,
-      }),
-    );
+    const axes = {
+      artifactType: artifactType ?? "",
+      destinationClass: DECLARED_REVIEW_DESTINATION_CLASS,
+      originKind: DECLARED_REVIEW_ORIGIN_KIND,
+      // Review's core default does not branch on presence (only the
+      // recommendation checkpoint does), so this is inert for this checkpoint;
+      // it is passed to keep the pure input total, exactly as the produced
+      // side passes it.
+      humanPresent: false,
+      orgRule,
+      manifest,
+    };
+    // A person's waiver (cinatra#6436): looked for only where the policy lets one
+    // count, and loaded only then, so this module's graph stays as it is.
+    const waiver =
+      input.waivableRunId && artifactType !== null && reviewCanBeWaived(axes)
+        ? await (await import("./review-waiver-store")).takeReviewWaiverInForce({
+            orgId: input.orgId,
+            runId: input.waivableRunId,
+            artifactId: target.artifactId,
+            representationRevisionId: target.representationRevisionId,
+            artifactType,
+          })
+        : null;
+    perTarget.push(decideReviewPolicy(waiver ? { ...axes, waiver } : axes));
   }
   return decideDeclaredReview({ binding, perTarget });
 }

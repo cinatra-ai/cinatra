@@ -15,8 +15,8 @@ import {
  * Runtime resolver for agent_templates.inputSchema.
  *
  * Background: `cinatra agents install` can derive inputSchema from
- * cinatra/oas.json when the published tarball lacks a compiled
- * agent.json. Some existing `agent_templates` rows still carry
+ * cinatra/oas.json, the definition file of a published tarball.
+ * Some existing `agent_templates` rows still carry
  * `input_schema: {}` empty, which makes the setup loop short-circuit
  * (`requiredFields = []`), dispatch the run with empty inputs, and
  * WayFlow rejects with `Cannot start conversation because of missing
