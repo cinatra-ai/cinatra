@@ -589,6 +589,37 @@ describe("class 5 — a connector that writes an object through the objects prov
     expect(writes(r).map((f) => f.file)).toEqual(["src/write.ts"]);
   });
 
+  it.each([
+    ["declaration", "const { addGraphitiEpisodeForObject, saveObject } = this;"],
+    ["assignment", "let addGraphitiEpisodeForObject, saveObject;\n    ({ addGraphitiEpisodeForObject, saveObject } = this);"],
+  ])("U-o: the connector's own methods destructured off this in a %s are no write, a provider held on this is", (_label, take) => {
+    const own = (source) => `export class Graph {\n  run(x) {\n    ${source}\n    return [addGraphitiEpisodeForObject(x), saveObject(x)];\n  }\n}\n`;
+    expect(borderFindings(gate(connector({ register: TYPES_REGISTER, extra: { "src/graph.ts": own(take) } })))).toEqual([]);
+    const held = gate(connector({ register: TYPES_REGISTER, extra: { "src/graph.ts": own(take.replace("= this", "= this.provider")) } }));
+    expect(writes(held)).toHaveLength(2);
+  });
+
+  it("U-o: a typeHint on a request of one function does not touch the request of another", () => {
+    const source =
+      'export function other(request) {\n  request.typeHint = "t";\n  return request;\n}\n' +
+      "export function own(client) {\n  const request = { id: 1 };\n  return client.saveObject(request);\n}\n";
+    expect(borderFindings(gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": source } })))).toEqual([]);
+  });
+
+  it.each([
+    ["a function declaration", 'function prepare(r) {\n  r.typeHint = "t";\n}\n'],
+    ["an arrow function", 'const prepare = (r) => {\n  r.typeHint = "t";\n};\n'],
+    ["a function that hands it on", 'const prepare = (r) => finish(r);\nfunction finish(x) {\n  Object.assign(x, { typeHint: "t" });\n}\n'],
+  ])("U-o: a request completed by %s of the same file is a write", (_label, helper) => {
+    const source = helper + "export function w(p, rawData) {\n  const request = { rawData };\n  prepare(request);\n  return p.saveObject(request);\n}\n";
+    expect(writes(gate(connector({ register: TYPES_REGISTER, extra: { "src/write.ts": source } }))).map((f) => f.file)).toEqual(["src/write.ts"]);
+  });
+
+  it("U-o: handing the own client's record to a function that adds no typeHint is no write", () => {
+    const source = "const check = (r) => {\n  if (!r.id) throw new Error();\n};\nexport function own(client) {\n  const record = { id: 1 };\n  check(record);\n  console.log(record);\n  return client.saveObject(record);\n}\n";
+    expect(borderFindings(gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": source } })))).toEqual([]);
+  });
+
   it("U-o: the connector's own method of that name, or a package that never names the provider, is no knowledge-graph write", () => {
     const own = "export class Graph {\n  addGraphitiEpisodeForObject(x) { return x; }\n  add(x) { return this.addGraphitiEpisodeForObject(x); }\n}\n";
     expect(borderFindings(gate(connector({ register: TYPES_REGISTER, extra: { "src/graph.ts": own } })))).toEqual([]);

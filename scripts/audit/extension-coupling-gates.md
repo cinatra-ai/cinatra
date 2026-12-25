@@ -1200,16 +1200,20 @@ text in the organization's knowledge graph (`addGraphitiEpisodeForObject`).
   (plain, optional or with a quoted name), called or not, and a destructured
   name, in a declaration, a parameter or an assignment.
 - *What passes.* `registerObjectType` and `registerSyncAdapter`; either method
-  on `this` or `super`; and a `saveObject` call whose request is an object
-  literal, in place or a `const` of the same file that gets none later, without
-  `typeHint` (the connector's own client has a method of that name).
+  taken directly off `this` or `super`; and a `saveObject` call whose request is
+  an object literal, in place or a `const` of the same file, without `typeHint`
+  (the connector's own client has a method of that name). A `const` that gets
+  its `typeHint` later, also from a function of the same file it is handed to,
+  does not pass.
 - *What is recorded.* `CONNECTOR_OBJECT_WRITE_FLOOR` holds the number of writes
   with `saveObject` per file and only shrinks; a knowledge-graph write is never
   recorded. Its one entry is the CRM connector's pointer write: the type,
   external id and name of an outside system's record, not authored content.
 - *What it does not read.* A method name put together at run time; a write in
   another package the connector depends on; and an application MCP tool a
-  connector calls.
+  connector calls. A request that gets its `typeHint` through a second name of
+  the same object, or from a method or a function of another file, is taken for
+  the connector's own.
   A connector that names the provider and also calls its own client's
   `saveObject` with a request the file does not show is refused: rename that
   method.
