@@ -84,6 +84,7 @@ async function createProjectAction(formData: FormData) {
   let isTeamMember = false;
   let teamMemberRole: string | null = null;
   let orgMemberRole: string | null = null;
+  let orgRole: ActorRoleHints["orgRole"];
 
   if (ownerLevel === "team" && teamId) {
     const hasTeamRoleColumn = await teamMemberRoleColumnExists();
@@ -117,7 +118,9 @@ async function createProjectAction(formData: FormData) {
       LIMIT 1
     `);
     orgMemberRole = memberRows.rows[0]?.role ?? null;
-    if (!orgMemberRole) {
+    orgRole = mapMembershipRoleToOrgRole(orgMemberRole);
+    // A membership without a known role is refused like a missing one.
+    if (!orgRole) {
       redirect("/projects/new?error=not-an-org-member");
     }
   }
@@ -152,12 +155,10 @@ async function createProjectAction(formData: FormData) {
     enrichedTeamRoles[teamId] = teamMemberRole === "admin" ? "team_admin" : "member";
   }
 
-  if (ownerLevel === "organization" && organizationId && orgMemberRole) {
+  if (ownerLevel === "organization" && organizationId && orgRole) {
     // Organization admin checks expect actor.roles to contain "owner" or "admin".
     enrichedRoles.push(...storedMembershipRoles(orgMemberRole));
-    const mappedOrgRole: ActorRoleHints["orgRole"] =
-      mapMembershipRoleToOrgRole(orgMemberRole) ?? "member";
-    roleHintsOverride = { orgRole: mappedOrgRole, actorOrganizationId: organizationId };
+    roleHintsOverride = { orgRole, actorOrganizationId: organizationId };
   }
 
   const enrichedActor = {

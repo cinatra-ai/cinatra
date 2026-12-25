@@ -45,6 +45,9 @@ const STORED: Array<[string, Array<"owner" | "admin" | "member">]> = [
   ["member,guest", ["member"]],
   ["member,platform_admin", ["member"]],
   ["admin,org_owner", ["admin"]],
+  ["guest", []],
+  ["org_owner,platform_admin", []],
+  ["", []],
 ];
 
 let stored = "";
@@ -86,7 +89,7 @@ function form(entries: Record<string, string>): FormData {
 
 describe.each(STORED)("a membership stored as %j", (text, roles) => {
   const highest = roles[0];
-  const manages = highest !== "member";
+  const manages = highest === "owner" || highest === "admin";
   beforeEach(() => {
     stored = text;
   });
@@ -99,9 +102,15 @@ describe.each(STORED)("a membership stored as %j", (text, roles) => {
 
   it("gives exactly the roles of the organization for a new project of the organization", async () => {
     const action = formAction(await NewProjectPage({}));
-    await expect(
-      action!(form({ name: "Plan", ownerLevel: "organization", organizationId: "org-1" })),
-    ).rejects.toThrow("redirect /projects/");
+    const answer = await action!(
+      form({ name: "Plan", ownerLevel: "organization", organizationId: "org-1" }),
+    ).catch((error: Error) => error.message);
+    if (!highest) {
+      expect(answer).toBe("redirect /projects/new?error=not-an-org-member");
+      expect(enforceResourceAccess).not.toHaveBeenCalled();
+      return;
+    }
+    expect(answer).toMatch(/^redirect \/projects\/(?!new)/);
     const [, actor, , hints] = enforceResourceAccess.mock.calls[0];
     // "user" is the role of the signed-in account itself.
     expect(actor.roles).toEqual(["user", ...roles]);

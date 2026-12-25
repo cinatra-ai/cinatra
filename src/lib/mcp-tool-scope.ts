@@ -55,7 +55,7 @@ export function resolveScope(): {
     // request context. NON-A2A ONLY: it was resolved for the transport
     // identity (ctx.userId/ctx.orgId); the A2A branch's identity comes from
     // a2aActorContext (potentially a different user/org).
-    orgRole: a2a ? undefined : ctx?.orgRole,
+    orgRole: a2a ? undefined : (ctx?.orgRole ?? undefined),
     actorOrganizationId: orgId,
     teamIds: a2a?.teamIds,
     projectIds: a2a?.projectIds,

@@ -577,6 +577,8 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     }
     return await mcpRequestContextStorage.run({ runId: binding.runId,
       userId: run.runBy ?? undefined, orgId: run.orgId,
+      // The person's membership was read above: without a known role the call has none.
+      ...(alsActorContext.principalType === "HumanUser" && !alsActorContext.orgRole ? { orgRole: null } : {}),
       ...(run.oboCeiling ? { oboCeiling: run.oboCeiling } : {}),
       ...(verifiedStepId ? { verifiedStepId } : {}),
       ...(verifiedExecutedSource ? { verifiedExecutedSource } : {}),

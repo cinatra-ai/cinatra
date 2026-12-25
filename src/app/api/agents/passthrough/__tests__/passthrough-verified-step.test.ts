@@ -251,7 +251,7 @@ describe("the passthrough road's source-bound step", () => {
       { stepId: NODE, contextId: CTX, executionAttemptId: ATTEMPT, ...SOURCE });
     expect(h.observed).toHaveLength(1);
     const frame = h.observed[0]!.frame as Record<string, unknown>;
-    expect(frame).toEqual({ runId: RUN.id, verifiedRunScopeId: RUN.id, userId: RUN.runBy, orgId: RUN.orgId,
+    expect(frame).toEqual({ runId: RUN.id, verifiedRunScopeId: RUN.id, userId: RUN.runBy, orgId: RUN.orgId, orgRole: null,
       verifiedStepId: NODE, verifiedExecutedSource: VERIFIED_SOURCE, orgWriteAuthority: AUTHORITY });
     expect(h.mintRunWriteAuthorityForMcp).toHaveBeenCalledWith({
       runId: RUN.id, orgId: RUN.orgId, executionAttemptId: VERIFIED_SOURCE.executionAttemptId,
@@ -343,7 +343,7 @@ describe("the passthrough road carries the verified executing source", () => {
     const res = await POST(makeReq(FRAMELESS_TOOL, sourceHeaders()));
     expect(res.status).toBe(200);
     expect(h.observed).toHaveLength(1);
-    expect(h.observed[0]!.frame).toEqual({ runId: RUN.id, userId: RUN.runBy, orgId: RUN.orgId,
+    expect(h.observed[0]!.frame).toEqual({ runId: RUN.id, userId: RUN.runBy, orgId: RUN.orgId, orgRole: null,
       verifiedStepId: NODE, verifiedExecutedSource: VERIFIED_SOURCE, orgWriteAuthority: AUTHORITY });
     expect(h.mintRunWriteAuthorityForMcp).toHaveBeenCalledWith({
       runId: RUN.id, orgId: RUN.orgId, executionAttemptId: VERIFIED_SOURCE.executionAttemptId,

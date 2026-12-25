@@ -224,9 +224,9 @@ export type McpRequestContext = {
    * ONCE at transport context-build time from the better-auth membership row
    * for the (resolved orgId, resolved userId) pair — owner → `"org_owner"`,
    * admin → `"org_admin"`, member → `"member"` (same mapping as
-   * `cachedResolveOrgRole` in src/lib/auth-session.ts). Left undefined when
-   * either id is missing, the membership row does not exist, or the lookup
-   * fails — downstream gates keep their existing on-demand
+   * `cachedResolveOrgRole` in src/lib/auth-session.ts). Null when the membership
+   * row does not exist or holds no known role; undefined when either id is
+   * missing or the lookup fails — downstream gates keep their existing on-demand
    * `resolveOrgRoleForUser` fallback, so absence never widens access.
    *
    * Trust boundary: only the transport handler writes this field, after the
@@ -235,7 +235,7 @@ export type McpRequestContext = {
    * frame by construction; consumers must not pair it with an orgId from any
    * other source.
    */
-  orgRole?: "org_owner" | "org_admin" | "member";
+  orgRole?: "org_owner" | "org_admin" | "member" | null;
   /**
    * Set when the request authenticated via a chat-delegated on-behalf-of token.
    * `delegatedRestricted` gates the call-time tool guard

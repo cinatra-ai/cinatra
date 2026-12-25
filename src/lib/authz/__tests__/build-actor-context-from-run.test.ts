@@ -271,7 +271,7 @@ describe("buildActorContextFromRun — admin standing (platformRole/orgRole) par
     expect(ctx.orgRole).toBe("org_admin");
   });
 
-  it("defaults orgRole to member when the membership resolver returns undefined (mirrors interactive buildActorContext)", async () => {
+  it("has no orgRole when the membership resolver returns undefined", async () => {
     betterAuthDb.readOrgsWithTeamsForUser.mockResolvedValueOnce([
       { id: "org-A", name: "Org A", teams: [] },
     ]);
@@ -285,17 +285,16 @@ describe("buildActorContextFromRun — admin standing (platformRole/orgRole) par
       orgId: "org-A",
     });
     expect(ctx.platformRole).toBe("member");
-    // `opts?.orgRole ?? "member"` parity: an unresolved membership floors at member.
-    expect(ctx.orgRole).toBe("member");
+    expect(ctx.orgRole).toBeUndefined();
   });
 
-  it("fails closed to member on both axes when the membership resolver throws", async () => {
+  it("fails closed on both axes when the membership resolver throws", async () => {
     betterAuthDb.readOrgsWithTeamsForUser.mockResolvedValueOnce([
       { id: "org-A", name: "Org A", teams: [] },
     ]);
     betterAuthDb.readProjectGrantsForUser.mockResolvedValueOnce([]);
     // A platform admin whose org-role lookup blows up: the failure must NEVER
-    // fabricate elevated standing — both axes floor at member.
+    // give a role: platform member, no organization role.
     betterAuthDb.readUserIsPlatformAdmin.mockResolvedValueOnce(true);
     authSession.resolveOrgRoleForUser.mockRejectedValueOnce(new Error("db down"));
     const { buildActorContextFromRun } = await import(MODULE_PATH);
@@ -305,7 +304,7 @@ describe("buildActorContextFromRun — admin standing (platformRole/orgRole) par
       orgId: "org-A",
     });
     expect(ctx.platformRole).toBe("member");
-    expect(ctx.orgRole).toBe("member");
+    expect(ctx.orgRole).toBeUndefined();
   });
 
   it("worker-originated run (runBy=null) carries NO admin standing — never resolves roles", async () => {

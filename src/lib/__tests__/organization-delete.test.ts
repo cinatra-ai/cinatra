@@ -309,6 +309,9 @@ describe("deleteOrganizationReferenceGuarded — the exclusive-fence statement s
     ["owner,admin", { ok: true }],
     ["admin, owner", { ok: true }],
     ["admin,member", { ok: false, reason: "denied" }],
+    ["guest", { ok: false, reason: "denied" }],
+    ["org_owner,platform_admin", { ok: false, reason: "denied" }],
+    ["", { ok: false, reason: "denied" }],
     [null, { ok: false, reason: "denied" }],
   ])("a stored membership %j is read role by role under the fence", async (stored, expected) => {
     actorRole = stored;

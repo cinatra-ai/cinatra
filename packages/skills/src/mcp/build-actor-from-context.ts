@@ -32,7 +32,7 @@ export function buildActorFromMcpContextWithStore(
         userId?: string | null;
         orgId?: string | null;
         platformRole?: "platform_admin" | "member";
-        orgRole?: "org_owner" | "org_admin" | "member";
+        orgRole?: "org_owner" | "org_admin" | "member" | null;
       }
     | undefined,
 ): SkillsActorEnvelope {
@@ -42,6 +42,6 @@ export function buildActorFromMcpContextWithStore(
     userId: ctx?.userId ?? undefined,
     orgId: ctx?.orgId ?? undefined,
     platformRole: ctx?.platformRole,
-    orgRole: ctx?.orgRole,
+    orgRole: ctx?.orgRole ?? undefined,
   };
 }

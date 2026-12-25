@@ -174,7 +174,7 @@ export function canDo(
   opts?: {
     teamIds?: string[];
     teamRoles?: Record<string, "team_admin" | "member">;
-    orgRole?: "org_owner" | "org_admin" | "member";
+    orgRole?: "org_owner" | "org_admin" | "member" | null;
   },
 ): boolean {
   // Fail closed on missing session. Server actions and route handlers
@@ -221,7 +221,8 @@ export function canDo(
  *
  * `orgRole` defaults to "member" but is overridable through `opts.orgRole`
  * so callers that have already resolved the user's org membership can
- * pass it in. This function does not detect org_admin/org_owner from the
+ * pass it in; `null` says that the membership was read and gives no role, and
+ * the actor then has none. This function does not detect org_admin/org_owner from the
  * DB.
  */
 export function buildActorContext(
@@ -229,7 +230,7 @@ export function buildActorContext(
   opts?: {
     teamIds?: string[];
     teamRoles?: Record<string, "team_admin" | "member">;
-    orgRole?: "org_owner" | "org_admin" | "member";
+    orgRole?: "org_owner" | "org_admin" | "member" | null;
     /**
      * Resolved-vs-unresolved rule: `buildActorContext` is SYNC and resolves
      * no DB state itself. It sets `projectGrants` ONLY when this is supplied
@@ -288,7 +289,7 @@ export function buildActorContext(
     teamIds: opts?.teamIds,
     teamRoles: opts?.teamRoles,
     platformRole,
-    orgRole: opts?.orgRole ?? "member",
+    orgRole: opts?.orgRole === undefined ? "member" : (opts.orgRole ?? undefined),
     authSource: "ui",
     policyVersion: POLICY_VERSION,
     ...projectFields,

@@ -505,7 +505,7 @@ export async function composeBearerActorContext(input: {
 //
 // The stored role is read by `mapMembershipRoleToOrgRole`, which
 // `cachedResolveOrgRole` in src/lib/auth-session.ts uses too; no row or no
-// known role → undefined. Non-fatal on DB
+// known role → null, and the MCP boundary then gives none. Non-fatal on DB
 // error → undefined; downstream gates keep their on-demand
 // `resolveOrgRoleForUser` fallback, so a failed lookup never widens access.
 // ---------------------------------------------------------------------------
@@ -521,7 +521,7 @@ export async function resolveOrgRoleFromMembership(input: {
   orgId: string | null | undefined;
   userId: string | null | undefined;
   pool: ActorIdentityPool;
-}): Promise<McpOrgRole | undefined> {
+}): Promise<McpOrgRole | null | undefined> {
   const { orgId, userId, pool } = input;
   if (!orgId || !userId) return undefined;
   try {
@@ -529,7 +529,7 @@ export async function resolveOrgRoleFromMembership(input: {
       'SELECT role FROM public."member" WHERE "organizationId" = $1 AND "userId" = $2 LIMIT 1',
       [orgId, userId],
     );
-    return mapMembershipRoleToOrgRole(result.rows[0]?.role);
+    return mapMembershipRoleToOrgRole(result.rows[0]?.role) ?? null;
   } catch (error) {
     // non-fatal — undefined keeps existing per-gate fallback behavior.
     console.warn("[actor-identity] org-role membership lookup failed", {

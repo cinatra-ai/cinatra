@@ -244,7 +244,7 @@ export async function assertTargetBelongsToActiveOrg(
 export function readActorRolesForInstall(
   session: { user: { id: string; role?: string | null } },
   activeOrgId: string,
-  orgRole: "org_owner" | "org_admin" | "member" | undefined,
+  orgRole: "org_owner" | "org_admin" | "member" | null | undefined,
 ): InstallActorRoleBag {
   const role = String(session.user.role ?? "")
     .split(",")
@@ -262,7 +262,7 @@ export function readActorRolesForInstall(
     principalId: session.user.id,
     organizationId: activeOrgId,
     platformRole: isPlatformAdmin ? "platform_admin" : "member",
-    orgRole,
+    orgRole: orgRole ?? undefined,
     teamRoles,
   };
 }

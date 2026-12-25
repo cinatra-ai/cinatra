@@ -1044,7 +1044,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
     // orgId/userId resolution chain (cookie session, delegated OBO token,
     // trusted-dev / A2A dev bypass) has settled, so the carried `orgRole` is
     // always coherent with the `orgId`/`userId` stamped on this same store
-    // frame. Undefined when either id is missing or no membership row exists
+    // frame. Null when the membership gives no role, undefined when unread
     // — downstream gates keep their on-demand fallback (never widens).
     const resolvedOrgRole = await resolveOrgRoleFromMembership({
       orgId: resolvedOrgId,
@@ -1080,7 +1080,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
       await modernHandler.close().catch(() => undefined);
       return appendCorsHeaders(runContextDeniedResponse());
     }
-    const orgWriteAuthority = await resolveFrameOrgWriteAuthority({ delegatedActor, options, resolvedUserId, resolvedOrgId, resolvedOrgRole });
+    const orgWriteAuthority = await resolveFrameOrgWriteAuthority({ delegatedActor, options, resolvedUserId, resolvedOrgId, resolvedOrgRole: resolvedOrgRole ?? undefined });
     const requestStore: McpRequestContext = {
       clientId: requestClientId,
       orgId: resolvedOrgId,

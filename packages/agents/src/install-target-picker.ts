@@ -71,7 +71,7 @@ type SessionForPicker = {
  */
 export async function buildInstallTargetPickerContext(args: {
   session: SessionForPicker;
-  orgRole: "org_owner" | "org_admin" | "member" | undefined;
+  orgRole: "org_owner" | "org_admin" | "member" | null | undefined;
   currentProjectId?: string;
   /**
    * cinatra#1527: append the always-offered "Workspace: All" / "Workspace:
@@ -95,7 +95,7 @@ export async function buildInstallTargetPickerContext(args: {
         .some((r) => r === "admin" || r === "platform_admin")
         ? "platform_admin"
         : "member",
-    orgRole,
+    orgRole: orgRole ?? undefined,
     // teamRoles intentionally omitted — see module header.
   };
 

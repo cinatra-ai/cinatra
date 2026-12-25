@@ -226,7 +226,8 @@ export type McpBoundaryRequest = {
      * orgId/userId pair in this frame (see McpRequestContext.orgRole).
      * When present, the boundary's synthetic actor uses it instead of the
      * coarse "member" default so org-admin-gated classifications evaluate
-     * correctly at the boundary. Absent → existing member default.
+     * correctly at the boundary. Null: the membership was read and gives no
+     * role. Absent: it was not read → existing member default.
      */
     orgRole?: "org_owner" | "org_admin" | "member" | null;
     delegatedRestricted?: boolean;
@@ -321,7 +322,9 @@ function synthActor(ctx: McpBoundaryRequest["ctx"], extraRoles?: string[]): Acto
     orgRole:
       ctx?.platformRole === "platform_admin"
         ? undefined
-        : ctx?.orgRole ?? (isMember ? "member" : undefined),
+        : ctx?.orgRole === undefined && isMember
+          ? "member"
+          : (ctx?.orgRole ?? undefined),
     platformRole: ctx?.platformRole ?? undefined,
     // Carry the agent-run OBO ceiling onto the synthetic actor (carrier only —
     // no boundary decision consults it yet). Undefined for non-agent-run callers.

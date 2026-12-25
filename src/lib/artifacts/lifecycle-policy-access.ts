@@ -36,11 +36,9 @@ import "server-only";
  *     and the caller CONTINUED with an empty result. Two things stop that here.
  *     First, every refusal is an explicit `{ ok: false, reason }` the caller must
  *     branch on; nothing "continues without a role". Second — and this is the
- *     subtle half — the kernel SYNTHESIZES a `member` floor when membership does
- *     not resolve (`buildActorContext` defaults `orgRole` to "member"), and
- *     `member` DOES hold `settings.read`. Relying on that would let a stale
- *     `activeOrganizationId` (membership since revoked) read another org's
- *     backlog. So this gate REQUIRES a genuinely resolved membership for the
+ *     subtle half — a role that nobody read still counts as `member` in the
+ *     kernel (`buildActorContext`), and `member` DOES hold `settings.read`. So
+ *     this gate REQUIRES a genuinely resolved membership for the
  *     org-scoped read; only a platform admin is exempt, and that exemption is
  *     explicit rather than a synthesized default.
  */
@@ -97,11 +95,9 @@ async function resolveLifecycleAccess(
     session: { activeOrganizationId: orgId },
   });
 
-  // MEMBERSHIP MUST RESOLVE. `buildCanDoOptsFromSession` returns `{}` when the
-  // caller has no membership row in the active org; the kernel would then
-  // synthesize its `member` default, which holds `settings.read` — so a session
-  // still naming an org it was removed from could read that org's backlog. Fail
-  // closed instead. Platform admins are the ONE explicit exemption (they carry a
+  // MEMBERSHIP MUST RESOLVE. `buildCanDoOptsFromSession` gives no role
+  // when the caller has no membership with a known role in the active org.
+  // Fail closed here. Platform admins are the ONE explicit exemption (they carry a
   // real platform role, not a synthesized org one).
   if (!opts.orgRole && !isPlatformAdmin(session)) {
     return { ok: false, reason: "forbidden" };

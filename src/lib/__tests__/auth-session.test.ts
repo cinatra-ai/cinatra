@@ -110,14 +110,14 @@ describe("buildCanDoOptsFromSession", () => {
     expect(opts).toEqual({ orgRole: "org_admin" });
   });
 
-  it("returns {} when no role can be resolved", async () => {
+  it("returns a null role when the membership gives none", async () => {
     dbChain.rows = [];
     const { buildCanDoOptsFromSession } = await import("@/lib/auth-session");
     const opts = await buildCanDoOptsFromSession({
       user: { id: "u-1" },
       session: { activeOrganizationId: "org-1" },
     });
-    expect(opts).toEqual({});
+    expect(opts).toEqual({ orgRole: null });
   });
 });
 

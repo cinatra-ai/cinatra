@@ -43,8 +43,7 @@ vi.mock("@/lib/authz/bridge-run-binding", () => ({
   bindBridgeRunId: async () => ({ ok: true, runId: "run-4313" }),
 }));
 vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
-  // The builder floors a missing membership at `member`; the route must not
-  // take its role from here.
+  // The route must not take the role of the primitive actor from here.
   buildActorContextFromRun: vi.fn(async () => ({
     principalType: "HumanUser",
     principalId: "user-1",
@@ -72,7 +71,9 @@ vi.mock("@/lib/extension-host-context", () => ({
 }));
 
 import { POST } from "@/app/api/agents/passthrough/route";
+import { buildActorContextFromRun } from "@/lib/authz/build-actor-context-from-run";
 import { enforceResourceAccess } from "@/lib/authz/enforce-resource-access";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 
 const RUN = { id: "run-4313", orgId: "org-1", runBy: "user-1", oboCeiling: null as unknown };
 
@@ -173,7 +174,7 @@ describe("cinatra#4313: the primitive actor carries the owner's membership role"
     ).rejects.toMatchObject({ name: "AuthzError" });
   });
 
-  it("stamps no role for a departed owner (no membership row), not the builder's member floor", async () => {
+  it("stamps no role for a departed owner (no membership row)", async () => {
     h.resolveRunOwnerMembershipOrgRole.mockResolvedValue(undefined);
     const actor = await handlerActor();
     expect(actor).not.toHaveProperty("orgRole");
@@ -186,6 +187,25 @@ describe("cinatra#4313: the primitive actor carries the owner's membership role"
     h.resolveRunOwnerMembershipOrgRole.mockRejectedValue(new Error("db down"));
     const actor = await handlerActor();
     expect(actor).not.toHaveProperty("orgRole");
+  });
+});
+
+describe("the request frame of a run's tool call", () => {
+  it("says that the owner has no role when the membership gives none", async () => {
+    let frame: unknown;
+    h.objectsUpdate.mockImplementation(async () => {
+      frame = mcpRequestContextStorage.getStore();
+      return { ok: true };
+    });
+    vi.mocked(buildActorContextFromRun).mockResolvedValueOnce({
+      principalType: "HumanUser",
+      principalId: "user-1",
+      organizationId: "org-1",
+      platformRole: "member",
+      orgRole: undefined,
+    } as never);
+    await handlerActor();
+    expect(frame).toMatchObject({ userId: "user-1", orgId: "org-1", orgRole: null });
   });
 });
 

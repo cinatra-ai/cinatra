@@ -12,7 +12,7 @@ const hoisted = vi.hoisted(() => ({
   boundary: vi.fn<(request: Record<string, unknown>) => Promise<{ allowed: boolean }>>(async () => ({
     allowed: true,
   })),
-  frame: { orgId: "org-1", userId: "user-1", runId: "run-1" } as Record<string, unknown>,
+  frame: { orgId: "org-1", userId: "user-1", runId: "run-1" } as Record<string, unknown> | undefined,
 }));
 
 function planned(name: string, declaredOutward: { subject: null } | null) {
@@ -49,7 +49,10 @@ vi.mock("@/lib/mcp-server", () => ({
 vi.mock("@cinatra-ai/mcp-server", () => ({
   mcpRequestContextStorage: {
     getStore: () => hoisted.frame,
-    run: (_ctx: unknown, fn: () => unknown) => fn(),
+    run: (ctx: Record<string, unknown>, fn: () => unknown) => {
+      hoisted.frame ??= ctx;
+      return fn();
+    },
   },
 }));
 
@@ -93,5 +96,30 @@ describe("the in-process self-invocation hands the boundary the planned outward 
     const request = hoisted.boundary.mock.calls[0]?.[0];
     expect(request?.primitiveName).toBe("example_plain_tool");
     expect(request?.declaresOutward).not.toBe(true);
+  });
+});
+
+describe("the frame of a call without a request", () => {
+  const frame = hoisted.frame;
+  afterEach(() => {
+    hoisted.frame = frame;
+  });
+
+  it.each([
+    ["none, so none is stated", undefined, { orgRole: null }],
+    ["member, so it is left to the boundary's own reading", "member", {}],
+  ])("a person whose role in the organization is %s", async (_case, orgRole, stated) => {
+    hoisted.frame = undefined;
+    await callHostPrimitive("example_plain_tool", {}, {
+      actor: {
+        principalType: "HumanUser",
+        principalId: "user-1",
+        organizationId: "org-1",
+        orgRole,
+        authSource: "worker",
+        policyVersion: "current",
+      } as never,
+    });
+    expect(hoisted.boundary.mock.calls[0]?.[0].ctx).toEqual({ userId: "user-1", orgId: "org-1", ...stated });
   });
 });

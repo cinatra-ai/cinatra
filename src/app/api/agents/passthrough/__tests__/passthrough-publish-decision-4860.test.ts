@@ -287,7 +287,7 @@ describe("the passthrough road verifies the signed publish decision of a call", 
     const res = await POST(makeReq(RUN_SCOPED_TOOL, sourceHeaders()));
     expect(res.status).toBe(200);
     expect(h.observed).toHaveLength(1);
-    expect(h.observed[0]!.frame).toEqual({ runId: RUN.id, verifiedRunScopeId: RUN.id, userId: RUN.runBy, orgId: RUN.orgId,
+    expect(h.observed[0]!.frame).toEqual({ runId: RUN.id, verifiedRunScopeId: RUN.id, userId: RUN.runBy, orgId: RUN.orgId, orgRole: null,
       verifiedStepId: NODE, verifiedExecutedSource: VERIFIED_SOURCE, orgWriteAuthority: AUTHORITY });
   });
 });

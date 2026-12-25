@@ -11,8 +11,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 //   of several roles in one value the highest known one counts.
 //
 // RBAC-sensitive invariants covered here:
-//   - no membership row → undefined (no role is ever synthesized)
-//   - unknown role strings → undefined (defensive)
+//   - no membership row, no known role in it → null (read, gives no role)
+//   - unknown role strings map to undefined (defensive)
 //   - DB error → undefined (fail to "not carried", never to a role)
 //   - missing orgId or userId → undefined without querying
 // ---------------------------------------------------------------------------
@@ -78,14 +78,19 @@ describe("resolveOrgRoleFromMembership", () => {
     expect(params).toEqual(["org-1", "user-1"]);
   });
 
-  it("returns undefined when no membership row exists", async () => {
-    queryMock.mockResolvedValueOnce({ rows: [] });
+  it.each([
+    ["no membership", []],
+    ["an unknown role", [{ role: "guest" }]],
+    ["only unknown roles", [{ role: "org_owner,platform_admin" }]],
+    ["an empty text", [{ role: "" }]],
+  ])("returns null for %s", async (_case, rows) => {
+    queryMock.mockResolvedValueOnce({ rows });
     const role = await resolveOrgRoleFromMembership({
       orgId: "org-1",
       userId: "stranger",
       pool,
     });
-    expect(role).toBeUndefined();
+    expect(role).toBeNull();
   });
 
   it("returns undefined without querying when orgId or userId is missing", async () => {

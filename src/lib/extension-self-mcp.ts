@@ -404,6 +404,8 @@ export async function callHostPrimitive(
     ? {
         ...(actor.principalType === "HumanUser" ? { userId: actor.principalId } : {}),
         orgId: actor.organizationId ?? null,
+        // A person without a role in the organization has none at the boundary either.
+        ...(actor.orgRole ? {} : { orgRole: null }),
         ...(actor.platformRole ? { platformRole: actor.platformRole } : {}),
       }
     : {};

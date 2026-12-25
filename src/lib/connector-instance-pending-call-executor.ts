@@ -745,7 +745,13 @@ type HeldToolCallFrameInput = {
 function buildFrame(input: HeldToolCallFrameInput): McpRequestContext {
   const platformRole: "platform_admin" | "member" =
     input.actor.platformRole === "platform_admin" ? "platform_admin" : "member";
-  const base = { userId: input.session.userId, orgId: input.session.orgId, platformRole };
+  const base = {
+    userId: input.session.userId,
+    orgId: input.session.orgId,
+    platformRole,
+    // A decider without a role in the organization has none at the boundary either.
+    ...(input.actor.orgRole ? {} : { orgRole: null }),
+  };
   if (input.surface === "session") return base;
   // Fail closed: a surface that is neither `session` nor `chat` gets no frame.
   if (input.surface !== "chat") throw new Error("surface_not_resumable");

@@ -157,10 +157,9 @@ export async function buildWorkspaceViewer(input: {
     const role = await resolveOrgRoleForUser(org.orgId, userId);
     if (isOrgManagerRole(role)) managedOrgIds.add(org.orgId);
     const teamIds = [...org.teamIds];
-    const orgRole = role ?? "member";
     const grants = await readProjectGrantsForUser(userId, org.orgId, {
       teamIds,
-      orgRole: orgRole as "org_owner" | "org_admin" | "member",
+      ...(role ? { orgRole: role } : {}),
     });
     const projectGrants = grants.map((g) => ({
       projectId: g.projectId,

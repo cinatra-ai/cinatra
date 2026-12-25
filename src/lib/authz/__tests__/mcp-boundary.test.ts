@@ -231,6 +231,15 @@ describe("enforceMcpBoundary", () => {
       expect(d).toMatchObject({ allowed: false, reason: "denied:metric.read" });
     });
 
+    it("a membership that was read and gives no role has no member read", async () => {
+      const d = await enforceMcpBoundary({
+        primitiveName: "accounts_get",
+        ctx: { ...memberCtx(), orgRole: null },
+        delegatedRestricted: false,
+      });
+      expect(d).toMatchObject({ allowed: false, shouldBlock: true });
+    });
+
     it("member-tier read still allowed regardless of carried role (sanity)", async () => {
       const d = await enforceMcpBoundary({
         primitiveName: "accounts_get",

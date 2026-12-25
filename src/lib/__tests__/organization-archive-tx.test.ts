@@ -373,12 +373,16 @@ describe("eligibility + authorization fences (archive)", () => {
   });
 });
 
+// red-first-expect: expected { ok: false, reason: 'denied' } to deeply equal
 describe("a stored membership that names several roles", () => {
   const FENCED = { ok: false, reason: "denied" };
   it.each([
     ["owner,admin", { ok: true }],
     ["admin, owner", { ok: true }],
     ["admin,member", FENCED],
+    ["guest", FENCED],
+    ["org_owner,platform_admin", FENCED],
+    ["", FENCED],
     [null, FENCED],
   ])("%j is read role by role in the owner re-verify", async (stored, expected) => {
     gateOn();

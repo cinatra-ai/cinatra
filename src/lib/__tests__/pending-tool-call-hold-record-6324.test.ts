@@ -45,7 +45,8 @@ import { decidePendingCall, type PendingCallExecutorDeps } from "@/lib/connector
 // under a single-use release. Nothing parks such a row yet.
 
 const SESSION = { userId: "u1", orgId: "org1", sessionId: "s1" };
-const ACTOR = { principalType: "HumanUser", principalId: "u1" } as never;
+const PERSON = { principalType: "HumanUser", principalId: "u1" };
+const ACTOR = { ...PERSON, orgRole: "member" } as never;
 const OWNER = { kind: "extension", packageName: "@acme/mail-agent", version: "1.2.0", name: "mail_send" };
 const OUTWARD = { subject: null };
 const ARGS = { to: "a@example.com", body: "hi" };
@@ -190,8 +191,8 @@ describe("decidePendingCall on a parked tool call", () => {
     return { deps, invokeTool, taken };
   }
 
-  const decide = (action: "confirm" | "deny" | "cancel", deps: PendingCallExecutorDeps) =>
-    decidePendingCall({ pendingCallId: "cipc_t1", action, token: "t", session: SESSION, actor: ACTOR }, deps);
+  const decide = (action: "confirm" | "deny" | "cancel", deps: PendingCallExecutorDeps, actor = ACTOR) =>
+    decidePendingCall({ pendingCallId: "cipc_t1", action, token: "t", session: SESSION, actor }, deps);
 
   it("runs the parked arguments once, under a release that is used up by the first call", async () => {
     const { deps, invokeTool, taken } = makeDeps();
@@ -302,6 +303,19 @@ describe("decidePendingCall on a parked tool call", () => {
     const ownFrame = { userId: "u1", orgId: "org1", platformRole: "member" };
     expect(seams.frames).toEqual([ownFrame, ownFrame]);
     expect(seams.calls).toEqual([{ name: "mail_send", input: ARGS, frame: ownFrame }]);
+  });
+
+  it("by default says in the frame that the person has no role in the organization", async () => {
+    seams.frames.length = 0;
+    seams.plan = { dispatchTarget: { ...OWNER }, declaredOutward: OUTWARD };
+    const { deps } = makeDeps({ hostPrimitives });
+    delete deps.readToolIdentity;
+    delete deps.invokeTool;
+    await decide("confirm", deps, PERSON as never);
+    expect(seams.frames).toEqual([
+      expect.objectContaining({ orgRole: null }),
+      expect.objectContaining({ orgRole: null }),
+    ]);
   });
 
   it("by default finds no tool when the host plans none under that name", async () => {

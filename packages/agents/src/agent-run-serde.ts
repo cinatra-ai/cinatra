@@ -517,10 +517,9 @@ export async function readRunScopeRef(
  *
  * The membership probe is deliberately SEPARATE from
  * `buildActorContextFromRun`. That resolver anchors the context on `run.orgId`
- * unconditionally and floors `orgRole` at `"member"`, so a user REMOVED from
- * the org still comes back stamped with `organizationId: run.orgId` and
- * `orgRole: "member"` — which the organization branch of the scope rule would
- * read as membership. Probing `resolveOrgRoleForUser` first (the same
+ * unconditionally, so a user REMOVED from the org still comes back stamped with
+ * `organizationId: run.orgId` — which the organization branch of the scope rule
+ * would read as membership. Probing `resolveOrgRoleForUser` first (the same
  * membership test `verifySessionAuthority` uses) is what makes revocation
  * actually take effect at dispatch and at fire time.
  *

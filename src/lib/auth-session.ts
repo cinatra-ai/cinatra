@@ -283,14 +283,15 @@ export async function resolveOrgRoleForUser(
 /**
  * Convenience wrapper that constructs the `opts` object expected by
  * `canDo(session, perm, resource?, opts?)`. When `resolveOrgRoleForSession`
- * returns undefined, returns an empty object so the kernel falls back to
- * its defaults (no synthetic org_admin role).
+ * returns undefined for an active organization, `orgRole` is null: the
+ * membership was read and gives no role.
  */
 export async function buildCanDoOptsFromSession(
   session: SessionWithUserAndActiveOrg,
-): Promise<{ orgRole?: AuthzOrgRole }> {
+): Promise<{ orgRole?: AuthzOrgRole | null }> {
   const orgRole = await resolveOrgRoleForSession(session);
-  return orgRole ? { orgRole } : {};
+  if (orgRole) return { orgRole };
+  return session.session?.activeOrganizationId ? { orgRole: null } : {};
 }
 
 // ---------------------------------------------------------------------------
@@ -444,13 +445,13 @@ export async function resolveActorGrantsForUserInOrg(
 export async function getActorContext(): Promise<ActorContext | undefined> {
   const session = await getAuthSession();
   if (!session) return undefined;
-  const orgRole = await resolveOrgRoleForSession(session);
+  const role = await buildCanDoOptsFromSession(session);
   const { projectGrants, teamIds, teamRoles } =
     await resolveSessionGrantsAndTeams(session);
   return buildActorContext(session, {
     teamIds,
     ...(teamRoles ? { teamRoles } : {}),
-    ...(orgRole ? { orgRole } : {}),
+    ...role,
     projectGrants,
   });
 }
@@ -461,13 +462,13 @@ export async function getActorContext(): Promise<ActorContext | undefined> {
  */
 export async function requireActorContext(): Promise<ActorContext> {
   const session = await requireAuthSession();
-  const orgRole = await resolveOrgRoleForSession(session);
+  const role = await buildCanDoOptsFromSession(session);
   const { projectGrants, teamIds, teamRoles } =
     await resolveSessionGrantsAndTeams(session);
   return buildActorContext(session, {
     teamIds,
     ...(teamRoles ? { teamRoles } : {}),
-    ...(orgRole ? { orgRole } : {}),
+    ...role,
     projectGrants,
   });
 }
@@ -596,7 +597,7 @@ export async function resolveUserContextForUserId(
   const actorContext = buildActorContext(syntheticSession, {
     teamIds,
     ...(teamRoles ? { teamRoles } : {}),
-    ...(orgRole ? { orgRole } : {}),
+    ...(activeOrganizationId ? { orgRole: orgRole ?? null } : {}),
     projectGrants,
   });
 

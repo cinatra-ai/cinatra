@@ -101,13 +101,11 @@ export async function buildActorContextFromRun(
   // This MIRRORS the interactive builder `buildActorContext`
   // (src/lib/authz/enforce.ts) EXACTLY so the two producers agree — that
   // parity IS the acceptance criterion (#1131): `platformRole` is the binary
-  // `platform_admin | member`; `orgRole` defaults to `member` when the
-  // membership resolver returns nothing (the interactive builder does
-  // `opts?.orgRole ?? "member"`).
+  // `platform_admin | member`; `orgRole` is the role of the membership, and
+  // absent when the membership gives none.
   //
-  // Fail-closed on resolution error → `member` for BOTH axes: a transient DB
-  // failure never fabricates `platform_admin` / `org_admin`, it floors the
-  // actor at the least-privileged member tier (`readUserIsPlatformAdmin`
+  // Fail-closed on resolution error → no organization role and platform
+  // `member`: a transient DB failure never gives a role (`readUserIsPlatformAdmin`
   // already catches internally and returns false; the try/catch here also
   // covers a throwing membership resolver).
   //
@@ -117,17 +115,17 @@ export async function buildActorContextFromRun(
   // token expires. This resolver reads live at build time; it does not
   // re-check a captured snapshot.
   let platformRole: "platform_admin" | "member" = "member";
-  let orgRole: "org_owner" | "org_admin" | "member" = "member";
+  let orgRole: "org_owner" | "org_admin" | "member" | undefined;
   try {
     const [isPlatformAdmin, resolvedOrgRole] = await Promise.all([
       readUserIsPlatformAdmin(userId),
       resolveOrgRoleForUser(run.orgId, userId),
     ]);
     platformRole = isPlatformAdmin ? "platform_admin" : "member";
-    orgRole = resolvedOrgRole ?? "member";
+    orgRole = resolvedOrgRole;
   } catch {
     platformRole = "member";
-    orgRole = "member";
+    orgRole = undefined;
   }
   return {
     principalType: "HumanUser",
@@ -153,8 +151,7 @@ export async function buildActorContextFromRun(
  * (cinatra#4313). The passthrough stamps it on the primitive actor, so the
  * resource kernel can grant an org-gated permission to the run's owner.
  *
- * Unlike the `orgRole` of `buildActorContextFromRun`, which floors a missing
- * row and a lookup error at `member`, this answers `undefined` when there is
+ * This answers `undefined` when there is
  * no human owner, no membership row for the run's org (a departed user), an
  * unknown role value, or a lookup error. An `undefined` role stamps nothing,
  * so the caller decides exactly as it did without the stamp. Never a throw.
