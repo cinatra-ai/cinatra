@@ -110,6 +110,11 @@ vi.mock("../trigger-claim", async (importOriginal) => {
 vi.mock("../store", () => store);
 vi.mock("../trigger-store", () => triggerStore);
 vi.mock("../trigger-schedule", () => schedule);
+// The gate's fast flag lives in Redis, and this tier has none.
+vi.mock("../trigger-gate", () => ({
+  openTriggerGateFlag: vi.fn(async () => undefined),
+  clearTriggerReleased: vi.fn(async () => undefined),
+}));
 vi.mock("../recommendation-hold", () => ({
   maybeHoldRunForRecommendation: vi.fn(async () => ({ held: false })),
 }));
