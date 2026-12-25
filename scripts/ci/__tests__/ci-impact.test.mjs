@@ -63,6 +63,12 @@ test("missing inventories and non-PR events retain full verification", () => {
     assert.equal(plan.skip_steps_browser, false);
   }
 });
+test("a queue candidate that changes only a gate test keeps every gate", () => {
+  const plan = selectCiImpact({ event: "merge_group", files: ["scripts/ci/__tests__/ci-impact.test.mjs"] });
+  assert.equal(plan.skip, false);
+  assert.equal(plan.skip_runtime, false);
+  assert.equal(plan.skip_notifications, false);
+});
 test("workflow gates consume impact and design receives every widening input", () => {
   const read = (name) => readFileSync(new URL(`../../../.github/workflows/${name}`, import.meta.url), "utf8");
   const build = read("build-image.yml");
