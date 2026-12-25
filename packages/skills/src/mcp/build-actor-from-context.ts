@@ -33,6 +33,8 @@ export function buildActorFromMcpContextWithStore(
         orgId?: string | null;
         platformRole?: "platform_admin" | "member";
         orgRole?: "org_owner" | "org_admin" | "member";
+        /** False when `userId` is not the caller's own (see the MCP request context). */
+        userIsCaller?: boolean;
       }
     | undefined,
 ): SkillsActorEnvelope {
@@ -41,7 +43,8 @@ export function buildActorFromMcpContextWithStore(
     source: "agent",
     userId: ctx?.userId ?? undefined,
     orgId: ctx?.orgId ?? undefined,
-    platformRole: ctx?.platformRole,
+    // A caller recorded under another user's id holds no platform role of that user.
+    platformRole: ctx?.platformRole ?? (ctx?.userId && ctx.userIsCaller === false ? "member" : undefined),
     orgRole: ctx?.orgRole,
   };
 }

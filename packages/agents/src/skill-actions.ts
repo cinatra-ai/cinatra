@@ -109,7 +109,8 @@ export async function fetchSkillsBySlug(slug: string, packageSlug?: string): Pro
 
 // Fetches installed skills assigned to the agent, resolved with name + description.
 export async function fetchInstalledSkillsForAgent(agentId: string): Promise<SkillItem[]> {
-  const resolved = await callSkills<{ skillIds: string[] }>("skills_installed_resolve_for_agent", { agentId });
+  const actor = await sessionActor();
+  const resolved = await callSkills<{ skillIds: string[] }>("skills_installed_resolve_for_agent", { agentId }, actor);
   const assignedIds = new Set(resolved.skillIds ?? []);
   if (assignedIds.size === 0) return [];
 
@@ -120,7 +121,7 @@ export async function fetchInstalledSkillsForAgent(agentId: string): Promise<Ski
     const page = await callSkills<{ items: Array<SkillItem & { packageName?: string }>; nextCursor?: string }>("skills_installed_list", {
       limit: 200,
       ...(cursor ? { cursor } : {}),
-    });
+    }, actor);
     for (const skill of page.items ?? []) {
       if (assignedIds.has(skill.id)) {
         collected.push({ id: skill.id, name: skill.name, description: skill.description, packageName: skill.packageName });

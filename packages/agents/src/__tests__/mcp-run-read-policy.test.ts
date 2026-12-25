@@ -259,7 +259,7 @@ describe("run read primitives: co-owner + empty-list + denial audit", () => {
     const result = await handlers["agent_run_get"]({
       primitiveName: "agent_run_get",
       input: { runId: "run-1" },
-      actor: { userId: "user-3", actorType: "human", source: "mcp" },
+      actor: { userId: "user-3", orgId: "org-1", actorType: "human", source: "mcp" },
       mode: "deterministic",
     });
 
@@ -288,7 +288,7 @@ describe("run read primitives: co-owner + empty-list + denial audit", () => {
     const result = await handlers["agent_run_get"]({
       primitiveName: "agent_run_get",
       input: { runId: "run-1" },
-      actor: { userId: "user-3", actorType: "human", source: "mcp" },
+      actor: { userId: "user-3", orgId: "org-1", actorType: "human", source: "mcp" },
       mode: "deterministic",
     });
 
@@ -324,7 +324,7 @@ describe("run read primitives: co-owner + empty-list + denial audit", () => {
     const result = await handlers["agent_run_list"]({
       primitiveName: "agent_run_list",
       input: { templateId: "tpl-1" },
-      actor: { userId: "user-3", actorType: "human", source: "mcp" },
+      actor: { userId: "user-3", orgId: "org-1", actorType: "human", source: "mcp" },
       mode: "deterministic",
     });
 
@@ -363,7 +363,7 @@ describe("run read primitives: co-owner + empty-list + denial audit", () => {
     const result = await handlers["agent_run_list"]({
       primitiveName: "agent_run_list",
       input: { templateId: "tpl-1" },
-      actor: { userId: "user-3", actorType: "human", source: "mcp" },
+      actor: { userId: "user-3", orgId: "org-1", actorType: "human", source: "mcp" },
       mode: "deterministic",
     });
 
@@ -412,7 +412,7 @@ describe("run read primitives: co-owner + empty-list + denial audit", () => {
     const result = await handlers["agent_run_messages_list"]({
       primitiveName: "agent_run_messages_list",
       input: { runId: "run-1" },
-      actor: { userId: "user-3", actorType: "human", source: "mcp" },
+      actor: { userId: "user-3", orgId: "org-1", actorType: "human", source: "mcp" },
       mode: "deterministic",
     });
 

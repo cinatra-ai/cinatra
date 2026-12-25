@@ -76,7 +76,7 @@ import { readAgentsForSkillMatching } from "@/lib/agents-store";
 // google-oauth-connection module graph.
 import { requireResourceAccess, actorContextFromMcpRequest, buildSkillResourceRef } from "@cinatra-ai/agents/auth-policy";
 import { AuthzError } from "@/lib/authz";
-import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
+import { getAuthSession } from "@/lib/auth-session";
 
 // Owner-only fragment schema. ownerUserId is optional everywhere; the actor's
 // principalId fills it in when absent. Exported first so introspecting callers
@@ -127,19 +127,14 @@ async function resolveOrgIdFromSession(
       return actorOrgId;
     }
     const session = await getAuthSession();
-    if (session) return session.session?.activeOrganizationId ?? undefined;
+    // Only the caller's OWN session names its organization.
+    const callerId = (actor as { userId?: string | null } | null | undefined)?.userId;
+    if (callerId && session?.user?.id === callerId) {
+      return session.session?.activeOrganizationId ?? undefined;
+    }
     return undefined;
   } catch {
     return undefined;
-  }
-}
-
-async function resolveIsPlatformAdminFromSession(): Promise<boolean> {
-  try {
-    const session = await getAuthSession();
-    return session ? isPlatformAdmin(session) : false;
-  } catch {
-    return false;
   }
 }
 

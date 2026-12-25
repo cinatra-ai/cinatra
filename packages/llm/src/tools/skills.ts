@@ -32,6 +32,7 @@ import {
   readSkillActiveRevisionFromDatabase,
   readSkillRevisionContentForRollback,
 } from "@/lib/database";
+import { getActorContext } from "../actor-context";
 import { PinnedSkillRevisionUnreadableError } from "../errors";
 import type {
   SkillExposureEntry,
@@ -195,9 +196,32 @@ function routerPathOf(skill: { directoryPath?: string; sourcePath?: string }): s
 // Internal: resolve skills through the skills library
 // ---------------------------------------------------------------------------
 
-function getSkillsClient() {
+/**
+ * Role and organization of the person a model call runs for: those of the call's
+ * own actor frame, stated only while that same person is signed in on the
+ * request. A worker and an agent run have no such session and state neither, and
+ * neither does a call whose person cannot be read.
+ */
+async function signedInFrameStanding(): Promise<{ platformRole?: "platform_admin" | "member"; orgId?: string }> {
+  try {
+    const frame = getActorContext();
+    if (frame?.principalType !== "HumanUser") return {};
+    const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
+    const session = await getAuthSession();
+    if (!session || session.user?.id !== frame.principalId) return {};
+    const orgId = frame.organizationId ?? session.session?.activeOrganizationId;
+    return {
+      platformRole: frame.platformRole ?? (isPlatformAdmin(session) ? "platform_admin" : "member"),
+      ...(orgId ? { orgId } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function getSkillsClient() {
   return createDeterministicSkillsClient({
-    actor: { actorType: "model", source: "agent" },
+    actor: { actorType: "model", source: "agent", ...(await signedInFrameStanding()) },
   });
 }
 
@@ -222,7 +246,7 @@ async function resolveSkills(
   skillIds: string[],
   options: { pinnedBodies?: boolean } = {},
 ): Promise<SkillSummary[]> {
-  const client = getSkillsClient();
+  const client = await getSkillsClient();
   const skills: SkillSummary[] = [];
 
   for (const skillId of skillIds) {
@@ -966,7 +990,7 @@ export function buildMcpTools(input: {
  * Internal helper — not exported from the package public API.
  */
 export async function readSkillContent(skillId: string): Promise<string | null> {
-  const client = getSkillsClient();
+  const client = await getSkillsClient();
   const skill = await client.installed.get(skillId);
   if (!skill) return null;
   return skill.body ?? skill.content ?? null;
@@ -984,7 +1008,7 @@ export async function readSkillContent(skillId: string): Promise<string | null> 
 export async function resolveSkillInlineSource(
   skillId: string,
 ): Promise<{ body: string | null; directoryPath: string | null }> {
-  const client = getSkillsClient();
+  const client = await getSkillsClient();
   const skill = await client.installed.get(skillId);
   if (!skill) return { body: null, directoryPath: null };
   const body = skill.body ?? skill.content ?? null;

@@ -26,8 +26,10 @@ function buildActorFromMcpContext(): Record<string, unknown> {
   // actor envelope so admin-gated handlers (e.g. agent_source_publish) can
   // authorise without re-reading cookies. Stamped only when the transport
   // resolved a session (cookie-authenticated MCP traffic); A2A and
-  // bearer-only paths leave it undefined.
-  const platformRole = requestCtx?.platformRole;
+  // bearer-only paths leave it undefined, and the handlers then look up the
+  // caller's own user id. A caller recorded under another user's id is a member.
+  const platformRole =
+    requestCtx?.platformRole ?? (requestCtx?.userId && requestCtx.userIsCaller === false ? "member" : undefined);
   // Forward the transport-resolved orgId so the non-A2A
   // (model) actor carries it for delegated/cookieless MCP. Without this a
   // hosted-MCP `agent_run` relayed by OpenAI under the delegated chat-user

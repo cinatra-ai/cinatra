@@ -1,11 +1,6 @@
 /**
- * `requireAdminActor` must allow the trusted platform-admin hint to
- * early-exit.
- *
- * `actorContextFromMcpRequest` derives `platformRole` exclusively from
- * `getAuthSession()` and drops `actor.platformRole`. Without the early-
- * exit, the localhost dev bypass (which stamps `platform_admin` on the
- * actor envelope) never reaches the gate.
+ * `requireAdminActor` lets a stated administrator through without a further
+ * read, and refuses a caller whose own role is not `platform_admin`.
  */
 import { describe, it, expect, vi } from "vitest";
 
