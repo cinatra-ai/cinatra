@@ -151,6 +151,7 @@ export default defineConfig({
       //                 `src/lib/__tests__/sealed-room-inheritance.test.ts` mocks
       //                 both specifiers onto one storage for exactly this reason.
       "@cinatra-ai/mcp-server/request-context": path.join(__dirname, "src/__tests__/__stubs__/mcp-server.ts"),
+      "@cinatra-ai/mcp-server/auth-plugins": path.join(root, "packages/mcp-server/src/auth-plugins.ts"),
       "@cinatra-ai/mcp-server/capability-plan": path.join(
         root,
         "packages/mcp-server/src/capability-plan.ts",

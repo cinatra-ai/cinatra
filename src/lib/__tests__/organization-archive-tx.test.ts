@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
 
@@ -34,7 +35,8 @@ let orgArchivedAt: Date | string | null;
 let orgArchiveEpoch: number;
 /** Overrides the FOR UPDATE pin's slug (in-tx re-check vs pre-tx eligibility). */
 let pinnedSlug: string | null | undefined;
-let actorIsOwner: boolean;
+/** The stored membership of the actor; null = no membership. */
+let actorRole: string | null;
 /** When > 0, the next N advisory-lock acquisitions throw SQLSTATE 55P03. */
 let lockTimeoutsRemaining: number;
 /** When set, the advisory-lock acquisition throws this (non-lock error cell). */
@@ -80,10 +82,11 @@ function fakeExecute(query: unknown): Promise<{ rows: FakeRow[]; rowCount: numbe
       rowCount: 1,
     });
   }
-  if (text.includes("AS is_owner")) {
+  // Only the membership of this actor in this organization has an answer.
+  if (text === OWNER_QUERY && isDeepStrictEqual(rendered.params, [ORG, ACTOR])) {
     return Promise.resolve({
-      rows: actorIsOwner ? [{ is_owner: 1 }] : [],
-      rowCount: actorIsOwner ? 1 : 0,
+      rows: actorRole === null ? [] : [{ actor_role: actorRole }],
+      rowCount: actorRole === null ? 0 : 1,
     });
   }
   return Promise.resolve({ rows: [], rowCount: 0 });
@@ -111,9 +114,10 @@ vi.mock("@/lib/authz/policies", () => ({
   roleHasPermission: (...a: unknown[]) => roleHasPermission(...a),
 }));
 
-vi.mock("@/lib/better-auth-db", async () => {
+vi.mock("@/lib/better-auth-db", async (importOriginal) => {
   const { pgTable, text } = await import("drizzle-orm/pg-core");
   return {
+    ...(await importOriginal<object>()),
     betterAuthOrganizations: pgTable("organization", {
       id: text("id").primaryKey(),
       slug: text("slug"),
@@ -141,6 +145,8 @@ import {
 
 const ORG = "org_target";
 const ACTOR = "user_owner";
+const OWNER_QUERY =
+  'SELECT role AS actor_role FROM public."member" WHERE "organizationId" = $1 AND "userId" = $2 LIMIT 1';
 const SCHEMA = (process.env.SUPABASE_SCHEMA?.trim() || "cinatra").replaceAll('"', '""');
 
 /** Deterministic, instant retry options for every test (no real sleeping). */
@@ -166,7 +172,7 @@ beforeEach(() => {
   orgArchivedAt = null;
   orgArchiveEpoch = 0;
   pinnedSlug = undefined;
-  actorIsOwner = true;
+  actorRole = "owner";
   lockTimeoutsRemaining = 0;
   lockError = undefined;
   isSingleOrgMode.mockReset();
@@ -233,7 +239,7 @@ describe("six-cell gate × state matrix (gate check FIRST — the stub's invaria
     const forUpdate = texts.find((t) => t.includes("FOR UPDATE"));
     expect(forUpdate).toContain('FROM public."organization"');
     // 4. Owner re-verify under the fence, BEFORE any write.
-    const ownerIdx = texts.findIndex((t) => t.includes("AS is_owner"));
+    const ownerIdx = texts.findIndex((t) => t.includes("AS actor_role"));
     const archiveWriteIdx = texts.findIndex((t) => t.includes('"archivedAt" = now()'));
     expect(ownerIdx).toBeGreaterThan(-1);
     expect(archiveWriteIdx).toBeGreaterThan(ownerIdx);
@@ -278,7 +284,7 @@ describe("six-cell gate × state matrix (gate check FIRST — the stub's invaria
   it("owner re-verify runs BEFORE the idempotent return: a demoted actor gets denied, never an idempotent success leak (owner-verify-first pin)", async () => {
     gateOn();
     orgArchivedAt = new Date();
-    actorIsOwner = false;
+    actorRole = "admin";
     await expect(archiveOrganization(ORG, ACTOR, FAST_RETRY)).resolves.toEqual({
       ok: false,
       reason: "denied",
@@ -358,12 +364,33 @@ describe("eligibility + authorization fences (archive)", () => {
   });
 
   it("in-tx owner demotion (active org) → denied, tx rolled back with zero writes", async () => {
-    actorIsOwner = false;
+    actorRole = "admin";
     await expect(archiveOrganization(ORG, ACTOR, FAST_RETRY)).resolves.toEqual({
       ok: false,
       reason: "denied",
     });
     expect(issued.some((s) => s.text.startsWith("UPDATE"))).toBe(false);
+  });
+});
+
+// red-first-expect: expected { ok: false, reason: 'denied' } to deeply equal
+describe("a stored membership that names several roles", () => {
+  const FENCED = { ok: false, reason: "denied" };
+  it.each([
+    ["owner,admin", { ok: true }],
+    ["admin, owner", { ok: true }],
+    ["admin,member", FENCED],
+    ["guest", FENCED],
+    ["org_owner,platform_admin", FENCED],
+    ["", FENCED],
+    [null, FENCED],
+  ])("%j is read role by role in the owner re-verify", async (stored, expected) => {
+    gateOn();
+    actorRole = stored;
+    await expect(archiveOrganization(ORG, ACTOR, FAST_RETRY)).resolves.toEqual(expected);
+    orgArchivedAt = new Date();
+    orgArchiveEpoch = 1;
+    await expect(unarchiveOrganization(ORG, ACTOR, FAST_RETRY)).resolves.toEqual(expected);
   });
 });
 
@@ -410,7 +437,7 @@ describe("unarchive — the ASYMMETRIC direction (Decision 2)", () => {
 
   it("owner re-verify still binds: a demoted actor is denied even on the idempotent path", async () => {
     orgArchivedAt = null;
-    actorIsOwner = false;
+    actorRole = "admin";
     await expect(unarchiveOrganization(ORG, ACTOR, FAST_RETRY)).resolves.toEqual({
       ok: false,
       reason: "denied",
