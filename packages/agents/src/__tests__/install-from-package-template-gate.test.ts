@@ -12,6 +12,9 @@ import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
 // cinatra#4150: the registry install of a root-flow review step passes before
 // the change and with it; it is declared for the red-first check.
 // red-first-pin: the registry installer installs a root-flow review step whose targets the run can supply
+//
+// The two refusals fail before the change because the install resolves.
+// red-first-expect: instead of rejecting
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
