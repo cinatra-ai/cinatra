@@ -328,7 +328,7 @@ describe("setRunTriggerForActor — immediate re-arm on a terminal run (cinatra#
       timezone: "UTC",
     });
 
-    expect(result.ok === false && result.error).toMatch(/already finished/i);
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/already finished/i) });
     expect(schedule.scheduleTrigger).not.toHaveBeenCalled();
     expect(triggerStore.createOrUpdateRunTrigger).not.toHaveBeenCalled();
   });
