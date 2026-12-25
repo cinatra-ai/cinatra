@@ -220,7 +220,7 @@
     {
       "packageName": "@cinatra-ai/email-follow-up-agent",
       "repo": "cinatra-ai/email-follow-up-agent",
-      "resolvedSha": "0b459b69cb84ae0ac41d00c5b231b516f3aa5abe"
+      "resolvedSha": "4557cf83b57b6f36fd22d998741a2278a667d795"
     },
     {
       "packageName": "@cinatra-ai/email-outreach-agent",
