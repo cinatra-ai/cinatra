@@ -195,7 +195,7 @@ type AcquiredPackage = {
 /**
  * Run the install pipeline for a REGISTRY package. The grant is AUTO-APPROVED only
  * for a `trusted-signed`
- * package from a trusted activation host (the capability split — never a
+ * package, whichever registry served it (the capability split — never a
  * merely `trusted-bootstrap` or untrusted package); everything else stays
  * `pending` until an admin approves it — so a bootstrap/untrusted package, even
  * when materialized, never self-grants host ports.
