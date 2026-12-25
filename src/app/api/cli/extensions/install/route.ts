@@ -91,7 +91,7 @@ async function parseInput(raw: string): Promise<InstallInput | string> {
   if (
     typeof version !== "string" ||
     version.length > MAX_VERSION_LENGTH ||
-    // `isExactVersion` alone also takes " 1.2.3", "v1.2.3" and "=1.2.3".
+    // `isExactVersion` alone also takes a leading space, "v" or "=".
     !/^\d\S*$/.test(version) ||
     !isExactVersion(version)
   ) {
