@@ -663,7 +663,3 @@ async function guardProtectedRoute(request: NextRequest) {
   forwardedHeaders.set(CURRENT_PATH_HEADER, currentPath);
   return NextResponse.next({ request: { headers: forwardedHeaders } });
 }
-
-export const authRouteGuardConfig = {
-  matcher: ["/((?!_next/static|_next/image|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js|map|txt|xml)$).*)"],
-};

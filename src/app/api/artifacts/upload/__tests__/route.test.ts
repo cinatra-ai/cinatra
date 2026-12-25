@@ -104,6 +104,7 @@ describe("POST /api/artifacts/upload", () => {
       contentLength: String(60 * 1024 * 1024),
     });
     expect(res.status).toBe(413);
+    expect((await res.json()).error).toBe("The file is larger than the 50 MB limit.");
     expect(writeUploadedArtifact).not.toHaveBeenCalled();
   });
 
@@ -115,6 +116,7 @@ describe("POST /api/artifacts/upload", () => {
     writeUploadedArtifact.mockRejectedValue(new BlobTooLargeError(10));
     const res = await POST("xxxx", { filename: "big.bin" });
     expect(res.status).toBe(413);
+    expect((await res.json()).error).toBe("The file is larger than the 50 MB limit.");
   });
 
   it("201 + ref on success", async () => {

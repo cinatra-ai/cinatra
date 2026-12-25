@@ -28,6 +28,7 @@ export const dynamic = "force-dynamic";
 // Defensive cap so a hostile/oversized upload cannot exhaust memory before the
 // route reads it. Agent archives are tiny (JSON only); 8 MiB is generous.
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+const TOO_LARGE = `The file is larger than the ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB limit.`;
 
 export async function POST(request: Request): Promise<Response> {
   const guard = await authorizeCliRequest(request, {
@@ -44,7 +45,7 @@ export async function POST(request: Request): Promise<Response> {
   // the post-buffer cap below.
   const declaredLength = Number(request.headers.get("content-length") ?? "");
   if (Number.isFinite(declaredLength) && declaredLength > MAX_UPLOAD_BYTES) {
-    return NextResponse.json({ error: "Upload too large." }, { status: 413 });
+    return NextResponse.json({ error: TOO_LARGE }, { status: 413 });
   }
 
   let zipBuf: Buffer;
@@ -58,7 +59,7 @@ export async function POST(request: Request): Promise<Response> {
     }
     if (ab.byteLength > MAX_UPLOAD_BYTES) {
       return NextResponse.json(
-        { error: "Upload too large." },
+        { error: TOO_LARGE },
         { status: 413 },
       );
     }
