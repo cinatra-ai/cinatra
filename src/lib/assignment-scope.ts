@@ -261,9 +261,7 @@ export function agentRunWriteConsentSchemaQueries(schemaName: string): { text: s
     },
     {
       // At most one open consent per organization, scope and connector.
-      text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_write_consent_open_idx
-      ON "${s}"."agent_run_write_consent" (connector_package, scope_kind, scope_id, org_id)
-      WHERE ended_at IS NULL`,
+      text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_write_consent_open_idx ON "${s}"."agent_run_write_consent" (connector_package, scope_kind, scope_id, org_id) WHERE ended_at IS NULL`,
     },
   ];
 }
