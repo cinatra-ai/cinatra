@@ -816,14 +816,18 @@ function AccessComboboxSingleSelect({
           <Button
             id={id}
             type="button"
-            variant="outline"
+            variant="ghost"
             role="combobox"
             aria-expanded={open}
             disabled={disabled}
             // No `h-9` override: the shared form-control height is the Button
             // default (`h-8`), matching Input + the multi-select trigger
             // (cinatra#1509 §3.2 — the mechanism behind #1505's misaligned rows).
-            className="w-full justify-between rounded-control border-line font-normal"
+            // The picker trigger of the components drawing has the Input
+            // chrome: filled with the input colour at 50%, the transparent
+            // border and the 2xl radius of the button base, in light and dark
+            // mode, as the multiple-mode trigger below.
+            className="w-full justify-between bg-input/50 font-normal"
           >
             {/* Trigger ≡ row, verbatim (spec c-3.1): EVERY kind carries its
                 `<Type>:` prefix, in the SAME casing as the row — the prefix
