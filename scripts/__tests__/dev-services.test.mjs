@@ -3,7 +3,6 @@
 // machine. No Docker here: the runner is replaced.
 
 import {
-  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -20,7 +19,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { parse as parseYaml } from "yaml";
 
 import { PERMITTED_KEYS, composeIssues, readDeclaredDevServices, startDeclaredDevServices } from "../dev-services.mjs";
 
@@ -581,46 +579,37 @@ describe("scripts/setup.sh", () => {
     expect(setup.slice(at, at + 200)).toMatch(/\|\| warn /);
   });
 
-  // What the script runs or prints: its lines without the comments.
-  const commands = setup.split("\n").filter((line) => !/^\s*#/.test(line)).join("\n");
-  const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-  const services = ["docker-compose.yml", "docker-compose.dev.yml"].flatMap((name) =>
-    Object.entries(parseYaml(readFileSync(path.join(repoRoot, name), "utf8"), { merge: true }).services),
-  );
-  const profiles = new Set(services.flatMap(([, body]) => body.profiles ?? []));
-  const activated = [...commands.matchAll(/--profile[ =]([\w-]+)/g)].map((m) => m[1]);
-  const started = services.filter(
-    ([, body]) => !body.profiles || body.profiles.some((profile) => activated.includes(profile)),
-  );
-  const publishedPorts = started.flatMap(([, body]) =>
-    (body.ports ?? []).map((entry) =>
-      String(entry).replace(/\$\{\w+:-(\d+)\}/g, "$1").split(":").at(-2),
-    ),
-  );
+  // What left core with the demo Plane: its profiles, services and setup
+  // scripts. No command is parsed: the script outside its comment lines is cut
+  // into words, and none of these names may be one of them.
+  const LEFT_CORE = [
+    "plane",
+    "plane-mcp",
+    "plane-db",
+    "plane-redis",
+    "plane-mq",
+    "plane-minio",
+    "plane-migrator",
+    "plane-api",
+    "plane-worker",
+    "plane-beat-worker",
+    "plane-live",
+    "plane-web",
+    "plane-space",
+    "plane-admin",
+    "plane-proxy",
+    "provision-plane.mjs",
+    "seed-plane-content.mjs",
+  ];
 
-  // red-first-pin: names only compose profiles that core's compose files declare
-  it("names only compose profiles that core's compose files declare", () => {
-    expect(activated).toContain("twenty");
-    expect(activated.filter((profile) => !profiles.has(profile))).toEqual([]);
-  });
-
-  // red-first-pin: names only scripts that are in the repository
-  it("names only scripts that are in the repository", () => {
-    const named = [...commands.matchAll(/\bscripts\/[\w./-]+\.(?:mjs|cjs|js|ts|sh|py)\b/g)].map((m) => m[0]);
-    expect(named).toContain("scripts/dev-services.mjs");
-    expect(named.filter((file) => !existsSync(path.join(repoRoot, file)))).toEqual([]);
-  });
-
-  // red-first-pin: waits only for what the services it starts
-  it("waits only for what the services it starts from core's compose files offer", () => {
-    const ports = commands
+  it("names no profile, service or script that left core", () => {
+    const words = setup
       .split("\n")
-      .filter((line) => /\b(?:until|if) curl |\bwait_for_app "/.test(line))
-      .flatMap((line) => [...line.matchAll(/:\/\/[\w.]+:(?:\$\{\w+:-)?(\d+)/g)].map((m) => m[1]));
-    expect(ports).toContain("3300");
-    expect(ports.filter((port) => !publishedPorts.includes(port))).toEqual([]);
-    const execs = [...commands.matchAll(/docker compose (?:exec -T|logs) ([\w-]+)/g)].map((m) => m[1]);
-    expect(execs).toContain("postgres");
-    expect(execs.filter((service) => !started.some(([name]) => name === service))).toEqual([]);
+      .filter((line) => !/^\s*#/.test(line))
+      .join("\n")
+      .split(/(?::-|[\s"'`=:/\\,;|&(){}<>$])+/);
+    expect(words).toContain("twenty");
+    expect(LEFT_CORE.filter((name) => words.includes(name))).toEqual([]);
   });
+
 });

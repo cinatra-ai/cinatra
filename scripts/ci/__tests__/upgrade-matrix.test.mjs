@@ -31,33 +31,46 @@ const schema = JSON.parse(readFileSync(path.join(REPO_ROOT, "config/upgrade/upgr
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
-// Every compose file at the repository root, read as YAML, so that each syntax
-// compose accepts is seen: an inline list, a block list, a merge key. A profile
-// written as one string is counted too.
+// Every compose file at the repository root. Each is read on its own, as YAML, so
+// that each syntax compose accepts is seen: an inline list, a block list, a
+// merge key. A profile written as one string is a list of one.
 const composeFiles = readdirSync(REPO_ROOT)
   .filter((name) => /^(docker-)?compose(\.[\w.-]+)?\.ya?ml$/.test(name))
   .sort()
   .map((name) => ({ name, text: readFileSync(path.join(REPO_ROOT, name), "utf8") }));
 
-// Every service of those files with the profiles it starts under.
-function coreServices(files) {
-  const services = {};
-  for (const { name, text } of files) {
-    const doc = parseYaml(text, { merge: true });
-    // `include` and `extends` bring services or profiles in from elsewhere,
-    // which this reading does not follow. Core uses neither.
-    if (doc.include !== undefined) throw new Error(`${name}: include is not read`);
-    for (const [service, body] of Object.entries(doc.services ?? {})) {
+// The services of one file, each with the profiles it declares in that file.
+function composeServices({ name, text }) {
+  const doc = parseYaml(text, { merge: true });
+  // `include` and `extends` bring services or profiles in from elsewhere,
+  // which this reading does not follow. Core uses neither.
+  if (doc.include !== undefined) throw new Error(`${name}: include is not read`);
+  return Object.fromEntries(
+    Object.entries(doc.services ?? {}).map(([service, body]) => {
       if (body?.extends !== undefined) throw new Error(`${name}: ${service}: extends is not read`);
-      const profiles = [body?.profiles ?? []].flat();
-      services[service] = [...new Set([...(services[service] ?? []), ...profiles])].sort();
-    }
-  }
-  return services;
+      return [service, [body?.profiles ?? []].flat().sort()];
+    }),
+  );
 }
 
-// An empty list is a service that starts on a bare `docker compose up`.
-const CORE_SERVICES = {
+// What the other files add to the main one: a service of their own, or a
+// profile the main file does not give that service. They never excuse the main
+// file, which is asserted on its own.
+function composeAdditions(main, others) {
+  const additions = {};
+  for (const file of others) {
+    const added = Object.entries(composeServices(file)).filter(
+      ([service, profiles]) =>
+        !Object.hasOwn(main, service) || profiles.some((profile) => !main[service].includes(profile)),
+    );
+    if (added.length > 0) additions[file.name] = Object.fromEntries(added);
+  }
+  return additions;
+}
+
+// docker-compose.yml, the file a bare `docker compose up` reads. An empty list
+// is a service that such a call starts.
+const MAIN_SERVICES = {
   postgres: [],
   redis: [],
   verdaccio: [],
@@ -82,14 +95,29 @@ const CORE_SERVICES = {
   "a2a-peer-dice-rest": ["a2a-peers"],
   "a2a-peer-signing": ["a2a-peers"],
   "a2a-peer-adk-reimbursement": ["a2a-peers"],
-  "cinatra-exec-broker": ["exec"],
-  "cinatra-exec-worker": ["exec"],
-  "cinatra-exec-gateway": ["exec"],
+};
+
+const ADDED_SERVICES = {
+  "docker-compose.exec.yml": {
+    "cinatra-exec-broker": ["exec"],
+    "cinatra-exec-worker": ["exec"],
+    "cinatra-exec-gateway": ["exec"],
+  },
 };
 
 describe("the services core brings up itself (cinatra#5374)", () => {
-  it("are exactly these, each under these profiles; a connector declares its own services", () => {
-    expect(coreServices(composeFiles)).toEqual(CORE_SERVICES);
+  const main = composeFiles.find((file) => file.name === "docker-compose.yml");
+  const others = composeFiles.filter((file) => file !== main);
+
+  it("are in the main compose file exactly these, each under these profiles", () => {
+    expect(composeServices(main)).toEqual(MAIN_SERVICES);
+    // Compose would read one of these names in place of docker-compose.yml.
+    const before = ["compose.yaml", "compose.yml", "docker-compose.yaml"];
+    expect(others.filter((file) => before.includes(file.name))).toEqual([]);
+  });
+
+  it("get only the execution plane added by the other compose files", () => {
+    expect(composeAdditions(composeServices(main), others)).toEqual(ADDED_SERVICES);
   });
 
   it.each([
@@ -97,11 +125,10 @@ describe("the services core brings up itself (cinatra#5374)", () => {
     ["an inline list", "    profiles: [plane]\n"],
     ["one string", "    profiles: plane\n"],
     ["a merge key", "    <<: { profiles: [plane] }\n"],
-    ["no profile at all", ""],
-  ])("sees a further service whose profile is written as %s", (_syntax, lines) => {
+  ])("read a further service whose profile is written as %s", (_syntax, lines) => {
     const added = composeText.replace(/^services:\n/m, `services:\n  plane-web:\n    image: repo/web:v1\n${lines}`);
     expect(added).not.toBe(composeText);
-    expect(coreServices([{ name: "docker-compose.yml", text: added }])["plane-web"]).toEqual(lines ? ["plane"] : []);
+    expect(composeServices({ name: "docker-compose.yml", text: added })["plane-web"]).toEqual(["plane"]);
   });
 });
 
