@@ -13,6 +13,7 @@
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
+import { buildBumpSkillCatalogGenerationQuery } from "@/lib/database-metadata";
 import { buildRevisionBundleQueries, bundleDigestForFiles, type BundleFileInput } from "@/lib/skill-bundle-store";
 import type { SkillPackageIdentity } from "@/lib/drizzle-store";
 import type { SkillLevel } from "@cinatra-ai/skills";
@@ -1029,4 +1030,48 @@ export function kickAnthropicSkillReconcileDrain(): void {
       err instanceof Error ? err.message : err,
     );
   }
+}
+
+/**
+ * Change named fields of ONE catalog row (cinatra#6973), for a person's change of
+ * access. A whole-catalog write puts back every row as it was read, so of two
+ * overlapping saves the later one would undo the other although both report
+ * success. This changes only the fields given, in the row as it is by then; a
+ * field given as `undefined` is removed.
+ *
+ * `alongside` commits in the same transaction. A row that is gone by then raises
+ * an error, and nothing is written.
+ */
+export function updateSkillCatalogRowInDatabase(input: {
+  table: "skills" | "skill_packages";
+  id: string;
+  fields: Record<string, unknown>;
+  alongside?: Array<{ text: string; values?: unknown[] }>;
+}): void {
+  const removed = Object.keys(input.fields).filter((key) => input.fields[key] === undefined);
+  ensurePostgresSchema();
+  runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    transaction: true,
+    queries: [
+      buildSkillUploadConsentLockQuery(postgresSchema),
+      buildBumpSkillCatalogGenerationQuery(postgresSchema),
+      {
+        // Reading a setting that does not exist is what raises the error.
+        text: `WITH written AS (
+                 UPDATE "${postgresSchema.replaceAll('"', '""')}"."${input.table}"
+                 SET payload = ((payload::jsonb - $3::text[]) || $2::jsonb)::text
+                 WHERE id = $1 RETURNING id
+               )
+               SELECT CASE WHEN count(*) = 1 THEN 1
+                 ELSE current_setting('cinatra.skill_catalog_row_is_gone')::int END AS written
+               FROM written`,
+        values: [input.id, JSON.stringify(input.fields), removed],
+      },
+      buildSkillUploadProjectionQuery(postgresSchema),
+      buildInsertReconcileOutboxQuery(postgresSchema, "catalog-write"),
+      ...(input.alongside ?? []),
+    ],
+  });
+  kickAnthropicSkillReconcileDrain();
 }

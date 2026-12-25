@@ -103,6 +103,11 @@ runQueries.now = (input) => {
           .map((id) => ({ resource_id: id, policy: tables.policies[`${kind}:${id}`] })),
       };
     }
+    if (text.includes("AND policy = $3::jsonb")) {
+      const wanted = JSON.stringify(JSON.parse(values[2] as string));
+      if (JSON.stringify(tables.policies[key]) !== wanted) throw new Error("changed since");
+      return { rows: [{ unchanged: 1 }] };
+    }
     if (text.startsWith("SELECT installed_by_user_id")) return { rows: [{ installed_by_user_id: OWNER }] };
     if (text.includes(`"extension_access_policy"`)) {
       tables.policies[key] = JSON.parse(values[2] as string);
@@ -210,6 +215,46 @@ describe.each(["agent_run", "agent_template", "skill", "skill_package"])(
       expect(await saveExtensionAccessPolicy(kind, ID, NARROW)).toEqual({ ok: true });
       expect(inForce).toEqual(NARROW);
       expect(tables.policies[`${kind}:${ID}`]).toEqual(NARROW);
+    });
+  },
+);
+
+// Red when an installation hands its policy over although a person has changed the
+// access after the installation stored it: the wider policy would be back.
+describe.each(["agent_run", "agent_template", "skill", "skill_package"] as const)(
+  "installing a %s while a person narrows its access",
+  (kind) => {
+    const install = () =>
+      setExtensionInstallAccess({
+        kind,
+        resourceId: ID,
+        policy: policy("workspace"),
+        installedByUserId: OWNER,
+      });
+
+    it("leaves the person's choice stored and in force", async () => {
+      const run = runQueries.now;
+      runQueries.now = (input) => {
+        const result = run(input); // the installation stores its policy
+        runQueries.now = run;
+        tables.policies[`${kind}:${ID}`] = NARROW;
+        inForce = NARROW;
+        return result;
+      };
+      try {
+        await install();
+      } finally {
+        runQueries.now = run;
+      }
+      expect(tables.policies[`${kind}:${ID}`]).toEqual(NARROW);
+      expect(inForce).toEqual(NARROW);
+    });
+
+    it("puts the installed access in force when nobody changes it", async () => {
+      inForce = NARROW;
+      await install();
+      expect(tables.policies[`${kind}:${ID}`]).toEqual(policy("workspace"));
+      expect(inForce).toEqual(policy("workspace"));
     });
   },
 );

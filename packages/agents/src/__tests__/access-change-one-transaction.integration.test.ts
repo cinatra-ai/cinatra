@@ -3,9 +3,10 @@
  * on a real database (cinatra#6973): the policy and the co-owners of a run, the
  * policy of a template and of a skill.
  *
- * Each change is ONE transaction, for runs and templates behind a lock per resource. A mocked runner can
- * only show which statements are sent; whether Postgres really undoes, waits
- * and lets go is proven here, with the statements the store sends.
+ * Each change is ONE transaction, for runs and templates behind a lock per
+ * resource, for skills behind the catalog's lock. A mocked runner can only show
+ * which statements are sent; whether Postgres really undoes, waits and lets go
+ * is proven here, with the statements the store sends.
  *
  * The store sends them through the synchronous bridge, which parks this thread
  * until the answer is there, so two changes can never overlap inside one test
@@ -21,7 +22,7 @@ import { Client } from "pg";
 import type { AgentAuthPolicy } from "../auth-policy";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
-/** While set, the store's writes are collected here instead of run in turn. */
+/** While set, the store's locked changes are collected here instead of run in turn. */
 const overlap = vi.hoisted(() => ({ writes: null as Promise<unknown>[] | null }));
 
 vi.mock("@/lib/postgres-sync", async (importOriginal) => {
@@ -29,7 +30,8 @@ vi.mock("@/lib/postgres-sync", async (importOriginal) => {
   return {
     ...real,
     runPostgresQueriesSync: (input: Parameters<typeof real.runPostgresQueriesSync>[0]) => {
-      if (!overlap.writes) return real.runPostgresQueriesSync(input);
+      const isChange = input.queries.some((q) => q.text.includes("pg_advisory_xact_lock"));
+      if (!overlap.writes || !isChange) return real.runPostgresQueriesSync(input);
       overlap.writes.push(
         import("@/lib/postgres-async").then((m) => m.runPostgresQueriesAsync(input)),
       );
@@ -141,6 +143,50 @@ async function storedPolicy(kind: string, id: string) {
   return res.rows[0]?.policy ?? null;
 }
 
+/** A skill package with its skills in the catalog, removed again by the caller. */
+async function createSkills(count: number) {
+  const { readSkillCatalogFromDatabase, replaceSkillCatalogInDatabase } = await import("@/lib/database");
+  const before = readSkillCatalogFromDatabase();
+  const packageId = `custom:access-change-${randomUUID()}`;
+  const skillIds = Array.from({ length: count }, (_, i) => `${packageId}:${i}`);
+  const row = { slug: "access-change", name: "Access change", description: "", isCustom: true };
+  replaceSkillCatalogInDatabase({
+    skillPackages: [...before.skillPackages, { ...row, id: packageId, packageId }],
+    skills: [
+      ...before.skills,
+      ...skillIds.map((id) => ({
+        ...row,
+        id,
+        content: "",
+        packageId,
+        packageName: row.name,
+        packageSlug: row.slug,
+        ownerUserId: ANNA,
+        prefillText: "-", // no job is queued for this row
+      })),
+    ],
+  } as Parameters<typeof replaceSkillCatalogInDatabase>[0]);
+  return {
+    packageId,
+    skillIds,
+    remove: async () => {
+      await db.query(`DELETE FROM ${table("skills")} WHERE id = ANY($1)`, [skillIds]);
+      await db.query(`DELETE FROM ${table("skill_packages")} WHERE id = $1`, [packageId]);
+    },
+  };
+}
+async function payload(name: "skills" | "skill_packages", id: string) {
+  const res = await db.query(`SELECT payload::jsonb AS payload FROM ${table(name)} WHERE id = $1`, [id]);
+  return res.rows[0]?.payload;
+}
+/** The policy at the place the kind decides access from. */
+async function inForce(kind: "agent_run" | "agent_template" | "skill" | "skill_package", id: string) {
+  const { readAgentRunById, readAgentTemplateById } = await import("../store");
+  if (kind === "agent_run") return (await readAgentRunById(id))?.authPolicy;
+  if (kind === "agent_template") return (await readAgentTemplateById(id))?.agentAuthPolicy;
+  return (await payload(kind === "skill" ? "skills" : "skill_packages", id))?.accessPolicy;
+}
+
 async function stored(runId: string) {
   const shared = await db.query(
     `SELECT user_id FROM ${table("extension_co_owners")}
@@ -168,12 +214,12 @@ async function sessionsOnLock(runId: string, granted: boolean): Promise<number> 
   return res.rows[0].n;
 }
 
-/** Hold this run's lock from another session until the returned call. */
-async function holdLock(runId: string): Promise<() => Promise<void>> {
+/** Hold a lock from another session until the returned call. */
+async function holdLock(key: string): Promise<() => Promise<void>> {
   const holder = new Client({ connectionString: dbUrl });
   await holder.connect();
   await holder.query("BEGIN");
-  await holder.query(`SELECT pg_advisory_xact_lock(${LOCK})`, [lockKey(runId)]);
+  await holder.query(`SELECT pg_advisory_xact_lock(${LOCK})`, [key]);
   return async () => {
     await holder.query("COMMIT");
     await holder.end();
@@ -218,7 +264,7 @@ describe.skipIf(!hasDb)("co-owner change with its hand-over, on a real database 
     const otherRunId = await createRun(newRunId());
     await add(runId, ANNA);
 
-    const release = await holdLock(runId);
+    const release = await holdLock(lockKey(runId));
     let changes: Promise<unknown>[] = [];
     try {
       changes = [(await send(() => add(runId, BEN))).answer, (await send(() => remove(runId, ANNA))).answer];
@@ -258,7 +304,7 @@ describe.skipIf(!hasDb)("co-owner change with its hand-over, on a real database 
   // would wait until its time is up.
   it("an error behind the lock frees it for the change that waits", async () => {
     const runId = await createRun(newRunId());
-    const release = await holdLock(runId);
+    const release = await holdLock(lockKey(runId));
     let failing: Promise<unknown> = Promise.resolve();
     let waiting: Promise<unknown> = Promise.resolve();
     try {
@@ -311,68 +357,146 @@ describe.skipIf(!hasDb)("access policy with its hand-over, on a real database (c
     expect(await storedPolicy(kind, id)).toEqual(policy("owner"));
   });
 
-  // Red when two saves can end with one policy stored and the other in force.
+  // Red when two saves can end with one policy stored and the other in force, or
+  // when none of them is.
   it("overlapping saves of one run end with the stored policy in force", async () => {
     const { readAgentRunById } = await import("../store");
     const runId = await createRun(newRunId());
     for (let round = 0; round < 20; round++) {
+      // Not one of the three below, so a save that does nothing is seen.
+      await savePolicy("agent_run", runId, { ...policy("owner"), allowRunSharing: false });
       const saves: Promise<unknown>[] = [];
       for (const token of ["owner", "admin", "workspace"] as const) {
         saves.push((await send(() => savePolicy("agent_run", runId, policy(token)))).answer);
       }
       const ended = await Promise.allSettled(saves);
       expect(ended.filter((r) => r.status === "rejected")).toEqual([]);
-      expect((await readAgentRunById(runId))!.authPolicy).toEqual(await storedPolicy("agent_run", runId));
+      const end = await storedPolicy("agent_run", runId);
+      expect([policy("owner"), policy("admin"), policy("workspace")]).toContainEqual(end);
+      expect((await readAgentRunById(runId))!.authPolicy).toEqual(end);
     }
   }, 60_000);
+
+  // Red when an installation stores or hands over its own policy once more after
+  // a person has narrowed the access: the wider one would be back in both places.
+  it.each(["agent_run", "agent_template", "skill", "skill_package"] as const)(
+    "%s: an installation that is still going keeps the access a person has set since",
+    async (kind) => {
+      const { getExtensionKindHooks } = await import("@cinatra-ai/extensions/permissions-kind-hooks");
+      const { writeExtensionInstallAccessAtomic } = await import("@cinatra-ai/extensions/permissions-store");
+      const { readAgentRunById } = await import("../store");
+      const skill = await createSkills(1);
+      const runId = await createRun(newRunId());
+      const id = {
+        agent_run: runId,
+        agent_template: (await readAgentRunById(runId))!.templateId,
+        skill: skill.skillIds[0],
+        skill_package: skill.packageId,
+      }[kind];
+      policyIds.push(id);
+      const hooks = await getExtensionKindHooks(kind);
+      const install = () =>
+        writeExtensionInstallAccessAtomic({
+          resourceKind: kind,
+          resourceId: id,
+          policy: policy("workspace"),
+          installedByUserId: ANNA,
+          coOwners: [],
+        });
+      try {
+        // Nobody changes anything in between: the installed access is in force.
+        await install();
+        await hooks.savePolicy!(id, policy("workspace"), true);
+        expect(await inForce(kind, id)).toEqual(policy("workspace"));
+
+        await install();
+        await hooks.savePolicy!(id, policy("owner")); // the person
+        let left: unknown = null;
+        await hooks.savePolicy!(id, policy("workspace"), true).catch((error) => (left = error));
+        await hooks.afterInstallerSet?.(id, ANNA);
+        expect(String(left)).toContain("cinatra.the_access_was_changed_since");
+        expect(await inForce(kind, id)).toEqual(policy("owner"));
+        expect(await storedPolicy(kind, id)).toEqual(policy("owner"));
+      } finally {
+        await skill.remove();
+      }
+    },
+  );
+
+  // Red when a save writes back more of the catalog than its own row: both saves
+  // read the catalog before either writes, so the later one would undo the other.
+  it.each(["skill", "skill_package"] as const)(
+    "%s: two overlapping saves of different ones both stay in force",
+    async (kind) => {
+      const first = await createSkills(2);
+      const second = await createSkills(1);
+      const ids = kind === "skill" ? first.skillIds : [first.packageId, second.packageId];
+      policyIds.push(...ids);
+      const { getExtensionKindHooks } = await import("@cinatra-ai/extensions/permissions-kind-hooks");
+      const hooks = await getExtensionKindHooks(kind);
+      try {
+        for (const id of ids) await hooks.savePolicy!(id, policy("workspace"));
+        const release = await holdLock("cinatra:skill-upload-consent"); // the catalog's lock
+        const saves: Promise<unknown>[] = [];
+        try {
+          for (const id of ids) saves.push((await send(() => hooks.savePolicy!(id, policy("owner")))).answer);
+        } finally {
+          await release();
+        }
+        await Promise.all(saves);
+        for (const id of ids) {
+          expect(await inForce(kind, id)).toEqual(policy("owner"));
+          expect(await storedPolicy(kind, id)).toEqual(policy("owner"));
+        }
+      } finally {
+        await first.remove();
+        await second.remove();
+      }
+    },
+  );
+
+  // Red when a save of a skill stops changing its label with the access, or when
+  // it touches a field of the row that is not its own.
+  it("a saved skill keeps its other fields and gets the label of its new access", async () => {
+    const { writeSkillAccessPolicy } = await import("@cinatra-ai/skills/store");
+    const skill = await createSkills(1);
+    try {
+      const [id] = skill.skillIds;
+      const before = await payload("skills", id);
+      await writeSkillAccessPolicy(id, policy("workspace"));
+      const wide = await payload("skills", id);
+      expect(wide).toEqual({ ...before, accessPolicy: policy("workspace"), level: wide.level, scope: wide.scope });
+      expect(wide.level).toBe("workspace");
+      await writeSkillAccessPolicy(id, policy("owner"));
+      expect(await payload("skills", id)).toMatchObject({ level: "personal", scope: ANNA });
+    } finally {
+      await skill.remove();
+    }
+  });
 
   // Red when the skill store stops committing the stored policy with its catalog
   // row: the row would keep a policy although storing it failed.
   it("a skill keeps its access when the stored policy cannot be written", async () => {
-    const { readSkillCatalogFromDatabase, replaceSkillCatalogInDatabase } = await import("@/lib/database");
     const { writeSkillAccessPolicy } = await import("@cinatra-ai/skills/store");
     const { extensionAccessPolicyUpsert } = await import("@cinatra-ai/extensions/permissions-store");
-    const before = readSkillCatalogFromDatabase();
-    const packageId = `custom:access-change-${randomUUID()}`;
-    const skillId = `${packageId}:one`;
+    const skill = await createSkills(1);
+    const [skillId] = skill.skillIds;
     policyIds.push(skillId);
-    const inForce = () =>
-      (readSkillCatalogFromDatabase().skills as Array<{ id: string; accessPolicy?: unknown }>).find(
-        (s) => s.id === skillId,
-      )?.accessPolicy;
-    const row = { slug: "access-change", name: "Access change", description: "", isCustom: true };
-    replaceSkillCatalogInDatabase({
-      skillPackages: [...before.skillPackages, { ...row, id: packageId, packageId }],
-      skills: [
-        ...before.skills,
-        {
-          ...row,
-          id: skillId,
-          content: "",
-          packageId,
-          packageName: row.name,
-          packageSlug: row.slug,
-          ownerUserId: ANNA,
-          prefillText: "-", // no job is queued for this row
-        },
-      ],
-    } as Parameters<typeof replaceSkillCatalogInDatabase>[0]);
     try {
       const store = (kind: string, token: "owner" | "workspace") =>
         writeSkillAccessPolicy(skillId, policy(token), [
           extensionAccessPolicyUpsert(kind as "skill", skillId, policy(token)),
         ]);
       expect(await store("skill", "owner")).toEqual({ ok: true });
-      expect(inForce()).toEqual(policy("owner"));
+      expect(await inForce("skill", skillId)).toEqual(policy("owner"));
       expect(await storedPolicy("skill", skillId)).toEqual(policy("owner"));
 
       let failure: unknown = null;
       await store("no such kind", "workspace").catch((error) => (failure = error));
       expect(String(failure)).toContain("extension_access_policy_kind_check");
-      expect(inForce()).toEqual(policy("owner"));
+      expect(await inForce("skill", skillId)).toEqual(policy("owner"));
     } finally {
-      await db.query(`DELETE FROM ${table("skills")} WHERE id = $1`, [skillId]);
-      await db.query(`DELETE FROM ${table("skill_packages")} WHERE id = $1`, [packageId]);
+      await skill.remove();
     }
   });
 });

@@ -217,6 +217,27 @@ export function extensionAccessPolicyUpsert(
   };
 }
 
+/**
+ * What an installation sends in place of the statement above when it hands over
+ * the policy it has already stored: an error, and with it no change at all, once
+ * the stored policy is another one. A person has changed the access since then,
+ * and their choice stays.
+ */
+export function storedAccessPolicyIsStill(
+  resourceKind: ExtensionKind,
+  resourceId: string,
+  policy: AgentAuthPolicy,
+): Query {
+  return {
+    // Reading a setting that does not exist is what raises the error.
+    text: `SELECT CASE WHEN count(*) = 1 THEN 1
+             ELSE current_setting('cinatra.the_access_was_changed_since')::int END AS unchanged
+           FROM "${postgresSchema.replaceAll('"', '""')}"."extension_access_policy"
+           WHERE resource_kind = $1 AND resource_id = $2 AND policy = $3::jsonb`,
+    values: [resourceKind, resourceId, JSON.stringify(policy)],
+  };
+}
+
 /** Changes of access to one resource wait for each other until they commit. */
 function resourceAccessLock(resourceKind: ExtensionKind, resourceId: string): Query {
   return {
@@ -235,6 +256,9 @@ export type KindPolicyColumn =
  * same transaction, so the stored policy and the one in force cannot differ
  * after a failed save. A resource that is gone by then changes no row there;
  * that raises an error too, and nothing is stored for it.
+ *
+ * `alreadyStored`: the policy is only handed over, and only while it is still the
+ * stored one (see storedAccessPolicyIsStill).
  */
 export async function writeExtensionAccessPolicy(
   resourceKind: ExtensionKind,
@@ -242,9 +266,14 @@ export async function writeExtensionAccessPolicy(
   policy: AgentAuthPolicy,
   installedByUserId?: string | null,
   ownColumn?: KindPolicyColumn,
+  alreadyStored = false,
 ): Promise<void> {
   const connectionString = getPostgresConnectionString();
-  const queries = [extensionAccessPolicyUpsert(resourceKind, resourceId, policy, installedByUserId)];
+  const queries = [
+    alreadyStored
+      ? storedAccessPolicyIsStill(resourceKind, resourceId, policy)
+      : extensionAccessPolicyUpsert(resourceKind, resourceId, policy, installedByUserId),
+  ];
   if (ownColumn) {
     queries.unshift(resourceAccessLock(resourceKind, resourceId));
     queries.push({

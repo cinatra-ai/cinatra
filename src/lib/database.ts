@@ -394,9 +394,11 @@ export function readSkillCatalogFromDatabase() {
  *      violation rather than silent data loss; explicit uninstall paths
  *      (`uninstallSkillPackage()`) must remove sibling-table rows first.
  *
- * Full atomic catalog replacement remains available; removing a row that still
- * has dependents is a loud error, not a silent CASCADE.
+ * Side-effect contract preserved: full atomic catalog replacement remains
+ * available — what changes is the failure mode when removing a row that
+ * still has dependents (loud error, not silent CASCADE).
  */
+
 export function replaceSkillCatalogInDatabase(input: {
   skillPackages: Array<{ id: string } & Record<string, unknown>>;
   skills: Array<{ id: string } & Record<string, unknown>>;
@@ -412,7 +414,6 @@ export function replaceSkillCatalogInDatabase(input: {
    * grace-window expiry. Post-commit enqueues are explicitly rejected as a
    * trigger shape: the reconcile request commits IN THIS transaction. */
   uploadReconcile?: { reason?: string; scheduleGcAtGraceExpiry?: boolean };
-  alongside?: Array<{ text: string; values?: unknown[] }>; // run last, in this transaction
 }) {
   const keptPackageIds = input.skillPackages.map((row) => row.id);
   const keptSkillIds = input.skills.map((row) => row.id);
@@ -462,7 +463,6 @@ export function replaceSkillCatalogInDatabase(input: {
     // upserted (kept, never deleted), so the composite active-revision FK is
     // satisfied within this same transaction.
     ...buildSkillLifecycleRevisionQueries(postgresSchema, input.lifecycleWrites ?? []),
-    ...(input.alongside ?? []),
   ]);
   kickAnthropicSkillReconcileDrain();
 }

@@ -252,7 +252,8 @@ export async function setExtensionInstallAccess(
     );
   if (hooks.savePolicy) {
     try {
-      await hooks.savePolicy(input.resourceId, policy);
+      // Stored above already; a change of access made since then stays.
+      await hooks.savePolicy(input.resourceId, policy, true);
     } catch (err) {
       warn("savePolicy", err);
     }

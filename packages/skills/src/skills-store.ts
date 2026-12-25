@@ -2522,23 +2522,34 @@ export async function readSkillPackageAccessPolicy(
   return pkg?.accessPolicy ?? null;
 }
 
-/** Statements that commit in the same transaction as the catalog, or not at all. */
-type WrittenAlongside = Parameters<typeof replaceSkillCatalogInDatabase>[0]["alongside"];
+type CatalogRowChange = Parameters<typeof import("@/lib/skill-lifecycle-store").updateSkillCatalogRowInDatabase>[0];
 
+/** Change one catalog row and leave every other row alone (cinatra#6973). */
+async function changeCatalogRow(change: CatalogRowChange): Promise<{ ok: true }> {
+  const { updateSkillCatalogRowInDatabase } = await import("@/lib/skill-lifecycle-store");
+  updateSkillCatalogRowInDatabase(change);
+  return { ok: true };
+}
+
+/** Finds a row in the stored catalog; only a row that is not there yet starts a sync. */
+async function findCatalogRow<T>(
+  find: (catalog: { skills: PersistedSkill[]; skillPackages: PersistedSkillPackage[] }) => T | undefined,
+): Promise<T | undefined> {
+  return find(await readSkillsCatalogSnapshot()) ?? find(await readSkillsCatalog());
+}
+
+const findSkillPackage = (packageId: string) =>
+  findCatalogRow((c) => c.skillPackages.find((p) => p.packageId === packageId || p.id === packageId));
+
+/** `alongside` commits in the same transaction as the row, or neither does. */
 export async function writeSkillPackageAccessPolicy(
   packageId: string,
   policy: SkillPackageAuthPolicy | null,
-  alongside?: WrittenAlongside,
+  alongside?: CatalogRowChange["alongside"],
 ): Promise<{ ok: boolean }> {
-  const catalog = await readSkillsCatalog();
-  const idx = catalog.skillPackages.findIndex(
-    (p) => p.packageId === packageId || p.id === packageId,
-  );
-  if (idx < 0) return { ok: false };
-  const next = [...catalog.skillPackages];
-  next[idx] = { ...next[idx]!, accessPolicy: policy };
-  replaceSkillCatalogInDatabase({ skillPackages: next, skills: catalog.skills, alongside });
-  return { ok: true };
+  const row = await findSkillPackage(packageId);
+  if (!row) return { ok: false };
+  return changeCatalogRow({ table: "skill_packages", id: row.id, fields: { accessPolicy: policy }, alongside });
 }
 
 export async function readSkillPackageInstalledBy(
@@ -2553,22 +2564,22 @@ export async function setSkillPackageInstalledBy(
   packageId: string,
   userId: string | null,
 ): Promise<{ ok: boolean }> {
-  const catalog = await readSkillsCatalog();
-  const idx = catalog.skillPackages.findIndex(
-    (p) => p.packageId === packageId || p.id === packageId,
-  );
-  if (idx < 0) return { ok: false };
-  const updated: PersistedSkillPackage = {
-    ...catalog.skillPackages[idx]!,
-    installedByUserId: userId,
-  };
-  const next = [...catalog.skillPackages];
-  next[idx] = updated;
-  replaceSkillCatalogInDatabase({
-    skillPackages: next,
-    skills: catalog.skills,
+  const row = await findSkillPackage(packageId);
+  if (!row) return { ok: false };
+  // The row's identity columns name the installer of a personal package.
+  const { deriveSkillPackageIdentity } = await import("@/lib/skill-lifecycle-store");
+  const { postgresSchema } = await import("@/lib/postgres-config");
+  return changeCatalogRow({
+    table: "skill_packages",
+    id: row.id,
+    fields: { installedByUserId: userId },
+    alongside: [
+      {
+        text: `UPDATE "${postgresSchema.replaceAll('"', '""')}"."skill_packages" SET owner_id = $2 WHERE id = $1`,
+        values: [row.id, deriveSkillPackageIdentity({ ...row, installedByUserId: userId }).owner_id],
+      },
+    ],
   });
-  return { ok: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -2605,33 +2616,25 @@ export async function readSkillAccessPolicy(
 export async function writeSkillAccessPolicy(
   skillId: string,
   policy: SkillAuthPolicy | null,
-  alongside?: WrittenAlongside,
+  alongside?: CatalogRowChange["alongside"],
 ): Promise<{ ok: boolean }> {
-  const catalog = await readSkillsCatalog();
-  const idx = catalog.skills.findIndex((s) => s.id === skillId);
-  if (idx < 0) return { ok: false };
-  const existing = catalog.skills[idx]!;
-  const updated: PersistedSkill = { ...existing, accessPolicy: policy };
-  if (policy) {
-    // Compatibility projection — write legacy (level, scope) so readers that
-    // still consume those fields stay correct until they migrate to
-    // accessPolicy. Locksteps with the access-form save path.
-    // Multi-token rule (cinatra#1416, AC1): the single BROADEST granted level
-    // wins (workspace > organization > team > project > personal); ties break
-    // on a stable canonical sort; an owner-only selection restores
-    // level="personal", scope=ownerUserId. The tuple stays a label/index hint
-    // under the #1073 contract — never an enforcement source.
-    const { level, scope } = projectSelectionToLevelScope(
-      policy.runListVisibility,
-      existing.ownerUserId,
-    );
-    updated.level = level;
-    updated.scope = scope;
-  }
-  const next = [...catalog.skills];
-  next[idx] = updated;
-  replaceSkillCatalogInDatabase({ skillPackages: catalog.skillPackages, skills: next, alongside });
-  return { ok: true };
+  const existing = await findCatalogRow((c) => c.skills.find((s) => s.id === skillId));
+  if (!existing) return { ok: false };
+  // Compatibility projection — write legacy (level, scope) so readers that
+  // still consume those fields stay correct until they migrate to
+  // accessPolicy. Locksteps with the access-form save path.
+  // Multi-token rule (cinatra#1416, AC1): the single BROADEST granted level
+  // wins (workspace > organization > team > project > personal); ties break
+  // on a stable canonical sort; an owner-only selection restores
+  // level="personal", scope=ownerUserId. The tuple stays a label/index hint
+  // under the #1073 contract — never an enforcement source.
+  const projection = policy ? projectSelectionToLevelScope(policy.runListVisibility, existing.ownerUserId) : {};
+  return changeCatalogRow({
+    table: "skills",
+    id: existing.id,
+    fields: { accessPolicy: policy, ...projection },
+    alongside,
+  });
 }
 
 /**
