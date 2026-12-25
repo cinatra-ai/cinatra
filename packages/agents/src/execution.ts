@@ -615,7 +615,7 @@ import {
 // cinatra#5649: the form of a gate as catalogue fields, decided beside the
 // generic schema form's own reading of the gate.
 import { pausedStepSchema, readSchemaFieldGateForm } from "./hitl-gate-submit";
-import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
+import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, readPausedStepDrawingHintFrom, HOST_TRANSPORT_KEYS, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
 // chunks to one output path (the same collision as #1507 and invoker-deps-lazy.ts).
@@ -3456,10 +3456,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // disable or shadow. A gate that genuinely declares one of those names as a
     // render input now reaches its renderer, which is the correct behaviour for
     // an extension-owned key the host has no opinion about.
-    const RESERVED_ENRICHED_KEYS = new Set(["output", "stepNumber"]);
     const stripReserved = (o: Record<string, unknown>): Record<string, unknown> =>
       Object.fromEntries(
-        Object.entries(o).filter(([k]) => !RESERVED_ENRICHED_KEYS.has(k)),
+        Object.entries(o).filter(([k]) => !HOST_TRANSPORT_KEYS.includes(k)),
       );
     const gateInputValues = stripReserved(interruptPayload);
     const spreadSafe =
@@ -3495,9 +3494,18 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // it handed over, in the order the values below lay them), never from the
     // run's inputs, and handed on in the schema under GATE_DRAWING_HINT, which
     // only the host writes: a schema source that already holds the key loses it.
-    const stepMessageHint = Object.prototype.hasOwnProperty.call(spreadSafe, "presentation")
-      ? spreadSafe.presentation
-      : gateInputValues.presentation;
+    // cinatra#5971 — AND ONLY FROM ITS DECLARED PLACE: the input the step names
+    // in `drawingHintFrom`. No key of the message is a hint by its name, so a
+    // step whose input is named like the hint is drawn as an ordinary question.
+    const stepDrawingHintFrom = readPausedStepDrawingHintFrom(pauseTemplate?.approvalPolicy?.steps, wayflowStepNumber);
+    const stepMessageHint =
+      stepDrawingHintFrom === null
+        ? undefined
+        : Object.prototype.hasOwnProperty.call(spreadSafe, stepDrawingHintFrom)
+          ? spreadSafe[stepDrawingHintFrom]
+          : Object.prototype.hasOwnProperty.call(gateInputValues, stepDrawingHintFrom)
+            ? gateInputValues[stepDrawingHintFrom]
+            : undefined;
     const stepDrawingHint = readDrawingHint(stepMessageHint);
     const gateSchemaBase = withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT]);
     const enrichedValues: Record<string, unknown> = {
