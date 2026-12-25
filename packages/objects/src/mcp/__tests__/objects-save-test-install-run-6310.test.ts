@@ -3,7 +3,8 @@
  * own objects (maintainer decision of 2026-12-18). `objects_save` is one of the
  * run's own writes such a run keeps, so its steps and result can be seen; a save
  * whose identity resolves onto an existing object of another run (or of none)
- * is refused there with a plain sentence, before anything is written. A fresh
+ * is refused there with a plain sentence, before anything is written. An
+ * `ifAbsent` save writes nothing onto such a record and is answered. A fresh
  * object, and the run's own object, are saved as before; any other run is
  * unchanged; a run that cannot be read refuses such a save.
  *
@@ -356,5 +357,28 @@ describe("objects_save in a run of a private test install (cinatra#6310)", () =>
     testInstall.runIsProposalTestInstall.mockResolvedValue(false);
     await save({}, RUN_ACTOR);
     expect(upsertCalls).toHaveLength(1);
+  });
+
+  // An `ifAbsent` save never writes onto the record it finds: its answer is a
+  // read (cinatra#6285), and such a run may read other runs' objects
+  // (`objects_get` and `objects_list` are read-only in the inventory).
+  it.each([
+    ["a test install's run", async () => true],
+    ["an ordinary run", async () => false],
+    [
+      "a run that cannot be read",
+      async () => {
+        throw new Error("database unavailable");
+      },
+    ],
+  ])("answers an ifAbsent save that finds another run's object, writing nothing: %s", async (_label, reading) => {
+    identityHash = "stable";
+    existingRows.set("obj-stable", makeRow({ runId: "run-other" }));
+    testInstall.runIsProposalTestInstall.mockImplementation(reading);
+    const answer = await save({ ifAbsent: true }, RUN_ACTOR);
+    expect(answer).toMatchObject({ objectId: "obj-stable", isNew: false, wasMerged: false, version: 3 });
+    expect(upsertCalls).toHaveLength(0);
+    expect(probes.map((probe) => probe.action)).not.toContain("object.update");
+    expect(probes).toContainEqual(expect.objectContaining({ action: "object.read", resourceId: "obj-stable" }));
   });
 });

@@ -2579,8 +2579,10 @@ export function createObjectsPrimitiveHandlers() {
       // cinatra#6310: a run of the private test install of a proposal may save
       // only its own objects: a save that resolves onto an existing object of
       // another run (or of none) is refused there. Fail-closed: a run that cannot
-      // be read refuses such a save.
-      if (existingRow && actorExt.runId && existingRow.runId !== actorExt.runId) {
+      // be read refuses such a save. An `ifAbsent` save is not one of them: it
+      // never writes onto the row it finds, and its answer is the read above,
+      // which such a run may make (`objects_get` is read-only in the inventory).
+      if (existingRow && !ifAbsent && actorExt.runId && existingRow.runId !== actorExt.runId) {
         let testRun = true;
         try {
           const { runIsProposalTestInstall } = await import("@/lib/extension-trust-config");
