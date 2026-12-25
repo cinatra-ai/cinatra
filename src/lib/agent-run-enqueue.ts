@@ -115,7 +115,7 @@ export class ConnectorNotConfiguredError extends Error {
   readonly settingsHref: string;
   readonly reason?: string;
 
-  constructor(packageId: string, reason?: string) {
+  constructor(packageId: string, reason?: string, settingsHref?: string) {
     super(
       `Agent run blocked: ${packageId} is not configured for this actor` +
         (reason ? ` (${reason})` : ""),
@@ -153,10 +153,7 @@ export class ConnectorNotConfiguredError extends Error {
       const first = packageId.replace(/^@[^/]+\//, "").split(/[/?#]/)[0];
       name = isSafeConnectorSegment(first) ? first : "unknown";
     }
-    // A category connector has no setup page; the connectors page lists the
-    // ones that can serve it.
-    this.settingsHref =
-      reason === "no_usable_provider" ? "/connectors" : `/connectors/${vendor}/${name}/setup`;
+    this.settingsHref = settingsHref ?? `/connectors/${vendor}/${name}/setup`;
   }
 }
 
@@ -192,6 +189,7 @@ async function refuseUnlistedConnector(
   });
   const reason = answer.met ? null : answer.reason;
   await unlisted.auditUnlistedConnectorDecision(packageId, actor, { mode, requirement, reason });
+  if (!answer.met && answer.reason === "status_unreadable" && requirement === "required") throw answer.error;
   return reason;
 }
 
@@ -223,7 +221,7 @@ export async function runConnectorPreflight(
           skippedOptional.push({ packageId, reason: refusal });
           continue;
         }
-        throw new ConnectorNotConfiguredError(packageId, refusal);
+        throw new ConnectorNotConfiguredError(packageId, refusal, unlisted.CONNECTORS_PAGE_HREF);
       }
       // Run-start connector authority. Route through the canonical helper so
       // every connector decision emits a structured audit event carrying the

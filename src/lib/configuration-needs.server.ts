@@ -31,11 +31,11 @@ import "server-only";
 // posture as the setup-page badge.
 
 import {
+  getConnectorRegistryEntryByPackageId,
   getConnectorSetupHref,
   resolveConnectorBadgeState,
   type ConnectorReadinessContext,
 } from "@/lib/connectors-registry.server";
-import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import {
   CONNECTORS_PAGE_HREF,
@@ -163,10 +163,10 @@ async function resolveConfigurationNeedsBatch(
     const edges: { packageName: string; slug: string; packageId: string; displayName: string; settingsHref: string | null }[] = [];
     for (const dep of target.dependencies) {
       if (!isRequiredEdge(dep)) continue; // optional/peer never gates the agent
-      // Catalog packageIds are `<scope>/<slug>`, so the descriptor keyed by slug
-      // is recoverable from any dependency's package name.
+      // Matched on the FULL package name, as the start gate does: another
+      // vendor's connector with the same short name is not ours.
       const slug = connectorKeyFromPackageName(dep.packageName);
-      const descriptor = getConnectorDescriptorBySlug(slug);
+      const descriptor = getConnectorRegistryEntryByPackageId(dep.packageName);
       if (!descriptor) {
         // Outside the catalog (cinatra#4107): judged by the same rule as the
         // start gate, so a card never offers a start that is refused.

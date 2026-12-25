@@ -15,7 +15,7 @@ import Link from "next/link";
 import { inArray } from "drizzle-orm";
 import { Main } from "@/components/layout/main";
 import { RunStartRefusedPanel, RunStartNeedsConnectionPanel } from "./run-start-refused-panel";
-import { CONNECTORS_PAGE, connectorSetupRoute } from "./actionable-preflight-error";
+import { connectorSetupRoute } from "./actionable-preflight-error";
 import {
   getActorContext,
   getAuthSession,
@@ -1694,24 +1694,14 @@ export async function SetupScreen({
       // routes (run-actions.ts), so the setup identity module stays off them and
       // off this page's other roads, loaded lazily inside this branch only.
       const refusal = result.connectorConfigurationRefusal;
-      const route = connectorSetupRoute(refusal.packageId);
       let displayName = refusal.displayName;
       let settingsHref: string | null = null;
       try {
         const actor = await getActorContext();
-        if (route && actor && actor.principalType === "HumanUser"
+        if (actor && actor.principalType === "HumanUser"
           && actor.principalId === actorUserId && actor.organizationId === actorOrgId) {
-          const { resolveConnectorRouteIdentity } = await import("@/lib/connector-route-identity.server");
-          const identity = await resolveConnectorRouteIdentity({ vendor: route.vendor, slug: route.slug, subroute: "setup" }, actor);
-          if (identity.kind === "identity" && identity.packageId === refusal.packageId) {
-            displayName = identity.displayName.trim() || displayName;
-            settingsHref = route.settingsHref;
-          } else if (result.settingsHref === CONNECTORS_PAGE) {
-            // A category connector has no setup page: lead to the connectors.
-            settingsHref = CONNECTORS_PAGE;
-            const { resolveRuntimeConnectorCardRecord } = await import("@/lib/extension-install-resolution");
-            displayName = (await resolveRuntimeConnectorCardRecord(refusal.packageId, actor))?.displayName ?? displayName;
-          }
+          const { resolveConnectorRefusalTarget } = await import("@/lib/connector-refusal-target.server");
+          ({ displayName, settingsHref } = await resolveConnectorRefusalTarget({ ...refusal, refusalHref: result.settingsHref, route: connectorSetupRoute(refusal.packageId), actor }));
         }
       } catch {
         // An unreadable actor or setup policy never grants a setup link; the

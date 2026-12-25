@@ -11,9 +11,6 @@ vi.mock("@/lib/background-jobs", () => ({
   enqueueBackgroundJob: (...a: unknown[]) => enqueueBackgroundJob(...(a as [])),
 }));
 
-// The made-up ids here stand for catalog connectors.
-vi.mock("@/lib/unlisted-connector-requirement", () => ({ isUnlistedConnector: () => false }));
-
 const requireConnectorAuthority = vi.fn();
 vi.mock("@/lib/connector-authority", () => ({
   requireConnectorAuthority: (...a: unknown[]) => requireConnectorAuthority(...(a as [])),

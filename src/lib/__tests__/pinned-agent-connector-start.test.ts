@@ -9,8 +9,20 @@ const connected = vi.hoisted(() => new Set<string>());
 const access = vi.hoisted(() => ({ status: "found", access: { resourceId: "r", owner: { ownerLevel: "workspace", ownerId: null, organizationId: null }, policy: null, coOwnerUserIds: [], installedByUserId: null, accessDeclaration: null } }));
 vi.mock("@/lib/connector-access-resolver", () => ({ resolveConnectorCanonicalAccessSync: () => access }));
 vi.mock("@/lib/authz/audit", () => ({ logAuditEvent: vi.fn(async () => undefined) }));
+const unreadable = vi.hoisted(() => new Set<string>());
 vi.mock("@/lib/connection-use-gate", () => ({
-  hasRequiredConnectorConnectionForUse: async ({ packageId }: { packageId: string }) => connected.has(packageId),
+  hasRequiredConnectorConnectionForUse: async ({ packageId }: { packageId: string }) => {
+    if (unreadable.has(packageId)) throw new Error("unreadable");
+    return connected.has(packageId);
+  },
+}));
+// Every connector is installed for this reader with a card of its own.
+vi.mock("@/lib/extension-install-resolution", async (original) => ({
+  ...(await original<object>()),
+  resolveRuntimeConnectorCardRecord: async (packageName: string) => {
+    const [vendor, slug] = packageName.slice(1).split("/");
+    return { packageName, vendor, slug, displayName: `Card ${slug}`, logo: null, uiSurface: null };
+  },
 }));
 
 // The connector's own npm dependency is not installed in this workspace.
@@ -76,8 +88,12 @@ async function cardNeeds(packageName: string) {
 beforeEach(() => {
   __resetCapabilityRegistry();
   connected.clear();
+  unreadable.clear();
   resendStatus = async () => ({ status: "not_connected" });
-  for (const d of listConnectorDescriptors()) registerConnectorReadinessProbe(d.packageId, async () => ({ connected: connected.has(d.packageId) }));
+  for (const d of listConnectorDescriptors()) registerConnectorReadinessProbe(d.packageId, async () => {
+    if (unreadable.has(d.packageId)) throw new Error("unreadable");
+    return { connected: connected.has(d.packageId) };
+  });
   for (const m of manifest.filter((x) => x.kind === "connector")) {
     recordSetupNeed(m.packageName, declaresSetup(m));
     for (const capability of REGISTERED[m.packageName] ?? []) {
@@ -100,7 +116,7 @@ describe("pinned agents and the connectors they require", () => {
   it("needs no connection for a connector that has nothing to set up", async () => {
     expect(await start("@cinatra-ai/media-feed-lister-agent")).toBeNull();
     clearSetupNeedForPackage(FEEDS);
-    expect(await start("@cinatra-ai/media-feed-lister-agent")).toBe(`${FEEDS} unknown_connector /connectors/cinatra-ai/media-feeds-connector/setup`);
+    expect(await start("@cinatra-ai/media-feed-lister-agent")).toBe(`${FEEDS} unknown_connector /connectors`);
     expect(await cardNeeds("@cinatra-ai/media-feed-lister-agent")).toHaveLength(1);
   });
 
@@ -135,20 +151,76 @@ describe("pinned agents and the connectors they require", () => {
   });
 
   const root = path.resolve(__dirname, "../../../extensions");
-  it.each(Object.keys(REGISTERED).concat(FEEDS))("%s registers what this test says", async (name) => {
+  const CATEGORY_IDS = new Set(Object.values(REGISTERED).flat());
+  for (const name of Object.keys(REGISTERED).concat(FEEDS)) {
     const file = path.join(root, name.slice(1), "src/register.ts");
-    if (!existsSync(file)) return; // the pinned checkouts are not here
-    const seen: string[] = [];
-    const service: unknown = new Proxy(() => service, { get: () => service });
-    const { register } = (await import(/* @vite-ignore */ file)) as { register: (ctx: unknown) => void };
-    register(new Proxy({ capabilities: { registerProvider: (id: string) => void seen.push(id), resolveProviders: () => [{ packageName: "host", impl: service }] } }, { get: (t, k) => Reflect.get(t, k) ?? service }));
-    expect(seen).toEqual(expect.arrayContaining(REGISTERED[name] ?? []));
-    if (name === FEEDS) expect(seen).toEqual([]);
-  });
+    // Reported as skipped, never as passed, where the pinned checkouts are absent.
+    it.skipIf(!existsSync(file))(`${name} registers exactly the category capabilities this test says`, async () => {
+      const seen: string[] = [];
+      const service: unknown = new Proxy(() => service, { get: () => service });
+      const { register } = (await import(/* @vite-ignore */ file)) as { register: (ctx: unknown) => void };
+      register(new Proxy({ capabilities: { registerProvider: (id: string) => void seen.push(id), resolveProviders: () => [{ packageName: "host", impl: service }] } }, { get: (t, k) => Reflect.get(t, k) ?? service }));
+      expect(seen.filter((id) => CATEGORY_IDS.has(id))).toEqual(REGISTERED[name] ?? []);
+      if (name === FEEDS) expect(seen).toEqual([]);
+    });
+  }
 
   it("reads the requirement of email as unmet when only the category itself is in service", async () => {
     __resetCapabilityRegistry();
     registerCapabilityProvider("email-system", { packageName: EMAIL, impl: {} });
     expect(await start("@cinatra-ai/email-test-delivery-agent")).toContain("no_usable_provider");
+  });
+});
+
+// One decision per dependency, read by all three: the start, the card, the link
+// of the refusal panel. `start`: "ok", the refusal reason, or "error" when a
+// required state could not be read. `skip`: what the same dependency records
+// when it is optional (it never stops the run). `link`: card and panel.
+describe("start, card and link agree on every case", () => {
+  const GMAIL = "@cinatra-ai/gmail-connector";
+  const RESEND = "@cinatra-ai/resend-connector";
+  const FOREIGN = "@acme/gmail-connector";
+  const GMAIL_SETUP = "/connectors/cinatra-ai/gmail-connector/setup";
+  const status = (value: string) => () => { resendStatus = async () => ({ status: value }); };
+  const resendThrows = () => { resendStatus = async () => { throw new Error("unreadable"); }; };
+  type Case = { name: string; pkg: string; set?: () => void; start: string; skip: string | null; link: string | null };
+  const CASES: Case[] = [
+    { name: "catalog, connected", pkg: GMAIL, set: () => connected.add(GMAIL), start: "ok", skip: null, link: null },
+    // An optional catalog connector is only checked for access at the start.
+    { name: "catalog, not connected", pkg: GMAIL, start: "no_usable_connection", skip: null, link: GMAIL_SETUP },
+    { name: "catalog, unreadable", pkg: GMAIL, set: () => unreadable.add(GMAIL), start: "error", skip: null, link: GMAIL_SETUP },
+    { name: "category, a provider usable", pkg: EMAIL, set: () => connected.add(GMAIL), start: "ok", skip: null, link: null },
+    { name: "category, one unreadable and one usable", pkg: EMAIL, set: () => { resendThrows(); connected.add(GMAIL); }, start: "ok", skip: null, link: null },
+    { name: "category, no provider usable", pkg: EMAIL, start: "no_usable_provider", skip: "no_usable_provider", link: "/connectors" },
+    { name: "category, one unreadable and none usable", pkg: EMAIL, set: resendThrows, start: "error", skip: "status_unreadable", link: "/connectors" },
+    { name: "nothing to set up, active", pkg: FEEDS, start: "ok", skip: null, link: null },
+    { name: "nothing to set up, not active", pkg: FEEDS, set: () => clearSetupNeedForPackage(FEEDS), start: "unknown_connector", skip: "unknown_connector", link: "/connectors" },
+    { name: "own status, connected", pkg: RESEND, set: status("connected"), start: "ok", skip: null, link: null },
+    { name: "own status, not connected", pkg: RESEND, start: "no_usable_connection", skip: "no_usable_connection", link: "/connectors" },
+    { name: "own status, unreadable", pkg: RESEND, set: resendThrows, start: "error", skip: "status_unreadable", link: "/connectors" },
+    { name: "another vendor's connector with a catalog short name", pkg: FOREIGN, set: () => connected.add(GMAIL), start: "unknown_connector", skip: "unknown_connector", link: "/connectors" },
+  ];
+  it.each(CASES)("$name", async ({ pkg, set, start: wanted, skip, link }) => {
+    set?.();
+    const preflight = (requirement: string) => runConnectorPreflight({ [pkg]: { range: "*", requirement } } as never, ADMIN, "use");
+    const card = async (requirement: string) =>
+      (await resolveAgentConfigurationNeeds({ kind: "agent", packageName: "@x/a", dependencies: [{ packageName: pkg, kind: "connector", edgeType: "runtime", requirement }] as never }, { userId: "u" })).needs;
+
+    const refusal = await preflight("required").then(() => null, (error: unknown) => error);
+    expect(refusal === null ? "ok" : refusal instanceof ConnectorNotConfiguredError ? refusal.reason : "error").toBe(wanted);
+    expect((await card("required")).map((n) => [n.packageName, n.settingsHref])).toEqual(link === null ? [] : [[pkg, link]]);
+    if (refusal instanceof ConnectorNotConfiguredError) {
+      const { resolveConnectorRefusalTarget } = await import("@/lib/connector-refusal-target.server");
+      const [vendor, slug] = pkg.slice(1).split("/");
+      const target = await resolveConnectorRefusalTarget({
+        packageId: pkg, displayName: pkg, refusalHref: refusal.settingsHref, actor: ADMIN,
+        route: { vendor: vendor!, slug: slug!, settingsHref: `/connectors/${vendor}/${slug}/setup` },
+      });
+      expect(target.settingsHref).toBe(link);
+      expect(target.displayName).not.toBe(pkg);
+    }
+
+    expect((await preflight("optional")).skippedOptional.map((s) => s.reason)).toEqual(skip === null ? [] : [skip]);
+    expect(await card("optional")).toEqual([]);
   });
 });

@@ -34,7 +34,10 @@ import {
 import { getConnectorRegistryEntryByPackageId } from "@/lib/connectors-registry.server";
 import { readSetupNeed } from "@/lib/extension-setup-need";
 
-/** Where a person finds the connectors that can meet a category. */
+/**
+ * Where every refusal of an unlisted connector leads: it has no setup page the
+ * host can vouch for, and this page lists the connectors a person can set up.
+ */
 export const CONNECTORS_PAGE_HREF = "/connectors";
 
 /** The surface a category connector registers -> the capability its providers register. */
@@ -53,7 +56,10 @@ export type UnlistedConnectorKind =
 
 export type UnlistedConnectorRequirement =
   | { met: true }
-  | { met: false; reason: "unknown_connector" | "no_usable_provider" | "no_usable_connection" };
+  | { met: false; reason: "unknown_connector" | "no_usable_provider" | "no_usable_connection" }
+  // A state that could not be read is neither usable nor absent. The start
+  // refuses a required dependency with `error` and skips an optional one.
+  | { met: false; reason: "status_unreadable"; error: unknown };
 
 export function isUnlistedConnector(packageId: string): boolean {
   return !getConnectorRegistryEntryByPackageId(packageId);
@@ -97,7 +103,7 @@ export async function resolveUnlistedConnectorRequirement(input: {
           .filter((p) => p.packageName === packageId);
 
   // One usable provider is enough. A provider whose state could not be read is
-  // not "absent": its error is raised when no other provider answers.
+  // not "absent": it is reported as unreadable when no other provider answers.
   let unreadable: { error: unknown } | null = null;
   for (const provider of candidates) {
     try {
@@ -109,7 +115,7 @@ export async function resolveUnlistedConnectorRequirement(input: {
       unreadable ??= { error };
     }
   }
-  if (unreadable) throw unreadable.error;
+  if (unreadable) return { met: false, reason: "status_unreadable", error: unreadable.error };
   return { met: false, reason: what.kind === "category" ? "no_usable_provider" : "no_usable_connection" };
 }
 
