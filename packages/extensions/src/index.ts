@@ -2233,7 +2233,7 @@ class ExtensionRegistryImpl {
     if (!result.activated) {
       if (op === "update" && !ensure.ownsRollback) {
         throw new Error(
-          `update of ${ref.packageName} to ${ref.version} could not activate in this process ` +
+          `update of ${ref.packageName} to ${ref.version} committed but could not activate in this process ` +
             `(${result.reason ?? "unknown"}). ` +
             (await putPriorVersionBackInService(ref.packageName, rowOrgId, tierAnchor, capturedPriorVersion)),
         );

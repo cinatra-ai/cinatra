@@ -349,8 +349,6 @@ async function everythingOf(packageName: string) {
 }
 
 describeDb("an update stays on the installation it updates (cinatra#7108)", () => {
-  // red-first-pin: skill: a workspace installation updated from another organization keeps its row and owner
-  // red-first-pin: agent: a workspace installation updated from another organization keeps its row and owner
   it.each(KINDS)(
     "%s: a workspace installation updated from another organization keeps its row and owner",
     async (kind) => {
@@ -424,10 +422,6 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     ]);
   });
 
-  // red-first-pin: skill: an update of an archived extension is refused and changes nothing, not even its files
-  // red-first-pin: agent: an update of an archived extension is refused and changes nothing, not even its files
-  // red-first-pin: connector: an update of an archived extension is refused and changes nothing, not even its files
-  // red-first-pin: artifact: an update of an archived extension is refused and changes nothing, not even its files
   it.each(KINDS)(
     "%s: an update of an archived extension is refused and changes nothing, not even its files",
     async (kind) => {
@@ -459,7 +453,6 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     expect(before.rows).toMatchObject([{ status: "active", source: { version: "1.0.0" } }]);
   });
 
-  // red-first-pin: skill: when the new version cannot be registered, the previous version's skills are back
   it("skill: when the new version cannot be registered, the previous version's skills are back", async () => {
     const pkg = nameOf("skill");
     await publish("skill", pkg, "1.0.0");
@@ -494,7 +487,6 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     `let calls = 0;\nexport function register() {\n  if (++calls > 1) throw new Error("cannot start");\n` +
     `  (globalThis.__x7108 ??= []).push("${pkg}@${version}");\n}\n`;
 
-  // red-first-pin: connector: a new version that does not start gives way to the previous one, with its files (kept on disk: false)
   it.each([true, false])(
     "connector: a new version that does not start gives way to the previous one, with its files (kept on disk: %s)",
     async (keptOnDisk) => {
@@ -519,7 +511,6 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     },
   );
 
-  // red-first-pin: connector: an update to the installed version that does not start leaves the installation active
   it("connector: an update to the installed version that does not start leaves the installation active", async () => {
     const pkg = nameOf("connector");
     await publish("connector", pkg, "1.0.0", {
@@ -543,7 +534,6 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     expect(existsSync(path.join(digestDirs(pkg)[0]!, "register.mjs"))).toBe(true);
   });
 
-  // red-first-pin: a workspace installation's dependents are asked, whichever organization the update comes from
   it("a workspace installation's dependents are asked, whichever organization the update comes from", async () => {
     const pkg = nameOf("artifact");
     const dependent = nameOf("artifact");
@@ -569,7 +559,6 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     expect(await everythingOf(pkg)).toEqual(before);
   });
 
-  // red-first-pin: skill: the update road reads the installed row's anchor and refuses an archived one before any dependency
   it("skill: the update road reads the installed row's anchor and refuses an archived one before any dependency", async () => {
     const pkg = nameOf("skill");
     await publish("skill", pkg, "1.0.0");

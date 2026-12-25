@@ -581,7 +581,6 @@ describe("installExtensionWithDependencies — #1039 Option B update-time (rootA
     expect(h.events).not.toContain(`update:${ROOT}`);
   });
 
-  // red-first-pin: an archived root is refused before anything is planned or installed (cinatra#7108)
   it("an archived root is refused before anything is planned or installed (cinatra#7108)", async () => {
     const h = makeHarness({
       preInstalled: [ROOT],
@@ -600,7 +599,6 @@ describe("installExtensionWithDependencies — #1039 Option B update-time (rootA
     expect(h.events.filter((e) => /^(install|update)/.test(e))).toEqual([]);
   });
 
-  // red-first-pin: an update is planned at the scope of the installed row, not of the actor (cinatra#7108)
   it("an update is planned at the scope of the installed row, not of the actor (cinatra#7108)", async () => {
     const workspace: RowOwnership = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null };
     const h = makeHarness({ preInstalled: [ROOT], plan: [member(ROOT, { action: "update" })] });

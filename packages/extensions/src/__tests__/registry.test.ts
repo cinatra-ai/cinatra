@@ -206,7 +206,10 @@ describe("ExtensionRegistry", () => {
     const ref = makeRef();
     const actor = makeActor();
     await extensionRegistry.update("agent", ref, actor);
-    expect(handler.update).toHaveBeenCalledWith(ref, actor);
+    // The anchor of the installed row goes with it (cinatra#7108).
+    expect(handler.update).toHaveBeenCalledWith(ref, actor, {
+      rowOwnership: { ownerLevel: "platform", ownerId: null, organizationId: null },
+    });
   });
 
   // #1042 slice-1: expected-version CAS threaded through the shared registry
@@ -218,7 +221,10 @@ describe("ExtensionRegistry", () => {
     const ref = makeRef();
     const actor = makeActor();
     await extensionRegistry.update("agent", ref, actor, { expectedInstalledVersion: "1.0.0" });
-    expect(handler.update).toHaveBeenCalledWith(ref, actor);
+    // The anchor of the installed row goes with it (cinatra#7108).
+    expect(handler.update).toHaveBeenCalledWith(ref, actor, {
+      rowOwnership: { ownerLevel: "platform", ownerId: null, organizationId: null },
+    });
   });
 
   it("update with a STALE expectedInstalledVersion refuses (CAS) BEFORE the handler — fail-closed, no double-apply", async () => {

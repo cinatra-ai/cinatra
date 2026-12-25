@@ -180,6 +180,28 @@ async function restoreRegisteredSkills(
   }
 }
 
+type AgentOwnerLevel = NonNullable<
+  Parameters<typeof installAgentPackageWithDependencies>[0]["ownerLevel"]
+>;
+
+/**
+ * The owner columns an install writes. An update writes none (cinatra#7108): the
+ * agent that is there, `kept`, keeps its owner. For an app-wide row, which names
+ * no organization, the package name is then claimed for the organization that
+ * holds the agent, never for the one of the actor.
+ */
+function ownerToWrite(
+  native: { ownerLevel?: AgentOwnerLevel; ownerId?: string },
+  anchorOrgId: string | null,
+  kept: { orgId: string | null } | null,
+): { ownerLevel?: AgentOwnerLevel; ownerId?: string; claimantOrgId?: string } {
+  if (kept) return anchorOrgId === null && kept.orgId ? { claimantOrgId: kept.orgId } : {};
+  return {
+    ...(native.ownerLevel ? { ownerLevel: native.ownerLevel } : {}),
+    ...(native.ownerId ? { ownerId: native.ownerId } : {}),
+  };
+}
+
 /**
  * Install the full dep tree, then register skills for the root package.
  * Over an installed agent a failure leaves that agent as it was (cinatra#5567).
@@ -321,17 +343,7 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
   // still put the previous version back, so a failure leaves that agent.
   const registeredBefore = await readAgentTemplateByPackageName(ref.packageName);
   const skillsBefore = registeredBefore ? await readRegisteredSkills(ref.packageName) : [];
-  // cinatra#7108: an update writes no owner over the agent that is there. For an
-  // app-wide row, which names no organization, the package name is claimed for
-  // the organization that holds the agent, never for the one of the actor.
-  const keepsOwner = opts?.keepOwner === true && registeredBefore !== null;
-  const owner = {
-    ...(!keepsOwner && nativeOwnership.ownerLevel ? { ownerLevel: nativeOwnership.ownerLevel } : {}),
-    ...(!keepsOwner && nativeOwnership.ownerId ? { ownerId: nativeOwnership.ownerId } : {}),
-    ...(keepsOwner && anchorOrgId === null && registeredBefore?.orgId
-      ? { claimantOrgId: registeredBefore.orgId }
-      : {}),
-  };
+  const owner = ownerToWrite(nativeOwnership, anchorOrgId, opts?.keepOwner === true ? registeredBefore : null);
   let skillsTouched = false;
   const overInstalled = registeredBefore
     ? {
