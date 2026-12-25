@@ -24,6 +24,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -970,7 +971,12 @@ def test_every_shipped_agent_asks_for_exactly_the_members_it_declares(package_di
                     f"{package_dir} {path}: the request names members the "
                     f"declaration does not"
                 )
-                assert sorted(derived["required"]) == sorted(derived["properties"])
+                if "open_output_schema" in node["data"]:
+                    # Not enforced: required is what the agent requires.
+                    authored = declared.get("json_schema", declared).get("required", [])
+                    assert derived.get("required", []) == authored
+                else:
+                    assert sorted(derived["required"]) == sorted(derived["properties"])
                 assert derived["additionalProperties"] is False
                 assert path not in free_form
                 for name, sub in members.items():
@@ -1084,20 +1090,51 @@ def _shape_only(schema):
     }
 
 
+def _without_descriptions(outputs):
+    """The declared outputs as the fixture holds them: titles stay, prose goes."""
+    return [{"title": output["title"], **_shape_only(output)} for output in outputs]
+
+
+def _json_blocks(text):
+    for block in re.findall(r"```json\n(.*?)```", text, re.S):
+        try:
+            yield json.loads(block)
+        except ValueError:
+            continue  # a sketch with placeholders, not an answer
+
+
 def test_the_open_steps_of_the_shipped_agents_are_the_five_of_the_fixture():
-    """The whole schema of each, as the bridge's suites answer it. No agent is
-    named here; packages/agents/src/__tests__ does.
+    """The declaration and the whole schema of each, as the bridge's suites answer
+    it. No agent is named here; packages/agents/src/__tests__ does.
+
+    A JSON example in a shipped skill or in the step's own prompt that holds
+    exactly the outputs of such a step is an answer the model is taught to give:
+    the fixture has every one, and the bridge's suite proves that it passes.
     """
     package_dirs = _shipped_agent_dirs()
     if not package_dirs:
         pytest.skip("agent tree not mounted — nothing to walk")
-    found = []
+    skills = [
+        block
+        for path in sorted(_agents_root().glob("*/*/skills/**/*.md"))
+        for block in _json_blocks(path.read_text(encoding="utf-8"))
+    ]
+    steps = json.loads((_FIXTURES / "open_output_steps.json").read_text(encoding="utf-8"))
+    found, taught = [], []
     for package_dir in package_dirs:
         doc = _shipped_oas(package_dir)
         agent_loader._derive_bridge_output_schemas(doc, package_dir)
         for node in _bridge_nodes_with_outputs(doc):
-            if "open_output_schema" in node["data"]:
-                found.append(_shape_only(node["data"]["open_output_schema"]))
-    steps = json.loads((_FIXTURES / "open_output_steps.json").read_text(encoding="utf-8"))
+            if "open_output_schema" not in node["data"]:
+                continue
+            schema = _shape_only(node["data"]["open_output_schema"])
+            found.append((_without_descriptions(node["outputs"]), schema))
+            for block in [*skills, *_json_blocks(node["data"]["system"])]:
+                if isinstance(block, dict) and set(block) == set(schema["properties"]):
+                    taught.append(block)
     assert len(steps) == 5
-    assert sorted(found, key=repr) == sorted((step["schema"] for step in steps), key=repr)
+    expected = [(step["declared"], step["schema"]) for step in steps]
+    assert sorted(found, key=repr) == sorted(expected, key=repr)
+    answers = [answer["answer"] for step in steps for answer in step["answers"]]
+    assert len(taught) == 8
+    assert [block for block in taught if block not in answers] == []

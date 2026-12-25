@@ -4990,8 +4990,12 @@ def _plain_schema(node: Any, path: str, open_levels: List[str]) -> Optional[Dict
     Both agentspec spellings are read as one. An object level is OPEN, and its
     path is added to ``open_levels``, when it admits fields it does not name:
     `additionalProperties` is `true` or a schema, or it names none and does not
-    close itself. Every other object level is closed. Every named member is
-    required, as in ``_strict_declared_subschema``.
+    close itself. Every other object level is closed.
+
+    A member is required only where the author wrote it into `required`.
+    ``_strict_declared_subschema`` widens that list because an enforcing provider
+    knows no optional key, and then makes the model write every one. Nobody makes
+    it write them here, and the bridge stops the step on a missing one.
     """
     nested = node.get("json_schema", {}) if isinstance(node, dict) else None
     if not isinstance(nested, dict):
@@ -5028,11 +5032,15 @@ def _plain_schema(node: Any, path: str, open_levels: List[str]) -> Optional[Dict
     if "object" in types:
         if extra not in (None, False) or (extra is None and not members):
             open_levels.append(path)
-            named = list(dict.fromkeys([*members, *required]))
         else:
             shape["additionalProperties"] = False
-            named = list(members)
-        shape.update({"properties": plain, "required": named} if named else {})
+            # A closed level cannot hold a field it does not name.
+            required = [name for name in required if name in members]
+        if "properties" in shape:
+            shape["properties"] = plain
+        shape.pop("required", None)
+        if required:
+            shape["required"] = required
     return shape
 
 
@@ -5111,7 +5119,8 @@ def _derive_bridge_output_schemas(
             "type": "object",
             "properties": plain if is_open else properties,
             # Every declared output, and nothing else — the strict
-            # structured-output contract the real provider enforces.
+            # structured-output contract the real provider enforces. An open step
+            # keeps this at its root: the flow reads each output by its name.
             "required": list(properties),
             "additionalProperties": False,
         }

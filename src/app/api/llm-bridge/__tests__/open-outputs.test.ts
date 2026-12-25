@@ -151,6 +151,25 @@ describe("a step with an output whose fields it does not name", () => {
     asked(); // the model is not asked a second time
   });
 
+  // What the agents' own skills and prompts teach the model to answer; the loader's suite holds the list against them.
+  it.each(OPEN_STEPS.flatMap(({ step: of, schema, answers }) => answers.map((each) => ({ of, schema, handedOn: each.answer, ...each }))))(
+    "lets an answer of the agent's own instructions pass: $of, $what",
+    async ({ schema, answer, handedOn }) => {
+      expect(await step({ open_output_schema: schema }, answer)).toEqual({ status: 200, body: handedOn });
+      expect(asked().system).toContain(JSON.stringify(schema));
+    },
+  );
+
+  it.each(FIVE)("stops the step on an answer that is empty, no text, prose or cut off: $of", async ({ schema, filled }) => {
+    const whole = JSON.stringify(filled);
+    const text = vi.mocked(runResolvedSkillAwareDeterministicLlmTask);
+    for (const answer of ["", undefined, "I could not do it.", "{}", whole.slice(0, -1), whole.slice(0, whole.length / 2)]) {
+      text.mockResolvedValueOnce({ text: answer, status: "completed" } as never);
+      const res = await step({ open_output_schema: schema }, "");
+      expect(res, String(answer)).toMatchObject({ status: 422, body: { code: "STEP_OUTPUT_MISMATCH" } });
+    }
+  });
+
   it.each([
     ["in a code fence", "```json\n" + JSON.stringify(SCRAPED, null, 2) + "\n```"],
     ["after a sentence", `Here is the result: ${JSON.stringify(SCRAPED)}`],

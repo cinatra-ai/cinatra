@@ -54,6 +54,7 @@ export function systemWithOpenOutputs(system: string | undefined, schema: OpenOu
     "Your final answer is one JSON object and nothing else: no other text and no code fence.",
     `It follows this JSON Schema and holds every property the schema requires: ${JSON.stringify(schema)}`,
     "Where the schema names no fields for an object, the task decides the fields: fill in every field the task asks for.",
+    "Leave out a field that is not required when there is nothing to say in it. Write null only where the type allows it.",
     "Never put an object without fields in a list. When there is nothing to list, answer an empty list.",
   ].join("\n");
   return system ? `${system}\n\n${outputs}` : outputs;
