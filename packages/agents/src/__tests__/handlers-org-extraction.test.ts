@@ -37,6 +37,7 @@ const storeMock = vi.hoisted(() => ({
     .mockResolvedValue({ items: [], total: 0 }),
   readAgentTemplateById: vi.fn(),
   readAgentRunById: vi.fn(),
+  runListWhere: vi.fn(),
   readAgentRuns: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   readAgentRunsByTemplate: vi
     .fn()
@@ -67,6 +68,16 @@ const storeMock = vi.hoisted(() => ({
   writeHitlPrompt: vi.fn(async () => undefined),
 }));
 vi.mock("../store", () => storeMock);
+
+// The database handle under the run list: every query of it answers these rows.
+const runRows = vi.hoisted(() => ({ current: [] as Record<string, unknown>[] }));
+vi.mock("../db", () => {
+  const query: unknown = new Proxy({}, {
+    get: (_target, step) =>
+      step === "then" ? (done: (rows: unknown) => unknown) => Promise.resolve(runRows.current).then(done) : () => query,
+  });
+  return { db: { select: () => query } };
+});
 
 // auth-policy: enforceRunAccess noop so handlers don't gate on it.
 vi.mock("../auth-policy", () => ({
@@ -270,7 +281,7 @@ describe("handleAgentBuilderRunList org extraction", () => {
     expect(result.error?.toLowerCase()).toMatch(/access denied|organization/);
   });
 
-  it("forwards organizationId to readAgentRuns when session has activeOrganizationId (no templateId branch)", async () => {
+  it("asks for the runs of the active organization when session has activeOrganizationId (no templateId branch)", async () => {
     authSessionMock.getAuthSession.mockResolvedValue(sessionWithOrg("org-A"));
     authSessionMock.isPlatformAdmin.mockReturnValue(false);
 
@@ -285,8 +296,8 @@ describe("handleAgentBuilderRunList org extraction", () => {
       mode: "deterministic",
     });
 
-    expect(storeMock.readAgentRuns).toHaveBeenCalled();
-    const callArg = storeMock.readAgentRuns.mock.calls[0]?.[0] as
+    expect(storeMock.runListWhere).toHaveBeenCalled();
+    const callArg = storeMock.runListWhere.mock.calls[0]?.[0] as
       | { organizationId?: string }
       | undefined;
     expect(callArg?.organizationId).toBe("org-A");

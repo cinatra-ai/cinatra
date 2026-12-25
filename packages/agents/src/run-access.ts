@@ -1,7 +1,7 @@
 import "server-only";
 
 import { resolveEffectivePolicy } from "./auth-policy";
-import { readAgentTemplateById, readRunCoOwners, type AgentRunRecord } from "./store";
+import { readAgentTemplateById, readRunCoOwners, type AgentRunRecord, type AgentTemplateRecord } from "./store";
 
 /**
  * A run with the access that counts for it, as `enforceRunAccess` takes it (cinatra#6964): the
@@ -14,10 +14,12 @@ import { readAgentTemplateById, readRunCoOwners, type AgentRunRecord } from "./s
 export async function withRunAccess<T extends Pick<AgentRunRecord, "id" | "templateId" | "authPolicy">>(
   run: T,
   /** The run's agent, when the caller has read it already. */
-  agent?: Awaited<ReturnType<typeof readAgentTemplateById>>,
+  agent?: Pick<AgentTemplateRecord, "agentAuthPolicy"> | null,
+  /** The run's co-owners, when the caller has read them already. */
+  knownCoOwners?: readonly { userId: string }[],
 ) {
   const template = agent === undefined ? await readAgentTemplateById(run.templateId) : agent;
-  const coOwners = await readRunCoOwners(run.id);
+  const coOwners = knownCoOwners ?? (await readRunCoOwners(run.id));
   return {
     ...run,
     effectivePolicy: resolveEffectivePolicy(run, template),

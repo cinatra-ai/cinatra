@@ -30,7 +30,8 @@ import {
   readProjectGrantsForUser,
   type ProjectGrant,
 } from "@/lib/better-auth-db";
-import { getAuthSession, isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
+import { isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
+import { readOwnSession } from "./frame-role-hints";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 // OBO scope-ceiling helpers (pure zero-dep subpath — never the heavy facade).
 //  - `resourceWithinCeiling` + `CeilingResource`: facet form used by the skills
@@ -577,18 +578,10 @@ export async function actorContextFromMcpRequest(
   // not silently denied on the MCP path. Without this, the kernel's
   // `platform_admin` check inside requireResourceAccess always evaluates
   // false because actor.platformRole was never set.
-  // Use the same comma-split pattern as resolveIsPlatformAdminFromSession()
-  // in packages/agent-builder/src/mcp/handlers.ts.
-  let platformRole: "platform_admin" | "member" | undefined;
-  try {
-    const session = await getAuthSession();
-    if (session) {
-      platformRole = isPlatformAdmin(session) ? "platform_admin" : "member";
-    }
-  } catch {
-    // Session lookup failure: leave platformRole undefined.
-    // The kernel will still deny system-level resources without admin role.
-  }
+  // Only the actor's OWN session counts: beside another person's cookie the
+  // role stays undefined, and the kernel denies without it (cinatra#6964).
+  const session = await readOwnSession(actor);
+  const platformRole = session ? (isPlatformAdmin(session) ? "platform_admin" : "member") : undefined;
 
   // Use the orgRole carried natively on the MCP request context (resolved
   // once at transport context-build time) instead of re-resolving the

@@ -28,9 +28,11 @@
 //
 // So the envelope wins ONLY when it carries a RESOLVED standing: both membership
 // axes present, which is what a caller that did the live resolution itself
-// supplies. Everything else falls back to the session lookup, unchanged.
+// supplies. Everything else is resolved from the store for the actor's own user
+// id; the cookie session is read only when it is the actor's own (cinatra#6964).
 // ---------------------------------------------------------------------------
 
+import { getAuthSession, resolveActorGrantsForUserInOrg } from "@/lib/auth-session";
 import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 
@@ -43,6 +45,24 @@ export type FrameRoleHintsEnvelope = {
   projectGrants?: unknown[];
 };
 
+/** The envelope as a request carries it: whoever is acting, by user id. */
+export type RoleHintsActor = (FrameRoleHintsEnvelope & { userId?: string }) | null | undefined;
+
+/**
+ * The signed-in session, only when it is the ACTOR'S OWN; else null. A delegated caller can come
+ * beside another person's cookie, and that person's organization, role, teams and projects are not
+ * the caller's (cinatra#6964). An actor without a user id has no session. A failed read is null.
+ */
+export async function readOwnSession(actor: { userId?: string } | null | undefined) {
+  if (!actor?.userId) return null;
+  try {
+    const session = await getAuthSession();
+    return session?.user?.id === actor.userId ? session : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The frame's standing, or null when the frame carries no RESOLVED standing. */
 export function roleHintsFromActorEnvelope(
   actor?: FrameRoleHintsEnvelope | null | undefined,
@@ -52,7 +72,7 @@ export function roleHintsFromActorEnvelope(
   if (!orgId) return null;
   // A RESOLVED standing, not merely an org. See the header: an envelope missing
   // either membership axis is one whose axes were never resolved, and answering
-  // with empty arrays would be NARROWER than the session lookup it displaced.
+  // with empty arrays would be NARROWER than the person's own memberships.
   if (!Array.isArray(actor?.teamIds) || !Array.isArray(actor?.projectGrants)) {
     return null;
   }
@@ -66,8 +86,8 @@ export function roleHintsFromActorEnvelope(
 }
 
 /**
- * The caller's standing for the start check, read from the store for the
- * ACTOR'S OWN user id in the run's organization. Never the cookie session: on a
+ * The caller's standing where the envelope carries none, read from the store for the
+ * ACTOR'S OWN user id in one organization. Never the cookie session: on a
  * same-origin frame that may belong to another signed-in person, and a model
  * envelope carries no memberships. An actor without a user id, or a failed
  * read, has no team or project memberships (fail closed).
@@ -84,7 +104,6 @@ export async function resolveStartProbeRoleHints(
   };
   if (!actor.userId) return standing;
   try {
-    const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
     const grants = await resolveActorGrantsForUserInOrg(actor.userId, organizationId);
     return {
       ...standing,

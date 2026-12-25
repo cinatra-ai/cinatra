@@ -2,7 +2,8 @@
  * cinatra#6964: a person sets the access of a run on its Permissions screen. A list of runs then
  * gives the run only to the people that access names, whichever way the list is asked for, and
  * moving the run and the agent-to-agent route's stream of its events follow the same access. An
- * answer never carries the inputs of a hidden run.
+ * answer never carries the inputs of a hidden run, and a page of a list is a page of the runs the
+ * caller may read. The rights are the caller's own, whoever is signed in on the browser beside it.
  *
  * Real: the screen's save action, the agent store, the run tools and the access decision. Doubles:
  * the database handle under the agent store, the canonical policy table, the memberships and the
@@ -24,12 +25,19 @@ const PEOPLE: Record<string, Person> = {
   "organization admin": { org: ORG, orgRole: "org_admin", teams: [], projects: [] },
   "co-owner": { org: ORG, orgRole: "member", teams: [], projects: [] },
   "organization member": { org: ORG, orgRole: "member", teams: [], projects: [] },
+  "platform admin": { org: ORG, orgRole: "member", teams: [], projects: [] },
   outsider: { org: OTHER_ORG, orgRole: "member", teams: [], projects: [] },
 };
 
+/** What the membership tables say about a person. */
+const grantsOf = (id: string) => ({
+  teamIds: PEOPLE[id]!.teams,
+  projectGrants: PEOPLE[id]!.projects.map((p) => ({ projectId: p, effectiveRole: "read", accessSource: "user" })),
+});
+
 type Row = Record<string, unknown>;
 const { tables, signedIn, eventsOf } = vi.hoisted(() => ({
-  eventsOf: vi.fn<(runId: string) => AsyncGenerator<never>>(async function* () {}),
+  eventsOf: vi.fn<(runId: string) => AsyncGenerator<object>>(async function* () {}),
   tables: { agent_runs: [], agent_templates: [], run_co_owners: [] } as Record<string, Record<string, unknown>[]>,
   signedIn: { id: "" },
 }));
@@ -43,8 +51,8 @@ vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
 vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   betterAuthDb: { execute: async () => ({ rows: [{ organizationId: ORG }] }) },
-  readTeamsForUser: async (id: string) => PEOPLE[id]!.teams.map((t) => ({ id: t })),
-  readProjectGrantsForUser: async (id: string) => PEOPLE[id]!.projects.map((p) => ({ projectId: p, effectiveRole: "read", accessSource: "user" })),
+  readTeamsForUser: async (id: string) => grantsOf(id).teamIds.map((t) => ({ id: t })),
+  readProjectGrantsForUser: async (id: string) => grantsOf(id).projectGrants,
 }));
 vi.mock("@/lib/auth-session", async (importOriginal) => {
   const session = async () => ({ user: { id: signedIn.id, role: "user" }, session: { activeOrganizationId: PEOPLE[signedIn.id]!.org } });
@@ -53,9 +61,11 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
     getAuthSession: session,
     requireAuthSession: session,
     getActorContext: async () => ({ principalType: "HumanUser", principalId: signedIn.id, platformRole: "member", organizationId: PEOPLE[signedIn.id]!.org }),
-    isPlatformAdmin: () => false,
+    isPlatformAdmin: (of: { user: { id: string } }) => of.user.id === "platform admin",
     resolveOrgRoleForSession: async () => PEOPLE[signedIn.id]!.orgRole,
-    resolveOrgRoleForUser: async (_org: string, id: string) => PEOPLE[id]!.orgRole,
+    resolveOrgRoleForUser: async (org: string, id: string) => (org === PEOPLE[id]!.org ? PEOPLE[id]!.orgRole : undefined),
+    resolveActorGrantsForUserInOrg: async (id: string, org: string) =>
+      org === PEOPLE[id]!.org ? { ...grantsOf(id), orgRole: PEOPLE[id]!.orgRole } : { teamIds: [], projectGrants: [] },
   };
 });
 vi.mock("@/lib/authz", async (importOriginal) => ({
@@ -79,17 +89,32 @@ vi.mock("../../../packages/agents/src/db", async () => {
   const { PgDialect } = await import("drizzle-orm/pg-core");
   const matching = (table: unknown, where: unknown) => {
     if (where === undefined) return tables[getTableName(table as never)] ?? [];
-    const { params } = new PgDialect().sqlToQuery(where as never);
-    return (tables[getTableName(table as never)] ?? []).filter((r) => params.every((p) => Object.values(r).includes(p)));
+    const { sql, params } = new PgDialect().sqlToQuery(where as never);
+    const asked = [...sql.matchAll(/"(\w+)" (?:=|in) \(?((?:\$\d+(?:, )?)+)/g)].map(([, column, places]) => ({
+      field: column!.replace(/_(\w)/g, (_, letter: string) => letter.toUpperCase()),
+      values: [...places!.matchAll(/\$(\d+)/g)].map(([, place]) => params[Number(place) - 1]),
+    }));
+    return (tables[getTableName(table as never)] ?? []).filter((r) => asked.every(({ field, values }) => values.includes(r[field])));
   };
+  const newestFirst = (a: Row, b: Row) => Number(b.createdAt) - Number(a.createdAt) || (String(b.id) > String(a.id) ? 1 : -1);
   const answer = (read: () => Row[]) => {
-    const step: Record<string, unknown> = { then: (ok: (v: Row[]) => unknown, no: (e: unknown) => unknown) => Promise.resolve().then(read).then(ok, no) };
-    for (const more of ["limit", "offset", "orderBy", "returning"]) step[more] = () => step;
+    let page = read;
+    const step: Record<string, unknown> = { then: (ok: (v: Row[]) => unknown, no: (e: unknown) => unknown) => Promise.resolve().then(() => page()).then(ok, no) };
+    const cut = (change: (rows: Row[]) => Row[]) => { const before = page; page = () => change(before()); return step; };
+    step.returning = () => step;
+    step.orderBy = () => cut((rows) => [...rows].sort(newestFirst));
+    let limit = Infinity;
+    step.limit = (n: number) => { limit = n; return step; };
+    step.offset = (n: number) => cut((rows) => rows.slice(n, n + limit));
     return step;
   };
+  const withAgent = (r: Row) => ({ ...r, agentAuthPolicy: tables.agent_templates!.find((agent) => agent.id === r.templateId)?.agentAuthPolicy ?? null });
   return {
     db: {
-      select: () => ({ from: (t: unknown) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => ({ ...r }))) }) }),
+      select: () => ({ from: (t: unknown) => ({
+        where: (w: unknown) => answer(() => matching(t, w).map((r) => ({ ...r }))),
+        leftJoin: () => ({ where: (w: unknown) => answer(() => matching(t, w).map(withAgent)) }),
+      }) }),
       update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => Object.assign(r, patch))) }) }),
     },
   };
@@ -110,11 +135,15 @@ async function save(selection: string[]): Promise<void> {
   expect(await saveExtensionAccessPolicy("agent_run", "run-1", policy(selection) as never)).toEqual({ ok: true });
 }
 
-/** One call of a tool by a person. */
-async function tool(person: string, name: string, input: object): Promise<unknown> {
-  signedIn.id = person;
+/** One call of a tool by a person, who is also the one signed in on the browser, or for whom an assistant calls. */
+async function tool(person: string, name: string, input: object, besideSessionOf?: string): Promise<unknown> {
+  signedIn.id = besideSessionOf ?? person;
+  // What the tool server hands on for an assistant's call: the person, without teams or projects.
+  const actor = besideSessionOf
+    ? { actorType: "model", source: "agent", userId: person, orgId: PEOPLE[person]!.org }
+    : { actorType: "human", source: "ui", userId: person };
   const handlers = { ...createAgentsPrimitiveHandlers(), ...createAgentBuilderPrimitiveHandlers() } as unknown as Record<string, (request: unknown) => Promise<unknown>>;
-  return handlers[name]!({ primitiveName: name, mode: "deterministic", input, actor: { actorType: "human", source: "ui", userId: person} });
+  return handlers[name]!({ primitiveName: name, mode: "deterministic", input, actor });
 }
 
 /** Every way to ask for a list of runs. */
@@ -126,17 +155,17 @@ const LISTS: Record<string, [string, object]> = {
 };
 
 /** What a person gets from each list: whether the run is in it, its total, and whether its input is in the answer. */
-async function lists(person: string): Promise<Record<string, { listed: boolean; total: number; input: boolean }>> {
+async function lists(person: string, besideSessionOf?: string): Promise<Record<string, { listed: boolean; total: number; input: boolean }>> {
   const out: Record<string, { listed: boolean; total: number; input: boolean }> = {};
   for (const [way, [name, input]] of Object.entries(LISTS)) {
-    const answer = (await tool(person, name, input)) as { id: string }[] | { items: { id: string }[]; total: number };
+    const answer = (await tool(person, name, input, besideSessionOf)) as { id: string }[] | { items: { id: string }[]; total: number };
     const items: { id: string }[] = Array.isArray(answer) ? answer : answer.items;
     out[way] = { listed: items.some((run) => run.id === "run-1"), total: Array.isArray(answer) ? items.length : answer.total, input: JSON.stringify(answer).includes(SECRET) };
   }
   return out;
 }
-/** The runs whose events the agent-to-agent route gives a person who asks for the run's task. */
-async function streamedRuns(person: string): Promise<string[]> {
+/** What the agent-to-agent route streams to a person who asks for the run's task. */
+async function stream(person: string): Promise<string> {
   signedIn.id = person;
   eventsOf.mockClear();
   const answer = await a2aRoute(new Request("http://localhost/api/a2a", {
@@ -144,9 +173,21 @@ async function streamedRuns(person: string): Promise<string[]> {
     body: JSON.stringify({ jsonrpc: "2.0", method: "tasks/resubscribe", id: 1, params: { id: "task-1" } }),
   }));
   expect(answer.status).toBe(200);
-  await answer.text();
+  return answer.text();
+}
+/** The runs whose events that stream was opened for. */
+async function streamedRuns(person: string): Promise<string[]> {
+  await stream(person);
   return eventsOf.mock.calls.map(([runId]) => runId);
 }
+/** More runs of the owner, the newest first: each open to the organization or its owner's own. */
+function moreRuns(...access: ("open" | "own")[]): void {
+  tables.agent_runs = access.map((kind, i) => ({
+    ...tables.agent_runs![0], id: `run-${i + 1}`, createdAt: new Date(1000 - i), a2aTaskId: null,
+    authPolicy: JSON.stringify(policy([kind === "open" ? "workspace" : "owner"])),
+  }));
+}
+type Page = { items: { id: string }[]; total: number; nextCursor?: string };
 const everyList = (listed: boolean) => Object.fromEntries(Object.keys(LISTS).map((way) => [
   way, { listed, total: listed ? 1 : 0, input: listed && way !== "of the agents page" },
 ]));
@@ -208,5 +249,57 @@ describe("a list of runs follows the access a person set on each run (cinatra#69
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("an event of the run arrives in the stream of a person who may read the run, and in nobody else's", async () => {
+    vi.stubEnv("CINATRA_A2A_HTTP_ENABLED", "true");
+    vi.stubEnv("CINATRA_AGUI_EXTERNAL_ENABLED", "true");
+    eventsOf.mockImplementation(async function* () {
+      yield { type: "TEXT_MESSAGE_CONTENT", messageId: "message-1", delta: SECRET };
+    });
+    try {
+      await save(["owner"]);
+      for (const person of ["owner", "co-owner"]) expect(await stream(person)).toContain(SECRET);
+      expect(await stream("organization member")).not.toContain(SECRET);
+    } finally {
+      eventsOf.mockImplementation(async function* () {});
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("a call for a person has that person's teams and projects, not those of who is signed in beside it", async () => {
+    for (const [selection, person] of [[`team:${TEAM}`, "teammate"], [`project:${PROJECT}`, "project member"]] as const) {
+      await save([selection]);
+      expect({ person, ...(await lists("organization member", person)) }).toEqual({ person, ...everyList(false) });
+      expect({ person, ...(await lists(person, "organization member")) }).toEqual({ person, ...everyList(true) });
+      // The same for one run asked for by its id.
+      expect(await tool("organization member", "agent_run_get", { runId: "run-1" }, person)).toEqual({ error: expect.any(String) });
+      expect(await tool(person, "agent_run_get", { runId: "run-1" }, "organization member")).toMatchObject({ id: "run-1" });
+    }
+    await save(["owner"]);
+    expect(await lists("platform admin")).toEqual(everyList(true));
+    expect(await lists("organization member", "platform admin")).toEqual(everyList(false));
+  });
+
+  it("a hidden newest run does not end a list of one run a page, and the total does not count it", async () => {
+    moreRuns("own", "open");
+    for (const input of [{}, { templateId: "tpl-1" }, { templateIds: ["tpl-1"] }]) {
+      const page = (await tool("organization member", "agent_run_list", { ...input, limit: 1 })) as Page;
+      expect(page).toMatchObject({ items: [{ id: "run-2" }], total: 1 });
+      expect(page.nextCursor).toBeUndefined();
+    }
+  });
+
+  it("the pages of a list, followed to the end, give each run the person may read exactly once", async () => {
+    moreRuns("own", "open", "own", "own", "open", "open", "own", "open", "own");
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = (await tool("organization member", "agent_run_list", { limit: 1, ...(cursor ? { cursor } : {}) })) as Page;
+      expect(page).toMatchObject({ items: [expect.anything()], total: 4 });
+      seen.push(...page.items.map((run) => run.id));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor && seen.length < 20);
+    expect(seen).toEqual(["run-2", "run-5", "run-6", "run-8"]);
   });
 });

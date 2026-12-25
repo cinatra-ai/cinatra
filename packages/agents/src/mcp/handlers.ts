@@ -20,7 +20,6 @@ import {
   readAgentTemplates,
   readAgentTemplateById,
   readAgentRunById,
-  readAgentRuns,
   readAgentRunsByTemplate,
   readAgentRunMessages,
   appendAgentRunMessage,
@@ -41,7 +40,6 @@ import {
   readAllHitlPromptsForRun,
   updateHitlPromptsExcludedForRunAgent,
   type HitlPromptRecord,
-  readAgentRunsByTemplateRaw,
   readAgentRunByIdempotencyKey,
   type AgentRunRecord,
 } from "../store";
@@ -130,8 +128,9 @@ import {
 // are not synced. No-ops when the pin is inactive.
 import { preflightAgentCreation, type AgentCreationPreflightResult } from "../preflight-agent-creation";
 import { refuseIfCreationPreflightFails } from "../run-start-creation-preflight";
-import { resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
+import { readOwnSession, resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type RoleHintsActor } from "../frame-role-hints";
 import { withRunAccess } from "../run-access";
+import { readReadableRuns } from "../readable-run-ids";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
 // packageName alias resolver for agent_run.
 import { aliasPackageNameToCanonicalScope } from "../package-name-alias";
@@ -253,14 +252,14 @@ import type { ResourceRef } from "@/lib/authz";
 // not from any resolver module. 404-hides when
 // the actor has no read+ grant on the supplied projectId; the SQL
 // `AND project_id = $projectId` clause is enforced inside
-// `readAgentRunsByTemplateRaw` / `readAgentRuns` in the store.
+// `runListWhere` in the store.
 import { assertProjectReadAccess } from "@/lib/sealed-room";
 // project-move helpers for the
 // `agent_run_update.projectId` branch and the dedicated
 // `agent_run_move_with_outputs` cascade.
 import { assertProjectWritable } from "@/lib/project-writable";
 import { runResourceProjectMove, runAgentRunMoveWithOutputs } from "@/lib/resource-project-move";
-import { getAuthSession, isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
+import { isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
 // cinatra#1939 wave 2: run_stop threads the FORWARDED FRAME authority (§2e —
 // chat/session SESSION auth, or agent_run OBO RUN auth self-bound to its own
 // run); resume grounds on the RESUMING PRINCIPAL (§2d D-OBO-RESUME), minting a
@@ -271,10 +270,6 @@ import { getAuthSession, isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/au
 // closed (Run access denied) instead of minting a non-member run-management authority.
 import { sessionAuthorityFromResolvedRole } from "@/lib/org-write/authority";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
-import {
-  readTeamsForUser,
-  readProjectGrantsForUser,
-} from "@/lib/better-auth-db";
 // The local PrimitiveRequest type below uses
 // `actor.actorType: string` (a loose shape shared across every handler in
 // this file). The auth-policy and store functions require the narrow
@@ -356,48 +351,23 @@ export function emitReadDenialAudit(actor: PrimitiveActorContext, resourceId: st
 // user row?" probe is no longer needed.
 
 // ---------------------------------------------------------------------------
-export async function resolveRoleHintsFromSession(
-  /** The primitive actor envelope, when the caller has one. PREFERRED over the
-   *  cookie session — a correctness fix; see `../frame-role-hints`. */
-  actor?: FrameRoleHintsEnvelope | null | undefined,
-): Promise<ActorRoleHints | undefined> {
+/**
+ * The standing of the ACTOR of a request (cinatra#6964): what the envelope carries resolved, else
+ * the actor's own teams, projects and role from the store. The signed-in session counts only when
+ * it is the actor's own: a delegated caller can come beside another person's cookie. The parameter
+ * is required, so that no road can leave its actor out.
+ */
+export async function resolveRoleHintsFromSession(actor: RoleHintsActor): Promise<ActorRoleHints | undefined> {
   const fromFrame = roleHintsFromActorEnvelope(actor);
-  if (fromFrame) return fromFrame; // the frame placed the caller; no cookie read
-  try {
-    const session = await getAuthSession();
-    if (!session) return undefined;
-    const userId = session.user?.id ?? null;
-    const orgId = session.session?.activeOrganizationId ?? null;
-    // Resolve team + project membership for the
-    // session user so the kernel ActorContext's `teamIds` / `projectIds`
-    // are populated. Without this, policyAllows' `team:<id>` /
-    // `project:<id>` branches always evaluate false and silently deny
-    // every legitimate team/project member. Lookups are skipped when the
-    // session lacks a userId or orgId (returning [] preserves the
-    // legacy deny-by-omission behavior). Drizzle errors fall back
-    // to undefined via the outer catch.
-    // route project resolution through the canonical
-    // resolver (owned ∪ accessed, role-by-authority, active-org-anchored).
-    // teamRoles is unavailable (no role column on public."teamMember") so
-    // team-owned implicit grants degrade to {read, team} — safe.
-    const teamIds = userId && orgId
-      ? (await readTeamsForUser(userId, orgId)).map((t) => t.id)
-      : [];
-    const projectGrants = userId && orgId
-      ? await readProjectGrantsForUser(userId, orgId, { teamIds })
-      : [];
-    return {
-      platformRole: isPlatformAdmin(session) ? "platform_admin" : "member",
-      actorOrganizationId: orgId,
-      teamIds,
-      projectGrants,
-    };
-  } catch {
-    // Better Auth lookup failure: fail open at the role-hints layer (the
-    // kernel will still deny without admin role) rather than poisoning every
-    // MCP call with an unrecoverable error. Caller continues without hints.
-    return undefined;
+  if (fromFrame) return fromFrame;
+  if (!actor) return undefined;
+  const organizationId = await resolveOrgIdFromSession(actor);
+  const platformRole = (await resolveIsPlatformAdminFromSession(actor)) ? "platform_admin" : "member";
+  if (!organizationId) {
+    const known = platformRole === "platform_admin" || (await readOwnSession(actor));
+    return known ? { platformRole, actorOrganizationId: null, teamIds: [], projectGrants: [] } : undefined;
   }
+  return resolveStartProbeRoleHints({ ...(actor as PrimitiveActorContext), platformRole }, organizationId);
 }
 
 // ---------------------------------------------------------------------------
@@ -429,14 +399,14 @@ async function resolveOrgIdFromSession(
    * `agent_run` doesn't hard-fail with "Active organization required."
    * The envelope is server-only and unforgeable.
    */
-  actor?: { orgId?: string | null } | null | undefined,
+  actor: { orgId?: string | null; userId?: string } | null | undefined,
 ): Promise<string | undefined> {
   try {
     const actorOrgId = actor?.orgId;
     if (typeof actorOrgId === "string" && actorOrgId.length > 0) {
       return actorOrgId;
     }
-    const session = await getAuthSession();
+    const session = await readOwnSession(actor);
     if (session) return session.session?.activeOrganizationId ?? undefined;
     // Dev-bypass: no browser session (e.g. Claude Code MCP calls from localhost).
     // Mirror the MCP transport layer fallback (packages/mcp-server/src/index.tsx ~L963)
@@ -470,17 +440,13 @@ async function resolveIsPlatformAdminFromSession(
    * it here so handlers don't need to re-read cookies (which the
    * streaming-response context can detach mid-flight).
    */
-  actor?: { platformRole?: string } | null | undefined,
+  actor: { platformRole?: string; userId?: string } | null | undefined,
 ): Promise<boolean> {
   if (actor && actor.platformRole === "platform_admin") {
     return true;
   }
-  try {
-    const session = await getAuthSession();
-    return session ? isPlatformAdmin(session) : false;
-  } catch {
-    return false;
-  }
+  const session = await readOwnSession(actor);
+  return session ? isPlatformAdmin(session) : false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1299,7 +1265,7 @@ async function handleAgentBuilderRunGet(
     // and forward into readAgentRunById so admin users are recognized at the
     // kernel boundary.
     const actor = request.actor as PrimitiveActorContext;
-    const roles = await resolveRoleHintsFromSession();
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
     const run = await readAgentRunById(runId, actor, roles);
     if (!run) return { error: `Run not found: ${runId}` };
     return run;
@@ -1374,7 +1340,7 @@ async function handleAgentBuilderRunUpdate(
 
   try {
     const actor = request.actor as PrimitiveActorContext;
-    const roles = await resolveRoleHintsFromSession();
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
 
     // Load the run with enforceRunAccess("execute") — owner / co-owner /
     // admin all permitted (the established RunAccessOperation tier).
@@ -1473,7 +1439,7 @@ async function handleAgentBuilderRunMoveWithOutputs(
 
   try {
     const actor = request.actor as PrimitiveActorContext;
-    const roles = await resolveRoleHintsFromSession();
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
 
     const run = await readAgentRunById(runId, actor, roles);
     if (!run) return { error: `Run not found: ${runId}` };
@@ -1807,95 +1773,23 @@ async function handleAgentBuilderRunList(
       assertProjectReadAccess(actorForGate, projectId);
     }
 
-    // when templateId is provided, use the raw store
-    // variant (no enforcement) and apply per-row enforceRunAccess explicitly
-    // so we can implement empty-list semantics: denied rows are dropped
-    // (not propagated as errors) and each denial emits a logAuditEvent.
-    // When templateId is omitted (cross-template list), keep the legacy path.
-    // forward resolved role hints so admin users see
-    // non-owned runs in their list results.
-    let result: { items: Array<{ id: string; templateId: string; status: string; inputParams: Record<string, unknown>; startedAt: Date | null; completedAt: Date | null }>; total: number };
-    if (templateId && !templateIds) {
-      const actor = request.actor as PrimitiveActorContext;
-      const roles = await resolveRoleHintsFromSession();
-      const rawPage = await readAgentRunsByTemplateRaw(templateId, {
-        status,
-        limit,
-        offset,
-        organizationId: isAdmin && !organizationId ? undefined : organizationId,
-        skipOrgFilter: isAdmin && !organizationId,
-        // pass projectId through. Store appends
-        // `AND project_id = $projectId` when the per-table feature flag
-        // is ON (default).
-        projectId,
-      });
-      const allowedItems: typeof rawPage.items = [];
-      for (const row of rawPage.items) {
-        try {
-          await enforceRunAccess(await withRunAccess(row), actor, "read", roles);
-          allowedItems.push(row);
-        } catch (rowErr) {
-          if (rowErr instanceof AuthzError) {
-            // Empty-list semantics: drop the row + emit per-row denial audit.
-            emitReadDenialAudit(actor, row.id);
-            continue;
-          }
-          throw rowErr;
-        }
-      }
-      // use the unfiltered DB total so callers can
-      // paginate correctly. Using allowedItems.length would cause page 2 to
-      // report total=N<limit and look like the final page even when the DB has
-      // more rows. Capture rawPage.total before filtering.
-      // total reflects post-filter row count (matches the
-      // empty-list contract asserted by mcp-run-read-policy Test 4). When all
-      // rows are denied this returns { items: [], total: 0 } plus per-row
-      // denial audits. Trade-off vs pagination math is now based on
-      // the visible (filtered) page; callers must request more pages until
-      // items.length < limit rather than relying on a fixed unfiltered total.
-      result = { items: allowedItems, total: allowedItems.length };
-    } else {
-      // The else-branch (cross-template / templateIds)
-      // called readAgentRuns without per-row enforceRunAccess, leaking
-      // run rows across policy boundaries to any org member. Apply the same
-      // per-row enforcement loop used by the templateId branch above.
-      const actor = request.actor as PrimitiveActorContext;
-      const roles = await resolveRoleHintsFromSession();
-      const rawPage = await readAgentRuns({
+    // A page over the runs the caller may read, so that a hidden run neither ends the list early
+    // nor shows in its total (cinatra#6964). The hidden runs passed over are audited as denials.
+    const actor = request.actor as PrimitiveActorContext;
+    const result = await readReadableRuns(
+      {
         templateId,
         templateIds,
         status,
-        limit,
-        offset,
-        organizationId: isAdmin && !organizationId ? undefined : organizationId,
+        projectId,
+        organizationId,
         /* @admin-cross-org */ // admin without an active org reads all orgs.
         skipOrgFilter: isAdmin && !organizationId,
-        // sealed-room filter applies on the cross-
-        // template / templateIds branch too.
-        projectId,
-      });
-      const allowedItems: typeof rawPage.items = [];
-      for (const row of rawPage.items) {
-        try {
-          await enforceRunAccess(await withRunAccess(row), actor, "read", roles);
-          allowedItems.push(row);
-        } catch (rowErr) {
-          if (rowErr instanceof AuthzError) {
-            emitReadDenialAudit(actor, row.id);
-            continue;
-          }
-          throw rowErr;
-        }
-      }
-      // Use unfiltered DB total so pagination math stays consistent.
-      // total reflects post-filter row count (matches the
-      // empty-list contract asserted by mcp-run-read-policy Test 4). When all
-      // rows are denied this returns { items: [], total: 0 } plus per-row
-      // denial audits. Trade-off vs pagination math is now based on
-      // the visible (filtered) page; callers must request more pages until
-      // items.length < limit rather than relying on a fixed unfiltered total.
-      result = { items: allowedItems, total: allowedItems.length };
-    }
+      },
+      { actor, op: "read", roles: await resolveRoleHintsFromSession(request.actor as RoleHintsActor) },
+      { limit, offset },
+    );
+    for (const runId of result.hidden) emitReadDenialAudit(actor, runId);
     return buildListPage(
       result.items.map((r) => ({
         id: r.id,
@@ -1956,7 +1850,7 @@ async function handleAgentBuilderRunMessagesList(
     // forward role hints so admin users can read
     // messages from non-owned runs.
     const actor = request.actor as PrimitiveActorContext;
-    const roles = await resolveRoleHintsFromSession();
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
     const run = await readAgentRunById(runId, actor, roles);
     if (!run) return { error: `Run not found: ${runId}` };
     const messages = await readAgentRunMessages(runId);
@@ -2015,7 +1909,7 @@ async function handleAgentBuilderRunResume(
     // forward into every actor-threaded auth-policy call so admin users can
     // resume non-owned runs (and so admin-only runDataVisibility policies do
     // not deny admins via the policy gate after).
-    const roles = await resolveRoleHintsFromSession();
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
     // readAgentRunById enforces the "read" gate inline.
     const run = await readAgentRunById(runId, actor, roles);
     if (!run) return { error: `Run not found: ${runId}` };
@@ -2278,7 +2172,7 @@ async function handleAgentBuilderRunStop(
     // resolve role hints from the Better Auth session
     // and forward into the readAgentRunById + enforceRunAccess calls below
     // so admin users can stop non-owned runs.
-    const roles = await resolveRoleHintsFromSession();
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
     const run = await readAgentRunById(runId, actor, roles);
     if (!run) return { error: `Run not found: ${runId}` };
     // Thread co-owners into the explicit gate so the
@@ -2360,7 +2254,7 @@ async function handleAgentBuilderRunsStop(
       return { error: "Active organization required." };
     }
     const actor = request.actor as PrimitiveActorContext;
-    const roles = await resolveRoleHintsFromSession();
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
     // cinatra#1940 P1 (Decision 4): thread the MCP frame authority into the
     // canonical transitionRunStatus primitive the bulk stop now loops through
     // (the run_stop §2e pattern). chat/session frames carry a SESSION authority
@@ -4287,7 +4181,7 @@ async function handleAgentBuilderGitPublish(
   // claimant. Hoisting it is inert: resolveOrgIdFromSession is total (it catches
   // and returns undefined), and the auth gate above already resolved this value.
   const publisherActor = request.actor as { userId?: string; orgId?: string | null } | undefined;
-  const publisherOrgId = publisherActor?.orgId ?? (await resolveOrgIdFromSession()) ?? undefined;
+  const publisherOrgId = await resolveOrgIdFromSession(publisherActor);
 
   // cinatra#2675 — the READ-ONLY claimability preflight. A name held by another
   // organization refuses HERE with NOTHING written to the registry; before this
@@ -5492,7 +5386,7 @@ async function handleAgentRunHitlPromptsList(
   const ctx = resolveRunScopedRunId();
   if ("error" in ctx) return { error: ctx.error };
   const actor = request.actor as PrimitiveActorContext;
-  const roles = await resolveRoleHintsFromSession();
+  const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
   try {
     // read-enforced load: readAgentRunById(actor, roles) applies
     // enforceRunAccess("read") internally and throws AuthzError on denial /
@@ -5560,7 +5454,7 @@ async function handleAgentRunHitlPromptsExclude(
   const excluded = excludedRaw === undefined ? true : excludedRaw;
 
   const actor = request.actor as PrimitiveActorContext;
-  const roles = await resolveRoleHintsFromSession();
+  const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
   try {
     const run = await readAgentRunById(ctx.runId, actor, roles);
     if (!run) return { error: `Run not found: ${ctx.runId}` };
@@ -5988,7 +5882,7 @@ async function handleAgentBuilderRegistryPublish(
         scope: registryPublishConfig.packageScope,
         visibility: "private",
         registryUrl: registryPublishConfig.registryUrl,
-      }, claimOfAuthorizedTemplate(template, (request.actor as { orgId?: string | null } | undefined)?.orgId ?? (await resolveOrgIdFromSession()) ?? null));
+      }, claimOfAuthorizedTemplate(template, (await resolveOrgIdFromSession(request.actor)) ?? null));
     } catch (originErr) {
       console.warn("[agent_registry_publish] Origin persistence failed:", originErr);
     }
@@ -6115,19 +6009,16 @@ export function createAgentsPrimitiveHandlers() {
   return {
     "agents_list": async (request: PrimitiveRequest<unknown>): Promise<AgentRunItem[]> => {
       const orgId = await resolveDefaultOrgId();
-      const all = await readAgentRuns({ limit: 200, organizationId: orgId ?? undefined });
-      // Only the runs the caller may see (cinatra#6964); a refused run is left out.
-      const actor = request.actor as PrimitiveActorContext;
-      const roles = await resolveRoleHintsFromSession(request.actor as Parameters<typeof resolveRoleHintsFromSession>[0]);
-      const page = { items: [] as typeof all.items };
-      for (const run of all.items) {
-        try {
-          await enforceRunAccess(await withRunAccess(run), actor, "list", roles);
-          page.items.push(run);
-        } catch (err) {
-          if (!(err instanceof AuthzError)) throw err;
-        }
-      }
+      // Only the runs the caller may see (cinatra#6964), the newest 200 of them.
+      const page = await readReadableRuns(
+        { organizationId: orgId ?? undefined },
+        {
+          actor: request.actor as PrimitiveActorContext,
+          op: "list",
+          roles: await resolveRoleHintsFromSession(request.actor as RoleHintsActor),
+        },
+        { limit: 200, offset: 0 },
+      );
 
       // Batch-load templates so we can resolve display names and package-based hrefs.
       const uniqueTemplateIds = [...new Set(page.items.map((r) => r.templateId))];

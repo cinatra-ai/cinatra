@@ -283,7 +283,7 @@ export async function handleEmailOutreachRecipientsUpdate(
   const surfacedCount = approvedCount + rawRemovedCount;
 
   const actor = request.actor as PrimitiveActorContext;
-  const roles = await resolveRoleHintsFromSession();
+  const roles = await resolveRoleHintsFromSession(request.actor as Parameters<typeof resolveRoleHintsFromSession>[0]);
   try {
     // read-enforced load (readAgentRunById applies enforceRunAccess("read")).
     const run = await readAgentRunById(runId, actor, roles);
