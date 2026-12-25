@@ -73,7 +73,7 @@ for (const [which, SRC] of Object.entries(FILES)) {
     it("shows the first letter of the name in the tile when there is no logo", () => {
       expect(SRC).toContain('data-slot="extension-card-letter"');
       expect(SRC).toMatch(/name\.trim\(\)\.charAt\(0\)\.toLocaleUpperCase\(\)/);
-      expect(SRC).toContain("[display:var(--extension-tile-letter,block)] font-sans [font-style:normal] font-semibold text-[20px] leading-none");
+      expect(SRC).toContain("[display:var(--extension-tile-letter,block)] font-sans [font-style:normal] font-semibold text-xl leading-none");
       expect(SRC).toContain("[display:var(--extension-tile-emblem,none)]");
     });
   });
