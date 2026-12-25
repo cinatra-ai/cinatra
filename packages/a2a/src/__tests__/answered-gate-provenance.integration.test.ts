@@ -28,6 +28,8 @@ import {
   rememberAnsweredGateSubmission,
   consumeAnsweredGateSubmission,
   answeredGatePayloadDigest,
+  rememberModelStepAnswer,
+  readModelStepAnswer,
 } from "../event-log";
 
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6579";
@@ -143,4 +145,31 @@ d("#1987 answered-gate provenance substrate (real Redis)", () => {
       });
     });
   }
+});
+
+// cinatra#6472: the record of what a run's model step answered, on the same store.
+d("model step answer record (real Redis)", () => {
+  const A = "a".repeat(64);
+  const B = "b".repeat(64);
+
+  it("reads back the digests of exactly that run and step, and a later answer replaces an earlier one", async () => {
+    if (!reachable) return;
+    const [run, other] = [`run_${randomUUID()}`, `run_${randomUUID()}`];
+    await rememberModelStepAnswer(run, "author", { draft: A });
+    expect([...(await readModelStepAnswer(run, "author"))!]).toEqual([["draft", A]]);
+    expect(await readModelStepAnswer(run, "other")).toBeNull();
+    expect(await readModelStepAnswer(other, "author")).toBeNull();
+    await rememberModelStepAnswer(run, "author", { draft: B });
+    expect((await readModelStepAnswer(run, "author"))!.get("draft")).toBe(B);
+    expect(await redis.ttl(`cinatra:wayflow:model-step-answer:${run}:author`)).toBeGreaterThan(0);
+  });
+
+  it("reads a malformed record as none", async () => {
+    if (!reachable) return;
+    const run = `run_${randomUUID()}`;
+    for (const raw of ["not json", "null", JSON.stringify({ draft: "text" }), JSON.stringify({ draft: 1 })]) {
+      await redis.set(`cinatra:wayflow:model-step-answer:${run}:author`, raw, "EX", 60);
+      expect(await readModelStepAnswer(run, "author"), raw).toBeNull();
+    }
+  });
 });

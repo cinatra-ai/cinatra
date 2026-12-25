@@ -155,6 +155,10 @@ export function oboCeilingNonOrgTiers(
 /** The reason `enforceMcpBoundary` answers a call of the outward-effect set with. */
 export const RECORDED_DECISION_REQUIRED_REASON = "outward_effect_requires_recorded_decision";
 
+/** The reason a run's call of a tool that no run frame is served is answered with (cinatra#6472), when the tool is
+ * outside the outward-effect set. */
+export const NOT_SERVED_ON_RUN_FRAME_REASON = "tool_not_served_on_run_frame";
+
 export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([
   // Messages: a mail through a connected mailbox, an invitation.
   "email_send",
@@ -166,8 +170,8 @@ export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "agent_source_publish",
   "artifact_source_publish",
   "skill_source_publish",
-  // Publishing: an agent package through a creation request.
-  "agent_creation_request_propose",
+  // Publishing: an agent package through a creation request. Filing the proposal itself is not here: it goes into the
+  // host's own review queue, where an administrator decides (cinatra#6472; see NEVER_ADMITTED_ON_RUN_FRAME).
   "agent_creation_request_decide",
   "agent_creation_request_retry_publish",
   // An answer to a person's pending gate in a run.
@@ -177,11 +181,12 @@ export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * cinatra#3745: a tool of the outward-effect set belongs here when it decides
- * for a person, grants access, or runs an organization-wide job; a person's
- * publish release never covers such a call, which takes arbitrary arguments and
- * no subject. These tools never take the guarded outward run action: on a run
- * frame they stay refused exactly as before it.
+ * cinatra#3745: a tool belongs here when it decides for a person, grants
+ * access, runs an organization-wide job, or files a request under the run
+ * owner's name; a person's publish release never covers such a call, which takes
+ * arbitrary arguments and no subject. These tools never take the guarded outward
+ * run action: on a run frame they stay refused exactly as before it, whether or
+ * not the outward-effect set names them (cinatra#6472).
  */
 const NEVER_ADMITTED_ON_RUN_FRAME: ReadonlySet<string> = new Set([
   // Decides for a person: answers a pending gate, decides an approval, or
@@ -189,6 +194,9 @@ const NEVER_ADMITTED_ON_RUN_FRAME: ReadonlySet<string> = new Set([
   "agent_run_resume",
   "approvals_decide",
   "agent_creation_request_decide",
+  // Files a proposal as the run's owner. A run files one only through its flow's own step on the deterministic
+  // passthrough, which proves the run, the step and the arguments; never through a tool call of a model or a module.
+  "agent_creation_request_propose",
   // Grants membership and a role to any address.
   "permissions_members_invite",
 ]);
@@ -413,16 +421,16 @@ function packageJobAgentRun(): PackageJobAgentRun | undefined {
  */
 async function decideJobCarriedDecision(req: McpBoundaryRequest, jobRun: PackageJobAgentRun): Promise<McpBoundaryDecision> {
   const auditReq: McpBoundaryRequest = { ...req, ctx: { ...req.ctx, runId: jobRun.runId } };
-  // A call that the job's run would not need a decision for keeps today's decision.
-  if (!needsRecordedDecision(req.primitiveName, auditReq.ctx, req.declaresOutward === true)) {
-    return decideMcpBoundary(req, false);
-  }
   const refuse = async (code: string): Promise<McpBoundaryDecision> => {
     const reason = `${RECORDED_DECISION_REQUIRED_REASON}:${code}`;
     await audit(auditReq, "agent_run", "denied", { mode: "enforced", boundary: "package_job", reason });
     return { allowed: false, reason, shouldBlock: true };
   };
   if (NEVER_ADMITTED_ON_RUN_FRAME.has(req.primitiveName)) return refuse("job_tool_never_admitted");
+  // A call that the job's run would not need a decision for keeps today's decision.
+  if (!needsRecordedDecision(req.primitiveName, auditReq.ctx, req.declaresOutward === true)) {
+    return decideMcpBoundary(req, false);
+  }
   if (!jobRun.publishDecisionId) return refuse("job_decision_missing");
   const code = await (async (): Promise<string | null> => {
     let host: typeof import("@/lib/extension-host-context");
@@ -558,6 +566,17 @@ async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boole
       reason: RECORDED_DECISION_REQUIRED_REASON,
     });
     return { allowed: false, reason: RECORDED_DECISION_REQUIRED_REASON, shouldBlock: true };
+  }
+
+  // cinatra#6472: a tool no run frame is served stays refused there when the outward-effect set does not name it, at
+  // the same place in the order, so it holds whatever the caller's role, a carve-out or the enforcement mode.
+  if (req.ctx?.runId !== undefined && req.ctx?.runId !== null && NEVER_ADMITTED_ON_RUN_FRAME.has(req.primitiveName)) {
+    await audit(req, classification.resourceType, "denied", {
+      mode: "enforced",
+      boundary: req.delegatedRestricted ? "delegated_chat_token" : "mcp_handler_dispatch",
+      reason: NOT_SERVED_ON_RUN_FRAME_REASON,
+    });
+    return { allowed: false, reason: NOT_SERVED_ON_RUN_FRAME_REASON, shouldBlock: true };
   }
 
   // ── W4 (#1053): cannot-express surfaces under agent-run OBO ───────────────

@@ -74,6 +74,7 @@ import {
 } from "./schema";
 import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isHostPassthroughUrl } from "./artifact-binding";
 import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep } from "./validate-oas-runtime-invariants";
@@ -225,21 +226,13 @@ function readDecisionNode(source: string, stepId: string): string {
   return ancestor.nodeId;
 }
 
-/**
- * The call's own decision, read and checked inside the caller's guarded transaction: the run still runs under the
- * proof's attempt, context and bound source; the proof's step declares the tool; the decision node is the step's
- * top-level publishing ancestor; the decision is the one the call names (`bound`), else the node's only one, in the run's
- * current attempt; it reads released, names the person who decided it and belongs to the run's organization. The rows
- * read are locked in the order run, binding, decision. Throws the refusals `consumeRunActionDecision` documents for these
- * checks, and refuses with `action_run_source_stale` once the run's attempt is past its deadline. With
- * `passthroughStep` (cinatra#3745) the step declares the tool by its own call instead of a tool list, and must be the
- * publishing node itself (`passthrough_step_not_publishing`). One function for the consumption and for the two reads
- * below (cinatra#4860, cinatra#3745), so they never differ.
- */
-async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
-  proof: VerifiedExecutedRunSource; toolName: string; bound: string | undefined; passthroughStep?: boolean }):
-  Promise<{ decision: PublishDecisionRow; decisionNodeId: string; runGeneration: number; source: string }> {
-  const { orgId, runId, proof: p, toolName, bound } = input;
+/** The run and its bound policy, both locked, proven to be the ones the proof was signed for: the run is running under
+ * the proof's attempt and context inside the attempt's deadline, and is bound to the proof's source. Refuses
+ * `action_run_source_stale` otherwise. One reading for a call under a decision and for a call that is made once per run
+ * (cinatra#6472). */
+async function lockCurrentRunSource(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
+  proof: VerifiedExecutedRunSource }) {
+  const { orgId, runId, proof: p } = input;
   // cinatra#6224: the run's authority was made while its attempt was live, and it does not expire with the attempt. So
   // the locked read takes the run only while the attempt's deadline is still ahead, by the database's own clock (the
   // clock that wrote the deadline): a call made after it finds no run and uses nothing up.
@@ -259,6 +252,25 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
   if (policy.contextId !== p.contextId || policy.sourceSha256 !== p.sourceSha256 ||
       policy.executedSourceSha256 !== p.executedSourceSha256 ||
       policy.declarationSourceSha256 !== p.declarationSourceSha256) refuse("action_run_source_stale");
+  return { run: run!, policy };
+}
+
+/**
+ * The call's own decision, read and checked inside the caller's guarded transaction: the run still runs under the
+ * proof's attempt, context and bound source; the proof's step declares the tool; the decision node is the step's
+ * top-level publishing ancestor; the decision is the one the call names (`bound`), else the node's only one, in the run's
+ * current attempt; it reads released, names the person who decided it and belongs to the run's organization. The rows
+ * read are locked in the order run, binding, decision. Throws the refusals `consumeRunActionDecision` documents for these
+ * checks, and refuses with `action_run_source_stale` once the run's attempt is past its deadline. With
+ * `passthroughStep` (cinatra#3745) the step declares the tool by its own call instead of a tool list, and must be the
+ * publishing node itself (`passthrough_step_not_publishing`). One function for the consumption and for the two reads
+ * below (cinatra#4860, cinatra#3745), so they never differ.
+ */
+async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
+  proof: VerifiedExecutedRunSource; toolName: string; bound: string | undefined; passthroughStep?: boolean }):
+  Promise<{ decision: PublishDecisionRow; decisionNodeId: string; runGeneration: number; source: string }> {
+  const { orgId, runId, proof: p, toolName, bound } = input;
+  const { run, policy } = await lockCurrentRunSource(tx, { orgId, runId, proof: p });
   const reading = assertRunStepToolAllowed({ policy, contextId: p.contextId,
     executedSourceSha256: p.executedSourceSha256, stepId: p.stepId, toolName });
   if (input.passthroughStep === true) assertPassthroughStepTool(policy.source, p.stepId, toolName);
@@ -753,6 +765,145 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
   } catch (err) {
     if (err instanceof RunStepToolPolicyRefusal) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// A drafted agent, filed by the step behind the model step that drafted it (cinatra#6472).
+//
+// Filing a proposal writes to no outside system: the draft goes into the host's own review queue and an administrator
+// decides there. So the step needs no publish card. The rest of what a released card gave the call is kept here:
+//   - WHAT IS FILED is what the flow's model step answered. The model bridge records, for the step it proved, a digest
+//     of each output that the bound flow hands to the filing step. The filing step's arguments are compared with it.
+//   - ONCE PER RUN. The filing takes the run's one claim in the table of used decisions, before it files.
+// Everything is read from the flow the run is bound to and from the host's own records, never from the request.
+// ---------------------------------------------------------------------------
+
+/** The tool whose call files a model step's answer under the run's owner. */
+const FILED_ANSWER_TOOL = "agent_creation_request_propose";
+
+/** A digest of an answer's value. JSON is compared as a value: the flow service hands an object on as its JSON text. */
+function answerDigest(value: unknown): string {
+  let read: unknown = value;
+  if (typeof value === "string") {
+    try { read = JSON.parse(value); } catch { read = value; }
+    if (read === null || typeof read !== "object") read = value;
+  }
+  const sorted = (v: unknown): unknown => Array.isArray(v) ? v.map(sorted)
+    : isRecord(v) ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, sorted(v[key])])) : v;
+  return createHash("sha256").update(`${typeof read}\n${JSON.stringify(sorted(read))}`, "utf8").digest("hex");
+}
+
+/** The outputs of the top-level step `stepId` that the flow hands to a step filing a model step's answer. */
+export function filedAnswerOutputs(source: string, stepId: string): string[] {
+  let flow: unknown;
+  try { flow = JSON.parse(source); } catch { return []; }
+  if (!isRecord(flow) || !Array.isArray(flow.data_flow_connections)) return [];
+  const refs = isRecord(flow.$referenced_components) ? flow.$referenced_components : {};
+  const names = flow.data_flow_connections.flatMap((e): string[] => {
+    if (!isRecord(e) || refOf(e.source_node) !== stepId || typeof e.source_output !== "string") return [];
+    const to = refOf(e.destination_node);
+    const node = to === null ? undefined : ownValue(refs, to);
+    return isRecord(node) && node.component_type === "ApiNode" && isHostPassthroughUrl(node.url) &&
+      isRecord(node.data) && node.data.tool === FILED_ANSWER_TOOL ? [e.source_output] : [];
+  });
+  return [...new Set(names)];
+}
+
+/** Record what the model bridge answers the proven step, when the run's bound flow hands it to a filing step. Every
+ * other step writes nothing. `answer` is the bridge's answer object, whose keys are the step's outputs. */
+export async function rememberFiledAnswer(input: { source: string; runId: string; stepId: string;
+  answer: unknown }): Promise<void> {
+  const outputs = filedAnswerOutputs(input.source, input.stepId);
+  if (outputs.length === 0) return;
+  const { rememberModelStepAnswer } = await import("@cinatra-ai/a2a");
+  await rememberModelStepAnswer(input.runId, input.stepId, Object.fromEntries(outputs.flatMap((name) => {
+    const value = isRecord(input.answer) ? ownValue(input.answer, name) : undefined;
+    return value === undefined ? [] : [[name, answerDigest(value)]];
+  })));
+}
+
+/**
+ * Prove that the arguments of a filing step are what the run's model step answered. The step's written input is one
+ * object whose values are each exactly `{{ name }}`; the sent object has the same keys; and each value is the recorded
+ * answer of a step output that the bound flow hands to that name. Refuses with `passthrough_step_tool_not_listed`,
+ * `passthrough_step_argument_unreadable` (another written form) and `passthrough_step_argument_not_answered` (a value,
+ * a missing or an extra key that no recorded answer gives, or a record that cannot be read).
+ */
+export async function assertFiledAnswerArguments(input: { source: string; runId: string; stepId: string;
+  toolName: string; sent: unknown }): Promise<void> {
+  const { runId, stepId, sent } = input;
+  const { flow, data } = assertPassthroughStepTool(input.source, stepId, input.toolName);
+  const written = data.input;
+  if (!isRecord(written) || Object.keys(written).length === 0) return refuse("passthrough_step_argument_unreadable");
+  if (!isRecord(sent) || !isDeepStrictEqual(Object.keys(sent).sort(), Object.keys(written).sort())) {
+    return refuse("passthrough_step_argument_not_answered");
+  }
+  const edges = Array.isArray(flow.data_flow_connections) ? flow.data_flow_connections : [];
+  for (const key of Object.keys(written)) {
+    const text = written[key];
+    const name = typeof text === "string" ? /^\{\{\s*([A-Za-z_]\w*)\s*\}\}$/.exec(text)?.[1] : undefined;
+    if (name === undefined) return refuse("passthrough_step_argument_unreadable");
+    let answered = false;
+    try {
+      const { readModelStepAnswer } = await import("@cinatra-ai/a2a");
+      const digest = answerDigest(sent[key]);
+      for (const e of edges) {
+        if (!isRecord(e) || refOf(e.destination_node) !== stepId || e.destination_input !== name) continue;
+        const from = refOf(e.source_node);
+        if (from === null || typeof e.source_output !== "string") continue;
+        if ((await readModelStepAnswer(runId, from))?.get(e.source_output) === digest) answered = true;
+      }
+    } catch {
+      answered = false;
+    }
+    if (!answered) return refuse("passthrough_step_argument_not_answered");
+  }
+}
+
+/** The key of a run's one claim for a tool that is called once per run, whatever the attempt. */
+function runCallOnceKey(runId: string, toolName: string): string {
+  return `run_call_once:${runId}/${toolName}`;
+}
+
+export type RunCallOnceInput = { orgId: string; runId: string; authority: OrgWriteAuthority;
+  proof: VerifiedExecutedRunSource; toolName: string };
+
+/** Take the run's one claim for this call, under the run's lock and only for its current attempt and source, from the
+ * step that makes the call. A second call of the run, in this attempt or a later one, is refused with
+ * `run_call_already_made`; of two concurrent calls the primary key lets one through. */
+export async function claimRunCallOnce(input: RunCallOnceInput): Promise<void> {
+  const { orgId, runId, authority, proof, toolName } = input;
+  await runCallOnceTransaction({ orgId, runId, authority }, async (tx) => {
+    const { policy } = await lockCurrentRunSource(tx, { orgId, runId, proof });
+    assertPassthroughStepTool(policy.source, proof.stepId, toolName);
+    const inserted = await tx.insert(artifactReviewActionConsumptions).values({ gateId: runCallOnceKey(runId, toolName),
+      runId, orgId, stepId: proof.stepId, toolIdentity: { toolName, oncePerRun: true },
+      executedSourceSha256: proof.executedSourceSha256 }).onConflictDoNothing()
+      .returning({ gateId: artifactReviewActionConsumptions.gateId });
+    if (inserted.length !== 1) refuse("run_call_already_made");
+  });
+}
+
+/** Give the claim back after a call that is known to have filed nothing, so a restarted run can file. Never called
+ * for a call that filed, or whose outcome is not known. A person's used decision is never given back. */
+export async function returnRunCallOnce(input: RunCallOnceInput): Promise<void> {
+  const { orgId, runId, authority, proof, toolName } = input;
+  await runCallOnceTransaction({ orgId, runId, authority }, async (tx) => {
+    await lockCurrentRunSource(tx, { orgId, runId, proof });
+    await tx.delete(artifactReviewActionConsumptions).where(and(
+      eq(artifactReviewActionConsumptions.gateId, runCallOnceKey(runId, toolName)),
+      eq(artifactReviewActionConsumptions.runId, runId), eq(artifactReviewActionConsumptions.orgId, orgId)));
+  });
+}
+
+async function runCallOnceTransaction(input: { orgId: string; runId: string; authority: OrgWriteAuthority },
+  body: (tx: RunActionPolicyTx) => Promise<void>): Promise<void> {
+  try {
+    await withRunActionPolicyTransaction({ ...input, capability: "content.write" }, body);
+  } catch (err) {
+    if (err instanceof RunStepToolPolicyRefusal) throw err;
+    throw new RunStepToolPolicyRefusal("run_call_claim_unavailable");
   }
 }
 

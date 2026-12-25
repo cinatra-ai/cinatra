@@ -68,6 +68,7 @@ const {
   readTrustedStepToolDeclarationMock,
   readTrustedOptionalStepToolLimitMock,
   listAgentRunServedToolNamesMock,
+  rememberFiledAnswerMock,
 } = vi.hoisted(() => ({
   runResolvedSkillAwareDeterministicLlmTaskMock: vi.fn<
     (input: Record<string, unknown>) => Promise<{ text: string; artifacts: unknown[] }>
@@ -112,6 +113,7 @@ const {
   readTrustedStepToolDeclarationMock: vi.fn(),
   readTrustedOptionalStepToolLimitMock: vi.fn(),
   listAgentRunServedToolNamesMock: vi.fn(async (_runId: string): Promise<string[]> => []),
+  rememberFiledAnswerMock: vi.fn(async (_input: Record<string, unknown>): Promise<void> => {}),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -139,6 +141,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readRunStepToolPolicy: (...args: unknown[]) => readCurrentRunStepToolPolicyMock(...args),
   readTrustedStepToolDeclaration: readTrustedStepToolDeclarationMock,
   readTrustedOptionalStepToolLimit: readTrustedOptionalStepToolLimitMock,
+  rememberFiledAnswer: rememberFiledAnswerMock,
 }));
 vi.mock("@/lib/agent-run-context-durable", () => ({
   writeDurableRunContextBinding: writeDurableRunContextBindingMock,
@@ -1026,4 +1029,36 @@ afterAll(() => {
   vi.doUnmock("@/lib/mcp-server");
   vi.doUnmock("@cinatra-ai/agents");
   vi.resetModules();
+});
+
+// cinatra#6472: the answer of a proven model step goes to the recorder, which keeps it only for a step that files it.
+describe("the answer of a model step is recorded for the step that files it", () => {
+  const RUN_BOUND = { "x-cinatra-run-token": RUN_TOKEN, "x-cinatra-a2a-context-id": CTX };
+  beforeEach(() => {
+    rememberFiledAnswerMock.mockReset().mockResolvedValue(undefined);
+    runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValue({ text: '{"draft":"the text"}', artifacts: [] });
+  });
+
+  // red-first-expect: to be called with arguments
+  it("hands over the run, the proven step, the bound source and the answer, and answers the step unchanged", async () => {
+    const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ draft: "the text" });
+    expect(rememberFiledAnswerMock).toHaveBeenCalledWith({ source: "bound-source-under-test", runId: RUN.id, stepId: NODE,
+      answer: { draft: "the text" } });
+  });
+
+  // red-first-pin: records nothing for a call without a verified source
+  it("records nothing for a call without a verified source", async () => {
+    expect((await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...stepHeaders() }))).status).toBe(200);
+    expect(rememberFiledAnswerMock).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a record that cannot be written does not fail the model step
+  it("a record that cannot be written does not fail the model step", async () => {
+    rememberFiledAnswerMock.mockRejectedValue(new Error("the record store is down under test"));
+    const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ draft: "the text" });
+  });
 });

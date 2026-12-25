@@ -141,15 +141,15 @@ const ALLOWED_TOOLS = new Set([
   // THE AUTHOR AGENT'S DRAFT, FILED AS A PROPOSAL (cinatra#6322). The chat
   // does not draft a new agent: it starts the agent that holds the
   // `agent-author` role as a run, and that run's last flow step posts its
-  // draft here. The tool is on the outward-effect list, so the step is a
-  // PUBLISHING step: it is served only under the person's released publish
-  // decision for it (the run's publish card), with arguments the host rebuilds
-  // from the card's released values (any other argument is refused), and the
-  // route uses the release up before any branch runs. Dispatched below to `fileAuthorRunProposal`, never to the
-  // generic handler: it files only for a run of the role's package, as the
-  // PROVEN run's owner, through the strict draft gate, and never takes the
-  // administrator's instant grant — the proposal waits at `proposed` and an
-  // administrator decides on the approvals screen.
+  // draft here. Filing a proposal writes to no outside system: it goes into the
+  // host's own review queue, so the step needs no publish card (cinatra#6472).
+  // The draft must be what the flow's model step answered in this run, or, when
+  // the pinned flow still declares the step as publishing, the text the person
+  // released on the card. Dispatched below to `fileAuthorRunProposal`, never to
+  // the generic handler: it files only for a run of the role's package, as the
+  // PROVEN run's owner, once per run, through the strict draft gate, and never
+  // takes the administrator's instant grant: the proposal waits at `proposed`
+  // and an administrator decides on the approvals screen.
   "agent_creation_request_propose",
 ]);
 
@@ -556,9 +556,12 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     let releaseUsedByRoute = false;
     let releaseRefusal: { error: unknown } | undefined;
     let spendPublishRelease: ((options?: { answeredFromRecord?: () => Promise<boolean> }) => Promise<void>) | undefined;
+    // cinatra#6322: the author run's draft, filed below. It is no outward tool, but a release a person gave for it (a
+    // flow that still declares the step as publishing) is used up like one.
+    const authorProposal = tool === "agent_creation_request_propose";
     if (publishCallClaim) {
       const { OUTWARD_EFFECT_TOOL_NAMES } = await import("@/lib/authz/mcp-boundary");
-      if (OUTWARD_EFFECT_TOOL_NAMES.has(tool)) {
+      if (authorProposal || OUTWARD_EFFECT_TOOL_NAMES.has(tool)) {
         if (usesPublishReleaseItself((await collectAllPrimitiveHandlers())[tool])) {
           spendPublishRelease = async (options) => {
             const { consumePassthroughOutwardCall } = await import("@/lib/extension-host-context");
@@ -591,21 +594,14 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // cinatra#3745: before any branch runs, the call must carry the run's
     // current verified executing source and name a tool the step declares, and
     // every branch gets the frozen copy of the input.
-    // cinatra#6322: the author agent's proposal is filed only from a publishing step under the person's released card,
-    // and with exactly the text the card showed: its arguments are rebuilt from the released values and any other
-    // argument is refused, the binding a connector's declared publishing step gets. The draft's own checks (the run's
-    // role, the typed draft, an agent, no skill) run before the release is used, so a refused draft leaves it unused.
-    const authorProposal = tool === "agent_creation_request_propose";
-    if (authorProposal && !publishCallClaim) {
-      return NextResponse.json(
-        { error: "A drafted agent is filed only after the person releases it on the run's publish card.",
-          code: "proposal_needs_a_released_decision" },
-        { status: 403 },
-      );
-    }
+    // cinatra#6472: the author agent's proposal is filed with exactly the draft the flow's model step answered in this
+    // run; any other argument is refused. Under a release (a flow that still declares the step as publishing) the
+    // arguments are rebuilt from the released values instead, the binding a connector's declared publishing step gets.
+    // The draft's own checks (the run's role, the typed draft, an agent, no skill) run before the release and the
+    // run's one filing are used, so a refused draft leaves both unused.
     if (declaredStep === null) {
       input = await prepareDeclaredRunToolArguments(tool, input,
-        authorProposal ? { passthroughStep: "publishing" } : undefined) as Record<string, unknown>;
+        authorProposal ? { passthroughStep: publishCallClaim ? "publishing" : "model-answer" } : undefined) as Record<string, unknown>;
     }
     if (authorProposal) {
       const { checkAuthorRunProposal } = await import("@cinatra-ai/agents");
@@ -868,8 +864,11 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       }
       result = outcome.result;
     } else if (authorProposal) {
-      // cinatra#6322: the released text, rebuilt above, used up above. The role check, the draft gate and the filing
-      // live with the proposal store's handler in packages/agents.
+      // cinatra#6322: the draft proven above. The role check, the draft gate and the filing live with the proposal
+      // store's handler in packages/agents. cinatra#6472: a run files one proposal; the claim is taken before the
+      // filing and given back only when the filing answered that it saved nothing.
+      const { claimPassthroughCallOnce } = await import("@/lib/extension-host-context");
+      const returnClaim = await claimPassthroughCallOnce(tool);
       const { fileAuthorRunProposal } = await import("@cinatra-ai/agents");
       const outcome = await withActorContext(alsActorContext, () =>
         fileAuthorRunProposal({
@@ -879,6 +878,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
         }),
       );
       if (!outcome.ok) {
+        if (outcome.nothingSaved) await returnClaim().catch(() => undefined);
         return NextResponse.json({ error: outcome.error, code: outcome.code }, { status: outcome.status });
       }
       result = outcome.result;
@@ -1127,7 +1127,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // cinatra#3745: a refused run tool call is answered 403 with one fixed
     // sentence and the refusal's code, never with exception text.
     const refusal = await runActionRefusalCode(err).catch(() => null);
-    if (refusal && declaredStep !== null) return stepRefused(refusal);
+    if (refusal && (declaredStep !== null || tool === "agent_creation_request_propose")) return stepRefused(refusal);
     if (refusal) return NextResponse.json({ error: RUN_ACTION_REFUSED, code: refusal }, { status: 403 });
     // cinatra#4762: a writer refused because a publishing call of the run is in
     // flight (lifecycle-emit PublishCallInFlightError, read by its code so the

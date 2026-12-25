@@ -10,7 +10,7 @@
  *   - the release of every other sending call is used up by the route before its tool runs;
  *   - a tool that fails after the use leaves it used; a refused use, or a failing store, sends nothing;
  *   - a call that does not send, and a sending call that no publishing step governs (no claim), use nothing;
- *   - every tool on the passthrough allow list that the outward tool list names is one of these sending tools.
+ *   - no tool on the passthrough allow list is named by the outward tool list (cinatra#6472).
  *
  * Drives the real route, the real request-frame checks of the guarded outward action, the real handler mark and the
  * real outward tool set (plus one fixture sending tool); the run store (its consumption included), the handler registry (a fake send that keeps this
@@ -80,6 +80,8 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,
   verifyRunExecutedSource: h.verifyRunExecutedSource,
   readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  // The bound source of these cases is no flow, so the real check refuses the step.
+  assertPassthroughStepTool: () => { throw new h.RunStepToolPolicyRefusal("passthrough_step_tool_not_listed"); },
   readCurrentRunStepToolPolicy: async () => h.policy,
   assertRunStepToolAllowed: () => ({ kind: "declared" }),
   // The store's consumption as the guarded action calls it: one use of a decision, a refusal that uses nothing.
@@ -405,7 +407,8 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(h.sends).toHaveLength(1);
   });
 
-  it("every tool of the route's own allow list (its two spread tool sets are mocked empty here) that the outward tool list names is the author run's proposal", async () => {
+  // red-first-expect: to deeply equal []
+  it("no tool of the route's own allow list (its two spread tool sets are mocked empty here) is named by the outward tool list", async () => {
     const res = await call("not_a_passthrough_tool", "gate-task-1", {});
     expect(res.status).toBe(403);
     const { error } = (await res.json()) as { error: string };
@@ -413,15 +416,16 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(allowed).toContain(NOT_SENDING);
     // A new sending tool on this road must be added here, and its release is then used up by the route before it
     // runs, or by its handler when the handler carries the mark. SEND is on the list only by this file's mock.
-    // cinatra#6322: the author run's proposal is the one real entry; its release is used up by the route.
-    expect(allowed.filter((name) => OUTWARD_EFFECT_TOOL_NAMES.has(name) && name !== SEND)).toEqual([PROPOSE]);
+    // cinatra#6472: the author run's proposal is filed in the host's own review queue; it is no sending tool.
+    expect(allowed).toContain(PROPOSE);
+    expect(allowed.filter((name) => OUTWARD_EFFECT_TOOL_NAMES.has(name) && name !== SEND)).toEqual([]);
   });
 
-  it("cinatra#6322: the author run's proposal files nothing when no publishing step governs the call", async () => {
+  it("cinatra#6472: the author run's proposal files nothing when the bound flow does not prove the call", async () => {
     h.claimedDecision = null;
     const res = await call(PROPOSE, "gate-task-1", { draft: "{}" });
     expect(res.status).toBe(403);
-    expect(await res.json()).toMatchObject({ code: "proposal_needs_a_released_decision" });
+    expect(await res.json()).toMatchObject({ code: "passthrough_step_tool_not_listed" });
     expect(h.consumed).toHaveLength(0);
     expect(h.filed).toHaveLength(0);
   });

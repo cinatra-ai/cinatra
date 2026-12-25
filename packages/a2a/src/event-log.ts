@@ -687,6 +687,49 @@ export async function consumeAnsweredGateSubmission(
   return res === "consumed" ? "consumed" : res === "mismatch" ? "mismatch" : "absent";
 }
 
+// ---------------------------------------------------------------------------
+// cinatra#6472 — what a model step of a run ANSWERED, as digests by output name.
+//
+// The model bridge writes the record for the verified step it answered, and only
+// for an answer that the run's flow hands to a step the host files under the
+// run's owner. That step's call is compared with it. The record holds digests,
+// never the answer. A later answer of the same step (a loop, a restarted run)
+// replaces the earlier one. Absent, expired or malformed reads as null, and a
+// reader refuses on null.
+// ---------------------------------------------------------------------------
+
+const ANSWER_DIGEST = /^[0-9a-f]{64}$/;
+
+function modelStepAnswerKey(runId: string, stepId: string): string {
+  return `cinatra:wayflow:model-step-answer:${runId}:${stepId}`;
+}
+
+export async function rememberModelStepAnswer(
+  runId: string,
+  stepId: string,
+  digests: Readonly<Record<string, string>>,
+): Promise<void> {
+  if (!runId || !stepId) return;
+  const r = getPublisher();
+  await r.set(modelStepAnswerKey(runId, stepId), JSON.stringify(digests), "EX", GATE_SEQUENCE_TTL_S);
+}
+
+export async function readModelStepAnswer(
+  runId: string,
+  stepId: string,
+): Promise<ReadonlyMap<string, string> | null> {
+  if (!runId || !stepId) return null;
+  const raw = await getPublisher().get(modelStepAnswerKey(runId, stepId));
+  if (typeof raw !== "string") return null;
+  try {
+    const entries = Object.entries(JSON.parse(raw) as Record<string, unknown>);
+    if (!entries.every(([, digest]) => typeof digest === "string" && ANSWER_DIGEST.test(digest))) return null;
+    return new Map(entries as Array<[string, string]>);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Reverse lookup: WayFlow task id → agent run id.
  *

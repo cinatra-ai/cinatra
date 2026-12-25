@@ -1283,12 +1283,13 @@ function toPersonalDelta(
 async function readRunPolicyBeforeProvider(
   run: { id: string; orgId?: string | null } | null,
   verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
-): Promise<{ refused: Response; stepToolPolicy?: undefined } | { refused: null; stepToolPolicy: StepToolReading | undefined }> {
+): Promise<{ refused: Response; stepToolPolicy?: undefined; source?: undefined } |
+  { refused: null; stepToolPolicy: StepToolReading | undefined; source?: string }> {
   if (!run) return { refused: null, stepToolPolicy: undefined };
   if (!verifiedExecutedSource) return { refused: null, stepToolPolicy: { kind: "declared", tools: [] } };
   try {
-    return { refused: null, stepToolPolicy: readTrustedOptionalStepToolLimit((await readCurrentRunStepToolPolicy(run.id,
-      run.orgId!, verifiedExecutedSource)).source, verifiedExecutedSource.stepId) };
+    const { source } = await readCurrentRunStepToolPolicy(run.id, run.orgId!, verifiedExecutedSource);
+    return { refused: null, source, stepToolPolicy: readTrustedOptionalStepToolLimit(source, verifiedExecutedSource.stepId) };
   } catch {
     return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
   }
@@ -2718,6 +2719,17 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
 
     try {
       const parsed = JSON.parse(text);
+      // cinatra#6472: an answer the run's flow hands to a filing step is recorded, so that step can file only it. A
+      // record that cannot be written does not fail this step: the filing step then finds none and is refused.
+      if (runForPorts && verifiedExecutedSource && policyRead.source !== undefined) {
+        try {
+          const { rememberFiledAnswer } = await import("@cinatra-ai/agents/store");
+          await rememberFiledAnswer({ source: policyRead.source, runId: runForPorts.id,
+            stepId: verifiedExecutedSource.stepId, answer: parsed });
+        } catch {
+          console.warn("[llm-bridge] the answer of a model step could not be recorded for the step that files it");
+        }
+      }
       return NextResponse.json(
         skillSelection && parsed && typeof parsed === "object" && !Array.isArray(parsed)
           ? { ...parsed, skillSelection }

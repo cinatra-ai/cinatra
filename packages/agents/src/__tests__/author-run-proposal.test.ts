@@ -179,6 +179,15 @@ describe("cinatra#6322: an author run files its draft as a proposal", () => {
     expect(outcome).toMatchObject({ ok: false, status: 422, code: "proposal_refused" });
   });
 
+  // red-first-expect: nothingSaved
+  it("cinatra#6472: names a refusal that saved nothing, and never one beside a filed row", async () => {
+    h.propose.mockResolvedValue({ error: "the limit is reached" });
+    expect(await fileAuthorRunProposal({ run: RUN, draft: draft(), actor: ACTOR })).toMatchObject({ ok: false, nothingSaved: true });
+    expect(await fileAuthorRunProposal({ run: RUN, draft: "prose", actor: ACTOR })).toMatchObject({ ok: false, nothingSaved: true });
+    h.propose.mockResolvedValue({ structuredContent: { request: { id: "req-9", status: "proposed" }, buildError: {} } });
+    expect(await fileAuthorRunProposal({ run: RUN, draft: draft(), actor: ACTOR })).not.toHaveProperty("nothingSaved");
+  });
+
   // cinatra#6400 — the proposal was filed but its package was not built: the run fails with the build's own refusal.
   it("answers a build error beside the filed row as a failure, with the build's code and text", async () => {
     h.propose.mockResolvedValue({

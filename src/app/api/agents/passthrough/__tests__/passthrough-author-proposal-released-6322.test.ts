@@ -1,8 +1,8 @@
 /**
  * cinatra#6322 — the author agent's proposal is filed with exactly the text the person released.
  *
- * The author agent's `propose` step is a publishing step: the run stops on its publish card, whose one text row is the
- * step's `draft` argument. After the release the passthrough rebuilds the call's arguments from the card's released
+ * A flow that still declares the author agent's `propose` step as publishing (cinatra#6472: the declaration is no longer
+ * needed) keeps its card: the run stops on it, and its one text row is the step's `draft` argument. After the release the passthrough rebuilds the call's arguments from the card's released
  * values (the binding a connector's declared publishing step gets) and refuses any other argument, then checks the
  * draft BEFORE it uses the release, and only then files it.
  *
@@ -42,7 +42,9 @@ const RELEASED = JSON.stringify({ package: { name: "@example-org/summary-agent" 
 
 const h = vi.hoisted(() => ({
   released: "",
+  decision: "decision-1",
   used: new Set<string>(),
+  claimed: new Set<string>(),
   checked: [] as unknown[],
   filed: [] as Array<Record<string, unknown>>,
   check: { ok: true } as { ok: true } | { ok: false; status: number; code: string; error: string },
@@ -51,7 +53,7 @@ const h = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/agents", () => ({
   publishCallAllowed: async (_run: unknown, _step: unknown, hold: (release: () => Promise<void>, claim: object) => void) => {
-    hold(async () => undefined, { decisionId: "decision-1" });
+    hold(async () => undefined, { decisionId: h.decision });
     return true;
   },
   readAgentRunById: async (id: string) => ({ id, orgId: "org-1", runBy: "user-1", templateId: "tpl-author", packageVersion: null, oboCeiling: null }),
@@ -83,6 +85,11 @@ vi.mock("@cinatra-ai/agents/store", async () => {
     readReviewedStepArguments: async (i: { proof: { stepId: string }; toolName: string; sent: unknown }) =>
       real.reviewedStepArguments({ source: FLOW, stepId: i.proof.stepId, toolName: i.toolName, sent: i.sent,
         declared: [{ label: "Proposal", input: "draft" }], surfaced: { draft: h.released }, itemsShown: false }),
+    claimRunCallOnce: async (i: { runId: string }) => {
+      if (h.claimed.has(i.runId)) throw new RunStepToolPolicyRefusal("run_call_already_made");
+      h.claimed.add(i.runId);
+    },
+    returnRunCallOnce: async (i: { runId: string }) => { h.claimed.delete(i.runId); },
     consumeRunActionDecision: async (i: { publishDecisionId: string }) => {
       if (h.used.has(i.publishDecisionId)) throw new RunStepToolPolicyRefusal("action_person_decision_already_consumed");
       h.used.add(i.publishDecisionId);
@@ -128,7 +135,9 @@ async function call(input: Record<string, unknown>, decision = "decision-1") {
 beforeEach(() => {
   vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
   h.released = RELEASED;
+  h.decision = "decision-1";
   h.used.clear();
+  h.claimed.clear();
   h.checked.length = 0;
   h.filed.length = 0;
   h.check = { ok: true };
@@ -159,6 +168,16 @@ describe("cinatra#6322: the author agent's proposal is the text the person relea
     expect(answer.body.code).toBe("passthrough_step_argument_not_released");
     expect(h.filed).toHaveLength(0);
     expect(h.used.size).toBe(0);
+  });
+
+  // red-first-expect: expected 200 to be 403
+  it("cinatra#6472: a second release in the same run files no second proposal", async () => {
+    expect((await call({ draft: RELEASED })).status).toBe(200);
+    h.decision = "decision-2";
+    const again = await call({ draft: RELEASED }, "decision-2");
+    expect(again.status).toBe(403);
+    expect(again.body.code).toBe("run_call_already_made");
+    expect(h.filed).toHaveLength(1);
   });
 
   it("checks the released draft before it uses the release: a refused draft leaves the release unused", async () => {

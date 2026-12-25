@@ -3,11 +3,11 @@
  *
  * The chat does not draft a new agent itself. It recognises the request,
  * confirms it with the person and starts the agent that holds the
- * `agent-author` role as a run. That run drafts the agent and shows the draft
- * on its publish card; once the person releases it, the run's last flow step
- * posts the draft to `agent_creation_request_propose` on the deterministic
- * passthrough, which uses the release up and hands the call here with the run
- * the bridge binding proved.
+ * `agent-author` role as a run. That run drafts the agent, and its last flow
+ * step posts the draft to `agent_creation_request_propose` on the deterministic
+ * passthrough, which hands the call here with the run the bridge binding
+ * proved. Filing is no write to an outside system, so no publish card stands in
+ * front of it (cinatra#6472); an administrator decides on the proposal.
  *
  * What this function guarantees:
  *   - Only a run of the package bound to the `agent-author` role files. The
@@ -18,10 +18,13 @@
  *   - It is an agent, and it ships no skill: an agent package carries no
  *     SKILL.md; behaviour guidance lives in a skill package the agent declares
  *     as a dependency.
- *   - What is filed is what the person released: the passthrough rebuilds the
- *     step's one argument from the publish card's released text and refuses any
- *     other argument, and `checkAuthorRunProposal` refuses a bad draft before
- *     the release is used.
+ *   - What is filed is what the run's author step answered: the passthrough
+ *     compares the step's one argument with the answer the model bridge recorded
+ *     and refuses any other. For a flow that still declares the step as
+ *     publishing it is the text the person released on the card.
+ *   - A run files once: the passthrough takes the run's one claim before the
+ *     filing, and `checkAuthorRunProposal` refuses a bad draft before that. The
+ *     claim is given back only for a refusal that names `nothingSaved`.
  *   - The proposal is filed by the run's owner through the SAME handler the
  *     chat used, so the creation review runs and the row waits at `proposed`.
  *     The administrator's instant grant is withheld (`delegatedRestricted`),
@@ -40,7 +43,8 @@ export type AuthorRunProposalOutcome =
       ok: true;
       result: { requestId: string | null; status: string | null; packageName: string };
     }
-  | { ok: false; status: number; code: string; error: string };
+  /** `nothingSaved`: the refusal is known to have saved no proposal. */
+  | { ok: false; status: number; code: string; error: string; nothingSaved?: true };
 
 type AuthorRun = {
   readonly id: string;
@@ -84,8 +88,9 @@ export type AuthorRunProposalCheck =
 /**
  * Every refusal of the filing, with no write: the run's owner, the role of the
  * run's package, the typed draft, the agent kind and the empty skill list. The
- * passthrough asks it BEFORE it uses the person's release, so a draft the host
- * would refuse leaves the release unused; `fileAuthorRunProposal` asks it again.
+ * passthrough asks it BEFORE it uses a person's release and the run's one filing,
+ * so a draft the host would refuse leaves both unused; `fileAuthorRunProposal`
+ * asks it again.
  */
 export async function checkAuthorRunProposal(params: {
   run: AuthorRun;
@@ -135,14 +140,14 @@ export async function checkAuthorRunProposal(params: {
 export async function fileAuthorRunProposal(params: {
   /** The run the bridge binding proved. */
   run: AuthorRun;
-  /** The author step's draft: on the passthrough, the text the person released on the publish card. */
+  /** The author step's draft, as the passthrough proved it. */
   draft: unknown;
   /** The primitive actor of the run's owner (built from the run row). */
   actor: Record<string, unknown>;
 }): Promise<AuthorRunProposalOutcome> {
   const { actor } = params;
   const checked = await checkAuthorRunProposal({ run: params.run, draft: params.draft });
-  if (!checked.ok) return checked;
+  if (!checked.ok) return { ...checked, nothingSaved: true };
   const { draft } = checked;
 
   const packageSlug = draft.package.name.split("/")[1] ?? "";
@@ -169,7 +174,8 @@ export async function fileAuthorRunProposal(params: {
     };
   };
   if (answer && typeof answer === "object" && "error" in answer && answer.error) {
-    return refuse(422, "proposal_refused", String(answer.error));
+    // The handler answers `error` only before it saves (an administrator's instant grant is withheld above).
+    return { ...refuse(422, "proposal_refused", String(answer.error)), nothingSaved: true };
   }
   // cinatra#6400 — a proposal that was filed but could not be built and
   // published is a failure of the run, not a success: the handler answers it
