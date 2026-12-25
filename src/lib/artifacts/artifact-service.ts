@@ -17,7 +17,11 @@ import { tombstoneArtifact as retentionTombstone } from "./artifact-retention";
 import { listArtifactIdsForExtension } from "./semantic-assertion-store";
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 import {
-  PUBLISHED_FIELD_VALUE_MAX_CHARS,
+  PUBLISHED_RECORDS_MAX,
+  publishedFieldNameProblem,
+  publishedRecordKeysProblem,
+  publishedValueOf,
+  type PublishedRecordKey,
   publishedFieldDeclarationProblem,
 } from "@cinatra-ai/objects/claims";
 // Effective-identity service (epic #1785): the ONE resolution point for
@@ -165,37 +169,60 @@ export function connectorRefSourceUrl(data: unknown): string | null {
  * `reserved` (the keys the summary itself answers), so a declaration cannot
  * replace what the read reports about the row. Nothing else of the row's data
  * is read.
+ *
+ * A LIST OF RECORDS is returned record by record with only its declared keys,
+ * each value under the same rules. A record that states no value is left out,
+ * and a stored list over PUBLISHED_RECORDS_MAX is left out whole: never cut.
+ * The write refuses to go over such a list (`publishedRecordsWriteRefusal`).
  */
 export function declaredPublishedFieldsOf(
   objectType: string,
   data: unknown,
   reserved: ReadonlySet<string>,
-): Record<string, string> {
+): Record<string, string | Record<string, string>[]> {
   const declared = objectTypeRegistry.resolve(objectType)?.publishedFields ?? [];
   if (declared.length === 0 || typeof data !== "object" || data === null) return {};
   const d = data as Record<string, unknown>;
-  const out: Record<string, string> = {};
-  for (const { field, kind } of declared) {
+  const out: Record<string, string | Record<string, string>[]> = {};
+  for (const declaration of declared) {
+    const { field } = declaration;
     // The same bound the manifest parse holds, again here: a type registered by
     // code that skipped the parse gets no wider read.
-    if (publishedFieldDeclarationProblem(field, kind) !== null) continue;
+    const problem =
+      declaration.kind === "records"
+        ? (publishedFieldNameProblem(field) ?? publishedRecordKeysProblem(declaration.keys))
+        : publishedFieldDeclarationProblem(field, declaration.kind);
+    if (problem !== null) continue;
     if (reserved.has(field) || !Object.hasOwn(d, field)) continue;
-    const raw = d[field];
-    if (typeof raw !== "string" || raw.length === 0) continue;
-    if (raw.length > PUBLISHED_FIELD_VALUE_MAX_CHARS) continue;
-    if (kind === "address") {
-      const href = safeHttpHref(raw);
-      if (href === null || href.length > PUBLISHED_FIELD_VALUE_MAX_CHARS) continue;
-      // An address that carries a user name or password is left out: the
-      // reader would get a credential.
-      const parsed = new URL(href);
-      if (parsed.username !== "" || parsed.password !== "") continue;
-      out[field] = href;
-    } else {
-      out[field] = raw;
+    if (declaration.kind === "records") {
+      const records = publishedRecordsOf(d[field], declaration.keys);
+      if (records.length > 0) out[field] = records;
+      continue;
     }
+    const value = publishedValueOf(d[field], declaration.kind);
+    if (value !== null) out[field] = value;
   }
   return out;
+}
+
+/** The records of one stored list a read returns (`declaredPublishedFieldsOf`). */
+function publishedRecordsOf(
+  raw: unknown,
+  keys: readonly PublishedRecordKey[],
+): Record<string, string>[] {
+  if (!Array.isArray(raw) || raw.length > PUBLISHED_RECORDS_MAX) return [];
+  const records: Record<string, string>[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
+    const record: Record<string, string> = {};
+    for (const { key, kind } of keys) {
+      if (!Object.hasOwn(entry, key)) continue;
+      const value = publishedValueOf((entry as Record<string, unknown>)[key], kind);
+      if (value !== null) record[key] = value;
+    }
+    if (Object.keys(record).length > 0) records.push(record);
+  }
+  return records;
 }
 
 /**

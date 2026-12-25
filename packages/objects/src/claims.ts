@@ -358,6 +358,12 @@ export function validateObjectTypeClaimSchemaSources(input: {
 // Schema validator ignores an unknown keyword, so the schema validates exactly
 // as before (the `x-cinatra-identity` precedent of the registration bridge).
 //
+// A field may also be a LIST OF RECORDS: its kind is then an object that maps
+// each key of one record to `text` or `address`. The type names the field, the
+// keys and which of them is an address; core knows none of them. Core holds the
+// bound of the list and of each value, on the read and on the write. Which
+// record replaces which is the writer's own rule, never core's.
+//
 // The bound the declaration may not cross:
 //   - a field is a flat top-level key of the row's data (letters and digits,
 //     starting with a letter, at most 64 characters): no path, so no way into
@@ -368,6 +374,11 @@ export function validateObjectTypeClaimSchemaSources(input: {
 //     another value is refused by the same schema;
 //   - a kind is `text` (a non-empty string) or `address` (an absolute http or
 //     https URL, returned as its canonical form);
+//   - a list of records is a property with `"type": "array"` whose `items` are
+//     `"type": "object"`, each declared key a `"type": "string"` property of
+//     the items; its keys are flat names of the same form, at most
+//     PUBLISHED_FIELDS_MAX of them, and it holds at most PUBLISHED_RECORDS_MAX
+//     records;
 //   - at most PUBLISHED_FIELDS_MAX fields per type.
 // The read adds its own bound on top (artifact-service.ts): it checks every
 // registered declaration again (publishedFieldDeclarationProblem), a value over
@@ -396,10 +407,19 @@ export const PUBLISHED_FIELD_VALUE_MAX_CHARS = 2048;
 /** A published field's name: a flat key, letters and digits, starting with a letter. */
 export const PUBLISHED_FIELD_NAME_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 
-export type PublishedFieldDeclaration = {
-  readonly field: string;
+/** The most records one list of records holds. */
+export const PUBLISHED_RECORDS_MAX = 50;
+
+/** One key of the records of a list, with its kind. */
+export type PublishedRecordKey = {
+  readonly key: string;
   readonly kind: PublishedFieldKind;
 };
+
+/** One published field: a single value, or a list of records. */
+export type PublishedFieldDeclaration =
+  | { readonly field: string; readonly kind: PublishedFieldKind }
+  | { readonly field: string; readonly kind: "records"; readonly keys: readonly PublishedRecordKey[] };
 
 /**
  * The top-level keys of an artifact row's data that CORE writes itself (the
@@ -430,6 +450,16 @@ export const CORE_ARTIFACT_DATA_KEYS = [
  * Null when allowed, else the reason.
  */
 export function publishedFieldDeclarationProblem(field: string, kind: unknown): string | null {
+  const nameProblem = publishedFieldNameProblem(field);
+  if (nameProblem !== null) return nameProblem;
+  if (!(PUBLISHED_FIELD_KINDS as readonly unknown[]).includes(kind)) {
+    return `must have the kind ${PUBLISHED_FIELD_KINDS.join(" or ")}`;
+  }
+  return null;
+}
+
+/** Whether a name may be a published field's, whatever its kind. */
+export function publishedFieldNameProblem(field: string): string | null {
   if (typeof field !== "string" || !PUBLISHED_FIELD_NAME_RE.test(field)) {
     return "must be letters and digits, start with a letter, and be at most 64 characters";
   }
@@ -439,14 +469,140 @@ export function publishedFieldDeclarationProblem(field: string, kind: unknown): 
   if (field in Object.prototype) {
     return "is a property of every object";
   }
-  if (!(PUBLISHED_FIELD_KINDS as readonly unknown[]).includes(kind)) {
-    return `must have the kind ${PUBLISHED_FIELD_KINDS.join(" or ")}`;
+  return null;
+}
+
+/**
+ * Whether the keys of a list of records are within the bound: one to
+ * PUBLISHED_FIELDS_MAX flat names, none a property of `Object.prototype`, each
+ * of a known kind. Null when allowed, else the reason. A key inside a record
+ * may carry a name core writes on a row: it is never a key of the row.
+ */
+export function publishedRecordKeysProblem(keys: readonly PublishedRecordKey[]): string | null {
+  if (keys.length === 0 || keys.length > PUBLISHED_FIELDS_MAX) {
+    return `must name one to ${PUBLISHED_FIELDS_MAX} keys`;
+  }
+  for (const { key, kind } of keys) {
+    if (!PUBLISHED_FIELD_NAME_RE.test(key) || key in Object.prototype) {
+      return `key '${key}' must be letters and digits, start with a letter, and be no property of every object`;
+    }
+    if (!(PUBLISHED_FIELD_KINDS as readonly unknown[]).includes(kind)) {
+      return `key '${key}' must have the kind ${PUBLISHED_FIELD_KINDS.join(" or ")}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The value a read returns for one `text` or `address` value, or null when it
+ * returns none: a non-empty string of at most PUBLISHED_FIELD_VALUE_MAX_CHARS
+ * characters, an address only as an absolute http or https URL without a user
+ * name or password, as its canonical form.
+ */
+export function publishedValueOf(raw: unknown, kind: PublishedFieldKind): string | null {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  if (raw.length > PUBLISHED_FIELD_VALUE_MAX_CHARS) return null;
+  if (kind !== "address") return raw;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  // An address that carries a user name or password is left out: the reader
+  // would get a credential.
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  return parsed.href.length > PUBLISHED_FIELD_VALUE_MAX_CHARS ? null : parsed.href;
+}
+
+/**
+ * Why a value is no list of records that a read returns whole, or null when it
+ * is one. An empty string is allowed for a key: it states no value.
+ */
+function publishedRecordsValueProblem(
+  value: unknown,
+  keys: readonly PublishedRecordKey[],
+): string | null {
+  if (!Array.isArray(value)) return "it is not a list";
+  if (value.length > PUBLISHED_RECORDS_MAX) return `it holds more than ${PUBLISHED_RECORDS_MAX} entries`;
+  const kinds = new Map(keys.map(({ key, kind }) => [key, kind]));
+  for (const [index, record] of value.entries()) {
+    const entry = `entry ${index + 1}`;
+    if (!isPlainRecord(record)) return `${entry} is not a record`;
+    let stated = 0;
+    for (const [key, raw] of Object.entries(record)) {
+      const kind = kinds.get(key);
+      if (kind === undefined) return `${entry} carries a key the type does not declare`;
+      if (raw === "") continue;
+      if (publishedValueOf(raw, kind) === null) return `${entry} carries a value of '${key}' that a read leaves out`;
+      stated += 1;
+    }
+    if (stated === 0) return `${entry} states no value`;
+  }
+  return null;
+}
+
+/**
+ * The one sentence that refuses a write of a list of records, or null when the
+ * write may go on. Only the lists the patch names are judged. A stored list a
+ * read cannot return whole is never written over, and a list over the bound is
+ * refused, so no record is cut or lost without a word.
+ */
+export function publishedRecordsWriteRefusal(
+  declarations: readonly PublishedFieldDeclaration[],
+  patch: Record<string, unknown>,
+  stored: Record<string, unknown> | null,
+): string | null {
+  for (const declaration of declarations) {
+    if (declaration.kind !== "records") continue;
+    const { field, keys } = declaration;
+    if (!Object.hasOwn(patch, field)) continue;
+    if (stored !== null && Object.hasOwn(stored, field)) {
+      const storedProblem = publishedRecordsValueProblem(stored[field], keys);
+      if (storedProblem !== null) {
+        return `The list '${field}' stored on this item cannot be read back whole (${storedProblem}), so it is not written over. Nothing was written.`;
+      }
+    }
+    const next = patch[field];
+    if (Array.isArray(next) && next.length > PUBLISHED_RECORDS_MAX) {
+      return `The list '${field}' on this item is full: it holds at most ${PUBLISHED_RECORDS_MAX} entries, so the new entry was not written. Nothing was written.`;
+    }
+    const problem = publishedRecordsValueProblem(next, keys);
+    if (problem !== null) {
+      return `The list '${field}' was not written: ${problem}. Nothing was written.`;
+    }
   }
   return null;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** One list of records of a declaration, or the reason it is refused. */
+function parsePublishedRecords(
+  field: string,
+  declared: Record<string, unknown>,
+  properties: Record<string, unknown>,
+): PublishedFieldDeclaration | string {
+  const nameProblem = publishedFieldNameProblem(field);
+  if (nameProblem !== null) return nameProblem;
+  const keys = Object.keys(declared).map((key) => ({ key, kind: declared[key] as PublishedFieldKind }));
+  const keysProblem = publishedRecordKeysProblem(keys);
+  if (keysProblem !== null) return keysProblem;
+  const property = Object.hasOwn(properties, field) ? properties[field] : undefined;
+  const items = isPlainRecord(property) && property.type === "array" ? property.items : undefined;
+  if (!isPlainRecord(items) || items.type !== "object" || !isPlainRecord(items.properties)) {
+    return 'must be a property of the schema with "type": "array" and "items" of "type": "object"';
+  }
+  for (const { key } of keys) {
+    const item = Object.hasOwn(items.properties, key) ? items.properties[key] : undefined;
+    if (!isPlainRecord(item) || item.type !== "string") {
+      return `key '${key}' must be a property of the items with "type": "string"`;
+    }
+  }
+  return { field, kind: "records", keys };
 }
 
 /**
@@ -474,6 +630,12 @@ export function parseClaimPublishedFields(
   const fields: PublishedFieldDeclaration[] = [];
   for (const field of names) {
     const kind = declared[field];
+    if (isPlainRecord(kind)) {
+      const list = parsePublishedRecords(field, kind, properties);
+      if (typeof list === "string") errors.push(`${k} field '${field}' ${list}`);
+      else fields.push(list);
+      continue;
+    }
     const problem = publishedFieldDeclarationProblem(field, kind);
     if (problem !== null) {
       errors.push(`${k} field '${field}' ${problem}`);

@@ -32,6 +32,14 @@ const schema = (declaration, extraProperties = {}) => ({
   ...(declaration === undefined ? {} : { [CLAIM_PUBLISHED_FIELDS_KEYWORD]: declaration }),
 });
 
+function listOf(properties) {
+  return { type: "array", items: { type: "object", properties } };
+}
+
+function records(keys, property = listOf({ board: { type: "string" }, link: { type: "string" } })) {
+  return schema({ postings: keys }, { postings: property });
+}
+
 const cin = (type, s) => ({
   kind: "artifact",
   artifact: { objectTypes: [{ type, claim: "dedicated", schema: s }] },
@@ -79,6 +87,27 @@ const CASES = [
     ),
     true,
   ],
+  // A list of records (cinatra#7136): a map of record keys to kinds, over an
+  // array property whose items state each key as a string.
+  ["a list of records", records({ board: "text", link: "address" }), true],
+  ["a record key core writes on a row", records({ title: "text" }, listOf({ title: { type: "string" } })), true],
+  ["a list of records with no key", records({}), false],
+  ["a record key of an unknown kind", records({ board: "secret" }), false],
+  ["a record key that is a path", records({ "a.b": "text" }, listOf({ "a.b": { type: "string" } })), false],
+  ["a record key of every object", records({ toString: "text" }, listOf({ toString: { type: "string" } })), false],
+  ["a record key the items lack", records({ token: "text" }), false],
+  ["a record key that is no string", records({ count: "text" }, listOf({ count: { type: "number" } })), false],
+  ["a list property that is no array", records({ board: "text" }, { type: "string" }), false],
+  ["items that are no object", records({ board: "text" }, { type: "array", items: { type: "string" } }), false],
+  [
+    "seventeen record keys",
+    records(
+      Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`key${i}`, "text"])),
+      listOf(Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`key${i}`, { type: "string" }]))),
+    ),
+    false,
+  ],
+  ["a list under a core key", schema({ title: { board: "text" } }, { title: listOf({ board: { type: "string" } }) }), false],
 ];
 
 describe("the published fields declaration (cinatra#6401)", () => {

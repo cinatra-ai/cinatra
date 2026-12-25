@@ -7,6 +7,7 @@ import type { PrimitiveInvocationRequest, PrimitiveActorContext } from "@cinatra
 // OBJECTS_TYPE_NOT_REGISTERED code + remediation detail reach the agent run's
 // tool result (unlike a plain Error, which is flattened to `primitive_failed`).
 import { PrimitiveInvocationError } from "@cinatra-ai/mcp-client";
+import { publishedRecordsWriteRefusal } from "../claims";
 // Project-move helpers composed into `objects_update` for the optional
 // `projectId` change branch:
 //   - assertProjectWritable: target-side authz (write on target, target NOT
@@ -1020,6 +1021,35 @@ function deriveSaveDefaults(
  * can never carry a validator, so it short-circuits WITHOUT the
  * `typeHasActiveDedicatedClaim` query — only a registered type pays the probe.
  */
+/** Stable code of the refusal of `enforcePublishedRecordsBound`. */
+export const OBJECTS_PUBLISHED_RECORDS_REFUSED = "OBJECTS_PUBLISHED_RECORDS_REFUSED" as const;
+
+/**
+ * The bound of a type's published lists of records, on the write: a list over
+ * the bound, a list a read would return only in part, or a write over a stored
+ * list of that kind is refused with one sentence. It names no field and no key:
+ * both are the type's own declaration.
+ */
+function enforcePublishedRecordsBound(
+  objectTypeId: string,
+  patch: unknown,
+  stored: unknown,
+): void {
+  const declared = objectTypeRegistry.resolve(objectTypeId)?.publishedFields;
+  if (!declared || typeof patch !== "object" || patch === null) return;
+  const message = publishedRecordsWriteRefusal(
+    declared,
+    patch as Record<string, unknown>,
+    (stored as Record<string, unknown> | null | undefined) ?? null,
+  );
+  if (message === null) return;
+  throw new PrimitiveInvocationError({
+    code: OBJECTS_PUBLISHED_RECORDS_REFUSED,
+    message,
+    retryable: false,
+  });
+}
+
 async function enforceActivatedTypePayload(
   objectTypeId: string,
   orgId: string | null,
@@ -2706,6 +2736,7 @@ export function createObjectsPrimitiveHandlers() {
       // invalid payload for an activated (dedicated-claimed + registered-schema)
       // type BEFORE it is persisted. No-op for the generic fallback type (its
       // schema accepts any object) and for unclaimed types.
+      enforcePublishedRecordsBound(persistedType, persistedData, existingRow?.data);
       await enforceActivatedTypePayload(persistedType, orgId, persistedData);
       // The memory gates above key on the DECLARED `typeHint`, which is how
       // every memory write actually arrives — the type resolves statically on
@@ -3584,6 +3615,7 @@ export function createObjectsPrimitiveHandlers() {
         ...incomingData,
       };
       if (input.data !== undefined && !emptyPatch) {
+        enforcePublishedRecordsBound(existing.type, incomingData, existing.data);
         await enforceActivatedTypePayload(existing.type, orgId, mergedData);
         // Draftable lock (cinatra#1449/#1457): a content edit is the primary way
         // to mutate a locked draft, so reject it here BEFORE any commit (ahead of

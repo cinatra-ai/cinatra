@@ -3073,8 +3073,9 @@ const CLAIM_ENTRY_KEYS = new Set(["type", "claim", "dispositions", "schema"]);
 
 // The published fields of a type (cinatra#6401). Mirrors, value-identical,
 // CLAIM_PUBLISHED_FIELDS_KEYWORD, PUBLISHED_FIELD_KINDS, PUBLISHED_FIELDS_MAX,
-// PUBLISHED_FIELD_NAME_RE, CORE_ARTIFACT_DATA_KEYS,
-// publishedFieldDeclarationProblem and parseClaimPublishedFields (claims.ts).
+// PUBLISHED_FIELD_NAME_RE, CORE_ARTIFACT_DATA_KEYS, publishedFieldNameProblem,
+// publishedFieldDeclarationProblem, publishedRecordKeysProblem and
+// parseClaimPublishedFields with its lists of records (claims.ts).
 export const CLAIM_PUBLISHED_FIELDS_KEYWORD = "x-cinatra-published";
 const PUBLISHED_FIELD_KINDS = ["text", "address"];
 const PUBLISHED_FIELDS_MAX = 16;
@@ -3093,12 +3094,54 @@ export const CORE_ARTIFACT_DATA_KEYS = Object.freeze([
 ]);
 
 function publishedFieldDeclarationProblem(field, kind) {
+  const nameProblem = publishedFieldNameProblem(field);
+  if (nameProblem !== null) return nameProblem;
+  if (!PUBLISHED_FIELD_KINDS.includes(kind)) return `must have the kind ${PUBLISHED_FIELD_KINDS.join(" or ")}`;
+  return null;
+}
+
+function publishedFieldNameProblem(field) {
   if (typeof field !== "string" || !PUBLISHED_FIELD_NAME_RE.test(field)) {
     return "must be letters and digits, start with a letter, and be at most 64 characters";
   }
   if (CORE_ARTIFACT_DATA_KEYS.includes(field)) return "is a key core writes on every artifact row";
   if (field in Object.prototype) return "is a property of every object";
-  if (!PUBLISHED_FIELD_KINDS.includes(kind)) return `must have the kind ${PUBLISHED_FIELD_KINDS.join(" or ")}`;
+  return null;
+}
+
+function publishedRecordKeysProblem(keys, declared) {
+  if (keys.length === 0 || keys.length > PUBLISHED_FIELDS_MAX) {
+    return `must name one to ${PUBLISHED_FIELDS_MAX} keys`;
+  }
+  for (const key of keys) {
+    if (!PUBLISHED_FIELD_NAME_RE.test(key) || key in Object.prototype) {
+      return `key '${key}' must be letters and digits, start with a letter, and be no property of every object`;
+    }
+    if (!PUBLISHED_FIELD_KINDS.includes(declared[key])) {
+      return `key '${key}' must have the kind ${PUBLISHED_FIELD_KINDS.join(" or ")}`;
+    }
+  }
+  return null;
+}
+
+/** The problem of one declared list of records, or null. */
+function publishedRecordsDeclarationProblem(field, declared, properties) {
+  const nameProblem = publishedFieldNameProblem(field);
+  if (nameProblem !== null) return nameProblem;
+  const keys = Object.keys(declared);
+  const keysProblem = publishedRecordKeysProblem(keys, declared);
+  if (keysProblem !== null) return keysProblem;
+  const property = Object.hasOwn(properties, field) ? properties[field] : undefined;
+  const items = isPlainObject(property) && property.type === "array" ? property.items : undefined;
+  if (!isPlainObject(items) || items.type !== "object" || !isPlainObject(items.properties)) {
+    return 'must be a property of the schema with "type": "array" and "items" of "type": "object"';
+  }
+  for (const key of keys) {
+    const item = Object.hasOwn(items.properties, key) ? items.properties[key] : undefined;
+    if (!isPlainObject(item) || item.type !== "string") {
+      return `key '${key}' must be a property of the items with "type": "string"`;
+    }
+  }
   return null;
 }
 
@@ -3122,6 +3165,11 @@ export function publishedFieldsDeclarationProblems(schema) {
   }
   const properties = isPlainObject(schema.properties) ? schema.properties : {};
   for (const field of names) {
+    if (isPlainObject(declared[field])) {
+      const list = publishedRecordsDeclarationProblem(field, declared[field], properties);
+      if (list !== null) problems.push(`${k} field '${field}' ${list}`);
+      continue;
+    }
     const problem = publishedFieldDeclarationProblem(field, declared[field]);
     if (problem !== null) {
       problems.push(`${k} field '${field}' ${problem}`);
