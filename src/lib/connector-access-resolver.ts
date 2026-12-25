@@ -16,6 +16,7 @@ import "server-only";
 // (absence-only fallback).
 // ---------------------------------------------------------------------------
 
+import { runPostgresQueriesAsync } from "@/lib/postgres-async";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/database";
 // Schema from the client-safe types module (zod only): a value import of the
@@ -193,10 +194,10 @@ export type LiveConnectorRecord =
   | { status: "absent" }
   | { status: "error" };
 
-export function resolveLiveConnectorRecordSync(orgId: string, packageId: string): LiveConnectorRecord {
+export async function resolveLiveConnectorRecord(orgId: string, packageId: string): Promise<LiveConnectorRecord> {
   try {
     const schemaQ = postgresSchema.replaceAll('"', '""');
-    const [installed] = runPostgresQueriesSync({
+    const [installed] = await runPostgresQueriesAsync({
       connectionString: getPostgresConnectionString(),
       queries: [
         {

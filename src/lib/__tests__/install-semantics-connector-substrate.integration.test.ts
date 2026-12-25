@@ -457,7 +457,7 @@ describe.skipIf(!HAS_DB)("cinatra#2697 AC-3 — bundled/system connectors keep t
   it("the LIVE record is the platform anchor for both organizations, until it is archived (cinatra#7121)", async () => {
     const id = await installBundledPlatformAnchor();
     for (const org of [ORG_A, ORG_B]) {
-      expect(syncResolver.resolveLiveConnectorRecordSync(org, BUNDLED_PKG), org).toMatchObject({
+      expect(await syncResolver.resolveLiveConnectorRecord(org, BUNDLED_PKG), org).toMatchObject({
         status: "live",
         shipped: true,
         access: { resourceId: id, policy: null, coOwnerUserIds: [] },
@@ -467,7 +467,7 @@ describe.skipIf(!HAS_DB)("cinatra#2697 AC-3 — bundled/system connectors keep t
       actor: { source: "dispatcher", userId: "u-7121" },
       reason: "cinatra#7121 fixture",
     });
-    expect(syncResolver.resolveLiveConnectorRecordSync(ORG_A, BUNDLED_PKG)).toEqual({ status: "archived" });
+    expect(await syncResolver.resolveLiveConnectorRecord(ORG_A, BUNDLED_PKG)).toEqual({ status: "archived" });
   });
 
   it("a non-bundled PLATFORM connector is still refused at the install chokepoint", async () => {
@@ -485,26 +485,26 @@ describe.skipIf(!HAS_DB)("cinatra#2697 AC-3 — bundled/system connectors keep t
 // ---------------------------------------------------------------------------
 
 describe.skipIf(!HAS_DB)("cinatra#7121 — the live connector record", () => {
-  const live = (org: string, pkg: string) => syncResolver.resolveLiveConnectorRecordSync(org, pkg);
+  const live = (org: string, pkg: string) => syncResolver.resolveLiveConnectorRecord(org, pkg);
   const orgAnchor = (org: string) => ({ ownerLevel: "organization", ownerId: org, organizationId: org });
 
   it("an organization's archived record is removed for it, and changes nothing for the other one", async () => {
     const rowA = await installConnectorAtAnchor(orgAnchor(ORG_A), BOTH_PKG);
     const rowB = await installConnectorAtAnchor(orgAnchor(ORG_B), BOTH_PKG);
-    expect(live(ORG_A, BOTH_PKG)).toMatchObject({ status: "live", shipped: false, access: { resourceId: rowA } });
+    expect(await live(ORG_A, BOTH_PKG)).toMatchObject({ status: "live", shipped: false, access: { resourceId: rowA } });
     await lifecycle.transitionExtensionLifecycle(rowA, "archive", {
       actor: { source: "dispatcher", userId: "u-7121" },
       reason: "cinatra#7121 fixture",
     });
-    expect(live(ORG_A, BOTH_PKG)).toEqual({ status: "archived" });
-    expect(live(ORG_B, BOTH_PKG)).toMatchObject({ status: "live", access: { resourceId: rowB } });
+    expect(await live(ORG_A, BOTH_PKG)).toEqual({ status: "archived" });
+    expect(await live(ORG_B, BOTH_PKG)).toMatchObject({ status: "live", access: { resourceId: rowB } });
     // The page still asks which record's rule governs, whatever its state.
     expect(syncResolver.resolveConnectorCanonicalAccessSync(ORG_A, BOTH_PKG)).toMatchObject({
       status: "found",
       access: { resourceId: rowA },
     });
     await lifecycle.deleteScopedCanonicalRow(rowA);
-    expect(live(ORG_A, BOTH_PKG)).toEqual({ status: "absent" });
+    expect(await live(ORG_A, BOTH_PKG)).toEqual({ status: "absent" });
   });
 
   it("the writers store the rule and the declaration as objects, never as the text of one", async () => {
@@ -523,7 +523,7 @@ describe.skipIf(!HAS_DB)("cinatra#7121 — the live connector record", () => {
       [id],
     );
     expect(rows).toEqual([{ declaration: "object", policy: "object" }]);
-    expect(live(ORG_A, WS_PKG)).toMatchObject({
+    expect(await live(ORG_A, WS_PKG)).toMatchObject({
       status: "live",
       access: { accessDeclaration: { scope: "workspace" }, policy: { runDataVisibility: ["workspace"] } },
     });
@@ -545,10 +545,10 @@ describe.skipIf(!HAS_DB)("cinatra#7121 — the live connector record", () => {
       runExecuteVisibility: tokens,
       allowRunSharing: false,
     });
-    expect(live(ORG_A, WS_PKG)).toMatchObject({ status: "live", access: { policy: { runDataVisibility: tokens } } });
+    expect(await live(ORG_A, WS_PKG)).toMatchObject({ status: "live", access: { policy: { runDataVisibility: tokens } } });
     for (const policy of [{ runDataVisibility: "nobody" }, {}, null, JSON.stringify({ runDataVisibility: tokens })]) {
       await store(policy);
-      expect(live(ORG_A, WS_PKG)).toEqual({ status: "error" });
+      expect(await live(ORG_A, WS_PKG)).toEqual({ status: "error" });
     }
   });
 });

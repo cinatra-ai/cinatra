@@ -37,8 +37,8 @@ vi.mock("@/lib/database", () => ({
   getPostgresConnectionString: () => "postgres://test",
   postgresSchema: "test",
 }));
-vi.mock("@/lib/postgres-sync", () => ({
-  runPostgresQueriesSync: ({ queries }: { queries: Array<{ text: string; values: string[] }> }) =>
+const query = vi.hoisted(() =>
+  ({ queries }: { queries: Array<{ text: string; values: string[] }> }) =>
     queries.map(({ text, values }) => {
       if (state.databaseDown) throw new Error("the database does not answer");
       state.statements.push(text);
@@ -61,6 +61,10 @@ vi.mock("@/lib/postgres-sync", () => ({
         ),
       };
     }),
+);
+vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: query }));
+vi.mock("@/lib/postgres-async", () => ({
+  runPostgresQueriesAsync: async (input: Parameters<typeof query>[0]) => query(input),
 }));
 vi.mock("@/lib/connector-access-config-host", () => ({
   connectorCatalogAccessDeclaration: () => state.shipped,

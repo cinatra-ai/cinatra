@@ -38,7 +38,7 @@ import {
   connectorCatalogAccessDeclaration,
   connectorCatalogDefaultVisibility,
 } from "@/lib/connector-access-config-host";
-import { resolveLiveConnectorRecordSync } from "@/lib/connector-access-resolver";
+import { resolveLiveConnectorRecord } from "@/lib/connector-access-resolver";
 import {
   decideRecordedConnectorAccess,
   decideShippedConnectorAccess,
@@ -126,8 +126,8 @@ type AccessRule = {
 
 /** The rule that governs the connector for the organization, or `null` when it
  *  is not installed there. Throws when it cannot be read. */
-function readAccessRule(packageName: string, orgId: string): AccessRule | null {
-  const record = resolveLiveConnectorRecordSync(orgId, packageName);
+async function readAccessRule(packageName: string, orgId: string): Promise<AccessRule | null> {
+  const record = await resolveLiveConnectorRecord(orgId, packageName);
   if (record.status === "error") throw new Error(`The access rule of ${packageName} could not be read.`);
   if (record.status === "archived") return null;
 
@@ -183,7 +183,7 @@ export const mayUseConnector: HostConnectorAccessService["mayUseConnector"] = as
   await requireOrganization(orgId);
   if (subject.kind !== "person") await requireAreaInOrganization(subject, orgId);
 
-  const rule = readAccessRule(packageName, orgId);
+  const rule = await readAccessRule(packageName, orgId);
   if (!rule) return { allowed: false, reason: "not_installed", accessGivenBy: "platform_admin" };
 
   const { openTo, fixedToAdministrators } = rule;
