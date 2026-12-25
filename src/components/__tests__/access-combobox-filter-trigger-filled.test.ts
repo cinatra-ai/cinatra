@@ -35,4 +35,14 @@ describe("AccessCombobox multiple-mode trigger", () => {
     expect(c).not.toContain("border-line");
     expect(c).not.toContain("rounded-control");
   });
+
+  it("opens a popover with the 2xl radius and a filled search field", () => {
+    // The components drawing: the open popover has the 2xl radius; its
+    // search field is the filled Input (no white ground of its own).
+    const contents = SRC.match(/<PopoverContent\b[\s\S]*?>/g) ?? [];
+    expect(contents.length).toBe(2);
+    for (const c of contents) expect(c).toMatch(/className="[^"]*\brounded-2xl\b[^"]*"/);
+    expect(SRC).not.toContain('className="bg-surface-strong h-8 pr-7"');
+    expect(SRC).toMatch(/placeholder="Search…"[\s\S]*?className="h-8 pr-7"/);
+  });
 });

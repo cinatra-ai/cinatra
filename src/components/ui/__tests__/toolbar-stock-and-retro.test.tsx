@@ -82,6 +82,17 @@ describe("the stock form of the toolbar", () => {
     expect(getByRole("toolbar", { name: "Mine" }).getAttribute("data-level")).toBe("3");
   });
 
+  it("the bar is the toolbar ground of the components drawing: the muted ground, no border, 48px, 8px inside", () => {
+    // The components drawing: "ground var(--toolbar)", "no border", 48px
+    // high. In the neutral pack --toolbar is --surface-muted, the ground of
+    // the stock bg-muted. p-2 and the 32px controls give 48px.
+    const { getByRole } = bar();
+    const t = tokens(getByRole("toolbar", { name: "Library" }));
+    expect(t).toEqual(expect.arrayContaining(["bg-muted", "min-h-12", "p-2"]));
+    expect(t).not.toContain("border");
+    expect(t).not.toContain("bg-background");
+  });
+
   it("the bar and each child bar have the 2xl radius of the components drawing", () => {
     // The components drawing gives the toolbar "2xl radius" (18px in the
     // default pack). rounded-2xl is the stock class of that radius.
@@ -177,11 +188,10 @@ describe("the retro form of the toolbar", () => {
   const mix = (token: string, percent: number) => `color-mix(in oklab, var(--${token}) ${percent}%, transparent)`;
 
   it("the bar is the toolbar ground with no border, 48px high, 7px inside", () => {
-    expect(retroRemap("toolbar", "bg-background")).toBe("background-color: var(--toolbar);");
-    expect(retroRemap("toolbar", "border")).toBe("border-width: 0;");
+    expect(retroRemap("toolbar", "bg-muted")).toBe("background-color: var(--toolbar);");
     expect(retroRemap("toolbar", "rounded-2xl")).toBe("border-radius: var(--radius-chip);");
-    expect(retroRemap("toolbar", "min-h-10")).toBe("min-height: calc(var(--spacing) * 12);");
-    expect(retroRemap("toolbar", "p-1")).toBe("padding: 7px;");
+    expect(retroRemap("toolbar", "min-h-12")).toBe("min-height: calc(var(--spacing) * 12);");
+    expect(retroRemap("toolbar", "p-2")).toBe("padding: 7px;");
   });
 
   it("each child level has its own ground, height and inner space", () => {

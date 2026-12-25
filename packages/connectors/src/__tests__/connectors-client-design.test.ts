@@ -203,6 +203,9 @@ describe("ConnectorsClient design-system contract", () => {
         expect(merged).not.toContain("gap-1");
         expect(merged).toContain("h-full");
         expect(merged).not.toContain("h-7");
+        // The focus ring is drawn inside the segment, so the group (which
+        // clips its segments to its radius) does not cut it off.
+        expect(merged).toContain("focus-visible:ring-inset");
         // The hover tint is the status tint at 20%, not the stock muted ground.
         expect(merged).not.toContain("hover:bg-muted");
         expect(item).toMatch(/<(LayoutGrid|PlugConnected|Unplug) className="size-\[13px\]"/);
@@ -475,6 +478,32 @@ describe("ConnectorsClient design-system contract", () => {
       const sort = SRC.match(/<Button\s+variant="ghost"[^>]*aria-label="Sort connectors"/);
       expect(sort).not.toBeNull();
       expect(sort![0]).not.toMatch(/size="sm"/);
+    });
+
+    it("gives the search field the 300px width of the connectors drawing", () => {
+      const wrap = SRC.match(/<div className="relative ([^"]+)">\s*<ToolbarSearchInput/);
+      expect(wrap).not.toBeNull();
+      expect(wrap![1].split(/\s+/)).toEqual(["w-[300px]"]);
+    });
+
+    it("draws both empty panels as the stock Empty with its dashed border", () => {
+      // The components drawing, Empty: centred, a dashed border, 48px of
+      // padding, the 3xl radius, an 18px title at 500, a 14px muted
+      // description. The stock Empty draws these; `border` gives the 1px
+      // dashed line.
+      expect(SRC).toMatch(/import \{[^}]*\bEmpty\b[^}]*\} from "@\/components\/ui\/empty"/);
+      for (const id of ['data-testid="connectors-empty-panel"', 'data-testid="connectors-connected-empty-panel"']) {
+        const at = SRC.indexOf(id);
+        expect(at).toBeGreaterThan(-1);
+        const open = SRC.lastIndexOf("<", at);
+        expect(SRC.slice(open, open + 6)).toBe("<Empty");
+        const tag = SRC.slice(open, SRC.indexOf(">", at) + 1);
+        expect(tag).toMatch(/className="mt-4 border"/);
+        expect(tag).not.toMatch(/soft-panel|rounded-card|py-16/);
+      }
+      expect(SRC).toMatch(/<EmptyTitle role="heading" aria-level=\{2\}>No connectors to show<\/EmptyTitle>/);
+      expect(SRC).toMatch(/<EmptyTitle role="heading" aria-level=\{2\}>No connected services in this view<\/EmptyTitle>/);
+      expect(SRC).not.toMatch(/<h2 className="text-lg font-semibold">/);
     });
 
     it("renames the search placeholder to 'Search connectors'", () => {
