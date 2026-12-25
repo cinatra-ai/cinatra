@@ -117,6 +117,22 @@ export async function scheduleTrigger(
   throw new Error(`invalid trigger configuration: ${JSON.stringify(args)}`);
 }
 
+/**
+ * Fire a one-off NOW whose time has passed without a release (cinatra#6940): its own
+ * job was refused, or is late, and may be spent.
+ *
+ * The same release job, so the same checks. No job id: the queue keeps finished jobs
+ * and would drop a second one under the first one's id. The fire carries the time it
+ * is for, and the release job starts nothing once the row names another one.
+ */
+export async function fireOverdueTrigger(trigger: { runId: string; scheduledAt: Date | null }): Promise<void> {
+  await enqueueBackgroundJob(
+    BACKGROUND_JOB_NAMES.AGENT_RUN_TRIGGER_RELEASE,
+    { runId: trigger.runId, overdueSince: trigger.scheduledAt?.toISOString() ?? null },
+    { attempts: 3, backoff: { type: "exponential", delay: 5_000 } },
+  );
+}
+
 export type CancelTriggerArgs = {
   jobSchedulerId: string | null;
   triggerType: "immediate" | "scheduled" | "recurring";

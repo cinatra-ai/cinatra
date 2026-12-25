@@ -36,6 +36,9 @@ const state = vi.hoisted(() => ({
   claimWaits: 0,
   claimUnavailable: 0,
   beforeClaim: null as null | (() => Promise<unknown>),
+  beforeSave: null as null | (() => Promise<unknown>),
+  beforeFire: null as null | (() => Promise<unknown>),
+  queueRefuses: 0,
 }));
 const STARTED = "the run started (test stop)";
 
@@ -95,6 +98,9 @@ vi.mock("../trigger-store", () => {
     },
     // The real upsert: a write that names no release stamp leaves it as it is.
     createOrUpdateRunTrigger: async (input: Record<string, unknown>) => {
+      const hook = state.beforeSave;
+      state.beforeSave = null;
+      if (hook) await hook();
       state.triggers.set(input.runId as string, {
         releasedAt: null,
         lastFiredAt: null,
@@ -145,6 +151,10 @@ vi.mock("../trigger-claim", async (orig) => {
 vi.mock("@/lib/background-jobs", () => ({
   BACKGROUND_JOB_NAMES: { AGENT_RUN_TRIGGER_RELEASE: "release", AGENT_BUILDER_EXECUTION: "execute" },
   enqueueBackgroundJob: async (name: string, data: Record<string, unknown>, options: { delay?: number; jobId?: string } = {}) => {
+    if (state.queueRefuses > 0) {
+      state.queueRefuses -= 1;
+      throw new Error("the queue is not reachable (test)");
+    }
     state.jobs.push({ name, data, id: options.jobId, dueAt: Date.now() + (options.delay ?? 0) });
   },
   ensureBackgroundJobRuntime: async () => ({
@@ -176,8 +186,12 @@ vi.mock("@/lib/pm-integration-providers", () => ({
   deleteRunTriggerPmTask: async () => undefined,
 }));
 vi.mock("@/lib/agent-run-readiness", () => ({
-  assertAgentRunReadyByPackage: async () =>
-    state.connectionMissing ? { unconfiguredConnectors: [{ displayName: "Made-up", packageName: "@example/made-up" }] } : null,
+  assertAgentRunReadyByPackage: async () => {
+    const hook = state.beforeFire;
+    state.beforeFire = null;
+    if (hook) await hook();
+    return state.connectionMissing ? { unconfiguredConnectors: [{ displayName: "Made-up", packageName: "@example/made-up" }] } : null;
+  },
 }));
 vi.mock("@/lib/authz", () => ({ logAuditEvent: async () => undefined, POLICY_VERSION: "test" }));
 vi.mock("../recommendation-hold", () => ({ maybeHoldRunForRecommendation: async () => ({ held: false }) }));
@@ -247,7 +261,10 @@ async function deliverDueJobs(): Promise<void> {
       else await runAgentBuilderExecutionJob(job.data as never, "execute");
     } catch (err) {
       // A run held at a gated step goes back to the queue with a delay.
-      if (err instanceof TriggerGateClosedError) jobs.push({ ...job, dueAt: Date.now() + 60_000 });
+      // The worker's own handling (src/lib/background-jobs-registry.ts).
+      if (err instanceof TriggerGateClosedError) {
+        jobs.push({ ...job, data: { ...job.data, gateAttempt: err.nextAttempt }, dueAt: Date.now() + err.delayMs });
+      }
       else if (!(err instanceof Error && err.message === STARTED)) throw err;
     }
   }
@@ -319,6 +336,9 @@ beforeEach(() => {
   state.claimWaits = 0;
   state.claimUnavailable = 0;
   state.beforeClaim = null;
+  state.beforeSave = null;
+  state.beforeFire = null;
+  state.queueRefuses = 0;
   state.template = {
     id: "template-1",
     orgId: "org-1",
@@ -360,6 +380,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// Only an agent with a held step waits at the gate, so each row is asked of both.
+const AGENTS: [string, { stepId: string; riskClass: string }[]][] = [
+  ["without a held step", []],
+  ["with a held step", [{ stepId: "send", riskClass: "send" }]],
+];
+
 describe("a schedule set while the setup form is open", () => {
   it("one-off: the run starts at the chosen time and not at setup submit -6940", async () => {
     expect(await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF })).toMatchObject({ ok: true });
@@ -377,7 +403,8 @@ describe("a schedule set while the setup form is open", () => {
     expect(state.starts).toEqual([{ runId: RUN, at: CHOSEN }]);
   });
 
-  it("recurring: setup submit starts no extra run, each time starts one copy -6940", async () => {
+  it.each(AGENTS)("recurring, agent %s: setup submit starts no extra run, each time starts one copy -6940", async (_name, gatedSteps) => {
+    state.template.gatedSteps = gatedSteps;
     expect(await setRunTriggerForActor(ACTOR, { runId: RUN, ...DAILY })).toMatchObject({ ok: true });
     await clockTo(SUBMITTED);
     await submitSetup();
@@ -408,29 +435,127 @@ describe("a schedule set while the setup form is open", () => {
     expect(state.starts).toEqual([{ runId: RUN, at: CHOSEN }]);
   });
 
-  it("one-off whose time passed before setup was submitted starts at submit, it is not parked -6940", async () => {
-    await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF });
-    await clockTo("2027-01-12T11:00:00.000Z");
-    expect(state.starts).toEqual([]);
-    await submitSetup();
+  // An agent with a held step also needs the gate opened, or it is held forever.
+  describe.each(AGENTS)("the time passed while the form was open, agent %s", (_name, gatedSteps) => {
+    const LATE = "2027-01-12T11:00:00.000Z";
+    beforeEach(() => void (state.template.gatedSteps = gatedSteps));
 
-    expect(state.starts).toEqual([{ runId: RUN, at: "2027-01-12T11:00:00.000Z" }]);
+    async function fireIsRefusedWhileTheFormIsOpen(): Promise<void> {
+      await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF });
+      // The one release job ends without a release: a required connection is missing.
+      state.connectionMissing = true;
+      await clockTo(LATE);
+      expect(state.triggers.get(RUN)).toMatchObject({ releasedAt: null });
+      expect(jobs).toEqual([]);
+    }
+
+    it("it fired: the run starts at submit -6940", async () => {
+      await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF });
+      await clockTo(LATE);
+      expect(state.starts).toEqual([]);
+      await submitSetup();
+
+      await clockTo("2027-01-12T12:00:00.000Z");
+      expect(state.starts).toEqual([{ runId: RUN, at: LATE }]);
+    });
+
+    it("its fire was refused, the reason is gone: the run starts at submit -6940", async () => {
+      await fireIsRefusedWhileTheFormIsOpen();
+      state.connectionMissing = false;
+      await submitSetup();
+
+      expect(state.triggers.get(RUN)?.releasedAt).toBeInstanceOf(Date);
+      await clockTo("2027-01-12T12:00:00.000Z");
+      expect(state.starts).toEqual([{ runId: RUN, at: LATE }]);
+    });
+
+    it("its fire was refused, the reason stands: no start, it stays armed, and a new time set through the service starts it -6940", async () => {
+      await fireIsRefusedWhileTheFormIsOpen();
+      await submitSetup();
+
+      await clockTo("2027-01-12T11:15:00.000Z");
+      expect(state.starts).toEqual([]);
+      expect(jobs).toEqual([]);
+      expect(status()).toBe("armed");
+      expect(state.moments.get(RUN)).toBe("schedule");
+      expect(state.triggers.get(RUN)).toMatchObject({ releasedAt: null });
+
+      state.connectionMissing = false;
+      const later = { ...ONE_OFF, scheduledAt: "2027-01-12T11:30" };
+      expect(await setRunTriggerForActor(ACTOR, { runId: RUN, ...later })).toMatchObject({ ok: true });
+      await clockTo("2027-01-12T12:00:00.000Z");
+      expect(state.starts).toEqual([{ runId: RUN, at: "2027-01-12T11:30:00.000Z" }]);
+    });
+
+    it("a new time is being saved at submit: the run starts at the new time only -6940", async () => {
+      await fireIsRefusedWhileTheFormIsOpen();
+      state.connectionMissing = false;
+      let submitted: Promise<void> | undefined;
+      state.beforeSave = async () => {
+        // The old time is still in the row, and the save has the claim.
+        submitted = submitSetup();
+        let done = false;
+        void submitted.finally(() => (done = true));
+        while (!done && state.claimWaits === 0) await new Promise((resolve) => setImmediate(resolve));
+      };
+      await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF, scheduledAt: "2027-01-12T11:30" });
+      await submitted;
+
+      expect(status()).toBe("armed");
+      await clockTo("2027-01-12T12:00:00.000Z");
+      expect(state.starts).toEqual([{ runId: RUN, at: "2027-01-12T11:30:00.000Z" }]);
+    });
+
+    it("a new time is saved before the late fire decides: the run starts at the new time only -6940", async () => {
+      await fireIsRefusedWhileTheFormIsOpen();
+      state.connectionMissing = false;
+      state.beforeFire = () => setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF, scheduledAt: "2027-01-12T11:30" });
+      await submitSetup();
+
+      expect(state.beforeFire).toBeNull();
+      await clockTo("2027-01-12T12:00:00.000Z");
+      expect(state.starts).toEqual([{ runId: RUN, at: "2027-01-12T11:30:00.000Z" }]);
+    });
+
+    it("the queue does not take the late fire: the hand-off comes back and the run starts -6940", async () => {
+      await fireIsRefusedWhileTheFormIsOpen();
+      state.connectionMissing = false;
+      state.queueRefuses = 1;
+      await submitSetup();
+      expect(status()).toBe("queued");
+
+      await clockTo("2027-01-12T12:00:00.000Z");
+      expect(state.starts).toEqual([{ runId: RUN, at: "2027-01-12T11:00:30.000Z" }]);
+    });
+
+    it("run right after setup, its gate was never opened: the run starts at submit -6940", async () => {
+      // What a process that ended between the two writes of that choice leaves.
+      state.triggers.set(RUN, { runId: RUN, triggerType: "immediate", scheduledAt: null, enabled: true, releasedAt: null, stoppedAt: null });
+      await clockTo(LATE);
+      await submitSetup();
+
+      await clockTo("2027-01-12T12:00:00.000Z");
+      expect(state.starts).toEqual([{ runId: RUN, at: LATE }]);
+    });
+
+    it.each([
+      ["a disabled one-off", { triggerType: "scheduled", scheduledAt: new Date(CHOSEN), enabled: false, stoppedAt: null }],
+      ["a stopped one-off", { triggerType: "scheduled", scheduledAt: new Date(CHOSEN), enabled: true, stoppedAt: new Date(CHOSEN) }],
+      ["a stopped recurring schedule", { triggerType: "recurring", scheduledAt: null, enabled: false, stoppedAt: new Date(CHOSEN) }],
+    ])("%s: no start, the run waits at its schedule -6940", async (_kind, row) => {
+      state.triggers.set(RUN, { runId: RUN, releasedAt: null, jobSchedulerId: null, timezone: "UTC", ...row });
+      await clockTo(LATE);
+      await submitSetup();
+
+      await clockTo("2027-01-12T12:00:00.000Z");
+      expect(state.starts).toEqual([]);
+      expect(status()).toBe("armed");
+      expect(jobs).toEqual([]);
+    });
   });
 
-  it("one-off whose fire was refused while setup was open starts at submit, it is not parked -6940", async () => {
-    await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF });
-    // The one release job ends without a release: a required connection is missing.
-    state.connectionMissing = true;
-    await clockTo("2027-01-12T11:00:00.000Z");
-    expect(state.triggers.get(RUN)).toMatchObject({ releasedAt: null });
-    expect(jobs).toEqual([]);
-    state.connectionMissing = false;
-    await submitSetup();
-
-    expect(state.starts).toEqual([{ runId: RUN, at: "2027-01-12T11:00:00.000Z" }]);
-  });
-
-  it("right after setup: the run starts at setup submit -6940", async () => {
+  it.each(AGENTS)("right after setup, agent %s: the run starts at setup submit -6940", async (_name, gatedSteps) => {
+    state.template.gatedSteps = gatedSteps;
     // Refused as "finish setup, it will run as soon as you do"; the row stands.
     expect(await setRunTriggerForActor(ACTOR, { runId: RUN, triggerType: "immediate" })).toMatchObject({ ok: false });
     expect(state.triggers.get(RUN)).toMatchObject({ triggerType: "immediate" });
@@ -508,14 +633,18 @@ describe("another writer acts while the run is being armed", () => {
     expect(state.starts).toEqual([{ runId: RUN, at: "2027-01-12T11:30:00.000Z" }]);
   });
 
-  it("the claim is not available: the hand-off comes back and the schedule is kept -6940", async () => {
+  it("the claim is not available, twice: the hand-off asks again after 30 and 60 seconds -6940", async () => {
     await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF });
     await clockTo(SUBMITTED);
-    state.claimUnavailable = 1;
+    state.claimUnavailable = 2;
     await submitSetup();
     expect(status()).toBe("queued");
-    // Asked again, long before the schedule's own time.
-    await clockTo("2027-01-12T08:30:00.000Z");
+    await clockTo("2027-01-12T08:10:30.000Z");
+    expect(state.claimUnavailable).toBe(0);
+    expect(status()).toBe("queued");
+    await clockTo("2027-01-12T08:11:29.000Z");
+    expect(status()).toBe("queued");
+    await clockTo("2027-01-12T08:11:30.000Z");
     expect(status()).toBe("armed");
     await clockTo("2027-01-12T12:00:00.000Z");
 
@@ -537,7 +666,8 @@ describe("what a schedule set during setup registers and leaves", () => {
     ]);
   });
 
-  it("deleted before setup is submitted: the run asks for its schedule again -6940", async () => {
+  it.each(AGENTS)("deleted before setup is submitted, agent %s: the run asks for its schedule again -6940", async (_name, gatedSteps) => {
+    state.template.gatedSteps = gatedSteps;
     await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF });
     expect(await deleteRunTriggerForActor(ACTOR, { runId: RUN })).toEqual({ ok: true });
     await clockTo(SUBMITTED);

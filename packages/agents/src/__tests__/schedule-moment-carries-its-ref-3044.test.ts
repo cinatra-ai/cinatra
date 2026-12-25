@@ -44,7 +44,7 @@ const storeMock = vi.hoisted(() => ({
 vi.mock("../store", () => storeMock);
 
 const triggerStoreMock = vi.hoisted(() => ({
-  readRunTriggerByRunId: vi.fn(async (): Promise<{ triggerType: string } | null> => null),
+  readRunTriggerByRunId: vi.fn(async (): Promise<{ triggerType: string; releasedAt?: Date } | null> => null),
 }));
 vi.mock("../trigger-store", () => triggerStoreMock);
 // The setup hand-off decides under the trigger claim (cinatra#6940); here nobody else asks for it.
@@ -228,7 +228,7 @@ describe("the executor opens the schedule moment WITH the card's reference (cina
   });
 
   it("does not open the moment at all when the trigger step was already answered", async () => {
-    triggerStoreMock.readRunTriggerByRunId.mockResolvedValue({ triggerType: "immediate" });
+    triggerStoreMock.readRunTriggerByRunId.mockResolvedValue({ triggerType: "immediate", releasedAt: new Date() });
     storeMock.readAgentTemplateById.mockResolvedValue(
       makeTemplate({ sourceType: "external", agentUrl: null }),
     );

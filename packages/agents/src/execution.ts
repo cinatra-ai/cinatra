@@ -39,10 +39,9 @@ import {
 } from "./wayflow-url";
 import { runSkillAutosaveOnRunCompletion } from "./skill-autosave";
 import { isTriggerReleased } from "./trigger-gate";
-// cinatra#2523: the setup-success hand-off asks whether the user has already
-// answered "When should this run?". trigger-store is already in this module's
-// reachable graph via ./trigger-gate, so this adds no first-party graph edge.
-import { readRunTriggerByRunId, type TriggerRecord } from "./trigger-store";
+// cinatra#2523, cinatra#6940: the setup-success hand-off asks, under the trigger
+// claim, whether the user has already answered "When should this run?".
+import type { TriggerRecord } from "./trigger-store";
 import { withTriggerClaim, TriggerClaimUnavailableError } from "./trigger-claim";
 // cinatra#2484: the declared-type guard rides the resolver module — same
 // import, no extra first-party module in the locked routes' reachable graph.
@@ -4246,23 +4245,24 @@ export function setupFieldIsAlreadyAnswered(
 }
 
 /**
- * Does the trigger a run already holds when setup ends say "not now"?
- * (cinatra#6940)
+ * What does the trigger a run holds when setup ends ask for? (cinatra#6940)
  *
- *   - immediate ("right after setup"): no, the run starts.
- *   - recurring: yes. Each tick starts a copy; the run that holds the schedule is
- *     never started by it.
- *   - one-off: yes, until its time has come. A one-off that already fired, or whose
- *     time passed while the setup form was open, may have spent the one job that
- *     could release the run, so waiting could park it forever: the run starts.
+ *   - "wait": the run is armed and waits. A recurring schedule (each tick starts a
+ *     copy, never this run), and a one-off whose time is ahead.
+ *   - "go": the gate is open, so the run starts. Run right after setup, and a
+ *     one-off that fired while the setup form was open.
+ *   - "fire": the time has come and the gate was never opened. The fire was refused
+ *     while the form was open, or is late. Its one job may be spent, so it is fired
+ *     again, with every check a fire makes. A fire that is refused, for example of a
+ *     stopped schedule or for a missing connection, leaves the run armed.
  */
-function triggerSaysLater(trigger: TriggerRecord): boolean {
-  if (trigger.triggerType === "immediate") return false;
-  if (trigger.triggerType === "recurring") return true;
-  if (trigger.releasedAt) return false;
+function triggerAtSetupEnd(trigger: TriggerRecord): "wait" | "go" | "fire" {
+  if (trigger.triggerType === "recurring") return "wait";
+  if (trigger.releasedAt) return "go";
   const timeHasCome =
-    trigger.enabled && trigger.scheduledAt != null && trigger.scheduledAt.getTime() <= Date.now();
-  return !timeHasCome;
+    trigger.triggerType === "immediate" ||
+    (trigger.scheduledAt != null && trigger.scheduledAt.getTime() <= Date.now());
+  return timeHasCome ? "fire" : "wait";
 }
 
 export async function runAgentBuilderExecutionJob(
@@ -5207,32 +5207,30 @@ async function runAgentBuilderExecutionJobInner(
   // orchestrator children, the Run button) reaches this point without it and
   // dispatches byte-identically.
   //
-  // The trigger-row read below is a FAST PATH, not the correctness boundary. The
-  // boundary is the trigger CLAIM: a save, a delete, a stop and the schedule's own
-  // fire all decide under it, so the row handed in under it cannot change until the
-  // run has its new status. Each of them comes wholly before this hand-off, and the
-  // row it left decides here, or wholly after it, and finds the run parked. Without
-  // the claim a delete between the read and the arm left a run armed with no
-  // schedule to start it (cinatra#6940).
-  //
-  // AN EXISTING ROW DECIDES, NOT ITS EXISTENCE (cinatra#6940). A schedule can be set
-  // while the setup form is still open. The run is `pending_approval` then, so
-  // nothing arms it, and skipping this arm because "a row exists" started the run at
-  // once. A row that says a later time takes this same hand-off and is armed below;
-  // a row that says "now" goes straight on to dispatch.
-  const triggerAtSetupEnd =
-    data.resumedFromSetup === true ? await readRunTriggerByRunId(runId) : null;
-  if (
-    data.resumedFromSetup === true &&
-    (triggerAtSetupEnd === null || triggerSaysLater(triggerAtSetupEnd))
-  ) {
+  // THE ROW DECIDES, AND ONLY UNDER THE TRIGGER CLAIM (cinatra#6940). A schedule can
+  // be set while the setup form is still open. The run is `pending_approval` then,
+  // so nothing arms it, and skipping this hand-off because "a row exists" started
+  // the run at once. No earlier read is asked: a save writes its row last, so a read
+  // beside it can show a time that is already replaced. A save, a delete, a stop and
+  // the schedule's own fire all decide under the same claim, so each comes wholly
+  // before this hand-off, and the row it left decides, or wholly after it.
+  if (data.resumedFromSetup === true) {
+    // This job is the run's only one (`attempts: 1`). When nothing could be written
+    // it comes back by the road a closed gate takes, and asks again; a plain failure
+    // would leave the run queued forever.
+    const askAgain = () => {
+      const nextAttempt = currentGateAttempt + 1;
+      return new TriggerGateClosedError({ runId, nextAttempt, delayMs: gateBackoffMs(nextAttempt) });
+    };
     const setupEnd: { runGoesOn?: boolean } = {};
     try {
       await withTriggerClaim(runId, async (live) => {
-        const move = async (
-          from: "queued" | "pending_trigger",
-          to: "queued" | "pending_trigger" | "armed",
-        ): Promise<boolean> => {
+        const asked = live === null ? null : triggerAtSetupEnd(live);
+        if (asked === "go") {
+          setupEnd.runGoesOn = true;
+          return;
+        }
+        const move = async (from: "queued" | "pending_trigger", to: "pending_trigger" | "armed") => {
           try {
             await transitionRunStatus(runId, from, to, undefined, executionAuthority);
             return true;
@@ -5252,12 +5250,16 @@ async function runAgentBuilderExecutionJobInner(
             return false;
           }
         };
-        if (!(await move("queued", "pending_trigger"))) return;
-        if (live !== null && !triggerSaysLater(live)) {
-          // "Now" was chosen after the read above, or the schedule fired meanwhile.
-          setupEnd.runGoesOn = await move("pending_trigger", "queued");
-          return;
+        if (live !== null && asked === "fire") {
+          // BEFORE the run moves: if the queue does not take the fire, nothing is
+          // written yet. The fire takes this claim too, so it finds the run armed.
+          const { fireOverdueTrigger } = await import("./trigger-schedule");
+          await fireOverdueTrigger(live).catch((err: unknown) => {
+            console.warn("[setup-interrupt-loop] the overdue schedule could not be fired — asking again, for run", runId, err);
+            throw askAgain();
+          });
         }
+        if (!(await move("queued", "pending_trigger"))) return;
         // A schedule could not arm the run when it was set: the run was still
         // `pending_approval` or `queued`. Arm it here, or its fire would find a run
         // that is not armed and skip it forever.
@@ -5304,13 +5306,7 @@ async function runAgentBuilderExecutionJobInner(
         );
       });
     } catch (err) {
-      if (err instanceof TriggerClaimUnavailableError) {
-        // NOTHING WAS WRITTEN, the run is still `queued`, and this job is its only
-        // one (`attempts: 1`). So it comes back by the road a closed gate takes, and
-        // asks again; a plain failure would leave the run queued forever.
-        const nextAttempt = currentGateAttempt + 1;
-        throw new TriggerGateClosedError({ runId, nextAttempt, delayMs: gateBackoffMs(nextAttempt) });
-      }
+      if (err instanceof TriggerClaimUnavailableError) throw askAgain();
       // The claim's own transaction carries no data: once the hand-off has decided,
       // losing it changes nothing.
       if (setupEnd.runGoesOn === undefined) throw err;

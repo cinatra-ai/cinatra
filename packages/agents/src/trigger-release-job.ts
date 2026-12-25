@@ -80,7 +80,8 @@ import { readOrgArchivedAtForDispatch } from "@/lib/org-write/dispatch-freeze";
 // ---------------------------------------------------------------------------
 
 export async function runAgentRunTriggerReleaseJob(
-  data: { runId: string },
+  // `overdueSince`: only on a fire of `fireOverdueTrigger`, the time it is for.
+  data: { runId: string; overdueSince?: string | null },
   jobId: string,
 ): Promise<void> {
   // THE JOB OF A LATER START ANSWERS TO THE ROW THAT NAMES IT (cinatra#6834).
@@ -452,7 +453,10 @@ export async function runAgentRunTriggerReleaseJob(
         live.stoppedAt ||
         !live.enabled ||
         live.triggerType === "recurring" ||
-        (ofLaterStart && live.jobSchedulerId !== jobId)
+        (ofLaterStart && live.jobSchedulerId !== jobId) ||
+        // The fire of an overdue schedule that got another time meanwhile (cinatra#6940).
+        (data.overdueSince !== undefined &&
+          data.overdueSince !== (live.scheduledAt?.toISOString() ?? null))
       ) {
         console.log(
           `[trigger-release] one-off schedule for run ${data.runId} reads stopped, disabled or replaced — not releasing`,
