@@ -273,6 +273,17 @@ def test_a_declared_reported_failure_is_recorded_and_tolerated(host: _Host) -> N
                                         "sentence": "The page could not be read."}
 
 
+def test_an_answer_without_the_declared_outputs_is_tolerated_as_a_reported_failure(host: _Host) -> None:
+    """cinatra#7092: a website reading whose answer does not hold its outputs gives no cues; it does not end
+    the whole run of an agent that declared the reading optional."""
+    said = 'The step stopped: its answer does not fit the declared output "items": items is missing.'
+    host.step = lambda r: httpx.Response(422, json={"error": "x", "code": "STEP_OUTPUT_MISMATCH", "message": said})
+    finished = _run(_one_step_flow(_declared("could_not_run", "reported_failure")))
+    assert finished.output_values["cues"] == "no cues"
+    assert len(host.calls()) == 1
+    assert _record_of(host)["body"] == {"kind": "reported_failure", "code": "output_mismatch", "sentence": said}
+
+
 def test_an_undeclared_reported_failure_stops_the_run_and_records_nothing(host: _Host) -> None:
     host.step = lambda r: httpx.Response(422, json=DECLARED_FAILURE)
     with pytest.raises(agent_loader.StepDeclaredFailureError):

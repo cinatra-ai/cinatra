@@ -96,6 +96,11 @@ DRAFT_OUTPUTS = [
 ]
 
 
+#: An output that is not plain: its step is sent as before cinatra#7092, with
+#: every level closed.
+NOT_PLAIN = {"title": "either", "type": "string", "anyOf": [{"minLength": 1}]}
+
+
 def _write_node(doc):
     return doc["$referenced_components"]["write"]
 
@@ -318,6 +323,11 @@ def _agents_root() -> Path:
     return mounted
 
 
+def _sent_schema(node):
+    data = node.get("data", {})
+    return data.get("output_schema") or data.get("open_output_schema")
+
+
 def _shipped_oas(package_dir: str):
     root = _agents_root()
     path = root / package_dir / "cinatra" / "oas.json"
@@ -356,7 +366,7 @@ def test_shipped_agents_ask_for_the_shape_they_declare(package_dir):
     walk(doc)
     assert declared_nodes, f"{package_dir} declares no bridge node with outputs"
     for node in declared_nodes:
-        schema = node.get("data", {}).get("output_schema")
+        schema = _sent_schema(node)
         assert isinstance(schema, dict), (
             f"{package_dir}: bridge node {node.get('id')!r} declares outputs but "
             f"would still ask for shapeless prose"
@@ -588,7 +598,10 @@ def test_a_free_form_object_member_is_closed_for_the_strict_contract():
     gives an answer somewhere to put its content.
     """
     doc = _bridge_oas(
-        [{"title": "ideas", "type": "array", "json_schema": {"items": {"type": "object"}}}]
+        [
+            {"title": "ideas", "type": "array", "json_schema": {"items": {"type": "object"}}},
+            NOT_PLAIN,
+        ]
     )
     agent_loader._derive_bridge_output_schemas(doc, "fixture/bridge")
     prop = _write_node(doc)["data"]["output_schema"]["properties"]["ideas"]
@@ -605,7 +618,7 @@ def test_a_free_form_object_output_is_closed_for_the_strict_contract():
     that names no members goes through `_output_property_json_schema`, not
     `_strict_declared_subschema`, and has to reach the provider just as closed.
     """
-    doc = _bridge_oas([{"title": "draft", "type": "object"}])
+    doc = _bridge_oas([{"title": "draft", "type": "object"}, NOT_PLAIN])
     agent_loader._derive_bridge_output_schemas(doc, "fixture/bridge")
     assert _write_node(doc)["data"]["output_schema"]["properties"]["draft"] == {
         "type": "object",
@@ -632,7 +645,8 @@ def test_a_memberless_object_cannot_keep_a_contradictory_authored_shape():
                 "json_schema": {
                     "items": None,
                 },
-            }
+            },
+            NOT_PLAIN,
         ]
     )
     _write_node(doc)["outputs"][0] = {
@@ -941,7 +955,7 @@ def test_every_shipped_agent_asks_for_exactly_the_members_it_declares(package_di
     reported = {r["node"]: set(r["free_form"]) for r in report}
 
     for node in _bridge_nodes_with_outputs(doc):
-        schema = node.get("data", {}).get("output_schema")
+        schema = _sent_schema(node)
         assert isinstance(schema, dict), (
             f"{package_dir}: bridge node {node.get('id')!r} declares outputs but "
             f"would still ask for shapeless prose"
@@ -961,6 +975,10 @@ def test_every_shipped_agent_asks_for_exactly_the_members_it_declares(package_di
                 assert path not in free_form
                 for name, sub in members.items():
                     check(derived["properties"][name], sub, f"{path}.{name}")
+            elif derived.get("type") == "object" and "open_output_schema" in node["data"]:
+                # No provider enforces this step: the level stays open (cinatra#7092).
+                assert "properties" not in derived
+                assert path in free_form
             elif derived.get("type") == "object":
                 # Nothing declared inside: the request asks for the CLOSED EMPTY
                 # object the strict contract can carry (cinatra#3133) — no member
@@ -1006,3 +1024,80 @@ def test_every_reported_free_form_path_is_genuinely_undeclared(package_dir):
                 f"{package_dir}: {path} is reported free-form but the file "
                 f"declares its members"
             )
+
+
+# ---------------------------------------------------------------------------
+# A step of plain outputs with an open level (cinatra#7092)
+# ---------------------------------------------------------------------------
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+_CASES = json.loads((_FIXTURES / "plain_outputs.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", _CASES, ids=lambda case: case["what"])
+def test_a_step_is_open_only_when_it_is_plain_and_has_an_open_level(case):
+    """One list for both sides: the bridge's suite answers the same cases
+    (src/app/api/llm-bridge/__tests__/open-outputs.test.ts). `sent` is the level
+    as the request carries it; for a case that is not open it was recorded from
+    the loader before cinatra#7092.
+    """
+    declared = json.dumps(case["declared"])
+    doc = _bridge_oas([{"title": "rows", "type": "array", "items": case["declared"]}])
+    agent_loader._derive_bridge_output_schemas(doc, "fixture/bridge")
+    data = _write_node(doc)["data"]
+    key, other = "open_output_schema", "output_schema"
+    if case["step"] != "open":
+        key, other = other, key
+    assert other not in data
+    assert data[key] == {
+        "type": "object",
+        "properties": {"rows": {"title": "rows", "type": "array", "items": case["sent"]}},
+        "required": ["rows"],
+        "additionalProperties": False,
+    }
+    assert json.dumps(case["declared"]) == declared, "read, never changed"
+
+
+def test_one_output_that_is_not_plain_keeps_its_whole_step_as_before():
+    doc = _bridge_oas([{"title": "draft", "type": "object"}, NOT_PLAIN])
+    agent_loader._derive_bridge_output_schemas(doc, "fixture/bridge")
+    assert "open_output_schema" not in _write_node(doc)["data"]
+
+
+def test_an_authored_open_output_schema_wins():
+    authored = {"type": "object"}
+    doc = _bridge_oas([{"title": "title", "type": "string"}])
+    _write_node(doc)["data"]["open_output_schema"] = authored
+    assert agent_loader._derive_bridge_output_schemas(doc, "fixture/bridge") == []
+    assert _write_node(doc)["data"]["open_output_schema"] is authored
+
+
+def _shape_only(schema):
+    if isinstance(schema, list):
+        return [_shape_only(entry) for entry in schema]
+    if not isinstance(schema, dict):
+        return schema
+    return {
+        key: _shape_only(value)
+        for key, value in schema.items()
+        if not (key in ("title", "description") and isinstance(value, str))
+    }
+
+
+def test_the_open_steps_of_the_shipped_agents_are_the_five_of_the_fixture():
+    """The whole schema of each, as the bridge's suites answer it. No agent is
+    named here; packages/agents/src/__tests__ does.
+    """
+    package_dirs = _shipped_agent_dirs()
+    if not package_dirs:
+        pytest.skip("agent tree not mounted — nothing to walk")
+    found = []
+    for package_dir in package_dirs:
+        doc = _shipped_oas(package_dir)
+        agent_loader._derive_bridge_output_schemas(doc, package_dir)
+        for node in _bridge_nodes_with_outputs(doc):
+            if "open_output_schema" in node["data"]:
+                found.append(_shape_only(node["data"]["open_output_schema"]))
+    steps = json.loads((_FIXTURES / "open_output_steps.json").read_text(encoding="utf-8"))
+    assert len(steps) == 5
+    assert sorted(found, key=repr) == sorted((step["schema"] for step in steps), key=repr)
