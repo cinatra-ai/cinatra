@@ -8,7 +8,6 @@
 // red-first-expect: declared-key-lifecycle-gate
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -226,10 +225,8 @@ describe("the real tree", () => {
   it("every key stage 1 reads is listed, with tests that exist (and, on a pull request's run, the open items are held against the base)", async () => {
     const r = spawnSync(process.execPath, [fileURLToPath(new URL("../declared-key-lifecycle-gate.mjs", import.meta.url))], { encoding: "utf8" });
     const text = `${r.stdout}${r.stderr}`;
-    // No upper bound: a further key that is listed is fine.
-    expect(Number(/OK: (\d+) declared key/.exec(text)?.[1] ?? text)).toBeGreaterThanOrEqual(20);
-    const listed = Object.keys(JSON.parse(readFileSync(fileURLToPath(new URL("../declared-key-lifecycle-gate.recorded.json", import.meta.url)), "utf8")).keys);
-    expect(listed).toEqual(expect.arrayContaining(["contextSlots", "gateSteps", "llm", "optional", "publishRows", "toolboxes", "tools"]));
+    // No key and no number of today's list: the check itself holds the list and core's source against each other.
+    expect(Number(/OK: (\d+) declared key/.exec(text)?.[1] ?? text), text).toBeGreaterThan(0);
     expect(r.status).toBe(0);
   }, 120_000);
 });

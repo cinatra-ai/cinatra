@@ -27,10 +27,11 @@
  *   holds an `it` or `test` call of exactly that title that is not marked `skip`
  *   or `todo` on the call, nor stands in a `describe` marked so.
  *
- * NEXT STAGE. Not read, and no failure:
+ * NEXT STAGE. Not read, and no failure. First, two ordinary forms: a `const` of
+ * the block read inside a callback of the same function, and the fallback
+ * `metadata?.cinatra ?? {}`. Then:
  *   - the block through an import, a parameter (also one that takes it apart),
- *     the result of a function, a variable used in another function, a variable
- *     that is no `const`, a fallback (`block ?? {}`) or a choice
+ *     the result of a function, a variable that is no `const`, a choice
  *     (`ok ? block : {}`), a `metadata` kept under another name, a nested
  *     destructuring, and a value kept in an object's field;
  *   - a key named by `"key" in block`, by an own-key test, by a constant or a
