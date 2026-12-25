@@ -1,7 +1,8 @@
 /**
  * cinatra#6965: a person opens a run to a team or a project on its Permissions screen. The members
- * then open every page of that run, and the page's own reads (the run, its live events, its result
- * and the title of the tab) answer them too, while everybody else still gets nothing.
+ * then open every page of that run, and the page's own reads (the run, its live events, its result,
+ * its earlier answers, its earlier choices of context and the title of the tab) answer them too,
+ * while everybody else still gets nothing.
  *
  * Real: the screen's save action, the agent store, the access decision, the four pages, the two
  * routes, the title and the resolution of the reader's role, teams and projects. Doubles: the
@@ -31,7 +32,7 @@ const PEOPLE: Record<string, Person> = {
 
 type Row = Record<string, unknown>;
 const { tables, signedIn } = vi.hoisted(() => ({
-  tables: { agent_runs: [], agent_templates: [] } as Record<string, Record<string, unknown>[]>,
+  tables: { agent_runs: [], agent_templates: [], agent_run_hitl_prompts: [], context_choices: [] } as Record<string, Record<string, unknown>[]>,
   signedIn: { id: "" },
 }));
 
@@ -89,6 +90,15 @@ vi.mock("../../../packages/agents/src/db", async () => {
     return step;
   };
   return {
+    // The joined read of the confirmed choices of context: the run, its organization and its agent.
+    agentBuilderPool: {
+      query: async (_text: string, [runId, orgId, agentId]: string[]) => ({
+        rows: tables.context_choices!.filter((r) => {
+          const receipt = r.dispatch_receipt as Row;
+          return receipt.runId === runId && receipt.orgId === orgId && receipt.agentId === agentId;
+        }),
+      }),
+    },
     db: {
       select: () => ({ from: (t: unknown) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => ({ ...r }))) }) }),
       update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => Object.assign(r, patch))) }) }),
@@ -98,7 +108,8 @@ vi.mock("../../../packages/agents/src/db", async () => {
 
 import { saveExtensionAccessPolicy } from "../../../packages/extensions/src/permissions-actions";
 import { PermissionsScreen, SetupScreen, TriggerScreen } from "../../../packages/agents/src/instance-screens";
-import { readRunOutputEvidence } from "../../../packages/agents/src/run-actions";
+import { buildSubmissionMapByStepIndex, readAnsweredContextHistory, readRunOutputEvidence } from "../../../packages/agents/src/run-actions";
+import { continueBindingDigest, continueGateDigest } from "../../../packages/agents/src/agent-run-hitl-prompts";
 import SkillsPage from "@/app/agents/[vendor]/[packageName]/[instanceId]/skills/page";
 import { GET as readRun } from "@/app/api/agents/runs/[runId]/route";
 import { GET as streamRun } from "@/app/api/agents/runs/[runId]/stream/route";
@@ -154,6 +165,15 @@ async function whoOpens(): Promise<Record<string, string[]>> {
   }
   return answer;
 }
+/** What each person gets from one read of the run, asked as each person in turn. */
+async function whatEachGets<T>(read: () => Promise<T>): Promise<Record<string, T>> {
+  const answer: Record<string, T> = {};
+  for (const person of Object.keys(PEOPLE)) {
+    signedIn.id = person;
+    answer[person] = await read();
+  }
+  return answer;
+}
 const everyRoad = (people: string[]) => Object.fromEntries(Object.keys(ROADS).map((road) => [road, people]));
 
 async function save(selection: string[]): Promise<void> {
@@ -161,7 +181,31 @@ async function save(selection: string[]): Promise<void> {
   expect(await saveExtensionAccessPolicy("agent_run", RUN, policy(selection) as never)).toEqual({ ok: true });
 }
 
+const AGENT = "@example/made-up-agent";
+/** One step the run asked about and the answer it got. */
+const answeredStep = () => ({
+  id: "prompt-1", runId: RUN, agentId: AGENT, stepKey: "task-1", message: "", capturedAt: new Date(0), excluded: false,
+  submittedValues: { quarter: "third" }, schemaSnapshot: null,
+});
+/** One choice of context that was confirmed: the question, the answer and the receipt that ties them. */
+function confirmedChoice(): Row {
+  const question = { runId: RUN, reviewTaskId: "wayflow-task-2", xRenderer: "example", inputSchema: {}, values: {}, materializedAt: new Date(0).toISOString() };
+  const submitted = { slotId: "sources", resolutionMode: "override", selectedRefs: [] };
+  return {
+    step_key: "task-2", submitted_values: submitted, review_task_id: question.reviewTaskId, x_renderer: question.xRenderer,
+    input_schema: question.inputSchema, gate_values: { slotMeta: { slotId: "sources" } }, field_name: null,
+    materialized_at: question.materializedAt, a2a_context_id: "context-1",
+    dispatch_receipt: {
+      version: 1, runId: RUN, orgId: ORG, agentId: AGENT, reviewTaskId: question.reviewTaskId, contextId: "context-1",
+      returnedTaskId: "task-3", returnedState: "completed", materializedAt: question.materializedAt,
+      schemaDigest: continueGateDigest(question), answerDigest: continueBindingDigest(submitted), acknowledgedAt: question.materializedAt,
+    },
+  };
+}
+
 beforeEach(() => {
+  tables.agent_run_hitl_prompts = [answeredStep()];
+  tables.context_choices = [confirmedChoice()];
   tables.agent_templates = [{
     id: "tpl-1", packageName: "@example/made-up-agent", orgId: ORG, name: "agent", status: "published", type: "leaf", compiledPlan: "[]",
     inputSchema: "{}", approvalPolicy: '{"steps":[]}', agentAuthPolicy: JSON.stringify(policy(["workspace"])), createdAt: new Date(0), updatedAt: new Date(0),
@@ -181,6 +225,23 @@ describe("the people a run was opened to open its pages (cinatra#6965)", () => {
   it("a run opened to a project is open to the project's members on every page and read", async () => {
     await save([`project:${PROJECT}`]);
     expect(await whoOpens()).toEqual(everyRoad(["owner", "project member"]));
+  });
+
+  it("a run opened to a team shows its earlier answers to the team's members and to nobody else", async () => {
+    await save([`team:${TEAM}`]);
+    const step = { stepNumber: 1, xRenderer: "@example/made-up-agent:form" };
+    const shown = [[0, { submittedValues: { quarter: "third" }, schemaSnapshot: null, stepKey: "task-1" }]];
+    expect(await whatEachGets(() => buildSubmissionMapByStepIndex(RUN, AGENT, [step], [{ index: 0, stepNumber: 1 }]))).toEqual({
+      owner: shown, teammate: shown, "project member": [], "organization admin": [], "organization member": [], outsider: [],
+    });
+  });
+
+  it("a run opened to a team shows its earlier choices of context to the team's members and to nobody else", async () => {
+    await save([`team:${TEAM}`]);
+    const shown = [{ reviewTaskId: "wayflow-task-2", label: "Sources", answers: [{ field: "selectedRefs", label: "Sources", value: "No context selected" }] }];
+    expect(await whatEachGets(() => readAnsweredContextHistory(RUN))).toEqual({
+      owner: shown, teammate: shown, "project member": [], "organization admin": [], "organization member": [], outsider: [],
+    });
   });
 
   // red-first-pin: a run set to its owner or to the admins is open to the same people as before
