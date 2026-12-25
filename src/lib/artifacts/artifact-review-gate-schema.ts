@@ -1173,3 +1173,71 @@ export function outwardActionPolicySchemaQueries(schemaName: string): QueryInput
     executed_source_sha256 text NOT NULL, consumed_at timestamptz NOT NULL DEFAULT now()
   )` }];
 }
+
+// ---------------------------------------------------------------------------
+// The review WAIVERS a person gives, and what was not reviewed under them
+// (cinatra#6436). Migration twin: core__0151.
+//
+// `artifact_review_waivers`: one row per waiver. It belongs to ONE scope (the
+// exact-scope tuple of src/lib/assignment-scope.ts, whose two checks are spelled
+// out here so this leaf keeps importing nothing) of ONE organization and names
+// an agent, an artifact type, or both. A waiver that names an agent carries the
+// digest of the flow that agent ran when the waiver was given. A row is never
+// deleted: taking a waiver back stamps `taken_back_*`, so a record below can
+// always say who gave the waiver and when.
+//
+// `artifact_review_waiver_records`: what the waiver did for one artifact revision
+// of one run. `not_reviewed` (no review was asked), `asked_agent_changed` (the
+// waiver names an agent whose flow changed: the review was asked) or
+// `asked_check_found` (the automatic check found a problem: the review was asked).
+// ---------------------------------------------------------------------------
+
+export function artifactReviewWaiverSchemaQueries(schemaName: string): QueryInput[] {
+  const q = schemaName.replaceAll('"', '""'); // identifier
+  return [
+    {
+      text: `CREATE TABLE IF NOT EXISTS "${q}"."artifact_review_waivers" (
+  id                  text PRIMARY KEY,
+  org_id              text NOT NULL,
+  scope_kind          text NOT NULL,
+  scope_id            text NOT NULL,
+  agent_package_name  text,
+  agent_flow_digest   text,
+  artifact_type       text,
+  given_by            text NOT NULL,
+  given_at            timestamptz NOT NULL DEFAULT now(),
+  given_run_id        text NOT NULL,
+  taken_back_by       text,
+  taken_back_at       timestamptz,
+  CONSTRAINT artifact_review_waivers_scope_kind_chk CHECK (scope_kind IN ('workspace', 'organization', 'team', 'project', 'user')),
+  CONSTRAINT artifact_review_waivers_scope_tuple_chk CHECK ((scope_kind = 'workspace' AND scope_id = '__workspace__') OR (scope_kind <> 'workspace' AND scope_id <> '__workspace__' AND scope_id = btrim(scope_id) AND length(scope_id) > 0)),
+  CONSTRAINT artifact_review_waivers_subject_chk CHECK (agent_package_name IS NOT NULL OR artifact_type IS NOT NULL),
+  CONSTRAINT artifact_review_waivers_digest_chk CHECK ((agent_package_name IS NULL) = (agent_flow_digest IS NULL)),
+  CONSTRAINT artifact_review_waivers_taken_back_chk CHECK ((taken_back_by IS NULL) = (taken_back_at IS NULL))
+)`,
+    },
+    {
+      text: `CREATE UNIQUE INDEX IF NOT EXISTS artifact_review_waivers_live_uniq ON "${q}"."artifact_review_waivers" (org_id,
+  scope_kind, scope_id, COALESCE(agent_package_name, ''), COALESCE(artifact_type, ''))
+  WHERE taken_back_at IS NULL`,
+    },
+    {
+      text: `CREATE TABLE IF NOT EXISTS "${q}"."artifact_review_waiver_records" (
+  id                          text PRIMARY KEY,
+  org_id                      text NOT NULL,
+  waiver_id                   text NOT NULL REFERENCES "${q}"."artifact_review_waivers"(id),
+  run_id                      text NOT NULL,
+  artifact_id                 text NOT NULL,
+  representation_revision_id  text NOT NULL,
+  outcome                     text NOT NULL CHECK (outcome IN ('not_reviewed','asked_agent_changed','asked_check_found')),
+  agent_flow_digest           text,
+  created_at                  timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT artifact_review_waiver_records_once_uniq UNIQUE (waiver_id, run_id, artifact_id, representation_revision_id, outcome)
+)`,
+    },
+    {
+      text: `CREATE INDEX IF NOT EXISTS artifact_review_waiver_records_run_idx
+  ON "${q}"."artifact_review_waiver_records" (run_id)`,
+    },
+  ];
+}

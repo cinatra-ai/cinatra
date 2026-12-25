@@ -32,6 +32,7 @@ import {
 } from "./artifact-review-gate-store";
 import { decideDeclaredReviewForGate } from "./lifecycle-declared-review-store";
 import type { DeclaredReviewDecision } from "@/lib/lifecycle/lifecycle-review-core";
+import type { ReviewAnswerEntry } from "@/lib/artifacts/artifact-review-target";
 
 export type ArtifactReviewGateSeam = {
   /**
@@ -47,6 +48,8 @@ export type ArtifactReviewGateSeam = {
     orgId: string;
     templateId: string | null;
     packageVersion: string | null;
+    /** cinatra#6436: the run, on a road that can pass a waived step; else null. */
+    waivableRunId: string | null;
     targets: unknown;
   }): Promise<DeclaredReviewDecision>;
   emit(input: {
@@ -64,7 +67,10 @@ export type ArtifactReviewGateSeam = {
     | { ok: true }
     | { ok: false; code: "invalid-targets" | "pin-conflict"; message: string }
   >;
-  emitFamily: ArtifactReviewGateSeam["emit"];
+  /** As `emit`, for a step's whole set at once. cinatra#6846: with what the step's answer states, when a review of it is waived. */
+  emitFamily(
+    input: Parameters<ArtifactReviewGateSeam["emit"]>[0] & { answerOrder?: readonly ReviewAnswerEntry[] },
+  ): ReturnType<ArtifactReviewGateSeam["emit"]>;
   readGate(
     runId: string,
     reviewTaskId: string,

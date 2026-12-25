@@ -236,7 +236,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     tokens: 3,
     sites: [
       {
-        anchor: 'id="terms-accepted"',
+        anchor: "id={`${idPrefix}terms-accepted`}",
         tag: "Checkbox",
         drawn: "checkbox",
         effect: "confirmed",
@@ -797,12 +797,6 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     loads: { count: 1, modules: "import\\(pathToFileURL\\(realAbs\\)\\.href\\)", reading: EXTENSION_LOADS },
   },
   {
-    file: "src/lib/widget-stream-agents.server.ts",
-    tokens: 0,
-    sites: [],
-    loads: { count: 1, modules: "import\\(pathToFileURL\\(realAbs\\)\\.href\\)", reading: EXTENSION_LOADS },
-  },
-  {
     file: "src/components/ui/dropzone.tsx",
     tokens: 0,
     sites: [
@@ -978,7 +972,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     file: "src/lib/generated/field-renderer-components.ts",
     tokens: 0,
     sites: [],
-    loads: { count: 11, modules: "@cinatra-ai/[a-z0-9-]+-agents?/src/[a-z0-9/-]+|@cinatra-ai/email-artifacts/src/renderers/[a-z-]+", reading: EXTENSION_LOADS },
+    loads: { count: 2, modules: "@cinatra-ai/[a-z0-9-]+-agents?/src/[a-z0-9/-]+", reading: EXTENSION_LOADS },
   },
   { file: "src/lib/generated/webhooks.server.ts", tokens: 0, sites: [], loads: { count: 2, modules: "@cinatra-ai/[a-z0-9-]+-connector/src/webhooks/[a-z-]+", reading: EXTENSION_LOADS } },
 ];

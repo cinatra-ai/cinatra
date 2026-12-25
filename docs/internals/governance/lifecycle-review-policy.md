@@ -90,7 +90,7 @@ silently skipped.
 
 ## 3. Precedence
 
-Four layers, outer beating inner (`evaluatePolicy`,
+Five layers, outer beating inner (`evaluatePolicy`,
 `src/lib/lifecycle/lifecycle-policy.ts`):
 
 1. **Org bounds.** Absolute. `required` fires the gate and nothing below can
@@ -101,13 +101,17 @@ Four layers, outer beating inner (`evaluatePolicy`,
    effect only where the org is silent, the default would otherwise fire, **and**
    the destination class is not an external-effect class. A manifest can never
    fire a forbidden gate nor skip a required one.
-4. **Per-run elevation.** The evaluator's fourth layer accepts a per-run
+4. **A person's review waiver.** A person may waive the `review` checkpoint for
+   the scope a run belongs to, by agent, by artifact type, or both. It takes
+   effect only where the org is silent and the destination class is not an
+   external-effect class (see "A person's review waiver" below).
+5. **Per-run elevation.** The evaluator's last layer accepts a per-run
    `forceOn` set, which turns a checkpoint on that the defaults or a manifest
    left off. There is deliberately no field that forces one off — a run choice
    can only strengthen, and it cannot resolve a fail-closed block.
 
 Every verdict records which layer decided it (`org-bound`, `core-default`,
-`manifest`, `elevation`, `fail-closed`) plus a stable reason, so a fired or
+`manifest`, `waiver`, `elevation`, `fail-closed`) plus a stable reason, so a fired or
 skipped checkpoint is always explainable.
 
 ### Core defaults
@@ -130,6 +134,30 @@ Two rules protect the external-effect classes:
   `policy_unresolved`.** The protected effect is *blocked* until an explicit
   later policy decision, and a per-run elevation cannot resolve it. On a
   non-external class the same unevaluable default proceeds ungated.
+
+### A person's review waiver
+
+A review always runs by default. A waiver (`artifact_review_waivers`,
+`packages/agents/src/review-waiver-store.ts`) skips it for one exact scope: a
+personal waiver binds that person, a team's binds everyone in the team. The
+review is still asked when:
+
+- the agent's flow (its instructions and its steps, not its version number) is
+  another one than the waiver was given for, until a person approves a review
+  asked for that reason; a waiver for a type alone names no agent and is not
+  bound to one;
+- the artifact type's automatic check finds a problem or cannot run;
+- the run already has that artifact under review;
+- the scope, the agent or the store cannot be read;
+- a declared review step is reached on a resumed leg of the run: only the first
+  dispatch can pass a waived step.
+
+A person in the scope who may decide the review a waiver is given from may give
+it; anyone in the scope may list and take back its waivers. Every artifact that
+was not reviewed under a waiver is recorded for its run
+(`readReviewsNotAskedForRun`), with who gave the waiver and when.
+
+No screen gives a waiver yet.
 
 ## 4. Who may decide a review
 
