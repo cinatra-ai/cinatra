@@ -857,6 +857,7 @@ async function readRowsAndAnchorForUpdate(
 ): Promise<{
   rows: InstalledExtension[] | null;
   anchor: InstallRowOwnership | null;
+  rowId: string | null;
   archived: boolean;
 }> {
   try {
@@ -873,6 +874,7 @@ async function readRowsAndAnchorForUpdate(
     return {
       rows,
       anchor: resolution.ok ? lifecycleRowAnchor(resolution.row) : null,
+      rowId: resolution.ok ? resolution.row.id : null,
       archived: resolution.ok && resolution.row.status === "archived",
     };
   } catch {
@@ -880,7 +882,7 @@ async function readRowsAndAnchorForUpdate(
     // (syncCanonicalManifestInstall re-reads and fails loud for the
     // store-pipeline kinds). Degrading to the actor-derived anchor here keeps
     // this helper from turning a store outage into a NEW failure mode.
-    return { rows: null, anchor: null, archived: false };
+    return { rows: null, anchor: null, rowId: null, archived: false };
   }
 }
 
@@ -1846,8 +1848,10 @@ class ExtensionRegistryImpl {
       const { listInstalledExtensions } = await import("./canonical-store");
       const { assertUpdateDoesNotBreakDependents } = await import("./dependency-closure");
       const allRows = await listInstalledExtensions({});
+      const installedRowId = updateTarget?.rowId ?? options?.replaceInstalledRowId;
       assertUpdateDoesNotBreakDependents(ref.packageName, ref.version, allRows, {
         organizationId: rowOrgId,
+        ...(installedRowId ? { installedRowId } : {}),
       });
     }
 

@@ -158,6 +158,9 @@ export type InstallBatchMember = {
    * NULL (platform) when the org request fell back to the platform default.
    * The batch executor, compensation, and the boot sweeper all address this
    * scope, never the requesting actor's org.
+   *
+   * For an `"update"` of a shared dependency: the scope of the installed row it
+   * rewrites (cinatra#7108), which may differ from `rowOwnership`'s.
    */
   scopeOrgId?: string | null;
   preState: BatchMemberPreState;

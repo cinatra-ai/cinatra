@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  collectActiveBatchMemberKeys,
   installExtensionWithDependencies,
   sweepStaleInstallBatches,
   gcOrphanedSideBySideCapsules,
@@ -1642,6 +1643,69 @@ describe("installExtensionWithDependencies — concurrency contract", () => {
       installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor }, h.deps),
     ).rejects.toThrow(/overlaps this install on/);
     expect(h.events).not.toContain(`install:${ROOT}`);
+  });
+
+  describe("two administrators of different organizations (cinatra#7108)", () => {
+    const WORKSPACE: RowOwnership = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null };
+    const SHARED = "@cinatra-ai/shared";
+    const from = (orgId: string): Actor => ({ ...actor, orgId });
+    /** The batch one administrator has in flight, as the saga recorded it. */
+    async function inFlight(orgId: string, plan: PlannedMember[]): Promise<InstallBatch> {
+      const h = makeHarness({ plan, batchOrgId: orgId });
+      await installExtensionWithDependencies(
+        { packageName: "@cinatra-ai/other-root", version: "1.0.0", actor: from(orgId), rootAction: "update" },
+        h.deps,
+      );
+      return { ...[...h.ledgerRows.values()][0]!, phase: "installing" };
+    }
+    const updateFrom = (orgId: string, plan: PlannedMember[], active: InstallBatch) =>
+      installExtensionWithDependencies(
+        { packageName: ROOT, version: "1.0.0", actor: from(orgId), rootAction: "update" },
+        makeHarness({ plan, batchOrgId: orgId, activeBatches: [active] }).deps,
+      );
+    const keysOf = (b: InstallBatch) =>
+      collectActiveBatchMemberKeys({
+        schema: "s",
+        query: (async () => [
+          { batch_id: b.batchId, root_package: b.rootPackage, org_id: b.orgId, phase: b.phase, members: b.members },
+        ]) as never,
+      });
+    const ROOTS = [ROOT, "@cinatra-ai/other-root"].map((name) =>
+      member(name, { action: "update", rowOwnership: WORKSPACE }),
+    ) as [PlannedMember, PlannedMember];
+
+    it("the second update of one workspace dependency is refused, and recovery knows its scope", async () => {
+      const dep = member(SHARED, { rowOwnership: WORKSPACE });
+      const first = await inFlight("org-a", [dep, ROOTS[1]]);
+      await expect(updateFrom("org-b", [dep, ROOTS[0]], first)).rejects.toThrow(
+        /overlaps this install on: @cinatra-ai\/shared/,
+      );
+      expect(await keysOf(first)).toEqual(
+        new Set([`${SHARED}::(global)`, "@cinatra-ai/other-root::(global)"]),
+      );
+    });
+
+    it("a dependency of two organizations' roots that is one platform row counts at its own scope", async () => {
+      const dep = member(SHARED, {
+        action: "update",
+        updateRow: { id: "row-shared", ownerLevel: "platform", organizationId: null },
+      });
+      const root = (name: string) => member(name, { action: "update" });
+      const first = await inFlight("org-a", [dep, root("@cinatra-ai/other-root")]);
+      await expect(updateFrom("org-b", [dep, root(ROOT)], first)).rejects.toThrow(/overlaps this install on/);
+      expect(await keysOf(first)).toContain(`${SHARED}::(global)`);
+    });
+
+    it("two organizations' own rows of one dependency do not stand in each other's way", async () => {
+      const root = (name: string) => member(name, { action: "update" });
+      const first = await inFlight("org-a", [member(SHARED), root("@cinatra-ai/other-root")]);
+      await expect(updateFrom("org-b", [member(SHARED), root(ROOT)], first)).resolves.toMatchObject({
+        rootPackage: ROOT,
+      });
+      expect(await keysOf(first)).toEqual(
+        new Set([`${SHARED}::org-a`, "@cinatra-ai/other-root::org-a"]),
+      );
+    });
   });
 
   it("planning + ledger-begin happen under the GLOBAL lifecycle lock", async () => {

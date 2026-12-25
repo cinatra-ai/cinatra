@@ -126,6 +126,16 @@ function serveRegistry(): Promise<void> {
 
 const ref = (packageName: string, version: string): PackageRef => ({ registryUrl, packageName, version });
 
+/** The line of a connector's code that lets it be asked which version answers. */
+const answering = (packageName: string, version: string) =>
+  `  ctx.capabilities.registerProvider("x7108", { packageName: "${packageName}", impl: { version: "${version}" } });\n`;
+/** The version of the connector that answers in this process, or null. */
+async function answersWith(packageName: string): Promise<string | null> {
+  const { resolveCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
+  const provider = resolveCapabilityProviders("x7108" as string).find((p) => p.packageName === packageName);
+  return (provider?.impl as { version: string } | undefined)?.version ?? null;
+}
+
 /** Publish `version` of a package of `kind`; its content names the version. */
 async function publish(
   kind: Kind,
@@ -147,13 +157,13 @@ async function publish(
       apiVersion: "cinatra.ai/v1",
       kind,
       serverEntry: "./register.mjs",
-      requestedHostPorts: [],
+      requestedHostPorts: ["capabilities"],
       sdkAbiRange: "^2",
       dependencies: [],
     };
     files["register.mjs"] =
       over.register ??
-      `export function register() { (globalThis.__x7108 ??= []).push("${packageName}@${version}"); }\n`;
+      `export function register(ctx) {\n  (globalThis.__x7108 ??= []).push("${packageName}@${version}");\n${answering(packageName, version)}}\n`;
     files["cinatra/config.json"] = JSON.stringify({
       formatVersion: 1,
       access: { scope: { default: "admin" } },
@@ -325,8 +335,30 @@ beforeEach(() => {
   queue.failMatching = 0;
 });
 
-const install = (kind: Kind, pkg: string, orgId: string, rowOwnership?: unknown) =>
-  registry.install(kind, ref(pkg, "1.0.0"), adminOf(orgId), (rowOwnership ? { rowOwnership } : undefined) as never);
+async function install(
+  kind: Kind,
+  pkg: string,
+  orgId: string,
+  rowOwnership?: { ownerLevel: string; ownerId: string | null; organizationId: string | null },
+) {
+  if (kind === "connector") {
+    // An administrator has approved the one port the connector asks for.
+    const { recordRequestedGrant, approveGrant } = await import("@/lib/extension-host-port-grants");
+    const scope = {
+      packageName: pkg,
+      orgId: rowOwnership ? rowOwnership.organizationId : orgId,
+      requestedPorts: ["capabilities" as const],
+    };
+    await recordRequestedGrant(scope);
+    await approveGrant({ ...scope, approvedPorts: ["capabilities"], approvedBy: "admin" });
+  }
+  await registry.install(
+    kind,
+    ref(pkg, "1.0.0"),
+    adminOf(orgId),
+    (rowOwnership ? { rowOwnership } : undefined) as never,
+  );
+}
 const update = (kind: Kind, pkg: string, version: string, orgId: string) =>
   registry.update(kind, ref(pkg, version), adminOf(orgId));
 
@@ -508,8 +540,58 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       expect(loads().at(-1)).toBe(`${pkg}@1.0.0`);
       expect(loads()).toContain(`${pkg}@2.0.0`);
       expect(await servedVersion("connector", pkg, null)).toBe("1.0.0");
+      expect(await answersWith(pkg)).toBe("1.0.0");
     },
   );
+
+  it("connector: an update to the installed version that fails to start once is answering again afterwards", async () => {
+    const pkg = nameOf("connector");
+    await publish("connector", pkg, "1.0.0", {
+      // Fails at the second call after `__x7108Fail` is set: the check before the
+      // commit passes, the start after it does not, the next start works.
+      register:
+        `export function register(ctx) {\n  const g = globalThis;\n` +
+        `  if (g.__x7108Fail && ++g.__x7108Fail === 3) throw new Error("cannot start");\n${answering(pkg, "1.0.0")}}\n`,
+    });
+    await install("connector", pkg, ORG_A, WORKSPACE);
+    expect(await answersWith(pkg)).toBe("1.0.0");
+    const g = globalThis as { __x7108Fail?: number };
+    g.__x7108Fail = 1;
+    try {
+      await expect(update("connector", pkg, "1.0.0", ORG_B)).rejects.toThrow(
+        /Version 1\.0\.0, which was installed before, is installed and active again/,
+      );
+      expect(g.__x7108Fail).toBeGreaterThan(3);
+    } finally {
+      delete g.__x7108Fail;
+    }
+    expect(await answersWith(pkg)).toBe("1.0.0");
+    expect(await rowsOf(pkg)).toMatchObject([{ status: "active", source: { version: "1.0.0" } }]);
+  });
+
+  it("a shared dependency is updated at the row the plan chose, not at the actor's own", async () => {
+    const pkg = nameOf("artifact");
+    await publish("artifact", pkg, "1.0.0");
+    await install("artifact", pkg, ORG_A, { ownerLevel: "platform", ownerId: null, organizationId: null });
+    await install("artifact", pkg, ORG_B);
+    await publish("artifact", pkg, "2.0.0");
+    const rows = await rowsOf(pkg);
+    const shared = rows.find((r) => r.organization_id === null)!;
+    const { makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");
+    const deps = await makeDefaultInstallBatchSagaDeps();
+    await deps.updateMemberPackage(
+      {
+        typeId: "artifact",
+        packageName: pkg,
+        version: "2.0.0",
+        updateRow: { id: shared.id as string, ownerLevel: "platform", organizationId: null },
+      },
+      adminOf(ORG_B),
+    );
+    const after = await rowsOf(pkg);
+    expect(after.find((r) => r.id === shared.id)).toMatchObject({ source: { version: "2.0.0" } });
+    expect(after.find((r) => r.organization_id === ORG_B)).toEqual(rows.find((r) => r.organization_id === ORG_B));
+  });
 
   it("connector: an update to the installed version that does not start leaves the installation active", async () => {
     const pkg = nameOf("connector");

@@ -28,6 +28,7 @@ import "server-only";
 // preview is exactly the one-member direct-update plan.
 // ---------------------------------------------------------------------------
 
+import type { Actor } from "@cinatra-ai/extension-types";
 import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
 import {
   assertUpdateDoesNotBreakDependents,
@@ -36,6 +37,11 @@ import {
   isInstallBlockingEdge,
   makeScopedManifestLookup,
 } from "@cinatra-ai/extensions/dependency-closure";
+import {
+  findLiveWorkspaceRow,
+  lifecycleRowAnchor,
+  resolveLifecycleScope,
+} from "@cinatra-ai/extensions/lifecycle-target-resolver";
 import { isDevVersion } from "@cinatra-ai/extensions/dev-version";
 import {
   checkRequiredExtensionVersionPin,
@@ -58,7 +64,7 @@ import type {
   DependencyInstallPlan,
   PlannedMember,
 } from "@/lib/extension-dependency-plan";
-import { DependencyPlanError, defaultRowOwnership } from "@/lib/extension-dependency-plan";
+import { DependencyPlanError, defaultRowOwnership, type RowOwnership } from "@/lib/extension-dependency-plan";
 import { deriveExtensionCompatState } from "@/lib/extension-compat-badge";
 
 export type UpdatePlanPreviewMember = UpdatePlanPreviewMemberDto;
@@ -86,7 +92,7 @@ export type UpdatePlanPreviewDeps = {
   plan: (input: {
     root: { packageName: string; version: string };
     orgId: string | null;
-    rowOwnership?: ReturnType<typeof defaultRowOwnership>;
+    rowOwnership?: RowOwnership;
     closure: null;
     rootAction: "update";
   }) => Promise<DependencyInstallPlan>;
@@ -162,6 +168,14 @@ function resolveLiveRow(
   return defaults.length === 1 ? defaults[0]! : null;
 }
 
+/** The installed row of a planned dependency: the one the plan chose to update,
+ *  else the default row at the member's own scope. */
+function memberRowOf(rows: InstalledExtension[], m: PlannedMember): InstalledExtension | null {
+  return m.updateRow
+    ? (rows.find((r) => r.id === m.updateRow!.id) ?? null)
+    : resolveLiveRow(rows, m.packageName, m.rowOwnership.organizationId ?? null);
+}
+
 /**
  * PURE mapper: planner members → preview rows (unit-testable without a DB).
  *
@@ -178,9 +192,11 @@ export function buildUpdatePlanPreviewMembers(input: {
   ordered: PlannedMember[];
   rootPackageName: string;
   installedRows: InstalledExtension[];
-  orgId: string | null;
+  /** The installed row the update rewrites; the other members are read at the
+   *  scope the plan gave them. */
+  rootRow: InstalledExtension;
 }): Omit<UpdatePlanPreviewMember, "displayName">[] {
-  const { ordered, rootPackageName, installedRows, orgId } = input;
+  const { ordered, rootPackageName, installedRows, rootRow } = input;
   const acted = ordered.filter((m) => !m.alreadyInstalled);
   const planNames = new Set(acted.map((m) => m.packageName));
 
@@ -191,14 +207,13 @@ export function buildUpdatePlanPreviewMembers(input: {
   const rebounds: Omit<UpdatePlanPreviewMember, "displayName">[] = [];
   const reboundSeen = new Set<string>();
 
-  const liveVersionOf = (name: string): string | null => {
-    const row = resolveLiveRow(installedRows, name, orgId);
-    return row ? registryVersionOfRow(row) : null;
-  };
+  const rowOf = (m: PlannedMember): InstalledExtension | null =>
+    m.packageName === rootPackageName ? rootRow : memberRowOf(installedRows, m);
 
   for (const m of acted) {
     const isRoot = m.packageName === rootPackageName;
-    const from = liveVersionOf(m.packageName);
+    const row = rowOf(m);
+    const from = row ? registryVersionOfRow(row) : null;
     if (m.action === "update") {
       (isRoot ? root : updates).push({
         packageName: m.packageName,
@@ -218,7 +233,7 @@ export function buildUpdatePlanPreviewMembers(input: {
         // `assertUpdateDoesNotBreakDependents` applies). The plan already
         // proved every binding dependent admits the pin, so each one is
         // re-pointed to the new version by the write-time edge resolver.
-        const targetRow = resolveLiveRow(installedRows, m.packageName, orgId);
+        const targetRow = rowOf(m);
         for (const row of installedRows) {
           if (targetRow === null) break;
           if (row.packageName === m.packageName) continue;
@@ -332,16 +347,34 @@ export async function computeExtensionUpdatePlanPreview(
     /** Explicit target (the marketplace modal's catalog version); absent →
      *  the cached update read model's latest. */
     targetVersion?: string;
-    orgId: string | null;
+    /** The actor the update itself would run as: the installed row is resolved
+     *  for it by the dispatcher's own rule (cinatra#7108). */
+    actor: Actor;
   },
   depsOverride?: UpdatePlanPreviewDeps,
 ): Promise<UpdatePlanPreview> {
   const deps = depsOverride ?? (await makeDefaultDeps());
-  const { packageName, orgId } = input;
+  const { packageName, actor } = input;
 
   const installedRows = await deps.readInstalledRows();
-  const liveRow = resolveLiveRow(installedRows, packageName, orgId);
-  if (!liveRow) {
+  const packageRows = installedRows.filter((r) => r.packageName === packageName);
+  const resolution = resolveLifecycleScope(packageRows, actor);
+  if (!resolution.ok && findLiveWorkspaceRow(packageRows)) {
+    // The dispatcher refuses a second installation beside a workspace one.
+    throw new UpdatePlanRefusal(
+      "unrecoverable",
+      `update-plan: ${packageName} is installed for the whole workspace and the actor may not update it`,
+    );
+  }
+  // With no row it may address, the dispatcher works at the actor's own scope.
+  const actorOrgId = actor.orgId ?? null;
+  const liveRow = resolution.ok
+    ? resolution.row
+    : resolveLiveRow(installedRows, packageName, actorOrgId);
+  const rowOwnership = resolution.ok
+    ? lifecycleRowAnchor(resolution.row)
+    : defaultRowOwnership(actorOrgId);
+  if (!liveRow || liveRow.status === "archived" || liveRow.isDefault === false) {
     throw new UpdatePlanRefusal(
       "unrecoverable",
       `update-plan: ${packageName} has no live installed row at the actor scope`,
@@ -448,7 +481,8 @@ export async function computeExtensionUpdatePlanPreview(
   // dependents stay server-side (#685).
   try {
     assertUpdateDoesNotBreakDependents(packageName, target, installedRows, {
-      organizationId: orgId,
+      organizationId: rowOwnership.organizationId ?? null,
+      ...(resolution.ok ? { installedRowId: liveRow.id } : {}),
     });
   } catch (err) {
     if (err instanceof DependencyClosureError && err.code === "UPDATE_BREAKS_DEPENDENTS") {
@@ -465,6 +499,7 @@ export async function computeExtensionUpdatePlanPreview(
   // in-place root update (never planner-routed) — the truthful preview is the
   // one-member plan. Dev/non-gatekept: the REAL planner dry-run.
   let bare: Omit<UpdatePlanPreviewMember, "displayName">[];
+  const plannedRows = new Map<string, InstalledExtension | null>([[packageName, liveRow]]);
   if (deps.isGatekeptInstallEnabled()) {
     bare = [
       {
@@ -481,8 +516,8 @@ export async function computeExtensionUpdatePlanPreview(
     try {
       plan = await deps.plan({
         root: { packageName, version: target },
-        orgId,
-        rowOwnership: defaultRowOwnership(orgId),
+        orgId: actorOrgId,
+        rowOwnership,
         closure: null,
         rootAction: "update",
       });
@@ -495,11 +530,14 @@ export async function computeExtensionUpdatePlanPreview(
       }
       throw err;
     }
+    for (const m of plan.ordered) {
+      if (m.packageName !== packageName) plannedRows.set(m.packageName, memberRowOf(installedRows, m));
+    }
     bare = buildUpdatePlanPreviewMembers({
       ordered: plan.ordered,
       rootPackageName: packageName,
       installedRows,
-      orgId,
+      rootRow: liveRow,
     });
   }
 
@@ -511,7 +549,7 @@ export async function computeExtensionUpdatePlanPreview(
     bare.map(async (m) => {
       if (gatekept) return { ...m, displayName: null };
       if (m.isRoot && fetchedRootDisplay) return { ...m, displayName: fetchedRootDisplay };
-      const memberRow = resolveLiveRow(installedRows, m.packageName, orgId);
+      const memberRow = plannedRows.get(m.packageName) ?? null;
       const versionForRead =
         m.toVersion ?? (memberRow ? registryVersionOfRow(memberRow) : null) ?? undefined;
       const info = versionForRead

@@ -207,6 +207,13 @@ export type PlannedMember = {
    * actor's org (which has no default sibling there).
    */
   sideBySideScopeOrgId?: string | null;
+  /**
+   * For an `"update"` of a shared dependency: the installed row it rewrites
+   * (cinatra#7108). It may sit at the platform level under a root of another
+   * scope, so the executor addresses THIS row, never the one the actor's own
+   * organization would resolve.
+   */
+  updateRow?: Pick<InstalledExtension, "id" | "ownerLevel" | "organizationId">;
 };
 
 export type DependencyInstallPlan = {
@@ -945,6 +952,7 @@ export async function planDependencyInstall(
     let action: PlannedMember["action"] = "install";
     let sideBySideEvidence: PlannedMember["sideBySideEvidence"];
     let sideBySideScopeOrgId: string | null | undefined;
+    let updateRow: PlannedMember["updateRow"];
     // cinatra#2696: THE MEMBER'S OWN anchor, resolved BEFORE the installed-row
     // check so the conflict basis is read at that anchor's scope. Equals the
     // root tuple for every member of a non-workspace install (decision 4).
@@ -1055,6 +1063,11 @@ export async function planDependencyInstall(
           }
           if (rowMutationAuthorized) {
             action = "update";
+            updateRow = {
+              id: row.id,
+              ownerLevel: row.ownerLevel,
+              organizationId: row.organizationId ?? null,
+            };
           } else {
             const requestedFrom = requestedBy?.from ?? root.packageName;
             throw new DependencyPlanError(
@@ -1149,6 +1162,7 @@ export async function planDependencyInstall(
       action,
       ...(sideBySideEvidence ? { sideBySideEvidence } : {}),
       ...(sideBySideScopeOrgId !== undefined ? { sideBySideScopeOrgId } : {}),
+      ...(updateRow ? { updateRow } : {}),
     };
     if (summary.kind) memberKinds.set(packageName, summary.kind);
     resolved.set(packageName, member);

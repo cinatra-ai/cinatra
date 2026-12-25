@@ -60,6 +60,7 @@ import type {
   DependencyInstallPlan,
   DependencyPlanDeps,
   MemberSummary,
+  PlannedMember,
   RowOwnership,
 } from "@/lib/extension-dependency-plan";
 import type {
@@ -379,7 +380,7 @@ export type InstallBatchSagaDeps = {
    * durable-restore is required (that is the deferred Option A subsystem).
    */
   updateMemberPackage: (
-    member: { typeId: string; packageName: string; version: string },
+    member: Pick<PlannedMember, "typeId" | "packageName" | "version" | "updateRow">,
     actor: Actor,
     /**
      * #1042 slice-1 CAS: forwarded to `extensionRegistry.update` as
@@ -545,7 +546,11 @@ export type InstallBatchSagaDeps = {
    * fresh at the actor's scope. Used only by `accessTargets: "require"`; when
    * absent, every update counts as a fresh install.
    */
-  updateFindsRow?: (packageName: string, actor: Actor) => Promise<boolean>;
+  updateFindsRow?: (
+    packageName: string,
+    actor: Actor,
+    updateRow?: PlannedMember["updateRow"],
+  ) => Promise<boolean>;
   /**
    * cinatra#7108: the anchor of the row a ROOT update rewrites, or null when no
    * row resolves for the actor. Throws when that row is archived, so the refusal
@@ -1063,7 +1068,17 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
         actor,
         // #1042 slice-1: forward the CAS precondition only when the batch
         // supplied it (root update member). `undefined` = no CAS.
-        ...(expectedInstalledVersion !== undefined ? [{ expectedInstalledVersion }] : []),
+        // cinatra#7108: a shared dependency is updated at the row the plan chose.
+        ...(expectedInstalledVersion !== undefined || member.updateRow
+          ? [
+              {
+                ...(expectedInstalledVersion !== undefined ? { expectedInstalledVersion } : {}),
+                ...(member.updateRow
+                  ? { rowSelector: { ownerLevel: member.updateRow.ownerLevel } }
+                  : {}),
+              },
+            ]
+          : []),
       );
     },
     isMemberProtected: async (packageName) => {
@@ -1139,7 +1154,7 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
       return readInstallOpForVersion(pkg, oid, version);
     },
-    updateFindsRow: async (packageName, actor) => {
+    updateFindsRow: async (packageName, actor, updateRow) => {
       // Mirrors `readRowsAndAnchorForUpdate` in the dispatcher: a resolved row
       // is updated in place; no row (or a failed read, where the dispatcher
       // falls back to the actor's scope) means a fresh install.
@@ -1151,7 +1166,11 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
           "@cinatra-ai/extensions/lifecycle-target-resolver"
         );
         const rows = await readInstalledExtensionsByPackageName(packageName);
-        return resolveLifecycleScope(rows, actor).ok;
+        return resolveLifecycleScope(
+          rows,
+          actor,
+          updateRow ? { ownerLevel: updateRow.ownerLevel } : null,
+        ).ok;
       } catch {
         return false;
       }
@@ -1407,12 +1426,20 @@ export async function installExtensionWithDependencies(
       action: "install" | "update" | "install-side-by-side";
       sideBySideScopeOrgId?: string | null;
       rowOwnership?: RowOwnership;
+      updateRow?: PlannedMember["updateRow"];
     }): string | null =>
       m.action === "install-side-by-side"
         ? sideBySideScopeOf(m)
-        : m.rowOwnership
-          ? (m.rowOwnership.organizationId ?? null)
-          : orgId;
+        : m.updateRow
+          ? (m.updateRow.organizationId ?? null)
+          : m.rowOwnership
+            ? (m.rowOwnership.organizationId ?? null)
+            : orgId;
+
+    /** The RESOLVED scope the ledger records, where it is not `rowOwnership`'s.
+     *  NULL is a meaningful (platform) scope. */
+    const memberLedgerScope = (m: PlannedMember): { scopeOrgId?: string | null } =>
+      m.action === "install-side-by-side" || m.updateRow ? { scopeOrgId: memberScopeOf(m) } : {};
 
     // 2. PLAN (+ pre-state capture + overlap guard + ledger begin) under the
     //    GLOBAL lifecycle lock — then release it before installing members
@@ -1464,7 +1491,7 @@ export async function installExtensionWithDependencies(
           m.action === "update"
             ? // The dispatcher's own question for this actor; an injected deps
               // set without it fails closed.
-              !(deps.updateFindsRow && (await deps.updateFindsRow(m.packageName, input.actor)))
+              !(deps.updateFindsRow && (await deps.updateFindsRow(m.packageName, input.actor, m.updateRow)))
             : true,
         );
       }
@@ -1478,20 +1505,33 @@ export async function installExtensionWithDependencies(
         .filter((m) => m.alreadyInstalled)
         .map((m) => m.packageName);
 
-      // CONCURRENCY CONTRACT: refuse when ANY active batch (same org scope)
-      // overlaps this plan's member set — `beginInstallOp`'s reset-on-begin
-      // would otherwise let two installs fight over one (package, org)
-      // journal row. Checked BEFORE the root-only fast path below: a direct
-      // single-package install of a package that is a MEMBER of an in-flight
-      // batch is exactly the reset-on-begin hazard this contract closes.
-      // The DB's partial unique index backstops root-level uniqueness.
+      // CONCURRENCY CONTRACT: refuse when ANY active batch writes a package of this
+      // plan at the same scope. The scope is the member's own (cinatra#7108): two
+      // people of different organizations may update one workspace row.
+      // `beginInstallOp`'s reset-on-begin would otherwise let two installs fight
+      // over one (package, org) journal row. Checked BEFORE the root-only fast
+      // path below: a direct single-package install of a package that is a MEMBER
+      // of an in-flight batch is exactly the reset-on-begin hazard this contract
+      // closes. The DB's partial unique index backstops root-level uniqueness.
       const active = await deps.ledger.listActive();
       const plannedNames = new Set(plan.ordered.map((m) => m.packageName));
+      const plannedKeys = new Set(
+        plan.ordered.flatMap((m) =>
+          batchMemberKeys({ ...m, ...memberLedgerScope(m) }, orgId),
+        ),
+      );
       for (const b of active) {
-        if ((b.orgId ?? null) !== orgId) continue;
-        const overlap = [b.rootPackage, ...b.members.map((m) => m.packageName)].filter((n) =>
-          plannedNames.has(n),
-        );
+        const sameOrg = (b.orgId ?? null) === orgId;
+        const overlap = [
+          ...(sameOrg && plannedNames.has(b.rootPackage) ? [b.rootPackage] : []),
+          ...b.members
+            .filter(
+              (m) =>
+                (sameOrg && plannedNames.has(m.packageName)) ||
+                batchMemberKeys(m, b.orgId ?? null).some((key) => plannedKeys.has(key)),
+            )
+            .map((m) => m.packageName),
+        ];
         if (overlap.length > 0) {
           throw new Error(
             `[extension-install-batch] another install batch (${b.batchId}, root ${b.rootPackage}) ` +
@@ -1528,14 +1568,9 @@ export async function installExtensionWithDependencies(
           // executor thus records WHO OWNS each installed/updated row; for the
           // extension default this equals the batch's org scope (behavior-neutral).
           rowOwnership: m.rowOwnership,
-          // The RESOLVED side-by-side scope rides the ledger so compensation
-          // and the boot sweeper address the same scope (codex round-1).
-          ...(m.action === "install-side-by-side"
-            ? // NULL is a meaningful (platform) scope — only an ABSENT value
-              // falls back to the request org (?? would swallow the platform
-              // fallback).
-              { scopeOrgId: m.sideBySideScopeOrgId === undefined ? orgId : m.sideBySideScopeOrgId }
-            : {}),
+          // The RESOLVED scope rides the ledger so compensation, the boot sweeper
+          // and the overlap guard address the same scope (codex round-1).
+          ...memberLedgerScope(m),
           preState: {
             present: row.present,
             ...(row.version ? { version: row.version } : {}),
@@ -2328,6 +2363,26 @@ export async function sweepStaleInstallBatches(
 }
 
 /**
+ * The `(package, org)` keys a batch member may write a journal row at: its own
+ * recorded scope (cinatra#7108), and for a shared dependency's update also the
+ * plan's scope, where the dispatcher writes when the actor may not address the
+ * row the plan chose. A member with no recorded scope is at the batch's org.
+ */
+function batchMemberKeys(
+  m: Pick<InstallBatchMember, "packageName" | "action" | "rowOwnership" | "scopeOrgId">,
+  batchOrgId: string | null,
+): string[] {
+  const planned = m.rowOwnership ? (m.rowOwnership.organizationId ?? null) : batchOrgId;
+  const scopes =
+    m.action === "install-side-by-side"
+      ? [m.scopeOrgId === undefined ? batchOrgId : m.scopeOrgId]
+      : m.scopeOrgId === undefined
+        ? [planned]
+        : [m.scopeOrgId, planned];
+  return [...new Set(scopes)].map((org) => `${m.packageName}::${org ?? "(global)"}`);
+}
+
+/**
  * (package, org) keys owned by STILL-ACTIVE batches — the per-op boot-orphan
  * cleanup must SKIP these (the batch sweeper owns batch-member ops; sweeping
  * them per-op would compensate a batch another worker is actively driving).
@@ -2339,7 +2394,7 @@ export async function collectActiveBatchMemberKeys(
   const active = await listActiveInstallBatches(batchOpsDeps);
   const keys = new Set<string>();
   for (const b of active) {
-    for (const m of b.members) keys.add(`${m.packageName}::${b.orgId ?? "(global)"}`);
+    for (const m of b.members) for (const key of batchMemberKeys(m, b.orgId ?? null)) keys.add(key);
   }
   return keys;
 }

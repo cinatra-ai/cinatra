@@ -24,6 +24,7 @@ import {
   classifyMarketplaceFailure,
   type MarketplaceFailureCategory,
 } from "./marketplace-failure-copy";
+import { buildActorEnvelope } from "../lifecycle-actor";
 import type { PlanExtensionUpdateResult } from "./update-plan-model";
 
 // Operator-side failure logging (cinatra#685) — same CWE-134-safe
@@ -49,7 +50,6 @@ export async function planExtensionUpdateFormAction(input: {
   targetVersion?: string;
 }): Promise<PlanExtensionUpdateResult> {
   const session = await requireAdminSession();
-  const orgId = session.session?.activeOrganizationId ?? null;
   try {
     // Dynamic import: @/lib is the host (mirrors the ../actions lifecycle
     // dispatchers' dynamic host imports).
@@ -60,7 +60,7 @@ export async function planExtensionUpdateFormAction(input: {
       const plan = await computeExtensionUpdatePlanPreview({
         packageName: input.packageName,
         ...(input.targetVersion ? { targetVersion: input.targetVersion } : {}),
-        orgId,
+        actor: buildActorEnvelope(session),
       });
       return { ok: true, plan };
     } catch (err) {

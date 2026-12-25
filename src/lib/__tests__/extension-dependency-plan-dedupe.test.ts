@@ -287,6 +287,8 @@ describe("planDependencyInstall — INSTALLED_VERSION_CONFLICT carries dedupe ev
     const dMember = plan.ordered.find((m) => m.packageName === D)!;
     // The shared dep is an in-place committed upgrade to the new pin...
     expect(dMember.action).toBe("update");
+    // cinatra#7108: the executor is told WHICH row.
+    expect(dMember.updateRow).toMatchObject({ id: `row-${D}`, organizationId: null });
     expect(dMember.version).toBe("0.2.3");
     expect(dMember.alreadyInstalled).toBe(false);
     // ...ordered BEFORE the root (dependencies-first), and the root is a fresh install.

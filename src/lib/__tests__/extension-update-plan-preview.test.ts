@@ -18,6 +18,7 @@ import {
   UpdatePlanRefusal,
   type UpdatePlanPreviewDeps,
 } from "@/lib/extension-update-plan-preview";
+import type { Actor } from "@cinatra-ai/extension-types";
 import type { PlannedMember } from "@/lib/extension-dependency-plan";
 import type {
   ExtensionDependency,
@@ -75,7 +76,7 @@ describe("buildUpdatePlanPreviewMembers — §II plan groups", () => {
       ordered: [planned(DEP, "1.0.0", "install", true), planned(ROOT, "0.1.5", "update")],
       rootPackageName: ROOT,
       installedRows: [row(ROOT, "0.1.2"), row(DEP, "1.0.0")],
-      orgId: null,
+      rootRow: row(ROOT, "0.1.2"),
     });
     expect(members).toEqual([
       {
@@ -98,7 +99,7 @@ describe("buildUpdatePlanPreviewMembers — §II plan groups", () => {
       ],
       rootPackageName: ROOT,
       installedRows: [row(ROOT, "0.1.2"), row("@acme/legacy-parser", "1.4.0")],
-      orgId: null,
+      rootRow: row(ROOT, "0.1.2"),
     });
     expect(members.map((m) => [m.action, m.packageName])).toEqual([
       ["update", ROOT],
@@ -128,7 +129,7 @@ describe("buildUpdatePlanPreviewMembers — §II plan groups", () => {
           dependencies: [edge(DEP, "^1.0.0")],
         } as Partial<InstalledExtension>),
       ],
-      orgId: null,
+      rootRow: row(ROOT, "0.1.2"),
     });
     const rebounds = members.filter((m) => m.action === "rebound");
     expect(rebounds).toEqual([
@@ -150,6 +151,8 @@ describe("buildUpdatePlanPreviewMembers — §II plan groups", () => {
 // ---------------------------------------------------------------------------
 // Guarded computation over injected deps.
 // ---------------------------------------------------------------------------
+
+const ADMIN: Actor = { actorType: "human", source: "ui", userId: "u", platformRole: "platform_admin" };
 
 function makeDeps(over: Partial<UpdatePlanPreviewDeps> = {}): UpdatePlanPreviewDeps & {
   plan: ReturnType<typeof vi.fn>;
@@ -187,7 +190,7 @@ async function expectRefusal(
   input: Partial<Parameters<typeof computeExtensionUpdatePlanPreview>[0]> = {},
 ) {
   const err = await computeExtensionUpdatePlanPreview(
-    { packageName: ROOT, orgId: null, ...input },
+    { packageName: ROOT, actor: ADMIN, ...input },
     deps,
   ).then(
     () => null,
@@ -269,7 +272,7 @@ describe("computeExtensionUpdatePlanPreview — guards (outcomes 4/5)", () => {
   it("gatekept: returns the one-member direct-update plan WITHOUT calling the planner (#1296 fence)", async () => {
     const deps = makeDeps({ isGatekeptInstallEnabled: () => true });
     const preview = await computeExtensionUpdatePlanPreview(
-      { packageName: ROOT, orgId: null },
+      { packageName: ROOT, actor: ADMIN },
       deps,
     );
     expect(deps.plan).not.toHaveBeenCalled();
@@ -289,7 +292,7 @@ describe("computeExtensionUpdatePlanPreview — guards (outcomes 4/5)", () => {
   it("dev path: dry-runs the EXISTING planner (rootAction:'update', closure:null) and maps displayNames", async () => {
     const deps = makeDeps();
     const preview = await computeExtensionUpdatePlanPreview(
-      { packageName: ROOT, orgId: null },
+      { packageName: ROOT, actor: ADMIN },
       deps,
     );
     expect(deps.plan).toHaveBeenCalledTimes(1);
@@ -314,7 +317,7 @@ describe("computeExtensionUpdatePlanPreview — guards (outcomes 4/5)", () => {
   it("honors an explicit targetVersion over the read model (marketplace catalog path)", async () => {
     const deps = makeDeps();
     await computeExtensionUpdatePlanPreview(
-      { packageName: ROOT, targetVersion: "0.1.9", orgId: null },
+      { packageName: ROOT, targetVersion: "0.1.9", actor: ADMIN },
       deps,
     );
     expect(deps.plan.mock.calls[0]![0]).toMatchObject({
@@ -338,7 +341,7 @@ describe("computeExtensionUpdatePlanPreview — guards (outcomes 4/5)", () => {
       fetchDisplayInfo: async () => ({ displayName: "Research Assistant", sdkAbiRange: null }),
     });
     const preview = await computeExtensionUpdatePlanPreview(
-      { packageName: ROOT, targetVersion: "0.1.9", orgId: null },
+      { packageName: ROOT, targetVersion: "0.1.9", actor: ADMIN },
       deps,
     );
     expect(deps.plan).toHaveBeenCalledTimes(1);
@@ -368,8 +371,49 @@ describe("computeExtensionUpdatePlanPreview — guards (outcomes 4/5)", () => {
         row(ROOT, "0.1.2", { organizationId: null }),
       ],
     });
-    await expectRefusal(deps, "unrecoverable", { orgId: "org-1" });
+    await expectRefusal(deps, "unrecoverable", { actor: { ...ADMIN, orgId: "org-1" } });
     expect(deps.plan).not.toHaveBeenCalled();
+  });
+
+  describe("a workspace installation, seen from another organization (cinatra#7108)", () => {
+    const WORKSPACE = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null } as const;
+    const inOrgB: Actor = { ...ADMIN, orgId: "org-b" };
+    const bundled = row(ROOT, "0.1.0", {
+      id: "row-bundled",
+      ownerLevel: "platform",
+      source: { type: "bundled", version: "0.1.0" },
+    } as Partial<InstalledExtension>);
+    const installed = row(ROOT, "0.1.2", WORKSPACE as Partial<InstalledExtension>);
+
+    it("is planned at its own scope, beside a bundled row and its dependents", async () => {
+      const deps = makeDeps({
+        readInstalledRows: async () => [
+          bundled,
+          installed,
+          row("@acme/summarizer", "2.2.0", {
+            dependencyEdges: [
+              { ...edge(ROOT, "0.1.0"), resolvedInstallId: "row-bundled", resolutionReason: null },
+            ],
+          } as Partial<InstalledExtension>),
+        ],
+      });
+      const preview = await computeExtensionUpdatePlanPreview({ packageName: ROOT, actor: inOrgB }, deps);
+      expect(deps.plan.mock.calls[0]![0]).toMatchObject({ orgId: "org-b", rowOwnership: WORKSPACE });
+      expect(preview.members).toMatchObject([{ packageName: ROOT, fromVersion: "0.1.2", isRoot: true }]);
+    });
+
+    it("is not offered to an actor for whom the dispatcher refuses it", async () => {
+      const deps = makeDeps({ readInstalledRows: async () => [installed] });
+      await expectRefusal(deps, "unrecoverable", { actor: { ...inOrgB, platformRole: undefined } });
+      expect(deps.plan).not.toHaveBeenCalled();
+    });
+
+    it("an archived one is not offered", async () => {
+      const deps = makeDeps({
+        readInstalledRows: async () => [{ ...installed, status: "archived" } as InstalledExtension],
+      });
+      await expectRefusal(deps, "unrecoverable", { actor: inOrgB });
+    });
   });
 
   it("refuses a ROOT update that would BREAK a live dependent — the same apply-time gate, run read-only in the preview", async () => {
