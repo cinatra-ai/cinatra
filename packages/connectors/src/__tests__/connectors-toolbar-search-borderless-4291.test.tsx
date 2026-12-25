@@ -113,10 +113,12 @@ describe("cinatra#4291 — /connectors: the toolbar search is the borderless too
     expect(pillOf(field).firstElementChild?.contains(glyph)).toBe(true);
   });
 
-  it("keeps the field's width (180px, 260px from the lg breakpoint)", () => {
+  it("fills its group, which starts at 300px and shrinks to 192px (min-w-48)", () => {
     const { field } = renderSearch();
     const box = pillOf(field).parentElement?.parentElement as HTMLElement;
-    expect(classes(box)).toEqual(expect.arrayContaining(["relative", "w-[180px]", "lg:w-[260px]"]));
+    expect(classes(box)).toEqual(expect.arrayContaining(["relative", "w-full", "min-w-0"]));
+    const group = box.parentElement as HTMLElement;
+    expect(classes(group)).toEqual(expect.arrayContaining(["min-w-48", "shrink", "basis-[300px]"]));
   });
 
   it("names the field and keeps it a text field (no second, native clear glyph)", () => {
