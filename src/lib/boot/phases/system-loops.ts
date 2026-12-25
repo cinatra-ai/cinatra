@@ -94,7 +94,7 @@ export function systemLoopPhases(): BootPhase[] {
         console.log(
           listStored
             ? "[metric-cost-api] LiteLLM weekly sync scheduled (7-day delay)"
-            : "[metric-cost-api] no price list stored: a new weekly sync is first due in 1 minute",
+            : "[metric-cost-api] no price list stored: the weekly sync is due in 1 minute unless a job already waits",
         );
       },
     },
