@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import { contrastAgainst } from "../../../../src/lib/color-contrast";
@@ -19,7 +19,12 @@ import { contrastAgainst } from "../../../../src/lib/color-contrast";
  */
 
 const HERE = __dirname;
-const THEME = readFileSync(join(HERE, "..", "..", "..", "sdk-dashboard", "src", "components", "dashboard-tokens.css"), "utf-8");
+// The token block sits beside the read-only composition (cinatra#3092).
+const MOVED = join(HERE, "..", "..", "..", "sdk-dashboard", "src", "components", "dashboard-tokens.css");
+const THEME = readFileSync(
+  existsSync(MOVED) ? MOVED : join(HERE, "..", "components", "dashboard-theme.css"),
+  "utf-8",
+);
 const TOKENS = readFileSync(
   join(HERE, "..", "..", "..", "design", "src", "tokens.css"),
   "utf-8",
@@ -46,7 +51,7 @@ function themeValue(token: string): string {
   const values = rulesOf(THEME)
     .map((rule) => rule.declarations[token])
     .filter((value): value is string => value !== undefined);
-  expect(values, `${token} is declared once in dashboard-tokens.css`).toHaveLength(1);
+  expect(values, `${token} is declared once in dashboard-theme.css`).toHaveLength(1);
   return values[0];
 }
 

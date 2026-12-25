@@ -249,6 +249,28 @@
   color: var(--dc-text) !important;
 }
 
+/* The frame of a portlet in a read-only dashboard is the Card primitive's
+ * (src/components/ui/card.tsx): its corner, a 1px ring in the text colour, a
+ * small shadow, no border. drizzle-cube writes its border and shadow INLINE, so
+ * `!important` is needed. A transparent portlet, which the library draws with no
+ * shadow, keeps having no frame. */
+[data-cinatra-read-only-composition] {
+  --cinatra-portlet-ring: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+
+:is(.dark, [data-mode="dark"]) [data-cinatra-read-only-composition] {
+  --cinatra-portlet-ring: color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+
+[data-cinatra-read-only-composition] [data-portlet-id]:not([style*="box-shadow: none"]) {
+  overflow: hidden;
+  border-width: 0 !important;
+  border-radius: min(var(--radius-4xl, 24px), 24px) !important;
+  box-shadow:
+    0 0 0 1px var(--cinatra-portlet-ring),
+    var(--shadow-sm, var(--dc-shadow-sm)) !important;
+}
+
 /* A read-only dashboard is a view: no control on a portlet (cinatra#3092,
  * specs/app-artifact-review.html XI.5). drizzle-cube draws the refresh button in
  * every portlet header and has no option that leaves it out, so the header's

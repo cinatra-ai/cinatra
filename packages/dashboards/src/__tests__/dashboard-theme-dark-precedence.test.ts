@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import { parseCssColor } from "../../../../src/lib/color-contrast";
@@ -20,8 +20,10 @@ import { parseCssColor } from "../../../../src/lib/color-contrast";
  */
 
 const HERE = __dirname;
+// The token block sits beside the read-only composition (cinatra#3092).
+const MOVED = join(HERE, "..", "..", "..", "sdk-dashboard", "src", "components", "dashboard-tokens.css");
 const THEME = readFileSync(
-  join(HERE, "..", "..", "..", "sdk-dashboard", "src", "components", "dashboard-tokens.css"),
+  existsSync(MOVED) ? MOVED : join(HERE, "..", "components", "dashboard-theme.css"),
   "utf-8",
 );
 const DC_ROOT = realpathSync(join(HERE, "..", "..", "node_modules", "drizzle-cube"));
@@ -75,7 +77,7 @@ function tokensOf(block: string): Set<string> {
 function themeTokenBlock(): { selectors: string[]; tokens: Set<string> } {
   const rules = THEME.matchAll(/([^{}]+)\{([^{}]*--dc-card-bg\s*:[^{}]*)\}/g);
   const found = [...rules];
-  expect(found, "dashboard-tokens.css declares --dc-card-bg in exactly one rule").toHaveLength(1);
+  expect(found, "dashboard-theme.css declares --dc-card-bg in exactly one rule").toHaveLength(1);
   const [, selectorText, body] = found[0];
   const selectors = selectorText
     .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -95,7 +97,7 @@ function drizzleDarkTokens(): Set<string> {
   return tokensOf(m![1]);
 }
 
-describe("dashboard-tokens.css wins over drizzle-cube's dark block (cinatra#4641)", () => {
+describe("dashboard-theme.css wins over drizzle-cube's dark block (cinatra#4641)", () => {
   it("declares the token block under selectors that out-rank `html.dark` on the root and tie-and-win on an island", () => {
     const { selectors } = themeTokenBlock();
     expect(selectors).toEqual([
@@ -148,7 +150,7 @@ describe("dashboard-tokens.css wins over drizzle-cube's dark block (cinatra#4641
   it("is imported after drizzle-cube's stylesheet, so a same-specificity tie goes to the theme", () => {
     const shell = readFileSync(join(HERE, "..", "components", "dashboards-client-shell.tsx"), "utf-8");
     const dc = shell.indexOf('import "drizzle-cube/client/styles.css"');
-    const theme = shell.indexOf('import "@cinatra-ai/sdk-dashboard/components/dashboard-tokens.css"');
+    const theme = shell.indexOf('import "./dashboard-theme.css"');
     expect(dc).toBeGreaterThan(-1);
     expect(theme).toBeGreaterThan(dc);
   });

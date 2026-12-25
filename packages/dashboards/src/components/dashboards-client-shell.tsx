@@ -54,7 +54,7 @@ import {
 import { CubeProvider, chartPluginRegistry } from "drizzle-cube/client";
 
 import { cinatraLinkedTableDefinition } from "./cinatra-linked-table";
-import { registerBarChartLegendClearance } from "@cinatra-ai/sdk-dashboard/components/bar-chart-legend-clearance-plugin";
+import { registerBarChartLegendClearance } from "./bar-chart-legend-clearance-plugin";
 import {
   DashboardPageAnchorProvider,
   type DashboardPageAnchor,

@@ -43,7 +43,7 @@ import {
   type LazyChartProps,
 } from "drizzle-cube/client/charts";
 
-import { registerBarChartLegendClearance } from "@cinatra-ai/sdk-dashboard/components/bar-chart-legend-clearance-plugin";
+import { registerBarChartLegendClearance } from "../bar-chart-legend-clearance-plugin";
 import {
   BarChartWithLegendClearance,
   FONT_DESCENT_RATIO,
@@ -60,7 +60,7 @@ import {
   measureLabelWidthPx,
   measureLegendClearanceDeficitPx,
   resetLabelMeasurement,
-} from "../../../../sdk-dashboard/src/components/bar-chart-legend-clearance";
+} from "../bar-chart-legend-clearance";
 
 /** The legend row's rendered line height in a browser (icon + 12px text). */
 const LEGEND_CONTENT_HEIGHT_PX = 18;

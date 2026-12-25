@@ -91,6 +91,41 @@ describe("the composition carries the application's tokens", () => {
   });
 });
 
+describe("the dashboards shell loads the same tokens", () => {
+  it("after the library's stylesheet", () => {
+    const shell = readFileSync(join(__dirname, "..", "dashboards-client-shell.tsx"), "utf8");
+    const library = shell.indexOf('import "drizzle-cube/client/styles.css"');
+    const tokens = shell.indexOf('import "@cinatra-ai/sdk-dashboard/components/dashboard-tokens.css"');
+    expect(library).toBeGreaterThan(-1);
+    expect(tokens).toBeGreaterThan(library);
+  });
+});
+
+describe("a portlet of a read-only dashboard has the frame of a card", () => {
+  it.each([
+    ["the grid layout", 1440],
+    ["the stacked layout", 360],
+  ])("%s draws the card's corner, ring and shadow, and no border", async (_name, width) => {
+    setWindowWidth(width);
+    const { container } = render(dashboard);
+    await waitFor(() => expect(container.querySelector("[data-portlet-id]")).not.toBeNull());
+    const portlet = container.querySelector("[data-portlet-id]")!;
+    expect(declared(portlet, "border-width")).toBe("0 !important");
+    expect(declared(portlet, "border-radius")).toBe("min(var(--radius-4xl, 24px), 24px) !important");
+    expect(declared(portlet, "box-shadow")).toMatch(/^0 0 0 1px var\(--cinatra-portlet-ring\),\s+var\(--shadow-sm/);
+    const composition = container.querySelector("[data-cinatra-read-only-composition]")!;
+    expect(declared(composition, "--cinatra-portlet-ring")).toContain("var(--foreground) 5%");
+    container.setAttribute("data-mode", "dark");
+    expect(declared(composition, "--cinatra-portlet-ring")).toContain("var(--foreground) 10%");
+  });
+
+  it("gives a transparent portlet no frame", () => {
+    document.body.innerHTML =
+      '<div data-cinatra-read-only-composition="dashboard"><div data-portlet-id="a" style="box-shadow: none;"></div></div>';
+    expect(declared(document.querySelector("[data-portlet-id]")!, "box-shadow")).toBeUndefined();
+  });
+});
+
 describe("a portlet of a read-only dashboard has no control", () => {
   it.each([
     ["the grid layout", 1440, ".portlet-drag-handle"],
