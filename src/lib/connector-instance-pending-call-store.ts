@@ -229,9 +229,31 @@ function canonicalize(value: unknown): unknown {
   return out;
 }
 
+/** One reading of a call's arguments: the caller's object is read once, and the
+ * size, the hash, the stored text and the preview all come from that reading. A
+ * park takes it before it waits for anything, so a later change of the object
+ * reaches none of them. */
+function snapshotArgs(args: Record<string, unknown> | null | undefined): {
+  /** The arguments as JSON keeps them, in the caller's key order; the preview's input. */
+  value: Record<string, unknown>;
+  /** Canonical JSON text (stable-key-ordered); what is stored. */
+  text: string;
+  hash: string;
+  bytes: number;
+} {
+  const value = JSON.parse(JSON.stringify(args ?? {})) as Record<string, unknown>;
+  const text = JSON.stringify(canonicalize(value));
+  return {
+    value,
+    text,
+    hash: createHash("sha256").update(text, "utf8").digest("hex"),
+    bytes: Buffer.byteLength(text, "utf8"),
+  };
+}
+
 /** Canonical JSON string for the args object (stable-key-ordered). */
 export function canonicalizeArgs(args: Record<string, unknown> | null | undefined): string {
-  return JSON.stringify(canonicalize(args ?? {}));
+  return snapshotArgs(args).text;
 }
 
 /** Canonical args digest: sha256 hash (dedup + integrity) + UTF-8 byte size (the
@@ -240,11 +262,8 @@ export function computeArgsDigest(args: Record<string, unknown> | null | undefin
   hash: string;
   bytes: number;
 } {
-  const canonical = canonicalizeArgs(args);
-  return {
-    hash: createHash("sha256").update(canonical, "utf8").digest("hex"),
-    bytes: Buffer.byteLength(canonical, "utf8"),
-  };
+  const { hash, bytes } = snapshotArgs(args);
+  return { hash, bytes };
 }
 
 /** Park-time TOOL fingerprint: sha256 over the canonical
@@ -670,9 +689,9 @@ export async function parkPendingCall(
   input: ParkPendingCallInput,
   deps?: PendingCallStoreDeps,
 ): Promise<ParkPendingCallResult> {
-  const { hash: argsHash, bytes: argsBytes } = computeArgsDigest(input.args);
-  if (argsBytes > ARGS_MAX_BYTES) {
-    return { outcome: "args_too_large", argsBytes };
+  const args = snapshotArgs(input.args);
+  if (args.bytes > ARGS_MAX_BYTES) {
+    return { outcome: "args_too_large", argsBytes: args.bytes };
   }
   return parkPreparedRow(
     {
@@ -681,10 +700,10 @@ export async function parkPendingCall(
       instanceId: input.instanceId,
       serverId: input.serverId,
       toolName: input.toolName,
-      args: input.args,
-      argsHash,
-      argsBytes,
-      argsPreview: redactArgsPreview(input.args),
+      argsText: args.text,
+      argsHash: args.hash,
+      argsBytes: args.bytes,
+      argsPreview: redactArgsPreview(args.value),
       toolFingerprint: computeToolFingerprint({
         name: input.toolName,
         serverId: input.serverId,
@@ -699,7 +718,7 @@ export async function parkPendingCall(
       primitiveName: input.primitiveName ?? null,
       intent: input.intent ?? null,
       causation: input.causation ?? null,
-      context: input.context ?? null,
+      contextText: input.context ? JSON.stringify(input.context) : null,
     },
     deps,
   );
@@ -734,9 +753,9 @@ export async function parkPendingToolCall(
   input: ParkPendingToolCallInput,
   deps?: PendingCallStoreDeps,
 ): Promise<ParkPendingCallResult> {
-  const { hash: argsHash, bytes: argsBytes } = computeArgsDigest(input.args);
-  if (argsBytes > ARGS_MAX_BYTES) {
-    return { outcome: "args_too_large", argsBytes };
+  const args = snapshotArgs(input.args);
+  if (args.bytes > ARGS_MAX_BYTES) {
+    return { outcome: "args_too_large", argsBytes: args.bytes };
   }
   return parkPreparedRow(
     {
@@ -745,10 +764,10 @@ export async function parkPendingToolCall(
       instanceId: `tool:${input.owner.version}`,
       serverId: `tool:${input.owner.kind}`,
       toolName: input.toolName,
-      args: input.args,
-      argsHash,
-      argsBytes,
-      argsPreview: redactArgsPreview(input.args),
+      argsText: args.text,
+      argsHash: args.hash,
+      argsBytes: args.bytes,
+      argsPreview: redactArgsPreview(args.value),
       toolFingerprint: computeOutwardToolFingerprint({ name: input.toolName, declaredOutward: input.declaredOutward }),
       targetFingerprint: computeOutwardTargetFingerprint(input.owner),
       derivedClass: "outward",
@@ -758,20 +777,21 @@ export async function parkPendingToolCall(
       primitiveName: input.toolName,
       intent: input.intent ?? null,
       causation: input.causation ?? null,
-      context: input.context ?? null,
+      contextText: input.context ? JSON.stringify(input.context) : null,
     },
     deps,
   );
 }
 
-/** One row ready to park: every column the park writes, digests computed. */
+/** One row ready to park: every column the park writes, digests computed. Texts
+ * only: nothing in it can change while the park waits. */
 type PreparedParkRow = {
   callKind: PendingCallCallKind;
   connectorKey: string;
   instanceId: string;
   serverId: string;
   toolName: string;
-  args: Record<string, unknown>;
+  argsText: string;
   argsHash: string;
   argsBytes: number;
   argsPreview: string;
@@ -784,10 +804,12 @@ type PreparedParkRow = {
   primitiveName: string | null;
   intent: string | null;
   causation: string | null;
-  context: Record<string, unknown> | null;
+  contextText: string | null;
 };
 
-/** The park transaction shared by both kinds (see `parkPendingCall`). */
+/** The park transaction shared by both kinds of chat call (see `parkPendingCall`).
+ * Every statement means chat calls (`run_id IS NULL`): a held call of an agent run
+ * is never a duplicate of one, never expires here and takes no place of the cap. */
 async function parkPreparedRow(
   input: PreparedParkRow,
   deps?: PendingCallStoreDeps,
@@ -826,7 +848,7 @@ async function parkPreparedRow(
           SET status = 'expired', args = NULL, updated_at = now()
         WHERE org_id = $1 AND connector_key = $2 AND instance_id = $3 AND server_id = $4
           AND user_id = $5 AND surface = $6 AND tool_name = $7 AND args_hash = $8
-          AND status = 'pending' AND expires_at <= now()
+          AND run_id IS NULL AND status = 'pending' AND expires_at <= now()
         RETURNING id, connector_key, instance_id, status, failure_code`,
       dedupKey,
     );
@@ -838,7 +860,7 @@ async function parkPreparedRow(
       `SELECT id, expires_at FROM ${pendingCallTable}
         WHERE org_id = $1 AND connector_key = $2 AND instance_id = $3 AND server_id = $4
           AND user_id = $5 AND surface = $6 AND tool_name = $7 AND args_hash = $8
-          AND status = 'pending'
+          AND run_id IS NULL AND status = 'pending'
         LIMIT 1`,
       dedupKey,
     );
@@ -853,7 +875,7 @@ async function parkPreparedRow(
     const capRows = await tx<{ n: number | string }>(
       `SELECT count(*)::int AS n FROM ${pendingCallTable}
         WHERE org_id = $1 AND user_id = $2 AND connector_key = $3 AND instance_id = $4
-          AND tool_name = $5 AND status = 'pending' AND expires_at > now()`,
+          AND tool_name = $5 AND run_id IS NULL AND status = 'pending' AND expires_at > now()`,
       [input.orgId, input.userId, input.connectorKey, input.instanceId, input.toolName],
     );
     const pendingCount = Number(capRows[0]?.n ?? 0);
@@ -886,7 +908,7 @@ async function parkPreparedRow(
         input.instanceId,
         input.serverId,
         input.toolName,
-        JSON.stringify(input.args ?? {}),
+        input.argsText,
         argsHash,
         argsBytes,
         argsPreview,
@@ -899,7 +921,7 @@ async function parkPreparedRow(
         input.primitiveName ?? null,
         input.intent ?? null,
         input.causation ?? null,
-        input.context ? JSON.stringify(input.context) : null,
+        input.contextText,
         EXPIRY_SECONDS,
         input.callKind,
       ],
@@ -913,7 +935,7 @@ async function parkPreparedRow(
       `SELECT id, expires_at FROM ${pendingCallTable}
         WHERE org_id = $1 AND connector_key = $2 AND instance_id = $3 AND server_id = $4
           AND user_id = $5 AND surface = $6 AND tool_name = $7 AND args_hash = $8
-          AND status = 'pending'
+          AND run_id IS NULL AND status = 'pending'
         LIMIT 1`,
       dedupKey,
     );
@@ -992,14 +1014,23 @@ export async function parkRunToolCall(
   const attemptId = requireRunText(input.attemptId, "attemptId");
   const orgId = requireRunText(input.orgId, "orgId");
   const userId = requireRunText(input.userId, "userId");
-  const { hash: argsHash, bytes: argsBytes } = computeArgsDigest(input.args);
+  const toolName = requireRunText(input.toolName, "toolName");
+  // Everything the row takes from the caller's objects is read here, before the first wait.
+  const { value: argsValue, text: argsText, hash: argsHash, bytes: argsBytes } = snapshotArgs(input.args);
   if (argsBytes > RUN_HOLD_STEP_ARGS_MAX_BYTES) return { outcome: "args_too_large", argsBytes };
-
-  const { transaction, query, pendingCallTable, runsTable } = resolveDeps(deps);
+  const argsPreview = redactArgsPreview(argsValue);
+  const contextText = input.context ? JSON.stringify(input.context) : null;
   const connectorKey = input.owner.packageName;
   const instanceId = `tool:${input.owner.version}`;
-  // The visit is part of the key the unique index reads, so two visits of one step never collapse.
-  const serverId = `run:${runId}:${stepCallId}`;
+  const toolFingerprint = computeRunToolFingerprint({
+    name: toolName,
+    inputSchema: input.inputSchema,
+    markings: input.markings,
+    declaredOutward: input.declaredOutward,
+  });
+  const targetFingerprint = computeOutwardTargetFingerprint(input.owner);
+
+  const { transaction, query, pendingCallTable, runsTable } = resolveDeps(deps);
 
   const result = await transaction<ParkRunToolCallResult>(async (tx) => {
     await tx(`SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2, 0))`, [runId, stepId]);
@@ -1012,14 +1043,17 @@ export async function parkRunToolCall(
       [runId, orgId, attemptId],
     );
     if (!run) return { outcome: "run_not_running" };
+    // Where the call belongs, in the column the unique index reads: the same call collapses only within one visit
+    // of one step in one attempt of the run. Written as JSON, so no part can run into the next.
+    const serverId = `run:${JSON.stringify([runId, run.reset_generation, attemptId, stepId, stepCallId])}`;
 
     const [same] = await tx<{ id: string }>(
       `SELECT id FROM ${pendingCallTable}
         WHERE org_id = $1 AND connector_key = $2 AND instance_id = $3 AND server_id = $4
           AND user_id = $5 AND surface = $6 AND tool_name = $7 AND args_hash = $8
-          AND status = 'pending'
+          AND run_id = $9 AND run_step_id = $10 AND run_step_call_id = $11 AND status = 'pending'
         LIMIT 1`,
-      [orgId, connectorKey, instanceId, serverId, userId, RUN_HOLD_SURFACE, input.toolName, argsHash],
+      [orgId, connectorKey, instanceId, serverId, userId, RUN_HOLD_SURFACE, toolName, argsHash, runId, stepId, stepCallId],
     );
     if (same) return { outcome: "parked", id: same.id, reused: true };
 
@@ -1055,22 +1089,17 @@ export async function parkRunToolCall(
         connectorKey,
         instanceId,
         serverId,
-        input.toolName,
-        canonicalizeArgs(input.args), // the text the limits measured
+        toolName,
+        argsText,
         argsHash,
         argsBytes,
-        redactArgsPreview(input.args),
-        computeRunToolFingerprint({
-          name: input.toolName,
-          inputSchema: input.inputSchema,
-          markings: input.markings,
-          declaredOutward: input.declaredOutward,
-        }),
-        computeOutwardTargetFingerprint(input.owner),
+        argsPreview,
+        toolFingerprint,
+        targetFingerprint,
         RUN_HOLD_SURFACE,
         userId,
         orgId,
-        input.context ? JSON.stringify(input.context) : null,
+        contextText,
         runId,
         stepId,
         stepCallId,
@@ -1101,24 +1130,25 @@ export async function listPendingRunHolds(
   return rows.map(rowToPendingCallRecord);
 }
 
-/** Close the waiting calls of one visit of an AI step: its request is sent again and makes its calls anew.
- * Returns how many were closed. */
+/** Close the waiting calls of one visit of one AI step: its request is sent again and makes its calls anew.
+ * Another step's calls keep waiting, also under the same visit id. Returns how many were closed. */
 export async function cancelRunStepCallHolds(
-  input: { runId: string; stepCallId: string },
+  input: { runId: string; stepId: string; stepCallId: string },
   deps?: PendingCallStoreDeps,
 ): Promise<number> {
   const { query, pendingCallTable } = resolveDeps(deps);
   const rows = await query<{ id: string }>(
     `UPDATE ${pendingCallTable}
         SET status = 'cancelled', args = NULL, updated_at = now()
-      WHERE run_id = $1 AND run_step_call_id = $2 AND status = 'pending'
+      WHERE run_id = $1 AND run_step_id = $2 AND run_step_call_id = $3 AND status = 'pending'
       RETURNING id`,
-    [input.runId, input.stepCallId],
+    [input.runId, input.stepId, input.stepCallId],
   );
   return rows.length;
 }
 
-/** Delete terminal rows older than the retention window (bounded). Best-effort;
+/** Delete terminal rows older than the retention window (bounded), of chat calls
+ * and of an agent run's held calls alike. Best-effort;
  * a sweep failure never fails the park it piggybacks on. */
 async function sweepTerminalPendingCalls(
   query: PendingCallStoreQuery,
@@ -1151,10 +1181,14 @@ async function sweepTerminalPendingCalls(
  * (already decided / expired / unknown) — the caller then reads the row and
  * returns its terminal outcome (same-output no-op). Args are retained (execution
  * needs them). Caller-owned `pending_call_confirmed` audit (PR-4).
+ *
+ * The id alone names a chat call. A held call of an agent run is reached only by
+ * a caller that names its run too (`runId`, cinatra#6468); the same holds for
+ * `denyPendingCall` and `readPendingCall`.
  */
 export async function consumePendingCall(
   id: string,
-  input: { decidedBy: string },
+  input: { decidedBy: string; runId?: string },
   deps?: PendingCallStoreDeps,
 ): Promise<ConnectorInstancePendingCallRecord | null> {
   const { query, pendingCallTable } = resolveDeps(deps);
@@ -1166,9 +1200,9 @@ export async function consumePendingCall(
             consumed_at = now(),
             executing_deadline = now() + make_interval(secs => $3),
             updated_at = now()
-      WHERE id = $1 AND status = 'pending' AND expires_at > now()
+      WHERE id = $1 AND run_id IS NOT DISTINCT FROM $4::text AND status = 'pending' AND expires_at > now()
       RETURNING ${PENDING_CALL_COLUMNS}`,
-    [id, input.decidedBy, EXECUTING_DEADLINE_SECONDS],
+    [id, input.decidedBy, EXECUTING_DEADLINE_SECONDS, input.runId ?? null],
   );
   const row = rows[0];
   return row ? rowToPendingCallRecord(row) : null;
@@ -1182,7 +1216,7 @@ export async function consumePendingCall(
  */
 export async function denyPendingCall(
   id: string,
-  input: { decidedBy: string; as: "denied" | "cancelled" },
+  input: { decidedBy: string; as: "denied" | "cancelled"; runId?: string },
   deps?: PendingCallStoreDeps,
 ): Promise<ConnectorInstancePendingCallRecord | null> {
   const { query, pendingCallTable } = resolveDeps(deps);
@@ -1193,9 +1227,9 @@ export async function denyPendingCall(
             decided_at = now(),
             args = NULL,
             updated_at = now()
-      WHERE id = $1 AND status = 'pending' AND expires_at > now()
+      WHERE id = $1 AND run_id IS NOT DISTINCT FROM $4::text AND status = 'pending' AND expires_at > now()
       RETURNING ${PENDING_CALL_COLUMNS}`,
-    [id, input.decidedBy, input.as],
+    [id, input.decidedBy, input.as, input.runId ?? null],
   );
   const row = rows[0];
   return row ? rowToPendingCallRecord(row) : null;
@@ -1216,7 +1250,9 @@ export type RecordOutcomeResult = {
  * survives a slow execution that outlived a reader flip, audited
  * `pending_call_outcome_late`. Returns `null` when neither matched (already
  * terminal in another state). The normal-path `pending_call_executed` /
- * `pending_call_execution_failed` audit is the executor's (PR-4).
+ * `pending_call_execution_failed` audit is the executor's (PR-4). Serves both
+ * kinds of row: only the caller whose `consumePendingCall` took the call has an
+ * executing row to record.
  */
 export async function recordOutcome(
   id: string,
@@ -1305,20 +1341,23 @@ export async function listPendingCallsForViewer(
   return rows.map(rowToPendingCallRecord);
 }
 
-/** Point read by id, lazy-flipping the row first if stale. `null` when absent. */
+/** Point read by id, lazy-flipping the row first if stale. `null` when absent, and
+ * for a held call of an agent run unless the caller names that run. */
 export async function readPendingCall(
   id: string,
   deps?: PendingCallStoreDeps,
+  of: { runId?: string } = {},
 ): Promise<ConnectorInstancePendingCallRecord | null> {
   const { query, pendingCallTable, audit } = resolveDeps(deps);
   const flipped = await query<FlippedRow>(
-    buildFlipStaleSql(pendingCallTable, "id = $1"),
-    [id],
+    buildFlipStaleSql(pendingCallTable, "id = $1 AND run_id IS NOT DISTINCT FROM $2::text"),
+    [id, of.runId ?? null],
   );
   await auditFlips(audit, flipped);
   const rows = await query<PendingCallRow>(
-    `SELECT ${PENDING_CALL_COLUMNS} FROM ${pendingCallTable} WHERE id = $1 LIMIT 1`,
-    [id],
+    `SELECT ${PENDING_CALL_COLUMNS} FROM ${pendingCallTable}
+      WHERE run_id IS NOT DISTINCT FROM $2::text AND id = $1 LIMIT 1`,
+    [id, of.runId ?? null],
   );
   const row = rows[0];
   return row ? rowToPendingCallRecord(row) : null;

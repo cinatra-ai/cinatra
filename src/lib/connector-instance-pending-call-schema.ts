@@ -106,7 +106,9 @@ export function connectorInstancePendingCallSchemaQueries(
       // the registration's fingerprints stand in the columns above. NULLABLE
       // with no database CHECK, like call_kind (additive, no migration
       // artifact): a row of a chat call leaves all five NULL, and the store
-      // writes all five or none.
+      // writes all five or none. `server_id` of such a row spells out the run,
+      // the attempt, the step and the visit, so the dedup index below collapses
+      // the same call only within one visit of one step.
       text: `ALTER TABLE "${q}"."connector_instance_pending_call"
       ADD COLUMN IF NOT EXISTS run_id text,
       ADD COLUMN IF NOT EXISTS run_step_id text,

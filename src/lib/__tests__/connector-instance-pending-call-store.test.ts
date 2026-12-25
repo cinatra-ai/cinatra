@@ -304,7 +304,7 @@ function makeStore() {
         const hit = [...rows.values()].find((r) => r.status === "pending" && dedupMatch(r, v));
         return hit ? [{ id: hit.id, expires_at: iso(hit.expires_at_ms) }] : [];
       }
-      if (text.includes("WHERE id = $1 LIMIT 1")) {
+      if (text.includes("id = $1 LIMIT 1")) {
         const r = rows.get(v[0] as string);
         return r ? [project(r)] : [];
       }

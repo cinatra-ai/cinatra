@@ -230,6 +230,17 @@ describe("default matrix (D7) × org override — the FULL 4-surface × 3-policy
 });
 
 describe("park verdict + pending_call_parked audit (§7.3)", () => {
+  it("records the arguments the park read, not a later state of them (cinatra#6468)", async () => {
+    const input = fireInput({ args: { id: 7 } });
+    const park = vi.fn<ParkFn>(async (parkedInput) => {
+      (parkedInput.args as { id: number }).id = 8;
+      return { outcome: "parked", id: "cipc_abc123", expiresAt: "2026-07-28T10:15:00.000Z", reused: false };
+    });
+    const { hook, audit } = makeHook({ park });
+    await hook.fire(input);
+    expect(audit.mock.calls[0][0].metadata).toMatchObject({ argsHash: computeArgsDigest({ id: 7 }).hash });
+  });
+
   it("returns park with id/expiresAt/§2.1-message and audits ids/hashes — never raw args or endpointUrl", async () => {
     const { hook, park, audit } = makeHook();
     const input = fireInput();
@@ -432,7 +443,7 @@ describe("park verdict + ROW via the REAL store (injected query fn — §10 acce
     const v = insert!.values as unknown[];
     expect(v[1]).toBe("wordpress"); // connector_key
     expect(v[4]).toBe("core/delete-post"); // tool_name
-    expect(v[5]).toBe(JSON.stringify({ id: 7, force: true })); // full args jsonb
+    expect(JSON.parse(v[5] as string)).toEqual({ id: 7, force: true }); // full args jsonb
     expect(v[12]).toBe("chat"); // surface
     expect(audit).toHaveBeenCalledTimes(1); // pending_call_parked
   });

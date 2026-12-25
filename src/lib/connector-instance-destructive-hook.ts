@@ -242,6 +242,8 @@ export function buildConnectorInstanceDestructiveHook(
           ...(forensics?.clientId ? { clientId: forensics.clientId } : {}),
           ...(input.catalogRevision ? { catalogRevision: input.catalogRevision } : {}),
         };
+        // Read before the park waits: the audit below records the arguments the park read.
+        const { hash: argsHash, bytes: argsBytes } = computeArgsDigest(input.args);
         const parked = await park(
           {
             connectorKey: input.connectorKey,
@@ -288,7 +290,6 @@ export function buildConnectorInstanceDestructiveHook(
         // §7.3 `pending_call_parked` — awaited un-guarded (fail-closed doctrine
         // above); `reused: true` marks a dedup collapse onto an existing card
         // (the message contract's "a retry returns this same pending call").
-        const { hash: argsHash, bytes: argsBytes } = computeArgsDigest(input.args);
         await audit({
           resourceType: "connector_instance",
           resourceId: input.instanceId,

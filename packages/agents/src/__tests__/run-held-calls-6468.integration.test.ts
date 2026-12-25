@@ -54,6 +54,35 @@ async function hold(runId: string, over: Partial<ParkInput> = {}): Promise<strin
   return parked.id;
 }
 
+/** A chat call of the same person, tool and connector as `call`. */
+const chatCall = (over: object = {}) => ({
+  toolName: "record_update", args: { id: "rec-1", name: "A made-up name" }, owner: OWNER, declaredOutward: true,
+  surface: "chat", userId: USER, orgId: ORG, ...over,
+});
+
+async function chat(over: object = {}): Promise<string> {
+  const parked = await store.parkPendingToolCall(chatCall(over));
+  if (parked.outcome !== "parked") throw new Error(`not parked: ${parked.outcome}`);
+  return parked.id;
+}
+
+/** The store's transaction with `change` run once it has begun: what a caller can do while the recording waits. */
+const changedMeanwhile = (change: () => void) => ({
+  transaction: async (fn: (tx: never) => Promise<never>) => {
+    await admin.query("BEGIN");
+    try {
+      change();
+      const result = await fn((async (text: string, values?: readonly unknown[]) =>
+        (await admin.query(text, values ? [...values] : undefined)).rows) as never);
+      await admin.query("COMMIT");
+      return result;
+    } catch (error) {
+      await admin.query("ROLLBACK");
+      throw error;
+    }
+  },
+}) as never;
+
 async function row(id: string): Promise<Record<string, unknown> | undefined> {
   return (await admin.query(`SELECT * FROM ${HOLDS} WHERE id = $1`, [id])).rows[0];
 }
@@ -114,6 +143,28 @@ describe.skipIf(!HAS_DB)("a held call of an agent run", () => {
     expect(await store.listPendingRunHolds({ runId, stepId: "write_step" })).toHaveLength(1);
   });
 
+  it("is a row of its own for another step or another attempt, also under the same visit id", async () => {
+    const runId = await seedRun();
+    const [first, other] = await Promise.all([hold(runId), hold(runId, { stepId: "other_step" })]);
+    expect(other).not.toBe(first);
+    expect((await store.listPendingRunHolds({ runId, stepId: "write_step" })).map((h) => h.id)).toEqual([first]);
+    expect((await store.listPendingRunHolds({ runId, stepId: "other_step" })).map((h) => h.id)).toEqual([other]);
+    // The parts of the key never run into each other.
+    expect(await hold(runId, { stepId: "a:b", stepCallId: "c" })).not.toBe(await hold(runId, { stepId: "a", stepCallId: "b:c" }));
+    await admin.query(`UPDATE ${RUNS} SET execution_attempt_id = 'attempt-2' WHERE id = $1`, [runId]);
+    const later = await hold(runId, { attemptId: "attempt-2" });
+    expect(later).not.toBe(first);
+    expect(await row(later)).toMatchObject({ run_attempt_id: "attempt-2", status: "pending" });
+  });
+
+  it("is a row of its own for another run of the same person", async () => {
+    const [one, two] = [await seedRun(), await seedRun()];
+    const [first, other] = [await hold(one), await hold(two)];
+    expect(other).not.toBe(first);
+    expect(await store.cancelRunStepCallHolds({ runId: one, stepId: "write_step", stepCallId: "visit-1" })).toBe(1);
+    expect(await row(other)).toMatchObject({ status: "pending" });
+  });
+
   it("lists fifty calls of one step in the order they were made and refuses the next one; another step has its own fifty", async () => {
     const runId = await seedRun();
     const ids: string[] = [];
@@ -157,6 +208,93 @@ describe.skipIf(!HAS_DB)("a held call of an agent run", () => {
     expect((await admin.query(`SELECT 1 FROM ${HOLDS} WHERE run_id = $1`, [runId])).rowCount).toBe(0);
   });
 
+  it("takes no place among the person's open chat confirmations, and they take none of the step's", async () => {
+    const userId = `user-${randomUUID()}`;
+    const runId = await seedRun();
+    for (let n = 0; n < store.PENDING_CALL_CAP + 1; n++) await hold(runId, { userId, args: { n } });
+    const cards: string[] = [];
+    for (let n = 0; n < store.PENDING_CALL_CAP; n++) cards.push(await chat({ userId, args: { n } }));
+    expect(await store.parkPendingToolCall(chatCall({ userId, args: { n: 99 } }))).toEqual({
+      outcome: "cap_exceeded", pendingCount: store.PENDING_CALL_CAP });
+    await hold(runId, { userId, args: { n: 99 } });
+    expect((await store.listPendingCallsForViewer({ orgId: ORG, userId })).map((c) => c.id).sort()).toEqual([...cards].sort());
+    expect(await store.listPendingRunHolds({ runId, stepId: "write_step" })).toHaveLength(store.PENDING_CALL_CAP + 2);
+  });
+
+  it("is reached by its id only together with its run; a chat call only without one", async () => {
+    const runId = await seedRun();
+    const id = await hold(runId);
+    const card = await chat({ userId: `user-${randomUUID()}` });
+    for (const [callId, wrong] of [[id, undefined], [id, await seedRun()], [card, runId]] as const) {
+      expect(await store.readPendingCall(callId, undefined, { runId: wrong })).toBeNull();
+      expect(await store.consumePendingCall(callId, { decidedBy: USER, runId: wrong })).toBeNull();
+      expect(await store.denyPendingCall(callId, { decidedBy: USER, as: "denied", runId: wrong })).toBeNull();
+    }
+    expect(await row(id)).toMatchObject({ status: "pending", decided_by: null });
+    expect(await store.readPendingCall(card)).toMatchObject({ id: card, status: "pending" });
+    expect(await store.readPendingCall(id, undefined, { runId })).toMatchObject({ id, status: "pending" });
+    expect(await store.consumePendingCall(id, { decidedBy: USER, runId })).toMatchObject({ id, status: "executing" });
+    expect((await store.recordOutcome(id, { status: "executed" }))?.record).toMatchObject({ id, status: "executed", args: null });
+    const denied = await hold(runId, { args: { n: 2 } });
+    expect(await store.denyPendingCall(denied, { decidedBy: USER, as: "denied", runId })).toMatchObject({ status: "denied", args: null });
+  });
+
+  it("goes with the other old decided calls, and an old waiting one stays", async () => {
+    const runId = await seedRun();
+    const old = [await hold(runId, { args: { n: 1 } }), await chat({ userId: `user-${randomUUID()}` })];
+    const waiting = await hold(runId, { args: { n: 2 } });
+    await admin.query(`UPDATE ${HOLDS} SET status = 'cancelled', args = NULL, updated_at = now() - interval '5 years' WHERE id = ANY($1)`, [old]);
+    await admin.query(`UPDATE ${HOLDS} SET updated_at = now() - interval '5 years' WHERE id = $1`, [waiting]);
+    await hold(runId, { args: { n: 3 } });
+    expect(await Promise.all(old.map(row))).toEqual([undefined, undefined]);
+    expect(await row(waiting)).toMatchObject({ status: "pending" });
+  });
+
+  it("keeps the arguments, the registration and the context as they were when the call was made", async () => {
+    const original = () => ({ id: "rec-1", at: new Date(0), nested: { list: [1] } }) as Record<string, unknown>;
+    const expected = { id: "rec-1", at: "1970-01-01T00:00:00.000Z", nested: { list: [1] } };
+    const roads: Array<[string, (args: Record<string, unknown>, change: () => void) => Promise<string>]> = [
+      ["run", async (args, change) => {
+        const input = call(await seedRun(), { args, context: { proof: "p" } });
+        const deps = changedMeanwhile(() => {
+          change();
+          Object.assign(input.context!, { proof: "changed" });
+          Object.assign(input, { toolName: "changed", inputSchema: {}, markings: {}, owner: { ...OWNER, version: "9.9.9" } });
+        });
+        const parked = await store.parkRunToolCall(input, deps);
+        if (parked.outcome !== "parked") throw new Error(parked.outcome);
+        expect(await row(parked.id)).toMatchObject({ tool_name: "record_update", context: { proof: "p" },
+          tool_fingerprint: store.computeRunToolFingerprint({ name: "record_update", inputSchema: { type: "object" },
+            markings: { title: "Update a record", readOnlyHint: false } }),
+          target_fingerprint: store.computeOutwardTargetFingerprint(OWNER) });
+        return parked.id;
+      }],
+      ["chat tool", async (args, change) => {
+        const context = { proof: "p" };
+        const input = chatCall({ userId: `user-${randomUUID()}`, args, context });
+        const parked = await store.parkPendingToolCall(input, changedMeanwhile(() => { change(); context.proof = "changed"; }));
+        if (parked.outcome !== "parked") throw new Error(parked.outcome);
+        expect(await row(parked.id)).toMatchObject({ context: { proof: "p" } });
+        return parked.id;
+      }],
+      ["chat connector", async (args, change) => {
+        const parked = await store.parkPendingCall({ connectorKey: "made-up", instanceId: "i", serverId: "s", toolName: "record_update",
+          args, endpointUrl: "https://example.test/", derivedClass: "destructive", surface: "chat",
+          userId: `user-${randomUUID()}`, orgId: ORG }, changedMeanwhile(change));
+        if (parked.outcome !== "parked") throw new Error(parked.outcome);
+        return parked.id;
+      }],
+    ];
+    for (const [road, park] of roads) {
+      const args = original();
+      const id = await park(args, () => { args.id = "x".repeat(60 * 1024); (args.nested as { list: number[] }).list.push(2); });
+      const stored = (await row(id))!;
+      expect(stored.args, road).toEqual(expected);
+      expect({ hash: stored.args_hash, bytes: stored.args_bytes }, road).toEqual(store.computeArgsDigest(expected));
+      expect(JSON.parse(stored.args_preview as string), road).toEqual(expected);
+    }
+  });
+
   it("is no card of the person's chat", async () => {
     await hold(await seedRun());
     expect(await store.listPendingCallsForViewer({ orgId: ORG, userId: USER })).toEqual([]);
@@ -166,9 +304,11 @@ describe.skipIf(!HAS_DB)("a held call of an agent run", () => {
     const runId = await seedRun();
     const first = await hold(runId);
     const other = await hold(runId, { stepCallId: "visit-2" });
-    expect(await store.cancelRunStepCallHolds({ runId, stepCallId: "visit-1" })).toBe(1);
+    const otherStep = await hold(runId, { stepId: "other_step" });
+    expect(await store.cancelRunStepCallHolds({ runId, stepId: "write_step", stepCallId: "visit-1" })).toBe(1);
     expect(await row(first)).toMatchObject({ status: "cancelled", args: null });
     expect((await store.listPendingRunHolds({ runId, stepId: "write_step" })).map((h) => h.id)).toEqual([other]);
+    expect(await row(otherStep)).toMatchObject({ status: "pending" });
   });
 });
 
@@ -290,6 +430,7 @@ describe.skipIf(!HAS_DB)("the end of a run closes its waiting calls", () => {
     const runId = await seedRun({ templateId: at.templateId });
     const recorder = new Client({ connectionString: DB_URL });
     await recorder.connect();
+    const { pid } = (await recorder.query(`SELECT pg_backend_pid() AS pid`)).rows[0];
     try {
       // The recording holds the run and has written its row, but has not committed when the delete starts.
       let deleting: Promise<unknown> | undefined;
@@ -298,8 +439,10 @@ describe.skipIf(!HAS_DB)("the end of a run closes its waiting calls", () => {
           await recorder.query("BEGIN");
           const result = await fn(async (text, values) => (await recorder.query(text, values ? [...values] : undefined)).rows as never);
           deleting = remove(at);
-          await expect.poll(async () => (await admin.query(`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`)).rows[0].n,
-            { timeout: 10_000 }).toBeGreaterThan(0);
+          // The delete waits for this recording and for nothing else.
+          await expect.poll(async () => (await admin.query(
+            `SELECT query FROM pg_stat_activity WHERE pg_blocking_pids(pid) = ARRAY[$1::int]`, [pid])).rows.map((r) => r.query).join(),
+            { timeout: 10_000 }).toContain("agent_runs");
           await recorder.query("COMMIT");
           return result;
         },
