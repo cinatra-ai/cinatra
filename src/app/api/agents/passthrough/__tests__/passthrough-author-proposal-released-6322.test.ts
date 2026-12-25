@@ -88,6 +88,7 @@ vi.mock("@cinatra-ai/agents/store", async () => {
     claimRunCallOnce: async (i: { runId: string }) => {
       if (h.claimed.has(i.runId)) throw new RunStepToolPolicyRefusal("run_call_already_made");
       h.claimed.add(i.runId);
+      return "claim-1";
     },
     returnRunCallOnce: async (i: { runId: string }) => { h.claimed.delete(i.runId); },
     consumeRunActionDecision: async (i: { publishDecisionId: string }) => {

@@ -55,12 +55,12 @@ const h = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/a2a", () => ({
   resolveLatestWayflowGateTaskId: async () => null,
-  rememberModelStepAnswer: async (run: string, step: string, digests: Record<string, string>) => {
-    h.answers.set(`${run}/${step}`, new Map(Object.entries(digests)));
+  rememberModelStepAnswer: async (run: string, attempt: string, step: string, digests: Record<string, string>) => {
+    h.answers.set(`${run}/${attempt}/${step}`, new Map(Object.entries(digests)));
   },
-  readModelStepAnswer: async (run: string, step: string) => {
+  readModelStepAnswer: async (run: string, attempt: string, step: string) => {
     if (h.answersDown) throw new Error("the record store is down under test");
-    return h.answers.get(`${run}/${step}`) ?? null;
+    return h.answers.get(`${run}/${attempt}/${step}`) ?? null;
   },
 }));
 vi.mock("@cinatra-ai/agents", () => ({
@@ -92,8 +92,11 @@ vi.mock("@cinatra-ai/agents/store", async () => {
     claimRunCallOnce: async (i: { runId: string }) => {
       if (h.claimed.has(i.runId)) throw new RunStepToolPolicyRefusal("run_call_already_made");
       h.claimed.add(i.runId);
+      return `claim-of-${i.runId}`;
     },
-    returnRunCallOnce: async (i: { runId: string }) => { h.claimed.delete(i.runId); },
+    returnRunCallOnce: async (i: { runId: string; claimId: string }) => {
+      if (i.claimId === `claim-of-${i.runId}`) h.claimed.delete(i.runId);
+    },
   };
 });
 vi.mock("@/lib/org-write/run-authority-mint", () => ({ mintRunWriteAuthorityForMcp: async () => ({ orgId: "org-1" }) }));
@@ -131,7 +134,8 @@ async function call(input: Record<string, unknown>, over: { step?: string; ctx?:
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 /** The author step of the run answers, as the model bridge records it. */
-const answered = (draft: unknown, runId = "run-1") => rememberFiledAnswer({ source: FLOW, runId, stepId: "author", answer: { draft } });
+const answered = (draft: unknown, runId = "run-1", executionAttemptId = "attempt-1") =>
+  rememberFiledAnswer({ source: FLOW, runId, executionAttemptId, stepId: "author", answer: { draft } });
 async function expectRefused(answer: { status: number; body: Record<string, unknown> }, code?: string) {
   expect(answer.status).toBe(403);
   if (code) expect(answer.body.code).toBe(code);
@@ -177,6 +181,11 @@ describe("cinatra#6472: the author agent's proposal is filed without a publish c
     await expectRefused(await call({ draft: DRAFT }), "passthrough_step_argument_not_answered");
     await answered(DRAFT);
     h.answersDown = true;
+    await expectRefused(await call({ draft: DRAFT }), "passthrough_step_argument_not_answered");
+  });
+
+  it("refuses what an earlier attempt of the run answered when this attempt's answer was not recorded", async () => {
+    await answered(DRAFT, "run-1", "attempt-0");
     await expectRefused(await call({ draft: DRAFT }), "passthrough_step_argument_not_answered");
   });
 

@@ -2725,7 +2725,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         try {
           const { rememberFiledAnswer } = await import("@cinatra-ai/agents/store");
           await rememberFiledAnswer({ source: policyRead.source, runId: runForPorts.id,
-            stepId: verifiedExecutedSource.stepId, answer: parsed });
+            executionAttemptId: verifiedExecutedSource.executionAttemptId, stepId: verifiedExecutedSource.stepId,
+            answer: parsed });
         } catch {
           console.warn("[llm-bridge] the answer of a model step could not be recorded for the step that files it");
         }

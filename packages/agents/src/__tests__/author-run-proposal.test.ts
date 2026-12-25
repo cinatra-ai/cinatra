@@ -118,6 +118,8 @@ describe("cinatra#6322: an author run files its draft as a proposal", () => {
     });
     // The run's owner files it, and never through the administrator's instant grant.
     expect(req.actor).toMatchObject({ userId: "user-1", orgId: "org-1", delegatedRestricted: true });
+    // cinatra#6472: the registry gets the package only with the administrator's approval.
+    expect(h.propose.mock.calls[0]![1]).toEqual({ publishAtApproval: true });
   });
 
   it("accepts the draft as an object and as the whole {draft} envelope", async () => {

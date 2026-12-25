@@ -2162,7 +2162,8 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
       return reviewedPassthroughArguments(frame, frame.runId, frame.orgId, proof, toolName, frozenArguments);
     }
     if (options.passthroughStep === "model-answer") {
-      await assertFiledAnswerArguments({ source: policy.source, runId: frame.runId, stepId: proof.stepId, toolName,
+      await assertFiledAnswerArguments({ source: policy.source, runId: frame.runId,
+        executionAttemptId: proof.executionAttemptId, stepId: proof.stepId, toolName,
         sent: frozenArguments });
     }
   }
@@ -2543,7 +2544,6 @@ export async function consumePassthroughOutwardCall(toolName: string, args: unkn
 export async function claimPassthroughCallOnce(toolName: string): Promise<() => Promise<void>> {
   const { runId, orgId, authority, proof } = checkOutwardRunAction({ frame: mcpRequestContextStorage.getStore(), toolName,
     owner: { kind: "host", packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION } });
-  const call = { runId, orgId, authority, proof, toolName };
-  await claimRunCallOnce(call);
-  return () => returnRunCallOnce(call);
+  const claimId = await claimRunCallOnce({ runId, orgId, authority, proof, toolName });
+  return () => returnRunCallOnce({ runId, orgId, authority, toolName, claimId });
 }

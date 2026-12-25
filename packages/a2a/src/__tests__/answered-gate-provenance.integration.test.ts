@@ -151,25 +151,38 @@ d("#1987 answered-gate provenance substrate (real Redis)", () => {
 d("model step answer record (real Redis)", () => {
   const A = "a".repeat(64);
   const B = "b".repeat(64);
+  const keyOf = (run: string) => `cinatra:wayflow:model-step-answer:${JSON.stringify([run, "attempt-1", "author"])}`;
 
-  it("reads back the digests of exactly that run and step, and a later answer replaces an earlier one", async () => {
+  it("reads back the digests of exactly that run, attempt and step, and a later answer replaces an earlier one", async () => {
     if (!reachable) return;
     const [run, other] = [`run_${randomUUID()}`, `run_${randomUUID()}`];
-    await rememberModelStepAnswer(run, "author", { draft: A });
-    expect([...(await readModelStepAnswer(run, "author"))!]).toEqual([["draft", A]]);
-    expect(await readModelStepAnswer(run, "other")).toBeNull();
-    expect(await readModelStepAnswer(other, "author")).toBeNull();
-    await rememberModelStepAnswer(run, "author", { draft: B });
-    expect((await readModelStepAnswer(run, "author"))!.get("draft")).toBe(B);
-    expect(await redis.ttl(`cinatra:wayflow:model-step-answer:${run}:author`)).toBeGreaterThan(0);
+    await rememberModelStepAnswer(run, "attempt-1", "author", { draft: A });
+    expect([...(await readModelStepAnswer(run, "attempt-1", "author"))!]).toEqual([["draft", A]]);
+    expect(await readModelStepAnswer(run, "attempt-1", "other")).toBeNull();
+    expect(await readModelStepAnswer(other, "attempt-1", "author")).toBeNull();
+    await rememberModelStepAnswer(run, "attempt-1", "author", { draft: B });
+    expect((await readModelStepAnswer(run, "attempt-1", "author"))!.get("draft")).toBe(B);
+    expect(await redis.ttl(keyOf(run))).toBeGreaterThan(0);
+  });
+
+  it("never answers a restarted attempt with what an earlier attempt recorded, nor the reverse", async () => {
+    if (!reachable) return;
+    const run = `run_${randomUUID()}`;
+    await rememberModelStepAnswer(run, "attempt-1", "author", { draft: A });
+    // The new attempt's own answer was not recorded: there is none.
+    expect(await readModelStepAnswer(run, "attempt-2", "author")).toBeNull();
+    await rememberModelStepAnswer(run, "attempt-2", "author", { draft: B });
+    // A late write of the earlier attempt does not replace the new one's.
+    await rememberModelStepAnswer(run, "attempt-1", "author", { draft: A });
+    expect((await readModelStepAnswer(run, "attempt-2", "author"))!.get("draft")).toBe(B);
   });
 
   it("reads a malformed record as none", async () => {
     if (!reachable) return;
     const run = `run_${randomUUID()}`;
     for (const raw of ["not json", "null", JSON.stringify({ draft: "text" }), JSON.stringify({ draft: 1 })]) {
-      await redis.set(`cinatra:wayflow:model-step-answer:${run}:author`, raw, "EX", 60);
-      expect(await readModelStepAnswer(run, "author"), raw).toBeNull();
+      await redis.set(keyOf(run), raw, "EX", 60);
+      expect(await readModelStepAnswer(run, "attempt-1", "author"), raw).toBeNull();
     }
   });
 });

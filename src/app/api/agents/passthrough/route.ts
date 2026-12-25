@@ -149,7 +149,8 @@ const ALLOWED_TOOLS = new Set([
   // the generic handler: it files only for a run of the role's package, as the
   // PROVEN run's owner, once per run, through the strict draft gate, and never
   // takes the administrator's instant grant: the proposal waits at `proposed`
-  // and an administrator decides on the approvals screen.
+  // and an administrator decides on the approvals screen. The package goes to the
+  // registry only with that approval.
   "agent_creation_request_propose",
 ]);
 
@@ -878,7 +879,9 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
         }),
       );
       if (!outcome.ok) {
-        if (outcome.nothingSaved) await returnClaim().catch(() => undefined);
+        if (outcome.nothingSaved) {
+          await returnClaim().catch(() => console.warn("[agents-passthrough] the run's one filing could not be given back", { runId: run.id }));
+        }
         return NextResponse.json({ error: outcome.error, code: outcome.code }, { status: outcome.status });
       }
       result = outcome.result;

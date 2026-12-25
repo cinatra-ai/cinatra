@@ -7,7 +7,8 @@
  * step posts the draft to `agent_creation_request_propose` on the deterministic
  * passthrough, which hands the call here with the run the bridge binding
  * proved. Filing is no write to an outside system, so no publish card stands in
- * front of it (cinatra#6472); an administrator decides on the proposal.
+ * front of it (cinatra#6472); an administrator decides on the proposal, and only
+ * that approval writes the package to the registry.
  *
  * What this function guarantees:
  *   - Only a run of the package bound to the `agent-author` role files. The
@@ -166,7 +167,8 @@ export async function fileAuthorRunProposal(params: {
     // drafted proposal waits at `proposed` like every proposal from the chat.
     actor: { ...(actor as { actorType: string; source: string }), delegatedRestricted: true },
     mode: "agentic",
-  })) as {
+    // The draft is built and checked now; the registry gets the package only with the administrator's approval.
+  }, { publishAtApproval: true })) as {
     error?: unknown;
     structuredContent?: {
       request?: { id?: unknown; status?: unknown } | null;

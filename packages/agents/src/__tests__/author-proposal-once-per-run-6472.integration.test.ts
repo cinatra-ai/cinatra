@@ -3,7 +3,7 @@
  *
  * The filing step of a run takes the run's one claim before it files. The claim is bound to the run's current attempt
  * and source and to the step that calls the tool, one of two concurrent calls gets it, a restarted run does not get a
- * second one, and it is given back only for the run it belongs to.
+ * second one, and only the call that took it gives it back, whether or not the run still runs.
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with:
  *   CINATRA_TEST_DB_URL=postgres://user:pass@localhost:5432/db \
@@ -53,6 +53,7 @@ function claimOf(run: Run, over: { step?: string; attempt?: string; org?: string
   return { orgId: over.org ?? ORG, runId: run.id, authority: AUTHORITY, toolName: TOOL, proof: { contextId: run.ctx,
     stepId: over.step ?? "propose", executionAttemptId: over.attempt ?? run.attempt, sourceSha256, executedSourceSha256, declarationSourceSha256 } };
 }
+const returnOf = (run: Run, claimId: string) => ({ orgId: ORG, runId: run.id, authority: AUTHORITY, toolName: TOOL, claimId });
 const claims = async (run: Run) =>
   (await admin.query(`SELECT gate_id FROM ${S}."artifact_review_action_consumptions" WHERE run_id = $1`, [run.id])).rowCount;
 
@@ -86,7 +87,7 @@ describe.skipIf(!HAS_DB)("cinatra#6472: a run's one filing", () => {
     expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
     await expect(store.claimRunCallOnce(claimOf(run))).rejects.toMatchObject({ code: "run_call_already_made" });
     expect(await claims(run)).toBe(1);
-    await expect(store.claimRunCallOnce(claimOf(await seedRun()))).resolves.toBeUndefined();
+    await expect(store.claimRunCallOnce(claimOf(await seedRun()))).resolves.toEqual(expect.any(String));
   });
 
   it("is not taken again by a later attempt of the same run", async () => {
@@ -108,12 +109,34 @@ describe.skipIf(!HAS_DB)("cinatra#6472: a run's one filing", () => {
     expect(await claims(run)).toBe(0);
   });
 
-  it("is given back for exactly that run, which can then file", async () => {
+  it("is given back by the call that took it, and by no other", async () => {
     const [run, other] = [await seedRun(), await seedRun()];
-    await store.claimRunCallOnce(claimOf(run));
-    await store.claimRunCallOnce(claimOf(other));
-    await store.returnRunCallOnce(claimOf(run));
+    const claimId = await store.claimRunCallOnce(claimOf(run));
+    const foreign = await store.claimRunCallOnce(claimOf(other));
+    await store.returnRunCallOnce(returnOf(run, foreign));
+    await store.returnRunCallOnce(returnOf(run, "claim-invented"));
+    expect([await claims(run), await claims(other)]).toEqual([1, 1]);
+    await store.returnRunCallOnce(returnOf(run, claimId));
     expect([await claims(run), await claims(other)]).toEqual([0, 1]);
-    await expect(store.claimRunCallOnce(claimOf(run))).resolves.toBeUndefined();
+    const next = await store.claimRunCallOnce(claimOf(run));
+    // The first holder comes back late: the claim is the next call's now.
+    await store.returnRunCallOnce(returnOf(run, claimId));
+    expect(await claims(run)).toBe(1);
+    expect(next).not.toBe(claimId);
+  });
+
+  it("is given back after the run stopped or passed its deadline, and the restarted attempt files", async () => {
+    for (const ended of ["status = 'stopped'", "execution_deadline_at = now() - interval '1 minute'"]) {
+      const run = await seedRun();
+      const claimId = await store.claimRunCallOnce(claimOf(run));
+      await admin.query(`UPDATE ${S}."agent_runs" SET ${ended} WHERE id = $1`, [run.id]);
+      await store.returnRunCallOnce(returnOf(run, claimId));
+      expect(await claims(run), ended).toBe(0);
+      const attempt = randomUUID();
+      await admin.query(`UPDATE ${S}."agent_runs" SET status = 'running', execution_attempt_id = $2, reset_generation = 1,
+        execution_deadline_at = now() + interval '1 hour' WHERE id = $1`, [run.id, attempt]);
+      await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.id, executionAttemptId: attempt, authority: AUTHORITY, policy: policyOf(run.ctx) });
+      await expect(store.claimRunCallOnce(claimOf(run, { attempt })), ended).resolves.toEqual(expect.any(String));
+    }
   });
 });

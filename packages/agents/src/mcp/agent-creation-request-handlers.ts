@@ -260,11 +260,15 @@ function toEnvelope(
 // cinatra#6315): the proposal is immediately auto-approved + published under the
 // admin actor via the SAME gated approve→publish pipeline the reviewer decide
 // path uses, and the stated access is written. Without an access it queues.
-// Every proposal is built and published (not installed) to the local registry
+// A person's proposal is built and published (not installed) to the local registry
 // (cinatra#6332); only an approval installs, the admin instant grant included.
+// `publishAtApproval` (cinatra#6472) is the host's own word for a proposal that an
+// agent run files, never a caller's input: the package is built and checked now,
+// and the approval publishes it. No person released that write before.
 // ---------------------------------------------------------------------------
 export async function handleAgentCreationRequestPropose(
   req: PrimitiveReq,
+  options: { readonly publishAtApproval?: true } = {},
 ): Promise<unknown> {
   const input = ProposeInput.parse(req.input);
   const userId = actorUserIdOrThrow(req.actor);
@@ -403,7 +407,9 @@ export async function handleAgentCreationRequestPropose(
   // instant grant below publishes it before its approval is recorded.)
   let row = saved;
   if (!accessTarget) {
-    const built = await publishProposalPackage({ request: saved, actor: req.actor, orgId });
+    const built = await (options.publishAtApproval ? checkProposalPackage : publishProposalPackage)({
+      request: saved, actor: req.actor, orgId,
+    });
     if ("error" in built) {
       return toEnvelope(saved, {
         ...(collisionWarning ? { collisionWarning } : {}),
@@ -411,7 +417,7 @@ export async function handleAgentCreationRequestPropose(
         buildError: refusalFor(built, isPlatformAdminActor(req.actor)),
       });
     }
-    row = { ...saved, publishResult: built.proposalPackage };
+    if (built.proposalPackage) row = { ...saved, publishResult: built.proposalPackage };
   }
 
   // Admin "instant grant" (issue #382): a platform_admin outside the chat
@@ -1271,7 +1277,7 @@ async function approveAndPublishCreationRequest(input: {
   const placement = placeSkillTextIntoFlow(cur.proposalSnapshot.oas, cur.proposalSnapshot.skillMd);
   if (!placement.ok) return { error: placement.error, code: placement.code };
   // cinatra#6332 — the approval installs the version this snapshot was published
-  // as. A proposal without one (filed before this rule, or a failed build) is
+  // as. A proposal without one (filed by an agent run, filed before this rule, or a failed build) is
   // published now; a failure refuses before anything is decided. A row that left
   // `proposed` or holds another snapshot is left to the CAS below.
   let pkg = proposalPackageOf(cur, expectedSnapshotHash);
@@ -1713,7 +1719,8 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
 
 // ---------------------------------------------------------------------------
 // cinatra#6332 — a proposal is published to the instance's local registry when
-// it is filed or edited; nothing is installed or written to the source tree.
+// it is filed or edited by a person, and with its approval when an agent run
+// filed it (cinatra#6472); nothing is installed or written to the source tree.
 // The row records the version it was published as (name, version, the sha512
 // integrity of the bytes this instance sent), bound to the snapshot it was
 // built from, under the dist-tag `proposed`. The admin's approval
@@ -1773,11 +1780,24 @@ let proposalBuildQueue: Promise<unknown> = Promise.resolve();
 
 /** Build and publish (only) the row's snapshot, one build at a time in this
  *  process; the record lands on the row before the registry write. */
-function publishProposalPackage(input: {
-  request: AgentCreationRequestRow;
-  actor: ActorEnvelope;
-  orgId: string;
-}): Promise<{ proposalPackage: ProposalPackage } | BuildRefusal> {
+async function publishProposalPackage(input: ProposalBuildInput): Promise<{ proposalPackage: ProposalPackage } | BuildRefusal> {
+  const built = await queueProposalBuild({ ...input, checkOnly: false });
+  if ("error" in built) return built;
+  if (!built.proposalPackage) throw new Error("the proposal build published nothing");
+  return { proposalPackage: built.proposalPackage };
+}
+
+/** The same build up to the registry write, which it does not make (cinatra#6472): every refusal of the build is
+ *  answered, the row records no package and the approval builds and publishes it. */
+function checkProposalPackage(input: ProposalBuildInput): Promise<{ proposalPackage: null } | BuildRefusal> {
+  return queueProposalBuild({ ...input, checkOnly: true }) as Promise<{ proposalPackage: null } | BuildRefusal>;
+}
+
+type ProposalBuildInput = { request: AgentCreationRequestRow; actor: ActorEnvelope; orgId: string };
+
+function queueProposalBuild(
+  input: ProposalBuildInput & { checkOnly: boolean },
+): Promise<{ proposalPackage: ProposalPackage | null } | BuildRefusal> {
   const stop = new AbortController();
   const folder: { dir?: string } = {};
   const removeFolder = () => (folder.dir ? rm(folder.dir, { recursive: true, force: true }).catch(() => undefined) : undefined);
@@ -1813,10 +1833,12 @@ async function buildProposalPackage(input: {
   request: AgentCreationRequestRow;
   actor: ActorEnvelope;
   orgId: string;
+  /** Stop before the registry write, with everything before it checked. */
+  checkOnly: boolean;
   signal: AbortSignal;
   /** Where the build's folder is named, so a stop can remove it. */
   folder: { dir?: string };
-}): Promise<{ proposalPackage: ProposalPackage } | BuildRefusal> {
+}): Promise<{ proposalPackage: ProposalPackage | null } | BuildRefusal> {
   const { request, orgId, signal } = input;
   // A proposal whose creation review found a blocker of its fixed rule check
   // (or did not run) is not built.
@@ -1925,6 +1947,7 @@ async function buildProposalPackage(input: {
 
     let recorded: ProposalPackage | null = null;
     let changed = false;
+    let checked = false;
     const { publishAgentPackageFromGitDir } = await import("../verdaccio/client");
     try {
       const result = await publishAgentPackageFromGitDir(
@@ -1935,6 +1958,10 @@ async function buildProposalPackage(input: {
           signal: AbortSignal.any([signal, AbortSignal.timeout(proposalBuildLimits.registryMs)]),
           beforeRegistryWrite: async (p) => {
             if (signal.aborted) throw new Error("the build was stopped");
+            if (input.checkOnly) {
+              checked = true;
+              throw new Error("the build ends before the registry write");
+            }
             const pkg: ProposalPackage = { stage: "proposal", snapshotHash: request.snapshotHash, ...p, origin };
             if (!recordAgentCreationRequestProposalPackage({ id: request.id, orgId, snapshotHash: request.snapshotHash, proposalPackage: pkg })) {
               changed = true;
@@ -1952,6 +1979,7 @@ async function buildProposalPackage(input: {
         };
       }
     } catch (err) {
+      if (checked) return { proposalPackage: null };
       // No half state: a record whose bytes did not reach the registry is cleared.
       if (recorded) {
         recordAgentCreationRequestProposalPackage({ id: request.id, orgId, snapshotHash: request.snapshotHash, proposalPackage: null });

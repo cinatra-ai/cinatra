@@ -1044,8 +1044,8 @@ describe("the answer of a model step is recorded for the step that files it", ()
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ draft: "the text" });
-    expect(rememberFiledAnswerMock).toHaveBeenCalledWith({ source: "bound-source-under-test", runId: RUN.id, stepId: NODE,
-      answer: { draft: "the text" } });
+    expect(rememberFiledAnswerMock).toHaveBeenCalledWith({ source: "bound-source-under-test", runId: RUN.id,
+      executionAttemptId: ATTEMPT, stepId: NODE, answer: { draft: "the text" } });
   });
 
   // red-first-pin: records nothing for a call without a verified source

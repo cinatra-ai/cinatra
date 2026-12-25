@@ -74,7 +74,7 @@ import {
 } from "./schema";
 import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isHostPassthroughUrl } from "./artifact-binding";
 import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep } from "./validate-oas-runtime-invariants";
@@ -812,27 +812,27 @@ export function filedAnswerOutputs(source: string, stepId: string): string[] {
 
 /** Record what the model bridge answers the proven step, when the run's bound flow hands it to a filing step. Every
  * other step writes nothing. `answer` is the bridge's answer object, whose keys are the step's outputs. */
-export async function rememberFiledAnswer(input: { source: string; runId: string; stepId: string;
+export async function rememberFiledAnswer(input: { source: string; runId: string; executionAttemptId: string; stepId: string;
   answer: unknown }): Promise<void> {
   const outputs = filedAnswerOutputs(input.source, input.stepId);
   if (outputs.length === 0) return;
   const { rememberModelStepAnswer } = await import("@cinatra-ai/a2a");
-  await rememberModelStepAnswer(input.runId, input.stepId, Object.fromEntries(outputs.flatMap((name) => {
+  await rememberModelStepAnswer(input.runId, input.executionAttemptId, input.stepId, Object.fromEntries(outputs.flatMap((name) => {
     const value = isRecord(input.answer) ? ownValue(input.answer, name) : undefined;
     return value === undefined ? [] : [[name, answerDigest(value)]];
   })));
 }
 
 /**
- * Prove that the arguments of a filing step are what the run's model step answered. The step's written input is one
+ * Prove that the arguments of a filing step are what the run's model step answered in this attempt of the run. The step's written input is one
  * object whose values are each exactly `{{ name }}`; the sent object has the same keys; and each value is the recorded
  * answer of a step output that the bound flow hands to that name. Refuses with `passthrough_step_tool_not_listed`,
  * `passthrough_step_argument_unreadable` (another written form) and `passthrough_step_argument_not_answered` (a value,
  * a missing or an extra key that no recorded answer gives, or a record that cannot be read).
  */
-export async function assertFiledAnswerArguments(input: { source: string; runId: string; stepId: string;
-  toolName: string; sent: unknown }): Promise<void> {
-  const { runId, stepId, sent } = input;
+export async function assertFiledAnswerArguments(input: { source: string; runId: string; executionAttemptId: string;
+  stepId: string; toolName: string; sent: unknown }): Promise<void> {
+  const { runId, executionAttemptId, stepId, sent } = input;
   const { flow, data } = assertPassthroughStepTool(input.source, stepId, input.toolName);
   const written = data.input;
   if (!isRecord(written) || Object.keys(written).length === 0) return refuse("passthrough_step_argument_unreadable");
@@ -852,7 +852,7 @@ export async function assertFiledAnswerArguments(input: { source: string; runId:
         if (!isRecord(e) || refOf(e.destination_node) !== stepId || e.destination_input !== name) continue;
         const from = refOf(e.source_node);
         if (from === null || typeof e.source_output !== "string") continue;
-        if ((await readModelStepAnswer(runId, from))?.get(e.source_output) === digest) answered = true;
+        if ((await readModelStepAnswer(runId, executionAttemptId, from))?.get(e.source_output) === digest) answered = true;
       }
     } catch {
       answered = false;
@@ -871,29 +871,34 @@ export type RunCallOnceInput = { orgId: string; runId: string; authority: OrgWri
 
 /** Take the run's one claim for this call, under the run's lock and only for its current attempt and source, from the
  * step that makes the call. A second call of the run, in this attempt or a later one, is refused with
- * `run_call_already_made`; of two concurrent calls the primary key lets one through. */
-export async function claimRunCallOnce(input: RunCallOnceInput): Promise<void> {
+ * `run_call_already_made`; of two concurrent calls the primary key lets one through. Answers the claim's own id, which
+ * alone gives it back. */
+export async function claimRunCallOnce(input: RunCallOnceInput): Promise<string> {
+  const claimId = randomUUID();
   const { orgId, runId, authority, proof, toolName } = input;
   await runCallOnceTransaction({ orgId, runId, authority }, async (tx) => {
     const { policy } = await lockCurrentRunSource(tx, { orgId, runId, proof });
     assertPassthroughStepTool(policy.source, proof.stepId, toolName);
     const inserted = await tx.insert(artifactReviewActionConsumptions).values({ gateId: runCallOnceKey(runId, toolName),
-      runId, orgId, stepId: proof.stepId, toolIdentity: { toolName, oncePerRun: true },
+      runId, orgId, stepId: proof.stepId, toolIdentity: { toolName, oncePerRun: true, claimId },
       executedSourceSha256: proof.executedSourceSha256 }).onConflictDoNothing()
       .returning({ gateId: artifactReviewActionConsumptions.gateId });
     if (inserted.length !== 1) refuse("run_call_already_made");
   });
+  return claimId;
 }
 
 /** Give the claim back after a call that is known to have filed nothing, so a restarted run can file. Never called
- * for a call that filed, or whose outcome is not known. A person's used decision is never given back. */
-export async function returnRunCallOnce(input: RunCallOnceInput): Promise<void> {
-  const { orgId, runId, authority, proof, toolName } = input;
+ * for a call that filed, or whose outcome is not known. A person's used decision is never given back. Only the call that
+ * took the claim holds its `claimId`, so the run need not run any more: a run that was stopped or restarted while its
+ * call was refused gets its one filing back, and nobody else's claim is touched. */
+export async function returnRunCallOnce(input: Omit<RunCallOnceInput, "proof"> & { claimId: string }): Promise<void> {
+  const { orgId, runId, authority, toolName, claimId } = input;
   await runCallOnceTransaction({ orgId, runId, authority }, async (tx) => {
-    await lockCurrentRunSource(tx, { orgId, runId, proof });
     await tx.delete(artifactReviewActionConsumptions).where(and(
       eq(artifactReviewActionConsumptions.gateId, runCallOnceKey(runId, toolName)),
-      eq(artifactReviewActionConsumptions.runId, runId), eq(artifactReviewActionConsumptions.orgId, orgId)));
+      eq(artifactReviewActionConsumptions.runId, runId), eq(artifactReviewActionConsumptions.orgId, orgId),
+      sql`${artifactReviewActionConsumptions.toolIdentity} ->> 'claimId' = ${claimId}`));
   });
 }
 

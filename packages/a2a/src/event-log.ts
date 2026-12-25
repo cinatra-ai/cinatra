@@ -693,33 +693,36 @@ export async function consumeAnsweredGateSubmission(
 // The model bridge writes the record for the verified step it answered, and only
 // for an answer that the run's flow hands to a step the host files under the
 // run's owner. That step's call is compared with it. The record holds digests,
-// never the answer. A later answer of the same step (a loop, a restarted run)
-// replaces the earlier one. Absent, expired or malformed reads as null, and a
-// reader refuses on null.
+// never the answer. It belongs to one attempt of the run: a restarted run reads
+// only what its own attempt recorded, so an earlier attempt's answer never
+// counts, also when the new answer could not be recorded. Absent, expired or
+// malformed reads as null, and a reader refuses on null.
 // ---------------------------------------------------------------------------
 
 const ANSWER_DIGEST = /^[0-9a-f]{64}$/;
 
-function modelStepAnswerKey(runId: string, stepId: string): string {
-  return `cinatra:wayflow:model-step-answer:${runId}:${stepId}`;
+function modelStepAnswerKey(runId: string, executionAttemptId: string, stepId: string): string {
+  return `cinatra:wayflow:model-step-answer:${JSON.stringify([runId, executionAttemptId, stepId])}`;
 }
 
 export async function rememberModelStepAnswer(
   runId: string,
+  executionAttemptId: string,
   stepId: string,
   digests: Readonly<Record<string, string>>,
 ): Promise<void> {
-  if (!runId || !stepId) return;
+  if (!runId || !executionAttemptId || !stepId) return;
   const r = getPublisher();
-  await r.set(modelStepAnswerKey(runId, stepId), JSON.stringify(digests), "EX", GATE_SEQUENCE_TTL_S);
+  await r.set(modelStepAnswerKey(runId, executionAttemptId, stepId), JSON.stringify(digests), "EX", GATE_SEQUENCE_TTL_S);
 }
 
 export async function readModelStepAnswer(
   runId: string,
+  executionAttemptId: string,
   stepId: string,
 ): Promise<ReadonlyMap<string, string> | null> {
-  if (!runId || !stepId) return null;
-  const raw = await getPublisher().get(modelStepAnswerKey(runId, stepId));
+  if (!runId || !executionAttemptId || !stepId) return null;
+  const raw = await getPublisher().get(modelStepAnswerKey(runId, executionAttemptId, stepId));
   if (typeof raw !== "string") return null;
   try {
     const entries = Object.entries(JSON.parse(raw) as Record<string, unknown>);
