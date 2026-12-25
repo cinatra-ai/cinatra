@@ -4,7 +4,6 @@
  * packages/agents/src/__tests__/run-model-store.integration.test.ts.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { rows } from "./helpers/run-model-store-memory";
 
 type Runtime = { provider: string; model: string };
 
@@ -13,10 +12,10 @@ const llm = vi.hoisted(() => ({
   resolveAdapter: vi.fn(),
   resolveRuntime: vi.fn(),
 }));
-const RUN = { id: "run-1", orgId: "org-1", runBy: null, templateId: "tpl", sourceType: null, projectId: null };
+/** The run of the calls; every test has its own, so nothing is kept from another. */
+const RUN = { id: "run-0", orgId: "org-1", runBy: null, templateId: "tpl", sourceType: null, projectId: null };
 
 vi.mock("server-only", () => ({}));
-vi.mock("@cinatra-ai/agents/run-model-store", () => import("./helpers/run-model-store-memory"));
 vi.mock("@cinatra-ai/llm", () => ({
   runResolvedSkillAwareDeterministicLlmTask: llm.runTask,
   resolveProviderAdapter: llm.resolveAdapter,
@@ -93,7 +92,7 @@ const sent = () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  rows.clear();
+  RUN.id = `run-${Number(RUN.id.slice(4)) + 1}`;
   process.env.CINATRA_BRIDGE_TOKEN = "bridge-token";
   latest = { one: "big-1", two: "other-1" };
   instanceDefault = "one";
@@ -132,17 +131,22 @@ describe("the model of a run (cinatra#6978)", () => {
   it("is neither read nor written by a call that names its own model", async () => {
     await call({ cinatra_llm: { preferredProvider: "one", preferredModel: "fixed" } });
     expect(sent()).toEqual({ provider: "one", model: "fixed" });
-    expect(rows.size).toBe(0);
+    latest.one = "big-2";
     await call();
+    expect(sent()).toEqual({ provider: "one", model: "big-2" });
     await call({ cinatra_llm: { preferredProvider: "one", preferredModel: "fixed" } });
     expect(sent()).toEqual({ provider: "one", model: "fixed" });
-    expect(rows.size).toBe(1);
+    latest.one = "big-3";
+    await call();
+    expect(sent()).toEqual({ provider: "one", model: "big-2" });
   });
 
   it("is not kept for a call without a run", async () => {
     await call({}, null);
-    expect(rows.size).toBe(0);
     expect(sent()).toEqual({ provider: "one", model: undefined });
+    latest.one = "big-2";
+    await call();
+    expect(sent()).toEqual({ provider: "one", model: "big-2" });
   });
 
   it("stays the same on the media road", async () => {
@@ -164,7 +168,9 @@ describe("the model of a run (cinatra#6978)", () => {
     expect(answer.status).toBe(503);
     expect(answer.body).toMatchObject({ code: "RUN_MODEL_WITHDRAWN", provider: "one", model: "big-1" });
     expect(answer.body.message).toContain('This run started with the model "big-1"');
-    expect(rows.get("run-1/")).toEqual({ provider: "one", model: "big-1" });
+    llm.runTask.mockResolvedValue({ text: "ok", artifacts: [] });
+    await call();
+    expect(sent()).toEqual({ provider: "one", model: "big-1" });
   });
 
   it("answers another failure as before", async () => {

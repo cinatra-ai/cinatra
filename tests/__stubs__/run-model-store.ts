@@ -1,8 +1,8 @@
-// The run-model store of a bridge test without a database (cinatra#6978). It answers as the real one does
-// (packages/agents/src/__tests__/run-model-store.integration.test.ts); a test clears it with `rows.clear()`.
+// The run-model store of the root suite, which has no database (cinatra#6978). It answers as the real one does
+// (packages/agents/src/__tests__/run-model-store.integration.test.ts).
 type RunModel = { provider: string; model: string };
 
-export const rows = new Map<string, RunModel>();
+const rows = new Map<string, RunModel>();
 const key = (runId: string, requestedProvider: string | null) => `${runId}/${requestedProvider ?? ""}`;
 
 export async function readRunModel(runId: string, requestedProvider: string | null): Promise<RunModel | null> {

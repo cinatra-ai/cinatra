@@ -63,7 +63,6 @@ const {
   ),
 }));
 
-vi.mock("@cinatra-ai/agents/run-model-store", () => import("./helpers/run-model-store-memory"));
 vi.mock("server-only", () => ({}));
 
 const AGENT_PKG = "@cinatra-ai/web-scrape-agent";

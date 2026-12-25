@@ -89,7 +89,6 @@ const {
   issueAgentRunMcpActorTokenMock: vi.fn(() => "obo-token"),
 }));
 
-vi.mock("@cinatra-ai/agents/run-model-store", () => import("./helpers/run-model-store-memory"));
 vi.mock("server-only", () => ({}));
 // The content-editor agents are optional extensions, so the generated maps of an
 // installation with only the required ones hold none, and the content-editor pin
