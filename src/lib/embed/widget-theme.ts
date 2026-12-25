@@ -77,13 +77,17 @@ export function negotiateWidgetThemeFormat(param: string | null | undefined): Wi
 
 /**
  * The ground a role is composited over when its token is translucent. `base`
- * is the colour under the page itself (white in light, black in dark): the
- * frame role is the background token, so it lies on the base, as the page
- * does. Laying the background over the page would count it twice.
+ * is the colour under the page itself (white in light, black in dark).
  */
 type Ground = "base" | "page" | "surface";
 
-type Role = { readonly property: string; readonly token: string; readonly ground: Ground };
+type Role = {
+  readonly property: string;
+  readonly token: string;
+  readonly ground: Ground;
+  /** The ground from format 2 on, when it differs from `ground` (format 1 keeps its bytes). */
+  readonly ground2?: Ground;
+};
 
 /**
  * The closed list of roles: the custom property a host reads, the design token
@@ -97,7 +101,11 @@ export const WIDGET_THEME_ROLES: readonly Role[] = [
   { property: "--cinatra-widget-muted-foreground", token: "--muted-foreground", ground: "surface" },
   { property: "--cinatra-widget-hover", token: "--accent", ground: "surface" },
   { property: "--cinatra-widget-hover-foreground", token: "--accent-foreground", ground: "surface" },
-  { property: "--cinatra-widget-frame", token: "--background", ground: "base" },
+  // The frame is the background token. Format 1 lays it over the page, which
+  // is that same background over the base, so a translucent background counts
+  // twice there; format 1 keeps those bytes for the plugins released before
+  // format 2. From format 2 on it lies on the base, as the page does.
+  { property: "--cinatra-widget-frame", token: "--background", ground: "page", ground2: "base" },
   { property: "--cinatra-widget-launcher", token: "--card", ground: "page" },
   { property: "--cinatra-widget-launcher-border", token: "--border", ground: "surface" },
   { property: "--cinatra-widget-logo", token: "--foreground", ground: "surface" },
@@ -118,11 +126,14 @@ function opaque(colour: Rgba, ground: Rgba): Rgba {
 /**
  * The value of each role for the theme the instance runs, in one mode, in the
  * order of WIDGET_THEME_ROLES. `set` is the stored operator theme, or `null`
- * for the default pack with no override.
+ * for the default pack with no override. `format` is the format version the
+ * values are written in: a role with `ground2` takes that ground from format 2
+ * on.
  */
 export function widgetThemeValues(
   set: OperatorThemeSet | null | undefined,
   mode: Mode = "light",
+  format: WidgetThemeFormat = WIDGET_THEME_FORMAT,
 ): Array<[property: string, hex: string]> {
   const pack = packOfOperatorTheme(set);
   const packOnly = packValues(pack, mode);
@@ -141,7 +152,8 @@ export function widgetThemeValues(
   for (const role of WIDGET_THEME_ROLES) {
     const colour = read(role.token);
     if (colour === null) continue;
-    out.push([role.property, toHex(opaque(colour, grounds[role.ground]))]);
+    const ground = format >= 2 && role.ground2 !== undefined ? role.ground2 : role.ground;
+    out.push([role.property, toHex(opaque(colour, grounds[ground]))]);
   }
   return out;
 }
@@ -160,11 +172,11 @@ export function renderWidgetThemeCss(
   format: WidgetThemeFormat = WIDGET_THEME_DEFAULT_FORMAT,
 ): string {
   const pack = packOfOperatorTheme(set);
-  const light = ruleOf(widgetThemeValues(set, "light"));
+  const light = ruleOf(widgetThemeValues(set, "light", format));
   if (format === 1) {
     return `/* cinatra-widget-theme format=1 pack=${pack} mode=light */\n${light}\n`;
   }
-  const dark = ruleOf(widgetThemeValues(set, "dark"));
+  const dark = ruleOf(widgetThemeValues(set, "dark", format));
   return (
     `/* cinatra-widget-theme format=2 pack=${pack} mode=light,dark */\n${light}\n` +
     `@media (prefers-color-scheme: dark){${dark}}\n`
