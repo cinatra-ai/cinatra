@@ -173,6 +173,13 @@ export interface MarketplaceMcpClient {
 }
 
 export class MarketplaceMcpError extends Error {
+  /**
+   * Set only when the marketplace's TOOL refused: the code and the status its
+   * structured error carries, null where it carries none. `httpStatus` cannot
+   * say this, because the client sets 502 there for most refusals.
+   */
+  toolError?: { code: string | null; status: number | null };
+
   constructor(message: string, public httpStatus: number, public responseBody: string) {
     super(message);
     this.name = "MarketplaceMcpError";

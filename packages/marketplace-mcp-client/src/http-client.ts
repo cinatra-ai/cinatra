@@ -651,11 +651,16 @@ async function callMarketplaceTool<TOutput>(
           : isNotFoundError(result)
             ? 404
             : 502;
-      throw new MarketplaceMcpError(
+      const refusal = new MarketplaceMcpError(
         `Marketplace ${abilityKey} returned an error: ${detail || "unknown"}`,
         httpStatus,
         detail,
       );
+      refusal.toolError = {
+        code: extractStructuredField(result, structuredCodeOf),
+        status: httpStatus === 404 ? 404 : structuredStatus,
+      };
+      throw refusal;
     }
 
     const structured = (result as { structuredContent?: unknown }).structuredContent;
@@ -791,21 +796,39 @@ function matchesNotFoundShape(candidate: unknown): boolean {
  * (WP_Error places the HTTP status under `data.status`).
  */
 function extractStructuredStatus(result: unknown): number | null {
-  const direct =
-    structuredStatusOf((result as { structuredContent?: unknown }).structuredContent) ??
-    structuredStatusOf(result);
+  return extractStructuredField(result, structuredStatusOf);
+}
+
+/** What `read` finds in the result's structured error: the envelope first, then a JSON text block. */
+function extractStructuredField<T>(result: unknown, read: (candidate: unknown) => T | null): T | null {
+  const direct = read((result as { structuredContent?: unknown }).structuredContent) ?? read(result);
   if (direct != null) {
     return direct;
   }
   const text = extractText(result);
   if (text != null) {
     try {
-      return structuredStatusOf(JSON.parse(text) as unknown);
+      return read(JSON.parse(text) as unknown);
     } catch {
       // Not JSON — no prose scan.
     }
   }
   return null;
+}
+
+/** First string `code`/`error_code`/`errorCode` over a candidate + its `data`/`error` nestings. */
+function structuredCodeOf(candidate: unknown): string | null {
+  if (!candidate || typeof candidate !== "object") {
+    return null;
+  }
+  const obj = candidate as Record<string, unknown>;
+  for (const key of ["code", "error_code", "errorCode"]) {
+    const value = obj[key];
+    if (typeof value === "string") {
+      return value;
+    }
+  }
+  return structuredCodeOf(obj.data) ?? structuredCodeOf(obj.error);
 }
 
 /** First numeric `status`/`statusCode`/`http_status` over a candidate + its `data`/`error` nestings. */

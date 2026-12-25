@@ -857,6 +857,18 @@ describe("createHttpMarketplaceMcpClient", () => {
     ).rejects.toBeInstanceOf(MarketplaceMcpError);
   });
 
+  it.each([
+    ["structuredContent", { structuredContent: { code: "cinatra.x", data: { status: 403 } }, content: [] }],
+    ["a JSON text", { content: [{ type: "text", text: '{"code":"cinatra.x","data":{"status":403}}' }] }],
+  ])("a tool refusal keeps the code and status of its structured error beside httpStatus 502 (%s)", async (_from, result) => {
+    callToolMock.mockResolvedValue({ isError: true, ...result });
+    const error = await createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" })
+      .extensionInstallAuthorize({ package_name: "@scope/ext", version: "1.2.3" })
+      .catch((thrown: unknown) => thrown as MarketplaceMcpError);
+    const { httpStatus, toolError } = error as MarketplaceMcpError;
+    expect({ httpStatus, toolError }).toEqual({ httpStatus: 502, toolError: { code: "cinatra.x", status: 403 } });
+  });
+
   it("extensionInstallGrantRefresh targets cinatra-extension-install-grant-refresh with {grant} and maps the integer expiry", async () => {
     callToolMock.mockResolvedValue({
       structuredContent: {

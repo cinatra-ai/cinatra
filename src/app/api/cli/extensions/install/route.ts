@@ -114,29 +114,8 @@ function installActor(caller: CliActor): Actor {
   };
 }
 
-/** The packages whose rollback did not finish, as the batch records them on its error. */
-function rollbackIncompleteOf(error: unknown): string[] {
-  let node: unknown = error;
-  for (let depth = 0; depth < 5 && node !== null && typeof node === "object"; depth++) {
-    const list = (node as { rollbackIncomplete?: unknown }).rollbackIncomplete;
-    if (Array.isArray(list)) {
-      return list.filter(
-        (name): name is string => typeof name === "string" && SCOPED_PACKAGE_NAME_RE.test(name),
-      );
-    }
-    node = (node as { cause?: unknown }).cause;
-  }
-  return [];
-}
-
 type Refusal = { status: number; code: string; error: string };
-type RefusalKind =
-  | "notFound"
-  | "notInstallable"
-  | "notAllowed"
-  | "notConnected"
-  | "unavailable"
-  | "marketplaceError";
+type RefusalKind = "notFound" | "notInstallable" | "notAllowed" | "notConnected" | "unavailable" | "marketplaceError";
 
 function refusal(kind: RefusalKind, wanted: string): Refusal {
   switch (kind) {
@@ -150,7 +129,7 @@ function refusal(kind: RefusalKind, wanted: string): Refusal {
       return {
         status: 422,
         code: "PACKAGE_NOT_INSTALLABLE",
-        error: `${wanted} cannot be installed: the marketplace cannot resolve it or a package it needs.`,
+        error: `${wanted} cannot be installed as published: it, or a package it needs, cannot be resolved or has invalid metadata.`,
       };
     case "notAllowed":
       return {
@@ -179,113 +158,105 @@ function refusal(kind: RefusalKind, wanted: string): Refusal {
   }
 }
 
-/** The marketplace's public codes (`cinatra.<code>`) for an install and its registry reads. */
-const CONTRACT_CODES = new Map<string, RefusalKind>([
-  ["install_not_listed", "notFound"],
-  ["install_not_found", "notFound"],
-  ["invalid_package_name", "notInstallable"],
-  ["invalid_version", "notInstallable"],
-  ["install_closure_unresolved", "notInstallable"],
-  ["install_member_integrity_mismatch", "notInstallable"],
-  ["install_not_entitled", "notAllowed"],
-  ["install_unauthenticated", "notConnected"],
-  ["install_closure_changed", "unavailable"],
-  ["install_not_covered", "unavailable"],
-  ["install_rate_limited", "unavailable"],
-  ["install_proxy_unconfigured", "unavailable"],
-  ["install_upstream_unavailable", "unavailable"],
+type ErrorNode = Record<string, unknown>;
+
+/** The codes the marketplace's install authorization refuses with. */
+const TOOL_CODES = new Map<unknown, RefusalKind>([
+  ["cinatra.install_not_listed", "notFound"],
+  ["cinatra.install_not_entitled", "notAllowed"],
+  ["cinatra.invalid_package_name", "notInstallable"],
+  ["cinatra.invalid_version", "notInstallable"],
+  ["cinatra.install_closure_unresolved", "notInstallable"],
 ]);
 
-/** The `code` of a registry read, of a connection, or of this instance's own registry settings. */
-const ERROR_CODES = new Map<string, RefusalKind>([
-  ["E404", "notFound"],
+/** Errors of this product that a `name` tells apart. */
+const ERROR_NAMES = new Map<unknown, RefusalKind>([
+  ["ManifestDependencyError", "notInstallable"],
+  ["VendorCredentialsMissingError", "notConnected"],
+  ["InstanceNamespaceNotConfiguredError", "notConnected"],
+  ["RegistrySettingsUnusableError", "notConnected"],
+  ["GrantRefreshUnavailableError", "unavailable"],
+]);
+
+/** The `code` of a registry read that found nothing, and of a connection that failed. */
+const ERROR_CODES = new Map<unknown, RefusalKind>([
   ["ETARGET", "notFound"],
-  ["ENOVERSIONS", "notFound"],
   ["NO_SATISFYING_VERSION", "notFound"],
-  ["E403", "notAllowed"],
-  ["E401", "notConnected"],
-  ["EOTP", "notConnected"],
-  ["EAUTHIP", "notConnected"],
-  ["INSTANCE_NAMESPACE_NOT_CONFIGURED", "notConnected"],
-  ["REGISTRY_SETTINGS_UNUSABLE", "notConnected"],
   ...[
-    "E408", "E429", "E500", "E502", "E503", "E504",
     "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND", "EPIPE", "ETIMEDOUT",
     "ECONNECTIONTIMEOUT", "EIDLETIMEOUT", "ERESPONSETIMEOUT", "ETRANSFERTIMEOUT", "ERR_SOCKET_TIMEOUT",
     "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET",
+    "REQUEST_TIMEOUT", "CONNECTION_CLOSED",
   ].map((code): [string, RefusalKind] => [code, "unavailable"]),
 ]);
 
-const ERROR_NAMES = new Map<string, RefusalKind>([
-  ["VendorCredentialsMissingError", "notConnected"],
-  // The marketplace did not extend its permission for a running install; a new
-  // install asks for a fresh one.
-  ["GrantRefreshUnavailableError", "unavailable"],
-  ["GrantRefreshRefusedError", "unavailable"],
+const ACCESS_STATUSES = new Map<unknown, RefusalKind>([
+  [401, "notConnected"],
+  [403, "notAllowed"],
 ]);
-
-const TRANSIENT_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+const REFUSAL_STATUSES = new Map<unknown, RefusalKind>([...ACCESS_STATUSES, [404, "notFound"]]);
+const TEMPORARY_STATUSES = new Set<unknown>([408, 429, 502, 503, 504]);
 // The marketplace's sign-in check answers a call with this JSON-RPC code.
 const MARKETPLACE_AUTH_REFUSAL = -32010;
 
-type ErrorNode = Record<string, unknown>;
-
+/** An error and what caused it; the MCP client keeps a cause under `data`. */
 function errorChain(error: unknown): ErrorNode[] {
   const chain: ErrorNode[] = [];
   for (let node = error; chain.length < 6 && node !== null && typeof node === "object"; ) {
-    chain.push(node as ErrorNode);
-    node = (node as ErrorNode).cause;
+    const current = node as ErrorNode;
+    chain.push(current);
+    node = current.cause ?? (current.data as ErrorNode | null | undefined)?.cause;
   }
   return chain;
 }
 
-/** The public codes an error carries. Each has an underscore; the host name `*.cinatra.ai` has none. */
-function contractCodesOf(chain: ErrorNode[]): string[] {
-  return chain.flatMap((node) =>
-    [node.message, node.responseBody, node.code].flatMap((text) =>
-      typeof text === "string"
-        ? [...text.matchAll(/\bcinatra\.([a-z0-9]+_[a-z0-9_]+)/gi)].map((match) => match[1]!.toLowerCase())
-        : [],
-    ),
-  );
-}
-
-/** What a failed marketplace call answers when it carries no code this route knows. */
-function marketplaceRefusal(node: ErrorNode, origin: string, unknownCode: boolean): RefusalKind {
-  const { name, code } = node;
-  if (name === "InsufficientScopeError" || name === "UnauthorizedError" || code === MARKETPLACE_AUTH_REFUSAL) {
+/** A failed marketplace call, by what its client recorded on the error. */
+function marketplaceRefusal(node: ErrorNode, origin: string): RefusalKind {
+  if (origin === "unreachable") return "unavailable";
+  // The tool refused. `httpStatus` is not read: for most refusals the client
+  // sets a 502 there that the marketplace did not send.
+  const toolError = node.toolError as { code: string | null; status: number | null } | undefined;
+  if (toolError) return TOOL_CODES.get(toolError.code) ?? REFUSAL_STATUSES.get(toolError.status) ?? "marketplaceError";
+  if (
+    node.code === MARKETPLACE_AUTH_REFUSAL ||
+    node.name === "InsufficientScopeError" ||
+    node.name === "UnauthorizedError"
+  ) {
     return "notConnected";
   }
-  // No answer, or one that broke off or cannot be read.
-  if (origin !== "peer-response") return "unavailable";
-  if (unknownCode) return "marketplaceError";
-  // The client keeps a tool's own "not found" as `httpStatus`. A plain HTTP 404
-  // (`status`) is about the address of the marketplace, not about the package.
-  if (node.httpStatus === 404) return "notFound";
-  const status = node.httpStatus ?? node.status;
-  if (status === 401) return "notConnected";
-  if (status === 403) return "notAllowed";
-  return TRANSIENT_STATUSES.has(status as number) ? "unavailable" : "marketplaceError";
+  // An HTTP answer instead of the tool's. A 404 here is about the marketplace's
+  // address, not about the package.
+  if (TEMPORARY_STATUSES.has(node.status)) return "unavailable";
+  return ACCESS_STATUSES.get(node.status) ?? "marketplaceError";
 }
 
-/** What an error of the marketplace or the registry answers; null for any other error. */
-async function upstreamRefusal(error: unknown): Promise<RefusalKind | null> {
+/**
+ * What an error answers, by its class and its structured fields; null when they
+ * say nothing. Message text is never read: it can carry a package name, or
+ * whatever a registry wrote.
+ */
+async function classify(error: unknown): Promise<RefusalKind | null> {
   const chain = errorChain(error);
-  const contractCodes = contractCodesOf(chain);
-  for (const code of contractCodes) {
-    const known = CONTRACT_CODES.get(code);
-    if (known) return known;
-  }
   for (const node of chain) {
-    const known = ERROR_NAMES.get(String(node.name)) ?? ERROR_CODES.get(String(node.code));
+    const known = ERROR_NAMES.get(node.name) ?? ERROR_CODES.get(node.code);
     if (known) return known;
+    // The registry client's errors for an HTTP answer.
+    if (typeof node.name === "string" && node.name.startsWith("HttpError")) {
+      return TEMPORARY_STATUSES.has(node.statusCode) ? "unavailable" : (REFUSAL_STATUSES.get(node.statusCode) ?? null);
+    }
   }
   const { marketplaceCallFailureOrigin } = await import("@/lib/gatekept-install");
   for (const node of chain) {
     const origin = marketplaceCallFailureOrigin(node);
-    if (origin) return marketplaceRefusal(node, origin, contractCodes.length > 0);
+    if (origin) return marketplaceRefusal(node, origin);
   }
   return null;
+}
+
+/** The packages whose rollback failed, as the batch records them on its error: names, passed on as they are. */
+function rollbackIncompleteOf(error: unknown): unknown[] {
+  const lists = errorChain(error).flatMap((node) => [node.rollbackIncomplete, node.compensationFailures]);
+  return [...new Set(lists.flatMap((list) => (Array.isArray(list) ? list : [])))];
 }
 
 /**
@@ -317,10 +288,12 @@ async function refusalFor(error: unknown, input: InstallInput): Promise<Refusal>
     };
   }
 
-  const kind = await upstreamRefusal(error);
-  // A package that failed while the batch was installing: the request was fine,
-  // so its cause counts only when it says that a later try can work.
-  if (kind && (name !== "BatchMemberInstallError" || kind === "unavailable")) return refusal(kind, wanted);
+  const kind = await classify(error);
+  // The plan already found and was allowed to read every package, so a package
+  // that then fails to install counts only as invalid or as failed for now.
+  if (kind && (name !== "BatchMemberInstallError" || kind === "unavailable" || kind === "notInstallable")) {
+    return refusal(kind, wanted);
+  }
   return {
     status: 500,
     code: "INSTALL_FAILED",
@@ -374,11 +347,16 @@ export async function POST(request: Request): Promise<Response> {
     });
   } catch (error) {
     console.error("[cli-api/extensions/install] failed", error);
-    const { status, ...body } = await refusalFor(error, input);
     const rollbackIncomplete = rollbackIncompleteOf(error);
-    return rollbackIncomplete.length > 0
-      ? // Something was left behind: never a plain refusal of the request.
-        answer(500, { ...body, rollbackIncomplete })
-      : answer(status, body);
+    if (rollbackIncomplete.length > 0) {
+      // Something was left behind. Nothing else about the error matters then.
+      return answer(500, {
+        code: "ROLLBACK_INCOMPLETE",
+        error: `${input.packageName}@${input.version} could not be installed, and the packages in \`rollbackIncomplete\` could not be removed again. The server log has the reason.`,
+        rollbackIncomplete,
+      });
+    }
+    const { status, ...body } = await refusalFor(error, input);
+    return answer(status, body);
   }
 }
