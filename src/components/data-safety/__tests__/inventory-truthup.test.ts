@@ -28,7 +28,6 @@ describe("email-outreach stage actions are archived stubs → EXCLUDED", () => {
     expect(src).toMatch(/email_outreach_recipients_clear: async \(_req: unknown\) => \(\{ ok: true \}\)/);
   });
 
-  // red-first-expect: AssertionError: expected [ 'confirmCampaignRecipients', …(5) ] to deeply equal []
   it("the review-check, confirm and single-remove stubs are deleted (cinatra#4857)", () => {
     const src = read("packages/agents/src/email-outreach-stage-actions.ts");
     const gone = [
