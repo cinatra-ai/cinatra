@@ -456,6 +456,30 @@ describe("T-B7 a local wrapper is read by the position of its parameters", () =>
     expect(declarationProblems(live, {}).join("\n")).toMatch(/published but not declared/);
   });
 
+  it("an overloaded wrapper is read through its implementation", () => {
+    const ids = published(
+      `function publish(capability: string, options: unknown): void;`,
+      `function publish(capability: string, options: unknown) { registerCapabilityProvider(capability, options); }`,
+      `publish("${REVIEW}", { packageName: "${HOST}", impl: { captureStagedWrite } });`,
+    );
+    expect(ids).toEqual([REVIEW]);
+  });
+
+  it("a wrapper's this parameter takes no argument position, including for defaults", () => {
+    const wrapper = `function publish(this: void, capability: string, options: unknown = { packageName: "${HOST}", impl: { captureStagedWrite } }) { registerCapabilityProvider(capability, options); }`;
+    expect(published(wrapper, `publish("${REVIEW}", { packageName: "${HOST}", impl: { captureStagedWrite } });`)).toEqual([REVIEW]);
+    expect(published(wrapper, `publish("${REVIEW}");`)).toEqual([REVIEW]);
+  });
+
+  it("options the gate cannot read inside a wrapper are a scanner error", () => {
+    const files = registration(
+      `const makeOptions = () => ({ packageName: "${HOST}", impl: { captureStagedWrite } });`,
+      `function publish(capability: string) { registerCapabilityProvider(capability, makeOptions()); }`,
+      `publish("${REVIEW}");`,
+    );
+    expect(() => scan(files)).toThrow(/cannot read the options/);
+  });
+
   it("a wrapper that hands on the whole options, or writes them into a constant first, is read", () => {
     const passed = scan(
       registration(

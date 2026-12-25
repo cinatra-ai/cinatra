@@ -1069,6 +1069,7 @@ module that faces connectors to a module that creates an artifact.
   default. Stated limits, forms the application does not use:
   - A wrapper that registers a fixed capability id and takes the provider identity as a parameter is not read: its registration is not counted.
   - A wrapper that makes two registrations is read for the first one only.
+  - A wrapper that takes the provider identity as a parameter and writes an impl of its own, or takes it through a spread, does not have that impl read for a globalThis slot.
 
   Its capability id is
   resolved from an inline literal, a same-module constant, a member of

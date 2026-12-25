@@ -39,6 +39,7 @@
 // STATED LIMITS of the wrapper reading, forms the application does not use:
 //   - A wrapper that registers a fixed capability id and takes the provider identity as a parameter is not read: its registration is not counted.
 //   - A wrapper that makes two registrations is read for the first one only.
+//   - A wrapper that takes the provider identity as a parameter and writes an impl of its own, or takes it through a spread, does not have that impl read for a globalThis slot.
 //
 // THE DECLARATION (the `capabilities` section of the baseline) is the one
 // place the gate reads whether a capability can create an artifact: EVERY
@@ -292,7 +293,8 @@ function findBinding(name, node) {
             if (patternBinds(d.name, name)) return { kind: "local" };
           }
         } else if (ts.isFunctionDeclaration(st) && st.name?.text === name) {
-          return { kind: "fn", decl: st };
+          const impl = st.body ? st : statements.find((d) => ts.isFunctionDeclaration(d) && d.name?.text === name && d.body);
+          return { kind: "fn", decl: impl ?? st };
         } else if (ts.isImportDeclaration(st) && st.importClause && ts.isStringLiteralLike(st.moduleSpecifier)) {
           const clause = st.importClause;
           const spec = st.moduleSpecifier.text;
@@ -629,20 +631,21 @@ function implRoots(modules, mod, implExpr) {
 
 /**
  * Local wrappers of registerCapabilityProvider in a module, by the position of
- * the parameters they hand on: function node -> { fn, idIndex, optionsIndex } for
- * a wrapper that hands its options on whole, else { fn, idIndex, implIndex,
+ * the parameters they hand on: function node -> { parameters, idIndex, optionsIndex } for
+ * a wrapper that hands its options on whole, else { parameters, idIndex, implIndex,
  * packageIndex, packageName } for options it writes itself.
  */
-function localWrappers(modules, mod) {
+function localWrappers(mod, readOptions) {
   const wrappers = new Map();
   const consider = (fn) => {
     if (!fn.parameters?.length) return;
+    const parameters = fn.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === "this"));
     /** The position of the parameter of `fn` that `expr` names, or -1. */
     const position = (expr) => {
       const e = expr && unwrap(expr);
       if (!e || !ts.isIdentifier(e)) return -1;
       const b = findBinding(e.text, e);
-      return b?.kind === "param" && b.decl.parent === fn ? fn.parameters.indexOf(b.decl) : -1;
+      return b?.kind === "param" && b.decl.parent === fn ? parameters.indexOf(b.decl) : -1;
     };
     let hit = null;
     const visit = (n) => {
@@ -653,19 +656,15 @@ function localWrappers(modules, mod) {
           const optionsIndex = position(n.arguments[1]);
           if (optionsIndex >= 0) hit = { idIndex, optionsIndex };
           else {
-            const opts = resolveValue(modules, mod, n.arguments[1]);
-            if (opts && ts.isObjectLiteralExpression(opts.node)) {
-              const impl = propertyOf(modules, opts.mod, opts.node, "impl");
-              const packageName = propertyOf(modules, opts.mod, opts.node, "packageName");
-              hit = { idIndex, optionsIndex: -1, implIndex: position(impl?.node), packageIndex: position(packageName?.node), packageName };
-            }
+            const { impl, packageName } = readOptions(n, n.arguments[1]);
+            hit = { idIndex, optionsIndex: -1, implIndex: position(impl?.node), packageIndex: position(packageName?.node), packageName };
           }
         }
       }
       ts.forEachChild(n, visit);
     };
     visit(fn.body ?? fn);
-    if (hit) wrappers.set(fn, { fn, ...hit });
+    if (hit) wrappers.set(fn, { parameters, ...hit });
   };
   const visit = (n) => {
     if (ts.isFunctionDeclaration(n) && n.name) consider(n);
@@ -690,7 +689,7 @@ function calledWrapper(wrappers, callee) {
 function passedTo(wrapper, call, index) {
   const arg = call.arguments[index];
   if (arg && !(ts.isIdentifier(unwrap(arg)) && unwrap(arg).text === "undefined")) return arg;
-  return wrapper.fn.parameters[index]?.initializer ?? null;
+  return wrapper.parameters[index]?.initializer ?? null;
 }
 
 /** Every capability the application publishes: Map<id, { file, line, roots:Set, readsSlot }>. */
@@ -700,7 +699,6 @@ function publishedCapabilities(modules, files, hostIdentities) {
     if (!rel.startsWith("src/") || isExemptFile(rel)) continue;
     const mod = modules.get(rel);
     if (!mod || !mod.text.includes(REGISTER_FN)) continue;
-    const wrappers = localWrappers(modules, mod);
     // The options: an inline object literal, or a constant bound to one. Anything else
     // cannot be read, and an unread registration is a scanner error, never a pass.
     const readOptions = (call, expr) => {
@@ -716,6 +714,7 @@ function publishedCapabilities(modules, files, hostIdentities) {
         packageName: propertyOf(modules, opts.mod, opts.node, "packageName"),
       };
     };
+    const wrappers = localWrappers(mod, readOptions);
     const visit = (node) => {
       if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
         const callee = node.expression.text;
