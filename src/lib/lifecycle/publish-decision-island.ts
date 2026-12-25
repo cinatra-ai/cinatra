@@ -110,8 +110,8 @@ export async function loadPublishDecisionIslandSurfaceWith(
     // 2. The reader's organization is the run's.
     if (subject.orgId !== args.actorCtx.orgId) return REFUSED;
     // 3. Every target was made by this run, in this organization; or (cinatra#5649) the subject read, just now, admitted
-    //    the targets as items a person approved in an earlier run of this organization, for a run with no review of its
-    //    own (declared-review-pause.ts cardItemsAdmittedByEarlierReviews). Nothing else is drawn.
+    //    the targets as items a person approved: in an earlier run of this organization for a run with no review of its
+    //    own, else in the run's own review, cinatra#4893 (declared-review-pause.ts cardItemsAdmittedByEarlierReviews). Nothing else is drawn.
     if (subject.itemsFrom !== "earlier-reviews" &&
         (await ports.revisionsMadeByRun({ orgId: subject.orgId, runId: subject.runId, targets: subject.targets })) !== true) {
       return REFUSED;

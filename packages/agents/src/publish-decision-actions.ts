@@ -735,8 +735,9 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
           decision: target,
           declared: publishCardRowsOf(target, template.publishRows),
           executor: tx,
-          // cinatra#5649: items the run did not make are shown only for a run with no review of its own, when every item
-          // on the card was approved by a person in an earlier run and this decider may read each (read again here).
+          // Items the run did not make are shown only when a person approved every item on the card, in an earlier run for
+          // a run with no review of its own (cinatra#5649), else in this run's own review (cinatra#4893), and this decider
+          // may read each (read again here).
           elsewhere: () => cardItemsAdmittedByEarlierReviews({
             runId: run.id, orgId: run.orgId, generation, executor: tx,
             items: {

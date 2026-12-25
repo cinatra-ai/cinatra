@@ -34,8 +34,9 @@ export type PublishDecisionIslandSubject = {
   orgId: string;
   decided: boolean;
   targets: ArtifactReviewTarget[];
-  /** cinatra#5649: present only when the subject read admitted targets the run did not make (a run with no review of
-   *  its own, every item approved by a person in an earlier run); absent when the run made every target. */
+  /** cinatra#5649: present only when the subject read admitted targets the run did not make: every item approved by a
+   *  person in an earlier run (a run with no review of its own) or, cinatra#4893, in the run's own review of this
+   *  attempt. Absent when the run made every target. */
   itemsFrom?: "earlier-reviews";
 };
 
@@ -88,9 +89,9 @@ export async function readPublishDecisionIslandSubject(input: {
     if (!card || card.decision.id !== input.decisionId) return null;
     const { run, decision, declared } = card;
     // 4.-5. The row's items, through the ONE answer the release action asks too (publishRowItemsShown): the declared
-    //    artifacts row, its frozen targets, and every target made by this run, or (cinatra#5649) for a run with no
-    //    review of its own, every target on the card approved by a person in an earlier run of its organization, read
-    //    afresh here. No one answers the card by drawing it: the reader's own read access is applied by the review core
+    //    artifacts row, its frozen targets, and every target made by this run, or every target on the card approved by a
+    //    person: in an earlier run of its organization for a run with no review of its own (cinatra#5649), else in the
+    //    run's own review of this attempt (cinatra#4893), read afresh here. No one answers the card by drawing it: the reader's own read access is applied by the review core
     //    the island prepares the set through, and the releaser's at Allow and at the call.
     const shown = await publishRowItemsShown({ run, decision, declared, input: input.input,
       elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId: run.id, orgId: run.orgId, generation: decision.runGeneration,

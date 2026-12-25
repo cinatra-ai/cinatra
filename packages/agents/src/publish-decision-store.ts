@@ -912,7 +912,7 @@ export type PublishRowItemsInput = {
   declared: readonly PublishRowDeclaration[];
   executor?: RevisionReader;
   /**
-   * cinatra#5649: the items of the card a run with no review of its own may show although it did not make them
+   * cinatra#5649, cinatra#4893: the items of the card a run may show although it did not make them, by their reviews
    * (declared-review-pause.ts cardItemsAdmittedByEarlierReviews, read afresh by the caller at its own point), or
    * null for none. Asked only when the run did not make every item of the row; the row is shown then only when every
    * one of its targets is in the answer, artifact and revision alike. Absent: no item the run did not make is shown.

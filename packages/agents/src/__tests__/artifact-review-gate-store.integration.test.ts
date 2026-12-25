@@ -1127,6 +1127,39 @@ afterAll(async () => {
     });
   });
 
+  it("cinatra#4893: an item is admitted on the run's own review, at the version and in the attempt a person approved", async () => {
+    const pause = await import("../declared-review-pause");
+    const { bindArtifactReviewGateSeam } = await import("../artifact-review-gate-seam");
+    bindArtifactReviewGateSeam();
+    const { runId } = freshGateIds();
+    const picture = { artifactId: `picture-${runId}`, representationRevisionId: "picture-2" };
+    /** One review as the store keeps it; `micros`: when it was raised, after one fixed second. */
+    const review = (run: string, revision: string, micros: number, generation: number, disposition: string | null) =>
+      client.query(
+        `INSERT INTO "${q(TEST_SCHEMA)}"."artifact_review_gates"
+           (id, run_id, org_id, review_task_id, status, pinned_targets, disposition, fingerprint, resolved_by, resolved_at, created_at, run_generation)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, timestamptz '2026-12-25T10:00:00Z' + $11 * interval '1 microsecond', $12)`,
+        [randomUUID(), run, ORG, `wayflow-${randomUUID()}`, disposition ? "resolved" : "pending",
+          JSON.stringify([{ ...picture, representationRevisionId: revision }]), disposition, disposition ? "e".repeat(64) : null,
+          disposition ? "user-reviewer" : null, disposition ? new Date() : null, micros, generation],
+      );
+    const admitted = (generation: number, orgId = ORG) => pause.cardItemsAdmittedByEarlierReviews({ runId, orgId, generation, items: {
+      releaser: pause.CARD_NOT_ANSWERED,
+      card: async () => ({ declared: [{ kind: "artifacts", label: "Picture", input: "picture" }], surfacedValues: { picture: [picture] } }),
+    } });
+    await review(runId, "picture-1", 0, 1, "approve");
+    await review(`${runId}-earlier`, "picture-2", 1, 0, "approve");
+    expect(await admitted(1)).toBeNull();
+    await review(runId, "picture-2", 2, 1, "approve");
+    expect(await admitted(1)).toEqual([picture]);
+    expect(await admitted(1, "org-other")).toBeNull();
+    // The next attempt reviews another version first: the approval of attempt 1 does not carry over.
+    await review(runId, "picture-3", 3, 2, "approve");
+    expect(await admitted(2)).toBeNull();
+    // And with a later version shown in this run, one microsecond after it, the older one is no longer admitted.
+    expect(await admitted(1)).toBeNull();
+  });
+
   it("SLOT: detail and rail advance in raise order through three actual decisions", async () => {
     const { runId, reviewTaskId } = freshGateIds();
     const tasks = [reviewTaskId, `${reviewTaskId}-second`, `${reviewTaskId}-third`];

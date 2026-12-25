@@ -62,7 +62,7 @@ const MICROS = /^\d{1,20}$/;
  * read. A time before 1970 (signed microsecond text, or a negative date) reads as
  * null, because its text would not sort.
  */
-function timeKey(g: GateTime): string | null {
+function timeKey(g: Omit<GateTime, "reviewTaskId">): string | null {
   if (g.createdAtMicros !== undefined && g.createdAtMicros !== null) {
     return typeof g.createdAtMicros === "string" && MICROS.test(g.createdAtMicros) ? g.createdAtMicros.padStart(20, "0") : null;
   }
@@ -113,13 +113,16 @@ export function laterDeclaredPause(gates: readonly GateTime[], reviewTaskId: str
 // ---------------------------------------------------------------------------
 // cinatra#5649 (owner decision of 2026-12-10): "a review of the same messages in an earlier run counts."
 //
-// The ONE reading of a publish card's items for a run with NO review of its own in its attempt, beside the person
+// The ONE reading of the items of a publish card that the run did not make, beside the person
 // rule it rests on (personApproved). It is asked, never cached, at each point that guards a card: the fence when the
 // card opens, at Allow and at the call (publish-decision-actions.ts reviewFenceHolds), and the items checks of the
 // card, the release and the outward call (publish-decision-store.ts publishRowItemsShown, through
-// `cardItemsAdmittedByEarlierReviews`). A run that has a review of its own is never read here as admitted: its fence
-// and its items checks stay as they were. Kept in this module, which every one of those readers already reaches, so no
+// `cardItemsAdmittedByEarlierReviews`). Kept in this module, which every one of those readers already reaches, so no
 // route's graph grows.
+//
+// cinatra#4893: a run WITH a review of its own is never admitted on an earlier run's review. An item it did not make is
+// admitted only when a person approved exactly that version in a review of the run's current attempt
+// (approvedInThisAttempt). Its fence stays as it was.
 //
 // The run's reviews and the reviews of the items are read through the boot-bound gate seam
 // (`globalThis.__cinatraArtifactReviewGateSeam`, artifact-review-gate-seam.ts), never imported here, so no route's
@@ -131,6 +134,8 @@ export type ReviewOfRun = {
   id: string; status: string; disposition: string | null; createdAt?: Date; runGeneration: number | null;
   fingerprint?: string | null; resolvedBy?: string | null; successorGateId?: string | null;
   reproducedGeneration?: number | null;
+  /** cinatra#4893: the review's organization, when it was raised in microseconds, and the revisions it showed. */
+  orgId?: string; createdAtMicros?: string | null; targets?: readonly ArtifactReviewTarget[];
 };
 
 /** The gate seam's review reads. `executor`: a transaction to read in (withRunRowLock's, or the call's). */
@@ -269,12 +274,46 @@ export async function itemsReviewedElsewhere(input: {
 }
 
 /**
- * The items a card of a run with NO review of its own may show, release and send although the run did not make them:
- * exactly the targets on the card's artifacts rows, and only when the run's attempt has no output still waiting for the
- * review orchestration, the attempt has no review of its own, and itemsReviewedElsewhere admits them. Null otherwise
- * (a run with a review of its own always reads null here, so its items checks stay as they were). `generation` is the
- * attempt the card belongs to; a null or negative generation (a decision older than the column, or of an ended
- * attempt) admits nothing. Never throws: a read that fails admits nothing.
+ * cinatra#4893: did a person approve EVERY target, at exactly its revision, in a review of the attempt `generation` of
+ * this run, with nothing newer beside it? Per target, over all reviews of the run that showed the artifact, of any
+ * attempt and at any revision:
+ *   - each is settled;
+ *   - one is a person's approval of exactly this revision, in this organization, raised by this attempt itself. A
+ *     review of an earlier attempt never counts, also not when its bytes were written again (reproducedGeneration);
+ *   - each that showed another revision was raised before that approval. An equal time or one that cannot be read
+ *     counts as later.
+ * A review that does not say what it showed could be about any item, so it refuses all of them.
+ */
+async function approvedInThisAttempt(input: {
+  runId: string; orgId: string; generation: number; executor?: unknown; targets: readonly ArtifactReviewTarget[];
+}): Promise<boolean> {
+  const { runId, orgId, generation, executor, targets } = input;
+  const reviews = await reviewSeam().listReviews(runId, ...via(executor));
+  if (!reviews.every((g) => Array.isArray(g.targets) && g.targets.length > 0)) return false;
+  return targets.every((t) => {
+    const ofItem = reviews.filter((g) => g.targets!.some((p) => p.artifactId === t.artifactId));
+    const showsOther = (g: ReviewOfRun) =>
+      g.targets!.some((p) => p.artifactId === t.artifactId && p.representationRevisionId !== t.representationRevisionId);
+    const approvedAt = ofItem
+      .filter((g) => !showsOther(g) && g.orgId === orgId && g.runGeneration === generation && personApproved(g))
+      .map(timeKey).filter((at) => at !== null).sort().at(-1);
+    return approvedAt !== undefined && ofItem.every((g) => {
+      if (g.status !== "resolved") return false;
+      const at = timeKey(g);
+      return !showsOther(g) || (at !== null && at < approvedAt);
+    });
+  });
+}
+
+/**
+ * The items a card may show, release and send although the run did not make them: exactly the targets on the card's
+ * artifacts rows, and only when the run's attempt has no output still waiting for the review orchestration and
+ * itemsReviewedElsewhere admits them (every review of each is a settled approval, and the releaser may read each).
+ * A run with NO review of its own in the attempt needs no more (cinatra#5649). A run WITH one (cinatra#4893) needs its
+ * own reviews approved and each item approved in them (approvedInThisAttempt); an earlier run's approval alone
+ * admits nothing there. Null otherwise. `generation` is the attempt the card belongs to; a null or negative generation
+ * (a decision older than the column, or of an ended attempt) admits nothing. Never throws: a read that fails admits
+ * nothing.
  */
 export async function cardItemsAdmittedByEarlierReviews(input: {
   runId: string; orgId: string; generation: number | null; executor?: unknown; items: CardItems;
@@ -283,8 +322,11 @@ export async function cardItemsAdmittedByEarlierReviews(input: {
   if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 0) return null;
   try {
     if (await reviewSeam().hasPendingProducedReview({ orgId, runId, generation }, ...via(executor))) return null;
-    if ((await reviewsOfAttempt(runId, generation, executor)).own) return null;
-    return await itemsReviewedElsewhere({ runId, orgId, executor, items });
+    const { own, approved } = await reviewsOfAttempt(runId, generation, executor);
+    if (own && !approved) return null;
+    const targets = await itemsReviewedElsewhere({ runId, orgId, executor, items });
+    if (!own || targets === null) return targets;
+    return (await approvedInThisAttempt({ runId, orgId, generation, executor, targets })) ? targets : null;
   } catch {
     return null;
   }
