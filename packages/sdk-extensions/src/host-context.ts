@@ -600,7 +600,7 @@ export type HostApolloUsageEvent = {
 
 /**
  * A billed call to an outside service, reported together with its cost
- * (ABI 2.16.0, cinatra#5066). The host stores the cost as given; it does not
+ * (ABI 2.17.0, cinatra#5066). The host stores the cost as given; it does not
  * compute one.
  *
  * The event has no provider field: the host records it under the package name
@@ -613,7 +613,7 @@ export type HostApolloUsageEvent = {
  * characters are counted as Unicode code points.
  *
  * An older host ignores this event without a message, so an extension that
- * emits it declares an `sdkAbiRange` from 2.16.0 on.
+ * emits it declares an `sdkAbiRange` from 2.17.0 on.
  */
 export type HostServiceUsageEvent = {
   source: "service";
