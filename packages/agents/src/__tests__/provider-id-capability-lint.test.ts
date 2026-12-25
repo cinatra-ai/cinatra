@@ -63,10 +63,11 @@ describe("provider-id capability-decision ledger (#1712 AC5)", () => {
 
   it("REWIRED — the dispatch resolver routes capability via the matrix", () => {
     const dispatch = read("src/app/api/llm-bridge/_llm-dispatch.ts");
-    expect(dispatch).toContain("canProviderSatisfyCapability(candidate, cap)");
-    expect(dispatch).toContain(
-      "canProviderSatisfyCapability(effectiveProvider, capability)",
-    );
+    // cinatra#6978: one predicate reads the matrix, and both the honored
+    // preferred provider and the routed candidate go through it.
+    expect(dispatch).toContain("canProviderSatisfyCapability(provider, c)");
+    expect(dispatch).toContain("lacking(honored)");
+    expect(dispatch).toContain("lacking(candidate)");
   });
 
   it("RESOLVED — global-default eligibility is now DERIVED from the ABI v2 declaration, not a provider-id list", () => {
