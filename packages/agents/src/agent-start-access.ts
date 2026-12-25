@@ -268,11 +268,12 @@ async function askTheSetting(request: AgentStartRequest): Promise<void> {
 
   if (scopeActor && scopeActor.principalType !== "HumanUser") {
     // Another system has no memberships to read: its organization, teams and
-    // projects are the ones stated by the transport that authenticated it. Its
-    // credential has to carry the right to run agents.
+    // projects are the ones stated by the transport that authenticated it. The
+    // scopes of its token do not decide here: the token server issues connect
+    // scopes only (src/lib/auth.ts), so the permission list the verifier builds
+    // (src/lib/a2a-auth.ts) is empty for every service account.
     const allowed =
       scopeActor.organizationId === orgId &&
-      credentialCarries(scopeActor, "agent.execute") &&
       (settingNames(policy, scopeActor) ||
         (await reachThroughProject(template.id, scopeActor.projectGrants ?? [])) !== null);
     if (!allowed) await refuse(request, scopeActor.principalId, "system");

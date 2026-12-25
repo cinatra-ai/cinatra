@@ -29,7 +29,7 @@ const PEOPLE: Record<string, Person> = {
 };
 
 type Row = Record<string, unknown>;
-const { tables, signedIn, jobs, events, finishes, sent, reach, meanwhile, organization } = vi.hoisted(() => {
+const { tables, signedIn, jobs, events, finishes, sent, reach, meanwhile, account, organization } = vi.hoisted(() => {
   // The canonical store opens its own connection; the driver under it is a double.
   process.env.SUPABASE_DB_URL = "postgres://made-up.invalid/none";
   process.env.BETTER_AUTH_SECRET = "a made-up secret of this test";
@@ -43,6 +43,8 @@ const { tables, signedIn, jobs, events, finishes, sent, reach, meanwhile, organi
     reach: { projects: [] as string[], role: "write" as "read" | "write" | "admin" | "owner" },
     // What happens while a message is on its way.
     meanwhile: { run: () => undefined as void },
+    // The service account that calls: its organization and the permissions it is configured with.
+    account: { orgId: "", scopes: "" },
     // The state of the organization, and who is no longer in it.
     organization: { archivedAt: null as string | null, readable: true, left: "" },
     events: [] as { runId: string; event: Record<string, unknown> }[],
@@ -153,6 +155,16 @@ vi.mock("../../../packages/agents/src/store", async (importOriginal) => {
   const store = await importOriginal<typeof import("../../../packages/agents/src/store")>();
   return { ...store, readPublishedAgentTemplates: async () => [await store.readAgentTemplateById(AGENT_ID)] };
 });
+// A service account of another system: its row, and a token whose signature is good. The verifier itself is real.
+vi.mock("@/lib/service-accounts", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readServiceAccountByClientId: async (clientId: string) => ({ id: "account", name: "Account", clientId, revokedAt: null, ...account }),
+}));
+vi.mock("better-auth/client", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  createAuthClient: () => ({ verifyAccessToken: async () => undefined }),
+}));
+vi.mock("@better-auth/oauth-provider/resource-client", () => ({ oauthProviderResourceClient: () => ({}) }));
 // The other side of a message to an agent: what reaches it is kept.
 vi.mock("@/lib/nango-system", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -227,6 +239,8 @@ vi.mock("../../../packages/agents/src/db", async () => {
 });
 
 import { withActorContext } from "@cinatra-ai/llm/actor-context";
+import { resolveA2AActorContext } from "@/app/api/a2a/actor-context-resolver";
+import { verifyA2AAccessToken } from "@/lib/a2a-auth";
 import { resolveRunCreationAuthority } from "@/lib/org-write/run-creation-authority";
 import { AGENT_TEMPLATE_SCOPE_START_REFUSAL } from "../../../packages/agents/src/auth-policy";
 import { sendAgentBuilderMessage } from "../../../packages/agents/src/a2a-actions";
@@ -482,12 +496,30 @@ describe("the launch every run is created by", () => {
   });
 
   it("another system starts an agent that is open to its organization, and no other", async () => {
-    const system = (organizationId: string) => ({ scopeActor: { principalType: "ExternalA2AAgent", principalId: "system", organizationId, authSource: "a2a", policyVersion: "v2" } });
-    agent().agentAuthPolicy = policy(["workspace"]);
-    expect(await launch("external_a2a_invocation", null, system(ORG))).toBe("started");
-    expect(await launch("external_a2a_invocation", null, system(OTHER_ORG))).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
-    agent().agentAuthPolicy = policy([`team:${TEAM}`]);
-    expect(await launch("external_a2a_invocation", null, system(ORG))).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+    /** The call as the route takes it: the token is verified and the actor built by the route's own code. */
+    const call = async (orgId: string, scopes: string) => {
+      Object.assign(account, { orgId, scopes });
+      const token = ["head", Buffer.from(JSON.stringify({ azp: "client", scope: "a2a:connect" })).toString("base64url"), "signature"].join(".");
+      const authResult = await verifyA2AAccessToken(new Request("https://cinatra.invalid/api/a2a", { headers: { authorization: `Bearer ${token}` } }));
+      const resolved = await resolveA2AActorContext({ authResult, body: {}, env: {}, deps: {} as never });
+      expect(resolved).toMatchObject({ kind: "ok", actorContext: { principalType: "ServiceAccount", principalId: "account", organizationId: orgId } });
+      return launch("external_a2a_invocation", null, { scopeActor: (resolved as { actorContext: unknown }).actorContext });
+    };
+    // Whatever permissions the account is configured with: its token states a connect scope only.
+    for (const scopes of ["run.read agent.execute", "run.read", ""]) {
+      agent().agentAuthPolicy = null;
+      expect(await call(ORG, scopes)).toBe("started");
+      for (const [setting, answer] of [
+        ["workspace", "started"], [`org:${ORG}`, "started"],
+        [`org:${OTHER_ORG}`, "AGENT_TEMPLATE_SCOPE_DENIED"], [`team:${TEAM}`, "AGENT_TEMPLATE_SCOPE_DENIED"],
+        [`project:${PROJECT}`, "AGENT_TEMPLATE_SCOPE_DENIED"], ["admin", "AGENT_TEMPLATE_SCOPE_DENIED"], ["owner", "AGENT_TEMPLATE_SCOPE_DENIED"],
+      ] as const) {
+        agent().agentAuthPolicy = policy([setting]);
+        expect({ scopes, setting, answer: await call(ORG, scopes) }).toEqual({ scopes, setting, answer });
+      }
+      agent().agentAuthPolicy = policy(["workspace"]);
+      expect(await call(OTHER_ORG, scopes)).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+    }
   });
 
   it("a start keeps to what its credential may do", async () => {
@@ -502,11 +534,6 @@ describe("the launch every run is created by", () => {
     const caller = { ...human("project member"), projectGrants: projectsOf("project member"), tokenScopes: ["run.read"] };
     expect(await launch("chat_or_widget_dispatch", "project member", {}, { caller })).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
     expect(await launch("chat_or_widget_dispatch", "project member", {}, { caller: { ...caller, tokenScopes: ["run.resume"] } })).toBe("started");
-
-    agent().agentAuthPolicy = policy(["workspace"]);
-    const system = (tokenScopes: string[]) => ({ scopeActor: { principalType: "ServiceAccount", principalId: "system", organizationId: ORG, authSource: "a2a", policyVersion: "v2", tokenScopes } });
-    expect(await launch("external_a2a_invocation", null, system(["run.read"]))).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
-    expect(await launch("external_a2a_invocation", null, system(["agent.execute"]))).toBe("started");
   });
 
   /** The agent_run tool itself, called by a person with an envelope of its own. */
@@ -568,7 +595,7 @@ describe("the launch every run is created by", () => {
     expect(await launch("widget_content_edit", "platform administrator", {}, { caller })).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
   });
 
-  it("the agent_run tool: a project does not add to what the credential may do", async () => {
+  it("a project does not add to what the credential may do", async () => {
     signedIn.id = "project member";
     runs().length = 0;
     reach.projects = [PROJECT];
