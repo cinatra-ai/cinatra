@@ -1086,22 +1086,22 @@ export function readDeclaredLicense(packageJson: unknown): string {
   return names.length > 1 ? `(${names.join(" OR ")})` : (names[0] ?? "");
 }
 
+/** Above this many characters a declaration is unclear, whatever it holds. */
+export const MAX_LICENSE_DECLARATION_LENGTH = 1000;
+
 /**
- * The file a `SEE LICENSE IN <file>` declaration names, relative to the package
- * root: everything after IN, taken whole. `undefined`: the declaration has another form. `null`: it names no file
- * that may be read as a license text (none, one outside the package folder, an
- * env file, or a file with a meaning of its own).
+ * The file a `SEE LICENSE IN <file>` declaration names, as npm describes it: a
+ * file at the top level of the package. Everything after IN is the name, taken
+ * whole. `undefined`: the declaration has another form. `null`: it names no
+ * file that may be a license text (none, one with a folder in its name, an env
+ * file, or a file with a meaning of its own).
  */
 export function licenseFileNamedBy(declared: string): string | null | undefined {
-  const match = /^SEE LICEN[SC]E IN\b([^]*)$/i.exec(declared.trim());
-  if (!match) return undefined;
-  const file = match[1].replace(/^[\s<>"']+|[\s<>"']+$/g, "").replace(/^(?:\.\/+)+/, "");
-  if (file === "" || /[\\\p{C}]/u.test(file) || /^[A-Za-z]:/.test(file)) return null;
-  const segments = file.split("/");
-  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) return null;
-  if (segments[segments.length - 1].toLowerCase().startsWith(".env")) return null;
-  if (["package.json", "manifest.json", "agent.json", "cinatra/oas.json"].includes(file.toLowerCase())) return null;
-  return file;
+  const match = /^SEE[\s\p{Z}\p{Cf}]+LICEN[SC]E[\s\p{Z}\p{Cf}]+IN(?![\p{L}\p{N}])([^]*)$/iu.exec(declared.trim());
+  if (!match || declared.length > MAX_LICENSE_DECLARATION_LENGTH) return undefined;
+  const file = match[1].trim().replace(/^(?:<([^]+)>|"([^]+)"|'([^]+)')$/, "$1$2$3").trim().replace(/^(?:\.\/+)+/, "");
+  if (file === "" || file === "." || file === ".." || /[\\/\p{C}]/u.test(file)) return null;
+  return /^(?:\.env.*|(?:package|manifest|agent)\.json)$/i.test(file) ? null : file;
 }
 
 /**
@@ -1112,10 +1112,10 @@ export function licenseTextFileNames(rootNames: Iterable<string>): string[] {
   return [...new Set(rootNames)].filter((name) => LICENSE_TEXT_FILE_NAMES.includes(name.toLowerCase())).sort().slice(0, 8);
 }
 
-/** The license files a package carries: those present at its root, and the file its declaration names. */
+/** The license files among a package's root files: the well-known ones, and the one its declaration names. */
 export function packageLicenseFileNames(rootNames: Iterable<string>, packageJson: unknown): string[] {
   const present = [...rootNames];
   const named = licenseFileNamedBy(readDeclaredLicense(packageJson));
-  const names = [...licenseTextFileNames(present), ...(present.includes(".spdx") ? [".spdx"] : []), ...(named ? [named] : [])];
-  return [...new Set(names)];
+  const others = present.filter((name) => name === ".spdx" || name === named);
+  return [...new Set([...licenseTextFileNames(present), ...others])];
 }

@@ -34,10 +34,20 @@ const PKG_CONTENT = JSON.stringify({
   },
 });
 
+// License files on this in-memory disk, by absolute path, and the declared license.
+const { licenseDisk } = vi.hoisted(() => ({ licenseDisk: { license: "Apache-2.0", files: new Map<string, Buffer>() } }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const readdir = async (dir: string) =>
+    [AGENT_JSON_PATH, ...licenseDisk.files.keys()].filter((p) => p.slice(0, p.lastIndexOf("/")) === dir).map((p) => p.slice(dir.length + 1));
+  return { ...actual, promises: { ...actual.promises, readdir, lstat: async () => ({ isFile: () => true }) } };
+});
 vi.mock("node:fs/promises", () => ({
   readFile: vi.fn(async (p: string) => {
     if (p === AGENT_JSON_PATH) return OAS_CONTENT;
-    if (p.endsWith("/package.json")) return PKG_CONTENT;
+    if (p.endsWith("/package.json")) return JSON.stringify({ ...JSON.parse(PKG_CONTENT), license: licenseDisk.license });
+    if (licenseDisk.files.has(p)) return licenseDisk.files.get(p);
     const err = new Error("ENOENT") as Error & { code: string };
     err.code = "ENOENT";
     throw err;
@@ -96,5 +106,23 @@ describe("ensureAgentPackageFromGitFile — carries cinatra.produces through the
     // The already-carried contract fields are untouched.
     expect(pkgInZip.cinatra?.type).toBe("flow");
     expect(pkgInZip.cinatra?.agentDependencies).toEqual({ "@cinatra-ai/email-artifacts": "^0.1.0" });
+  });
+
+  it("takes a named license file from the package root only, byte for byte (cinatra#6986)", async () => {
+    readAgentTemplateByPackageNameMock.mockResolvedValue(undefined);
+    const bytes = Buffer.from("\u00a9 M\u00fcller, alle Rechte", "latin1");
+    const root = AGENT_JSON_PATH.replace("/cinatra/oas.json", "");
+    licenseDisk.files.set(`${root}/EULA.txt`, bytes).set(`${root}/cinatra/LICENSE`, Buffer.from("Beside oas.json"));
+    const filesFor = async (license: string) => {
+      licenseDisk.license = license;
+      importAgentTemplateCoreMock.mockClear();
+      await ensureAgentPackageFromGitFile({ oasSourcePath: AGENT_JSON_PATH });
+      return Buffer.from(importAgentTemplateCoreMock.mock.calls[0]![0] as string, "base64");
+    };
+    const named = await filesFor("SEE LICENSE IN EULA.txt");
+    expect(named.includes(bytes)).toBe(true);
+    for (const license of ["SEE LICENSE IN oas.json", "UNLICENSED"]) {
+      expect([...readZipFiles(await filesFor(license)).keys()].sort()).toEqual(["cinatra/oas.json", "manifest.json", "package.json"]);
+    }
   });
 });

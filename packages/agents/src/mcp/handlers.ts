@@ -2591,7 +2591,7 @@ async function handleAgentBuilderExport(
     // restore upserts by packageName. Only files that actually exist on disk
     // are included — never synthesized. The name list mirrors exactly what
     // importAgentTemplateCore stages alongside cinatra/oas.json.
-    const zipEntries: { name: string; content: string }[] = [
+    const zipEntries: { name: string; content: string | Uint8Array }[] = [
       { name: "cinatra/oas.json", content: agentJson },
       { name: "manifest.json", content: manifestJson },
     ];
@@ -2599,7 +2599,7 @@ async function handleAgentBuilderExport(
       try {
         zipEntries.push({
           name: sidecar,
-          content: await readFile(join(/* turbopackIgnore: true */ resolved.rootDir, sidecar), "utf8"),
+          content: await readFile(join(/* turbopackIgnore: true */ resolved.rootDir, sidecar)),
         });
       } catch {
         // Sidecar absent on disk — skip it.

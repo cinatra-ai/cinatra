@@ -47,7 +47,7 @@ import {
   agentLifecycleDeclarationSchema,
   type AgentLifecycleDeclaration,
 } from "./package-contract";
-import { licenseFileNamedBy, readDeclaredLicense } from "@cinatra-ai/extension-types";
+import { licenseFileNamedBy, licenseTextFileNames, readDeclaredLicense } from "@cinatra-ai/extension-types";
 // The AUTHORITATIVE `cinatra.consumes` parser is imported DYNAMICALLY inside
 // carryManifestConsumes (route-graph ratchet: keeps the sdk consumes module
 // off every locked route's static graph); only the erased type rides here.
@@ -442,11 +442,15 @@ export async function isVersionPublished(
   }
 }
 
-/** The license text a `SEE LICENSE IN <file>` declaration names must ship with the package (cinatra#6986). */
-function assertNamedLicenseFileShips(license: string | undefined, relPaths: readonly string[], packageName: string): void {
+/** The license text that UNLICENSED or `SEE LICENSE IN <file>` points at must ship with the package (cinatra#6986). */
+function assertLicenseTextShips(license: string | undefined, relPaths: readonly string[], packageName: string): void {
   const file = licenseFileNamedBy(license ?? "");
-  if (file && !relPaths.includes(file)) {
-    throw new Error(`${packageName}: the license file ${file} does not ship in the tarball; move it to the package root.`);
+  const ships =
+    file === undefined
+      ? !/^UNLICEN[SC]ED$/i.test(license ?? "") || licenseTextFileNames(relPaths).length > 0
+      : file !== null && relPaths.includes(file);
+  if (!ships) {
+    throw new Error(`${packageName}: the license text of "${license}" does not ship in the tarball; put it in a regular file at the package root.`);
   }
 }
 
@@ -993,7 +997,7 @@ export async function publishAgentPackageFromGitDir(
       relPaths: publishableFiles.filter(shipsInTarball).map((f) => f.relPath),
       packageName,
     });
-    assertNamedLicenseFileShips(license, publishableFiles.filter(shipsInTarball).map((f) => f.relPath), packageName);
+    assertLicenseTextShips(license, publishableFiles.filter(shipsInTarball).map((f) => f.relPath), packageName);
     // cinatra#4264: the tarball must ship the compiled OAS source, as the exact
     // bytes compiled. The walk can leave it out (a generated directory, a
     // blocked file), and then the publish is refused.
@@ -1014,12 +1018,9 @@ export async function publishAgentPackageFromGitDir(
       if (file.relPath === oasRelPath) {
         // The compiled bytes, never a second read of the source file.
         await writeFile(dstPath, compiledOasSource);
-      } else if (file.isBinary) {
-        // Preserve binary content verbatim (do not UTF-8-decode + re-encode).
-        const bytes = await readFile(file.absPath);
-        await writeFile(dstPath, bytes);
       } else {
-        await writeFile(dstPath, await readFile(file.absPath, "utf8"), "utf8");
+        // Every other file ships byte for byte, also a text that is not UTF-8.
+        await writeFile(dstPath, await readFile(file.absPath));
       }
     }
 
@@ -1199,17 +1200,13 @@ export async function publishExtensionPackageFromDir(
       relPaths: publishableFiles.filter(extShipsInTarball).map((f) => f.relPath),
       packageName,
     });
-    assertNamedLicenseFileShips(license, publishableFiles.filter(extShipsInTarball).map((f) => f.relPath), packageName);
+    assertLicenseTextShips(license, publishableFiles.filter(extShipsInTarball).map((f) => f.relPath), packageName);
     for (const file of publishableFiles) {
       // package.json is synthesized below (distManifest); .env* files must not ship.
       if (!extShipsInTarball(file)) continue;
       const dstPath = path.join(tempDir, file.relPath);
       await mkdir(path.dirname(dstPath), { recursive: true });
-      if (file.isBinary) {
-        await writeFile(dstPath, await readFile(file.absPath));
-      } else {
-        await writeFile(dstPath, await readFile(file.absPath, "utf8"), "utf8");
-      }
+      await writeFile(dstPath, await readFile(file.absPath));
     }
     await writeFile(path.join(tempDir, "package.json"), JSON.stringify(distManifest, null, 2) + "\n", "utf8");
 

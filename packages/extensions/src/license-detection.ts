@@ -12,12 +12,13 @@
 //   2. LICENSE / LICENSE.md / LICENSE.txt / COPYING with SPDX-License-Identifier header
 //   3. .spdx manifest with SPDX-License-Identifier header
 
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { lstat, readdir, readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
 import {
   hasVisibleText,
   licenseFileNamedBy,
   licenseTextFileNames,
+  MAX_LICENSE_DECLARATION_LENGTH,
   readDeclaredLicense,
 } from "@cinatra-ai/extension-types";
 
@@ -30,13 +31,14 @@ export type LicenseDetectionResult =
   | { tier: "copyleft"; spdxId: string }
   /**
    * Declared, but not a license this list knows: `license` is the text as declared.
-   * `unclear`: it holds UNLICENSED or SEE LICENSE IN inside another text.
+   * `unclear`: it is too long, or holds UNLICENSED or SEE LICENSE IN inside another text.
    */
   | { tier: "declared"; license: string; unclear?: true }
   | LicenseRejection;
 
 export type LicenseRejection =
   | { tier: "reject"; reason: "missing" }
+  | { tier: "reject"; reason: "manifest-too-large" }
   /** `file` is the file a SEE LICENSE IN declaration names, or null when it names none that may be read. */
   | { tier: "reject"; reason: "text-missing"; license: string; file?: string | null }
   | { tier: "reject"; reason: "text-too-large"; license: string; file: string };
@@ -70,7 +72,7 @@ const COPYLEFT_PREFIXES = ["GPL-", "AGPL-", "LGPL-"];
 // The operators and parentheses of an SPDX license expression.
 const EXPRESSION_RE = /\b(AND|OR|WITH|and|or|with)\b|\(|\)/;
 // Inside another text these two forms say nothing certain. "Unlicense" is a license of its own.
-const UNCLEAR_RE = /(?:^|[^\w.-])(?:UNLICEN[SC]ED|SEE LICEN[SC]E IN)(?![\w-])/i;
+const UNCLEAR_RE = /(?:^|[^\p{L}\p{N}_.-])(?:UNLICEN[SC]ED|SEE[\s\p{Z}]+LICEN[SC]E[\s\p{Z}]+IN)(?![\p{L}\p{N}_-])/iu;
 const EXPRESSION_ID_RE = /^(?:DocumentRef-[A-Za-z0-9.-]+:)?[A-Za-z0-9][A-Za-z0-9.-]*\+?$/;
 
 // SPDX-License-Identifier header line in a text file.
@@ -102,7 +104,7 @@ function termsOfId(raw: string): Terms {
  * AND: copyleft when one side is. OR: copyleft only when every side is.
  */
 function termsOfExpression(text: string): Terms | null {
-  const tokens = text.length <= 1000 ? (text.match(/[()]|[^\s()]+/g) ?? []) : [];
+  const tokens = text.match(/[()]|[^\s()]+/g) ?? [];
   let at = 0;
   const operator = (name: string) => (tokens[at] === name || tokens[at] === name.toLowerCase()) && ++at > 0;
   const id = (): string | null => {
@@ -142,9 +144,13 @@ function termsOfExpression(text: string): Terms | null {
 
 function classify(raw: string): LicenseDetectionResult {
   const spdxId = raw.trim();
-  if (UNCLEAR_RE.test(spdxId)) {
+  const tooLong = spdxId.length > MAX_LICENSE_DECLARATION_LENGTH;
+  if (tooLong || UNCLEAR_RE.test(spdxId.replace(/\p{Default_Ignorable_Code_Point}/gu, ""))) {
     // Never split to find a file. It passes with a warning; a copyleft license in it still asks for the acknowledgement.
-    console.warn(`[license-detection] The declared license "${spdxId}" is unclear: it holds UNLICENSED or SEE LICENSE IN inside another text.`);
+    const why = tooLong
+      ? `it is longer than ${MAX_LICENSE_DECLARATION_LENGTH} characters`
+      : "it holds UNLICENSED or SEE LICENSE IN inside another text";
+    console.warn(`[license-detection] The declared license "${spdxId.slice(0, 80)}" is unclear: ${why}.`);
     const copyleft = (spdxId.match(/[^\s()]+/g) ?? []).some((word) => termsOfId(word) === "copyleft");
     return copyleft ? { tier: "copyleft", spdxId } : { tier: "declared", license: spdxId, unclear: true };
   }
@@ -154,8 +160,8 @@ function classify(raw: string): LicenseDetectionResult {
     : { tier: "declared", license: spdxId };
 }
 
-/** A license text above this size is refused, not accepted unread. */
-const MAX_LICENSE_TEXT_BYTES = 1024 * 1024;
+/** A license text or a package.json above this size is refused, not cut and not accepted unread. */
+const MAX_READ_BYTES = 1024 * 1024;
 
 function decodeText(bytes: Uint8Array): string {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
@@ -167,33 +173,17 @@ function decodeText(bytes: Uint8Array): string {
   }
 }
 
-/** Is `file` a readable license text? A file that resolves outside the folder does not count. */
-async function readLicenseText(packageDir: string, file: string): Promise<"text" | "missing" | "too-large"> {
-  try {
-    const root = await realpath(packageDir);
-    const real = await realpath(join(packageDir, file));
-    const info = await stat(real);
-    if (!real.startsWith(root + sep) || !info.isFile()) return "missing";
-    if (info.size > MAX_LICENSE_TEXT_BYTES) return "too-large";
-    return hasVisibleText(decodeText(await readFile(real))) ? "text" : "missing";
-  } catch {
-    return "missing";
-  }
-}
-
-/** Why a declaration that points at a license text is refused, or null when the package holds that text. */
+/** Why a declaration that points at a license text is refused, or null when the package holds that text at its root. */
 async function missingText(packageDir: string, license: string): Promise<LicenseRejection | null> {
   const named = licenseFileNamedBy(license);
-  if (named === null) return { tier: "reject", reason: "text-missing", license, file: null };
-  const files =
-    named !== undefined
-      ? [named]
-      : licenseTextFileNames(await readdir(packageDir).catch(() => [] as string[]));
+  const rootNames = await readdir(packageDir).catch(() => [] as string[]);
+  const files = named === undefined ? licenseTextFileNames(rootNames) : rootNames.filter((name) => name === named);
   let tooLarge: string | undefined;
   for (const file of files) {
-    const text = await readLicenseText(packageDir, file);
-    if (text === "text") return null;
-    if (text === "too-large") tooLarge = file;
+    const info = await lstat(join(packageDir, file));
+    if (!info.isFile()) continue; // a symlink is never shipped, so it is no license text
+    if (info.size > MAX_READ_BYTES) tooLarge = file;
+    else if (hasVisibleText(decodeText(await readFile(join(packageDir, file))))) return null;
   }
   if (tooLarge !== undefined) return { tier: "reject", reason: "text-too-large", license, file: tooLarge };
   return { tier: "reject", reason: "text-missing", license, ...(named !== undefined ? { file: named } : {}) };
@@ -207,6 +197,7 @@ async function classifyDeclared(packageDir: string, license: string): Promise<Li
 
 async function tryReadFile(filePath: string): Promise<string | null> {
   try {
+    if (!(await lstat(filePath)).isFile()) return null;
     // Read the file; truncate to first 10KB to guard against large LICENSE files.
     const content = await readFile(filePath, "utf8");
     return content.length > 10 * 1024 ? content.slice(0, 10 * 1024) : content;
@@ -242,7 +233,10 @@ export async function detectSpdxLicense(packageDir: string): Promise<LicenseDete
   // ---------------------------------------------------------------------------
   // Source 1: package.json#license
   // ---------------------------------------------------------------------------
-  const packageJsonContent = await tryReadFile(join(packageDir, "package.json"));
+  const packageJsonPath = join(packageDir, "package.json");
+  const packageJsonSize = await stat(packageJsonPath).then((info) => info.size, () => 0);
+  if (packageJsonSize > MAX_READ_BYTES) return { tier: "reject", reason: "manifest-too-large" };
+  const packageJsonContent = await readFile(packageJsonPath, "utf8").catch(() => null);
   if (packageJsonContent) {
     try {
       const declared = readDeclaredLicense(JSON.parse(packageJsonContent));
@@ -298,6 +292,9 @@ function licenseRejectionMessage(rejection: LicenseRejection): string {
   if (rejection.reason === "missing") {
     return 'The package names no license. Add a "license" field to package.json. Every type of license is accepted: an SPDX identifier such as "MIT", the name of another license, "SEE LICENSE IN <file>" for a text of your own, or "UNLICENSED" with a LICENSE file.';
   }
+  if (rejection.reason === "manifest-too-large") {
+    return "The package.json is larger than 1 MiB, so its license is not read. Make the file smaller.";
+  }
   if (rejection.reason === "text-too-large") {
     return `The license file "${rejection.file}" is larger than 1 MiB. Put the license text in a smaller file.`;
   }
@@ -305,8 +302,8 @@ function licenseRejectionMessage(rejection: LicenseRejection): string {
     return `The package declares "${rejection.license}", but holds no license text. Add a LICENSE, LICENSE.md, LICENSE.txt or COPYING file with the terms.`;
   }
   return rejection.file === null
-    ? `The package declares "${rejection.license}", which names no license file inside the package. Name a file of the package, relative to its root.`
-    : `The package declares "${rejection.license}", but the package holds no file "${rejection.file}" with text in it. Add the file, or correct the name.`;
+    ? `The package declares "${rejection.license}", which names no license file. Name a file at the top level of the package, without a folder.`
+    : `The package declares "${rejection.license}", but the package holds no file "${rejection.file}" with text in it at its top level. Add the file, or correct the name.`;
 }
 
 /**

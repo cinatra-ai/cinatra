@@ -264,7 +264,7 @@ export type ResolvedAgentArchive = {
   /** package.json text when the archive carries one. */
   packageJson: string | null;
   /** License files of the package, by package-relative name. */
-  licenseFiles: Map<string, string>;
+  licenseFiles: Map<string, string | Uint8Array>;
   /** Always "standard": a root agent.json is refused (cinatra#4920). */
   layout: "standard";
   /** The single top-level folder that was stripped, or null. */
@@ -299,15 +299,15 @@ function parseOrNull(json: string | null): unknown {
   }
 }
 
-function resolveAtRoot(files: Map<string, string>, prefix: string): RootResolution {
+function resolveAtRoot(files: Map<string, string>, entries: Map<string, Uint8Array>, prefix: string): RootResolution {
   const get = (name: string) => files.get(prefix + name);
 
   const packageJson = get("package.json") ?? null;
   const manifestJson = get("manifest.json") ?? null;
-  const licenseFiles = new Map<string, string>();
+  const licenseFiles = new Map<string, Uint8Array>();
   const rootNames = [...files.keys()].filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length));
   for (const name of packageLicenseFileNames(rootNames, parseOrNull(packageJson))) {
-    const content = get(name);
+    const content = entries.get(prefix + name);
     if (content !== undefined) licenseFiles.set(name, content);
   }
 
@@ -387,7 +387,7 @@ export function resolveAgentArchive(entries: Map<string, Uint8Array>): ResolvedA
     throw new Error("Invalid archive: the ZIP file contains no files.");
   }
 
-  const atRoot = resolveAtRoot(files, "");
+  const atRoot = resolveAtRoot(files, entries, "");
   if (atRoot) return { ...atRoot, strippedPrefix: null };
 
   // Single top-level folder tolerance: strip "<slug>/" when EVERY entry
@@ -400,7 +400,7 @@ export function resolveAgentArchive(entries: Map<string, Uint8Array>): ResolvedA
   if (topSegments.size === 1) {
     const [segment] = topSegments;
     if (segment !== "") {
-      const prefixed = resolveAtRoot(files, `${segment}/`);
+      const prefixed = resolveAtRoot(files, entries, `${segment}/`);
       if (prefixed) return { ...prefixed, strippedPrefix: segment };
     }
   }
@@ -479,9 +479,9 @@ function crc32(buf: Uint8Array): number {
  * zip-helpers.createZipBuffer, byte-layout compatible with the server's
  * readZipFiles.
  */
-export function buildStoredZip(files: { name: string; content: string }[]): Uint8Array {
+export function buildStoredZip(files: { name: string; content: string | Uint8Array }[]): Uint8Array {
   const te = new TextEncoder();
-  const encoded = files.map((f) => ({ name: te.encode(f.name), data: te.encode(f.content) }));
+  const encoded = files.map((f) => ({ name: te.encode(f.name), data: typeof f.content === "string" ? te.encode(f.content) : f.content }));
   const chunks: Uint8Array[] = [];
   const localOffsets: number[] = [];
   let offset = 0;
@@ -548,7 +548,7 @@ export function buildStoredZip(files: { name: string; content: string }[]): Uint
  * inflate support.
  */
 export function buildCanonicalAgentZip(resolved: ResolvedAgentArchive): Uint8Array {
-  const files: { name: string; content: string }[] = [
+  const files: { name: string; content: string | Uint8Array }[] = [
     { name: "cinatra/oas.json", content: resolved.agentJson },
   ];
   if (resolved.manifestJson !== null) {

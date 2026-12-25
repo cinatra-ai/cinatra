@@ -730,7 +730,7 @@ describe("schema doc drift (#130)", () => {
 // cinatra#6986: every type of license is accepted at import and at publishing;
 // only a missing one is refused. License detection runs for real here.
 describe("the declared license at import and publishing", () => {
-  const importWith = (license: string | undefined, extra: Record<string, string> = {}) =>
+  const importWith = (license: string | undefined, extra: Record<string, string | Buffer> = {}) =>
     runImport(
       createZipBuffer(
         Object.entries({
@@ -742,7 +742,7 @@ describe("the declared license at import and publishing", () => {
       ).toString("base64"),
     );
 
-  const publishWith = async (license: string | undefined, extra: Record<string, string> = {}) => {
+  const publishWith = async (license: string | undefined, extra: Record<string, string | Buffer> = {}) => {
     stageCanonicalPackage();
     const dir = path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG);
     rmSync(path.join(dir, "LICENSE"));
@@ -761,14 +761,14 @@ describe("the declared license at import and publishing", () => {
     return { result, published: publish.mock.calls.length > 0 };
   };
 
-  const EULA = { "terms/EULA.txt": "You may use this agent." };
+  const EULA = { "EULA.txt": "You may use this agent." };
   const accepted: Array<[string, Record<string, string>]> = [
     ["BUSL-1.1", {}],
     ["Acme Commercial License", {}],
     ["MIT OR Apache-2.0", {}],
     ["MIT OR GPL-3.0", {}],
     ["UNLICENSED", { LICENSE: "All rights reserved." }],
-    ["SEE LICENSE IN terms/EULA.txt", EULA],
+    ["SEE LICENSE IN EULA.txt", EULA],
   ];
   it.each(accepted)("imports an agent under %s", async (license, extra) => {
     expect((await importWith(license, extra)).error).toBeUndefined();
@@ -783,8 +783,9 @@ describe("the declared license at import and publishing", () => {
   const refused: Array<[string | undefined, RegExp]> = [
     [undefined, /names no license/],
     ["UNLICENSED", /holds no license text/],
-    ["SEE LICENSE IN terms/EULA.txt", /no file "terms\/EULA\.txt"/],
-    ["SEE LICENSE IN ../EULA.txt", /no license file inside the package/],
+    ["SEE LICENSE IN EULA.txt", /no file "EULA\.txt"/],
+    ["SEE LICENSE IN cinatra/oas.json", /names no license file/],
+    ["SEE LICENSE IN oas.json", /no file "oas\.json"/],
     ["MIT AND GPL-3.0", /MIT AND GPL-3\.0 requires explicit acknowledgement/],
   ];
   it.each(refused)("refuses %s at import and says why", async (license, message) => {
@@ -799,10 +800,59 @@ describe("the declared license at import and publishing", () => {
   });
 
   it("carries the license file a declaration names through export and import", async () => {
-    await publishWith("SEE LICENSE IN terms/EULA.txt", EULA);
+    await publishWith("SEE LICENSE IN EULA.txt", EULA);
     seedTemplate();
     const exported = await runExport("tpl-1");
-    expect(readZipFiles(Buffer.from(exported.zipBase64 as string, "base64")).get("terms/EULA.txt")).toBe(EULA["terms/EULA.txt"]);
+    expect(readZipFiles(Buffer.from(exported.zipBase64 as string, "base64")).get("EULA.txt")).toBe(EULA["EULA.txt"]);
+    expect((await runImport(exported.zipBase64 as string)).error).toBeUndefined();
+  });
+
+  // Declaration x file state: import and publishing decide alike.
+  const states: Array<[string, string, Record<string, string | Buffer>, boolean]> = [];
+  for (const [license, file] of [["UNLICENSED", "LICENSE"], ["SEE LICENSE IN ./EULA.txt", "EULA.txt"]]) {
+    states.push(
+      [license, "no file", {}, false],
+      [license, "a file of 0 bytes", { [file]: "" }, false],
+      [license, "only blanks", { [file]: " \n\t\u00a0" }, false],
+      [license, "only a byte order mark", { [file]: "\ufeff" }, false],
+      [license, "a byte order mark and text", { [file]: "\ufeffTerms." }, true],
+      [license, "text that is not UTF-8", { [file]: Buffer.from([0xa9, 0x20, 0x4d, 0xfc]) }, true],
+      [license, "the file in a folder", { [`terms/${file}`]: "Terms." }, false],
+      [license, "the file beside oas.json", { [`cinatra/${file}`]: "Terms." }, false],
+      [license, "another letter case", { [file.toLowerCase()]: "Terms." }, license === "UNLICENSED"],
+    );
+  }
+  states.push(
+    [`Acme ${"x".repeat(995)}`, "1,000 characters", {}, true],
+    [`Acme ${"x".repeat(996)}`, "1,001 characters", {}, true],
+    [Array(80).fill("GPL-3.0-only").join(" OR "), "copyleft above 1,000 characters", {}, false],
+  );
+  it.each(states)("decides alike on every road: %.30s, %s", async (license, _state, extra, passes) => {
+    const imported = await importWith(license, extra).then((r) => r.error === undefined, () => false);
+    const { published } = await publishWith(license, extra);
+    expect({ imported, published }).toEqual({ imported: passes, published: passes });
+  });
+
+  it("does not take a symlink member of the archive for the license text", async () => {
+    const zip = createZipBuffer([
+      { name: "cinatra/oas.json", content: JSON.stringify(buildOasFlow()) },
+      { name: "manifest.json", content: JSON.stringify({ version: 1 }) },
+      { name: "package.json", content: JSON.stringify({ name: PACKAGE_NAME, version: "1.2.3", license: "UNLICENSED" }) },
+      { name: "LICENSE", content: "cinatra/oas.json" },
+    ]);
+    // The last central directory entry is LICENSE; its external attributes carry the file type.
+    zip.writeUInt32LE((0o120777 << 16) >>> 0, zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 38);
+    const outcome = await runImport(zip.toString("base64")).then((r) => String(r.error), (e: Error) => e.message);
+    expect(outcome).toMatch(/holds no license text/);
+    expect(state.createCalls).toHaveLength(0);
+  });
+
+  it("exports a license file that is not UTF-8 byte for byte", async () => {
+    const bytes = Buffer.from("\u00a9 M\u00fcller, alle Rechte", "latin1");
+    await publishWith("SEE LICENSE IN EULA.txt", { "EULA.txt": bytes });
+    seedTemplate();
+    const exported = await runExport("tpl-1");
+    expect(Buffer.from(exported.zipBase64 as string, "base64").includes(bytes)).toBe(true);
     expect((await runImport(exported.zipBase64 as string)).error).toBeUndefined();
   });
 });

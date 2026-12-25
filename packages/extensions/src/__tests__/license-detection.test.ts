@@ -3,7 +3,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { licenseTextFileNames, packageLicenseFileNames } from "@cinatra-ai/extension-types";
 import { detectSpdxLicense, LicenseDetectionRejectedError, type LicenseDetectionResult } from "@cinatra-ai/extensions/license-detection";
-import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -101,7 +101,7 @@ describe("detectSpdxLicense - any other declared license", () => {
   });
 
   it("asks UNLICENSED and SEE LICENSE IN for the license text", async () => {
-    const see = "SEE LICENSE IN terms/EULA.txt";
+    const see = "SEE LICENSE IN EULA.txt";
     expect(await detectSpdxLicense(createPackageDir("UNLICENSED"))).toEqual({ tier: "reject", reason: "text-missing", license: "UNLICENSED" });
     expect(await detectSpdxLicense(createPackageDir("UNLICENSED", { "License.txt": "All rights reserved." }))).toEqual({
       tier: "declared",
@@ -112,7 +112,7 @@ describe("detectSpdxLicense - any other declared license", () => {
       tier: "reject",
       reason: "text-missing",
       license: see,
-      file: "terms/EULA.txt",
+      file: "EULA.txt",
     });
     expect(await detectSpdxLicense(createPackageDir("SEE LICENSE IN ./EULA.txt", { "EULA.txt": "Terms." }))).toEqual({
       tier: "declared",
@@ -172,7 +172,7 @@ describe("detectSpdxLicense - any other declared license", () => {
   it("reads at most eight spellings of the license file name", () => {
     const names = Array.from({ length: 128 }, (_, n) => [..."license"].map((c, i) => (n & (1 << i) ? c.toUpperCase() : c)).join(""));
     expect(licenseTextFileNames([...names, ...names])).toHaveLength(8);
-    expect(packageLicenseFileNames([...names, ".spdx"], { license: "SEE LICENSE IN EULA.txt" })).toHaveLength(10);
+    expect(packageLicenseFileNames([...names, ".spdx", "EULA.txt"], { license: "SEE LICENSE IN EULA.txt" })).toHaveLength(10);
   });
 
   it("counts a file as license text only when a person can see something in it", async () => {
@@ -182,11 +182,59 @@ describe("detectSpdxLicense - any other declared license", () => {
       writeFileSync(join(dir, "EULA.txt"), content);
       return detectSpdxLicense(dir);
     };
-    for (const blank of [" \n\t", "\u00a0\u2003\u3000", "\u200b\u2060\ufeff", "\u3164", Buffer.from([0xff, 0xfe, 0x20, 0x00])]) {
+    for (const blank of ["", " \n\t", "\ufeff", "\u00a0\u2003\u3000", "\u200b\u2060\ufeff", "\u3164", Buffer.from([0xff, 0xfe, 0x20, 0x00])]) {
       expect(await withText(blank)).toMatchObject({ reason: "text-missing", file: "EULA.txt" });
     }
     expect(await withText(Buffer.from([0xa9, 0x20, 0x4d, 0xfc]))).toEqual({ tier: "declared", license: see });
     expect(await withText("a".repeat(1024 * 1024 + 1))).toEqual({ tier: "reject", reason: "text-too-large", license: see, file: "EULA.txt" });
+  });
+
+  it("names a file at the top level of the package only", async () => {
+    for (const file of ["terms/EULA.txt", "cinatra/LICENSE", "./cinatra/oas.json", "terms\\EULA.txt", "/EULA.txt", "package.json", "./package.json", ""]) {
+      const dir = createPackageDir(`SEE LICENSE IN ${file}`, { "EULA.txt": "Terms." });
+      for (const folder of ["terms", "cinatra"]) {
+        mkdirSync(join(dir, folder));
+        for (const name of ["EULA.txt", "LICENSE", "oas.json"]) writeFileSync(join(dir, folder, name), "Terms.");
+      }
+      expect(await detectSpdxLicense(dir), file).toMatchObject({ reason: "text-missing", file: null });
+    }
+    const see = "SEE LICENSE IN eula.txt";
+    expect(await detectSpdxLicense(createPackageDir(see, { "EULA.txt": "Terms." }))).toMatchObject({ reason: "text-missing", file: "eula.txt" });
+  });
+
+  it("does not count a symlink as a license text, also inside the package", async () => {
+    for (const [license, name] of [["UNLICENSED", "LICENSE"], ["SEE LICENSE IN EULA.txt", "EULA.txt"]]) {
+      const dir = createPackageDir(license, { "terms.txt": "Terms." });
+      symlinkSync("terms.txt", join(dir, name));
+      expect(await detectSpdxLicense(dir)).toMatchObject({ tier: "reject", reason: "text-missing" });
+    }
+  });
+
+  it("calls a declaration above 1,000 characters unclear, and still asks for the acknowledgement", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const of = (length: number) => "Acme ".padEnd(length, "x");
+    expect(await detectSpdxLicense(createPackageDir(of(1000)))).toEqual({ tier: "declared", license: of(1000) });
+    expect(warn).not.toHaveBeenCalled();
+    expect(await detectSpdxLicense(createPackageDir(of(1001)))).toEqual({ tier: "declared", license: of(1001), unclear: true });
+    expect(await detectSpdxLicense(createPackageDir(`SEE LICENSE IN ${of(1001)}`))).toMatchObject({ tier: "declared", unclear: true });
+    const mit = Array(200).fill("MIT").join(" OR ");
+    expect(await detectSpdxLicense(createPackageDir(mit))).toMatchObject({ tier: "declared", unclear: true });
+    const gpl = Array(80).fill("GPL-3.0-only").join(" OR ");
+    expect(await detectSpdxLicense(createPackageDir(gpl))).toEqual({ tier: "copyleft", spdxId: gpl });
+    warn.mockRestore();
+  });
+
+  it("reads package.json whole, and refuses one above 1 MiB", async () => {
+    const manifest = (license: string, size: number) =>
+      createPackageDir(undefined, {
+        "package.json": JSON.stringify({ name: "x", version: "1.0.0", description: "d".repeat(size), license }),
+        LICENSE: "SPDX-License-Identifier: MIT",
+      });
+    expect(await detectSpdxLicense(manifest("GPL-3.0", 20_000))).toEqual({ tier: "copyleft", spdxId: "GPL-3.0" });
+    expect(await detectSpdxLicense(manifest("Acme", 20_000))).toEqual({ tier: "declared", license: "Acme" });
+    const tooLarge = { tier: "reject", reason: "manifest-too-large" } as const;
+    expect(await detectSpdxLicense(manifest("MIT", 1024 * 1024))).toEqual(tooLarge);
+    expect(new LicenseDetectionRejectedError(tooLarge).message).toMatch(/package\.json is larger than 1 MiB/);
   });
 
   it("says what is missing", () => {

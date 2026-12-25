@@ -15,7 +15,7 @@ import {
   serializeLifecycleConfig,
 } from "@/lib/lifecycle/lifecycle-policy";
 import { isReservedWorkspaceSlug } from "./reserved-workspace-slugs";
-import { readZipFiles, createZipBuffer } from "./zip-helpers";
+import { readZipBytes, readZipFiles, createZipBuffer } from "./zip-helpers";
 import { readDeclaredLicense } from "@cinatra-ai/extension-types";
 import { listPackageLicenseFiles } from "./package-license-files";
 import { importAgentTemplateCore } from "./import-agent-core";
@@ -295,7 +295,8 @@ export async function ensureAgentPackage(opts: {
 
   // Rebuild ZIP — keep every non-oas.json / non-package.json file verbatim;
   // inject the synthetic package.json and the (possibly renamed) cinatra/oas.json.
-  const allFiles: { name: string; content: string }[] = [];
+  const bytes = readZipBytes(zipBuf);
+  const allFiles: { name: string; content: string | Uint8Array }[] = [];
   let packageJsonInjected = false;
   // Did the ZIP carry a REAL, parseable author manifest — or is the
   // `package.json` the importer will read one WE synthesized? (cinatra#2044 GAP 2,
@@ -324,7 +325,7 @@ export async function ensureAgentPackage(opts: {
       }
       packageJsonInjected = true;
     } else {
-      allFiles.push({ name: fileName, content });
+      allFiles.push({ name: fileName, content: bytes.get(fileName) ?? content });
     }
   }
   if (!packageJsonInjected) {
@@ -780,15 +781,20 @@ export async function ensureAgentPackageFromGitFile(opts: {
   // license-detection step finds them. Without this the
   // git-file loader synthesizes a license-less zip and EVERY agent that needs
   // re-import (version bumped vs DB) gets rejected with LicenseDetectionRejectedError.
-  const licenseEntries: Array<{ name: string; content: string }> = [];
   const oasDir = dirname(opts.oasSourcePath);
-  // The package root, then beside oas.json inside cinatra/ (not a flat-layout rung).
-  for (const licenseDir of [join(oasDir, ".."), oasDir]) {
-    for (const name of await listPackageLicenseFiles(licenseDir, { license: sibling?.license })) {
-      if (licenseEntries.some((entry) => entry.name === name)) continue;
-      const content = await readFile(join(/* turbopackIgnore: true */ licenseDir, name), "utf8");
-      licenseEntries.push({ name, content });
+  const licenseDirs = new Map<string, string>();
+  for (const name of await listPackageLicenseFiles(join(oasDir, ".."), { license: sibling?.license })) {
+    licenseDirs.set(name, join(oasDir, ".."));
+  }
+  if (!sibling?.license) {
+    // Nothing declared: an SPDX header may also stand in a license file beside oas.json (not a flat-layout rung).
+    for (const name of await listPackageLicenseFiles(oasDir, {})) {
+      if (!licenseDirs.has(name)) licenseDirs.set(name, oasDir);
     }
+  }
+  const licenseEntries: Array<{ name: string; content: Uint8Array }> = [];
+  for (const [name, dir] of licenseDirs) {
+    licenseEntries.push({ name, content: await readFile(join(/* turbopackIgnore: true */ dir, name)) });
   }
   const zipBuf = createZipBuffer([
     { name: "cinatra/oas.json", content: agentJsonForZip },

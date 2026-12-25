@@ -22,8 +22,8 @@ function crc32(buf: Buffer): number {
   return ((crc ^ 0xffffffff) >>> 0);
 }
 
-export function createZipBuffer(files: { name: string; content: string }[]): Buffer {
-  const encoded = files.map((f) => ({ name: Buffer.from(f.name, "utf8"), data: Buffer.from(f.content, "utf8") }));
+export function createZipBuffer(files: { name: string; content: string | Uint8Array }[]): Buffer {
+  const encoded = files.map((f) => ({ name: Buffer.from(f.name, "utf8"), data: typeof f.content === "string" ? Buffer.from(f.content, "utf8") : Buffer.from(f.content) }));
   const chunks: Buffer[] = [];
   const localOffsets: number[] = [];
   let offset = 0;
@@ -62,7 +62,12 @@ export function createZipBuffer(files: { name: string; content: string }[]): Buf
 }
 
 export function readZipFiles(buf: Buffer): Map<string, string> {
-  const result = new Map<string, string>();
+  return new Map([...readZipBytes(buf)].map(([name, data]) => [name, data.toString("utf8")]));
+}
+
+/** The members of an archive as they are, so that a file that is not UTF-8 stays whole. A symlink member is left out. */
+export function readZipBytes(buf: Buffer): Map<string, Buffer> {
+  const result = new Map<string, Buffer>();
   let eocdOffset = -1;
   for (let i = buf.length - 22; i >= 0; i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) { eocdOffset = i; break; }
@@ -82,7 +87,8 @@ export function readZipFiles(buf: Buffer): Map<string, string> {
     const lfhFilenameLen = buf.readUInt16LE(localHeaderOffset + 26);
     const lfhExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
     const dataOffset = localHeaderOffset + 30 + lfhFilenameLen + lfhExtraLen;
-    result.set(filename, buf.subarray(dataOffset, dataOffset + compressedSize).toString("utf8"));
+    const isSymlink = ((buf.readUInt32LE(pos + 38) >>> 16) & 0o170000) === 0o120000;
+    if (!isSymlink) result.set(filename, buf.subarray(dataOffset, dataOffset + compressedSize));
     pos += 46 + filenameLen + extraLen + commentLen;
   }
   return result;

@@ -210,13 +210,24 @@ describe("resolveAgentArchive — standardized package layout", () => {
   it("collects LICENSE.txt and the file a SEE LICENSE IN declaration names (cinatra#6986)", async () => {
     const resolved = await resolve(
       storedZip([
-        { name: "package.json", content: JSON.stringify({ ...JSON.parse(PACKAGE_JSON), license: "SEE LICENSE IN terms/EULA.txt" }) },
+        { name: "package.json", content: JSON.stringify({ ...JSON.parse(PACKAGE_JSON), license: "SEE LICENSE IN EULA.txt" }) },
         { name: "cinatra/oas.json", content: OAS_FLOW },
         { name: "LICENSE.txt", content: "More terms" },
-        { name: "terms/EULA.txt", content: "Terms" },
+        { name: "EULA.txt", content: "Terms" },
       ]),
     );
-    expect([...resolved.licenseFiles.keys()].sort()).toEqual(["LICENSE.txt", "terms/EULA.txt"]);
+    expect([...resolved.licenseFiles.keys()].sort()).toEqual(["EULA.txt", "LICENSE.txt"]);
+  });
+
+  it("carries a license file that is not UTF-8 byte for byte into the repacked archive (cinatra#6986)", async () => {
+    const bytes = Buffer.from("\u00a9 M\u00fcller, alle Rechte", "latin1");
+    const archive = createZipBuffer([
+      { name: "package.json", content: PACKAGE_JSON },
+      { name: "cinatra/oas.json", content: OAS_FLOW },
+      { name: "LICENSE", content: bytes },
+    ]);
+    const repacked = Buffer.from(buildCanonicalAgentZip(await resolve(toArrayBuffer(archive))));
+    expect(repacked.includes(bytes)).toBe(true);
   });
 });
 

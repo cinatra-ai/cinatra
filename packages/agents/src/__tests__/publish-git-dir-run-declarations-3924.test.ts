@@ -258,7 +258,7 @@ describe("publishAgentPackageFromGitDir carries the run-read declarations (cinat
 
 // cinatra#6986: the published manifest names the license as the source declares it.
 describe("publishAgentPackageFromGitDir: the declared license", () => {
-  const publishWith = async (license: unknown, files: Record<string, string> = {}) => {
+  const publishWith = async (license: unknown, files: Record<string, string | Buffer> = {}, link?: [string, string]) => {
     const agentDir = await writeAgentDir({});
     const file = path.join(agentDir, "package.json");
     await fs.writeFile(file, JSON.stringify({ ...JSON.parse(await fs.readFile(file, "utf8")), license }));
@@ -266,10 +266,11 @@ describe("publishAgentPackageFromGitDir: the declared license", () => {
       await fs.mkdir(path.dirname(path.join(agentDir, rel)), { recursive: true });
       await fs.writeFile(path.join(agentDir, rel), content);
     }
+    if (link) await fs.symlink(link[0], path.join(agentDir, link[1]));
     return publishAgentPackageFromGitDir({ agentDir }, CONFIG);
   };
 
-  // red-first-pin: a custom license string was carried before and stays carried
+  // red-first-pin: carries a commercial license as declared
   it("carries a commercial license as declared", async () => {
     await publishWith("Acme Commercial License");
     const { packument, tarball } = await publishedManifests();
@@ -282,8 +283,24 @@ describe("publishAgentPackageFromGitDir: the declared license", () => {
     expect((await publishedManifests()).tarball.license).toBe("BUSL-1.1");
   });
 
-  it("refuses a named license file that does not ship", async () => {
-    await expect(publishWith("SEE LICENSE IN dist/EULA.txt", { "dist/EULA.txt": "Terms." })).rejects.toThrow(/dist\/EULA\.txt does not ship/);
+  it("refuses a license text that does not ship", async () => {
+    const terms = { "dist/terms.txt": "Terms." };
+    for (const [license, link] of [
+      ["UNLICENSED", ["dist/terms.txt", "LICENSE"]],
+      ["SEE LICENSE IN EULA.txt", ["dist/terms.txt", "EULA.txt"]],
+      ["SEE LICENSE IN dist/terms.txt", undefined],
+    ] as Array<[string, [string, string] | undefined]>) {
+      await expect(publishWith(license, terms, link), license).rejects.toThrow(/does not ship in the tarball/);
+      await fs.rm(path.join(tmpRoot), { recursive: true, force: true });
+      await fs.mkdir(tmpRoot, { recursive: true });
+    }
     expect(puts).toHaveLength(0);
+  });
+
+  it("ships a license text that is not UTF-8 byte for byte", async () => {
+    const bytes = Buffer.from("\u00a9 M\u00fcller, alle Rechte", "latin1");
+    await publishWith("UNLICENSED", { LICENSE: bytes });
+    await publishedManifests();
+    expect(await fs.readFile(path.join(tmpRoot, "extracted", "package", "LICENSE"))).toEqual(bytes);
   });
 });
