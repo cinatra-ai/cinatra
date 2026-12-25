@@ -951,6 +951,22 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
       { anchor: "extractVerifiedTarball(tarBuffer, extractDir, { tar, skillFolder })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ["export async function extractVerifiedTarball(tarBuffer, destDir, { tar, skillFolder = null }) {"] },
     ],
   },
+  {
+    file: "src/lib/sign-in-clients.ts",
+    tokens: 0,
+    sites: [
+      {
+        anchor: "socialProviders[id]",
+        tag: "socialProviders[id]",
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "one entry of the sign-in library's table of server-side provider functions, picked by the id of a sign-in method and called with that method's client (no React component in it): it draws nothing",
+        tagIncludes: [],
+        fileIncludes: ['import { socialProviders } from "better-auth/social-providers";', "(socialProviders[id] as SocialProviderFactory)({"],
+      },
+    ],
+  },
   { file: "packages/chat/src/mermaid-block.tsx", tokens: 0, sites: [], loads: { count: 1, modules: "mermaid", reading: LIBRARY_LOADS } },
   { file: "packages/chat/src/syntax-highlight.ts", tokens: 0, sites: [], loads: { count: 1, modules: "shiki", reading: LIBRARY_LOADS } },
   {
