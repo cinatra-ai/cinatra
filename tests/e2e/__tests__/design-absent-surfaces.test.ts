@@ -5,14 +5,27 @@
 
 import { describe, expect, it } from "vitest";
 
-import {
-  createSurfaceMemory,
-  surfaceKey,
-  surfaceSkipReason,
-  type SurfaceLooks,
-} from "../config/design-absent-surfaces";
+import type { SurfaceLooks } from "../config/design-absent-surfaces";
 
-const KEY = surfaceKey("neutral", "/harness", "chat-thread");
+type Rule = typeof import("../config/design-absent-surfaces");
+
+/** The rule, loaded inside a test: where the module does not exist yet, the
+ *  file still loads and each test fails by an assertion that names it. */
+async function rule(): Promise<Rule> {
+  const loaded: Rule | null = await import("../config/design-absent-surfaces").catch(() => null);
+  expect(loaded, "tests/e2e/config/design-absent-surfaces.ts exists").not.toBeNull();
+  return loaded!;
+}
+
+/** A memory with nothing in it, and the key of one awaited surface. */
+async function fresh() {
+  const { createSurfaceMemory, surfaceKey } = await rule();
+  return {
+    memory: createSurfaceMemory(),
+    surfaceKey,
+    KEY: surfaceKey("neutral", "/harness", "chat-thread"),
+  };
+}
 
 /**
  * Looks over a fake harness. `drawn` says whether the surface is on the n-th
@@ -43,7 +56,7 @@ const TWO_LOOKS = ["anchor", "surface", "reload", "anchor", "surface"];
 
 describe("the design suite's absent-surface memory", () => {
   it("looks twice, on two fresh loads, then skips without a look or a load", async () => {
-    const memory = createSurfaceMemory();
+    const { memory, KEY } = await fresh();
     const first = harness(() => false);
     expect(memory.isAbsent(KEY)).toBe(false);
     await expect(memory.lookFor(KEY, first.looks)).resolves.toBe(false);
@@ -56,7 +69,7 @@ describe("the design suite's absent-surface memory", () => {
   });
 
   it("runs every test of a surface that appears only on the second look, and never caches it", async () => {
-    const memory = createSurfaceMemory();
+    const { memory, KEY } = await fresh();
     for (let nth = 0; nth < 4; nth += 1) {
       const late = harness((load) => load >= 2);
       await expect(memory.lookFor(KEY, late.looks)).resolves.toBe(true);
@@ -66,14 +79,14 @@ describe("the design suite's absent-surface memory", () => {
   });
 
   it("never caches as absent a surface that was once found present", async () => {
-    const memory = createSurfaceMemory();
+    const { memory, KEY } = await fresh();
     await expect(memory.lookFor(KEY, harness(() => true).looks)).resolves.toBe(true);
     await expect(memory.lookFor(KEY, harness(() => false).looks)).resolves.toBe(false);
     expect(memory.isAbsent(KEY)).toBe(false);
   });
 
   it.each([1, 2])("fails when the harness did not render on look %i, and remembers nothing", async (broken) => {
-    const memory = createSurfaceMemory();
+    const { memory, KEY } = await fresh();
     const blank = harness(
       () => false,
       (load) => load !== broken,
@@ -83,7 +96,7 @@ describe("the design suite's absent-surface memory", () => {
   });
 
   it("keeps two surfaces, two packs and two routes apart", async () => {
-    const memory = createSurfaceMemory();
+    const { memory, surfaceKey, KEY } = await fresh();
     await memory.lookFor(KEY, harness(() => false).looks);
     for (const other of [
       surfaceKey("neutral", "/harness", "chat-composer"),
@@ -96,7 +109,8 @@ describe("the design suite's absent-surface memory", () => {
     expect(memory.isAbsent(KEY)).toBe(true);
   });
 
-  it("prints the surface and its reason on a skipped test, as before", () => {
+  it("prints the surface and its reason on a skipped test, as before", async () => {
+    const { surfaceSkipReason } = await rule();
     expect(surfaceSkipReason("chat-thread", "not on the default branch yet")).toBe(
       "chat-thread: not on the default branch yet",
     );
