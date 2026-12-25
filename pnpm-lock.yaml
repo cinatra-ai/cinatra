@@ -99,9 +99,6 @@ importers:
       '@modelcontextprotocol/client':
         specifier: 2.0.0
         version: 2.0.0
-      '@nangohq/node':
-        specifier: ^0.70.7
-        version: 0.70.7
       '@opentelemetry/api':
         specifier: ^1.9.1
         version: 1.9.1
@@ -4316,10 +4313,6 @@ packages:
 
   '@nangohq/frontend@0.71.2':
     resolution: {integrity: sha512-Bw83T4OI+qIdliibXiIYj/65SvVkFlNls+7c5dslMkdAqyJ8ybXW2PECf/6NB7WUKFdeHxe+wRn20lfqlP2Gpw==}
-
-  '@nangohq/node@0.70.7':
-    resolution: {integrity: sha512-CyYsx43D9xCoqGQkz52lhyoDeFemD+TObk5A3I/Qh5A5PRDK9HA5wR9cP5qkvx6jQVryhYP2eW0+ZqNP2IehVA==}
-    engines: {node: '>=20.0'}
 
   '@nangohq/node@0.71.4':
     resolution: {integrity: sha512-axqYoIrsRULiYD5Rr/bnTavWOZtznmgfw8f8Pg+4WWvSFQPzCuVmHtOsIYDfDipFvb33oL8nTfHhjxCWO1jiXQ==}
@@ -13341,14 +13334,6 @@ snapshots:
   '@nangohq/frontend@0.71.2':
     dependencies:
       '@nangohq/types': 0.71.2
-    transitivePeerDependencies:
-      - debug
-      - supports-color
-
-  '@nangohq/node@0.70.7':
-    dependencies:
-      '@nangohq/types': 0.70.7
-      axios: 1.16.1
     transitivePeerDependencies:
       - debug
       - supports-color
