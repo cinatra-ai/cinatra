@@ -1495,8 +1495,8 @@ uses, 3 `undeclaredToolOwnerDeps` (`list-curator-agent` declares
 `crm_account_get`, `crm_list_create` and `crm_list_member_add` as required in
 its `cinatra.consumes`; the inventory records them for the CRM connector,
 which the agent does not declare). 4 declared uses are printed as "owner not
-recorded" (`artifact_content_read`, `email_outreach_send_initial_start`,
-`email_outreach_send_initial_status`).
+recorded" (`artifact_content_read` and the start and status tools of the campaign send,
+which core deleted since, cinatra#4860).
 
 The owner is where the tool is registered, not which pack it needs at run
 time. Some tools are registered by core but work only when a pack is

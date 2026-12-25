@@ -1,5 +1,4 @@
-// cinatra#5118: the email-system facade, the CRM list reader and the CRM
-// pointer writer choose by assignment, else the only eligible provider, else
+// cinatra#5118: the CRM list reader and the CRM pointer writer choose by assignment, else the only eligible provider, else
 // none (the chooser of cinatra#5125). Made-up provider names: the choice must
 // work for a provider of ANY name.
 
@@ -27,10 +26,6 @@ import {
 } from "@/lib/extension-capabilities-registry";
 import { setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
 import {
-  resolveEmailSystemFacade,
-  requireEmailSystemFacade,
-} from "@/lib/email-transport-provider";
-import {
   resolveCrmListReader,
   resolveCrmPointerWriter,
 } from "@/lib/crm-integration-providers";
@@ -41,12 +36,6 @@ beforeEach(() => {
 });
 
 const FAMILIES = [
-  {
-    name: "email-system facade",
-    capability: "email-system",
-    make: () => ({ sendEmail: vi.fn() }),
-    resolve: () => resolveEmailSystemFacade(),
-  },
   {
     name: "CRM list reader",
     capability: "crm-list-reader",
@@ -103,13 +92,5 @@ describe.each(FAMILIES)("$name", ({ capability, make, resolve }) => {
     const good = make();
     registerCapabilityProvider(capability, { packageName: "@zeta/courier", impl: good });
     expect(resolve()).toBe(good);
-  });
-});
-
-describe("email-system facade, require*", () => {
-  it("throws the unavailable error with several providers and no choice", () => {
-    registerCapabilityProvider("email-system", { packageName: "@acme/postbox", impl: { sendEmail: vi.fn() } });
-    registerCapabilityProvider("email-system", { packageName: "@zeta/courier", impl: { sendEmail: vi.fn() } });
-    expect(() => requireEmailSystemFacade()).toThrow(/Email system unavailable/);
   });
 });

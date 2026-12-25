@@ -32,10 +32,10 @@
  * files the agent's association on each new body, as it does in production;
  * nothing degrades to "no producer assertion".
  *
- * THE DRIVE is the production fan-out: `materializeEmailFanout` with its body
- * writer wired to the real `materializeFanoutMessageRevision`, exactly as the
- * send boundary's default projection wires it, over the send's drafts AND its
- * confirmed recipients (the boundary passes both), run TWICE over the same send.
+ * THE DRIVE is the real ledgered message writer, `materializeFanoutMessageRevision`,
+ * once per draft of the send, run TWICE over the same send. The send code that
+ * called it is deleted (cinatra#4860): nothing in the product calls the writer
+ * now, and it leaves together with this tier and the tier's CI step.
  *
  * THE CLAIM is read as bytes: before the first drive, every relation of the
  * schema is listed with its kind, and every row of every ordinary table is read
@@ -286,7 +286,6 @@ let BLOB_ROOT = "";
 let runPostgresQueriesAsync: typeof import("@/lib/postgres-async").runPostgresQueriesAsync;
 let getPostgresConnectionString: typeof import("@/lib/postgres-config").getPostgresConnectionString;
 let materializer: typeof import("@/lib/artifacts/run-artifact-materializer");
-let fanout: typeof import("@/lib/trigger-email-send-use-cases");
 
 const S = () => TEST_SCHEMA;
 const q = (ident: string) => `"${ident.replaceAll('"', '""')}"`;
@@ -975,9 +974,14 @@ async function seedRawObject(row: {
   );
 }
 
+/** The message identity of one draft of a run, as the historical rows carry it. */
+function messageBodyExternalId(runId: string, draftItemId: string): string {
+  return `email-body:${runId}:${draftItemId}`;
+}
+
 /** The raw body payload the boundary wrote before the cutover (no `bodyMarkdown`). */
 function rawBodyData(runId: string, draft: { id: string; contactId: string; subject: string; body: string; step: number }) {
-  const externalId = fanout.emailBodyExternalId(runId, draft.id);
+  const externalId = messageBodyExternalId(runId, draft.id);
   return {
     externalId,
     data: {
@@ -1096,34 +1100,35 @@ async function seedHistory() {
   return bound.artifactId;
 }
 
-/** The production fan-out over the send, its body writer wired as the send
- *  boundary's default projection wires it, its recipients the send's own. */
-async function driveFanout() {
-  return fanout.materializeEmailFanout(
-    {
-      runScopeId: RUN_SEND,
-      campaignId: CAMPAIGN,
-      drafts: DRAFTS,
-      // The send's confirmed recipients, as the boundary passes them
-      // (trigger-email-send-use-cases.ts, runInitialSend): a recipient-keyed
-      // rewrite or backfill would run here.
-      recipients: SEND_RECIPIENTS.map(({ contactId, email, name }) => ({ contactId, email, name })),
-    },
-    {
-      registeredTypes: new Set([fanout.EMAIL_BODY_TYPE_ID]),
-      writeBody: (w) =>
-        materializer.materializeFanoutMessageRevision({
-          runId: w.runId,
-          orgId: ORG,
-          createdBy: USER,
-          objectTypeId: fanout.EMAIL_BODY_TYPE_ID,
-          outputId: w.outputId,
-          title: w.title,
-          markdown: w.markdown,
-          typedData: w.typedData,
-        }),
-    },
-  );
+/** One message of the send, as the ledgered writer filed it. */
+type FiledBody = { externalId: string; objectId: string; isNew: boolean };
+
+/** The ledgered message writer over every draft of the send, in order. A
+ *  refused body fails the drive. */
+async function driveFanout(): Promise<{ bodies: FiledBody[] }> {
+  const bodies: FiledBody[] = [];
+  for (const draft of DRAFTS) {
+    const externalId = messageBodyExternalId(RUN_SEND, draft.id);
+    const filed = await materializer.materializeFanoutMessageRevision({
+      runId: RUN_SEND,
+      orgId: ORG,
+      createdBy: USER,
+      objectTypeId: BODY_TYPE,
+      outputId: externalId,
+      title: draft.subject,
+      markdown: draft.body,
+      typedData: {
+        runId: RUN_SEND,
+        campaignId: CAMPAIGN,
+        subject: draft.subject,
+        bodyMarkdown: draft.body,
+        contactId: draft.contactId,
+      },
+    });
+    if (!filed.ok) throw new Error(`the message body ${externalId} was refused: ${filed.error}`);
+    bodies.push({ externalId, objectId: filed.artifactId, isNew: !filed.deduped });
+  }
+  return { bodies };
 }
 
 beforeAll(async () => {
@@ -1159,7 +1164,6 @@ beforeAll(async () => {
   ({ runPostgresQueriesAsync } = await import("@/lib/postgres-async"));
   ({ getPostgresConnectionString } = await import("@/lib/postgres-config"));
   materializer = await import("@/lib/artifacts/run-artifact-materializer");
-  fanout = await import("@/lib/trigger-email-send-use-cases");
 
   objectTypeRegistry._clearForTests();
   // The body type as the email pack declares it: a markdown body under the
@@ -1311,9 +1315,8 @@ describe.skipIf(!HAS_REAL_DB)(
       expect(Object.keys(objectsBefore).sort()).toEqual([...HISTORICAL_OBJECT_IDS, boundArtifactId].sort());
       expect(Object.keys(assertionsBefore).sort()).toEqual([...HISTORICAL_ASSERTION_IDS].sort());
 
-      expect(first.skipped.bodies).toBe(false);
       expect(first.bodies.map((b) => b.externalId)).toEqual(
-        DRAFTS.map((d) => fanout.emailBodyExternalId(RUN_SEND, d.id)),
+        DRAFTS.map((d) => messageBodyExternalId(RUN_SEND, d.id)),
       );
       expect(first.bodies.every((b) => b.isNew)).toBe(true);
       const ids = first.bodies.map((b) => b.objectId);

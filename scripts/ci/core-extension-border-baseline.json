@@ -622,31 +622,6 @@
       "reason": "The same standing recipient-set primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
     },
     {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_send_initial_cancel",
-      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
-    },
-    {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_send_initial_start",
-      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name; the email delivery agent's manifest still names it as consumed. cinatra#4515 removes it."
-    },
-    {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_send_test_start",
-      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
-    },
-    {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_system_jobs_initial_send_run",
-      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
-    },
-    {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_system_process_due_follow_ups",
-      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
-    },
-    {
       "rule": "pack-shaped-core-domain",
       "key": "packages/agents/src/campaign-recipients-review-renderer.tsx",
       "reason": "A host-authored renderer for a pack's review screen. It predates the self-owned-renderer road and is recorded at its current size so the host copy can only shrink as the pack takes its pixels back. cinatra#4852 removes it.",
@@ -1953,11 +1928,6 @@
       "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:sent-email",
       "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/trigger-email-send-use-cases.ts::@cinatra-ai/email:body",
-      "reason": "standing debt: the send use cases name pack-declared type ids to read the objects they assemble. cinatra#4523 removes it."
     },
     {
       "rule": "single-family-step-kind-in-core",
