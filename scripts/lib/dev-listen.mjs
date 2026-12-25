@@ -29,7 +29,9 @@
 //     127.0.0.1. When another program holds port 3000, `next dev` moves to the
 //     next free port by itself, and it restarts its server process on its own;
 //     without this check containers would reach the other program. The kernel's
-//     socket table says who listens, at every change and at every connection.
+//     socket table says who listens. It is read every second to open and close
+//     the road, and again for every connection once it stands: the first byte
+//     passes only when the listener is still the launcher's own server.
 //   - accepts a connection only from the subnet of a Docker bridge of this
 //     computer. The bridge address is one of the computer's own addresses, so
 //     another computer could route to it; such a caller is disconnected.
@@ -237,7 +239,9 @@ export function keepContainerRoad({ address, port, serverPid, report = () => {},
   const look = () => {
     try {
       const inode = loopbackListener(port, readFileSync("/proc/net/tcp", "utf8"));
-      if (inode !== judged.inode) {
+      // A yes holds for the life of the socket; a no is asked again, because a
+      // process list read at a bad moment can miss the server.
+      if (!judged.own || inode !== judged.inode) {
         judged = { inode, own: inode !== undefined && processTreeHoldsSocket(serverPid, inode) };
       }
     } catch {
@@ -257,7 +261,7 @@ export function keepContainerRoad({ address, port, serverPid, report = () => {},
     if (road || opening) return;
     opening = true;
     try {
-      const opened = await openContainerRoad({ address, port, isContainer, serverListens: () => look().own === true });
+      const opened = await openContainerRoad({ address, port, isContainer, serverListens: () => look().own });
       if (closed) opened.close();
       else {
         road = opened;
@@ -283,10 +287,23 @@ export function keepContainerRoad({ address, port, serverPid, report = () => {},
   };
 }
 
+/** The answer to a question about a connection; an error is a no. */
+const isYes = (question) => {
+  try {
+    return question() === true;
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Open the container road: `address:port` on the Docker bridge, carried to the
  * development server on 127.0.0.1. Resolves to the listening server.
- * `serverListens` is asked at every connection.
+ *
+ * `serverListens` is asked when the connection to the port stands and before
+ * anything passes, so a program that took the port a moment earlier gets no
+ * byte. A question that cannot be answered (a routing or socket table that
+ * cannot be read) closes that one connection.
  *
  * @param {{ address: string, port: number, targetPort?: number, isContainer?: (peer: string | undefined) => boolean, serverListens?: () => boolean }} input
  * @returns {Promise<net.Server>}
@@ -300,7 +317,7 @@ export function openContainerRoad({
 }) {
   const server = net.createServer({ allowHalfOpen: true }, (inbound) => {
     inbound.on("error", () => inbound.destroy());
-    if (!isContainer(inbound.remoteAddress) || !serverListens()) {
+    if (!isYes(() => isContainer(inbound.remoteAddress))) {
       inbound.destroy();
       return;
     }
@@ -311,16 +328,17 @@ export function openContainerRoad({
       localAddress: address,
       allowHalfOpen: true,
     });
-    outbound.on("error", () => inbound.destroy());
+    outbound.on("error", () => outbound.destroy());
     inbound.on("close", () => outbound.destroy());
     outbound.on("close", () => inbound.destroy());
-    inbound.pipe(outbound).pipe(inbound);
+    outbound.on("connect", () => {
+      if (isYes(serverListens)) inbound.pipe(outbound).pipe(inbound);
+      else outbound.destroy();
+    });
   });
   return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, address, () => {
-      server.off("error", reject);
-      resolve(server);
-    });
+    // The handler stays: a later error of the listener must not end the launcher.
+    server.on("error", reject);
+    server.listen(port, address, () => resolve(server));
   });
 }

@@ -30,6 +30,13 @@ const COMPOSE_FILES = [
  */
 const OPEN_ON_PURPOSE = {};
 
+/**
+ * The loopback addresses: all of 127.0.0.0/8, and ::1. In the short form of a
+ * port the address stands first, and ::1 there with or without brackets.
+ */
+const LOOPBACK = /^(127(\.\d{1,3}){3}|::1)$/;
+const LOOPBACK_FIRST = /^(127(\.\d{1,3}){3}|\[::1\]|::1):/;
+
 /** The entries of a compose document that are published beyond the loopback address. */
 function openPorts(text, file) {
   // `!reset` and `!override` are Compose tags the parser does not know.
@@ -38,8 +45,8 @@ function openPorts(text, file) {
     (definition?.ports ?? [])
       .filter((entry) =>
         typeof entry === "object" && entry !== null
-          ? !["127.0.0.1", "::1"].includes(entry.host_ip)
-          : !/^(127\.0\.0\.1|\[::1\]):/.test(String(entry)),
+          ? !LOOPBACK.test(entry.host_ip ?? "")
+          : !LOOPBACK_FIRST.test(String(entry)),
       )
       .map((entry) => `${file} ${service} ${typeof entry === "object" ? JSON.stringify(entry) : entry}`),
   );
@@ -73,16 +80,32 @@ describe("published ports of the compose files", () => {
       80,
       "0.0.0.0:8080:80",
       "[::]:8080:80",
+      "127:80",
+      "1270:80",
+      "192.0.2.127:8080:80",
+      "[::11]:8080:80",
       "${BIND:-127.0.0.1}:8080:80",
       { target: 80, published: 8080 },
       { target: 80, published: 8080, host_ip: "0.0.0.0" },
+      { target: 80, published: 8080, host_ip: "::" },
+      { target: 80, published: 8080, host_ip: "192.0.2.127" },
     ];
     expect(openPorts(JSON.stringify({ services: { s: { ports } } }), "f")).toHaveLength(ports.length);
   });
 
-  // red-first-pin: accepts a loopback port, also with a variable host port
-  it("accepts a loopback port, also with a variable host port", () => {
-    const ports = ["127.0.0.1:8080:80", "127.0.0.1:${P:-8080}:80", { target: 80, host_ip: "127.0.0.1" }];
+  // red-first-pin: accepts every loopback address in both notations, also with a variable host port
+  it("accepts every loopback address in both notations, also with a variable host port", () => {
+    const ports = [
+      "127.0.0.1:8080:80",
+      "127.0.0.1:${P:-8080}:80",
+      "127.0.0.2:8080:80",
+      "127.255.0.9::80",
+      "[::1]:8080:80",
+      "::1:8080:80",
+      { target: 80, host_ip: "127.0.0.1" },
+      { target: 80, host_ip: "127.0.0.2" },
+      { target: 80, host_ip: "::1" },
+    ];
     expect(openPorts(JSON.stringify({ services: { s: { ports } } }), "f")).toEqual([]);
   });
 });

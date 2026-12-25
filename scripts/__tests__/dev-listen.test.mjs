@@ -6,8 +6,10 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
@@ -76,39 +78,53 @@ describe("where the development server listens", () => {
   });
 });
 
+/**
+ * A copy of the launcher in a directory of its own, with `nextSource` as its
+ * `next`. The launcher also reads `.env.local` beside its own scripts, so the
+ * one of the checkout would otherwise decide the case.
+ */
+const makeLauncherCopy = (nextSource) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "cinatra-6989-dev-"));
+  mkdirSync(path.join(dir, "scripts", "lib"), { recursive: true });
+  copyFileSync(path.join(REPO_ROOT, "scripts", "dev-server.mjs"), path.join(dir, "scripts", "dev-server.mjs"));
+  for (const file of readdirSync(path.join(REPO_ROOT, "scripts", "lib"))) {
+    if (file.endsWith(".mjs")) {
+      copyFileSync(path.join(REPO_ROOT, "scripts", "lib", file), path.join(dir, "scripts", "lib", file));
+    }
+  }
+  mkdirSync(path.join(dir, "node_modules", ".bin"), { recursive: true });
+  const stub = path.join(dir, "node_modules", ".bin", "next");
+  writeFileSync(stub, `#!/usr/bin/env node\n${nextSource}\n`);
+  chmodSync(stub, 0o755);
+  return dir;
+};
+
+/** The environment of a launcher copy: whatever the ambient shell says, the case decides. */
+const launcherEnv = (port) => {
+  const env = { ...process.env, CINATRA_SKIP_DEV_PREFLIGHT: "1", NODE_OPTIONS: "", PORT: String(port) };
+  delete env[DEV_LISTEN_ENV_VAR];
+  delete env.CINATRA_DEV_SOURCE_MAPS;
+  return env;
+};
+
 describe("dev-server.mjs, run for real with a stub next", () => {
   let dir;
 
   beforeAll(() => {
-    dir = mkdtempSync(path.join(tmpdir(), "cinatra-6989-dev-"));
-    mkdirSync(path.join(dir, "scripts", "lib"), { recursive: true });
-    copyFileSync(path.join(REPO_ROOT, "scripts", "dev-server.mjs"), path.join(dir, "scripts", "dev-server.mjs"));
-    for (const file of readdirSync(path.join(REPO_ROOT, "scripts", "lib"))) {
-      if (file.endsWith(".mjs")) {
-        copyFileSync(path.join(REPO_ROOT, "scripts", "lib", file), path.join(dir, "scripts", "lib", file));
-      }
-    }
-    mkdirSync(path.join(dir, "node_modules", ".bin"), { recursive: true });
-    const stub = path.join(dir, "node_modules", ".bin", "next");
-    writeFileSync(
-      stub,
-      "#!/usr/bin/env node\nconsole.log('STUB=' + JSON.stringify({ argv: process.argv.slice(2), nodeOptions: process.env.NODE_OPTIONS ?? '' }));\n",
+    dir = makeLauncherCopy(
+      "console.log('STUB=' + JSON.stringify({ argv: process.argv.slice(2), nodeOptions: process.env.NODE_OPTIONS ?? '' }));",
     );
-    chmodSync(stub, 0o755);
   });
 
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   const run = ({ envLocal = "", args = [] } = {}) => {
     writeFileSync(path.join(dir, ".env.local"), envLocal);
-    const env = { ...process.env, CINATRA_SKIP_DEV_PREFLIGHT: "1", NODE_OPTIONS: "", PORT: "39871" };
-    delete env[DEV_LISTEN_ENV_VAR];
-    delete env.CINATRA_DEV_SOURCE_MAPS;
     const result = spawnSync(process.execPath, [path.join(dir, "scripts", "dev-server.mjs"), ...args], {
       cwd: dir,
       encoding: "utf8",
       timeout: 60_000,
-      env,
+      env: launcherEnv(39871),
     });
     const line = /^STUB=(.*)$/m.exec(result.stdout);
     return { ...result, next: line ? JSON.parse(line[1]) : null };
@@ -225,6 +241,51 @@ describe("the road for containers", () => {
     const targetPort = await target();
     const road = await openContainerRoad({ address: "127.0.0.1", port: 0, targetPort, isContainer: () => true });
     servers.push(road);
+    expect(await ask("127.0.0.1", road.address().port)).toContain("hello");
+  });
+
+  it("passes no byte before it knows who listens, and none to another program", async () => {
+    // The target speaks first, and notes what it gets.
+    let connections = 0;
+    let received = "";
+    const other = net.createServer((socket) => {
+      connections += 1;
+      socket.on("error", () => {});
+      socket.on("data", (data) => (received += data));
+      socket.write("foreign");
+    });
+    servers.push(other);
+    await new Promise((resolve) => other.listen(0, "127.0.0.1", resolve));
+    const road = await openContainerRoad({
+      address: "127.0.0.1",
+      port: 0,
+      targetPort: other.address().port,
+      isContainer: () => true,
+      serverListens: () => false,
+    });
+    servers.push(road);
+    expect(await ask("127.0.0.1", road.address().port)).toBe("");
+    // Asked with the connection standing, not before it.
+    await expect.poll(() => connections).toBe(1);
+    expect(received).toBe("");
+  });
+
+  it.each(["isContainer", "serverListens"])("closes the one connection when %s cannot be answered", async (question) => {
+    const targetPort = await target();
+    let readable = false;
+    const road = await openContainerRoad({
+      address: "127.0.0.1",
+      port: 0,
+      targetPort,
+      isContainer: () => true,
+      [question]: () => {
+        if (!readable) throw new Error("EMFILE");
+        return true;
+      },
+    });
+    servers.push(road);
+    expect(await ask("127.0.0.1", road.address().port)).toBe("");
+    readable = true;
     expect(await ask("127.0.0.1", road.address().port)).toContain("hello");
   });
 
@@ -381,6 +442,64 @@ describe.runIf(process.platform === "linux")("the road follows the launcher's ow
     expect(["", "ECONNRESET"]).toContain(await ask(ROAD, port));
   });
 
+  it("hands no byte to a program that takes the port between the look and the connection", async () => {
+    const port = await freePort();
+    const own = spawn(process.execPath, [
+      "-e",
+      `require("node:net").createServer((s) => { s.on("error", () => {}); s.end("own"); }).listen(${port}, "127.0.0.1")`,
+    ], { stdio: "ignore" });
+    cleanups.push(() => own.kill("SIGKILL"));
+    await until("127.0.0.1", port, "own");
+
+    const dir = mkdtempSync(path.join(tmpdir(), "cinatra-6989-takeover-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const log = path.join(dir, "log");
+    // Notes each connection and each byte, and listens as soon as the port is free.
+    const other = `const fs = require("node:fs"); const log = ${JSON.stringify(log)};
+      const server = require("node:net").createServer((s) => {
+        fs.appendFileSync(log, "connection\\n");
+        s.on("error", () => {}).on("data", (data) => fs.appendFileSync(log, "bytes " + data));
+        s.write("foreign");
+      });
+      server.on("error", () => setTimeout(listen, 10)).on("listening", () => fs.writeFileSync(log, ""));
+      const listen = () => server.listen(${port}, "127.0.0.1");
+      listen();`;
+    let taken = false;
+    const road = keepContainerRoad({
+      address: ROAD,
+      port,
+      serverPid: own.pid,
+      intervalMs: 3_600_000,
+      // Runs after the last look and before the connection: here the port changes hands.
+      isContainer: () => {
+        if (taken) return true;
+        taken = true;
+        own.kill("SIGKILL");
+        const program = spawn(process.execPath, ["-e", other], { stdio: "ignore" });
+        cleanups.push(() => program.kill("SIGKILL"));
+        for (let turn = 0; turn < 500 && !existsSync(log); turn += 1) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        }
+        return true;
+      },
+    });
+    cleanups.push(() => road.close());
+
+    const caller = async () => {
+      let answer = "";
+      const socket = net.connect({ host: ROAD, port }, () => socket.write("secret"));
+      socket.on("data", (data) => (answer += data)).on("error", () => {});
+      await new Promise((resolve) => socket.on("close", resolve));
+      return answer;
+    };
+    await expect.poll(async () => {
+      expect(await caller()).toBe("");
+      return taken;
+    }, { timeout: 15_000 }).toBe(true);
+    await expect.poll(() => readFileSync(log, "utf8"), { timeout: 5_000 }).toContain("connection");
+    expect(readFileSync(log, "utf8")).not.toContain("bytes");
+  }, 30_000);
+
   it("closes when the launcher closes it, with the server still there", async () => {
     const port = await freePort();
     const next = launch();
@@ -395,15 +514,12 @@ describe.runIf(process.platform === "linux")("the road follows the launcher's ow
   it.runIf(containerRoadAddress())("is what the launcher does when the port is occupied", async () => {
     const port = await freePort();
     await foreign(port);
-    const dir = mkdtempSync(path.join(tmpdir(), "cinatra-6989-road-"));
+    const dir = makeLauncherCopy(`require("node:net").createServer().listen(${port + 1}, "127.0.0.1");`);
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-    mkdirSync(path.join(dir, "node_modules", ".bin"), { recursive: true });
-    const stub = path.join(dir, "node_modules", ".bin", "next");
-    writeFileSync(stub, `#!/usr/bin/env node\nrequire("node:net").createServer().listen(${port + 1}, "127.0.0.1");\n`);
-    chmodSync(stub, 0o755);
-    const env = { ...process.env, CINATRA_SKIP_DEV_PREFLIGHT: "1", NODE_OPTIONS: "", PORT: String(port) };
-    delete env[DEV_LISTEN_ENV_VAR];
-    const launcher = spawn(process.execPath, [path.join(REPO_ROOT, "scripts", "dev-server.mjs")], { cwd: dir, env });
+    const launcher = spawn(process.execPath, [path.join(dir, "scripts", "dev-server.mjs")], {
+      cwd: dir,
+      env: launcherEnv(port),
+    });
     let output = "";
     launcher.stdout.on("data", (chunk) => (output += chunk));
     launcher.stderr.on("data", (chunk) => (output += chunk));
