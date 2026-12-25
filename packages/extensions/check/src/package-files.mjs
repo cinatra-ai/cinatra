@@ -23,6 +23,7 @@ export function packageTree(files, { publishedPaths } = {}) {
     for (let at = path.indexOf("/"); at !== -1; at = path.indexOf("/", at + 1)) folders.add(path.slice(0, at));
   }
   const published = publishedPaths === undefined ? [...content.keys()].sort() : [...publishedPaths];
+  const shipped = new Set(published);
 
   const isFile = (rel) => {
     const at = inPackage(rel);
@@ -50,5 +51,12 @@ export function packageTree(files, { publishedPaths } = {}) {
     },
     leavesThroughLink: () => false,
     packedFiles: () => ({ files: published }),
+    // Whether the publication list holds the file `rel`, or for `rel/` a file under
+    // that folder. A tree that has this method is judged by that list alone.
+    publishes(rel) {
+      const at = inPackage(rel);
+      if (at === null) return false;
+      return String(rel).endsWith("/") ? published.some((path) => path.startsWith(at)) : shipped.has(at);
+    },
   };
 }

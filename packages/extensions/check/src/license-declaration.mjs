@@ -65,13 +65,13 @@ function licenseName(entry) {
   return typeof name === "string" && VISIBLE.test(name) ? trim(name) : "";
 }
 
-/** Whether the bytes hold anything that is not blank, after a byte order mark. */
+/** Whether the bytes are UTF-8 text that holds a character a person can see. */
 function hasText(bytes) {
-  let at = 0;
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) at = 3;
-  else if ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff)) at = 2;
-  for (; at < bytes.length; at += 1) if (bytes[at] > 0x20) return true;
-  return false;
+  try {
+    return VISIBLE.test(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return false;
+  }
 }
 
 const UNCLEAR = {
@@ -117,7 +117,7 @@ export function licenseDeclarationFindings(pkg, published, readBytes) {
   return finding(
     "manifest.license-file-missing",
     file === null
-      ? `"license" says "${name}", but the package holds no license text. Add a LICENSE, LICENSE.md, LICENSE.txt or COPYING file at its top level.`
-      : `"license" says "${name}", but the package holds no file of that name with text in it at its top level.`,
+      ? `"license" says "${name}", but the package holds no license text. Add a LICENSE, LICENSE.md, LICENSE.txt or COPYING file with UTF-8 text at its top level.`
+      : `"license" says "${name}", but the package holds no file of that name with UTF-8 text in it at its top level.`,
   );
 }

@@ -248,6 +248,60 @@ describe("the entry checks a package that has no folder", () => {
   });
 });
 
+describe("a display module ships when the publication list holds it", () => {
+  const OUT = ["manifest.artifact-ui-entry-out-of-scope", "manifest.artifact-ui-registry-item-entry-out-of-scope", "manifest.chat-views-entry-out-of-scope"];
+  const artifact = (entry, fields = {}) =>
+    JSON.stringify({
+      name: "@example-org/made-up-artifact",
+      ...fields,
+      cinatra: {
+        kind: "artifact",
+        artifact: { ui: { abiVersion: 1, renderers: { detail: { entry, propsApiVersion: 1 } }, registryItems: [{ name: "item", entry, type: "registry:ui" }] } },
+        views: { abiVersion: 1, entries: [{ viewType: "chart", entry, propsApiVersion: 1 }] },
+      },
+    });
+  const out = (entry, fields, files, publishedPaths) =>
+    rulesOf(checkExtensionFiles(fileList({ "package.json": artifact(entry, fields), ...files }), { publishedPaths })).filter((rule) => OUT.includes(rule));
+  const display = "export default 1;\n";
+
+  it.each([
+    ["a module that \"files\" names", "./src/detail.tsx", { files: ["src"] }, "src/detail.tsx"],
+    ["a module named without its extension", "./src/detail", { files: ["src"] }, "src/detail.tsx"],
+    ["a folder with an index file", "./src/detail", { files: ["src"] }, "src/detail/index.tsx"],
+    ["a folder without an index file", "./src/detail", { files: ["src"] }, "src/detail/view.tsx"],
+  ])("finds %s that is left out of the published list", (_, entry, fields, path) => {
+    expect(out(entry, fields, { [path]: display }, ["package.json"])).toEqual(OUT);
+  });
+
+  it.each([
+    ["a module outside src/ with no \"files\" field", "./ui/detail.tsx", "ui/detail.tsx"],
+    ["a module named with the built extension", "./ui/detail.js", "ui/detail.tsx"],
+    ["a folder with an index file", "./ui/detail", "ui/detail/index.tsx"],
+    ["a folder without an index file", "./ui/detail", "ui/detail/view.tsx"],
+  ])("passes %s that the published list holds, and without a list", (_, entry, path) => {
+    expect(out(entry, {}, { [path]: display }, ["package.json", path])).toEqual([]);
+    expect(out(entry, {}, { [path]: display }, undefined)).toEqual([]);
+  });
+
+  it("finds a connector access declaration and a server entry that the published list leaves out", () => {
+    const fields = JSON.parse(connector["package.json"]);
+    const files = { ...connector, "package.json": JSON.stringify({ ...fields, cinatra: { ...fields.cinatra, serverEntry: "./src/index.ts" } }) };
+    const found = (left) =>
+      rulesOf(checkExtensionFiles(fileList(files), { publishedPaths: Object.keys(files).filter((rel) => rel !== left) })).filter((rule) =>
+        ["manifest.connector-missing-access-config", "manifest.server-entry-unresolved"].includes(rule),
+      );
+    expect(found(undefined)).toEqual([]);
+    expect(found("cinatra/config.json")).toEqual(["manifest.connector-missing-access-config"]);
+    expect(found("src/index.ts")).toEqual(["manifest.server-entry-unresolved"]);
+  });
+
+  it("keeps the \"files\" answer for a package folder", () => {
+    const files = { "package.json": artifact("./ui/detail.tsx"), "ui/detail.tsx": display };
+    const rules = builtInRules();
+    expect(checkManifest(onDisk(files), JSON.parse(files["package.json"]), rules).map((f) => f.rule)).toEqual(expect.arrayContaining(OUT));
+  });
+});
+
 describe("a file list and a folder give the manifest rules the same answers", () => {
   const variants = {
     complete: connector,
@@ -265,8 +319,9 @@ describe("a file list and a folder give the manifest rules the same answers", ()
   }
 });
 
-// The same cases as the submission rule of the marketplace, so that both give
-// one answer. Its cases about the archive itself (a link, a path twice, a path
+// The cases of the submission rule of the marketplace, so that both give one
+// answer; here a license text must besides be UTF-8 text with a character that
+// a person can see. Its cases about the archive itself (a link, a path twice, a path
 // outside the package folder) belong to the unpacking step, not to a file list.
 const MISSING = "manifest.license-missing";
 const LIST = "manifest.license-list";
@@ -356,15 +411,20 @@ const LICENSE_CASES = [
   ["LICENCE is no known name", U, file("LICENCE"), NO_TEXT],
   ["LICENSE in a folder", U, file("docs/LICENSE"), NO_TEXT],
   ["empty file", U, file("LICENSE", ""), NO_TEXT],
-  ["filler letters only", U, file("LICENSE", "\u{3164}\n\u{2800}"), null],
+  ["filler letters only", U, file("LICENSE", "\u{3164}\n\u{2800}"), NO_TEXT],
+  ["one byte 0xff", U, file("LICENSE", mark(0xff)), NO_TEXT],
+  ["a binary head", U, file("LICENSE", mark(0x89, 0x50, 0x4e, 0x47)), NO_TEXT],
+  ["control characters only", U, file("LICENSE", mark(0x01, 0x02, 0x7f)), NO_TEXT],
+  ["UTF-8 text in another script", U, file("LICENSE", "\u{423}\u{441}\u{43B}\u{43E}\u{432}\u{438}\u{44F}"), null],
+  ["one unreadable file and a good one", U, { LICENSE: mark(0xff), COPYING: "Terms." }, null],
   ["UTF-8 byte order mark only", U, file("LICENSE", mark(0xef, 0xbb, 0xbf)), NO_TEXT],
   ["UTF-16 byte order mark only", U, file("LICENSE", mark(0xff, 0xfe)), NO_TEXT],
   ["the other UTF-16 mark only", U, file("LICENSE", mark(0xfe, 0xff)), NO_TEXT],
   ["byte order mark and blanks", U, file("LICENSE", mark(0xef, 0xbb, 0xbf, 0x20, 0x09, 0x0d, 0x0a)), NO_TEXT],
   ["UTF-16 mark and blanks", U, file("LICENSE", mark(0xff, 0xfe, 0x20, 0x00, 0x0d, 0x00, 0x0a, 0x00)), NO_TEXT],
   ["byte order mark and text", U, file("LICENSE", mark(0xef, 0xbb, 0xbf, 0x54)), null],
-  ["UTF-16 mark and text", U, file("LICENSE", mark(0xff, 0xfe, 0x54, 0x00)), null],
-  ["an old encoding", U, file("LICENSE", mark(0xcb, 0xe8, 0xf6)), null],
+  ["UTF-16 mark and text", U, file("LICENSE", mark(0xff, 0xfe, 0x54, 0x00)), NO_TEXT],
+  ["an old encoding", U, file("LICENSE", mark(0xcb, 0xe8, 0xf6)), NO_TEXT],
   ["named file, mark only", SEE, file("EULA.txt", mark(0xef, 0xbb, 0xbf)), NO_TEXT],
   ["named file, mark and text", SEE, file("EULA.txt", mark(0xef, 0xbb, 0xbf, 0x54)), null],
   ["exactly 1 MiB", U, file("LICENSE", "T".padEnd(MIB)), null],

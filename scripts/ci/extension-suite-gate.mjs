@@ -221,7 +221,7 @@ import {
   redactRemote,
   remoteAddressHoldsUserPart,
 } from "../audit/lib/floor-base-guard.mjs";
-import { moduleSpecifiers, RULE_DAYS } from "../../packages/extensions/check/src/conformance-rules.mjs";
+import { moduleSpecifiers, ruleNamesInCode, RULE_DAYS } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { matchesBranchFilter } from "./merge-readiness.mjs";
 
 // ---------------------------------------------------------------------------
@@ -1333,18 +1333,13 @@ export const SHARED_RULE_FILES = Object.freeze(["scripts/extensions/lib/conforma
 export const PACKAGE_RULES_FILE = "packages/extensions/check/src/conformance-rules.mjs";
 
 /**
- * The names of the rules a text of SHARED_RULE_FILES holds: the string after a `rule:` key, and each
- * string value of a `<NAME>_RULES = Object.freeze({ ... })` map (the two forms these files use).
- * Whole-line comments are not read. The days of RULE_DAYS are another form, so a name that only
- * stands there is not a rule of the text.
+ * The names of the rules a text of SHARED_RULE_FILES holds (`ruleNamesInCode`, from the syntax
+ * tree): the string value of a `rule` property, and each string value of a
+ * `<NAME>_RULES = Object.freeze({ ... })` map. The days of RULE_DAYS are another form, so a name
+ * that only stands there is not a rule of the text.
  */
 export function ruleNamesIn(text) {
-  const code = text.replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "");
-  const names = new Set([...code.matchAll(/\brule:\s*"([^"]+)"/g)].map((m) => m[1]));
-  for (const map of code.matchAll(/_RULES = Object\.freeze\(\{([\s\S]*?)\}\)/g)) {
-    for (const value of map[1].matchAll(/:\s*"([^"]+)"/g)) names.add(value[1]);
-  }
-  return names;
+  return ruleNamesInCode("rules.mjs", text);
 }
 
 /**
@@ -1634,7 +1629,7 @@ export function judgeConformanceCallers({ packages, recorded, headTime, commitTi
       kind: "caller-rule-day",
       slug: "RULE_DAYS",
       message:
-        `${undated.length} shared rule(s) have no readable day in RULE_DAYS of ${SHARED_RULE_FILES[0]}: ${undated.slice(0, MAX_NAMED).join(", ")}${undated.length > MAX_NAMED ? `, and ${undated.length - MAX_NAMED} more` : ""}. ` +
+        `${undated.length} shared rule(s) have no readable day in RULE_DAYS of ${PACKAGE_RULES_FILE}: ${undated.slice(0, MAX_NAMED).join(", ")}${undated.length > MAX_NAMED ? `, and ${undated.length - MAX_NAMED} more` : ""}. ` +
         `The last day a caller may lack such a rule is unknown, so the rule fails. What to add: in RULE_DAYS, list each of these names once, under the UTC day its rule came to core's main ` +
         `(for a rule this change brings: today), as "YYYY-MM-DD": ["${undated[0]}"]. The day is a real day and not after this commit. ` +
         `If this change does not bring the rule, main lacks the line: the same line fixes it there.`,

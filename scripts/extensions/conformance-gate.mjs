@@ -81,6 +81,7 @@ import {
   setupPageExportFindings,
   loadTypeScriptParser,
   moduleSpecifiers,
+  stringLiteralsInCode,
   checkAgentKindRoles,
   extensionKindFindings,
   uiImportFindings,
@@ -983,27 +984,32 @@ function rulesFileAtBase(repoRoot, ref, readFileAtBase) {
 }
 
 /**
- * Writes the module `rel` of the base `ref` into `dir` at its repository path, and with it every
- * module it names by a relative path. Returns the module's path in `dir`, or null when one of them
- * cannot be read.
+ * The module `rel` of the base `ref` and every module it names by a relative path, as a map of the
+ * repository path to the text; null when one of them cannot be read.
  */
-function writeModulesAtBase({ dir, repoRoot, ref, rel, readFileAtBase }) {
+function readModulesAtBase({ repoRoot, ref, rel, readFileAtBase }) {
   const wanted = [rel];
-  const written = new Set();
+  const modules = new Map();
   while (wanted.length > 0) {
     const next = wanted.pop();
-    if (written.has(next)) continue;
+    if (modules.has(next)) continue;
     const read = next.startsWith("../") ? { ok: false } : readFileAtBase(repoRoot, ref, next);
     if (!read.ok) return null;
-    const to = join(dir, ...next.split("/"));
-    mkdirSync(dirname(to), { recursive: true });
-    writeFileSync(to, read.text);
-    written.add(next);
+    modules.set(next, read.text);
     for (const specifier of moduleSpecifiers(next, read.text)) {
       if (specifier.startsWith(".")) wanted.push(posix.join(posix.dirname(next), specifier));
     }
   }
-  return join(dir, ...rel.split("/"));
+  return modules;
+}
+
+/** Writes the modules of the base (`readModulesAtBase`) into `dir` at their repository paths. */
+function writeModules(dir, modules) {
+  for (const [rel, text] of modules) {
+    const to = join(dir, ...rel.split("/"));
+    mkdirSync(dirname(to), { recursive: true });
+    writeFileSync(to, text);
+  }
 }
 
 // A JSON string literal, as `JSON.stringify` writes one into a finding's message.
@@ -1109,7 +1115,15 @@ export function provenSplitKeys({ base, head, locksEqual, manifestOf, baseRead, 
  * read (`baseRulesText` is not a string).
  */
 export function newRuleKeys({ base, head, locksEqual, baseRulesText }) {
-  if (locksEqual !== true || typeof baseRulesText !== "string") return [];
+  if (locksEqual !== true) return [];
+  const texts = typeof baseRulesText === "string" ? [baseRulesText] : baseRulesText;
+  if (!Array.isArray(texts)) return [];
+  let known;
+  try {
+    known = new Set(texts.flatMap((text) => [...stringLiteralsInCode("base-rules.mjs", text)]));
+  } catch {
+    return []; // rules that do not parse admit nothing
+  }
   const out = [];
   for (const pkg of Object.keys(head).sort()) {
     const had = Object.prototype.hasOwnProperty.call(base, pkg) ? base[pkg] : {};
@@ -1117,10 +1131,22 @@ export function newRuleKeys({ base, head, locksEqual, baseRulesText }) {
       const rule = key.split("::")[0];
       // The exact rule id as a string literal of the base's rules: a rule whose id merely begins
       // like another rule's (`roles.ui-import-in-agent` beside `roles.ui-import-in-agent-skill-or-workflow`) is new.
-      if (!Object.prototype.hasOwnProperty.call(had, key) && rule.startsWith("roles.") && !baseRulesText.includes(`"${rule}"`)) out.push({ pkg, key });
+      if (!Object.prototype.hasOwnProperty.call(had, key) && rule.startsWith("roles.") && !known.has(rule)) out.push({ pkg, key });
     }
   }
   return out;
+}
+
+/** The texts of the rules file of the base and of the files it imports; null when one cannot be read. */
+function ruleTextsAtBase(repoRoot, ref, readFileAtBase) {
+  const rulesAtBase = rulesFileAtBase(repoRoot, ref, readFileAtBase);
+  if (!rulesAtBase.ok) return null;
+  try {
+    const modules = readModulesAtBase({ repoRoot, ref, rel: rulesAtBase.rel, readFileAtBase });
+    return modules === null ? null : [...modules.values()];
+  } catch {
+    return null;
+  }
 }
 
 /** True when both lock files hold the same text at the base `ref` and at the head. */
@@ -1165,9 +1191,10 @@ async function proveSplitsAtBase({ repoRoot, ref, base, head }) {
   try {
     let baseRules;
     try {
-      const at = writeModulesAtBase({ dir: tmp, repoRoot, ref, rel: rulesAtBase.rel, readFileAtBase });
-      if (at === null) return [];
-      baseRules = await import(pathToFileURL(at).href);
+      const modules = readModulesAtBase({ repoRoot, ref, rel: rulesAtBase.rel, readFileAtBase });
+      if (modules === null) return [];
+      writeModules(tmp, modules);
+      baseRules = await import(pathToFileURL(join(tmp, ...rulesAtBase.rel.split("/"))).href);
     } catch {
       return [];
     }
@@ -1225,12 +1252,11 @@ export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, en
   if (result.status === "grew" && result.ref && result.baseFloor) {
     const head = headList ?? parseBaseline(readFileSync(join(repoRoot, BASELINE_REL), "utf8"));
     const proven = await proveSplitsAtBase({ repoRoot, ref: result.ref, base: result.baseFloor, head });
-    const rulesAtBase = rulesFileAtBase(repoRoot, result.ref, readFileAtBase);
     const seeded = newRuleKeys({
       base: result.baseFloor,
       head,
       locksEqual: pinLocksEqual(repoRoot, result.ref, readFileAtBase),
-      baseRulesText: rulesAtBase.ok ? rulesAtBase.text : null,
+      baseRulesText: ruleTextsAtBase(repoRoot, result.ref, readFileAtBase),
     });
     if (proven.length + seeded.length > 0) {
       const admitted = new Set([...proven, ...seeded].map(({ pkg, key }) => `${pkg}: ${key} (the base does not hold it)`));

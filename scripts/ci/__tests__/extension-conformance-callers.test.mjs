@@ -792,6 +792,15 @@ describe("a caller is too old by the rule it lacks, not by the calendar", () => 
     expect(read({ repoRoot: empty, sha: "HEAD" })).toMatchObject({ ok: false, reason: expect.stringContaining("name no rule") });
   });
 
+  it("reads a rule name in either quotes from the syntax tree", () => {
+    const names = need("ruleNamesIn");
+    const text = `export const SOME_RULES = Object.freeze({ one: 'a.single', two: \`a.template\` });
+push({ rule: 'a.pushed' }); push({ "rule": "a.quoted-key" }); push({ rule: bad ? 'a.when' : "a.else" });
+const note = 'rule: "a.in-a-string"'; // rule: "a.in-a-comment"
+`;
+    expect([...names(text)].sort()).toEqual(["a.else", "a.pushed", "a.quoted-key", "a.single", "a.template", "a.when"]);
+  });
+
   it("reads the package rules file at a commit whose old rules file imports it, and fails when it is not there", () => {
     const read = need("readSharedRules");
     const [rulesFile, checkFile] = gate.SHARED_RULE_FILES;

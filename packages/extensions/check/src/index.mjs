@@ -79,7 +79,8 @@ export function checkExtensionFiles(files, { publishedPaths, expectedKind, llmPr
       ...(isObject(pkg?.cinatra) ? extensionKindFindings(pkg) : []),
       ...readmeFindings(pkg, readText),
       ...uiImportFindings(pkg, regular, readText),
-      ...checkManifestShape(pkg, regular, used),
+      // The server entry must be a file that ships.
+      ...checkManifestShape(pkg, regular.filter((rel) => tree.publishes(rel)), used),
       ...hostPeerValueImportFindings(pkg, regular, readText),
       ...sharingPanelsImportFindings(pkg, regular, readText, SHARING_PANELS_SPECIFIERS),
       ...checkMoreRoleRules(pkg, regular, readText),

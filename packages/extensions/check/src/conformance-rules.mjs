@@ -1928,6 +1928,55 @@ export function moduleSpecifiers(rel, text, label = rel) {
 }
 
 /**
+ * The names of the rules the code `text` (the file `rel`) holds, read from its
+ * syntax tree: the string value of a `rule` property (both values of a
+ * condition), and each string value of a `<NAME>_RULES = Object.freeze({ ... })`
+ * map. A string elsewhere, a comment included, is no rule name. A file that does
+ * not parse is a ScannerError.
+ */
+export function ruleNamesInCode(rel, text) {
+  const ts = loadTypeScriptParser();
+  const found = new Set();
+  const take = (node) => {
+    if (ts.isStringLiteralLike(node)) found.add(node.text);
+    else if (ts.isParenthesizedExpression(node)) take(node.expression);
+    else if (ts.isConditionalExpression(node)) {
+      take(node.whenTrue);
+      take(node.whenFalse);
+    }
+  };
+  const takeValues = (node) => {
+    if (ts.isPropertyAssignment(node)) take(node.initializer);
+    ts.forEachChild(node, takeValues);
+  };
+  const isFreeze = (node) =>
+    ts.isCallExpression(node) &&
+    ts.isPropertyAccessExpression(node.expression) &&
+    ts.isIdentifier(node.expression.expression) &&
+    node.expression.expression.text === "Object" &&
+    node.expression.name.text === "freeze";
+  const visit = (node) => {
+    if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name)) && node.name.text === "rule") take(node.initializer);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text.endsWith("_RULES") && node.initializer && isFreeze(node.initializer)) takeValues(node.initializer);
+    ts.forEachChild(node, visit);
+  };
+  visit(parseCodeFile(ts, rel, text, rel));
+  return found;
+}
+
+/** Every string literal of the code `text` (the file `rel`), in either quotes or a template without a substitution. A file that does not parse is a ScannerError. */
+export function stringLiteralsInCode(rel, text) {
+  const ts = loadTypeScriptParser();
+  const found = new Set();
+  const visit = (node) => {
+    if (ts.isStringLiteralLike(node)) found.add(node.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(parseCodeFile(ts, rel, text, rel));
+  return found;
+}
+
+/**
  * RULE (cinatra#3968): a code file of an extension package of any kind does
  * not import the sharing panels under any of `specifiers`
  * (`SHARING_PANELS_SPECIFIERS`). `files` and `readText` as for
@@ -2931,6 +2980,24 @@ export function isInScope(relPath, filesField) {
   return true;
 }
 
+/**
+ * Whether the display module an entry resolved to ships with the package. A tree
+ * that holds the publication list (`publishes`) is judged by that list; a package
+ * folder by the `files` field (`isInScope`). A folder entry stands for its index
+ * file, and without one for the files under it.
+ */
+function displayModuleShips(tree, pkg, resolved) {
+  if (tree.publishes === undefined) return isInScope(resolved, pkg.files);
+  const file = candidateFile(tree, resolved);
+  return tree.publishes(file ?? `${resolved}/`);
+}
+
+/** Why a display module counts as not shipped. */
+const notShipped = (tree) =>
+  tree.publishes === undefined
+    ? 'resolves outside the published "files" allowlist — it would not ship in the package tarball.'
+    : `is not in the published package (per ${tree.shippedBy}).`;
+
 // ---------------------------------------------------------------------------
 // 2. Manifest, per kind.
 // ---------------------------------------------------------------------------
@@ -3624,11 +3691,11 @@ function checkArtifactUiRenderers(tree, pkg, renderers, rules) {
           file,
           detail: `${at}.entry "${renderer.entry}" does not resolve to a file in the package (must resolve via the package's exports/files).`,
         });
-      } else if (!isInScope(resolved, pkg.files)) {
+      } else if (!displayModuleShips(tree, pkg, resolved)) {
         findings.push({
           rule: "manifest.artifact-ui-entry-out-of-scope",
           file,
-          detail: `${at}.entry "${renderer.entry}" resolves outside the published "files" allowlist — it would not ship in the package tarball.`,
+          detail: `${at}.entry "${renderer.entry}" ${notShipped(tree)}`,
         });
       }
       // THE PACKAGING RULE (cinatra#3025, item 0.8). Only asked of an entry
@@ -3765,11 +3832,11 @@ function checkArtifactUiRegistryItems(tree, pkg, registryItems, rules) {
           file,
           detail: `${at}.entry "${item.entry}" does not resolve to a file in the package (must resolve via the package's exports/files).`,
         });
-      } else if (!isInScope(resolved, pkg.files)) {
+      } else if (!displayModuleShips(tree, pkg, resolved)) {
         findings.push({
           rule: "manifest.artifact-ui-registry-item-entry-out-of-scope",
           file,
-          detail: `${at}.entry "${item.entry}" resolves outside the published "files" allowlist — it would not ship in the package tarball.`,
+          detail: `${at}.entry "${item.entry}" ${notShipped(tree)}`,
         });
       }
     }
@@ -3794,7 +3861,8 @@ function checkArtifactUiRegistryItems(tree, pkg, registryItems, rules) {
 function checkConnectorAccessConfig(tree, rules) {
   const findings = [];
   const configPath = "cinatra/config.json";
-  if (!tree.exists(configPath)) {
+  // A tree with a publication list: a declaration that the list leaves out does not ship.
+  if (!tree.exists(configPath) || tree.publishes?.(configPath) === false) {
     findings.push({
       rule: "manifest.connector-missing-access-config",
       file: "cinatra/config.json",
@@ -3907,8 +3975,8 @@ function checkChatViews(tree, pkg, rules) {
       const resolved = tree.exists(rel) ? rel : candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
       if (!resolved) {
         findings.push({ rule: "manifest.chat-views-entry-unresolved", file, detail: `${at}.entry "${entry.entry}" does not resolve to a file in the package (must resolve via the package's exports/files).` });
-      } else if (!isInScope(resolved, pkg.files)) {
-        findings.push({ rule: "manifest.chat-views-entry-out-of-scope", file, detail: `${at}.entry "${entry.entry}" resolves outside the published "files" allowlist — it would not ship in the package tarball.` });
+      } else if (!displayModuleShips(tree, pkg, resolved)) {
+        findings.push({ rule: "manifest.chat-views-entry-out-of-scope", file, detail: `${at}.entry "${entry.entry}" ${notShipped(tree)}` });
       }
     }
     if (!Number.isInteger(entry.propsApiVersion) || entry.propsApiVersion < 1) {
