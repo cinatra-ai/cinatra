@@ -208,11 +208,11 @@ describe("cinatra#2802 — §V widening routes through the re-anchor primitive",
   it("answers with a failure when the hand-over after the move fails", async () => {
     vi.spyOn(console, "error").mockImplementationOnce(() => {});
     afterPolicyWrite.mockRejectedValueOnce(new Error("internal detail"));
-    await expect(save("artifact", policy("workspace"))).resolves.toEqual({
+    expect(await save("artifact", policy("workspace"))).toEqual({
       ok: false,
       error: "not_in_force",
     });
-    await expect(save("artifact", policy("workspace"))).resolves.toEqual({ ok: true });
+    expect(await save("artifact", policy("workspace"))).toEqual({ ok: true });
   });
 });
 
