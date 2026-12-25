@@ -2,9 +2,11 @@
 // The delivery agent sends the approved mails through the email connector's send
 // tool, so core carries neither the send's module nor the names of its tools.
 //
-// Reads the path and the text of every product module under src/ and
-// packages/*/src (tests left out). A comment that spells an old name fails as
-// well: it would point the reader at code that is gone.
+// Reads the path and the text of every product module under src/ and packages/:
+// each file with a source extension of the core/extension border gate, and each
+// .json file. Generated files are read as well. Tests and the folders of tests,
+// installs and build output are left out. A comment that spells an old name
+// fails as well: it would point the reader at code that is gone.
 //
 // Only the retired names count, each as a whole name: a longer word that begins
 // like one of them (a sender verification, a sender list) is another thing.
@@ -12,11 +14,19 @@
 // STATED LIMIT: a campaign send written again under a wholly different name is
 // not seen here; the core/extension border gate reads type ids and tool names.
 
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
+// The one list of source extensions, from the core/extension border gate.
+const { SOURCE_EXTENSIONS } = (await import(
+  pathToFileURL(path.join(REPO_ROOT, "scripts/ci/core-extension-border-gate.mjs")).href
+)) as unknown as { SOURCE_EXTENSIONS: ReadonlySet<string> };
+const ROOTS = ["src", "packages"];
+const LEFT_OUT_FOLDERS = ["__tests__", "tests", "node_modules", "dist", "coverage", ".turbo"];
 // The retired names: the send's module and package, its types and functions in
 // their camel-case forms, its constants and its tools.
 const CAMPAIGN_SEND_NAMES: readonly RegExp[] = [
@@ -34,13 +44,13 @@ const RESERVED_NAME_LINES: Readonly<Record<string, string>> = {
   "src/lib/extension-capability-ownership-grants.ts": '"@cinatra-ai/trigger-email-send",',
 };
 
-function productModules(dir: string): string[] {
-  return readdirSync(path.join(REPO_ROOT, dir), { withFileTypes: true }).flatMap((entry) => {
+function productModules(dir: string, repoRoot = REPO_ROOT): string[] {
+  return readdirSync(path.join(repoRoot, dir), { withFileTypes: true }).flatMap((entry) => {
     const rel = `${dir}/${entry.name}`;
-    if (entry.isDirectory()) {
-      return ["__tests__", "node_modules", "dist"].includes(entry.name) ? [] : productModules(rel);
-    }
-    return /\.(?:tsx?|mjs|json)$/.test(entry.name) && !/\.test\.[a-z]+$/.test(entry.name) ? [rel] : [];
+    if (entry.isDirectory()) return LEFT_OUT_FOLDERS.includes(entry.name) ? [] : productModules(rel, repoRoot);
+    const extension = path.extname(entry.name);
+    const read = extension === ".json" || SOURCE_EXTENSIONS.has(extension);
+    return read && !/\.(?:test|spec)\.[a-z]+$/.test(entry.name) ? [rel] : [];
   });
 }
 
@@ -95,15 +105,39 @@ describe("core holds no code named after the campaign send (cinatra#4860)", () =
     expect(findings("src/lib/trigger-email-sender-verification.ts", "")).toEqual([]);
   });
 
-  it("finds none in the product modules of src/ and packages/*/src", () => {
+  it("reads a module of every source extension and leaves tests, installs and build output out", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "campaign-send-"));
+    try {
+      const plant = (rel: string) => {
+        mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+        writeFileSync(path.join(root, rel), 'export const TOOL = "email_outreach_send_initial_start";\n');
+        return rel;
+      };
+      const seen = ["ts", "tsx", "mts", "cts", "mjs", "cjs", "js", "jsx", "json"].map((extension) => plant(`src/lib/mail.${extension}`));
+      seen.push(plant("packages/a/src/mail.js"), plant("packages/a/register.mts"), plant("src/lib/generated/mail.ts"));
+      for (const rel of [
+        "src/lib/mail.md", "src/lib/mail.test.ts", "src/lib/mail.spec.js", "src/lib/__tests__/mail.ts",
+        "packages/a/tests/mail.ts", "packages/a/dist/mail.js", "packages/a/node_modules/b/mail.js",
+      ]) plant(rel);
+      const found = ROOTS.flatMap((dir) => productModules(dir, root)).flatMap((rel) => findings(rel, readFileSync(path.join(root, rel), "utf8")));
+      expect(found.map((line) => line.split(":")[0]).sort()).toEqual(seen.sort());
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("finds none in the product modules of src/ and packages/", () => {
     const packages = readdirSync(path.join(REPO_ROOT, "packages"), { withFileTypes: true }).filter((e) => e.isDirectory());
-    const roots = packages
-      .filter((p) => readdirSync(path.join(REPO_ROOT, "packages", p.name)).includes("src"))
-      .map((p) => `packages/${p.name}/src`);
-    const modules = ["src", ...roots].flatMap(productModules);
+    const modules = ROOTS.flatMap((dir) => productModules(dir));
     // Both lists are read, so the walk reaches src/ and packages/.
     expect(modules).toEqual(expect.arrayContaining(Object.keys(RESERVED_NAME_LINES)));
-    expect(packages.filter((p) => carriesCampaignSendName(p.name)).map((p) => p.name)).toEqual([]);
-    expect(modules.flatMap((rel) => findings(rel, readFileSync(path.join(REPO_ROOT, rel), "utf8")))).toEqual([]);
+    const found = [
+      ...packages.filter((p) => carriesCampaignSendName(p.name)).map((p) => `packages/${p.name}: the package's name`),
+      ...modules.flatMap((rel) => findings(rel, readFileSync(path.join(REPO_ROOT, rel), "utf8"))),
+    ];
+    expect(
+      found,
+      "Core carries a retired name of the campaign send again. The delivery agent sends the approved mails through the email connector's send tool, so remove the code or the comment named here.",
+    ).toEqual([]);
   });
 });
