@@ -24,6 +24,7 @@ import {
   type TriggerRecord,
 } from "./trigger-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
+import { laterStartJobId } from "./later-start-job";
 // Run-start recommendation hold (cinatra#2067 C3 / #2148 finding 3) — the
 // immediate-trigger transition is a run-START dispatch and must consult the same
 // hold every other interactive run-start does.
@@ -922,10 +923,16 @@ export async function setRunTriggerForActor(
             // schedule. The replace path refuses instead — before the upsert, so
             // nothing is half-written and the prior schedule stands unchanged.
             //
-            // A ONE-OFF REFUSES FOR EVERY CALLER (cinatra#6981). Its job cannot be
-            // removed while it is in progress, and the queue drops a second job of
-            // the same id: a new time saved now would never start.
-            if (strictness?.failClosedOnCancelFailure || oldTriggerType === "scheduled") {
+            // A NEW TIME THAT WOULD BE LOST REFUSES FOR EVERY CALLER (cinatra#6981).
+            // The job of a one-off cannot be removed while it is in progress, and the
+            // queue drops a second job of the same id: the new time would never
+            // start. The job of a later start has an id of its own, so there both
+            // stand and only the one the row names counts.
+            const newTimeWouldBeLost =
+              args.triggerType === "scheduled" &&
+              oldTriggerType === "scheduled" &&
+              oldJobSchedulerId !== laterStartJobId(args.runId);
+            if (strictness?.failClosedOnCancelFailure || newTimeWouldBeLost) {
               console.error(
                 "[setRunTriggerForActor] cancel of prior schedule failed — refusing the replacement (nothing written)",
                 args.runId,

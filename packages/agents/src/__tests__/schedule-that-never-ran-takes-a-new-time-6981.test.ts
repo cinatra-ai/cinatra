@@ -127,6 +127,7 @@ vi.mock("@/lib/org-write/authority", async (orig) => ({
 vi.mock("@/lib/org-write/agent-run-authority-mint", () => ({ mintTriggerReleaseAuthority: () => ({}) }));
 vi.mock("@/lib/org-write/dispatch-freeze", () => ({ readOrgArchivedAtForDispatch: async () => false }));
 
+import { laterStartJobId } from "../later-start-job";
 import { runAgentRunTriggerReleaseJob } from "../trigger-release-job";
 import { SAVE_SCHEDULE_REFUSALS, setRunTriggerForActor, updateRunTriggerScheduleForActor } from "../trigger-service";
 import { resolveProposalForReader, resolveProposalForRun } from "../trigger-schedule-proposal-service";
@@ -273,6 +274,19 @@ describe("the time passes while the check for the connection is running", () => 
     state.duringCheck = () => set(SECOND);
     await clockTo("2027-01-13T12:00:00.000Z");
     expect(state.starts).toEqual([FIRST]);
+  });
+
+  it("a later start has a job of its own: a new time is taken during the check and only that one counts -6981", async () => {
+    // As the later start leaves it (./later-start): its own job, and the row that names it.
+    state.jobs[0].id = laterStartJobId(RUN);
+    state.trigger!.jobSchedulerId = laterStartJobId(RUN);
+    let during: unknown;
+    state.duringCheck = async () => {
+      during = await ROADS[1][1](SECOND);
+    };
+    await clockTo("2027-01-13T12:00:00.000Z");
+    expect(during).toMatchObject({ ok: true });
+    expect(state.starts).toEqual([SECOND]);
   });
 
   it("without a new time the run starts as the check ends, once, and then refuses one -6981", async () => {
