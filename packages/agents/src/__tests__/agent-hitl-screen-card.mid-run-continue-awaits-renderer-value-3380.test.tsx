@@ -138,8 +138,9 @@ describe("AgentHitlScreenContinue — the card's mid-run Continue (cinatra#3380)
     const onContinue = vi.fn(async () => undefined);
     render(
       <AgentHitlScreenContinue
-        gate={gateWith(DECLARING_SCHEMA, {
-          presentation: { type: "card_list", title: "Review ideas", items: [] },
+        gate={gateWith({
+          ...DECLARING_SCHEMA,
+          "x-gate-drawing-hint": { type: "card_list", title: "Review ideas", items: [] },
         })}
         buffered={{}}
         submitting={false}
