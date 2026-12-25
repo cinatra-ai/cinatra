@@ -18,10 +18,12 @@ import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slot
 vi.mock("server-only", () => ({}));
 
 const KB = 1024;
-type Item = { id: string; title?: string; mime?: string; body?: string; unreadable?: boolean };
-const state: { items: Item[]; slot: AgentContextSlot; served: Array<Record<string, unknown>> } = {
+type Item = { id: string; title?: string; mime?: string; body?: string; unreadable?: boolean; slots?: string[] };
+/** `slot` is the one the test draws and submits; `earlier` are declared before it. An item without `slots` is in reach of each. */
+const state: { items: Item[]; slot: AgentContextSlot; earlier: AgentContextSlot[]; served: Array<Record<string, unknown>> } = {
   items: [],
   slot: undefined as never,
+  earlier: [],
   served: [],
 };
 const written = vi.fn();
@@ -30,8 +32,8 @@ const itemOf = (id: string) => state.items.find((i) => i.id === id);
 vi.mock("@/lib/artifacts/context-route-io", () => ({
   readInstalledOasForPackage: async () => ({}),
   loadTrustedSlot: async () => state.slot,
-  resolveCandidates: async () =>
-    state.items.map((i) => ({
+  resolveCandidates: async ({ slot }: { slot: AgentContextSlot }) =>
+    state.items.filter((i) => i.slots?.includes(slot.slotId) ?? true).map((i) => ({
       artifactId: i.id,
       representationRevisionId: `${i.id}-picked-revision`,
       semanticAssertionId: `${i.id}-sem`,
@@ -49,7 +51,7 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
   }),
 }));
 vi.mock("@cinatra-ai/extensions/agent-context-slots-reader", () => ({
-  readAgentContextSlotsFromOas: () => [state.slot],
+  readAgentContextSlotsFromOas: () => [...state.earlier, state.slot],
 }));
 vi.mock("@/lib/agent-assigned-context-store", () => ({ readAssignedContextForAgentScope: async () => [] }));
 vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({ ensureArtifactTypesRegistered: () => undefined }));
@@ -124,6 +126,7 @@ const reasons = (shown: Shown) => (shown.slotMeta.unusableItems ?? []).map((i) =
 beforeEach(() => {
   written.mockClear();
   state.served = [];
+  state.earlier = [];
   __clearContextAllocationGateCache();
   state.slot = {
     slotId: "voice",
@@ -229,6 +232,31 @@ describe("an item that cannot be handed over is named where a person is asked", 
     expect(shown.plannedRefs.map((r) => r.artifactId), "only items that fit together are offered").toEqual(["a", "b", "c", "d", "f"]);
     expect(reasons(shown)).toEqual([["e", "Cannot be used here: it is too long together with the other items."]]);
     expect((await submit(shown)).status).toBe(200);
+  });
+
+  /** A slot of one item declared before the one drawn, whose first candidate cannot be handed over. */
+  function earlierSlotReplacesItsFirstItemWith(replacement: string): void {
+    state.earlier = [{ ...state.slot, slotId: "first", resolutionMode: "override", maxItems: 1 }];
+    const long = (id: string): Item => ({ id, title: id, body: id.repeat(250 * KB), slots: id === replacement ? ["first", "voice"] : ["voice"] });
+    state.items = [{ id: "a", title: "a", mime: "application/pdf", slots: ["first"] }, ...["b", "c", "d", "e", "f"].map(long)];
+  }
+
+  // red-first-expect: no item is left out while there is room
+  it("an earlier slot takes an item away: the one left out for the limit is looked at again", async () => {
+    // b to e fill the slot and f is too long with them, until the earlier slot takes b in place of its PDF.
+    earlierSlotReplacesItsFirstItemWith("b");
+    const shown = await show();
+    expect(shown.plannedRefs.map((r) => r.artifactId), "no item is left out while there is room").toEqual(["c", "d", "e", "f"]);
+    expect(reasons(shown)).toEqual([]);
+    expect((await submit(shown)).status).toBe(200);
+  });
+
+  // red-first-expect: no reason is kept from a plan that was given up
+  it("an earlier slot takes the item left out for the limit: it is no longer named", async () => {
+    earlierSlotReplacesItsFirstItemWith("f");
+    const shown = await show();
+    expect(shown.plannedRefs.map((r) => r.artifactId)).toEqual(["b", "c", "d", "e"]);
+    expect(reasons(shown), "no reason is kept from a plan that was given up").toEqual([]);
   });
 
   // red-first-expect: an item that cannot be used is not offered

@@ -171,12 +171,20 @@ async function readAssignedArtifactsBySlot(
 /**
  * Plan, and leave out of every slot that ASKS A PERSON the items that cannot be
  * handed over as text (cinatra#7126), so the person picks from what the run can
- * use and is told about the rest. The next item then takes the free place, so
- * the plan is made again until nothing in it is left out; each round removes at
- * least one candidate, so the rounds end.
+ * use and is told about the rest. The next item takes the free place. A slot
+ * that asks nobody keeps such an item: nobody is there to pick another one, so
+ * finalize stops the run with the same sentence.
  *
- * A slot that asks nobody keeps such an item: nobody is there to pick another
- * one, so finalize stops the run with the same sentence.
+ * WHAT IS LEFT OUT IS DECIDED ANEW IN EVERY PASS over the whole manifest.
+ * Whether an item is too long together depends on what its slot holds, and that
+ * depends on what the earlier slots took, so no decision is carried from one
+ * pass to the next. Only what was read about an item is: its size, or why it
+ * cannot be handed over.
+ *
+ * A pass takes an item nobody has read yet as if it fitted. Such a pass is not
+ * the answer: its items are read and the manifest is planned again. Each further
+ * pass reads at least one new item, so the passes end, and the answer is the
+ * first pass that was decided on readings alone.
  *
  * The texts are read and not kept: finalize reads the ones it hands over.
  */
@@ -186,45 +194,36 @@ async function planWithUsableItems(
 ): Promise<Pick<GateAllocation, "allocation" | "unusable">> {
   // Only the size or the reason is kept; the text itself is let go after the read.
   type Reading = { ok: true; bytes: number } | { ok: false; reason: string };
-  const read = new Map<string, Promise<Reading>>();
-  const readOnce = (ref: PlannerCandidate): Promise<Reading> => {
-    const key = refTripleKey(ref);
-    let item = read.get(key);
-    if (!item) {
-      item = readContextItemText({ orgId: orgId ?? "", ref }).then((t): Reading =>
-        t.ok ? { ok: true, bytes: t.bytes } : { ok: false, reason: t.reason },
-      );
-      read.set(key, item);
-    }
-    return item;
-  };
-  const unusable = new Map<string, UnusableContextItem[]>();
-  let planned = inputs;
+  const readings = new Map<string, Reading>();
   for (;;) {
-    const allocation = planContextAllocation(planned);
-    const left = new Map<string, Set<string>>();
-    for (const { slot } of planned) {
-      if (slot.selectionMode !== "interactive") continue;
+    const unread = new Map<string, PlannerCandidate>();
+    const unusable = new Map<string, UnusableContextItem[]>();
+    const allocation = planContextAllocation(inputs, (slot) => {
+      if (slot.selectionMode !== "interactive") return () => true;
       let total = 0;
-      for (const ref of allocation.slots.find((s) => s.slotId === slot.slotId)?.refs ?? []) {
-        const item = await readOnce(ref);
-        let reason: string | null = item.ok ? null : item.reason;
-        if (item.ok) {
-          if (total + item.bytes > CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES) reason = CONTEXT_ITEM_TOO_LONG_TOGETHER;
-          else total += item.bytes;
+      return (ref) => {
+        const key = refTripleKey(ref);
+        const item = readings.get(key);
+        if (!item) {
+          unread.set(key, ref);
+          return true;
         }
-        if (reason === null) continue;
+        let reason: string;
+        if (!item.ok) reason = item.reason;
+        else if (total + item.bytes > CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES) reason = CONTEXT_ITEM_TOO_LONG_TOGETHER;
+        else {
+          total += item.bytes;
+          return true;
+        }
         unusable.set(slot.slotId, [...(unusable.get(slot.slotId) ?? []), { ref, reason }]);
-        left.set(slot.slotId, (left.get(slot.slotId) ?? new Set()).add(refTripleKey(ref)));
-      }
-    }
-    if (left.size === 0) return { allocation, unusable };
-    planned = planned.map((input) => {
-      const keys = left.get(input.slot.slotId);
-      return keys
-        ? { ...input, candidates: input.candidates.filter((c) => !keys.has(refTripleKey(c))) }
-        : input;
+        return false;
+      };
     });
+    if (unread.size === 0) return { allocation, unusable };
+    for (const [key, ref] of unread) {
+      const item = await readContextItemText({ orgId: orgId ?? "", ref });
+      readings.set(key, item.ok ? { ok: true, bytes: item.bytes } : { ok: false, reason: item.reason });
+    }
   }
 }
 

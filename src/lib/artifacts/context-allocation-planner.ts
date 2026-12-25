@@ -37,6 +37,10 @@ import { compareContextRefs, type ContextCandidate } from "./context-route-suppo
 //      TAIL of the merged, deduped list, and because assigned refs lead that
 //      list the cap can only ever drop ambient ones first.
 //
+// A caller may say which refs a slot CAN TAKE (cinatra#7126). One the slot
+// cannot take is not in its list and claims nothing, and the next of the chain
+// or of the list stands in its place, under the same four rules.
+//
 // The whole allocation is then content-addressed into a
 // `ContextAllocationTokenV1`: resolve returns it, the renderer carries it, and
 // finalize recomputes the identical payload and compares. A mismatch is DRIFT
@@ -133,6 +137,15 @@ export function computeContextManifestDigest(
 }
 
 /**
+ * Whether a slot can take a ref, asked for one slot at a time in the declared
+ * order. It is asked only at the moment the slot would take the ref, after
+ * everything it took before, and `true` means the ref is taken.
+ */
+export type ContextSlotAdmission = (slot: AgentContextSlot) => (ref: PlannerCandidate) => boolean;
+
+const takesEveryRef: ContextSlotAdmission = () => () => true;
+
+/**
  * ONE deterministic allocation for the whole manifest.
  *
  * `inputs` arrive in the manifest's DECLARED order, which is also the dedupe
@@ -142,6 +155,7 @@ export function computeContextManifestDigest(
  */
 export function planContextAllocation(
   inputs: ReadonlyArray<PlannerSlotInput>,
+  admission: ContextSlotAdmission = takesEveryRef,
 ): ContextAllocation {
   const manifestDigest = computeContextManifestDigest(inputs.map((i) => i.slot));
   const claimed = new Set<string>();
@@ -165,31 +179,35 @@ export function planContextAllocation(
         }),
       ...candidates.filter((c) => !isAssigned(c)).sort(compareContextRefs),
     ];
-    // (2) override collapses to the FIRST of that merged chain.
-    const scoped = slot.resolutionMode === "override" ? merged.slice(0, 1) : merged;
-
-    // (3) cross-slot dedupe, then re-admit only as far as minItems demands.
+    // (2) to (4), each ref asked of `admission` as the slot would take it.
+    const admits = admission(slot);
+    const isClaimed = (c: PlannerCandidate): boolean => claimed.has(tripleKey(c));
     const minItems = typeof slot.minItems === "number" ? slot.minItems : 0;
-    const fresh = scoped.filter((c) => !claimed.has(tripleKey(c)));
-    const kept = [...fresh];
-    if (kept.length < minItems) {
-      for (const c of scoped) {
-        if (kept.length >= minItems) break;
-        if (fresh.includes(c)) continue;
-        kept.push(c);
+    const maxItems = typeof slot.maxItems === "number" ? slot.maxItems : Number.POSITIVE_INFINITY;
+    const kept: PlannerCandidate[] = [];
+    const takeUpTo = (from: PlannerCandidate[], limit: number): void => {
+      for (const c of from) {
+        if (kept.length >= limit) return;
+        if (admits(c)) kept.push(c);
       }
+    };
+
+    if (slot.resolutionMode === "override") {
+      // (2) the FIRST of that merged chain the slot can take. (3) One an earlier
+      // slot holds ends the chain, unless minItems demands it.
+      const held = minItems > 0 ? -1 : merged.findIndex(isClaimed);
+      takeUpTo(held < 0 ? merged : merged.slice(0, held), Math.min(1, maxItems));
+    } else {
+      // (3) cross-slot dedupe, then re-admit only as far as minItems demands.
+      // (4) maxItems AFTER the merge — the tail goes, so ambient goes first.
+      takeUpTo(merged.filter((c) => !isClaimed(c)), maxItems);
+      takeUpTo(merged.filter(isClaimed), Math.min(minItems, maxItems));
       // Re-admitted refs must keep the merged order, not land at the tail.
-      kept.sort((a, b) => scoped.indexOf(a) - scoped.indexOf(b));
+      kept.sort((a, b) => merged.indexOf(a) - merged.indexOf(b));
     }
 
-    // (4) maxItems AFTER the merge — the tail goes, so ambient goes first.
-    const capped =
-      typeof slot.maxItems === "number" && kept.length > slot.maxItems
-        ? kept.slice(0, slot.maxItems)
-        : kept;
-
-    for (const c of capped) claimed.add(tripleKey(c));
-    slots.push({ slotId: slot.slotId, refs: capped });
+    for (const c of kept) claimed.add(tripleKey(c));
+    slots.push({ slotId: slot.slotId, refs: kept });
   }
 
   return {

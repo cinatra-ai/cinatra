@@ -161,13 +161,14 @@
  *       author's wiring, which the loader leaves alone) is read too; one with
  *       neither behind it is fed by nothing and is not read. That answer carries
  *       each item's text beside its ids (cinatra#7126), so the context reaches
- *       the step when the step's own prompt renders the answer: the answer the
- *       real routes give for a person's pick is put in the place of the input in
- *       the step's `data.user`, the prompt is handed to the real model
- *       orchestration (`runSkillAwareDeterministicLlmTask`) under the step's own
- *       tool policy, and the provider call has to hold the item's text, on each
- *       provider way. A tool the step may or may not call is no proof: a step
- *       that lists no tool gets the text too.
+ *       the step when the step's own prompt renders the answer: for each input,
+ *       the answer the real routes give for a person's pick of an item of its
+ *       own is put in the place of that input in the step's `data.user`, the
+ *       prompt is handed to the real model orchestration
+ *       (`runSkillAwareDeterministicLlmTask`) under the step's own tool policy,
+ *       and the provider call has to hold the text of every input's item, on
+ *       each provider way. A tool the step may or may not call is no proof: a
+ *       step that lists no tool gets the text too.
  *
  * STAGE 3 LIMITS.
  *   - Only model steps are read; a consumer that is not a model step (a
@@ -993,7 +994,7 @@ function declaredReviewFindings(name: string, pkg: unknown, flow: unknown): { fi
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 /** The prompt a consuming step declares, and its inputs that take a slot's answer. A step id may stand in several definitions. */
-type ConsumerPrompt = { user: string; inputs: string[] };
+type ConsumerPrompt = { user: string; inputs: Array<{ title: string; slot: string }> };
 /** The loader's `_is_flow_definition`: an id, and a component map, a start node or a node list. */
 const isFlowDefinition = (n: Json): boolean =>
   typeof n.id === "string" && (isObject(n.$referenced_components) || typeof n.start_node === "string" || isObject(n.start_node) || Array.isArray(n.nodes));
@@ -1033,10 +1034,10 @@ function contextConsumerSteps(flow: unknown): Array<{ id: string; slots: string[
     for (const [compId, comp] of Object.entries(refs)) {
       if (!nodeIds.has(compId) || !isObject(comp) || (isFlowDefinition(comp) && comp.component_type === "Flow")) continue;
       if (typeof comp.id !== "string" || !isModelBridgeApiNode(comp as never)) continue;
-      const read: string[] = [];
+      const read: ConsumerPrompt["inputs"] = [];
       const add = (slot: string, title: string) => {
         steps.set(comp.id as string, (steps.get(comp.id as string) ?? new Set()).add(slot));
-        read.push(title);
+        read.push({ title, slot });
       };
       for (const input of Array.isArray(comp.inputs) ? comp.inputs : []) {
         const title = isObject(input) ? input.title : undefined;
@@ -1061,14 +1062,13 @@ function contextConsumerSteps(flow: unknown): Array<{ id: string; slots: string[
   walk(flow, true);
   return [...steps].map(([id, slots]) => ({ id, slots: [...slots].sort(), prompts: prompts.get(id) ?? [] })).sort((a, b) => a.id.localeCompare(b.id));
 }
-const PICKED = "in-project-picked";
-/** What finalize answers the run for a person's pick of one item, through both real routes. */
-async function answerOfAPick(): Promise<unknown> {
+/** What finalize answers the run for a person's pick of the one item in reach, through both real routes. */
+async function answerOfAPick(itemId: string): Promise<unknown> {
   const agent = "@example/made-up-picker-agent";
   const slot = { ...slotOf("picked", "@example/made-up-picked-artifact", "override", 1), selectionMode: "interactive" };
   contextState.manifests.set(agent, flowOf([], [slot]));
   contextState.stored = [];
-  contextState.world = [{ id: PICKED, extension: "@example/made-up-picked-artifact", sourceScope: "project", projectId: PROJECT }];
+  contextState.world = [{ id: itemId, extension: "@example/made-up-picked-artifact", sourceScope: "project", projectId: PROJECT }];
   __clearContextAllocationGateCache();
   const body = { parentRunId: RUN_ID, parentPackageName: agent, slotId: "picked", projectId: PROJECT };
   const shown = (await (await contextResolvePost(post(body))).json()) as { plannedRefs: Ref[]; allocationToken: string };
@@ -1084,43 +1084,52 @@ async function answerOfAPick(): Promise<unknown> {
   expect(finalized.status).toBe(200);
   return ((await finalized.json()) as { contextSlotBindings: unknown }).contextSlotBindings;
 }
-/** The step's prompt with the answer in the place of each input that takes one. */
-const promptWith = (prompt: ConsumerPrompt, answer: unknown): string =>
-  prompt.inputs.reduce((user, input) => user.replace(new RegExp(`\\{\\{\\s*${input}\\s*\\}\\}`, "g"), () => JSON.stringify(answer)), prompt.user);
+/** The step's prompt with each input's own answer in its place. */
+const promptWith = (user: string, answers: Array<{ title: string; answer: unknown }>): string =>
+  answers.reduce((text, { title, answer }) => text.replace(new RegExp(`\\{\\{\\s*${title}\\s*\\}\\}`, "g"), () => JSON.stringify(answer)), user);
 
-/** Findings of (f) for one agent: each consuming model step and provider way whose provider call does not hold the picked item's text. */
+/**
+ * Findings of (f) for one agent: each consuming model step, input and provider way whose provider call does not
+ * hold the text of that input's picked item. Each input of a prompt gets an item of its own, so the text of one
+ * input never stands in for another's.
+ */
 async function contextStepFindings(name: string, flow: unknown, served: Served): Promise<{ findings: string[]; steps: number }> {
   const findings: string[] = [];
   const steps = contextConsumerSteps(flow);
   const source = JSON.stringify(flow);
-  const answer = steps.length > 0 ? await answerOfAPick() : undefined;
   for (const { id: stepId, slots, prompts } of steps) {
-    const what = `the context bound to ${slots.join(", ")}`;
     let policy: ReturnType<typeof readTrustedOptionalStepToolLimit>;
     try {
       policy = readTrustedOptionalStepToolLimit(source, stepId);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
-      findings.push(`${name}: ${FLOW_REL} ${stepId}: the run cannot read the step's tool limit (${reason}), so ${what} does not reach it`);
+      findings.push(`${name}: ${FLOW_REL} ${stepId}: the run cannot read the step's tool limit (${reason}), so the context bound to ${slots.join(", ")} does not reach it`);
       continue;
     }
     const listed = policy.kind === "declared" ? policy.tools.filter(served) : [];
-    for (const prompt of prompts) for (const { provider, way } of WAYS) {
-      captured = undefined;
-      const injectedSkills = await injectedSetPromise();
-      await withActorContext(actor, () =>
-        runSkillAwareDeterministicLlmTask({
-          provider,
-          system: "BASE",
-          user: promptWith(prompt, answer),
-          injectedSkills,
-          extraTools: listed.length > 0 ? [mcpServer(listed)] : [],
-          stepToolPolicy: policy as never,
-        } as never),
-      );
-      const call = captured as GenerateInput | undefined;
-      if (!call || !JSON.stringify(call).includes(itemTextOf(PICKED))) {
-        findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way the provider call does not hold the text of ${what}`);
+    for (const prompt of prompts) {
+      const picks: Array<{ title: string; slot: string; answer: unknown; text: string }> = [];
+      for (const [i, input] of prompt.inputs.entries()) {
+        const itemId = `in-project-picked-${i}`;
+        picks.push({ ...input, answer: await answerOfAPick(itemId), text: itemTextOf(itemId) });
+      }
+      for (const { provider, way } of WAYS) {
+        captured = undefined;
+        const injectedSkills = await injectedSetPromise();
+        await withActorContext(actor, () =>
+          runSkillAwareDeterministicLlmTask({
+            provider,
+            system: "BASE",
+            user: promptWith(prompt.user, picks),
+            injectedSkills,
+            extraTools: listed.length > 0 ? [mcpServer(listed)] : [],
+            stepToolPolicy: policy as never,
+          } as never),
+        );
+        const call = JSON.stringify((captured as GenerateInput | undefined) ?? null);
+        for (const { slot, text } of picks) {
+          if (!call.includes(text)) findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way the provider call does not hold the text of the context bound to ${slot}`);
+        }
       }
     }
   }
@@ -1631,6 +1640,18 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const r = await contextStepFindings(MADE_UP, flow, (t) => CONTEXT_SERVED.has(t));
     expect(r.steps).toBe(3);
     expect(r.findings, r.findings.join("\n")).toEqual([]);
+  }, 60_000);
+
+  // red-first-expect: the input the prompt leaves out is a finding
+  it("(f) each input of a step gets its own item: the one the prompt leaves out is a finding", async () => {
+    const step = {
+      ...consumerStep("renders-one-of-two"),
+      inputs: [{ title: "notesContextSlotBindings", type: "string" }, { title: "voiceContextSlotBindings", type: "string" }],
+    };
+    const r = await contextStepFindings(MADE_UP, flowOf([step], [NOTES_SLOT, { ...NOTES_SLOT, slotId: "voice" }]), (t) => CONTEXT_SERVED.has(t));
+    expect(r.findings, "the input the prompt leaves out is a finding").toEqual(
+      WAYS.map(({ way }) => `${MADE_UP}: ${FLOW_REL} renders-one-of-two: on the ${way} way the provider call does not hold the text of the context bound to voice`),
+    );
   }, 60_000);
 
   // red-first-pin: (f) a consuming step whose prompt leaves the answer out does not get the context and is a finding

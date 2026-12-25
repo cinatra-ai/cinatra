@@ -99,6 +99,31 @@ describe("manifest-wide context allocation planner", () => {
     expect(allocationForSlot(plan, "third")?.refs).toEqual([]);
   });
 
+  // red-first-expect: the next ref stands in the place of one the slot cannot take
+  it("a ref a slot cannot take claims nothing, and the next one stands in its place under the same rules", () => {
+    const chain = [ref("a", "project"), ref("b", "user"), ref("c", "organization")];
+    const asked: string[] = [];
+    const plan = planContextAllocation(
+      [
+        { slot: slot({ slotId: "one", resolutionMode: "override" }), candidates: chain },
+        { slot: slot({ slotId: "two", minItems: 2, maxItems: 2 }), candidates: chain },
+        // The first of this chain it can take is held by an earlier slot, so nothing stands in for it.
+        { slot: slot({ slotId: "three", resolutionMode: "override" }), candidates: chain },
+      ],
+      ({ slotId }) => (r) => {
+        asked.push(`${slotId}:${r.artifactId}`);
+        return r.artifactId !== "a";
+      },
+    );
+    expect(plan.slots.map((s) => s.refs.map((r) => r.artifactId)), "the next ref stands in the place of one the slot cannot take").toEqual([
+      ["b"],
+      ["b", "c"],
+      [],
+    ]);
+    // Asked only as a slot would take it: the free refs first, then a held one as far as minItems demands.
+    expect(asked).toEqual(["one:a", "one:b", "two:a", "two:c", "two:b", "three:a"]);
+  });
+
   it("the token is a versioned, content-addressed pure function of the allocation", () => {
     const inputs = [
       { slot: slot({ slotId: "a" }), candidates: [ref("r1", "user")] },
