@@ -470,11 +470,13 @@ export function readFileAtBase(repoRoot, ref, path) {
   }
 }
 
-/** True when `value` has the declared shape: "array" or `{ arrayAt: key }`. */
+/** True when `value` has the declared shape: "array", "object" or `{ arrayAt: key }`. */
 function hasShape(value, shape) {
   if (shape === "array") return Array.isArray(value);
+  const isObject = value !== null && typeof value === "object" && !Array.isArray(value);
+  if (shape === "object") return isObject;
   if (typeof shape?.arrayAt !== "string") return false;
-  return value !== null && typeof value === "object" && !Array.isArray(value) && Array.isArray(value[shape.arrayAt]);
+  return isObject && Array.isArray(value[shape.arrayAt]);
 }
 
 /**
@@ -484,8 +486,8 @@ function hasShape(value, shape) {
  *   `{ absent: true }`  git lists the commit's tree and `path` is not in it
  *   `{ value }`         the file's JSON, of the declared `shape`
  *   `{ problem }`       every other case; the gate fails on it
- * `shape` is "array", or `{ arrayAt: key }` for an object that holds an array
- * under `key`.
+ * `shape` is "array", `{ arrayAt: key }` for an object that holds an array
+ * under `key`, or "object" for an object whose sections the gate reads itself.
  */
 export function readBaseFloor(repoRoot, ref, path, shape) {
   const problem = (what) => ({ problem: `the floor ${path} on the base "${ref}" ${what}` });
@@ -508,7 +510,8 @@ export function readBaseFloor(repoRoot, ref, path, shape) {
     return problem("is not JSON");
   }
   if (hasShape(value, shape)) return { value };
-  return problem(shape === "array" ? "is not an array" : `is not an object with an array "${shape?.arrayAt}"`);
+  if (shape === "array") return problem("is not an array");
+  return problem(shape === "object" ? "is not an object" : `is not an object with an array "${shape?.arrayAt}"`);
 }
 
 /**
