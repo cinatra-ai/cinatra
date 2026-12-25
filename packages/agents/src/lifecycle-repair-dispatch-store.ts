@@ -983,13 +983,6 @@ async function escalateRepair(repairId: string, reason: string): Promise<boolean
   });
 }
 
-/** The reason an ended repair run's escalation records (behind the sentinel). */
-export const REPAIR_RUN_ENDED_WITHOUT_WORK = "the repair run ended without new work";
-
-/** The reason of a run that wrote several artifacts, none of them the reviewed one (cinatra#6861). */
-export const REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS =
-  "the repair run wrote several artifacts and none of them is the reviewed one";
-
 /**
  * cinatra#5961 — escalate a DISPATCHED repair whose repair run's execution is
  * over (`runExecutionIsOver`) and left nothing the completer can claim. Such a
@@ -1001,7 +994,11 @@ export const REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS =
  *      the same rule. Every edge into `running` updates that row, so no leg can
  *      start between this read and the commit; a run that left the state escalates
  *      nothing;
- *   2. `stillNothingClaimable` is asked again AFTER that read. Every road that
+ *   2. `readEnding` reads what the run wrote AFTER that read, and answers the
+ *      reason to record, or null when there is no ending to record (an answer
+ *      landed, or another rule decides this repair). It is the only source of the
+ *      reason: a caller cannot hand in a finding of its own from before the lock,
+ *      when the run may since have been retried (cinatra#6861). Every road that
  *      records a leg's end (the first dispatch, and the resume roads that do)
  *      records it only after its handler returned, when the leg's produced work (the outbox rows and
  *      the segment receipt this claim reads) is written, so an answer that
@@ -1014,13 +1011,11 @@ export const REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS =
  *      sentinel and setting `ended_notice = 'owed'`, and in the same commit
  *      `carryDeclaredReviewDecision` (a declared review's parked run gets a resume
  *      intent carrying the review's latest decision).
- * `reason` is what the repair records when the run did write, but nothing that
- * answers the repair. Answers true only when this call escalated the repair.
+ * Answers true only when this call escalated the repair.
  */
 export async function escalateRepairOfEndedRun(
   repairId: string,
-  stillNothingClaimable: () => Promise<boolean>,
-  reason: string = REPAIR_RUN_ENDED_WITHOUT_WORK,
+  readEnding: (lockedRun: { inputParams: string | null }) => Promise<string | null>,
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
     const [run] = await tx
@@ -1031,6 +1026,7 @@ export async function escalateRepairOfEndedRun(
         executionLeg: agentRuns.executionLeg,
         producedReviewPark: agentRuns.producedReviewPark,
         stepResults: agentRuns.stepResults,
+        inputParams: agentRuns.inputParams,
       })
       .from(agentRuns)
       .where(eq(agentRuns.id, repairRunId(repairId)))
@@ -1041,7 +1037,8 @@ export async function escalateRepairOfEndedRun(
       run.status === "pending_approval" &&
       (await import("./run-produced-review-hold")).isParkedOnProducedReview(run);
     if (!runExecutionIsOver({ ...run, parkedOnItsOwnWork })) return false;
-    if (!(await stillNothingClaimable())) return false;
+    const reason = await readEnding({ inputParams: run.inputParams });
+    if (reason === null) return false;
     const rows = await tx
       .update(lifecycleRepair)
       .set({

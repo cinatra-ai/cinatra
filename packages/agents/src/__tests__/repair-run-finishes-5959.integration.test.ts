@@ -44,6 +44,21 @@ vi.mock("@/lib/background-jobs", async (orig) => ({
   enqueueBackgroundJob: vi.fn(async () => undefined),
 }));
 
+// What happens after the completer's first look and before the escalation takes its lock. Everything else is the real store.
+const beforeTheLock = vi.hoisted(() => ({ run: null as null | (() => Promise<void>) }));
+vi.mock("../lifecycle-repair-dispatch-store", async (orig) => {
+  const real = await orig<typeof import("../lifecycle-repair-dispatch-store")>();
+  return {
+    ...real,
+    escalateRepairOfEndedRun: async (...args: Parameters<typeof real.escalateRepairOfEndedRun>) => {
+      const happens = beforeTheLock.run;
+      beforeTheLock.run = null;
+      await happens?.();
+      return real.escalateRepairOfEndedRun(...args);
+    },
+  };
+});
+
 const TEST_SCHEMA = "cinatra_test_repair_run_finishes_5959";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
@@ -286,6 +301,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   if (!HAS_DB) return;
   process.env[LIFECYCLE_REVIEW_ORCHESTRATION_ENV] = "on";
+  beforeTheLock.run = null;
   // Each case reads its own repair, so no dispatched repair of an earlier case is
   // left in the completer's scan.
   await pool(`UPDATE "${q(TEST_SCHEMA)}"."lifecycle_repair" SET status='stale' WHERE status='dispatched'`);
@@ -599,6 +615,52 @@ describe.skipIf(!HAS_DB)("cinatra#6861 — the write of the reviewed artifact an
       errors.mockRestore();
     }
     expect((await revisionsOf(ctx.baseArtifactId)).map((r) => r.revision)).toEqual([1]);
+  });
+
+  it("one new artifact of an accepted type and one of another type: both count, so the run has no answer and nothing is filed", async () => {
+    const ctx = await driveToRepairOfRevisionOne();
+    const picture = await writeRunAnswer(ctx.repairRunId, "text/html");
+    await ageEvent(picture.artifactId, picture.representationRevisionId);
+    await writeRunAnswer(ctx.repairRunId);
+    await recordTheRunIsOver(ctx.repairRunId);
+
+    const { repair } = await completeTheRepair(ctx);
+    // red-first-expect: expected 'repaired' to be 'escalated'
+    expect(repair?.status).toBe("escalated");
+    expect((await endingOf(ctx.repairId)).reason).toBe("the repair run wrote several artifacts and none of them is the reviewed one");
+    expect((await revisionsOf(ctx.baseArtifactId)).map((r) => r.revision)).toEqual([1]);
+  });
+
+  it("a retry writes two other artifacts between the completer's first look and the lock: the reason recorded is what the lock's own reading found", async () => {
+    const ctx = await driveToRepairOfRevisionOne();
+    await recordTheRunIsOver(ctx.repairRunId);
+    beforeTheLock.run = async () => {
+      await writeRunAnswer(ctx.repairRunId);
+      await writeRunAnswer(ctx.repairRunId);
+      await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET execution_leg = 2, execution_leg_ended_at = now() WHERE id = $1`, [ctx.repairRunId]);
+    };
+
+    await completeTheRepair(ctx);
+    expect(beforeTheLock.run).toBeNull();
+    const ending = await endingOf(ctx.repairId);
+    // red-first-expect: expected null to be 'the repair run wrote
+    expect(ending.reason).toBe("the repair run wrote several artifacts and none of them is the reviewed one");
+    expect(ending).toMatchObject({ status: "escalated", ended_notice: "owed", successor_gate_id: null });
+  });
+
+  // red-first-pin: a retry writes the answer between
+  it("a retry writes the answer between the completer's first look and the lock: the repair is not ended, and the next pass files the answer", async () => {
+    const ctx = await driveToRepairOfRevisionOne();
+    await recordTheRunIsOver(ctx.repairRunId);
+    beforeTheLock.run = async () => {
+      await writeRunAnswer(ctx.repairRunId);
+    };
+
+    expect((await completeTheRepair(ctx)).repair?.status).toBe("dispatched");
+    expect(beforeTheLock.run).toBeNull();
+    await completion.completeDispatchedProducerRepairs({ limit: 50 });
+    expect((await repairRow(ctx.repairId))?.status).toBe("repaired");
+    expect((await revisionsOf(ctx.baseArtifactId)).map((r) => r.revision)).toEqual([1, 2]);
   });
 
   // red-first-pin: no write at all

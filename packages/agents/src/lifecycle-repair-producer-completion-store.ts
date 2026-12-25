@@ -71,7 +71,6 @@ import {
   escalateRegenerateRepairOfUndeclaredRun,
   escalateRepairOfEndedRun,
   escalateRepairOfRemovedRequester,
-  REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS,
   repairRunId,
   readDeliveredRepairRequest,
 } from "./lifecycle-repair-dispatch-store";
@@ -251,6 +250,13 @@ interface ClaimedProduction {
 /** A run that wrote several artifacts and none of them the reviewed one (cinatra#6861). */
 const SEVERAL_OTHER_ARTIFACTS = "several-other-artifacts" as const;
 
+/** Why a repair whose run is over was not repaired: the run wrote nothing. */
+const REPAIR_RUN_ENDED_WITHOUT_WORK = "the repair run ended without new work";
+
+/** Why it was not: the run wrote several artifacts, none of them the reviewed one (cinatra#6861). */
+const REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS =
+  "the repair run wrote several artifacts and none of them is the reviewed one";
+
 /** The revisions table, read only for the number of a revision of the reviewed artifact. */
 const representationRef = appSchema.table("representation", { id: text("id").primaryKey() });
 
@@ -333,6 +339,44 @@ async function claimProduction(
   if (!row) return null;
   if (row.artifactId !== baseArtifactId && row.severalArtifacts) return SEVERAL_OTHER_ARTIFACTS;
   return { artifactId: row.artifactId, representationRevisionId: row.representationRevisionId };
+}
+
+/**
+ * How a repair run that is over ended, as the reason its escalation records, or
+ * null when this is no ending without an answer. Asked by
+ * `escalateRepairOfEndedRun` while it holds the run's row, and at module level on
+ * purpose: nothing the drain read before the lock is in scope, because the run
+ * can be retried and write in between. It reads the repair and the run's writes
+ * itself and takes the run's inputs from the locked row (cinatra#6861).
+ *
+ * Null leaves the repair open for the next pass, which decides it by the drain's
+ * own rules: an answer landed, the repair moved on, or a Regenerate's inputs or
+ * receipt are not the recorded ones (each has its own escalation).
+ */
+async function endingOfLockedRun(
+  repairId: string,
+  lockedRun: { inputParams: string | null },
+): Promise<string | null> {
+  const repair = await readRepair(repairId);
+  if (!repair || repair.status !== "dispatched") return null;
+  const runId = repairRunId(repair.id);
+  let claimed: Awaited<ReturnType<typeof claimProduction>> | typeof SEGMENT_RECEIPT_MISMATCH;
+  if (hasRegenerateIntent(repair.regenerateNodeId)) {
+    const record = repair.regenerateNodeId
+      ? recordedRegenerateInput({
+          regenerateNodeId: repair.regenerateNodeId,
+          findings: repair.findings,
+          inputParams: lockedRun.inputParams,
+        })
+      : null;
+    if (!record) return null;
+    claimed = await claimSegmentProduction({ orgId: repair.orgId, runId, record }, segmentClaimDeps);
+  } else {
+    claimed = await claimProduction(repair.orgId, runId, repair.baseArtifactId);
+  }
+  if (claimed === null) return REPAIR_RUN_ENDED_WITHOUT_WORK;
+  if (claimed === SEVERAL_OTHER_ARTIFACTS) return REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS;
+  return null;
 }
 
 /**
@@ -645,16 +689,6 @@ export async function completeDispatchedProducerRepairs(opts?: {
             segmentClaimDeps,
           )
         : await claimProduction(repair.orgId, runId, repair.baseArtifactId);
-      // cinatra#5961: the same claim, asked again inside the escalation's
-      // transaction (the same two readers on the same inputs).
-      const claimAgain = () =>
-        segmentIntent && regenerateInput
-          ? claimSegmentProduction({ orgId: repair.orgId, runId, record: regenerateInput }, segmentClaimDeps)
-          : claimProduction(repair.orgId, runId, repair.baseArtifactId);
-      const stillNothingClaimable = async () => {
-        const again = await claimAgain();
-        return !again || again === SEVERAL_OTHER_ARTIFACTS;
-      };
       if (production === SEGMENT_RECEIPT_MISMATCH) {
         if (await escalateRegenerateRepairOfUndeclaredRun(repair.id, REGENERATE_RECEIPT_NOT_RECORDED_SEGMENT)) {
           summary.escalated += 1;
@@ -668,12 +702,6 @@ export async function completeDispatchedProducerRepairs(opts?: {
       // cinatra#6861: several artifacts and none of them the reviewed one is no
       // answer. The repair takes the road of a run that left nothing to claim.
       if (!production || production === SEVERAL_OTHER_ARTIFACTS) {
-        if (production) {
-          console.error(
-            `[lifecycle-repair-producer-completion-store] repair ${repair.id} has no answer: ` +
-              `${REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS}.`,
-          );
-        }
         // cinatra#6007: a requester who lost access ends the repair first, so a
         // run that ended with nothing never carries a decision for a removed
         // person (`escalateRepairOfEndedRun` would).
@@ -693,22 +721,25 @@ export async function completeDispatchedProducerRepairs(opts?: {
         // lets a declared review's parked run go on with the review's latest
         // decision, and owes the reviewed run's initiator a notice. Otherwise it
         // stays open (unresolved), and a write that still lands is taken as the
-        // answer by a later pass. The escalation re-reads the run under a share
-        // lock with the same rule and asks the same claim again.
-        if (
-          runExecutionIsOver({
-            status: run.status,
-            executionLegEndedAt: run.executionLegEndedAt ?? null,
-            executionAttemptId: run.executionAttemptId ?? null,
-            executionLeg: run.executionLeg ?? null,
-            parkedOnItsOwnWork,
-          }) &&
-          (production
-            ? await escalateRepairOfEndedRun(repair.id, stillNothingClaimable, REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS)
-            : await escalateRepairOfEndedRun(repair.id, stillNothingClaimable))
-        ) {
+        // answer by a later pass. What was read above decides only whether to ask
+        // for the escalation: it re-reads the run under a share lock with the same
+        // rule, and `endingOfLockedRun` alone says how the run ended.
+        const over = runExecutionIsOver({
+          status: run.status,
+          executionLegEndedAt: run.executionLegEndedAt ?? null,
+          executionAttemptId: run.executionAttemptId ?? null,
+          executionLeg: run.executionLeg ?? null,
+          parkedOnItsOwnWork,
+        });
+        if (over && (await escalateRepairOfEndedRun(repair.id, (lockedRun) => endingOfLockedRun(id, lockedRun)))) {
           summary.escalated += 1;
           continue;
+        }
+        if (!over && production) {
+          console.error(
+            `[lifecycle-repair-producer-completion-store] repair ${repair.id} stays open, its run may still write; ` +
+              `so far ${REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS}.`,
+          );
         }
         summary.unresolved += 1;
         continue;
