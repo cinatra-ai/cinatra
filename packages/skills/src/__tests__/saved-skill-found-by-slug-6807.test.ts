@@ -26,6 +26,7 @@ const db = vi.hoisted(() => ({
   installedReadable: true,
   agentsOnDisk: "/nonexistent",
   coOwners: [] as Array<Record<string, unknown>>,
+  runAgent: "",
 }));
 
 vi.mock("server-only", () => ({}));
@@ -52,7 +53,19 @@ vi.mock("@/lib/database", () => ({
   readConnectorConfigFromDatabase: vi.fn(() => ({})),
   writeConnectorConfigToDatabase: vi.fn(),
   readSkillCatalogFromDatabase: () => db.catalog,
-  replaceSkillCatalogInDatabase: (next: typeof db.catalog) => {
+  // Stands in for the database running the guard's statements before the write.
+  replaceSkillCatalogInDatabase: (next: typeof db.catalog & { rowGuard?: Array<{ values?: unknown[] }> }) => {
+    const [id, owner, agentId, name, content] = (next.rowGuard?.at(-1)?.values ?? []) as string[];
+    if (id) {
+      const row = db.catalog.skills.find((s) => s.id === id);
+      const pkg = (db.catalog.skillPackages as Array<Record<string, unknown>>).find((p) => p.id === row?.packageId);
+      const policy = (row?.accessPolicy ?? pkg?.accessPolicy) as { runListVisibility?: string[] } | undefined;
+      const same = row && row.ownerUserId === owner && row.agentId === agentId && row.name === name && row.content === content;
+      const mine = same && row.level === "personal" && (row.scope || owner) === owner
+        && (policy?.runListVisibility ?? []).every((grant) => grant === "owner")
+        && db.coOwners.every((c) => c.skill_id !== id || c.user_id === owner);
+      if (!mine) throw new Error('unrecognized configuration parameter "cinatra.private_skill_changed"');
+    }
     db.catalog = { skillPackages: next.skillPackages, skills: next.skills };
   },
   upsertCustomSkillAssignment: vi.fn(),
@@ -88,7 +101,7 @@ vi.mock("../../../agents/src/store", () => ({
     if (!db.installedReadable) throw new Error("no connection");
     return db.installed.map((packageName) => ({ packageName, name: "Note", description: "" }));
   },
-  readNonExcludedAgentIdsForRun: async () => [FULL],
+  readNonExcludedAgentIdsForRun: async () => [db.runAgent || FULL],
   readHitlPromptsForRun: async () => [
     { id: "p1", message: "Write short sentences.", stepKey: "s", capturedAt: new Date() },
   ],
@@ -121,6 +134,7 @@ beforeEach(async () => {
   db.installedReadable = true;
   db.agentsOnDisk = "/nonexistent";
   db.coOwners = [];
+  db.runAgent = "";
   db.catalog = {
     skillPackages: [{ id: "custom:base", packageId: "custom:base", name: FULL, slug: "base", description: "", isCustom: true }],
     skills: [{
@@ -236,6 +250,39 @@ describe("the skill the person made on the skills page", () => {
     await autosave();
     expect(row(made.id)).toEqual(before);
     expect(personal().filter((s) => s.id !== made.id)).toEqual([expect.objectContaining({ agentId: FULL })]);
+  });
+  const duringTheCall: Array<[string, (made: Row) => void]> = [
+    ["given a co-owner", (made) => {
+      db.coOwners = [{ skill_id: made.id, user_id: "user-2", granted_by: USER, granted_at: new Date() }];
+    }],
+    ["shared by its own access policy", (made) => (made.accessPolicy = policy("owner", "team:t1"))],
+    ["shared by the access policy of its package", (made) => {
+      const own = (db.catalog.skillPackages as Row[]).find((p) => p.packageId === made.packageId)!;
+      own.accessPolicy = policy("workspace");
+    }],
+    ["moved to a team", (made) => Object.assign(made, { level: "team", scope: "t1" })],
+    ["moved to an organization", (made) => Object.assign(made, { level: "organization", scope: "org-1" })],
+    ["edited", (made) => (made.content = "Changed by the person.")],
+    ["joined by a second agent with its slug", () => void db.installed.push(SAME_SLUG)],
+  ];
+  it.each(duringTheCall)("is not written when it is %s during the model call", async (_case, change) => {
+    const made = await saveOnThePage(SLUG);
+    let before: Row | undefined;
+    vi.mocked(runResolvedDeterministicLlmTask).mockImplementationOnce(async () => {
+      change(row(made.id));
+      before = structuredClone(row(made.id));
+      return { text: JSON.stringify({ name: "n", description: "d", content: "---\nidentifier: n\n---\nFrom the review." }) } as never;
+    });
+    await autosave();
+    expect(row(made.id)).toEqual(before);
+    expect(personal().filter((s) => s.id !== made.id)).toEqual([expect.objectContaining({ agentId: FULL })]);
+  });
+  it("is found for a package whose name carries a dot", async () => {
+    db.runAgent = "@example-org/note.agent";
+    db.installed = [db.runAgent, OTHER];
+    const made = await saveOnThePage(SLUG);
+    await autosave();
+    expect(personal()).toEqual([expect.objectContaining(updated(made.id))]);
   });
   it("is left alone when it is another person's", async () => {
     const theirs = await upsertCustomSkill({

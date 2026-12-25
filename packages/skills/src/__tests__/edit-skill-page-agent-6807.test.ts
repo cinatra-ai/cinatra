@@ -78,4 +78,7 @@ describe("the agent in the edit form of a personal skill", () => {
   it("is left open while two entries carry the slug", async () => {
     expect(await shown(FULL, FULL, SAME_SLUG)).toEqual({ agent: "", asks: true });
   });
+  it("is left open for a skill saved under the slug two entries carry", async () => {
+    expect(await shown("note-agent", FULL, SAME_SLUG)).toEqual({ agent: "", asks: true });
+  });
 });

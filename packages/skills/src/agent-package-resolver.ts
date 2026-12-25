@@ -61,6 +61,15 @@ export type AgentPackageResolution =
   | { ok: true; packageName: string; via: "exact" | "npm-suffix" }
   | { ok: false; reason: "empty" | "unknown" | "ambiguous"; matches?: string[] };
 
+/** The id the installed-agents reader lists a package under: its bare name, normalized. */
+export function agentPackageSlug(packageName: string, fallback = packageName): string {
+  return (packageName.replace(/^@[^/]+\//, "") || fallback)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
 /** The npm suffix of a package name: everything after the last `/`. */
 export function npmSuffix(value: string): string {
   const trimmed = value.trim();

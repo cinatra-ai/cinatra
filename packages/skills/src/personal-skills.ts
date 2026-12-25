@@ -7,7 +7,7 @@ import {
   getAssignedSkillIdsForAgent,
   readAgentsForSkillMatching,
 } from "@/lib/agents-store";
-import { npmSuffix, resolveCanonicalAgentPackage } from "./agent-package-resolver";
+import { agentPackageSlug, resolveCanonicalAgentPackage } from "./agent-package-resolver";
 import { selectAttachableAgents } from "./attachable-agents";
 import type { CampaignStore } from "@/lib/types";
 // SavedDraftUpdatePrompt is only used locally in this file.
@@ -188,18 +188,43 @@ async function getSkillSavedUnderFullPackageName(ownerUserId: string, slug: stri
  * package name. The row is the one the model bridge reads for that slug, and it
  * is written only when its owner is the run's owner, the slug names the run's
  * agent and no other installed package, and nobody else reads it: review answers
- * must not reach a reader the person gave the skill to.
+ * must not reach a reader the person gave the skill to. All of it is read again
+ * at the write (guardPageSkillWrite): the model call lies between.
  */
 async function getPageSkillForAutosave(packageName: string, ownerUserId: string) {
-  const slug = npmSuffix(packageName);
-  if (slug === packageName) return null;
+  if (!packageName.includes("/")) return null;
+  const slug = agentPackageSlug(packageName);
   const skill = await getCustomSkillForAgent({ ownerUserId, agentId: slug });
   if (!skill) return null;
+  if (!(await slugNamesOnly(slug, packageName))) return null;
+  return (await isReadByItsOwnerOnly(skill, ownerUserId)) ? skill : null;
+}
+
+async function slugNamesOnly(slug: string, packageName: string) {
   const agent = await resolveCanonicalAgentPackage(slug, {
     readAgents: () => readAgentsForSkillMatching({ throwOnError: true }),
   });
-  if (!agent.ok || agent.packageName !== packageName) return null;
-  return (await isReadByItsOwnerOnly(skill, ownerUserId)) ? skill : null;
+  return agent.ok && agent.packageName === packageName;
+}
+
+/**
+ * The write's own check of what was decided before the model call: the slug
+ * still names only the run's agent (read just before the write; the installed
+ * agents are not one table), and, under the catalog's lock, the skill is the row
+ * that was read and is still read by its owner alone.
+ */
+async function guardPageSkillWrite(
+  packageName: string,
+  ownerUserId: string,
+  read: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
+) {
+  const { buildPrivateSkillUnchangedGuard, PRIVATE_SKILL_CHANGED } = await import("./skill-packages");
+  const { postgresSchema } = await import("@/lib/database");
+  const agentId = read.agentId ?? "";
+  if (!(await slugNamesOnly(agentId, packageName))) throw new Error(PRIVATE_SKILL_CHANGED);
+  return buildPrivateSkillUnchangedGuard(postgresSchema, {
+    id: read.id, ownerUserId, agentId, name: read.name, content: read.content,
+  });
 }
 
 /** Reads the access policy (its own or its package's), the access labels and the co-owners. */
@@ -330,10 +355,8 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   ]);
 
   const agents = selectAttachableAgents(allAgents);
-  const npmSuffix = input.agentId.includes("/")
-    ? (input.agentId.split("/").pop() ?? input.agentId)
-    : input.agentId;
-  const agent = agents.find((entry) => entry.id === input.agentId || entry.id === npmSuffix);
+  const slug = input.agentId.includes("/") ? agentPackageSlug(input.agentId) : input.agentId;
+  const agent = agents.find((entry) => entry.id === input.agentId || entry.id === slug);
   if (!agent) {
     throw new Error("The requested agent is not installed.");
   }
@@ -513,7 +536,8 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   } catch {
     resolvedOwner = { ownerType: "user", ownerId: resolvedOwnerUserId };
   }
-  return upsertCustomSkill({
+  const ownerId = resolvedOwnerUserId;
+  const write = {
     skillId: existingPersonalSkill?.id,
     ownerUserId: resolvedOwnerUserId,
     agentId: savedUnder,
@@ -525,7 +549,20 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     ownerType: resolvedOwner.ownerType,
     ownerId: resolvedOwner.ownerId,
     createdBy: resolvedOwnerUserId,
-  });
+  };
+  if (!pageSkill) return upsertCustomSkill(write);
+  const { PRIVATE_SKILL_CHANGED } = await import("./skill-packages");
+  try {
+    return await upsertCustomSkill({
+      ...write,
+      guardWrite: () => guardPageSkillWrite(input.agentId, ownerId, pageSkill),
+    });
+  } catch (err) {
+    if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED))) throw err;
+    // The page's skill changed during the model call: it is left as it is, and
+    // the autosave goes its own road.
+    return createOrUpdateCustomSkillForAgent({ ...input, updatePageSkill: false });
+  }
 }
 
 /** @deprecated Use createOrUpdateCustomSkillForAgent instead. */

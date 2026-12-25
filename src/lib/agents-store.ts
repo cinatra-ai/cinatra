@@ -42,6 +42,7 @@ import {
   type VisibilitySkillMeta,
   type SkillMatchRow,
 } from "@cinatra-ai/skills";
+import { agentPackageSlug } from "@cinatra-ai/skills/agent-package-resolver";
 // Installed-agent reads use `readInstalledAgentTemplates`, which filters
 // status to active/published and excludes drafts.
 import { readInstalledAgentTemplates } from "@cinatra-ai/agents/store";
@@ -265,7 +266,7 @@ function discoverInstalledAgents(): PersistedAgent[] {
     const rootSkillContent = existsSync(rootSkillPath) ? readFileSync(rootSkillPath, "utf8") : "";
     const { attributes, raw, body } = parseFrontmatter(rootSkillContent);
     const packageId = String(packageJson.name ?? entry.name);
-    const packageSlug = slugify(packageId.replace(/^@[^/]+\//, "") || entry.name);
+    const packageSlug = agentPackageSlug(packageId, entry.name);
     const identifier = typeof attributes.identifier === "string" && attributes.identifier.trim()
       ? attributes.identifier.trim()
       : packageSlug;
@@ -629,7 +630,7 @@ export function readProviderDeclaredAgents(
     if (seenPackageIds.has(packageName)) continue;
     seenPackageIds.add(packageName);
 
-    const derivedSlug = slugify(packageName.replace(/^@[^/]+\//, "") || packageName);
+    const derivedSlug = agentPackageSlug(packageName);
     const humanReadableName = displayName?.trim() || derivedSlug;
 
     persisted.push({
@@ -668,9 +669,7 @@ export async function readAgentsForSkillMatching(
   const fromDb = templates.flatMap<PersistedAgent>((t) => {
     const packageId = t.packageName;
     if (!packageId) return [];
-    const packageSlug = slugify(
-      packageId.replace(/^@[^/]+\//, "") || packageId,
-    );
+    const packageSlug = agentPackageSlug(packageId);
     return [{
       id: packageSlug,
       identifier: packageSlug,
