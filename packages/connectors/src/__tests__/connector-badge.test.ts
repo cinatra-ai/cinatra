@@ -126,6 +126,10 @@ describe("ConnectorBadge shared component", () => {
       join(__dirname, "..", "..", "..", "design", "src", "theme.css"),
       "utf8",
     );
+    const TOKENS_SRC = readFileSync(
+      join(__dirname, "..", "..", "..", "design", "src", "tokens.css"),
+      "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//g, "");
     // The PACK rule of the retro stylesheet: the values of the retro root.
     const RETRO_PACK = (/\[data-theme="retro"\]\s*\{([^}]*)\}/.exec(RETRO_SRC.replace(/\/\*[\s\S]*?\*\//g, "")) ?? [])[1] ?? "";
 
@@ -151,6 +155,13 @@ describe("ConnectorBadge shared component", () => {
       // The tint token is 10% of the tone in light mode and 20% in dark mode,
       // the values of `bg-<tone>/10 dark:bg-<tone>/20`. The ink is the tone,
       // the weight is the stock `font-medium`.
+      const alphas = [...TOKENS_SRC.matchAll(/([^{}]*)\{[^{}]*--status-tint-alpha:\s*([^;]+);[^{}]*\}/g)].map(
+        ([, selectors, alpha]) => [selectors.trim().replace(/\s+/g, " "), alpha.trim()],
+      );
+      expect(alphas).toEqual([
+        [':where(:root), [data-mode="light"]', "10%"],
+        [':where(.dark), [data-mode="dark"]', "20%"],
+      ]);
       expect(THEME_SRC).toContain(
         "--color-success-tint: var(--status-chip-success, color-mix(in oklab, var(--success) var(--status-tint-alpha), transparent));",
       );
