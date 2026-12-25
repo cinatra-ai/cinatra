@@ -5,7 +5,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { retroRemap } from "../ui/__tests__/retro-stylesheet-rules";
 
 const SRC = readFileSync(resolve(process.cwd(), "packages/sdk-ui/src/access-combobox.tsx"), "utf8");
 
@@ -42,16 +41,16 @@ describe("AccessCombobox multiple-mode trigger", () => {
     // search field is the filled Input (no white ground of its own).
     const contents = SRC.match(/<PopoverContent\b[\s\S]*?>/g) ?? [];
     expect(contents.length).toBe(2);
-    for (const c of contents) expect(c).toMatch(/className="[^"]*\brounded-2xl\b[^"]*"/);
+    for (const c of contents) expect(c).toMatch(/className="[^"]*rounded-\[var\(--access-popover-radius,var\(--radius-2xl\)\)\][^"]*"/);
     expect(SRC).not.toContain('className="bg-surface-strong h-8 pr-7"');
     expect(SRC).toMatch(/placeholder="Search…"[\s\S]*?className="h-8 pr-7"/);
   });
 
-  it("keeps the retro popover corner on the 2xl popover of the picker", () => {
-    // The picker popovers carry rounded-2xl; the retro pack draws every
-    // popover with its 8px corner (--radius-lg), on the 3xl stock class and
-    // on this one.
-    expect(retroRemap("popover-content", "rounded-3xl")).toBe("border-radius: var(--radius-lg);");
-    expect(retroRemap("popover-content", "rounded-2xl")).toBe("border-radius: var(--radius-lg);");
+  it("keeps the retro popover corner on the picker popover", () => {
+    // The picker popover reads --access-popover-radius (default: the 2xl
+    // radius). The retro pack sets it to the 8px corner (--radius-lg) of
+    // every retro popover, so the retro picker does not change.
+    const retro = readFileSync(resolve(process.cwd(), "packages/design/src/retro.css"), "utf8");
+    expect(retro).toMatch(/\[data-theme="retro"\] \{[^}]*--access-popover-radius: var\(--radius-lg\);[^}]*\}/);
   });
 });

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-24T10:30:27.415Z",
+  "generatedAt": "2026-12-25T07:53:27.901Z",
   "source": [
     "packages/design/src/tokens.css",
     "packages/design/src/theme.css"
@@ -466,7 +466,7 @@
       "--color-destructive-tint": "var(--status-chip-destructive, color-mix(in oklab, var(--destructive) var(--status-tint-alpha), transparent))",
       "--color-success-tint-foreground": "var(--status-chip-success-ink, var(--success))",
       "--color-destructive-tint-foreground": "var(--status-chip-destructive-ink, var(--destructive))",
-      "--color-destructive-tint-border": "var(--status-chip-destructive, color-mix(in oklab, var(--destructive) 30%, transparent))",
+      "--color-destructive-tint-border": "var(--status-chip-destructive, transparent)",
       "--color-warning": "var(--warning)",
       "--color-warning-foreground": "var(--warning-foreground)",
       "--color-info": "var(--info)",

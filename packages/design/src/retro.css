@@ -82,6 +82,9 @@
     /* The connector card has 20px of padding. The connectors page draws
        the 16px padding of the Card primitive in the default theme. */
     --connector-card-padding: calc(var(--spacing) * 5);
+    /* The access picker popover has the 8px corner of every retro popover.
+       The default theme draws the 2xl radius of the popover drawing. */
+    --access-popover-radius: var(--radius-lg);
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
      wide tracking. A class that a call site sets wins against each value. */

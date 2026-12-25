@@ -854,7 +854,7 @@ function AccessComboboxSingleSelect({
         <PopoverContent
           align="start"
           collisionPadding={overlayCollisionPadding()}
-          className="w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl p-0"
+          className="w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[min(28rem,calc(100vw-2rem))] rounded-[var(--access-popover-radius,var(--radius-2xl))] p-0"
         >
           <Command shouldFilter={false}>
             <CommandList className="max-h-72">
@@ -1173,7 +1173,7 @@ function AccessComboboxMultiSelect({
       <PopoverContent
         align="start"
         collisionPadding={overlayCollisionPadding()}
-        className="w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl p-0 bg-surface-strong"
+        className="w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[min(28rem,calc(100vw-2rem))] rounded-[var(--access-popover-radius,var(--radius-2xl))] p-0 bg-surface-strong"
       >
         <Command shouldFilter={false} className="bg-surface-strong">
           <div className="p-2 border-b border-line">

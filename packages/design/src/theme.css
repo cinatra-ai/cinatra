@@ -121,10 +121,12 @@
   --color-destructive-tint: var(--status-chip-destructive, color-mix(in oklab, var(--destructive) var(--status-tint-alpha), transparent));
   /* The ink and the border of a status chip on the tint: the tone in the
      default theme, the foreground ink and the solid border in the retro
-     pack (--status-chip-*, retro.css). The border is the stock 30%. */
+     pack (--status-chip-*, retro.css). The border is transparent in the
+     default theme (the components drawing: .pill.failed has a transparent
+     border). */
   --color-success-tint-foreground: var(--status-chip-success-ink, var(--success));
   --color-destructive-tint-foreground: var(--status-chip-destructive-ink, var(--destructive));
-  --color-destructive-tint-border: var(--status-chip-destructive, color-mix(in oklab, var(--destructive) 30%, transparent));
+  --color-destructive-tint-border: var(--status-chip-destructive, transparent);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
   --color-info: var(--info);
