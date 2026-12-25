@@ -108,6 +108,7 @@ describe("a malformed service event", () => {
     ["unit", "empty", ""],
     ["unit", "untrimmed", " credit"],
     ["unit", "too long", "u".repeat(65)],
+    ["unit", "too long in characters of two units", "\u{1F600}".repeat(65)],
     ["operation", "a text with a control character", "a\u0000b"],
     ["operation", "too long", "o".repeat(201)],
     ["unit", "half a surrogate pair", "\ud800"],
@@ -173,6 +174,11 @@ describe("a valid date and amount", () => {
       quantity: 1500,
       provider: PKG,
     });
+  });
+
+  it("counts a text in characters, not in UTF-16 units", async () => {
+    const unit = "\u{1F600}".repeat(64);
+    expect(await sent({ ...valid, unit })).toMatchObject({ unit, provider: PKG });
   });
 
   it("is never a negative zero", async () => {
@@ -265,6 +271,36 @@ describe("every kind of event", () => {
     });
   });
 
+  it.each([
+    ["llm", "imageCount"],
+    ["llm", "imagePromptTokensReported"],
+    ["apollo", "requestCount"],
+    ["apollo", "resultCount"],
+  ])("%s: is kept without %s when that field cannot be read", async (kind, name) => {
+    const rest = { ...kinds.find(([k]) => k === kind)![1] };
+    delete rest[name];
+    const given = Object.defineProperty({ ...rest }, name, {
+      enumerable: true,
+      get() {
+        throw new Error("no");
+      },
+    });
+    expect(await sent(given)).toEqual({ ...rest, idempotencyKey: `${kind}:${PKG}:call-1` });
+  });
+
+  it("llm: the image fields core prices an image call by arrive", async () => {
+    const image = { ...llm, operation: "image", imageCount: 2, imagePromptTokensReported: true };
+    expect(await sent(image)).toEqual({ ...image, idempotencyKey: `llm:${PKG}:call-1` });
+  });
+
+  it.each([["number", 5], ["big integer", BigInt(5)], ["boolean", true]])(
+    "keeps the text a standing event's %s key was stored as",
+    async (_what, key) => {
+      const { idempotencyKey } = await sent({ ...apollo, idempotencyKey: key });
+      expect(idempotencyKey).toBe(`apollo:${PKG}:${String(key)}`);
+    },
+  );
+
   it("is one the SDK declares: another kind is dropped", async () => {
     emit({ source: "graphiti", provider: "openai", operation: "episode", idempotencyKey: "x", occurredAt: valid.occurredAt });
     await settle();
@@ -281,6 +317,70 @@ describe("the check cannot be passed by a later change", () => {
     event.provider = "@other/connector";
     await vi.waitFor(() => expect(emitted).toHaveBeenCalledTimes(1));
     expect(emitted.mock.calls[0]![0]).toMatchObject({ costUsd: 0.125, provider: PKG });
+  });
+});
+
+describe("the stored key fits the ledger's unique index", () => {
+  // A btree entry of Postgres holds at most 2,704 bytes, its header included.
+  const INDEX_ENTRY_MAX_BYTES = 2704;
+  const bytes = (text: string) => Buffer.byteLength(text, "utf8");
+  /** The bound the host keeps for a stored key, far below the index's own. */
+  const STORED_KEY_MAX_BYTES = 1024;
+  // Two folder names of 255 bytes, the most a file system takes.
+  const LONGEST_NAME = `@${"s".repeat(254)}/${"n".repeat(255)}`;
+  const storedKey = async (kind: string, name: string, key: string): Promise<string> => {
+    const event = kinds.find(([k]) => k === kind)![1];
+    return (await sent({ ...event, idempotencyKey: key }, name)).idempotencyKey;
+  };
+
+  it("stores a key that fitted the index before the package name stood in front of it", async () => {
+    const name = `@acme/${"n".repeat(58)}`;
+    const key = "k".repeat(2660);
+    expect(bytes(name)).toBe(64);
+    expect(bytes(`apollo:${name}:${key}`)).toBeGreaterThan(INDEX_ENTRY_MAX_BYTES);
+    const { idempotencyKey } = await sent({ ...apollo, idempotencyKey: key }, name);
+    expect(idempotencyKey).toMatch(new RegExp(`^apollo#sha256:${name}:[0-9a-f]{64}$`));
+    expect((await sent({ ...apollo, idempotencyKey: key }, name)).idempotencyKey).toBe(idempotencyKey);
+  });
+
+  it("has at most the bound's bytes for a key of any length and the longest package name", async () => {
+    for (const name of [PKG, LONGEST_NAME]) {
+      for (const char of ["k", "\u00e9", "\u20ac", "\u{1F600}"]) {
+        for (const count of [200, 1000, 100_000]) {
+          const stored = await storedKey("apollo", name, char.repeat(count));
+          expect(stored).toMatch(/^apollo(#sha256)?:@/);
+          expect(bytes(stored)).toBeLessThanOrEqual(STORED_KEY_MAX_BYTES);
+        }
+      }
+    }
+    // The service event's own cap, in the widest characters.
+    const service = await storedKey("service", LONGEST_NAME, "\u{1F600}".repeat(200));
+    expect(service).toMatch(/^service#sha256:/);
+    expect(bytes(service)).toBeLessThanOrEqual(STORED_KEY_MAX_BYTES);
+  });
+
+  it("changes form exactly past the bound, counted in bytes", async () => {
+    const room = STORED_KEY_MAX_BYTES - bytes(`llm:${PKG}:`);
+    expect(await storedKey("llm", PKG, "k".repeat(room))).toBe(`llm:${PKG}:${"k".repeat(room)}`);
+    expect(await storedKey("llm", PKG, "k".repeat(room + 1))).toMatch(/^llm#sha256:/);
+    // Fewer characters than the bound, more bytes.
+    expect(await storedKey("llm", PKG, "\u20ac".repeat(500))).toMatch(/^llm#sha256:/);
+  });
+
+  it("keeps long keys apart by key, package and kind, and from every key in clear", async () => {
+    const long = "k".repeat(3000);
+    const hashed = await storedKey("apollo", PKG, long);
+    const digest = hashed.slice(-64);
+    const others = [
+      await storedKey("apollo", PKG, `${long}k`),
+      await storedKey("apollo", "@acme/other-connector", long),
+      await storedKey("llm", PKG, long),
+      await storedKey("apollo", PKG, digest),
+      await storedKey("apollo", PKG, hashed),
+      await storedKey("apollo", PKG, `#sha256:${PKG}:${digest}`),
+    ];
+    expect(hashed).toMatch(/^apollo#sha256:/);
+    expect(new Set([hashed, ...others]).size).toBe(others.length + 1);
   });
 });
 

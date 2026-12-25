@@ -3,26 +3,26 @@
 //
 // The object an extension passes is its own code: a getter can throw or answer
 // differently each time, and the object can change after the call. So the host
-// reads each DECLARED field of the event's kind once, by name, at the call, and
-// builds its own event. Nothing else of the object is read, copied or logged.
+// reads each field its own contract declares for the event's kind once, by name,
+// at the call, and builds its own event. Nothing else of the object is read,
+// copied or logged.
 //
 // Two things are the host's to say, for every kind:
 //   - the key the ledger stores. Its index is unique over all rows, so a key an
 //     extension could choose freely could make another row disappear. The stored
-//     key is `<kind>:<package name>:<the extension's key>`; a package name holds
-//     no colon, and core's own rows use other forms;
+//     key names the kind and the package first; see `storedKey`;
 //   - the kind. Only the kinds the SDK declares are taken.
 //
 // A `service` event also carries its own cost, so its fields are checked, and
 // its provider is the package name the host loaded the extension under.
 
+import { createHash } from "node:crypto";
+import type { HostServiceUsageEvent } from "@cinatra-ai/sdk-extensions";
 import type {
-  HostApolloUsageEvent,
-  HostLlmUsageEvent,
-  HostServiceUsageEvent,
-  HostUsageEvent,
-} from "@cinatra-ai/sdk-extensions";
-import type { ServiceUsageEvent } from "@cinatra-ai/metric-usage-api";
+  ApolloUsageEvent,
+  LlmUsageEvent,
+  ServiceUsageEvent,
+} from "@cinatra-ai/metric-usage-api";
 
 const OPERATION_MAX = 200;
 const UNIT_MAX = 64;
@@ -39,10 +39,35 @@ const AHEAD_MAX_MS = 24 * 60 * 60 * 1000;
 const ISO_INSTANT =
   /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,9})?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/;
 
-/** The declared fields per kind; the type makes a missing or extra name an error. */
-type Fields<Event> = Record<Exclude<keyof Event, "source">, true>;
+/**
+ * The longest key stored in clear, in UTF-8 bytes. The unique index refuses an
+ * entry of more than 2,704 bytes, and a refused entry loses the event.
+ */
+const STORED_KEY_MAX_BYTES = 1024;
 
-const LLM_FIELDS: Fields<HostLlmUsageEvent> = {
+/**
+ * The key the ledger stores for `key` of the extension `packageName`:
+ *   `<kind>:<package name>:<key>`                      while that fits the bound,
+ *   `<kind>#sha256:<package name>:<SHA-256 of the key>` for a longer one.
+ * The same key always gives the same answer. A package name holds no colon and
+ * a kind no `#`, so neither form can equal the other, or a key of another kind
+ * or package; core's own rows start in other ways. A package name is at most
+ * 511 bytes (two folder names of at most 255), so the second form always fits.
+ */
+function storedKey(kind: string, packageName: string, key: string): string {
+  const clear = `${kind}:${packageName}:${key}`;
+  if (Buffer.byteLength(clear, "utf8") <= STORED_KEY_MAX_BYTES) return clear;
+  return `${kind}#sha256:${packageName}:${createHash("sha256").update(key, "utf8").digest("hex")}`;
+}
+
+/**
+ * The fields per kind; the type makes a missing or extra name an error. `false`
+ * marks a field that recording the event can do without: when it cannot be
+ * read, it is left out and the event is kept.
+ */
+type Fields<Event> = Record<Exclude<keyof Event, "source">, boolean>;
+
+const LLM_FIELDS: Fields<LlmUsageEvent> = {
   provider: true,
   model: true,
   operation: true,
@@ -58,12 +83,14 @@ const LLM_FIELDS: Fields<HostLlmUsageEvent> = {
   occurredAt: true,
   requestedProvider: true,
   effectiveProvider: true,
+  imageCount: false,
+  imagePromptTokensReported: false,
 };
-const APOLLO_FIELDS: Fields<HostApolloUsageEvent> = {
+const APOLLO_FIELDS: Fields<ApolloUsageEvent> = {
   operation: true,
   agentLabel: true,
-  requestCount: true,
-  resultCount: true,
+  requestCount: false,
+  resultCount: false,
   creditsConsumed: true,
   idempotencyKey: true,
   occurredAt: true,
@@ -77,17 +104,19 @@ const SERVICE_FIELDS: Fields<HostServiceUsageEvent> = {
   idempotencyKey: true,
   occurredAt: true,
 };
-const FIELDS_BY_KIND = new Map<unknown, Record<string, true>>([
+const FIELDS_BY_KIND = new Map<unknown, Record<string, boolean>>([
   ["llm", LLM_FIELDS],
   ["apollo", APOLLO_FIELDS],
   ["service", SERVICE_FIELDS],
 ]);
 
+/** `max` counts characters as Unicode code points, at most two units each. */
 function isText(value: unknown, max: number): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
-    value.length <= max &&
+    value.length <= 2 * max &&
+    [...value].length <= max &&
     value === value.trim() &&
     // Control characters, and half of a surrogate pair, which is stored as
     // another character than the one sent.
@@ -112,7 +141,7 @@ function isInstant(value: unknown): value is string {
 }
 
 export type ExtensionUsageReading =
-  | { ok: true; event: Exclude<HostUsageEvent, HostServiceUsageEvent> | ServiceUsageEvent }
+  | { ok: true; event: LlmUsageEvent | ApolloUsageEvent | ServiceUsageEvent }
   /** `field` is the first field that breaks its rule; never the value. */
   | { ok: false; field: string };
 
@@ -129,23 +158,34 @@ export function readExtensionUsageEvent(
     source = given.source;
     const fields = FIELDS_BY_KIND.get(source);
     if (fields === undefined) return { ok: false, field };
-    for (field of Object.keys(fields)) {
-      const value = given[field];
-      if (value !== undefined) read[field] = value;
+    for (const [name, needed] of Object.entries(fields)) {
+      field = name;
+      try {
+        const value = given[name];
+        if (value !== undefined) read[name] = value;
+      } catch (err) {
+        if (needed) throw err;
+      }
     }
   } catch {
     return { ok: false, field };
   }
 
-  // Every kind: a key that is not a text would not be the key that is stored.
-  if (typeof read.idempotencyKey !== "string") return { ok: false, field: "idempotencyKey" };
-  const idempotencyKey = `${String(source)}:${packageName}:${read.idempotencyKey}`;
-
   if (source !== "service") {
-    // The standing kinds keep their own rules: nothing but the key is checked.
+    // The standing kinds keep their own rules: only the key is looked at.
+    // A number or a boolean was stored as its text and still is. An object is
+    // refused: the text it is stored as is its own code's to choose.
+    const key = read.idempotencyKey;
+    if (!["string", "number", "bigint", "boolean"].includes(typeof key)) {
+      return { ok: false, field: "idempotencyKey" };
+    }
     return {
       ok: true,
-      event: { ...read, source, idempotencyKey } as Exclude<HostUsageEvent, HostServiceUsageEvent>,
+      event: {
+        ...read,
+        source,
+        idempotencyKey: storedKey(String(source), packageName, String(key)),
+      } as LlmUsageEvent | ApolloUsageEvent,
     };
   }
 
@@ -182,7 +222,7 @@ export function readExtensionUsageEvent(
       quantity: quantity + 0,
       costUsd: costUsd === null ? null : costUsd + 0,
       agentLabel,
-      idempotencyKey,
+      idempotencyKey: storedKey("service", packageName, read.idempotencyKey),
       occurredAt,
     },
   };

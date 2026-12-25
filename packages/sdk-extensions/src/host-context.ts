@@ -565,8 +565,8 @@ export type HostChosenCapabilityProvider =
  * discriminates; `occurredAt` is ISO-8601; `idempotencyKey` dedupes at-least-once
  * emission. The strict shape rejects malformed events at compile time rather than
  * letting them silently fail downstream.
- * The host reads the declared fields of the event's kind and nothing else, and
- * it keeps `idempotencyKey` apart per extension and per kind.
+ * The host reads the fields of the event's kind and nothing else, and it keeps
+ * `idempotencyKey` apart per extension and per kind.
  */
 export type HostLlmUsageEvent = {
   source: "llm";
@@ -609,7 +609,8 @@ export type HostApolloUsageEvent = {
  * The host checks the event when `emitUsage` is called, and reads the fields
  * below only. An event that breaks a rule is dropped and counted in the host's
  * log; `emitUsage` does not throw for it. A text is not empty, has no leading
- * or trailing space, no control character and no half of a surrogate pair.
+ * or trailing space, no control character and no half of a surrogate pair; its
+ * characters are counted as Unicode code points.
  *
  * An older host ignores this event without a message, so an extension that
  * emits it declares an `sdkAbiRange` from 2.16.0 on.
