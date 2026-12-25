@@ -99,17 +99,28 @@ describe.skipIf(!inBrowser)(`the card action column, drawn [${inBrowser ? "brows
       return [...document.querySelectorAll('[data-slot="installed-extension-card"]')].map((card) => {
         const settings = card.querySelector('[data-slot$="-settings"]');
         const column = settings.parentElement.parentElement;
-        const pad = parseFloat(getComputedStyle(column).paddingLeft);
-        const inner = { left: box(column).left + pad, right: box(column).right - pad };
+        const style = getComputedStyle(column);
+        const pad = [parseFloat(style.paddingLeft), parseFloat(style.paddingRight)];
+        const inner = { left: box(column).left + pad[0], right: box(column).right - pad[1] };
+        // An element box can be narrower than what it draws (a shrunk span
+        // whose text runs on), so each part is as wide as its box AND its
+        // drawn text and icons.
+        const extent = (el) => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const boxes = [box(el), ...range.getClientRects()];
+          return { left: Math.min(...boxes.map((r) => r.left)), right: Math.max(...boxes.map((r) => r.right)) };
+        };
         const name = [...column.querySelectorAll("span")].find((s) => s.textContent === siteName);
         const controls = [...column.querySelectorAll("a, button")];
         return {
           cut: box(column).right - box(card).right,
+          pad,
           parts: [...(name ? [name] : []), ...controls].map((el) => ({
             text: el.textContent.trim(),
             width: box(el).width,
-            left: box(el).left - inner.left,
-            right: inner.right - box(el).right,
+            left: extent(el).left - inner.left,
+            right: inner.right - extent(el).right,
           })),
         };
       });
@@ -122,6 +133,7 @@ describe.skipIf(!inBrowser)(`the card action column, drawn [${inBrowser ? "brows
     ]);
     for (const card of drawn) {
       expect(card.cut, "the column runs past the card").toBeLessThanOrEqual(0.5);
+      expect(Math.min(...card.pad), "the column lost its side padding").toBeGreaterThanOrEqual(16);
       for (const part of card.parts) {
         expect(part.width, `${part.text} is not drawn`).toBeGreaterThan(0);
         expect(part.left, `${part.text} runs out of the column on the left`).toBeGreaterThanOrEqual(-0.5);
