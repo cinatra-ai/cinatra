@@ -95,7 +95,19 @@ describe("grouped renderer registration", () => {
     expect(entry?.priority).toBe(50);
   });
 
-  it("an older pack's sender binding (priority 100) still wins over the grouped entry, drawn by the plain form", () => {
+  it("an older pack's sender binding (priority 100) still wins over a matching priority 50 entry, drawn by the plain form", () => {
+    // Two entries match: one with the grouped entry's priority, registered
+    // first, and then the binding. Only the priority decides between them.
+    fieldRendererRegistry.clear();
+    ensureDefaultFieldRenderersRegistered();
+    fieldRendererRegistry.register({
+      id: "@example-org/other-agent:sender-step",
+      priority: 50,
+      condition: (_fieldName, schema) => schema["x-renderer"] === OLDER_SENDER_ID,
+      renderer: () => null,
+    });
+    registerFieldRendererBindings([{ id: OLDER_SENDER_ID, kind: "gmail-sender", priority: 100 }]);
+
     const entry = fieldRendererRegistry.resolve(
       "senderEmail",
       { "x-renderer": OLDER_SENDER_ID },
