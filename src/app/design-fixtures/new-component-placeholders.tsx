@@ -75,7 +75,7 @@ export function NewComponentPlaceholders() {
             name="Email Outreach Agent"
             accentColor="plum"
             emblem={<BotIcon className="size-5" />}
-            indicator={{ label: "Daily 9am", dotColour: "var(--success)" }}
+            indicator={{ label: "Daily 9am" }}
           />
         </div>
         <div className="w-72">

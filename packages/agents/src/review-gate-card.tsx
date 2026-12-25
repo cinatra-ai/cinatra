@@ -2837,7 +2837,7 @@ function IslandLoadTimedOut({ onRetry }: { onRetry: () => void }): ReactElement 
       className="grid h-full place-items-center px-4 text-center"
     >
       <div>
-        <div className="mx-auto mb-2.5 grid size-9 place-items-center rounded-lg bg-destructive/10 text-destructive">
+        <div className="mx-auto mb-2.5 grid size-9 place-items-center rounded-lg bg-island-failed text-destructive">
           <CircleX aria-hidden="true" className="size-[18px]" />
         </div>
         <p className="font-sans text-sm font-semibold text-foreground">The preview did not load</p>

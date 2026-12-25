@@ -61,6 +61,14 @@
      theme gives the stock shadcn scale. */
   [data-theme="retro"] {
     --retro-radius-scale: 1;
+    /* The extension card indicator: the dot and the Updating spinner keep
+       the green of the retro drawing. The default theme falls back to the
+       foreground ink (extension-card.tsx). */
+    --extension-indicator: var(--success);
+    /* The preview-failed tile of the review card keeps the 10% red ground
+       of the retro drawing in both modes. The default theme falls back to
+       the soft destructive ground (theme.css). */
+    --island-failed-ground: color-mix(in oklab, var(--destructive) 10%, transparent);
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
      wide tracking. A class that a call site sets wins against each value. */

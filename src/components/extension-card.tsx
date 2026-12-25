@@ -43,7 +43,7 @@ import {
  *     name="Email Outreach Agent"
  *     accentColor="plum"
  *     emblem={<BotIcon />}
- *     indicator={{ label: "Daily 9am", dotColour: "var(--success)" }}
+ *     indicator={{ label: "Daily 9am" }}
  *   />
  */
 
@@ -51,7 +51,7 @@ export type { ExtensionAccent };
 
 export type ExtensionIndicator = {
   label: string;
-  dotColour?: string;     // CSS colour string; defaults to success green
+  dotColour?: string;     // CSS colour string; defaults to the foreground ink (retro: green)
   spinning?: boolean;     // small spinner instead of a dot (e.g. "Updating")
 };
 
@@ -230,7 +230,7 @@ function ExtensionCardChip({
         ) : indicator ? (
           <Indicator
             label={indicator.label}
-            dotColour={indicator.dotColour ?? "var(--success)"}
+            dotColour={indicator.dotColour ?? EXTENSION_INDICATOR_INK}
             spinning={indicator.spinning}
           />
         ) : null}
@@ -501,6 +501,11 @@ export function ExtensionCardListingBanner({
     </div>
   );
 }
+
+// The ink of the indicator dot and the Updating spinner: the foreground ink
+// in the default theme (green is for approval only). The retro pack sets
+// --extension-indicator to the green of its drawing (retro.css).
+const EXTENSION_INDICATOR_INK = "var(--extension-indicator, var(--foreground))";
 
 function Indicator({
   label,

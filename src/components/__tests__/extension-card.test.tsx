@@ -162,6 +162,34 @@ describe("ExtensionCard shell mode default (variant=chip) — non-marketplace li
   });
 });
 
+describe("the indicator ink: the foreground ink in the default theme, the retro green in the retro pack", () => {
+  const RETRO_PACK =
+    (/\[data-theme="retro"\]\s*\{([^}]*)\}/.exec(
+      readFileSync(join(__dirname, "..", "..", "..", "packages", "design", "src", "retro.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, ""),
+    ) ?? [])[1] ?? "";
+  const INK = "var(--extension-indicator, var(--foreground))";
+
+  it.each([
+    ["host", ExtensionCard],
+    ["sdk", SDKExtensionCard],
+  ] as const)("%s card: the dot and the Updating spinner default to the indicator ink", (_copy, Card) => {
+    const dot = renderToStaticMarkup(
+      <Card name="Outbound Agent" accentColor="plum" emblem={<SquareEmblem />} indicator={{ label: "Daily 9am" }} />,
+    );
+    expect(dot).toContain(`background:${INK}`);
+    expect(dot).not.toContain("var(--success)");
+    const spinner = renderToStaticMarkup(
+      <Card name="Outbound Agent" accentColor="plum" emblem={<SquareEmblem />} indicator={{ label: "Updating", spinning: true }} />,
+    );
+    expect(spinner).toContain(`color:${INK}`);
+    expect(spinner).not.toContain("var(--success)");
+  });
+
+  it("the retro pack sets the indicator ink to the green of its drawing", () => {
+    expect(RETRO_PACK).toMatch(/--extension-indicator:\s*var\(--success\);/);
+  });
+});
+
 describe("ExtensionCard button mode (§V) — unchanged accessible name", () => {
   it("keeps the explicit aria-label so the font-display name is machine-readable", () => {
     const html = renderToStaticMarkup(
