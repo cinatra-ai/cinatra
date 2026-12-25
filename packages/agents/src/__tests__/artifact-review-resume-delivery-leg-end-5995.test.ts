@@ -62,6 +62,9 @@ const gateStoreMock = vi.hoisted(() => ({
   recordResumeTaskResult: vi.fn(async () => true),
   deferResumeIntent: vi.fn(async () => true),
 }));
+// cinatra#6846: the decisions on the step's artifacts, read from the store. Real-store
+// proof: review-decision-per-artifact-6846.integration.test.ts.
+vi.mock("../declared-review-decisions", () => ({ readReviewedArtifacts: vi.fn(async () => []) }));
 vi.mock("../artifact-review-gate-store", () => gateStoreMock);
 
 type HandlerInput = { onAnswerNotApplied?: () => void; onSegmentReceiptNotStored?: () => void };

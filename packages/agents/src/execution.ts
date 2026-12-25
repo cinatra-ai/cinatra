@@ -3223,6 +3223,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
               reviewTaskId,
               comment: null,
               targets: waivedTargets,
+              // cinatra#6846: the decision on each artifact, as every review answer states it.
+              artifacts: waivedTargets.map((target) => ({ ...target, decision: "waived", comment: null })),
             },
           });
           // THE FENCE (cinatra#6532). The caller's `fromStatus` is what it
