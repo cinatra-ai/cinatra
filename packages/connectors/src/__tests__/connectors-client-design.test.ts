@@ -480,10 +480,14 @@ describe("ConnectorsClient design-system contract", () => {
       expect(sort![0]).not.toMatch(/size="sm"/);
     });
 
-    it("gives the search field the 300px width of the connectors drawing", () => {
-      const wrap = SRC.match(/<div className="relative ([^"]+)">\s*<ToolbarSearchInput/);
-      expect(wrap).not.toBeNull();
-      expect(wrap![1].split(/\s+/)).toEqual(["w-[300px]"]);
+    it("gives the search field the 300px of the connectors drawing and lets it shrink so no control is cut", () => {
+      // The toolbar does not wrap (components drawing). The search group
+      // starts at 300px and is the one group that shrinks, so the sort
+      // control stays in view in a narrow window.
+      const group = SRC.match(/<ToolbarGroup className="([^"]+)">\s*\{\/\*[\s\S]*?\*\/\}\s*<div className="relative ([^"]+)">\s*<ToolbarSearchInput/);
+      expect(group).not.toBeNull();
+      expect(group![1].split(/\s+/)).toEqual(["min-w-0", "shrink", "basis-[300px]"]);
+      expect(group![2].split(/\s+/)).toEqual(["w-full", "min-w-0"]);
     });
 
     it("draws both empty panels as the stock Empty with its dashed border", () => {

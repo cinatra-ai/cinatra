@@ -108,10 +108,11 @@ describe("ConnectorBadge shared component", () => {
     expect(connected![0]).toContain("className={cn(CONNECTED_CHIP, !label && ICON_ONLY_CHIP)}");
   });
 
-  it("labels the badge for assistive tech with exactly the spec names", () => {
+  it("labels the badge for assistive tech: the spec names, with the count after a comma", () => {
     // The connectors drawing names the two states "Connected" and
-    // "Not connected". A count never goes into the name.
-    expect(SRC).toContain('aria-label="Connected"');
+    // "Not connected". An icon-only badge still says how many connections
+    // it stands for: "Connected, 2 connections".
+    expect(SRC).toMatch(/aria-label=\{label \? `Connected, \$\{label\}` : "Connected"\}/);
     expect(SRC).not.toContain("Connected (");
     expect(SRC).toContain('aria-label="Not connected"');
   });

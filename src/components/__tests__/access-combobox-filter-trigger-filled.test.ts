@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { retroRemap } from "../ui/__tests__/retro-stylesheet-rules";
 
 const SRC = readFileSync(resolve(process.cwd(), "packages/sdk-ui/src/access-combobox.tsx"), "utf8");
 
@@ -44,5 +45,13 @@ describe("AccessCombobox multiple-mode trigger", () => {
     for (const c of contents) expect(c).toMatch(/className="[^"]*\brounded-2xl\b[^"]*"/);
     expect(SRC).not.toContain('className="bg-surface-strong h-8 pr-7"');
     expect(SRC).toMatch(/placeholder="Search…"[\s\S]*?className="h-8 pr-7"/);
+  });
+
+  it("keeps the retro popover corner on the 2xl popover of the picker", () => {
+    // The picker popovers carry rounded-2xl; the retro pack draws every
+    // popover with its 8px corner (--radius-lg), on the 3xl stock class and
+    // on this one.
+    expect(retroRemap("popover-content", "rounded-3xl")).toBe("border-radius: var(--radius-lg);");
+    expect(retroRemap("popover-content", "rounded-2xl")).toBe("border-radius: var(--radius-lg);");
   });
 });
