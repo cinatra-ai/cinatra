@@ -22,4 +22,17 @@ describe("AccessCombobox multiple-mode trigger", () => {
     expect(c).toEqual(expect.arrayContaining(["bg-input/50", "font-normal"]));
     expect(c).not.toContain("bg-surface-strong");
   });
+
+  it("is the same filled trigger in single mode (the form picker)", () => {
+    // The components drawing: every picker trigger has the Input chrome.
+    const trigger = SRC.match(/<PopoverTrigger asChild>\s*<Button\b[\s\S]*?>/);
+    expect(trigger).not.toBeNull();
+    expect(trigger![0]).toMatch(/variant="ghost"/);
+    const m = trigger![0].match(/className="([^"]+)"/);
+    expect(m).not.toBeNull();
+    const c = m![1].split(/\s+/);
+    expect(c).toEqual(expect.arrayContaining(["w-full", "bg-input/50", "font-normal"]));
+    expect(c).not.toContain("border-line");
+    expect(c).not.toContain("rounded-control");
+  });
 });

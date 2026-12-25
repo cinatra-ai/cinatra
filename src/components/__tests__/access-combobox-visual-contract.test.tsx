@@ -43,7 +43,8 @@ describe("AccessCombobox single-mode spec alignment (app-permissions.html §III)
 
   it("trigger uses the shared Button-default height (no h-9 override)", () => {
     expect(SOURCE).not.toMatch(/w-full h-9 justify-between/);
-    expect(SOURCE).toMatch(/w-full justify-between rounded-control border-line font-normal/);
+    // The trigger is filled (the Input chrome): see access-combobox-filter-trigger-filled.test.ts.
+    expect(SOURCE).toMatch(/w-full justify-between bg-input\/50 font-normal/);
   });
 
   it("§2.3/§3.2: NO scope group headings — the pre-#1607 heading spans are gone", () => {
