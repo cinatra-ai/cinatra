@@ -174,6 +174,7 @@ vi.mock("@/lib/auth-session", () => ({
   })),
   isPlatformAdmin: () => false,
   resolveOrgRoleForSession: vi.fn(async () => "member"),
+  resolveActorGrantsForUserInOrg: vi.fn(async () => ({ orgRole: "member", teamIds: [], projectGrants: [] })),
 }));
 
 vi.mock("@/lib/better-auth-db", () => ({
