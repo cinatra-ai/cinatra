@@ -398,6 +398,58 @@ describe("what the same file writes into a set or a table after or beside its li
     expect(r.ok, text(r)).toBe(true);
   });
 
+  it("RED: a Map built from a concat of same-file entries", async () => {
+    const code =
+      route() +
+      `const ENTRIES: [string, number][] = [["alpha_beta_held", 1]];\n` +
+      `const KNOWN = new Map(ENTRIES.concat([["alpha_beta_joined", 2]]));\n` +
+      `export const known = (tool: string) => KNOWN.has(tool);\n`;
+    await expectNames(code, "admission set", "held", "joined");
+  });
+
+  it("RED: what is added to a same-file set, list or Map before it is spread or copied into the matched one", async () => {
+    const code =
+      `const MORE = new Set<string>();\nMORE.add("alpha_beta_added");\n` +
+      `const LIST: string[] = [];\nLIST.push("alpha_beta_pushed", ...["alpha_beta_spread"]);\nLIST.unshift("alpha_beta_first");\nLIST[9] = "alpha_beta_indexed";\n` +
+      withMembers("...MORE, ...LIST") +
+      `const SOURCE = new Map<string, number>();\nSOURCE.set("alpha_beta_key", 1);\nconst PAIRS: [string, number][] = [];\nPAIRS.push(["alpha_beta_pair", 1]);\n` +
+      `const COPY = new Map([...SOURCE, ...PAIRS]);\nexport const known = (tool: string) => COPY.has(tool);\n`;
+    await expectNames(code, "admission set", "added", "first", "indexed", "key", "pair", "pushed", "spread");
+  });
+
+  it("RED: what is written into a same-file object before it is put into the table", async () => {
+    const code =
+      route({ shapers: `  ...SPREAD,\n` }) +
+      `const EXTRA: Record<string, unknown> = {};\nObject.assign(EXTRA, { alpha_beta_assigned: shape });\nObject.assign(TOOL_INPUT_SHAPERS, EXTRA);\n` +
+      `const NAMED = "alpha_beta_const";\nconst SPREAD: Record<string, unknown> = {};\nSPREAD.alpha_beta_property = shape;\nSPREAD["alpha_beta_element"] = shape;\nSPREAD[NAMED] = shape;\n`;
+    await expectNames(code, "input shaper table", "assigned", "const", "element", "property");
+  });
+
+  it("RED: a circle of names ends, and each written name is still read", async () => {
+    const code =
+      `let FIRST: string[] = ["alpha_beta_start"];\nlet SECOND = [...FIRST];\nFIRST = SECOND.concat("alpha_beta_round");\nSECOND = FIRST;\n` +
+      withMembers("...SECOND");
+    await expectNames(code, "admission set", "round", "start");
+  });
+
+  it("an object that the file only writes by the tool name is no shaper table", async () => {
+    const code =
+      route() +
+      `const counts: Record<string, number> = {};\nObject.assign(counts, { alpha_beta_send: 0 });\n` +
+      `export function count(tool: string) {\n  counts[tool] = 1;\n  counts[tool] += 1;\n  counts[tool]++;\n  --counts[tool];\n  delete counts[tool];\n}\n`;
+    const r = await check({ code });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.counts.items).toBe(0);
+  });
+
+  it("RED: a table whose value by the tool name is used is read, also through an assignment that hands it on", async () => {
+    const code =
+      route() +
+      `const LAZY: Record<string, unknown> = { alpha_beta_lazy: shape };\nexport const lazy = (tool: string) => (LAZY[tool] ??= shape);\n` +
+      `const SEEN: Record<string, number> = { alpha_beta_seen: 0 };\nexport const next = (tool: string) => SEEN[tool]++;\n`;
+    await expectNames(code, "input shaper table", "lazy", "seen");
+  });
+
   it("ordinary code stays green: a name held elsewhere, an imported list, a set or table that is not matched", async () => {
     const code =
       `import { MORE, EXTRA } from "./lists";\n` +
