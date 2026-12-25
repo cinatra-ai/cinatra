@@ -19,6 +19,7 @@ import "./jsdom-shims";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import React from "react";
+import { renderToString } from "react-dom/server";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { chartPluginRegistry } from "drizzle-cube/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -102,15 +103,39 @@ const CONFIG = {
   grid: { cols: 12, rowHeight: 50, minW: 3, minH: 4 },
 } as never;
 
-const dashboard = (
-  <ReadOnlyComposedDashboard config={CONFIG} dataRoad={{ road: "session", apiUrl: "/api/dashboards/cubejs-api/v1" }} />
+const viewOf = (keys: object) => (
+  <ReadOnlyComposedDashboard
+    config={{ ...(CONFIG as object), ...keys } as never}
+    dataRoad={{ road: "session", apiUrl: "/api/dashboards/cubejs-api/v1" }}
+  />
 );
+const dashboard = viewOf({});
+
+/** Every way the library lays a dashboard out: name, window width, layout mode. */
+const LAYOUTS = [
+  ["the grid layout", 1440, "grid"],
+  ["the rows layout", 1440, "rows"],
+  ["the stacked layout", 360, "grid"],
+] as const;
+
+/** The card of the one portlet: the inner of the elements that carry its id. */
+function cardOf(container: HTMLElement): Element {
+  return [...container.querySelectorAll("[data-portlet-id]")].at(-1)!;
+}
+
+/** The elements of the view that are given a frame. */
+function framed(container: HTMLElement): Element[] {
+  const parts = ["box-shadow", "outline", "border-width", "border-radius"];
+  return [...container.querySelectorAll("[data-cinatra-read-only-composition] *")].filter((element) =>
+    parts.some((part) => allDeclared(element, part).length > 0),
+  );
+}
 
 /** The dashboard with one portlet, changed by `portlet`, and answered by `answer`. */
-async function drawPortlet(portlet: object, answer: () => Promise<Response>, dashboardProps: object = {}) {
+async function drawPortlet(portlet: object, answer: () => Promise<Response>, dashboardProps: object = {}, keys: object = {}) {
   vi.stubGlobal("fetch", vi.fn(answer));
   const [first] = (CONFIG as { portlets: object[] }).portlets;
-  const config = { ...(CONFIG as object), portlets: [{ ...first, ...portlet }] } as never;
+  const config = { ...(CONFIG as object), ...keys, portlets: [{ ...first, ...portlet }] } as never;
   return draw(
     <ReadOnlyComposedDashboard
       {...dashboardProps}
@@ -178,20 +203,18 @@ describe.each([
   });
 
   describe("a portlet has the frame of a card", () => {
-    it.each([
-      ["the grid layout", 1440],
-      ["the stacked layout", 360],
-    ])("%s draws the card's corner, ring and shadow, and no border", async (_name, width) => {
+    it.each(LAYOUTS)("%s draws the card's corner, ring and shadow, once, and no border", async (_name, width, layoutMode) => {
       setWindowWidth(width);
-      const { container } = draw(dashboard);
+      const { container } = draw(viewOf({ layoutMode }));
       await waitFor(() => expect(container.querySelector("[data-portlet-id]")).not.toBeNull());
-      const portlet = container.querySelector("[data-portlet-id]")!;
-      expect(declared(portlet, "border-width")).toBe("0 !important");
-      expect(declared(portlet, "border-radius")).toBe("min(var(--radius-4xl, 24px), 24px) !important");
-      expect(declared(portlet, "box-shadow")).toMatch(/^var\(--shadow-sm/);
+      const card = cardOf(container);
+      expect(framed(container)).toEqual([card]);
+      expect(declared(card, "border-width")).toBe("0 !important");
+      expect(declared(card, "border-radius")).toBe("min(var(--radius-4xl, 24px), 24px) !important");
+      expect(declared(card, "box-shadow")).toBe("var(--cinatra-shadow-soft) !important");
       // Inside the edge: the grid's container clips what is drawn outside it.
-      expect(declared(portlet, "outline")).toBe("1px solid var(--cinatra-portlet-ring)");
-      expect(declared(portlet, "outline-offset")).toBe("-1px");
+      expect(declared(card, "outline")).toBe("1px solid var(--cinatra-portlet-ring)");
+      expect(declared(card, "outline-offset")).toBe("-1px");
       const composition = container.querySelector("[data-cinatra-read-only-composition]")!;
       expect(declared(composition, "--cinatra-portlet-ring")).toContain("var(--foreground) 5%");
       container.setAttribute("data-mode", "dark");
@@ -202,30 +225,34 @@ describe.each([
       ]);
     });
 
-    it.each([
-      ["the grid layout", 1440],
-      ["the stacked layout", 360],
-    ])("%s: a transparent text portlet, which the library draws with no frame, gets none", async (_name, width) => {
+    const NOTE = { chartType: "markdown", chartConfig: {}, displayConfig: { content: "A note", transparentBackground: true } };
+
+    it.each(LAYOUTS)("%s: a transparent text portlet, which the library draws with no frame, gets none", async (_name, width, layoutMode) => {
       setWindowWidth(width);
-      const container = await drawPortlet(
-        { chartType: "markdown", chartConfig: {}, displayConfig: { content: "A note", transparentBackground: true } },
-        rows([]),
-      );
+      const container = await drawPortlet(NOTE, rows([]), {}, { layoutMode });
       await waitFor(() => expect(container.textContent).toContain("A note"));
-      const portlet = container.querySelector("[data-portlet-id]")!;
-      for (const property of ["box-shadow", "outline", "border-width", "border-radius"]) {
-        expect(declared(portlet, property), property).toBeUndefined();
-      }
+      expect(framed(container)).toEqual([]);
+    });
+
+    it("the server's markup, whose inline styles are spelt another way, gets the same frames", () => {
+      const [first] = (CONFIG as { portlets: object[] }).portlets;
+      const portlets = [first, { ...first, ...NOTE, id: "note", y: 8 }];
+      const host = document.createElement("div");
+      host.innerHTML = renderToString(viewOf({ portlets }));
+      document.body.appendChild(host);
+      expect(host.querySelectorAll("[data-portlet-id]").length).toBe(2);
+      expect(framed(host).map((element) => element.getAttribute("data-portlet-id"))).toEqual(["runs-by-agent"]);
     });
   });
 
   describe("a portlet has no control", () => {
     it.each([
-      ["the grid layout", 1440, ".portlet-drag-handle"],
-      ["the stacked layout", 360, ".mobile-stacked-layout"],
-    ])("%s displays none of the header's buttons", async (_name, width, layout) => {
+      ["the grid layout", 1440, "grid", ".react-grid-item .portlet-drag-handle"],
+      ["the rows layout", 1440, "rows", ".dc-row-layout .portlet-drag-handle"],
+      ["the stacked layout", 360, "grid", ".mobile-stacked-layout"],
+    ])("%s displays none of the header's buttons", async (_name, width, layoutMode, layout) => {
       setWindowWidth(width);
-      const { container } = draw(dashboard);
+      const { container } = draw(viewOf({ layoutMode }));
       await waitFor(() => expect(container.querySelector(layout)).not.toBeNull());
       expect(container.textContent).toContain("Runs by agent");
       const buttons = [...container.querySelectorAll("button")];
@@ -249,11 +276,11 @@ describe.each([
       return box;
     }
 
-    async function openDetails(answer: () => Promise<Response>, chartType: string, width: number) {
+    async function openDetails(answer: () => Promise<Response>, chartType: string, width: number, layoutMode: string) {
       setWindowWidth(width);
       vi.spyOn(console, "error").mockImplementation(() => {});
       // A short portlet: the debug details do not fit in it.
-      const container = await drawPortlet({ chartType, h: 4 }, answer);
+      const container = await drawPortlet({ chartType, h: 4 }, answer, {}, { layoutMode });
       await waitFor(() => expect(container.querySelector("details")).not.toBeNull(), { timeout: 20_000 });
       const details = [...container.querySelectorAll("details")];
       for (const one of details) one.open = true;
@@ -262,7 +289,7 @@ describe.each([
 
     function expectReachable(container: HTMLElement, last: Element) {
       const box = clippingBox(last)!;
-      const portlet = container.querySelector("[data-portlet-id]")!;
+      const portlet = cardOf(container);
       expect(declared(portlet, "overflow"), "the portlet clips at its corners").toBe("hidden");
       expect(box, "a box inside the portlet scrolls, before the portlet clips").not.toBe(portlet);
       expect(declared(box, "overflow")).toBe("auto");
@@ -270,22 +297,16 @@ describe.each([
       return box;
     }
 
-    it.each([
-      ["the grid layout", 1440],
-      ["the stacked layout", 360],
-    ])("%s: the debug details of a failed query scroll inside the portlet", async (_name, width) => {
+    it.each(LAYOUTS)("%s: the debug details of a failed query scroll inside the portlet", async (_name, width, layoutMode) => {
       const refused = async () => new Response(JSON.stringify({ error: "This data is not available." }), { status: 400 });
-      const { container, last } = await openDetails(refused, "bar", width);
+      const { container, last } = await openDetails(refused, "bar", width, layoutMode);
       expect(container.textContent).toContain("This data is not available.");
       const card = expectReachable(container, last);
       expect(card.textContent).toContain("This data is not available.");
       expect(homeRulesReaching(container)).toEqual([]);
     }, 30_000);
 
-    it.each([
-      ["the grid layout", 1440],
-      ["the stacked layout", 360],
-    ])("%s: so do those of a chart that failed to draw, from their first line on", async (_name, width) => {
+    it.each(LAYOUTS)("%s: so do those of a chart that failed to draw, from their first line on", async (_name, width, layoutMode) => {
       chartPluginRegistry.register({
         type: "cannot-draw",
         label: "Cannot draw",
@@ -297,7 +318,7 @@ describe.each([
         }),
       } as unknown as Parameters<typeof chartPluginRegistry.register>[0]);
       const answer = rows([{ "agent_runs.agent_name": "a", "agent_runs.count": 1 }]);
-      const { container, last } = await openDetails(answer, "cannot-draw", width);
+      const { container, last } = await openDetails(answer, "cannot-draw", width, layoutMode);
       expect(container.textContent).toContain("This chart cannot be drawn.");
       expect(declared(expectReachable(container, last), "justify-content")).toBe("safe center");
       expect(homeRulesReaching(container)).toEqual([]);
@@ -417,14 +438,10 @@ describe.each([
 
 describe("the home's stylesheet", () => {
   // The error states ask the same, where they are drawn.
-  it.each([
-    ["the grid layout", 1440],
-    ["the scaled grid", 900],
-    ["the stacked layout", 360],
-  ])("has no rule that reaches a read-only dashboard: %s", async (_name, width) => {
+  it.each([...LAYOUTS, ["the scaled grid", 900, "grid"] as const])("has no rule that reaches a read-only dashboard: %s", async (_name, width, layoutMode) => {
     place = DASHBOARDS_PAGE;
     setWindowWidth(width);
-    const { container } = draw(dashboard);
+    const { container } = draw(viewOf({ layoutMode }));
     await waitFor(() => expect(container.querySelector("[data-portlet-id]")).not.toBeNull());
     expect(homeRulesReaching(container)).toEqual([]);
   });

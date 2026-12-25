@@ -246,7 +246,8 @@
  *    centres its content, and centred content that overflows cannot be scrolled
  *    to at its start, hence `safe`.
  * The debug `<pre>` blocks keep their own inner scrolling. Pinned against the
- * installed bundle by portlet-error-card-contract.test.ts. */
+ * installed bundle by portlet-error-card-contract.test.ts. In the rows layout the
+ * clip also meets the column around the card, which has the card's own box. */
 .dashboard-grid-container [data-portlet-id] {
   overflow: hidden;
 }
@@ -271,8 +272,12 @@
  * small shadow, no border. drizzle-cube writes its border and shadow INLINE, so
  * `!important` is needed. The ring is an outline drawn INSIDE the edge: the grid
  * has no padding and its container clips, so a ring around the outside would be
- * cut off at every outer edge. A transparent portlet, which the library draws
- * with no shadow, keeps having no frame. */
+ * cut off at every outer edge. The shadow is the application's own soft one:
+ * Tailwind's `--shadow-sm` is in a build only when some file names it.
+ *
+ * `bg-dc-surface` is the class the library gives the CARD of a portlet that has
+ * a frame, in every layout. The id alone is not the card: the rows layout puts it
+ * on the column around the card too, and a transparent portlet has no frame. */
 [data-cinatra-read-only-composition] {
   --cinatra-portlet-ring: color-mix(in oklab, var(--foreground) 5%, transparent);
 }
@@ -281,12 +286,12 @@
   --cinatra-portlet-ring: color-mix(in oklab, var(--foreground) 10%, transparent);
 }
 
-[data-cinatra-read-only-composition] [data-portlet-id]:not([style*="box-shadow: none"]) {
+[data-cinatra-read-only-composition] [data-portlet-id].bg-dc-surface {
   border-width: 0 !important;
   border-radius: min(var(--radius-4xl, 24px), 24px) !important;
   outline: 1px solid var(--cinatra-portlet-ring);
   outline-offset: -1px;
-  box-shadow: var(--shadow-sm, var(--dc-shadow-sm)) !important;
+  box-shadow: var(--cinatra-shadow-soft) !important;
 }
 
 /* A read-only dashboard is a view: no control on a portlet (cinatra#3092,
