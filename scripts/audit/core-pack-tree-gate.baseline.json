@@ -94,7 +94,6 @@
   "unmarkedFlows": {
     "docker/wayflow/tests/fixtures/hand_authored_context_subflow.json": 1,
     "docker/wayflow/tests/fixtures/pinned_blog_draft_writer_context_subflow.json": 1,
-    "docker/wayflow/tests/fixtures/publish_gate_parity.json": 3,
     "docker/wayflow/tests/fixtures/regenerate-segment-blog-pipeline.json": 1
   }
 }

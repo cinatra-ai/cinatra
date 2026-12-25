@@ -44,7 +44,12 @@ const WORKFLOW = ".github/workflows/design-visual-verify.yml";
 const TEXT = readFileSync(join(REPO_ROOT, WORKFLOW), "utf8");
 const LINES = TEXT.split("\n");
 
-const JOBS_LINE = LINES.findIndex((line) => line === "jobs:");
+/** The workflow that draws the goldens `pixel-diff` compares against. */
+const REFRESH_WORKFLOW = ".github/workflows/design-baselines-refresh.yml";
+const REFRESH_LINES = readFileSync(join(REPO_ROOT, REFRESH_WORKFLOW), "utf8").split("\n");
+
+const jobsLineOf = (lines) => lines.findIndex((line) => line === "jobs:");
+const JOBS_LINE = jobsLineOf(LINES);
 const JOB_HEADER = /^ {2}([A-Za-z0-9_-]+):\s*$/;
 
 /** Job ids in file order — the order IS the boundary, so it is asserted. */
@@ -66,14 +71,16 @@ function jobIds() {
 export const isComment = (line) => /^\s*#/.test(line);
 
 /** One job's own block, from its header to the next job header, comments out. */
-function jobBlock(id) {
-  const start = LINES.findIndex(
-    (line, index) => index > JOBS_LINE && JOB_HEADER.exec(line)?.[1] === id,
+function jobBlock(id, lines = LINES) {
+  const jobsLine = jobsLineOf(lines);
+  const start = lines.findIndex(
+    (line, index) => index > jobsLine && JOB_HEADER.exec(line)?.[1] === id,
   );
   if (start === -1) return null;
   let end = start + 1;
-  while (end < LINES.length && !JOB_HEADER.test(LINES[end])) end += 1;
-  return LINES.slice(start, end)
+  while (end < lines.length && !JOB_HEADER.test(lines[end])) end += 1;
+  return lines
+    .slice(start, end)
     .filter((line) => !isComment(line))
     .join("\n");
 }
@@ -95,6 +102,11 @@ function triggerPaths() {
 
 const SELECT = jobBlock("select");
 const PIXEL_DIFF = jobBlock("pixel-diff");
+const REFRESH = jobBlock("refresh", REFRESH_LINES);
+
+/** Every `runs-on` value of one job block (its comment lines are already out). */
+const runsOnValues = (block) =>
+  [...(block ?? "").matchAll(/^ {4}runs-on:(.*)$/gm)].map((match) => match[1].trim());
 
 const TESTID_CHECK = "node scripts/design/check-conformance-testids.mjs";
 const RATCHET_CHECK = "node scripts/design/check-conformance-ratchet.mjs";
@@ -107,18 +119,26 @@ describe("the cheap job comes first", () => {
     expect(jobIds()).toContain("pixel-diff");
   });
 
-  it("gives `select` and the expensive job each their own runner class", () => {
-    // The routing form. The cheap selection job takes the gate class; the
-    // expensive job takes PIXEL, a class of its own, because the committed
-    // goldens are drawn on the hosted class and the picture comparison never
-    // passes on a self-hosted machine that renders the fixtures page
-    // differently.
+  it("gives `select` the gate class and the expensive job one pinned hosted image", () => {
+    // The cheap selection job is routed by the gate class variable. The
+    // expensive job is routed by no variable: the committed goldens belong to
+    // the image that draws them, so it names that image, and never the moving
+    // label `ubuntu-latest` (cinatra#6870).
     expect(SELECT).toContain(
       "runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '\"ubuntu-latest\"') }}",
     );
-    expect(PIXEL_DIFF).toContain(
-      "runs-on: ${{ fromJSON(vars.CI_RUNNER_PIXEL || '\"ubuntu-latest\"') }}",
-    );
+    expect(runsOnValues(PIXEL_DIFF)).toEqual(["ubuntu-26.04"]);
+  });
+
+  it("draws the goldens on the same fixed hosted image that compares them", () => {
+    // The two jobs move to another image only together, and only with a
+    // re-draw. The versioned label is part of the rule: `ubuntu-latest` or one
+    // variable in both jobs would be equal here and could still change the
+    // image under the committed goldens.
+    const compares = runsOnValues(PIXEL_DIFF);
+    expect(compares).toHaveLength(1);
+    expect(compares[0]).toMatch(/^ubuntu-\d+\.\d+$/);
+    expect(runsOnValues(REFRESH)).toEqual(compares);
   });
 
   it("pays no install, no build, no browser and no boot in `select`", () => {

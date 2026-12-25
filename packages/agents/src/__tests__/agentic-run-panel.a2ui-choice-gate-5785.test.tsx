@@ -174,7 +174,7 @@ describe("the run panel draws a paused gate's choice surface", () => {
       reviewTaskId: "gate-5785-failed",
       xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
       stepNumber: 2,
-      frames: framesFor("gate-5785-failed", { read: "failed", rows: [], errorText: "This list could not be read." }),
+      frames: framesFor("gate-5785-failed", { read: "failed", rows: [] }),
     });
     await mountPanel();
     await waitFor(() => expect(surfaceRegion()?.querySelector('[data-conformance-id="run-list-step-error"]')).toBeTruthy());
