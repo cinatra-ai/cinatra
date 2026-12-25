@@ -353,7 +353,7 @@ describe("authorizeCliRequest", () => {
     );
     const result = await asLocalOperator(() =>
       authorizeCliRequest(
-        req("http://localhost:3000/api/cli/agents/export?query=x"),
+        req("http://localhost:3000/api/cli/extensions/reconcile/plan"),
         { minTier: "platform-admin" },
       ),
     );

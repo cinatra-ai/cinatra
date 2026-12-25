@@ -91,13 +91,11 @@ const KNOWN_CLI_BEARER_HIGH_RISK = [
 
 // Non-boundary CLI plumbing that MUST stay NORMAL — the approval-fatigue guard
 // (#1289): the rejected directory-wide alternative 'src/lib/cli-api/**' drags
-// these four leaves + their tests in, so every unrelated CLI edit would demand a
+// these leaves + their tests in, so every unrelated CLI edit would demand a
 // maintainer approval. If one of these ever reds this suite, the glob set was
 // widened to the alternative #2493 deliberately rejected.
 const KNOWN_NORMAL = [
-  "src/lib/cli-api/zip.ts",
   "src/lib/cli-api/status.ts",
-  "src/lib/cli-api/agent-transfer.ts",
   "src/lib/cli-api/extensions-reconcile.ts",
 ];
 
