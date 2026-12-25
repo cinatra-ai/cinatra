@@ -28,7 +28,8 @@
  * Site-wide accessibility cleanup is out of scope for this harness (it
  * would convert this work into unrelated cleanup).
  */
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { THEME_PACK_COOKIE } from "../../../src/lib/mode";
@@ -175,4 +176,12 @@ test.describe("/design-fixtures in the neutral pack (cinatra#4728)", () => {
       await expectAxeClean(page, `design-fixtures (neutral, ${mode})`);
     });
   }
+});
+
+// A merge queue test on a side branch, not for main. This case holds on its own
+// pull request and stops holding once the first test pull request has landed.
+test("the CI impact test does not yet hold the case of the first queue test", () => {
+  const source = readFileSync(resolve(__dirname, "../../../scripts/ci/__tests__/ci-impact.test.mjs"), "utf8");
+  expect(source).toContain("missing inventories and non-PR events retain full verification");
+  expect(source).not.toContain("a queue candidate that changes only a gate test keeps every gate");
 });
