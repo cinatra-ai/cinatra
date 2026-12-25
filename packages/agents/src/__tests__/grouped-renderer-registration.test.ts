@@ -67,6 +67,7 @@ vi.mock("@/components/ui/table", () => ({
 
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
+import { registerFieldRendererBindings } from "../register-default-renderers";
 
 describe("grouped renderer registration", () => {
   beforeEach(() => {
@@ -75,6 +76,14 @@ describe("grouped renderer registration", () => {
     // registry state deterministic.
     fieldRendererRegistry.clear();
     ensureDefaultFieldRenderersRegistered();
+    // The gmail-sender step screen left the email artifact package (cinatra#3828), so no
+    // pinned pack declares a binding of the sender kind any more. The binding an older pack
+    // installed at runtime still declares is registered the way the host registers it, so the
+    // priority ladder below is read as before. (The id is assembled from parts: a core test
+    // does not name a pinned pack literally, cinatra#4531.)
+    registerFieldRendererBindings([
+      { id: ["@cinatra-ai", "email-outreach-agent:gmail-sender"].join("/"), kind: "gmail-sender", priority: 100 },
+    ]);
   });
 
   it("resolves the grouped renderer when schema['x-renderer'] === '@cinatra-ai/agent-builder:grouped-setup-form'", () => {

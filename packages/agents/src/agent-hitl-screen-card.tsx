@@ -110,6 +110,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -137,7 +138,8 @@ import {
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
 import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
 import { choiceRetryPayload } from "./orchestrator-gate-predicate";
-import { hasMidRunHitlBinding } from "./orchestrator-mid-run-hitl";
+import { hasMidRunHitlBinding, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
+import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGateBox, RendererFloorReportContext, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
 import { approveReviewTask } from "./hitl-actions";
@@ -161,6 +163,7 @@ import {
   readApproveOutcome,
   choiceGateAnswerFromAction,
   gateAwaitsRendererValue,
+  gateDrawingHint,
   hitlGateIdentityKey,
   hitlRendererFieldName,
   isAlreadyResolvedError,
@@ -551,8 +554,8 @@ export function useAgentHitlScreenState(params: {
  *
  * A first version branched on the VALUE the renderer handed back — an object
  * buffered, a primitive submitted — and that is not the rule the panel applies.
- * The panel decides by the gate's RENDERER: a mid-run gate (an `:output`
- * renderer, or one whose manifest declares `midRunHitl`) buffers into the outer
+ * The panel decides by the gate's RENDERER: a mid-run gate (an output step,
+ * or one whose manifest declares `midRunHitl`) buffers into the outer
  * Continue, and everything else takes the setup-loop path, where the value is
  * wrapped under the gate's own field name and submitted. An OBJECT-typed setup
  * field is exactly where the two disagree: the panel submits it as
@@ -567,33 +570,31 @@ export function useAgentHitlScreenState(params: {
  * here keeps the setup-loop path it had. Moving it belongs with the later
  * work that holds this card's Continues, which do not read a renderer's
  * validity report yet.
+ *
+ * An output step is one whose binding declares an A2UI mid-run translator
+ * (cinatra#5444), never one whose id ends in `:output`. The run panel still
+ * reads that suffix; every first-party output binding declares the
+ * translator, so the two agree on today's agents.
  */
 function classifyHitlGate(gate: AgentHitlScreenGate): {
   isMidRun: boolean;
   isGroupedSetup: boolean;
 } {
   return {
-    isMidRun: gate.xRenderer.endsWith(":output") || hasMidRunHitlBinding(gate.xRenderer),
+    isMidRun: hasMidRunOutputBinding(gate.xRenderer) || hasMidRunHitlBinding(gate.xRenderer),
     isGroupedSetup: isGroupedSetupRenderer(gate.xRenderer),
   };
 }
 
 /**
- * The PRESENTATION HINT a mid-run gate may embed in its current values — the
- * same guard the panel applies, and the same short-circuit through the generic
- * dispatch renderer when one is present.
+ * The DRAWING HINT of a step during the run, read as the panel reads it
+ * (`gateDrawingHint`, cinatra#5951): from the pause's own road, never from its
+ * current values, and none for a question about one of the outer agent's
+ * inputs. The same short-circuit through the generic dispatch renderer when
+ * one is present.
  */
 function presentationHintOf(gate: AgentHitlScreenGate): PresentationHint | null {
-  const candidate = (gate.currentValues as { presentation?: unknown }).presentation;
-  if (
-    candidate !== null &&
-    typeof candidate === "object" &&
-    !Array.isArray(candidate) &&
-    typeof (candidate as { type?: unknown }).type === "string"
-  ) {
-    return candidate as PresentationHint;
-  }
-  return null;
+  return gateDrawingHint(gate) as PresentationHint | null;
 }
 
 /**
@@ -713,6 +714,20 @@ function gateRendererDrawsOwnSubmit(runId: string, gate: AgentHitlScreenGate): b
   return resolveHitlGateEntry(runId, gate)?.drawsOwnSubmit === true;
 }
 
+/** The field-renderer registry's version, as a React value (cinatra#5849). A
+ *  runtime-installed package's bindings are registered after the first paint
+ *  by the run panel that fetched them; in a conversation this card is drawn
+ *  beside that panel, not inside it. A reader that keeps a registry
+ *  resolution lists this value among its inputs, so it resolves again when
+ *  the registry changes, wherever the registration came from. */
+export function useFieldRendererRegistryVersion(): number {
+  return useSyncExternalStore(
+    fieldRendererRegistry.subscribe,
+    fieldRendererRegistry.getVersion,
+    fieldRendererRegistry.getVersion,
+  );
+}
+
 /** The registry entry this gate resolves to, or null — resolved the way
  *  `AgentHitlScreenFields` resolves it, so the card's decisions and the region's
  *  rendering can never disagree about which component is in question. */
@@ -788,6 +803,8 @@ export function AgentHitlScreenFields({
   /** The gate identity a registration is tagged with. */
   gateKey?: string;
 }): ReactElement {
+  // Drawn again when the registry changes, so the entry below is current.
+  useFieldRendererRegistryVersion();
   const { isMidRun, isGroupedSetup } = classifyHitlGate(gate);
   const hint = presentationHintOf(gate);
   const fieldSchema: Record<string, unknown> = {
@@ -1113,6 +1130,14 @@ export function AgentHitlScreenCard({
   const host = useLifecycleCardHost();
   const auth = useLifecycleCardAuth();
   const cookieSession = useCookieSessionSurface();
+  // The body below keeps its registry reads; a runtime binding registered
+  // after they ran (by a run panel beside this card) changes this value.
+  const registryVersion = useFieldRendererRegistryVersion();
+  // The review page and a chat turn draw this card with no run panel, so the
+  // card loads the runtime bindings itself where there is a session cookie
+  // (one request, shared with a panel mounted beside it). Without a cookie
+  // (the widget) it loads none, as before: the action answers [] there.
+  useRuntimeFieldRendererBindings(cookieSession);
   const answeredRegister = useAnsweredHitlQuestionRegister();
   const rendererContext = useFieldRendererContext(runId, cookieSession);
   const present = host !== null;
@@ -1511,6 +1536,8 @@ export function AgentHitlScreenCard({
   );
 
   const body = useMemo<ReactNode>(() => {
+    // Every registry read below is redone when the registry changes.
+    void registryVersion;
     if (hostSuppliesScreen) return screen;
     // No declared host, no fields region: the treatment §I asks for is a fact
     // about the surface, and there is no surface to read it off.
@@ -1611,6 +1638,7 @@ export function AgentHitlScreenCard({
     stageSetupAnswer,
     rendererFloored,
     setRendererFloored,
+    registryVersion,
     putGateBox,
     fieldsHeld,
     reportFieldsHeld,

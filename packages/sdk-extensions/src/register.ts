@@ -67,8 +67,22 @@ import type { ExtensionHostContext } from "./host-context";
  *   `ConnectionServiceSetupProvider`, `SignInClientProvider`,
  *   `SourceRepositoryProvider` — and the optional `readPricing` on
  *   `LlmProviderSurface`; types only, not read yet (cinatra#5329 S1, S2, S3,
- *   S5, S6). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.13.0" as const;
+ *   S5, S6).
+ * 2.14.0: added optional `annotations` on `HostMcpToolRegistration` (the
+ *   `mcp.registerTool` argument), the type `ExtensionMcpToolConfig` already
+ *   carries: the five tool markings of the MCP standard, passed to
+ *   `tools/list` unchanged (cinatra#6423).
+ * 2.15.0: added the types of the `model-price-list` capability —
+ *   `ModelPriceListProvider` and `ModelPriceListRow`: an extension supplies a
+ *   price list of models, and the host reads it (cinatra#5066).
+ * 2.16.0: added optional `providerPackageName` on the `routing` argument of
+ *   `HostEmailRoutingService.saveSentEmailObject` — the package of the
+ *   provider that sent; the host keeps it on the sent-email record
+ *   (cinatra#5121).
+ * 2.17.0: added `HostServiceUsageEvent`, a member of `HostUsageEvent` with
+ *   `source: "service"`: an extension reports a billed call together with its
+ *   cost, and the host stores that cost as given (cinatra#5066). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.17.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

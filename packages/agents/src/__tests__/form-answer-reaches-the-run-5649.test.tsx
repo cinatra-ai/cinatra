@@ -202,7 +202,8 @@ import { requireAnswerToPausedGate } from "../review-task-actions";
 const MARKER = "[Approved by operator]";
 /** A binding whose component this build does not hold: its form is drawn instead. */
 const ABSENT = "@cinatra-test/pack-agent:absent-review";
-/** The same, of the kind that is sent by the page's own Continue. */
+/** The same, of the kind that is sent by the page's own Continue: its binding
+ *  declares an output translator. */
 const ABSENT_OUTPUT = "@cinatra-test/pack-agent:output";
 const LIST = "@cinatra-test/pack-agent:list-picker";
 /** A component whose values the surfaces also send as a note. */
@@ -320,6 +321,8 @@ beforeEach(() => {
   fieldRendererRegistry.register({
     id: ABSENT_OUTPUT,
     priority: 100,
+    // An output step is found by its declared A2UI translator (cinatra#5444).
+    a2uiTranslator: "drafts-output",
     condition: strict(ABSENT_OUTPUT),
     renderer: makeExtensionFieldRenderer(ABSENT_OUTPUT),
   });

@@ -36,7 +36,6 @@ import { LifecycleScheduleCardFixtures } from "./lifecycle-schedule-card-fixture
 import { RunStepRailConformanceFixture } from "./run-step-rail-conformance-fixtures";
 import { ToastConformanceFixture } from "./toast-fixture";
 import { ReviewGateStateConformanceFixtures } from "./review-gate-state-fixtures";
-import { EmailGateConformanceFixtures } from "./gate-field-fixtures";
 import { LifecycleResolveFixtures } from "./lifecycle-resolve-fixtures";
 import { LifecycleTierFloorFixture } from "./lifecycle-tier-fixture";
 import { LifecycleOneOffFixtures } from "./lifecycle-one-off-fixtures";
@@ -48,6 +47,7 @@ import { PrimitiveWaveLeg2ConformanceFixtures } from "./primitive-wave-leg2-fixt
 import { ScopeAssignmentSkillsConformanceFixture } from "./scope-assignment-skills-fixture";
 import { ComponentSurfaceConformanceFixtures } from "./component-surface-fixtures";
 import { AgentCardAccentHoverFixture } from "./agent-card-accent-hover-fixture";
+import { VendorApplicationTraderFixture } from "./vendor-application-trader-fixture";
 import {
   CONFORMANCE_BUTTON_VARIANTS,
   CONFORMANCE_STATUS_PILL_STATUSES,
@@ -385,21 +385,6 @@ export default async function ConformanceHarnessPage({ searchParams }: {
         <Card className="border-line bg-surface backdrop-blur-none">
           <CardHeader>
             <CardTitle>
-              Email gate fields (surfaces: email-gate-sender-field,
-              email-gate-drafts-review-field, email-gate-recipients-review-field)
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            {/* cinatra#4319: the REAL field renderers of the email extension,
-                loaded through the build's field-renderer map and handed fixed
-                snapshots. No mail account, no CRM, no credential. */}
-            <EmailGateConformanceFixtures />
-          </CardContent>
-        </Card>
-
-        <Card className="border-line bg-surface backdrop-blur-none">
-          <CardHeader>
-            <CardTitle>
               Lifecycle cards on the resolve seam (surfaces: verification-*, state-*,
               suggestion-floor)
             </CardTitle>
@@ -514,6 +499,14 @@ export default async function ConformanceHarnessPage({ searchParams }: {
           </CardHeader>
           <CardContent>
             <AgentCardAccentHoverFixture />
+          </CardContent>
+        </Card>
+        <Card className="border-line bg-surface backdrop-blur-none">
+          <CardHeader>
+            <CardTitle>Vendor application trader question (surface: vendor-application-trader-question)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <VendorApplicationTraderFixture />
           </CardContent>
         </Card>
       </PageContent>

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { z } from "zod";
 import { resolveDevExtensionSourceRoot } from "./agent-runtime-mount";
-import { agentOasPath, findAgentDefinition } from "./agent-definition-order";
+import { agentOasPath, findAgentDefinition, OAS_AGENTSPEC_VERSION, OAS_CINATRA_TYPES } from "./agent-definition-order";
 // Operator-aware vendor dir for compile-time probes.
 // Reads the instance-identity store dynamically to avoid a hard import that
 // the unit-test transitive shim cannot stub. Missing store returns null and
@@ -75,7 +75,7 @@ import {
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
-import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, stepFiresRendererGate, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
+import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, HOST_TRANSPORT_KEYS, stepFiresRendererGate, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
 import {
   PUBLISH_ROW_COLUMNS_MAX,
   PUBLISH_ROW_FIELD_MAX,
@@ -538,7 +538,7 @@ function validateReferencedComponents(
 }
 
 const flowSchema = z.object({
-  agentspec_version: z.literal("26.1.0"),
+  agentspec_version: z.literal(OAS_AGENTSPEC_VERSION),
   component_type: z.literal("Flow"),
   id: z.string(),
   name: z.string(),
@@ -548,7 +548,7 @@ const flowSchema = z.object({
         // Accept both legacy ("leaf"/"orchestrator") and
         // OAS-aligned ("node"/"flow") type values. The TS dispatch layer maps
         // both to the same Python graphs via TYPE_TO_GRAPH.
-        type: z.enum(["orchestrator", "leaf", "node", "flow"]),
+        type: z.enum(OAS_CINATRA_TYPES),
         hitlScreens: z.array(z.string()).optional(),
       })
       .passthrough(),
@@ -599,7 +599,7 @@ export function validateOasFlowStructural(parsed: Record<string, unknown>): stri
 // no repair is reported `changed: false` so the export keeps shipping the
 // original bytes byte-for-byte (the #130 contract).
 
-const OAS_FLOW_TYPE_ENUM = new Set(["orchestrator", "leaf", "node", "flow"]);
+const OAS_FLOW_TYPE_ENUM = new Set<string>(OAS_CINATRA_TYPES);
 
 export type OasExportNormalization = {
   /** The repaired document (a deep copy) — or the original reference when `changed` is false. */
@@ -874,7 +874,7 @@ export function mergeParentLeafCinatra(
 function readChildOasRendererInfo(
   packageName: string,
 ): { renderer?: string; riskClass?: string } | null {
-  const lookupArgs = resolveAgentJsonPath(packageName);
+  const lookupArgs = definitionLookupByName(packageName);
   if (!lookupArgs) return null;
   // The directory that decides (cinatra#4920): an old-layout file there is not read.
   const found = findAgentDefinition(lookupArgs);
@@ -902,7 +902,7 @@ function readChildOasRendererInfo(
 // Returns the arguments of findAgentDefinition (./agent-definition-order), the
 // one place that holds the directory order: the first directory with ANY
 // definition file decides, and an old-layout file there is the migration error.
-function resolveAgentJsonPath(packageName: string): Parameters<typeof findAgentDefinition>[0] | null {
+function definitionLookupByName(packageName: string): Parameters<typeof findAgentDefinition>[0] | null {
   // Reject anything that contains traversal or NUL at any position in the name.
   if (packageName.includes("..") || packageName.includes("\0")) return null;
   const slug = packageName.split("/").pop();
@@ -1448,6 +1448,11 @@ export type CompiledAgentOasStep = {
   // pause can be signed with; a pause signed with this node is placed on this
   // step (placePauseByNode). Absent: the pause is placed by position.
   pauseNode?: string;
+  // cinatra#5971: ONLY on a root InputMessageNode gate whose
+  // `metadata.cinatra.drawingHintFrom` names one of its declared inputs: the
+  // place of the step's drawing hint (readPausedStepDrawingHintFrom). Absent:
+  // the step has no hint. Absent leaves the gate byte-identical.
+  drawingHintFrom?: string;
   // cinatra#6415: ONLY on a root step whose node declares `metadata.cinatra.optional`
   // (checked by checkOptionalSteps): the failures it tolerates and the defaults the
   // following steps receive. Absent leaves the step byte-identical.
@@ -1468,7 +1473,7 @@ export type CompiledAgentOas = {
   hitlScreens: string[];
   llmConfig: CompiledAgentOasLlmConfig | null;
   toolboxes: CompiledAgentOasToolbox[];
-  // Open Agent Specification (OAS) format version this agent.json
+  // Open Agent Specification (OAS) format version this definition
   // declares (e.g. "26.1.0"). Surfaced from the top-level `agentspec_version`
   // field so downstream layers can stamp run-context provenance into objects.
   agentSpecVersion: string | null;
@@ -2198,7 +2203,7 @@ export async function compileOasAgentJson(opts: {
     return { ok: false, error: "oasSourcePath is required with oasSource" };
   }
   if (!oasSourcePath) {
-    const lookupArgs = resolveAgentJsonPath(opts.packageName);
+    const lookupArgs = definitionLookupByName(opts.packageName);
     if (!lookupArgs) {
       return {
         ok: false,
@@ -2439,6 +2444,60 @@ export async function compileOasAgentJson(opts: {
       };
     }
   }
+  // cinatra#5971: the declared place of a step's drawing hint. Only a gate of
+  // the root flow's own steps can declare it (a gate elsewhere is no step the
+  // host reads it from); it names one of the gate's own declared inputs, whose
+  // value reaches the host only in the gate's own message (surfaceGateInputs).
+  // An input named like a key the host sets itself (HOST_TRANSPORT_KEYS) is
+  // stripped from the gate's values, so it is no place for a hint either.
+  // Core draws an artifact review and a context ask itself and reads no hint
+  // there, so neither gate can declare one (the choice rule below refuses both).
+  // Any other declaration is a compile error, so it is never silently unread.
+  const drawingHintFromByNode = new Map<string, string>();
+  {
+    const rootGates = new Map<unknown, string>(inputMessageNodeIds.map((id) => [localRefs[id], id]));
+    let refused: string | undefined;
+    forEachNestedObject(parsed, (value) => {
+      if (refused !== undefined || value["component_type"] !== "InputMessageNode") return;
+      const cinatra = (value["metadata"] as { cinatra?: unknown } | undefined)?.cinatra;
+      if (cinatra === null || typeof cinatra !== "object" || !hasOwn(cinatra, "drawingHintFrom")) return;
+      const where = `INVALID_DRAWING_HINT_DECLARATION: InputMessageNode ${JSON.stringify(value["id"] ?? null)} in ${opts.packageName ?? "(no package)"} metadata.cinatra.drawingHintFrom`;
+      const rootId = rootGates.get(value);
+      if (rootId === undefined) {
+        refused = `${where} is on a gate that is not a step of the root flow (a gate of a subflow or of a tool flow); only a step of the root flow can declare it`;
+        return;
+      }
+      const from = (cinatra as { drawingHintFrom?: unknown }).drawingHintFrom;
+      if (typeof from !== "string" || from === "") {
+        refused = `${where} is not a non-empty text naming one of the gate's declared inputs`;
+        return;
+      }
+      const inputs = value["inputs"];
+      const titles = Array.isArray(inputs) ? inputs.map((i) => (i as { title?: unknown } | null)?.title) : [];
+      if (!titles.includes(from)) {
+        refused = `${where} names no declared input of this step: ${JSON.stringify(from)}`;
+        return;
+      }
+      if (CONTEXT_SELECTOR_SIGNATURE_KEYS.every((k) => titles.includes(k))) {
+        refused = `${where} cannot be on a gate whose inputs carry the context-selector signature (${CONTEXT_SELECTOR_SIGNATURE_KEYS.join(", ")}); core draws that step itself`;
+        return;
+      }
+      if (readArtifactReviewTargetsInput(value) !== undefined) {
+        refused = `${where} cannot be on a gate that declares metadata.cinatra.artifactReview; core draws that step itself`;
+        return;
+      }
+      if (HOST_TRANSPORT_KEYS.includes(from)) {
+        refused = `${where} names ${JSON.stringify(from)}, a key the host sets itself and strips from the gate's inputs; rename the input`;
+        return;
+      }
+      if ((cinatra as { surfaceGateInputs?: unknown }).surfaceGateInputs !== true) {
+        refused = `${where} needs metadata.cinatra.surfaceGateInputs to be true (the gate's inputs reach the host only in its own message)`;
+        return;
+      }
+      drawingHintFromByNode.set(rootId, from);
+    });
+    if (refused !== undefined) return { ok: false, error: refused };
+  }
   // cinatra#5666: a choice is admitted only on a gate listed directly in this
   // flow's own nodes, whose id is written once in the whole document and is
   // named by a `$component_ref` only in this flow's own node list and edges.
@@ -2576,6 +2635,7 @@ export async function compileOasAgentJson(opts: {
           : [];
       const choice = choiceByNode.get(id);
       const pauseNode = rootGatePauseNode(id);
+      const drawingHintFrom = drawingHintFromByNode.get(id);
       return {
         nodeType: "input_message",
         stepNumber,
@@ -2592,6 +2652,7 @@ export async function compileOasAgentJson(opts: {
         ...(surfaceGateInputKeys.length > 0 ? { surfaceGateInputKeys } : {}),
         ...(choice ? { choice: choice.choice, choiceGateNode: choice.gateNode } : {}),
         ...(pauseNode ? { pauseNode } : {}),
+        ...(drawingHintFrom ? { drawingHintFrom } : {}),
       };
     }
 
@@ -2610,8 +2671,8 @@ export async function compileOasAgentJson(opts: {
       const parentCinatra = node.metadata?.cinatra; // AgentNode's own metadata
       const agentRef = node.agent?.$component_ref;
 
-      // Resolve the referenced Agent/A2AAgent. Leaf agent.json files back their
-      // AgentNode with an Agent (no UI metadata); orchestrator agent.json files
+      // Resolve the referenced Agent/A2AAgent. Leaf cinatra/oas.json files back their
+      // AgentNode with an Agent (no UI metadata); orchestrator cinatra/oas.json files
       // back each AgentNode with an A2AAgent whose metadata.cinatra carries the
       // leaf-default renderer/requiresApproval/riskClass/a2uiSurfaceId/packageName.
       let resolvedAgent: Record<string, unknown> | null = null;

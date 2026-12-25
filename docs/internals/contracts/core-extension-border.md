@@ -276,10 +276,11 @@ Two hand-written manifests (cinatra#5360, stage 2, rule `pack-slug-in-core-manif
 leaf reading (the same tokens and leaves as stage 4) reads `config/build-config.manifest.json`, by
 exact path, and every `.json` file that is a direct child of `migrations/manifest.d/`. The first is the
 hand-written input of `scripts/config/generate-build-config.mjs`, which writes `tsconfig.json`'s
-`compilerOptions.paths` and the two package lists of `next.config.ts` from it and fails CI on drift;
-nothing generates it from the locks or the extension manifests, and
-`scripts/extensions/generate-extension-manifest.mjs` requires a hand-written alias in it for an agent's
-renderer component. The second are the migration ledger fragments, read by
+`compilerOptions.paths` and the two package lists of `next.config.ts` from it and fails CI on drift.
+Since cinatra#5367 it names no extension package: `scripts/extensions/generate-extension-manifest.mjs`
+writes the path alias of every extension specifier its generated maps import (the connector entries
+and pages, an agent's renderer component) into `src/lib/generated/artifact-renderer-aliases.json`, and
+the build config generator merges them into `tsconfig.json`. The second are the migration ledger fragments, read by
 `migrations/manifest-reader.mjs` for the schema-migration gate and the upgrade proof; they are
 hand-written, one per migration. Not read, as comments for people that no reader acts on: the
 manifest's top-level `//` lines and the `comment` member of an item of a `next*Packages` list (the
@@ -320,8 +321,9 @@ names a pinned pack today (the compose service names are short names without a k
 cinatra#5356). `package.json` needs no new reading: stage 5 reads every place of it except the three
 declared lists, which the lock tests hold equal to the locks (`cinatra.extensions` is a bijection with
 the required lock, `cinatra.systemExtensions` the same set, and every key of `cinatra.devExtensions` is
-pinned in one of the two locks, and the dev lock pins nothing else); its root dependency edges on
-artifact packs and the vendored skill bundle's agent id stand on the list already. Stated limits: YAML
+pinned in one of the two locks, and the dev lock pins nothing else); the vendored skill bundle's agent
+id stands on the list already (the root dependency edges on artifact packs left with cinatra#5318:
+their renderers resolve through generated path aliases). Stated limits: YAML
 outside the root and `docker/` (under `.github/`, where workflows and actions are run by CI and 16
 leaves stand in three workflows today, and under `scripts/`) is not read, nor a symbolic link, a
 number, a boolean, a leaf joined to other characters or a short name without a kind suffix.
@@ -1003,8 +1005,8 @@ What the check reads.
 The key is the file and the value (a repeat in one file carries its ordinal); the users are named in
 the message only, so a user that leaves is a shrink with no new key. The rule landed with two entries,
 `email_outreach_context_setup` (only the email outreach agent's flow names it) and
-`test_delivery_send` (only the email test delivery agent's flow names it), both in the route and both
-removed by cinatra#4513 with the email family's other passthrough arms.
+`test_delivery_send` (only the email test delivery agent's flow names it), both in the route;
+cinatra#4513 removed both once no pinned flow named them.
 
 Fails closed, with the file and the node: a flow file that does not parse, a shape field that is
 present but is not a non-empty string or holds a template (`{{`), and a package of `cinatra.kind`
@@ -1077,9 +1079,8 @@ repository, such as a package or a missing module, a name with no declaration) a
 with the file, the line and the specifier.
 
 The rule landed with six entries: the four email tools of `packages/agents/src/mcp/schemas.ts`
-(`email_test_delivery_run_send`, `email_test_delivery_parse_action`,
-`email_outreach_initial_drafts_update`, `email_outreach_recipients_update`; cinatra#4513 removes
-them, as it removes their passthrough admissions) and the two blog tools of
+(the test send, its parse, the drafts update and `email_outreach_recipients_update`; cinatra#4513
+removed the first three with their passthrough admissions and removes the last one the same way) and the two blog tools of
 `src/lib/blog/mcp/registry.ts` (`blog_post_update`, `blog_wordpress_content_convert`; cinatra#4522
 removes them with the rest of `src/lib/blog`). When the rule landed, 12 registration loops of core
 looked up 13 tables in 12 files, with 154 keys; no other key started with a package's words.
@@ -1523,6 +1524,91 @@ Stated limits:
   own exported names are.
 
 Next stage: the `CREATE TABLE` statements in core's raw SQL (see the table rule above).
+
+### `brand-icon-import-in-core` (cinatra#4517)
+
+Core holds no extension's logo: each extension declares its own (`cinatra.logo`). `pack-slug-in-core`
+finds a table that keys an icon by an extension's slug; this rule finds the vendor mark itself, where
+core imports it from a brand icon package, whatever core does with it.
+
+What it reads:
+
+- The code files under `src/` and `packages/` that the literal rules read (`walkProductFiles` and
+  `parseLiteralRuleFile`: no test, story, fixture, generated map, declaration file or test helper).
+- Four import forms, with the module named by a string literal: a static `import`, `export … from`, a
+  dynamic `import("…")`, and `require("…")` (also `import x = require("…")`; the two calls also take a
+  template without a substitution). A type-only import or export (`import type`, `{ type X }`,
+  `typeof import("…")`) is erased by the build and passes, and so does a package named in a comment.
+- Three packages. Every import of `@icons-pack/react-simple-icons` and of `simple-icons` (no dependency
+  today), at any path, is a vendor mark, and so is every import of `react-icons/si`. In the two Font
+  Awesome entries, `react-icons/fa` and `react-icons/fa6`, only a brand icon is one: `FaLinkedin` is a
+  finding, `FaArrowRight` is not.
+- Line Awesome, `react-icons/lia`, which draws Font Awesome again under the same names: an icon with
+  the name of one of Font Awesome's brands is one (`LiaLinkedin`), every other icon of it passes.
+
+How a Font Awesome brand is told from a generic icon: react-icons marks no icon as a brand, but writes
+each entry folder by folder, Font Awesome's `brands` first. The check reads that first block from the
+installed package, without a network call, so an update of react-icons brings its new brands along and
+no list is kept by hand. The order is not a documented property, so the block is verified whenever it
+is read (no icon in it but Font Awesome's own logo may exist in the regular style, well-known brands
+and generic icons must stand on their own side, and a name that both Font Awesome entries have must
+stand on the same side in both); a block that does not hold, or a missing
+package, fails the gate closed. The block is Font Awesome's own brands set, so it also holds marks such as `FaBluetooth` and
+`FaMarkdown`.
+
+Each finding is keyed `<path>::<icon> (<package or entry>)`, with no line number. So another mark in a
+file that already imports one is a new key and fails, and the same mark imported by its per-icon path
+or from the package's root keeps its key. An import that names no icon (`import * as x`, `export *`, a
+side-effect or dynamic import, `require`, and empty braces, `import {} from` and `export {} from`,
+which load the module) is `whole set (<package or entry>)`; `import type {} from` passes. That holds for the Font
+Awesome entries too: the whole set brings every brand with it, so a generic icon is imported by name in
+a static import.
+
+The rule landed with the 15 imports core held in three files, each recorded with its removing issue:
+`src/components/connector-brand-icons.tsx` (11), `packages/connectors/src/connectors-client.tsx` (2) and
+`packages/chat/src/chat-messages-view.tsx` (2). The list only shrinks: a removed import leaves a stale
+entry, which fails until `--write-baseline` drops it.
+
+Stated limits, each of which takes a disguise: a package name built at run time or written with an
+escape (the file's raw text is searched for the name first), `require` under
+another name (`createRequire`, `module.require`), a brand package installed under an alias, a mark
+re-exported by another dependency or read from `node_modules` by path, and a mark copied into core as
+an image or an SVG file. One limit is no disguise: an update of react-icons that moves a brand out of
+the first block passes unseen when the brand is none of the well-known ones and either stands in one
+entry only or moves in both.
+
+Next stage:
+
+- Vendor marks in the other react-icons entries, for example `FcGoogle` in `react-icons/fc`,
+  `BsGithub` in `react-icons/bs`, the marks of Remix, Ant Design and css.gg, and in Line Awesome every
+  mark under another name than one of Font Awesome's brands. Core imports none of them today.
+- Vendor marks drawn by hand as inline SVG (five in `connector-brand-icons.tsx`, one in
+  `chat-messages-view.tsx`): an import rule cannot read them.
+- Files outside `src/` and `packages/`.
+
+### `vendor-provider-name-in-core` (cinatra#4517)
+
+The vendor short-name readings take their names from the pinned packages whose code names an outside
+host with that name. A provider connector need not name one (the Gemini connector names none), so this
+rule runs the same readings with the provider names the manifests declare.
+
+What it reads:
+
+- The names: `cinatra.llmProvider.provider` of every pinned package that is no artifact. A manifest
+  that cannot be read fails the gate closed. What a `vendor-short-name-*` rule already reports stays
+  with that rule.
+- A tag position is read too: those rules leave out a value whose name is `type` or `kind`, or ends in
+  `Type` or `Kind`; for a declared provider name `providerKind === "<provider>"` is a finding here.
+- The positions and files: every one the `vendor-short-name-*` rules read (comparisons, `.includes`,
+  `.has`, `.indexOf` and `.some` lookups, object keys, type positions, file, folder, route, table, job
+  and export names, and the imports of a module so named).
+
+A finding's key ends with the reading that found it, in brackets. The rule landed with six places, among
+them the chat view's third handle test (`h.includes("gemini")`), each recorded with its removing issue.
+
+Stated limits: a model or product name that no manifest declares as a provider is not read (the same
+chat tests also name `claude`, `gpt` and `google`), and neither is the provider of a connector that no
+lock file pins.
 
 ### Retired word rules (cinatra#5060)
 

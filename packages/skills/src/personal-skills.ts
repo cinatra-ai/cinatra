@@ -7,6 +7,7 @@ import {
   getAssignedSkillIdsForAgent,
   readAgentsForSkillMatching,
 } from "@/lib/agents-store";
+import { resolveCanonicalAgentPackage } from "./agent-package-resolver";
 import { selectAttachableAgents } from "./attachable-agents";
 import type { CampaignStore } from "@/lib/types";
 // SavedDraftUpdatePrompt is only used locally in this file.
@@ -155,7 +156,28 @@ export async function getCustomSkillForCurrentUserAndAgent(
       );
     }
   }
-  return getCustomSkillForAgent({ ownerUserId: resolved, agentId });
+  return (
+    (await getCustomSkillForAgent({ ownerUserId: resolved, agentId })) ??
+    (await getSkillSavedUnderFullPackageName(resolved, agentId))
+  );
+}
+
+/**
+ * A step names its agent by the bare package slug; the run-completion autosave
+ * stores a person's skill under the agent's full package name (cinatra#6807).
+ * The slug finds that skill only through the ONE installed package it names. If
+ * two installed packages share it, or the installed agents cannot all be read,
+ * it names none, and no skill is returned. A skill of a package that is no
+ * longer installed is not returned to another package with the same slug.
+ */
+async function getSkillSavedUnderFullPackageName(ownerUserId: string, slug: string) {
+  if (slug.includes("/")) return null;
+  const saved = (await listCustomSkills(ownerUserId)).filter((skill) => skill.agentId?.includes("/"));
+  if (saved.length === 0) return null;
+  const agent = await resolveCanonicalAgentPackage(slug, {
+    readAgents: () => readAgentsForSkillMatching({ throwOnError: true }),
+  });
+  return agent.ok ? (saved.find((skill) => skill.agentId === agent.packageName) ?? null) : null;
 }
 
 /** @deprecated Use getCustomSkillForCurrentUserAndAgent instead. */
