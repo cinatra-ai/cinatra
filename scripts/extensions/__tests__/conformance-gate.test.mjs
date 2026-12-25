@@ -1632,6 +1632,25 @@ describe("conformance-gate — cinatra.llmProvider (optional; fail-closed at pub
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
+  // cinatra#6978: the optional web search statement is understood from SDK ABI 2.18.0.
+  it.each([
+    ["^2", false],
+    [">=2.17.0", false],
+    ["2.x", false],
+    ["*", false],
+    [undefined, false],
+    [">=2.18.0", true],
+    ["^2.18", true],
+    ["^3", true],
+  ])("takes a web_search statement with sdkAbiRange %s: %s", (sdkAbiRange, accepted) => {
+    const llmProvider = { ...validLlmProvider, capabilities: { ...validLlmProvider.capabilities, web_search: true } };
+    const cinatra = { ...CLEAN_CONNECTOR_PKG.cinatra, llmProvider, sdkAbiRange };
+    const pkgDir = writeFixture(cleanConnectorFiles({ pkg: { cinatra } }));
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    expect(llmProviderBlockingRules(result)).toEqual(accepted ? [] : ["manifest.llm-provider-capability-sdk-floor"]);
+    rmSync(pkgDir, { recursive: true, force: true });
+  });
+
   // cinatra#5112: the optional skill delivery transport.
   it("derives the transport names from the leaf, never a re-listed copy", () => {
     const leafSrc = readFileSync(

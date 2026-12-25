@@ -353,3 +353,76 @@ describe("capability-only routing", () => {
     expect(await step(native)).toMatchObject({ moved: "openai" });
   });
 });
+
+describe("a default provider that does not resolve", () => {
+  /** Exact failover: the stored default is off, so only a named provider resolves. */
+  async function stepWithoutDefault(body: Record<string, unknown>, connected = ["openai", "anthropic"]) {
+    resolveConfiguredLlmRuntimeMock.mockImplementation((async (input?: { preferredProviders?: string[] }) =>
+      input?.preferredProviders ? { provider: input.preferredProviders[0], model: "m" } : null) as never);
+    resolveProviderAdapterMock.mockImplementation(
+      resolveProviderAdapterImpl({
+        openai: connected.includes("openai"),
+        anthropic: connected.includes("anthropic"),
+        gemini: connected.includes("gemini"),
+      }),
+    );
+    const res = await POST(makeReq({ user: "hi", ...body }));
+    const answer = (await res.json()) as Record<string, unknown>;
+    return { status: res.status, body: answer, moved: res.status === 200 ? firstDispatchCallArg().preferredProvider : undefined };
+  }
+
+  it("runs a step with named tools on a connected provider that can carry them", async () => {
+    expect(await stepWithoutDefault({ toolbox_ids: ["cinatra-mcp"] })).toMatchObject({ status: 200, moved: "openai" });
+  });
+
+  it("runs a step with a declared capability on a connected provider that has it", async () => {
+    expect(
+      await stepWithoutDefault({ cinatra_llm: { capabilityRequired: "native_mcp" }, toolbox_ids: [] }),
+    ).toMatchObject({ status: 200, moved: "openai" });
+  });
+
+  it("answers NO_LLM_PROVIDER for a step that names nothing", async () => {
+    expect(await stepWithoutDefault({})).toMatchObject({ status: 503, body: { code: "NO_LLM_PROVIDER" } });
+  });
+
+  it("answers NO_LLM_PROVIDER when no connected provider can carry the tools either", async () => {
+    expect(await stepWithoutDefault({ toolbox_ids: ["cinatra-mcp"] }, [])).toMatchObject({
+      status: 503,
+      body: { code: "NO_LLM_PROVIDER" },
+    });
+  });
+});
+
+describe("one reading of the needs, on every road", () => {
+  it("refuses a media step that names tools, whatever the tool", async () => {
+    for (const tool of ["cinatra-mcp", "web_search"]) {
+      vi.clearAllMocks();
+      expect(
+        await step({
+          cinatra_llm: { capabilityRequired: "media_input" },
+          media: { url: "https://example.test/a.mp3", kind: "audio" },
+          toolbox_ids: [tool],
+        }),
+      ).toMatchObject({ status: 400, body: { code: "MEDIA-STEP-CARRIES-NO-TOOLS" } });
+      expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    ["declared", { cinatra_llm: { capabilityRequired: "native_mcp" }, toolbox_ids: ["web_search"] }],
+    ["read from the toolbox", { toolbox_ids: ["cinatra-mcp", "web_search"] }],
+  ])("prefers the provider that states web search, native MCP %s", async (_name, body) => {
+    search = { anthropic: true };
+    expect(await step(body)).toMatchObject({ status: 200, moved: "anthropic" });
+  });
+
+  it("tells the adapter that a named toolbox requires native MCP", async () => {
+    await step({ toolbox_ids: ["cinatra-mcp"] }, { defaultProvider: "anthropic" });
+    expect(firstDispatchCallArg().capabilityRequired).toBe("native_mcp");
+  });
+
+  it("tells the adapter no requirement for tools a step gets by default", async () => {
+    await step({}, { defaultProvider: "anthropic" });
+    expect(firstDispatchCallArg().capabilityRequired).toBeUndefined();
+  });
+});

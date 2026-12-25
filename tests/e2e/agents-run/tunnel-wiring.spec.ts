@@ -56,7 +56,8 @@ test.describe("tunnel-wiring", () => {
       const refs = oas?.$referenced_components ?? {};
       // As the compiler and OAS-RUNTIME-006 say: a node needs the block only
       // when the flow declares one at the top level (cinatra#6978).
-      const declared = oas?.metadata?.cinatra?.llm !== undefined;
+      const isBlock = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value);
+      const declared = isBlock(oas?.metadata?.cinatra?.llm);
 
       const bridgeNodes: string[] = [];
       const offenders: Array<{ id: string; reason: string }> = [];
@@ -67,10 +68,10 @@ test.describe("tunnel-wiring", () => {
         if (!url.includes("/api/llm-bridge")) continue;
         bridgeNodes.push(id);
         const llm = node.data?.cinatra_llm;
-        if (declared && (!llm || typeof llm !== "object" || Object.keys(llm as object).length === 0)) {
+        if (declared && !isBlock(llm)) {
           offenders.push({
             id,
-            reason: `data.cinatra_llm is ${llm === undefined ? "missing" : "empty"}`,
+            reason: `data.cinatra_llm is ${llm === undefined ? "missing" : "not an object"}`,
           });
         }
       }

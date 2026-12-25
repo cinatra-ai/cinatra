@@ -15,9 +15,9 @@ import "server-only";
  *     otherwise the resolver returns 400 model_provider_mismatch.
  *   - when cinatra_llm is undefined, the caller takes the legacy path with
  *     no extra arguments.
- *   - capability-only routing: when capabilityRequired is set and
- *     preferredProvider is not, pick the first available compatible adapter;
- *     only return 503 when none exists.
+ *   - capability-only routing: when the step needs a capability or web search
+ *     and preferredProvider is not honored, ask the instance's default provider
+ *     first, then the others; only return 503 when none can (cinatra#6978).
  *
  * The helper is pure — all adapter resolution is injected by the route so
  * tests can mock `resolveProviderAdapter` without touching network or DB.
@@ -28,6 +28,7 @@ import {
   LLM_PROVIDERS,
   canProviderSatisfyCapability,
   describeCapabilityRequirement,
+  providerWebSearchStatement,
   type LlmProvider,
   type LlmCapability,
   type OasCinatraLlm,
@@ -250,6 +251,26 @@ export async function streamFetchWithSizeCap(
 
 export type AdapterAvailabilityProbe = (provider: LlmProvider) => Promise<boolean>;
 
+/**
+ * cinatra#6978: what one step needs of a provider, worked out once
+ * (`readStepNeeds` in _step-needs.ts) and read by every road.
+ */
+export type StepNeeds = {
+  /** The capability the step declares, if any. */
+  readonly declared: LlmCapability | undefined;
+  /** Capabilities the provider must state: the declared one, and `native_mcp` for a named MCP toolbox. */
+  readonly capabilities: readonly LlmCapability[];
+  /** The step names web search: a provider that states it cannot is out, one that states it can goes first. */
+  readonly webSearch: boolean;
+  /** The requirement the adapter is told at the model call. */
+  readonly adapterRequirement: LlmCapability | undefined;
+};
+
+export type StepRouting = {
+  needs: StepNeeds;
+  defaultProvider: () => Promise<LlmProvider | null>;
+};
+
 // ---------------------------------------------------------------------------
 // Dispatch result — the discriminated outcome the route consumes
 // ---------------------------------------------------------------------------
@@ -285,105 +306,119 @@ export type CinatraLlmDispatchOutcome =
 export async function resolveCinatraLlmDispatch(
   cinatraLlm: OasCinatraLlm,
   isAdapterAvailable: AdapterAvailabilityProbe,
-  /** cinatra#6978: capability-only routing asks this provider first. */
-  defaultProvider?: () => Promise<LlmProvider | null>,
+  /** cinatra#6978: the step's needs and the provider asked first; without it only the declaration is read. */
+  routing?: StepRouting,
 ): Promise<CinatraLlmDispatchOutcome> {
-  // Back-compat: when the block is absent, the caller takes the legacy path.
+  const declared = cinatraLlm?.capabilityRequired;
+  const capabilities = routing?.needs.capabilities ?? (declared ? [declared] : []);
+  const webSearch = routing?.needs.webSearch ?? false;
+  const gated = capabilities.length > 0 || webSearch;
+
+  // Back-compat: no block and nothing needed, the caller takes the legacy path.
   // The null requestedProvider marks that no override was requested.
-  if (!cinatraLlm) {
+  if (!cinatraLlm && !gated) {
     return { kind: "passthrough", requestedProvider: null };
   }
 
-  const requestedProvider: LlmProvider | null = cinatraLlm.preferredProvider ?? null;
-  const capability = cinatraLlm.capabilityRequired;
+  const requestedProvider: LlmProvider | null = cinatraLlm?.preferredProvider ?? null;
+
+  // What the provider lacks of the step's needs, or null when it can run it.
+  function lacking(provider: LlmProvider): LlmCapability | "web_search" | null {
+    const capability = capabilities.find((c) => !canProviderSatisfyCapability(provider, c));
+    if (capability) return capability;
+    return webSearch && providerWebSearchStatement(provider) === false ? "web_search" : null;
+  }
+
+  function refusal(
+    missing: LlmCapability | "web_search",
+    effectiveProvider: LlmProvider,
+  ): CinatraLlmDispatchOutcome {
+    return {
+      kind: "error",
+      status: 503,
+      body: {
+        error: "capability_unsatisfiable",
+        code: "CAPABILITY_UNSATISFIABLE",
+        capability: missing,
+        effectiveProvider,
+        requestedProvider,
+        // Actionable, human-readable guidance (shared SoT wording). The
+        // WayFlow runtime surfaces a failing ApiNode's response body in the
+        // task-failure text (RuntimeError), so this reaches the run's
+        // RUN_ERROR instead of a generic "WayFlow task failed". The provider
+        // is available but cannot satisfy the need.
+        message:
+          missing === "web_search"
+            ? `This step uses web search, which the LLM provider "${effectiveProvider}" does not offer. ` +
+              `Connect a provider that offers web search.`
+            : describeCapabilityRequirement(missing, { incompatibleProvider: effectiveProvider }),
+      },
+    };
+  }
 
   // Step 1 — try to honor the preferredProvider first.
-  // Returns the chosen provider on success or null on failure.
-  async function tryHonorPreferred(): Promise<LlmProvider | null> {
-    if (!cinatraLlm || !cinatraLlm.preferredProvider) return null;
-    const available = await isAdapterAvailable(cinatraLlm.preferredProvider);
-    return available ? cinatraLlm.preferredProvider : null;
-  }
-
-  // Step 2 — capability-only routing. Asks the default provider first, then
-  // LLM_PROVIDERS in declaration order; returns the first compatible one.
-  async function tryCapabilityRouting(
-    cap: LlmCapability,
-  ): Promise<LlmProvider | null> {
-    const first = (await defaultProvider?.()) ?? null;
-    const order = first ? [first, ...LLM_PROVIDERS.filter((p) => p !== first)] : LLM_PROVIDERS;
-    for (const candidate of order) {
-      if (!canProviderSatisfyCapability(candidate, cap)) continue;
-      const available = await isAdapterAvailable(candidate);
-      if (available) return candidate;
-    }
-    return null;
-  }
-
-  const honored = await tryHonorPreferred();
-  let effectiveProvider: LlmProvider | null = honored;
+  const preferred = cinatraLlm?.preferredProvider;
+  const honored = preferred && (await isAdapterAvailable(preferred)) ? preferred : null;
 
   // Branch A — preferred provider honored.
-  if (effectiveProvider !== null) {
-    // Capability gate against the honored provider. If the caller
-    // demanded a capability the honored provider cannot satisfy, hard error.
-    if (capability && !canProviderSatisfyCapability(effectiveProvider, capability)) {
-      return {
-        kind: "error",
-        status: 503,
-        body: {
-          error: "capability_unsatisfiable",
-          code: "CAPABILITY_UNSATISFIABLE",
-          capability,
-          effectiveProvider,
-          requestedProvider,
-          // Actionable, human-readable guidance (shared SoT wording). The
-          // WayFlow runtime surfaces a failing ApiNode's response body in the
-          // task-failure text (RuntimeError), so this reaches the run's
-          // RUN_ERROR instead of a generic "WayFlow task failed". The honored
-          // provider is available but cannot satisfy the capability.
-          message: describeCapabilityRequirement(capability, {
-            incompatibleProvider: effectiveProvider,
-          }),
-        },
-      };
-    }
-    return finalizeDispatch(effectiveProvider, requestedProvider);
+  if (honored !== null) {
+    // If the step needs something the honored provider cannot do, hard error.
+    const missing = lacking(honored);
+    if (missing) return refusal(missing, honored);
+    return finalizeDispatch(honored, requestedProvider);
   }
 
-  // Branch B — preferred provider unavailable OR not set.
-  // When a capability gate is set, never silently fall back; either route to
-  // another compatible provider or return 503.
-  if (capability) {
-    const routed = await tryCapabilityRouting(capability);
-    if (routed === null) {
-      return {
-        kind: "error",
-        status: 503,
-        body: {
-          error: "capability_unsatisfiable",
-          code: "CAPABILITY_UNSATISFIABLE",
-          capability,
-          requestedProvider,
-          // Actionable guidance (shared SoT wording) — no installed AND
-          // configured connector provides this capability. Surfaced to the
-          // run via the WayFlow task-failure text (see Branch A note).
-          message: describeCapabilityRequirement(capability),
-        },
-      };
-    }
-    effectiveProvider = routed;
-    return finalizeDispatch(effectiveProvider, requestedProvider);
-  }
-
-  // Branch C — no capability, no honored provider.
+  // Branch C — nothing needed, no honored provider.
   // If preferredProvider was set → soft fallback (signaled via the
   // requestedProvider field on passthrough so the route can log the warn).
   // Otherwise → plain back-compat passthrough.
-  if (cinatraLlm.preferredProvider) {
+  if (!gated) {
     return { kind: "passthrough", requestedProvider };
   }
-  return { kind: "passthrough", requestedProvider: null };
+
+  // Branch B — the step needs something. Never silently fall back: the default
+  // provider first, then the others, or 503.
+  const first = (await routing?.defaultProvider()) ?? null;
+  const rank = (p: LlmProvider) => (webSearch && providerWebSearchStatement(p) !== true ? 1 : 0);
+  const others = LLM_PROVIDERS.filter((p) => p !== first).sort((a, b) => rank(a) - rank(b));
+  for (const candidate of first ? [first, ...others] : others) {
+    if (lacking(candidate)) continue;
+    if (!(await isAdapterAvailable(candidate))) continue;
+    if (declared) return finalizeDispatch(candidate, requestedProvider);
+    // A step that declares no capability keeps the default's own path, and a
+    // model it names is not carried to another provider.
+    if (candidate === first) return { kind: "passthrough", requestedProvider };
+    return {
+      kind: "dispatch",
+      effectiveProvider: candidate,
+      preferredModel: undefined,
+      requestedProvider,
+      softFellBack: false,
+    };
+  }
+
+  // No default resolves and no provider can carry the step's tools: the route's
+  // own NO_LLM_PROVIDER answer stands.
+  if (first === null && !declared) return { kind: "passthrough", requestedProvider };
+  // More than the declaration is needed: name what the default provider lacks.
+  if (first !== null && (!declared || capabilities.length > 1 || webSearch)) {
+    return refusal(lacking(first) ?? capabilities[0] ?? "web_search", first);
+  }
+  const capability = declared as LlmCapability;
+  return {
+    kind: "error",
+    status: 503,
+    body: {
+      error: "capability_unsatisfiable",
+      code: "CAPABILITY_UNSATISFIABLE",
+      capability,
+      requestedProvider,
+      // Actionable guidance (shared SoT wording) — no installed AND
+      // configured connector provides this capability. Surfaced to the
+      // run via the WayFlow task-failure text (see the note in `refusal`).
+      message: describeCapabilityRequirement(capability),
+    },
+  };
 
   // ---------------------------------------------------------------------
   // Inner helper — runs Step 3 (model gate) and produces the dispatch outcome.

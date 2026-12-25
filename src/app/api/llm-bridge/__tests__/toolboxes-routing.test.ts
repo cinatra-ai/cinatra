@@ -68,6 +68,7 @@ vi.mock("@cinatra-ai/agents", async () => {
     // Capability-matrix helpers consumed by _llm-dispatch.ts (engineering#417).
     // Pure mirrors of llm-provider-policy.ts so the dispatch capability gate +
     // actionable 503 message resolve without the heavy real barrel.
+    providerWebSearchStatement: () => undefined, // no connector states it
     canProviderSatisfyCapability: (provider: string, capability: string): boolean => {
       switch (capability) {
         case "media_input":

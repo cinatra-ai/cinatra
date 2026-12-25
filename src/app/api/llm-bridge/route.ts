@@ -1610,8 +1610,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     const adapter = await resolveProviderAdapter(provider).catch(() => null);
     return adapter !== null;
   };
-  // cinatra#6978: the declared requirement, then what the step's own tools need.
-  const dispatch = await resolveStepDispatch(
+  // cinatra#6978: `needs` (declared and read from the step's tools) is worked out
+  // once, here; the provider choice, the media road and the model call read it.
+  const { needs, dispatch } = await resolveStepDispatch(
     { cinatraLlm: body.cinatra_llm, toolboxIds: body.toolbox_ids, hasMedia: body.media !== undefined, runId: body.agent_run_id },
     isAdapterAvailable,
   );
@@ -1933,10 +1934,17 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // instead of the undifferentiated "No LLM provider configured", which was
   // indistinguishable from "this instance was never set up" and sent operators
   // to the wrong place.
-  const resolvedRuntime = await resolveConfiguredLlmRuntime().catch((e: unknown) => {
+  let resolvedRuntime = await resolveConfiguredLlmRuntime().catch((e: unknown) => {
     console.error("[llm-bridge] resolveConfiguredLlmRuntime threw:", e);
     return null;
   });
+  // cinatra#6978: a step already routed to a provider runs there, whether or not
+  // the instance's default resolves.
+  if (!resolvedRuntime && dispatch.kind === "dispatch") {
+    resolvedRuntime = await resolveConfiguredLlmRuntime({
+      preferredProviders: [dispatch.effectiveProvider],
+    }).catch(() => null);
+  }
   if (!resolvedRuntime) {
     const { storedProvider, policy } = resolveImplicitGlobalProviderOrder();
     return NextResponse.json(
@@ -2616,10 +2624,11 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         // Forwarded to the provider's delivery adapter, whose own cap is now a
         // defence-in-depth invariant: the authoritative cap already ran.
         skillSelectionMode: "general",
-        // llm-providers S1 (#1712): thread the agent's pinned capability down to
-        // the adapter so it can fail closed at runtime (Anthropic native_mcp —
-        // no silent function-tool degrade). Absent ⇒ no capability gate.
-        capabilityRequired: body.cinatra_llm?.capabilityRequired,
+        // llm-providers S1 (#1712): thread the step's requirement down to the
+        // adapter so it can fail closed at runtime (Anthropic native_mcp — no
+        // silent function-tool degrade). cinatra#6978: a named MCP toolbox
+        // requires it as a declaration does. Absent ⇒ no capability gate.
+        capabilityRequired: needs.adapterRequirement,
         system: body.system ?? "",
         user: envelope.text,
         maxSteps,

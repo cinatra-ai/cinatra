@@ -346,6 +346,25 @@ export function loadLiveRules(sdkRepoRoot) {
   };
 }
 
+/** The [lower, upperExclusive) of an SDK ABI range in an accepted form, else null. */
+function sdkAbiRangeBounds(r) {
+  const m = r.match(/^(\^|~|>=|=)?\s*(\d+)(?:\.(\d+|x|X|\*))?(?:\.(\d+|x|X|\*))?$/);
+  if (!m) return null;
+  const op = m[1] ?? "=";
+  const maj = Number(m[2]);
+  if (maj < 1) return null; // major-0 ABI semantics differ — fail closed
+  const isWild = (t) => t === undefined || /^[xX*]$/.test(t);
+  const min = isWild(m[3]) ? null : Number(m[3]);
+  const pat = isWild(m[4]) ? null : Number(m[4]);
+  const lower = [maj, min ?? 0, pat ?? 0];
+  if (op === ">=") return { lower, upper: null };
+  if (op === "^") return { lower, upper: [maj + 1, 0, 0] };
+  if (op === "~") return { lower, upper: min === null ? [maj + 1, 0, 0] : [maj, min + 1, 0] };
+  if (min === null) return { lower, upper: [maj + 1, 0, 0] };
+  if (pat === null) return { lower, upper: [maj, min + 1, 0] };
+  return { lower, upper: [maj, min, pat + 1] };
+}
+
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
  *
@@ -372,28 +391,11 @@ export function isSdkAbiRangeAdmitted(hostAbi, range) {
     for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
     return 0;
   };
-  const bounds = (r) => {
-    const m = r.match(/^(\^|~|>=|=)?\s*(\d+)(?:\.(\d+|x|X|\*))?(?:\.(\d+|x|X|\*))?$/);
-    if (!m) return null;
-    const op = m[1] ?? "=";
-    const maj = Number(m[2]);
-    if (maj < 1) return null; // major-0 ABI semantics differ — fail closed
-    const isWild = (t) => t === undefined || /^[xX*]$/.test(t);
-    const min = isWild(m[3]) ? null : Number(m[3]);
-    const pat = isWild(m[4]) ? null : Number(m[4]);
-    const lower = [maj, min ?? 0, pat ?? 0];
-    if (op === ">=") return { lower, upper: null };
-    if (op === "^") return { lower, upper: [maj + 1, 0, 0] };
-    if (op === "~") return { lower, upper: min === null ? [maj + 1, 0, 0] : [maj, min + 1, 0] };
-    if (min === null) return { lower, upper: [maj + 1, 0, 0] };
-    if (pat === null) return { lower, upper: [maj, min + 1, 0] };
-    return { lower, upper: [maj, min, pat + 1] };
-  };
   const r = (range ?? "").trim();
   if (r === "" || r === "*") return true;
   const host = triple(hostAbi);
   if (!host) return false;
-  const b = bounds(r);
+  const b = sdkAbiRangeBounds(r);
   if (!b) return false;
   if (cmp(host, b.lower) < 0) return false;
   if (b.upper && cmp(host, b.upper) >= 0) return false;
@@ -4319,6 +4321,17 @@ function checkChatViews(pkgDir, pkg, rules) {
 // never re-listed — the #979 addendum principle, exactly as checkArtifactUi /
 // checkChatViews do. Run cross-kind (returns [] when absent) so it is never
 // LOOSER than the leaf/host verdict.
+// An optional capability statement is understood from the SDK ABI that added it.
+// An older host refuses the whole declaration, so the range must admit none.
+const OPTIONAL_CAPABILITY_SDK_FLOORS = Object.freeze({ web_search: [2, 18, 0] });
+
+function admitsSdkAbiBelow(range, floor) {
+  const lower = typeof range === "string" ? sdkAbiRangeBounds(range.trim())?.lower : undefined;
+  if (!lower) return true; // absent, "*" or unreadable: nothing is excluded
+  const differs = lower.findIndex((part, i) => part !== floor[i]);
+  return differs !== -1 && lower[differs] < floor[differs];
+}
+
 function checkLlmProvider(pkg, rules) {
   const findings = [];
   const file = "package.json";
@@ -4432,6 +4445,15 @@ function checkLlmProvider(pkg, rules) {
     // the native_mcp special-case is a SHAPE distinction inherent to the leaf's
     // `LlmProviderCapabilitiesSchema`, not a re-listed data literal).
     const booleanCapKeys = [...rules.llmCapabilities.filter((k) => k !== "native_mcp"), ...optionalFlags];
+    for (const [flag, floor] of Object.entries(OPTIONAL_CAPABILITY_SDK_FLOORS)) {
+      if (flag in caps && admitsSdkAbiBelow(pkg.cinatra.sdkAbiRange, floor)) {
+        findings.push({
+          rule: "manifest.llm-provider-capability-sdk-floor",
+          file,
+          detail: `cinatra.llmProvider.capabilities.${flag} needs a cinatra.sdkAbiRange that admits no SDK ABI before ${floor.join(".")} (for example ">=${floor.join(".")}"; got ${JSON.stringify(pkg.cinatra.sdkAbiRange)}).`,
+        });
+      }
+    }
     for (const flag of booleanCapKeys) {
       if (flag in caps && typeof caps[flag] !== "boolean") {
         findings.push({
