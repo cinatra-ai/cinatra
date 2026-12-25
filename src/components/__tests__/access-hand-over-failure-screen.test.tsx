@@ -49,6 +49,11 @@ vi.mock("@/lib/postgres-sync", () => ({
 vi.mock("@cinatra-ai/agents/store", () => ({
   readAgentRunById: async () => ({ id: "run-1", runBy: OWNER, templateId: null }),
   readAgentTemplateById: async () => null,
+  // The writer the save used before cinatra#6973. It stays here so that this test
+  // says the wrong success message, not a missing export, when the old save is back.
+  updateAgentRunAuthPolicy: async () => {
+    if (!run.canBeWritten) throw new Error("internal detail");
+  },
 }));
 
 import { ExtensionPermissionsClient } from "@/components/extension-permissions-client";
