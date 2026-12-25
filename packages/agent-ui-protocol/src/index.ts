@@ -30,7 +30,6 @@ export {
   LIFECYCLE_CARD_REPLACEMENT_PART_KIND,
   isLifecycleCardReplacementDataPart,
   GATE_DRAWING_HINT,
-  gateSchemaHasDrawingHintKey,
   readDrawingHint,
   readGateDrawingHint,
 } from "./events";

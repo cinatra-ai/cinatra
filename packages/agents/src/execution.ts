@@ -582,9 +582,8 @@ import { GATE_DRAWING_HINT, readDrawingHint, type GateDrawingHint } from "@cinat
 
 /**
  * A step pause's schema with the step's drawing hint under GATE_DRAWING_HINT
- * (cinatra#5951): the hint, or null when the step has none. The key is always
- * written, so a step pause without it is known to be one written before it
- * existed. Only the host writes the key, and only for a step during the run.
+ * (cinatra#5951): the hint, or null when the step has none. Only the host
+ * writes the key, and only for a step during the run.
  */
 function withStepDrawingHint(
   schema: Record<string, unknown>,
