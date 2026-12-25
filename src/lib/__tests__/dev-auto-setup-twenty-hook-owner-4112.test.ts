@@ -96,8 +96,8 @@ const h = vi.hoisted(() => {
     publicBaseUrl: { value: null as string | null },
     surfaces: { registry: null as unknown, nango: null as unknown },
     hookPath: { value: "" },
-    /** What the hook got for each key it asked for. */
-    hookKeys: [] as Array<"key" | "none" | "refused">,
+    /** Whose call each key was that the hook asked for. */
+    hookCallers: [] as Array<{ userId?: string | null; organizationId?: string | null } | null>,
   };
 });
 
@@ -399,7 +399,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
-  h.hookKeys.length = 0;
+  h.hookCallers.length = 0;
   h.db.users.length = 0;
   h.db.members.length = 0;
   h.db.servers.clear();
@@ -457,14 +457,10 @@ async function boot(): Promise<void> {
     getServerById: reg.getExternalMcpServerById,
     listServers: reg.listExternalMcpServers,
     resolveBearer: async (row: Parameters<typeof reg.resolveExternalMcpServerBearer>[0]) => {
-      try {
-        const key = await reg.resolveExternalMcpServerBearer(row);
-        h.hookKeys.push(key ? "key" : "none");
-        return key;
-      } catch (err) {
-        h.hookKeys.push("refused");
-        throw err;
-      }
+      const { resolveExtensionActorSummary } = await import("@/lib/extension-host-actor");
+      const caller = await resolveExtensionActorSummary();
+      h.hookCallers.push(caller && { userId: caller.userId, organizationId: caller.organizationId });
+      return reg.resolveExternalMcpServerBearer(row);
     },
     nangoProviderConfigKey: reg.EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY,
     devAttachTwentyBearer: (input: { instanceUrl: string; apiKey: string }) =>
@@ -609,14 +605,25 @@ describe.skipIf(!hookPresent)("the Twenty connection a development boot makes (c
     expect(await resolvesWorkingKey()).toBe(true);
     expect(h.twenty.minted).toBe(1);
 
-    h.hookKeys.length = 0;
     await boot();
     await boot();
     expect(twentyOwner()).toEqual({ ownerUserId: ADMIN_ID, organizationId: ORG });
     expect(h.twenty.minted).toBe(1);
-    // The hook runs as the owner of the connections the boot makes, so it can
-    // check the connection it made earlier (cinatra#7169).
-    expect(new Set(h.hookKeys)).toEqual(new Set(["key"]));
+  });
+
+  it("the hook asks for its connection as the owner of the connections the boot makes (cinatra#7169)", async () => {
+    h.publicBaseUrl.value = LANE_ADDRESS;
+    seatFirstAdministrator();
+
+    await boot();
+    h.hookCallers.length = 0;
+    await boot();
+
+    expect(h.hookCallers.length).toBeGreaterThan(0);
+    for (const caller of h.hookCallers) {
+      expect(caller).toEqual({ userId: ADMIN_ID, organizationId: ORG });
+    }
+    expect(h.twenty.minted).toBe(1);
   });
 
   it("a connection another person owns is never handed over — the foreign-owner guard still refuses", async () => {

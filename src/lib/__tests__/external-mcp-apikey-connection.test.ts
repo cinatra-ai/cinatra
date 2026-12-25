@@ -63,6 +63,9 @@ class ConnectionUseDeniedError extends Error {
 }
 vi.mock("@/lib/connection-use-gate", () => ({
   enforceConnectionUseForCall: (...a: unknown[]) => enforceConnectionUseForCall(...a),
+  // The decision that takes no call: the resolver does not use it.
+  enforceConnectionUse: async () => undefined,
+  ConnectionUseDeniedError,
 }));
 vi.mock("@/lib/authz/actor-context", () => ({ POLICY_VERSION: 1 }));
 
@@ -125,7 +128,7 @@ describe("resolveExternalMcpServerBearer — the call decides (cinatra#7169)", (
   it("hands on the person and organization a host caller already holds", async () => {
     const call = { userId: "u2", organizationId: "org-2" };
     await resolveExternalMcpServerBearer(bearerRow("global"), call);
-    expect(enforceConnectionUseForCall.mock.calls[0][0]).toMatchObject({ call });
+    expect(enforceConnectionUseForCall).toHaveBeenCalledWith(expect.objectContaining({ call }));
   });
 
   it("throws the refusal and reads no key", async () => {

@@ -27,7 +27,7 @@ vi.mock("@/lib/nango-system", () => ({
 // "no identity resolved/seeded" — the probe falls through to the pre-#967
 // ungated Bearer resolution, same as every other test in this file.
 vi.mock("@/lib/instance-connection-actor", () => ({
-  enforceInstanceConnectionUse: vi.fn(async () => ({})),
+  enforceInstanceConnectionUse: vi.fn(async () => null),
 }));
 
 import { buildBearerAuthHeaderFromNango } from "@/lib/nango-system";
@@ -121,7 +121,7 @@ describe("getDrupalMcpInstanceStatuses — Nango-backed probe", () => {
     const callOrder: string[] = [];
     vi.mocked(enforceInstanceConnectionUse).mockImplementationOnce(async () => {
       callOrder.push("gate");
-      return {} as never;
+      return null;
     });
     vi.mocked(buildBearerAuthHeaderFromNango).mockImplementationOnce(async () => {
       callOrder.push("readback");
@@ -150,7 +150,7 @@ describe("getDrupalMcpInstanceStatuses — Nango-backed probe", () => {
       .mockRejectedValueOnce(
         new ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message: "denied" }),
       )
-      .mockResolvedValueOnce({} as never);
+      .mockResolvedValueOnce(null);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     const statuses = await getDrupalMcpInstanceStatuses();

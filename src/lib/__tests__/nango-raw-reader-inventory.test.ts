@@ -58,7 +58,7 @@ const PINNED: Record<string, { count: number; status: string; note?: string }> =
   "src/lib/external-mcp-registry.ts": {
     count: 3,
     status: "gated-by-w2",
-    note: "bearer mint behind enforceConnectionUseForCall (person + organization of the call); Twenty import readback; setup-page apiKey import readback (cinatra#1407 — write-time verify, not a use-time read)",
+    note: "bearer mint behind gateExternalMcpConnectionUse; Twenty import readback; setup-page apiKey import readback (cinatra#1407 — write-time verify, not a use-time read)",
   },
   "src/lib/extension-host-context.ts": {
     count: 2,
@@ -68,7 +68,7 @@ const PINNED: Record<string, { count: number; status: string; note?: string }> =
   "src/lib/drupal-mcp-connection.ts": {
     count: 1,
     status: "gated-by-w2",
-    note: "cinatra#967: getDrupalMcpInstanceStatuses gates the per-instance Bearer resolution via enforceInstanceConnectionUse (self-heal identity seeding + person and organization of the call)",
+    note: "cinatra#967: getDrupalMcpInstanceStatuses gates the per-instance Bearer resolution via enforceInstanceConnectionUse (self-heal identity seeding + actor threading)",
   },
   "packages/google-oauth-connection/src/index.ts": {
     count: 1,

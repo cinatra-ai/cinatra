@@ -304,9 +304,12 @@ describe("external MCP proxy — bounded upstream, failures map to JSON-RPC erro
         connectionUseDenied: true,
       }),
     );
-    const res = await POST(rpcRequest({ jsonrpc: "2.0", id: 1, method: "tools/list" }) as never, ctx());
-    expect(res.status).toBe(403);
-    expect(await res.json()).toMatchObject({
+    const res = await POST(
+      rpcRequest({ jsonrpc: "2.0", id: 1, method: "tools/list" }) as never,
+      ctx(),
+    ).catch(() => null);
+    expect(res?.status).toBe(403);
+    expect(await res?.json()).toMatchObject({
       message: "An administrator of the organization can give access.",
     });
     expect(resolveExternalMcpServerBearer).toHaveBeenCalledWith(expect.anything(), {
