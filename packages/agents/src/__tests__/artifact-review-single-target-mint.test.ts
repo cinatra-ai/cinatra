@@ -92,6 +92,8 @@ vi.mock("../auth-policy", () => ({ enforceRunAccess: vi.fn(), resolveEffectivePo
 vi.mock("../run-wait-notifier", () => ({ dispatchAutoGateResolved: vi.fn() }));
 vi.mock("../run-produced-review-hold", () => ({ isParkedOnProducedReview: vi.fn(() => false) }));
 
+import { decideDeclaredReview, decideReviewPolicy, proveReviewBinding } from "@/lib/lifecycle/lifecycle-review-core";
+import { readReviewedArtifacts } from "../declared-review-decisions";
 import * as gateStore from "../artifact-review-gate-store";
 import { emitArtifactReviewGate, emitDeclaredReviewGateFamily, readGatePinnedTargets } from "../artifact-review-gate-store";
 
@@ -177,6 +179,28 @@ describe("H1 atomic original-pause membership", () => {
     }
     await emitDeclaredReviewGateFamily(familyInput());
     expect(JSON.stringify([...storage.rows])).toBe(before);
+  });
+  // red-first-expect: AssertionError
+  it("every gate records what the step's answer states beside the plan, and a retry never rewrites them (cinatra#6846)", async () => {
+    const answerOrder = [{ ...A, waived: false }, { artifactId: "waived", representationRevisionId: "waived-r1", waived: true }, { ...B, waived: false }];
+    await emitDeclaredReviewGateFamily({ ...familyInput(), answerOrder });
+    const before = JSON.stringify([...storage.rows]);
+    expect(storage.rows.size).toBe(2);
+    for (const row of storage.rows.values()) {
+      const [pin] = row.pinnedTargets as Array<{ answerOrder?: unknown; declaredReviewPlan?: { legs: unknown[] } }>;
+      expect(pin.answerOrder).toEqual(answerOrder);
+      expect(pin.declaredReviewPlan?.legs).toHaveLength(2);
+    }
+    await emitDeclaredReviewGateFamily(familyInput());
+    expect(JSON.stringify([...storage.rows])).toBe(before);
+  });
+  // red-first-expect: AssertionError
+  it("an answer order that does not name exactly the step's reviews opens none of them (cinatra#6846)", async () => {
+    const [a, b] = [{ ...A, waived: false }, { ...B, waived: false }];
+    for (const answerOrder of [[a], [b, a], [a, b, { ...B, representationRevisionId: "other", waived: false }], [a, { ...B, waived: true }]]) {
+      await expect(emitDeclaredReviewGateFamily({ ...familyInput(), answerOrder })).rejects.toMatchObject({ code: "invalid-targets" });
+    }
+    expect(storage.rows.size).toBe(0);
   });
   it("a crash after the first insert rolls back and an exact retry recovers both", async () => {
     storage.setCrashAfter(1);
@@ -391,5 +415,49 @@ describe("a review of exactly the bytes a later attempt wrote again (cinatra#476
       { ...B, generation: 1 },
       { artifactId: "x", representationRevisionId: "x-r1", generation: 1, orgId: "other-org" },
     ])).toEqual([["g0", null], ["g1", null], ["g2", null], ["g3", null]]);
+  });
+});
+
+describe("the answer states a step's artifacts in the order the step named them (cinatra#6846)", () => {
+  // The agent asks to skip its review. A rule of the organization requires it for some types and forbids it for others.
+  const BOUND = { skipped: "silent", waived: "forbidden", required: "required" } as const;
+  type Outcome = keyof typeof BOUND;
+  const OUTCOMES = Object.keys(BOUND) as Outcome[];
+  const mixes = (length: number): Outcome[][] =>
+    length === 0 ? [[]] : mixes(length - 1).flatMap((mix) => OUTCOMES.map((outcome) => [...mix, outcome]));
+
+  /** The real decision, the real store and the real reading; every review is continued. */
+  async function answerOf(mix: Outcome[]) {
+    // The ids sort against the order the step names them.
+    const named = mix.map((outcome, at) => ({ artifactId: `${9 - at}-${outcome}`, representationRevisionId: `r-${9 - at}` }));
+    const decision = decideDeclaredReview({
+      binding: proveReviewBinding({ kind: "declared-targets", targets: named }),
+      perTarget: mix.map((outcome) => decideReviewPolicy({
+        artifactType: "made-up-note", destinationClass: "none", originKind: "agent_produced", humanPresent: false,
+        orgRule: { bound: BOUND[outcome] }, manifest: { requestedSkips: ["review"] } as never,
+      })),
+    });
+    if (!decision.review) return { named, decision, answer: null };
+    storage.rows.clear();
+    // All the decision says beside the targets goes to the store, as the run executor hands it on.
+    await emitDeclaredReviewGateFamily({ runId: "run", orgId: "org", reviewTaskId: "wayflow-task", ...decision });
+    for (const row of storage.rows.values()) Object.assign(row, { status: "resolved", disposition: "approve", fingerprint: "0".repeat(64), resolvedBy: "person" });
+    return { named, decision, answer: await readReviewedArtifacts({ runId: "run", reviewTaskId: "wayflow-task" }) };
+  }
+
+  // red-first-expect: AssertionError
+  it.each([3, 4])("every permutation of skipped, waived and required over %i artifacts", async (length) => {
+    const all = mixes(length);
+    expect(all).toHaveLength(3 ** length);
+    for (const mix of all) {
+      const { named, decision, answer } = await answerOf(mix);
+      if (!mix.includes("required")) {
+        // No review opens, so there is no answer to order. Only a step waived whole passes as waived.
+        expect(decision, mix.join()).toMatchObject({ review: false, waived: mix.every((outcome) => outcome === "waived") });
+        continue;
+      }
+      expect(answer, mix.join()).toEqual(named.flatMap((target, at) =>
+        mix[at] === "skipped" ? [] : [{ ...target, decision: mix[at] === "waived" ? "waived" : "approved", comment: null }]));
+    }
   });
 });
