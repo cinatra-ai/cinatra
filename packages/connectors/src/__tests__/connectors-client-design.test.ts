@@ -113,6 +113,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
+import { cn } from "@/lib/utils";
 
 const SRC = readFileSync(
   join(__dirname, "..", "connectors-client.tsx"),
@@ -178,15 +179,45 @@ describe("ConnectorsClient design-system contract", () => {
       const block = SRC.slice(groupStart, groupEnd);
       const items = block.match(/<ToggleGroupItem\b[\s\S]*?<\/ToggleGroupItem>/g) ?? [];
       expect(items).toHaveLength(3);
+      // The classes a segment gets: the ToggleGroupItem base, the toggle
+      // base and sm size (toggle.tsx), then the call-site classes, merged
+      // with cn() as ToggleGroupItem does. A call-site class must survive
+      // the merge, or the ToggleGroupItem class that holds the same place
+      // wins in the browser (it has the higher specificity).
+      const UI = join(__dirname, "..", "..", "..", "..", "src", "components", "ui");
+      const groupItemSrc = readFileSync(join(UI, "toggle-group.tsx"), "utf8");
+      const toggleSrc = readFileSync(join(UI, "toggle.tsx"), "utf8");
+      const itemBase = groupItemSrc.match(/data-slot="toggle-group-item"[\s\S]*?cn\(\s*"([^"]+)"/)![1];
+      const toggleBase = toggleSrc.match(/cva\(\s*"([^"]+)"/)![1];
+      const toggleSm = toggleSrc.match(/\bsm:\s*"([^"]+)"/)![1];
       for (const item of items) {
-        // px-2.5 of the sm toggle, also with a leading glyph; gap-1.5 = 6px.
-        expect(item).toContain("has-data-[icon=inline-start]:pl-2.5");
-        expect(item).toContain("gap-1.5");
+        const own = item.match(/className="([^"]+)"/)![1];
+        const merged = cn(itemBase, toggleBase, toggleSm, own).split(/\s+/);
+        // 10px each side, also with a leading glyph; 6px gap; the full
+        // height of the 32px group.
+        expect(merged).toContain("group-data-[spacing=0]/toggle-group:px-2.5");
+        expect(merged).toContain("group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-2.5");
+        expect(merged).not.toContain("group-data-[spacing=0]/toggle-group:px-2");
+        expect(merged).not.toContain("group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-1.5");
+        expect(merged).toContain("gap-1.5");
+        expect(merged).not.toContain("gap-1");
+        expect(merged).toContain("h-full");
+        expect(merged).not.toContain("h-7");
+        // The hover tint is the status tint at 20%, not the stock muted ground.
+        expect(merged).not.toContain("hover:bg-muted");
         expect(item).toMatch(/<(LayoutGrid|PlugConnected|Unplug) className="size-\[13px\]"/);
       }
+      // The group is 32px high with its border (border-box), as the toolbar
+      // controls of the components drawing. The retro pack sets 34px.
+      const groupTag = block.match(/<SegmentedToggleGroup\b[\s\S]*?>/)![0];
+      expect(groupTag).toContain("h-[var(--connector-filter-height,calc(var(--spacing)*8))]");
+      const retro = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8");
+      expect(retro).toMatch(/\[data-theme="retro"\] \{[^}]*--connector-filter-height: 34px;[^}]*\}/);
       const [all, connected, disconnected] = items;
       expect(all).toContain("bg-foreground/10");
       expect(connected).toContain("bg-success/15");
+      expect(connected).toContain("hover:bg-success/20");
+      expect(disconnected).toContain("hover:bg-destructive/20");
       expect(connected).not.toContain("bg-success/10");
       expect(disconnected).toContain("bg-destructive/12");
       expect(disconnected).not.toContain("bg-destructive/10");
@@ -431,6 +462,18 @@ describe("ConnectorsClient design-system contract", () => {
 
       expect(sepAfterSpacerIdx).toBeGreaterThan(spacerIdx);
       expect(sepAfterSpacerIdx).toBeLessThan(sortIdx);
+    });
+
+    it("draws + Connector and the sort control at the 32px default size of the toolbar drawing", () => {
+      // The components drawing: toolbar controls are 32px pills with 12px
+      // of side padding; the + glyph of a toolbar action is 13px.
+      const connector = SRC.match(/<Button asChild variant="ghost"[^>]*>\s*<Link href="\/configuration\/marketplace\?tab=connector">[\s\S]*?<\/Link>/);
+      expect(connector).not.toBeNull();
+      expect(connector![0]).not.toMatch(/size="sm"/);
+      expect(connector![0]).toMatch(/<Plus className="size-\[13px\]" aria-hidden="true" \/>/);
+      const sort = SRC.match(/<Button\s+variant="ghost"[^>]*aria-label="Sort connectors"/);
+      expect(sort).not.toBeNull();
+      expect(sort![0]).not.toMatch(/size="sm"/);
     });
 
     it("renames the search placeholder to 'Search connectors'", () => {
