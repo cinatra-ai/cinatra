@@ -386,7 +386,6 @@ describe("handleEmailOutreachRecipientsUpdate", () => {
   it("rejects a run whose declaring package is NOT a recipients-review gate (registry-derived, not hardcoded)", async () => {
     storeMock.readAgentTemplateById.mockResolvedValue({ packageName: "@cinatra-ai/other-agent" });
     const res = await withVerifiedRun(RUN_ID, () => invoke(removalInput));
-    // red-first-expect: AssertionError: expected 'email_outreach_recipients_update is o…' to match /serves a mid-run HITL recipients revi…/
     expect(res.error).toMatch(/serves a mid-run HITL recipients review gate\.$/);
     expect(res.error).not.toContain("campaign-recipients-review");
     expect(objectsMock.client.update).not.toHaveBeenCalled();
