@@ -45,6 +45,7 @@ vi.mock("@/lib/auth-session", () => ({
   getAuthSession: mocks.getAuthSession,
   isPlatformAdmin: () => false,
   resolveOrgRoleForSession: vi.fn(async () => "member"),
+  resolveActorGrantsForUserInOrg: async () => ({ projectGrants: [], teamIds: [], orgRole: "member" as const }),
   signInRedirectTarget: vi.fn(async () => "/sign-in"),
 }));
 
@@ -126,6 +127,8 @@ describe("the scoped skills pane asks the run's access door first (cinatra#3693)
       platformRole: "member",
       orgRole: "member",
       actorOrganizationId: "org-1",
+      teamIds: [],
+      projectGrants: [],
     });
     expect(mocks.listSkillsUsedForRun).toHaveBeenCalledTimes(1);
   });

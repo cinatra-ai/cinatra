@@ -30,6 +30,7 @@ import {
 } from "@/lib/better-auth-db";
 import { readAgentTemplateBySlug, readAgentRunById, readAgentRunMessages, readAgentTemplates, readRunCoOwners } from "./store";
 import { readRunCrumbIdentity } from "./run-crumb-identity";
+import { runReaderFromSession } from "./run-reader";
 import { randomUUID } from "node:crypto";
 import { RunStartedRuns } from "./run-started-runs";
 import { resolveEffectivePolicy, buildScopeReason, resolveTemplateVisibilityActor, buildActorContextFromPrimitive } from "./auth-policy";
@@ -1738,16 +1739,7 @@ export async function SetupScreen({
   // Without actor context, the policy gate is skipped and a co-owner on a
   // template with runDataVisibility:"admin" could view run data via SSR.
   // Access denial is surfaced as AuthzError and mapped to notFound() below.
-  const setupActor: PrimitiveActorContext = { actorType: "human", source: "ui", userId: actorUserId ?? undefined };
-  const setupRoles: ActorRoleHints = {
-    platformRole: isAdmin ? "platform_admin" : "member",
-    // admin-parity P4 (cinatra#1129): thread the actor's active-org role so the
-    // owner-aware run "admin" visibility tier recognizes an org admin/owner.
-    orgRole: session
-      ? await resolveOrgRoleForSession({ user: { id: session.user.id }, session: session.session })
-      : undefined,
-    actorOrganizationId: session?.session?.activeOrganizationId ?? undefined,
-  };
+  const { actor: setupActor, roles: setupRoles } = await runReaderFromSession(session);
   let run: Awaited<ReturnType<typeof readAgentRunById>> = null;
   if (instanceId !== "new") {
     try {
@@ -3697,16 +3689,7 @@ export async function PermissionsScreen({
   // Pass actor + roles so readAgentRunById enforces effectivePolicy
   // (runDataVisibility). Access denial is surfaced as AuthzError and mapped to
   // notFound() below.
-  const permActor: PrimitiveActorContext = { actorType: "human", source: "ui", userId: actorUserId ?? undefined };
-  const permRoles: ActorRoleHints = {
-    platformRole: isAdmin ? "platform_admin" : "member",
-    // admin-parity P4 (cinatra#1129): thread the actor's active-org role so the
-    // owner-aware run "admin" visibility tier recognizes an org admin/owner.
-    orgRole: session
-      ? await resolveOrgRoleForSession({ user: { id: session.user.id }, session: session.session })
-      : undefined,
-    actorOrganizationId: session?.session?.activeOrganizationId ?? undefined,
-  };
+  const { actor: permActor, roles: permRoles } = await runReaderFromSession(session);
   let run: Awaited<ReturnType<typeof readAgentRunById>>;
   try {
     run = await readAgentRunById(instanceId, permActor, permRoles);
@@ -4012,16 +3995,7 @@ export async function TriggerScreen({
   // Pass actor + roles so readAgentRunById
   // enforces effectivePolicy (runDataVisibility). The manual co-owner gate
   // is replaced by enforceRunAccess("read") inside readAgentRunById.
-  const triggerActor: PrimitiveActorContext = { actorType: "human", source: "ui", userId: actorUserId ?? undefined };
-  const triggerRoles: ActorRoleHints = {
-    platformRole: isAdmin ? "platform_admin" : "member",
-    // admin-parity P4 (cinatra#1129): thread the actor's active-org role so the
-    // owner-aware run "admin" visibility tier recognizes an org admin/owner.
-    orgRole: session
-      ? await resolveOrgRoleForSession({ user: { id: session.user.id }, session: session.session })
-      : undefined,
-    actorOrganizationId: session?.session?.activeOrganizationId ?? undefined,
-  };
+  const { actor: triggerActor, roles: triggerRoles } = await runReaderFromSession(session);
   let run: Awaited<ReturnType<typeof readAgentRunById>> = null;
   if (instanceId !== "new") {
     try {

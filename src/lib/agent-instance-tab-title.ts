@@ -212,9 +212,8 @@ async function readAgentInstanceIdentity(
   // instance to name yet, and no absent run to read as not-found either.
   if (params.instanceId === "new") return { kind: "named", label: null };
   try {
-    const { getAuthSession, isPlatformAdmin, resolveOrgRoleForSession } = await import(
-      "@/lib/auth-session"
-    );
+    const { getAuthSession } = await import("@/lib/auth-session");
+    const { runReaderFromSession } = await import("@cinatra-ai/agents/run-reader");
     const session = await getAuthSession();
     if (!session) return { kind: "unknown" };
     const actorUserId = session.user?.id ?? null;
@@ -228,18 +227,8 @@ async function readAgentInstanceIdentity(
     if (!template) return { kind: "not-found" };
     let run;
     try {
-      run = await readAgentRunById(
-        params.instanceId,
-        { actorType: "human", source: "ui", userId: actorUserId ?? undefined },
-        {
-          platformRole: isPlatformAdmin(session) ? "platform_admin" : "member",
-          orgRole: await resolveOrgRoleForSession({
-            user: { id: session.user.id },
-            session: session.session,
-          }),
-          actorOrganizationId: session.session?.activeOrganizationId ?? undefined,
-        },
-      );
+      const { actor, roles } = await runReaderFromSession(session);
+      run = await readAgentRunById(params.instanceId, actor, roles);
     } catch (err) {
       return runReadHidTheRun(err) ? { kind: "not-found" } : { kind: "unknown" };
     }

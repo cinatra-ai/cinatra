@@ -12,7 +12,7 @@ import path from "node:path";
 // red-first-pin: the same flow without the key compiles as before, routed or not
 
 const ports = vi.hoisted(() => ({ session: vi.fn(), run: vi.fn(), prompts: vi.fn() }));
-vi.mock("@/lib/auth-session", () => ({ requireAuthSession: ports.session }));
+vi.mock("@/lib/auth-session", () => ({ requireAuthSession: ports.session, isPlatformAdmin: () => false }));
 vi.mock("../store", () => ({ readAgentRunById: ports.run, readAllHitlPromptsForRun: ports.prompts }));
 
 import { __resetRegistryCacheForTests, compileOasAgentJson } from "../oas-compiler";
