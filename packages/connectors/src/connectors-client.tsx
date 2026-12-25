@@ -274,8 +274,9 @@ export function ConnectorsClient({
               toolbar's own search pill (app-components.html §Toolbar:
               "embedded controls: borderless"; the search field keeps its white
               surface), not a standalone bordered Input. `type="text"` keeps
-              the browser's own search clear glyph off, so only this ✕ shows. */}
-          <div className="relative w-[180px] lg:w-[260px]">
+              the browser's own search clear glyph off, so only this ✕ shows.
+              The spec draws the field 300px wide, with no breakpoint. */}
+          <div className="relative w-[300px]">
             <ToolbarSearchInput
               type="text"
               placeholder="Search connectors"
