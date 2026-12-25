@@ -147,6 +147,17 @@ describe("the model of a run, with the real orchestration (cinatra#6978)", () =>
     expect(generate.mock.calls.at(-1)![0].model).toBe(first);
   });
 
+  it("is not asked for on the scripted test runtime, which is no provider", async () => {
+    vi.stubEnv("CINATRA_TEST_LLM_PROVIDER", "scripted");
+    vi.stubEnv("CINATRA_RUNTIME_MODE", "development");
+    latest = { one: null, two: null, three: null };
+    const answer = await call({ toolbox_ids: [] });
+    vi.unstubAllEnvs();
+    expect(answer.status).toBe(200);
+    expect(generate).not.toHaveBeenCalled();
+    expect(store.keepRunModel).not.toHaveBeenCalled();
+  });
+
   it.each([2, 3, 4, 5])("stores nothing without a model call when the provider is gone at look %i", async (looks) => {
     for (const step of [{ cinatra_llm: { preferredProvider: "two" }, toolbox_ids: [] }, { toolbox_ids: [] }]) {
       vi.clearAllMocks();

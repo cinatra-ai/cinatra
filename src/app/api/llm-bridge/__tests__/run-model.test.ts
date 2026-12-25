@@ -5,6 +5,7 @@
  * packages/agents/src/__tests__/run-model-store.integration.test.ts.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { runModelWithdrawnBody } from "../_run-model";
 
 type Runtime = { provider: string; model: string };
 
@@ -113,11 +114,11 @@ const sent = () => {
   return { provider: input.preferredProvider ?? input.runtime.provider, model: input.preferredModel ?? input.model };
 };
 
-/** Asks for the run's model as the real orchestration does before it calls the adapter. */
-async function orchestrate(input: Record<string, unknown>) {
+/** Asks for the run's model as the real orchestration does before it calls the adapter, whose default is `offered`. */
+async function orchestrate(input: Record<string, unknown>, offered?: string) {
   const asked = input as { preferredProvider?: string; runtime: Runtime; model?: string; runModel?: { keep(p: string, d: string): Promise<string | undefined> } };
   const provider = asked.preferredProvider ?? asked.runtime.provider;
-  if (provider !== "scripted") asked.model = (await asked.runModel?.keep(provider, latest[provider]!)) ?? asked.model;
+  asked.model = (await asked.runModel?.keep(provider, offered ?? latest[provider]!)) ?? asked.model;
   return { text: "ok", artifacts: [] };
 }
 
@@ -186,14 +187,16 @@ describe("the model of a run (cinatra#6978)", () => {
   });
 
   it("is the first one written when two calls arrive at once", async () => {
-    let made = 0;
-    llm.resolveRuntime.mockImplementation(async () => ({ provider: "one", model: `big-${++made}` }));
+    const offered: string[] = [];
+    llm.runTask.mockImplementation((input) => {
+      offered.push(`big-${offered.length + 1}`);
+      return orchestrate(input, offered.at(-1));
+    });
     const answers = await Promise.all([call(), call()]);
     expect(answers.map(({ status }) => status)).toEqual([200, 200]);
-    expect(made).toBe(2);
-    expect(llm.runTask).toHaveBeenCalledTimes(2);
+    expect(offered).toEqual(["big-1", "big-2"]);
     const [first, second] = llm.runTask.mock.calls.map(([input]) => input.model);
-    expect(first).toMatch(/^big-[12]$/);
+    expect(offered).toContain(first);
     expect(second).toBe(first);
   });
 
@@ -219,12 +222,6 @@ describe("the model of a run (cinatra#6978)", () => {
   it("is not asked for by a call without a run", async () => {
     expect((await call({}, null)).status).toBe(200);
     expect(sent()).toEqual({ provider: "one", model: undefined });
-    expect(store.keepRunModel).not.toHaveBeenCalled();
-  });
-
-  it("is not asked for on the scripted test runtime, which is no provider", async () => {
-    llm.resolveRuntime.mockResolvedValue({ provider: "scripted", model: "scripted" });
-    expect((await call()).status).toBe(200);
     expect(store.keepRunModel).not.toHaveBeenCalled();
   });
 
@@ -254,9 +251,33 @@ describe("the model of a run (cinatra#6978)", () => {
 
   it.each([
     ["a 404 about something else", "file f1 was not found", 404],
+    ["a 404 about a model whose name begins with this one", "model big-1-mini was not found", 404],
     ["another status", "big-1 is busy", 529],
   ])("answers another failure as before: %s", async (_name, message, status) => {
-    llm.runTask.mockRejectedValue(Object.assign(new Error(message), { status }));
+    llm.runTask.mockImplementation(async (input) => {
+      await orchestrate(input);
+      throw Object.assign(new Error(message), { status });
+    });
     expect((await call()).status).toBe(500);
+    // The run had its model when the call failed.
+    expect(sent().model).toBe("big-1");
+  });
+
+  it.each([
+    ["big-1", "The model `big-1` does not exist", true],
+    ["big-1", '404 {"error":{"message":"model: big-1"}}', true],
+    ["big-1", "no big-1.", true],
+    ["big-1", "big-1: not found", true],
+    ["big-1", "models/big-1 is not found for this version", true],
+    ["big-1", "The model `big-1-mini` does not exist", false],
+    ["big-1", "no big-1.1", false],
+    ["big-1", "no big-1:beta", false],
+    ["big-1", "no maker/big-1", false],
+    ["big-1", "no my-big-1", false],
+    ["big-1.1", "no big-101", false],
+    ["tuned:big-1.1:org/a", "no tuned:big-1.1:org/a, sorry", true],
+  ])("a run on %s: the message %s names its model: %s", (model, message, named) => {
+    const error = Object.assign(new Error(message), { status: 404 });
+    expect(runModelWithdrawnBody(error, { provider: "one" as never, model })?.model).toBe(named ? model : undefined);
   });
 });
