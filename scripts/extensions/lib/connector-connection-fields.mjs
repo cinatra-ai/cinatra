@@ -1,5 +1,5 @@
-// The four optional fields a connector declares about its tools and its
-// connection (cinatra#5317), and the ONE rule that judges them:
+// The five optional fields a connector declares about its tools, its connection
+// (cinatra#5317) and its category (cinatra#7137), and the ONE rule that judges them:
 //
 //   cinatra.mcpPrimitivePrefixes        a list of non-empty strings: the starts of
 //                                       the names of the tools this connector owns.
@@ -14,6 +14,12 @@
 //                                       under which the host stores this connector's
 //                                       connections (such as ["exampleMail"]). Core
 //                                       does not read it yet (cinatra#5317, step 4b).
+//   cinatra.category                    which category the connector belongs to:
+//                                       `is` (with `label` and, optionally,
+//                                       `needsProvider`) for the category connector,
+//                                       `provides` (a list) for a provider. Leaving
+//                                       the field out means no category. Read by
+//                                       src/lib/connector-category.ts.
 //
 // Read by the manifest generator (a source checkout and the packages built into
 // the image), by the install road (src/lib/extension-kind-role-install-gate.ts)

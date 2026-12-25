@@ -313,6 +313,23 @@ Key properties, per the contract module:
   separate, host-owned, dev-only shape; changing it is a dev-DX concern, not an
   SDK ABI break.
 
+## `cinatra.category` — the category of a connector (NOT part of the ABI)
+
+A connector MAY declare the category it belongs to (cinatra#7137). The host reads
+this field, and nothing else, to know it; a connector without the field belongs to
+no category.
+
+- The category connector, the one agents talk to:
+  `"category": { "is": "example", "label": "Example" }`. It needs at least one
+  provider, unless it adds `"needsProvider": false`.
+- A provider, the connector to one real system:
+  `"category": { "provides": ["example"] }`. It can name several categories.
+
+A category name is written in lower-case letters and digits, with single hyphens
+between them. A connector cannot be the category connector and a provider of the
+same category. A value of another form is refused at install and by the
+conformance check.
+
 ## `cinatra.devServices` — the connector's development services (NOT part of the ABI)
 
 A connector MAY declare `cinatra.devServices`: the package-relative path of one
