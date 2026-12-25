@@ -15,9 +15,12 @@
  *     packages/agents/src/trigger-service.ts, which hands it to
  *     `setRunTriggerForActor`, the function the run page's form and the MCP
  *     tools call too).
- *   - Each of them twice: when the run is at its schedule step, and while its
- *     setup form is still open (cinatra#6940), given as the run page's form
- *     gives it (`setRunTriggerForActor`), before the setup is sent.
+ *   - Each of them three times: when the run is at its schedule step, and twice
+ *     while its setup form is still open (cinatra#6940), given as the run page's
+ *     form gives it (`setRunTriggerForActor`): the setup is sent at once, or a
+ *     minute after the first of the times has come. While the form is open nothing
+ *     starts and no run is made: a time that is over by then starts the run when
+ *     the setup is sent, and a recurring schedule goes on with its next time.
  *   - Every pinned agent with a flow: `cinatra/oas.json` and `package.json` at
  *     the commit its lock pins, through the shared reading of the pinned packs
  *     (scripts/audit/lib/assert-extensions-cloned.mjs). The real compiler
@@ -487,10 +490,18 @@ async function runClockTo(until: number): Promise<void> {
 
 /** The moments a person sets the schedule at: the run's schedule step, and its open setup form (cinatra#6940). */
 const MOMENTS = [
-  { setupIsOpen: false, when: "" },
-  { setupIsOpen: true, when: ", set while the setup form is open" },
+  { setupIsOpen: false, sentLate: false, when: "" },
+  { setupIsOpen: true, sentLate: false, when: ", set while the setup form is open" },
+  { setupIsOpen: true, sentLate: true, when: ", set while the setup form is open, which is sent after the first time has come" },
 ];
-const SETTINGS = MOMENTS.flatMap(({ setupIsOpen, when }) => ANSWERS.map((answer) => ({ ...answer, setupIsOpen, label: answer.label + when })));
+const SETTINGS = MOMENTS.flatMap(({ setupIsOpen, sentLate, when }) =>
+  ANSWERS.map(({ label, schedule, times }) => {
+    const sentAt = sentLate ? Date.parse(times[0]!) + 60_000 : Date.parse(NOW);
+    // The first time came while the form was open: a one-off starts when the setup is sent, a recurring schedule at its next time.
+    const starting = !sentLate ? times : schedule.kind === "recurring" ? times.slice(1) : [new Date(sentAt).toISOString()];
+    return { schedule, setupIsOpen, sentAt, times: starting, label: label + when };
+  }),
+);
 
 /** The answer to "right after setup" while the setup form is open (packages/agents/src/trigger-service.ts). */
 const STARTS_AFTER_SETUP = "This run is still waiting for an answer in its setup form. Finish setup — it will run as soon as you do.";
@@ -508,7 +519,7 @@ function setOnTheRunPage(schedule: SavedScheduleSelection) {
 /** Each setting of the schedule that does not start the agent's runs as the person set it. */
 async function scheduleFindings(who: string, compiled: CompiledAgentOas, manifest: Manifest): Promise<string[]> {
   const findings: string[] = [];
-  for (const { label, schedule, times, setupIsOpen } of SETTINGS) {
+  for (const { label, schedule, times, setupIsOpen, sentAt } of SETTINGS) {
     const finding = (text: string) => findings.push(`${who}: ${label}: ${text}`);
     vi.setSystemTime(new Date(NOW));
     for (const store of [state.runs, state.templates, state.triggers, state.redis, state.seenJobIds, state.schedulers, state.events]) store.clear();
@@ -522,6 +533,8 @@ async function scheduleFindings(who: string, compiled: CompiledAgentOas, manifes
     });
     if (setupIsOpen) {
       const set = await setOnTheRunPage(schedule);
+      // The person leaves the form open until then; every time that comes is delivered.
+      await runClockTo(sentAt);
       await deliverDueJobs();
       const open = runs.get(RUN)!;
       // "Right after setup" is answered with this one sentence, which promises the start that is read below. Every other
@@ -532,8 +545,8 @@ async function scheduleFindings(who: string, compiled: CompiledAgentOas, manifes
         finding(`the setting is answered "${answer}", not "${expectedAnswer}"`);
         continue;
       }
-      if (open.status !== "pending_approval" || starts.length > 0) {
-        finding(`the open setup form is passed over: the run is ${open.status}, with ${starts.length} start(s)`);
+      if (open.status !== "pending_approval" || starts.length > 0 || runs.size > 1) {
+        finding(`the open setup form is passed over: the run is ${open.status}, with ${starts.length} start(s) and ${runs.size - 1} other run(s)`);
         continue;
       }
       Object.assign(open, { status: "queued", inputParams });
@@ -543,7 +556,7 @@ async function scheduleFindings(who: string, compiled: CompiledAgentOas, manifes
     jobs.push({ id: "resume-1", name: BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION, data: { runId: RUN, resumedFromSetup: true }, dueAt: Date.now() });
     await deliverDueJobs();
     const waiting = runs.get(RUN)!;
-    const expectedStatus = !setupIsOpen ? "pending_trigger" : schedule.kind === "immediate" ? "running" : "armed";
+    const expectedStatus = !setupIsOpen ? "pending_trigger" : schedule.kind !== "recurring" && Date.parse(times[0]!) <= sentAt ? "running" : "armed";
     if (waiting.status !== expectedStatus) {
       finding(`after setup the run is ${waiting.status}, not ${setupIsOpen ? expectedStatus : "at its schedule step"}${waiting.error ? ` (${waiting.error})` : ""}`);
       continue;
