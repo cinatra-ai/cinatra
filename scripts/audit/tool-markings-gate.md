@@ -99,6 +99,14 @@ boots it:
   (`src/lib/mcp-server.ts`) against a recording server. A registration whose
   name no extension road registered is core's, owned by the root package
   (`cinatra`). Read position: the second argument's `annotations`.
+- **Published agents' tools.** Core registers one tool for each published agent
+  (`registerPublishedAgentTools`). The instance's published agents live in its
+  database, so the reading takes two made-up published agents in their place;
+  the registration is the same for each agent. Read position: the second
+  argument's `annotations`.
+- **The runtime server's built-ins.** The tools the runtime server registers
+  itself, after the pass (`createMcpRuntimeServer`, built without any
+  registration). Read position: the server's own registration.
 
 The recorder takes each registration's markings as they stand when it is made.
 
@@ -111,7 +119,8 @@ markings. No word list, no per-extension data in core.
 
 `unmarked`: one entry `{ item, issue }` per tool that does not declare all five
 markings, sorted by item; item `<package>: <tool>`. The issue that removes an
-entry: cinatra#6471 for core's own tools, cinatra#6435 for the connectors'.
+entry: cinatra#6435 for the connectors'. It holds no tool of core: every tool
+core registers declares the five markings.
 
 - A tool that misses a marking and is not listed fails: a NEW tool without the
   markings fails at once.
@@ -135,10 +144,9 @@ connectors.
   a deliberate false declaration; the review of the connector covers it.
 - **Not read:** the tools of an extension version other than the pinned one; the
   tools of external MCP toolboxes and the tools an outside MCP server relays
-  through a connector (cinatra#6435 passes those markings through); the tools of
-  published agents; the reserved built-ins the runtime server registers after
-  the pass; the primitive handler maps (`GENERATED_CONNECTOR_PRIMITIVE_HANDLERS`),
-  which carry no registration.
+  through a connector (cinatra#6435 passes those markings through); the primitive
+  handler maps (`GENERATED_CONNECTOR_PRIMITIVE_HANDLERS`), which carry no
+  registration.
 - A name that core and an extension both register is judged as the extension's.
 - A registration made only under a condition the reading does not carry (a
   platform administrator, a feature flag or an environment variable read at

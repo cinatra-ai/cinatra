@@ -20,18 +20,19 @@
  * after the boot loader activated the pinned extensions, every `registerTool` call of
  * each connector MCP module of the generated manifest (built and read once for each
  * condition of the host's trusted actor resolver: no actor, a signed-in user without an
- * organisation, a signed-in user in an organisation), and core's registrations in the
- * host's MCP registration pass. Each registration is handed here as
+ * organisation, a signed-in user in an organisation), core's registrations in the
+ * host's MCP registration pass, the tool of each published agent and the built-ins the
+ * runtime server registers after the pass. Each registration is handed here as
  * `{ owner, name, config }`; `readMarkings` reads `config.annotations`. No word list and
  * no per-extension data in core.
  *
  * STATED LIMITS. The markings are read, never what the tool does: a tool that declares
  * `readOnlyHint: true` and writes passes (a deliberate false declaration; the review of
  * the connector covers it). Not read: the tools of an extension version other than the
- * pinned one, of external MCP toolboxes and of published agents; the reserved built-ins
- * the runtime server registers after the pass; the primitive handler maps, which carry
- * no registration. A name that core and an extension both register is judged as the
- * extension's.
+ * pinned one and of external MCP toolboxes; the primitive handler maps, which carry no
+ * registration. A published agent's tool is read with made-up published agents: its
+ * registration is the same for each agent. A name that core and an extension both
+ * register is judged as the extension's.
  *
  * THE LIST. `scripts/audit/tool-markings-gate.recorded.json`: `unmarked`, each
  * `{ item, issue }` sorted by item, item `<package>: <tool>` (core's own tools under the
