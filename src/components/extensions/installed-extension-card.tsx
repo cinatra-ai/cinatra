@@ -201,9 +201,10 @@ export function UpdateAvailableChip() {
  * §"post-install configuration needs" strip (Extensions application-design
  * spec, needs-review section; cinatra#1057). A thin status strip attached to
  * the bottom of an affected agent's card, in the design system's Needs-review
- * status colours — the `.pill.hold` mustard tint (`bg-warning/10`) over the
- * mustard ink (`text-warning`, i.e. the brand mustard #9c7434 = rgb(156,116,52))
- * with a mustard hairline on top (`border-warning/42`). Content is CENTRED: a
+ * status colours: the `.pill.hold` tint (`bg-warning/10`) under the warning
+ * ink (`text-warning`) with a warning hairline on top (`border-warning/42`).
+ * The pack sets the warning colour; the card names no colour value.
+ * Content is CENTRED: a
  * warning glyph, "Set up connections first:", then each REQUIRED connector's
  * human-readable displayName as a link to that connector's setup page. The
  * strip appears only while at least one required connector is unconfigured; the
