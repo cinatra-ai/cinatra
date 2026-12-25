@@ -31,7 +31,8 @@ import {
 } from "@cinatra-ai/mcp-server/delegated-chat-admission";
 import type { PlannedPrimitive } from "@cinatra-ai/mcp-server/capability-plan";
 import { findCarveOut, type BoundaryPerimeter } from "./carve-out";
-import { logAuditEvent } from "./audit";
+import { logAuditEvent, logAuditEventStrict, type AuditEventInput } from "./audit";
+import type { CheckedOutwardRunAction } from "@/lib/extension-host-context";
 import { can } from "./enforce";
 import type { ActorContext } from "./actor-context";
 import type { OboCeilingChain, OboCeilingTier } from "@cinatra-ai/mcp-server/obo-ceiling";
@@ -372,8 +373,15 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
     // The boundary's other rules; a call they refuse never uses the decision up.
     const decision = await decideMcpBoundary(req, true);
     if (!decision.allowed && decision.shouldBlock) return decision;
-    // 3: the person's decision, consumed once before the effect.
-    const consumption = await host.consumeOutwardRunAction(checked);
+    // 3: the person's decision, consumed once before the effect. A call no decision is for may rest on a standing
+    // consent instead (cinatra#6433).
+    let consumption: Awaited<ReturnType<typeof host.consumeOutwardRunAction>>;
+    try {
+      consumption = await host.consumeOutwardRunAction(checked);
+    } catch (err) {
+      if (!(await admittedByStandingConsent(req, checked, refusalCodeOf(err), perimeter))) throw err;
+      return decision;
+    }
     // 4: this one call is admitted.
     await audit(req, "agent_run", "allowed", {
       mode: "enforced", boundary: perimeter, via: "recorded_decision",
@@ -383,6 +391,43 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
   } catch (err) {
     return refused(err);
   }
+}
+
+/**
+ * cinatra#6433: the refusals of the consumption that say the call's step has no stop of its own, so no decision was
+ * ever asked for it: the step sits in no publishing step, or declares no tools. Every check before them passed (the run
+ * runs under the proof's attempt and source, the step may use the tool). A decision that is open, declined, used up or
+ * of another visit gives another code, and a consent never stands in for one of those.
+ */
+const NO_DECISION_IS_FOR_THE_CALL: ReadonlySet<string> = new Set([
+  "action_decision_node_not_publishing",
+  "action_decision_step_undeclared",
+]);
+
+/**
+ * cinatra#6433: is this outward call of a run covered by a standing consent for its connector in one of the run's
+ * recorded scopes? Only a tool of an extension can be: core's own tools and the tools a run never gets are not a
+ * connector's. The call's record names the consent's scope, person and time and is written before the call; when it
+ * cannot be written the call is refused.
+ */
+async function admittedByStandingConsent(
+  req: McpBoundaryRequest,
+  checked: CheckedOutwardRunAction,
+  refusalCode: string | null,
+  perimeter: BoundaryPerimeter,
+): Promise<boolean> {
+  if (refusalCode === null || !NO_DECISION_IS_FOR_THE_CALL.has(refusalCode) || checked.ownerIdentity === null) return false;
+  const { findWriteConsentForRun } = await import("@/lib/agent-run-write-consent-store");
+  const consent = await findWriteConsentForRun({
+    runId: checked.runId, orgId: checked.orgId, connectorPackage: checked.action.packageName,
+  });
+  if (!consent) return false;
+  await logAuditEventStrict(auditEventOf(req, "agent_run", "allowed", {
+    mode: "enforced", boundary: perimeter, via: "standing_consent", stepId: checked.proof.stepId,
+    connectorPackage: consent.connectorPackage, consentId: consent.id, consentScopeKind: consent.scope.scopeKind,
+    consentScopeId: consent.scope.scopeId, consentGivenBy: consent.givenBy, consentGivenAt: consent.givenAt,
+  }));
+  return true;
 }
 
 type PackageJobAgentRun = Readonly<{ runId: string; orgId: string; publishDecisionId: string | null }>;
@@ -767,7 +812,17 @@ async function audit(
   decision: "allowed" | "denied",
   metadata: Record<string, unknown>,
 ): Promise<void> {
-  await logAuditEvent({
+  await logAuditEvent(auditEventOf(req, resourceType, decision, metadata));
+}
+
+/** The audit row of one boundary decision. */
+function auditEventOf(
+  req: McpBoundaryRequest,
+  resourceType: string,
+  decision: "allowed" | "denied",
+  metadata: Record<string, unknown>,
+): AuditEventInput {
+  return {
     organizationId: req.ctx?.orgId ?? undefined,
     actorPrincipalId: req.ctx?.userId ?? undefined,
     actorPrincipalType: "human",
@@ -781,5 +836,5 @@ async function audit(
     // row links back to the dispatching run.
     ...(req.ctx?.runId ? { runId: req.ctx.runId } : {}),
     metadata,
-  });
+  };
 }
