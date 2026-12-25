@@ -966,7 +966,8 @@ export async function resolveProposalForReader(
       }),
       durationCopy,
       stopped: trigger?.stoppedAt != null,
-      canSave: canSaveInstalled({
+      // A run without a trigger row has nothing to change; the write refuses it too.
+      canSave: !!trigger && canSaveInstalled({
         triggerType:
           (trigger?.triggerType as "immediate" | "scheduled" | "recurring") ??
           (intent?.triggerType ?? "immediate"),
@@ -979,8 +980,13 @@ export async function resolveProposalForReader(
       // capture). The proposal token is read back under `expectedUserId` /
       // `expectedOrgId`, so a second person cannot resolve this card at all,
       // and the run it settled into was created with that same person as its
-      // owner. There is no second reader here to withhold anything from.
-      saveRefusal: null,
+      // owner. There is no second reader here to withhold anything from. What is
+      // left to say is why a one-off did not start (cinatra#6981).
+      saveRefusal: await missedStartReason({
+        trigger,
+        packageName: template.packageName ?? null,
+        runOwnerId: actor.userId ?? null,
+      }),
       // AND THIS READER MAY ACT, for the same reason the line above is `null`.
       mayAct: true,
       runOwnerId: actor.userId ?? null,
@@ -1250,7 +1256,8 @@ export async function resolveProposalForRun(
   });
   // AND WHETHER THE SCHEDULE ITSELF IS STILL CHANGEABLE — asked once, because
   // two lines below need the same answer and they must not drift apart.
-  const scheduleIsSavable = canSaveInstalled({
+  // A run without a trigger row has nothing to change; the write refuses it too.
+  const scheduleIsSavable = !!trigger && canSaveInstalled({
     triggerType,
     scheduledAt: trigger?.scheduledAt ?? intent?.scheduledAt ?? null,
     released: !!trigger?.releasedAt,
@@ -1307,7 +1314,20 @@ export async function resolveProposalForRun(
     // The convergence round of this leg found the reader sentence being sent
     // for a fired or stopped schedule too, where nothing can draw it and it
     // only widened what a stale bundle has to parse.
-    saveRefusal: scheduleIsSavable && !mayAct ? SAVE_SCHEDULE_REFUSALS.notYours : null,
+    //
+    // THE SAME LINE SAYS WHY A ONE-OFF DID NOT START (cinatra#6981), to the person
+    // who may set a new time. Only an armed run is still waiting for its start.
+    saveRefusal: !scheduleIsSavable
+      ? null
+      : !mayAct
+        ? SAVE_SCHEDULE_REFUSALS.notYours
+        : run.status === "armed"
+          ? await missedStartReason({
+              trigger,
+              packageName: template.packageName ?? null,
+              runOwnerId: run.runBy ?? null,
+            })
+          : null,
     // THE ONE ANSWER BOTH CONTROLS READ — see `ProposalResolution`.
     mayAct,
     runOwnerId: run.runBy ?? null,
@@ -1503,6 +1523,7 @@ function naiveWallClockIn(at: Date, timezone: string): string {
  */
 export function canSaveInstalled(input: {
   triggerType: "immediate" | "scheduled" | "recurring";
+  /** Not read: a passed time is not a firing (cinatra#6981). */
   scheduledAt: Date | null;
   released: boolean;
   arming: boolean;
@@ -1524,11 +1545,49 @@ export function canSaveInstalled(input: {
   // second run from a control whose whole promise is "change this one". Plan (A)
   // §7.2: "once a run set to **Run right after setup** or **Schedule for later**
   // has fired, its schedule cannot be changed any more".
-  if (input.released) return false;
-  if (input.triggerType === "scheduled") {
-    return !!input.scheduledAt && input.scheduledAt.getTime() > Date.now();
+  //
+  // THE STAMP ALONE SAYS SO, never the clock (cinatra#6981): a one-off whose time
+  // passed while a required connection was missing never ran, and takes a new time.
+  return !input.released;
+}
+
+/**
+ * Why a one-off did not start at its time, or `null` (cinatra#6981): its time has
+ * passed, nothing released it, and a connection its agent requires is missing.
+ * The release job refuses the start on the same reading, for the same person.
+ */
+async function missedStartReason(input: {
+  trigger: Awaited<ReturnType<typeof readRunTriggerByRunId>>;
+  packageName: string | null;
+  runOwnerId: string | null;
+}): Promise<string | null> {
+  const { trigger, packageName } = input;
+  if (
+    !packageName ||
+    trigger?.triggerType !== "scheduled" ||
+    trigger.releasedAt ||
+    trigger.stoppedAt ||
+    !trigger.enabled ||
+    !trigger.scheduledAt ||
+    trigger.scheduledAt.getTime() > Date.now()
+  ) {
+    return null;
   }
-  return true;
+  try {
+    const { assertAgentRunReadyByPackage } = await import("@/lib/agent-run-readiness");
+    const block = await assertAgentRunReadyByPackage(packageName, packageName, {
+      userId: input.runOwnerId,
+    });
+    if (!block) return null;
+    const names = block.unconfiguredConnectors.map((c) => c.displayName).join(", ");
+    // The card's schema takes at most 400 characters.
+    const shown = names.length > 240 ? `${names.slice(0, 239)}…` : names;
+    return `This run did not start at its set time. Missing connection: ${shown}. Connect it, then set a new time.`;
+  } catch (err) {
+    // The card still draws, and still takes a new time.
+    console.warn("[trigger-schedule] could not read the connections of a missed start:", err);
+    return null;
+  }
 }
 
 /**

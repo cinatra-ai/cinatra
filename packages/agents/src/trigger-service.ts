@@ -921,7 +921,11 @@ export async function setRunTriggerForActor(
             // one run, both able to fire it, and a reader who was shown exactly one
             // schedule. The replace path refuses instead — before the upsert, so
             // nothing is half-written and the prior schedule stands unchanged.
-            if (strictness?.failClosedOnCancelFailure) {
+            //
+            // A ONE-OFF REFUSES FOR EVERY CALLER (cinatra#6981). Its job cannot be
+            // removed while it is in progress, and the queue drops a second job of
+            // the same id: a new time saved now would never start.
+            if (strictness?.failClosedOnCancelFailure || oldTriggerType === "scheduled") {
               console.error(
                 "[setRunTriggerForActor] cancel of prior schedule failed — refusing the replacement (nothing written)",
                 args.runId,
@@ -1893,13 +1897,9 @@ function saveScheduleGuardRefusal(trigger: TriggerRecord | null): string | null 
   if (trigger.triggerType !== "recurring" && trigger.releasedAt) {
     return SAVE_SCHEDULE_REFUSALS.released;
   }
-  // A one-off whose moment has passed has fired (or is firing).
-  if (
-    trigger.triggerType === "scheduled" &&
-    (!trigger.scheduledAt || trigger.scheduledAt.getTime() <= Date.now())
-  ) {
-    return SAVE_SCHEDULE_REFUSALS.firedOneOff;
-  }
+  // A PASSED TIME IS NOT A FIRING (cinatra#6981). The release job refuses a start
+  // while a required connection is missing, and that one-off never ran: it may
+  // take a new time. Only the stamp above says that a one-off has fired.
   return null;
 }
 

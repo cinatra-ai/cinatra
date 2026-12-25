@@ -1068,10 +1068,10 @@ describe("a fired one-off resolves to the state the card reads it by", () => {
     expect(resolved.canSave).toBe(false);
   });
 
-  it("its moment has passed but the release job has not run: NOT released, and unsaveable", async () => {
+  it("its moment has passed but nothing released it: NOT released, and it takes a new time -6981", async () => {
     // Real time is moved past the installed instant; nothing else changes. This
     // is the state the card deliberately does NOT call fired — the gate is
-    // still shut, so Cancel is still the server's to grant.
+    // still shut, so a new time is still the server's to grant.
     const token = await settle();
     vi.useFakeTimers();
     try {
@@ -1082,7 +1082,7 @@ describe("a fired one-off resolves to the state the card reads it by", () => {
       if (resolved.phase !== "settled") return;
       expect(resolved.released).toBe(false);
       expect(resolved.arming).toBe(false);
-      expect(resolved.canSave).toBe(false);
+      expect(resolved.canSave).toBe(true);
     } finally {
       vi.useRealTimers();
     }

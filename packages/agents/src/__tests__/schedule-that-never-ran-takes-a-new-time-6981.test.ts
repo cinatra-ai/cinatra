@@ -1,0 +1,284 @@
+/**
+ * A ONE-OFF THAT NEVER RAN TAKES A NEW TIME ON ITS CARD (cinatra#6981).
+ *
+ * The defect: the release job refuses a start while a required connection is
+ * missing and leaves the run armed. The card and the save both read the passed
+ * time as a firing, so a person could not give the run a new time, and nothing
+ * on screen said why it had not started.
+ *
+ * REAL CODE: the card's resolution (`resolveProposalForRun`,
+ * `resolveProposalForReader`), the card's save (`updateRunTriggerScheduleForActor`),
+ * the queue registration and the release job, up to the enqueue of the run.
+ * DOUBLES: the stores, the queue and the trigger claim, in memory. The queue does
+ * what the real one does with a job of an id it holds: it refuses to remove one in
+ * progress, keeps a finished one, and drops a second one of the same id.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+type Row = Record<string, unknown>;
+const state = vi.hoisted(() => ({
+  run: {} as Record<string, unknown>,
+  trigger: null as null | Record<string, unknown>,
+  jobs: [] as Array<{ id?: string; data: { runId: string }; dueAt: number; at: "waiting" | "in progress" | "done" }>,
+  starts: [] as string[],
+  missing: [] as string[],
+  askedFor: [] as unknown[],
+  duringCheck: null as null | (() => Promise<unknown>),
+  checkFails: false,
+  consumed: null as null | Record<string, unknown>,
+}));
+
+vi.mock("../store", async () => {
+  const { RunTransitionError } = await import("../run-status");
+  return {
+    RunTransitionError,
+    readAgentRunById: async () => ({ ...state.run }),
+    readAgentTemplateById: async () => ({ id: "template-1", orgId: "org-1", name: "Made-up agent", packageName: "@example/made-up-agent" }),
+    transitionRunStatus: async (runId: string, from: string, to: string) => {
+      if (state.run.status !== from) throw new RunTransitionError({ code: "stale_from_status", runId, from, to } as never);
+      state.run.status = to;
+    },
+    recordRunLifecycleMoment: async () => undefined,
+    createAgentRunPendingInput: async () => undefined,
+  };
+});
+vi.mock("../trigger-store", () => ({
+  readRunTriggerByRunId: async () => (state.trigger ? { ...state.trigger } : null),
+  // The real upsert: a write that names no release stamp leaves it as it is.
+  createOrUpdateRunTrigger: async (input: Row) => {
+    state.trigger = { releasedAt: null, stoppedAt: null, lastFiredAt: null, ...state.trigger, ...input };
+  },
+  deleteRunTriggerByRunId: async () => void (state.trigger = null),
+  markTriggerReleasedInDb: async () => void Object.assign(state.trigger!, { releasedAt: new Date() }),
+  markTriggerFiredInDb: async () => undefined,
+  stopRunTriggerInDb: async () => undefined,
+}));
+vi.mock("../trigger-claim", async (orig) => ({
+  ...(await orig<typeof import("../trigger-claim")>()),
+  withTriggerClaim: async (_run: string, body: (live: unknown) => Promise<unknown>) =>
+    body(state.trigger ? { ...state.trigger } : null),
+}));
+vi.mock("../trigger-schedule-proposal-store", () => ({
+  ProposalAlreadyConsumedError: class extends Error {},
+  readInstallIntent: async () => null,
+  readProposalConsume: async () => state.consumed,
+  readProposalConsumeByRunId: async () => state.consumed,
+}));
+vi.mock("@/lib/trigger-schedule-proposal-token", async (orig) => ({
+  ...(await orig<typeof import("@/lib/trigger-schedule-proposal-token")>()),
+  verifyTriggerScheduleProposalTokenDetailed: () => ({
+    outcome: "valid",
+    proposal: { templateId: "template-1", nonce: "made-up", schedule: { kind: "scheduled", runAt: "2027-01-12T10:00", timezone: "UTC" } },
+  }),
+}));
+vi.mock("../runtime-install-gate", () => ({ assertAgentPackageRunnable: async () => null }));
+vi.mock("@/lib/background-jobs", () => ({
+  BACKGROUND_JOB_NAMES: { AGENT_RUN_TRIGGER_RELEASE: "release" },
+  enqueueBackgroundJob: async (_name: string, data: { runId: string }, options: { delay?: number; jobId?: string } = {}) => {
+    if (state.jobs.some((job) => job.id === options.jobId)) return;
+    state.jobs.push({ id: options.jobId, data, dueAt: Date.now() + (options.delay ?? 0), at: "waiting" });
+  },
+  ensureBackgroundJobRuntime: async () => ({
+    queue: {
+      getJob: async (id: string) => {
+        const job = state.jobs.find((queued) => queued.id === id);
+        if (!job) return null;
+        return {
+          remove: async () => {
+            if (job.at === "in progress") throw new Error("the job is locked by another worker");
+            state.jobs.splice(state.jobs.indexOf(job), 1);
+          },
+        };
+      },
+    },
+  }),
+  getRedisConnection: async () => ({ set: async () => undefined, del: async () => undefined, exists: async () => 0 }),
+}));
+vi.mock("@/lib/agent-run-enqueue", () => ({
+  enqueueAgentRun: async () => void state.starts.push(new Date().toISOString()),
+  enqueueDepsForTemplate: () => ({}),
+}));
+vi.mock("@/lib/pm-integration-providers", () => ({
+  readRunTriggerPmState: async () => ({ kind: "no-provider" }),
+  syncRunTriggerPmTask: async () => undefined,
+  deleteRunTriggerPmTask: async () => undefined,
+}));
+vi.mock("@/lib/agent-run-readiness", () => ({
+  assertAgentRunReadyByPackage: async (...asked: unknown[]) => {
+    state.askedFor.push(asked);
+    if (state.checkFails) throw new Error("the check failed (test)");
+    const answer = state.missing.length
+      ? { unconfiguredConnectors: state.missing.map((displayName) => ({ displayName, packageName: "@example/x", settingsHref: null })) }
+      : null;
+    const hook = state.duringCheck;
+    state.duringCheck = null;
+    if (hook) await hook();
+    return answer;
+  },
+}));
+vi.mock("@/lib/authz", async (orig) => ({
+  ...(await orig<typeof import("@/lib/authz")>()),
+  logAuditEvent: async () => undefined,
+}));
+vi.mock("@/lib/org-write/authority", async (orig) => ({
+  ...(await orig<typeof import("@/lib/org-write/authority")>()),
+  verifySessionAuthority: async () => ({}),
+}));
+vi.mock("@/lib/org-write/agent-run-authority-mint", () => ({ mintTriggerReleaseAuthority: () => ({}) }));
+vi.mock("@/lib/org-write/dispatch-freeze", () => ({ readOrgArchivedAtForDispatch: async () => false }));
+
+import { runAgentRunTriggerReleaseJob } from "../trigger-release-job";
+import { SAVE_SCHEDULE_REFUSALS, setRunTriggerForActor, updateRunTriggerScheduleForActor } from "../trigger-service";
+import { resolveProposalForReader, resolveProposalForRun } from "../trigger-schedule-proposal-service";
+
+const RUN = "run-6981";
+const OWNER = { userId: "user-1", source: "ui" as const };
+const READER = { userId: "user-1", orgId: "org-1" };
+const FIRST = "2027-01-12T10:00:00.000Z";
+const SECOND = "2027-01-12T12:00:00.000Z";
+const at = (iso: string) => ({ kind: "scheduled" as const, runAt: iso.slice(0, 16), timezone: "UTC" });
+const save = (iso: string) => updateRunTriggerScheduleForActor(OWNER, { runId: RUN, schedule: at(iso) });
+const NOT_STARTED = "This run did not start at its set time. Missing connection: Made-up CRM. Connect it, then set a new time.";
+
+/** Lets the time run to `until`, delivering every release job when it is due. */
+async function clockTo(until: string): Promise<void> {
+  for (;;) {
+    const next = state.jobs.filter((job) => job.at === "waiting").sort((a, b) => a.dueAt - b.dueAt)[0];
+    if (!next || next.dueAt > Date.parse(until)) break;
+    next.at = "in progress";
+    if (next.dueAt > Date.now()) vi.setSystemTime(next.dueAt);
+    await runAgentRunTriggerReleaseJob(next.data, next.id!);
+    next.at = "done";
+  }
+  vi.setSystemTime(Date.parse(until));
+}
+async function card() {
+  const resolution = await resolveProposalForRun(RUN, READER);
+  if (resolution.phase !== "settled") throw new Error(`the card reads ${resolution.phase}`);
+  return resolution;
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2027-01-12T08:00:00.000Z") });
+  for (const level of ["log", "info", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation(() => undefined);
+  Object.assign(state, {
+    run: { id: RUN, templateId: "template-1", status: "pending_trigger", lifecycleMoment: "schedule", runBy: "user-1", orgId: "org-1", inputParams: {} },
+    trigger: null, jobs: [], starts: [], missing: [], askedFor: [], duringCheck: null, checkFails: false, consumed: null,
+  });
+  expect(await setRunTriggerForActor(OWNER, { runId: RUN, triggerType: "scheduled", scheduledAt: FIRST.slice(0, 16), timezone: "UTC" })).toMatchObject({ ok: true });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("a one-off whose start was refused for a missing connection", () => {
+  beforeEach(async () => {
+    state.missing = ["Made-up CRM"];
+    await clockTo("2027-01-12T10:05:00.000Z");
+    expect(state.starts).toEqual([]);
+  });
+
+  it("takes a new time on its card, and the run starts at that time, once -6981", async () => {
+    state.missing = [];
+    expect((await card()).canSave).toBe(true);
+    expect(await save(SECOND)).toEqual({ ok: true, runId: RUN });
+    await clockTo("2027-01-12T11:59:59.000Z");
+    expect(state.starts).toEqual([]);
+    await clockTo("2027-01-13T12:00:00.000Z");
+    expect(state.starts).toEqual([SECOND]);
+    expect((await card()).canSave).toBe(false);
+  });
+
+  it("the card says that the run did not start and names the missing connection -6981", async () => {
+    expect((await card()).saveRefusal).toBe(NOT_STARTED);
+    // Asked for the run's owner, as the refused start was.
+    expect(new Set(state.askedFor.map((asked) => JSON.stringify(asked))).size).toBe(1);
+  });
+
+  it("the card in the conversation says the same -6981", async () => {
+    state.consumed = { runId: RUN, templateId: "template-1" };
+    const resolution = await resolveProposalForReader("made-up-token", READER);
+    expect(resolution).toMatchObject({ phase: "settled", canSave: true, saveRefusal: NOT_STARTED });
+  });
+
+  it("the sentence goes with the connection restored, or with a new time -6981", async () => {
+    await save(SECOND);
+    expect((await card()).saveRefusal).toBeNull();
+    await clockTo("2027-01-12T12:05:00.000Z");
+    expect((await card()).saveRefusal).toBe(NOT_STARTED);
+    state.missing = [];
+    expect(await card()).toMatchObject({ canSave: true, saveRefusal: null });
+  });
+
+  it("many missing connections still fit the card -6981", async () => {
+    state.missing = Array.from({ length: 40 }, (_, i) => `Made-up connection ${i}`);
+    const { saveRefusal } = await card();
+    expect(saveRefusal).toContain("Made-up connection 0, ");
+    expect(saveRefusal!.length).toBeLessThanOrEqual(400);
+  });
+
+  it("the card still draws and takes a new time when the connections cannot be read -6981", async () => {
+    state.checkFails = true;
+    expect(await card()).toMatchObject({ canSave: true, saveRefusal: null });
+  });
+
+  it("a run that is no longer waiting for its start is not said to have missed it -6981", async () => {
+    state.run.status = "waiting_trigger";
+    expect((await card()).saveRefusal).toBeNull();
+  });
+});
+
+describe("a one-off that did run", () => {
+  it("still refuses a new time, on the card and in the save -6981", async () => {
+    await clockTo("2027-01-12T10:05:00.000Z");
+    expect(state.starts).toEqual([FIRST]);
+    state.missing = ["Made-up CRM"];
+    expect(await card()).toMatchObject({ canSave: false, saveRefusal: null });
+    state.consumed = { runId: RUN, templateId: "template-1" };
+    expect(await resolveProposalForReader("made-up-token", READER)).toMatchObject({ canSave: false, saveRefusal: null });
+    expect(await save(SECOND)).toEqual({ ok: false, error: SAVE_SCHEDULE_REFUSALS.released });
+    await clockTo("2027-01-13T12:00:00.000Z");
+    expect(state.starts).toEqual([FIRST]);
+  });
+});
+
+describe("the time passes while the check for the connection is running", () => {
+  // The card's save, and the road of the run page's form and of the trigger tool.
+  const ROADS: Array<[string, (iso: string) => Promise<{ ok: boolean }>]> = [
+    ["the card", save],
+    [
+      "the form and the tool",
+      (iso) => setRunTriggerForActor(OWNER, { runId: RUN, triggerType: "scheduled", scheduledAt: iso.slice(0, 16), timezone: "UTC" }),
+    ],
+  ];
+
+  it.each(ROADS)("%s: a new time is refused in words, and is taken once the start was refused -6981", async (_road, set) => {
+    state.missing = ["Made-up CRM"];
+    let during: unknown;
+    state.duringCheck = async () => {
+      during = await set(SECOND);
+    };
+    await clockTo("2027-01-12T10:05:00.000Z");
+    expect(during).toEqual({ ok: false, error: SAVE_SCHEDULE_REFUSALS.cancelFailed });
+    expect(state.trigger).toMatchObject({ scheduledAt: new Date(FIRST), releasedAt: null });
+
+    state.missing = [];
+    expect(await set(SECOND)).toMatchObject({ ok: true });
+    await clockTo("2027-01-13T12:00:00.000Z");
+    expect(state.starts).toEqual([SECOND]);
+  });
+
+  it.each(ROADS)("%s: a new time asked during the check does not stop or double the start -6981", async (_road, set) => {
+    state.duringCheck = () => set(SECOND);
+    await clockTo("2027-01-13T12:00:00.000Z");
+    expect(state.starts).toEqual([FIRST]);
+  });
+
+  it("without a new time the run starts as the check ends, once, and then refuses one -6981", async () => {
+    state.duringCheck = async () => void vi.setSystemTime(Date.parse(FIRST) + 90_000);
+    await clockTo("2027-01-13T12:00:00.000Z");
+    expect(state.starts).toEqual(["2027-01-12T10:01:30.000Z"]);
+    expect(await save("2027-01-14T10:00:00.000Z")).toMatchObject({ ok: false });
+  });
+});

@@ -227,7 +227,7 @@ describe("Save changes re-arms (plan (A) §7.2)", () => {
 describe("the refusals, all of them before any write", () => {
   it("REFUSES a one-off that has already fired — a fired schedule is not a schedule", async () => {
     triggerStore.readRunTriggerByRunId.mockResolvedValue(
-      armedOneOff({ scheduledAt: new Date(Date.now() - HOUR) }),
+      armedOneOff({ scheduledAt: new Date(Date.now() - HOUR), releasedAt: new Date(Date.now() - HOUR) }),
     );
 
     const result = await updateRunTriggerScheduleForActor(owner, {
@@ -235,9 +235,19 @@ describe("the refusals, all of them before any write", () => {
       schedule: { kind: "scheduled", runAt: "2099-01-01T09:00", timezone: "Europe/Berlin" },
     });
 
-    expect(result).toEqual({ ok: false, error: SAVE_SCHEDULE_REFUSALS.firedOneOff });
-    expect(result.ok === false && result.error).toMatch(/already run/i);
+    expect(result).toEqual({ ok: false, error: SAVE_SCHEDULE_REFUSALS.released });
     expectNoWrites();
+  });
+
+  it("allows a one-off whose moment has passed without a start -6981", async () => {
+    triggerStore.readRunTriggerByRunId.mockResolvedValue(
+      armedOneOff({ scheduledAt: new Date(Date.now() - HOUR) }),
+    );
+    const result = await updateRunTriggerScheduleForActor(owner, {
+      runId: RUN_ID,
+      schedule: { kind: "scheduled", runAt: "2099-01-01T09:00", timezone: "Europe/Berlin" },
+    });
+    expect(result.ok).toBe(true);
   });
 
   it("allows a one-off whose moment is still ahead", async () => {

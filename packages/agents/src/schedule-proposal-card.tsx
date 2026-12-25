@@ -1216,10 +1216,9 @@ function SettledPhase({
   //
   // WHAT THIS DELIBERATELY DOES NOT CATCH. A one-off whose moment has passed
   // while the release job has not drained yet has NOT fired — its gate is still
-  // shut and the server still authorizes what it authorized. The server does
-  // refuse a SAVE there (`canSaveInstalled` wants a future instant), so that
-  // card keeps its floor with Save changes dead. Widening "fired" to cover it
-  // would take away an operation the server is still granting.
+  // shut and the server still authorizes what it authorized, a new time among it
+  // (cinatra#6981), so that card keeps its floor and its form. Widening "fired"
+  // to cover it would take away an operation the server is still granting.
   //
   // AND WHY `arming` IS NOT CONSULTED. The installer exposes the schedule to
   // the scheduler BEFORE it marks the intent done, so a near-term one-off can
