@@ -1,5 +1,5 @@
 import "server-only";
-import { sql, eq, desc, and, gte, lte, notLike, type SQL } from "drizzle-orm";
+import { sql, eq, desc, and, gte, lte, type SQL } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { db, metadataTable } from "./db";
 import { usageEvents, legacyCosts, modelPricing, traces } from "./schema";
@@ -650,20 +650,6 @@ export async function readModelPricing(): Promise<ModelPricingRow[]> {
     source:               r.source as string,
     updatedAt:            r.updated_at as Date,
   }));
-}
-
-/**
- * Whether a price list was ever stored (cinatra#5066). A price a person entered
- * is not a price list, and neither are the rows boot itself inserts (their ids
- * start with `seed-`).
- */
-export async function hasStoredPriceListRows(): Promise<boolean> {
-  const rows = await db
-    .select({ id: modelPricing.id })
-    .from(modelPricing)
-    .where(and(eq(modelPricing.source, "litellm"), notLike(modelPricing.id, "seed-%")))
-    .limit(1);
-  return rows.length > 0;
 }
 
 export async function readModelPricingByModel(modelName: string): Promise<ModelPricingRow | null> {

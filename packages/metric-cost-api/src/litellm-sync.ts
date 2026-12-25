@@ -1,6 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { chooseModelPriceListProvider } from "@/lib/llm-provider-surfaces";
+import { recordStoredPriceList } from "./price-list-record";
 import { upsertModelPricingRows } from "./store";
 
 const LITELLM_PRICES_URL =
@@ -107,11 +108,13 @@ async function syncFromProvider(
  */
 export async function runLiteLlmSync(): Promise<LiteLlmSyncResult> {
   const provider = chooseModelPriceListProvider();
-  if (provider === "not-installed") return syncFromOwnDownload();
   if (provider === "none-usable") {
     throw new Error("Price list providers are installed, but none can be used or none is chosen; stored prices are unchanged.");
   }
-  return syncFromProvider(provider);
+  const result = provider === "not-installed" ? await syncFromOwnDownload() : await syncFromProvider(provider);
+  // A failed read throws and an empty one stores no row: neither is recorded.
+  if (result.inserted + result.updated > 0) recordStoredPriceList();
+  return result;
 }
 
 /**
