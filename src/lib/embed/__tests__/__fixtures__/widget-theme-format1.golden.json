@@ -1,5 +1,5 @@
 {
-  "_doc": "The format 1 body of the widget theme route, written by the renderer of commit b79fa9b33 (before format 2). Format 1 must stay byte for byte the same, so the plugins released before format 2 read the same body. Do not regenerate it from the current renderer: a change of these bytes is a change of the contract.",
+  "_doc": "The format 1 body of the widget theme route, written by the renderer of commit b79fa9b33 (before format 2). Format 1 must stay byte for byte the same, so the plugins released before format 2 read the same body. Do not regenerate it from the current renderer: a change of these bytes is a change of the contract. The two cases with a translucent background (the last two) were written by the renderer of origin/main at fb7da42f1, which is that same format 1 renderer.",
   "renderer": "src/lib/embed/widget-theme.ts at b79fa9b33",
   "cases": [
     {
@@ -120,6 +120,36 @@
             "--card": "red}</style><script>"
           },
           "dark": {}
+        },
+        "branding": {}
+      },
+      "css": "/* cinatra-widget-theme format=1 pack=neutral mode=light */\n:root{--cinatra-widget-surface:#ffffff;--cinatra-widget-foreground:#0a0a0a;--cinatra-widget-border:#e5e5e5;--cinatra-widget-header:#f5f5f5;--cinatra-widget-muted-foreground:#737373;--cinatra-widget-hover:#f5f5f5;--cinatra-widget-hover-foreground:#0a0a0a;--cinatra-widget-frame:#ffffff;--cinatra-widget-launcher:#ffffff;--cinatra-widget-launcher-border:#e5e5e5;--cinatra-widget-logo:#0a0a0a}\n"
+    },
+    {
+      "name": "neutral, translucent light background",
+      "set": {
+        "pack": "neutral",
+        "overrides": {
+          "shared": {},
+          "light": {
+            "--background": "rgba(0, 0, 0, 0.5)"
+          },
+          "dark": {}
+        },
+        "branding": {}
+      },
+      "css": "/* cinatra-widget-theme format=1 pack=neutral mode=light */\n:root{--cinatra-widget-surface:#ffffff;--cinatra-widget-foreground:#0a0a0a;--cinatra-widget-border:#e5e5e5;--cinatra-widget-header:#f5f5f5;--cinatra-widget-muted-foreground:#737373;--cinatra-widget-hover:#f5f5f5;--cinatra-widget-hover-foreground:#0a0a0a;--cinatra-widget-frame:#404040;--cinatra-widget-launcher:#ffffff;--cinatra-widget-launcher-border:#e5e5e5;--cinatra-widget-logo:#0a0a0a}\n"
+    },
+    {
+      "name": "neutral, translucent dark background",
+      "set": {
+        "pack": "neutral",
+        "overrides": {
+          "shared": {},
+          "light": {},
+          "dark": {
+            "--background": "rgba(255, 255, 255, 0.5)"
+          }
         },
         "branding": {}
       },

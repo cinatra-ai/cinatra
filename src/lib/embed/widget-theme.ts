@@ -127,9 +127,7 @@ export const MUTED_HOVER_MIX = 0.05;
 
 /**
  * The ground a role is composited over when its token is translucent. `base`
- * is the colour under the page itself (white in light, black in dark): the
- * frame role is the background token, so it lies on the base, as the page
- * does. Laying the background over the page would count it twice.
+ * is the colour under the page itself (white in light, black in dark).
  */
 type Ground = "base" | "page" | "surface" | "header";
 
@@ -163,7 +161,11 @@ export const WIDGET_THEME_ROLES: readonly Role[] = [
   { property: "--cinatra-widget-muted-foreground", token: "--muted-foreground", ground: "surface" },
   { property: "--cinatra-widget-hover", token: "--accent", ground: "surface" },
   { property: "--cinatra-widget-hover-foreground", token: "--accent-foreground", ground: "surface" },
-  { property: "--cinatra-widget-frame", token: "--background", ground: "base" },
+  // The frame is the background token. Format 1 lays it over the page, which
+  // is that same background over the base, so a translucent background counts
+  // twice there; format 1 keeps those bytes for the plugins released before
+  // format 2. From format 2 on it lies on the base, as the page does.
+  { property: "--cinatra-widget-frame", token: "--background", ground: "page", ground2: "base" },
   { property: "--cinatra-widget-launcher", token: "--card", ground: "page" },
   { property: "--cinatra-widget-launcher-border", token: "--border", ground: "surface", ground2: "page" },
   { property: "--cinatra-widget-logo", token: "--foreground", ground: "surface" },

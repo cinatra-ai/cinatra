@@ -302,15 +302,18 @@ describe("the widget theme", () => {
     expect(darkValuesOf(shared)["--cinatra-widget-foreground"]).toBe("#223344");
   });
 
-  it("composites a translucent background over the base colour once: the frame is the page colour", () => {
-    // The frame takes the page ground itself. Laying the background over the page again (the page
-    // is that same background over the base) would count a translucent override twice.
+  it("composites a translucent background over the base colour once in format 2: the frame is the page colour", () => {
+    // From format 2 on the frame lies on the base, as the page does. Format 1 keeps the bytes of
+    // the renderer before format 2, which lays the background over the page (so twice).
     const set = emptyOperatorTheme("neutral");
     const dark = { ...set, overrides: { ...set.overrides, dark: { "--background": "rgba(255,255,255,0.5)" } } };
-    expect(darkValuesOf(dark)["--cinatra-widget-frame"]).toBe("#808080");
-    expect(renderWidgetThemeCss(dark, 2)).toContain("--cinatra-widget-frame:#808080");
+    expect(widgetThemeValues(dark, "dark", 2).find(([p]) => p === "--cinatra-widget-frame")?.[1]).toBe("#808080");
+    expect(renderWidgetThemeCss(dark, 2).split("@media")[1]).toContain(";--cinatra-widget-frame:#808080;");
     const light = withLight("neutral", { "--background": "rgba(0,0,0,0.5)" });
-    expect(valuesOf(light)["--cinatra-widget-frame"]).toBe("#808080");
+    expect(renderWidgetThemeCss(light, 2).split("@media")[0]).toContain(";--cinatra-widget-frame:#808080;");
+    // Format 1: the value of main's renderer (and of the golden), the background laid twice.
+    expect(renderWidgetThemeCss(light, 1)).toContain("--cinatra-widget-frame:#404040;");
+    expect(widgetThemeValues(light, "light", 1).find(([p]) => p === "--cinatra-widget-frame")?.[1]).toBe("#404040");
   });
 
   it("does not take a light override in the dark values", () => {
@@ -328,7 +331,7 @@ describe("the widget theme", () => {
     const golden = format1Golden as unknown as {
       cases: Array<{ name: string; set: OperatorThemeSet | null; css: string }>;
     };
-    expect(golden.cases.length).toBe(9);
+    expect(golden.cases.length).toBe(11);
     for (const { name, set, css } of golden.cases) {
       expect(renderWidgetThemeCss(set), name).toBe(css);
       expect(renderWidgetThemeCss(set, 1), name).toBe(css);
