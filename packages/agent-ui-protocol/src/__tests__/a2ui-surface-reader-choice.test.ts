@@ -28,7 +28,6 @@ const base: ChoiceGateInput = {
   minSelected: 2,
   emptyText: "No zorbels here.",
   read: "ok",
-  errorText: "The zorbels could not be read.",
   retryAction: { name: "evt-retry", label: "Again" },
   submitAction: { name: "evt-go", label: "Go on" },
 };

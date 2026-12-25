@@ -133,9 +133,13 @@ describe("choiceDeclarationSchema (cinatra#5666)", () => {
   });
   it("refuses a missing field", () => {
     // red-first-expect: Cannot read properties of undefined (reading 'safeParse')
-    for (const key of Object.keys(declaration())) {
+    for (const key of Object.keys(declaration()).filter((k) => k !== "errorText")) {
       expect(choiceDeclarationSchema.safeParse(without(declaration(), key)).success, key).toBe(false);
     }
+  });
+  it("accepts a declaration with or without errorText, which no screen reads", () => {
+    expect(choiceDeclarationSchema.safeParse(declaration()).success).toBe(true);
+    expect(choiceDeclarationSchema.safeParse(without(declaration(), "errorText")).success).toBe(true);
   });
   it("refuses a selection other than one or several", () => {
     // red-first-expect: Cannot read properties of undefined (reading 'safeParse')

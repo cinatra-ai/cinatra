@@ -231,7 +231,6 @@ describe("core's Continue below a step surface (cinatra#5943)", () => {
       selection: "one",
       minSelected: 1,
       emptyText: "Nothing to pick yet.",
-      errorText: "This list could not be read.",
       read: "failed",
       submitAction: { name: "submit", label: "Use these" },
       retryAction: { name: "retry", label: "Try again" },
@@ -362,7 +361,7 @@ describe("core's Continue below a step surface (cinatra#5943)", () => {
     const failed = (retry: boolean) =>
       translateChoiceGateToA2Ui({
         surfaceId: SURFACE_ID, question: "Which entries?", rows: [], selection: "one", minSelected: 1,
-        emptyText: "Nothing to pick yet.", errorText: "This list could not be read.", read: "failed",
+        emptyText: "Nothing to pick yet.", read: "failed",
         submitAction: { name: "submit", label: "Use these" }, ...(retry ? { retryAction: { name: "retry", label: "Try again" } } : {}),
       }).map((m) => readA2UiFrame(m, RUN));
     await mountPanel(failed(false));
