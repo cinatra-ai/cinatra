@@ -393,7 +393,23 @@ export interface ExtensionTypeHandler {
       };
     },
   ): Promise<void>;
-  update(ref: PackageRef, actor: Actor): Promise<void>;
+  update(
+    ref: PackageRef,
+    actor: Actor,
+    options?: {
+      /**
+       * The anchor of the installed row this update rewrites (cinatra#7108). The
+       * finalized package is stored for THAT scope, and the kind's own row keeps
+       * its owner; the actor's organization says neither. Absent when no row
+       * resolved for the actor.
+       */
+      rowOwnership?: {
+        ownerLevel: string;
+        ownerId: string | null;
+        organizationId: string | null;
+      };
+    },
+  ): Promise<void>;
   uninstall(ref: PackageRef, actor: Actor): Promise<void>;
   archive(ref: PackageRef, actor: Actor): Promise<void>;
   restore(ref: PackageRef, actor: Actor): Promise<void>;

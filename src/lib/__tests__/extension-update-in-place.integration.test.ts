@@ -1,0 +1,605 @@
+/**
+ * AN UPDATE STAYS ON THE INSTALLATION IT UPDATES, ON A REAL POSTGRES
+ * (cinatra#7108).
+ *
+ * For every kind the marketplace installs (skill, agent, connector, artifact):
+ * the update follows the installed row's own anchor, not the organization of the
+ * person who presses the button; it leaves the owner and the other installations
+ * alone; it refuses an archived installation before it changes anything; and when
+ * the new version cannot be installed, the version that was there serves again,
+ * with its files.
+ *
+ * NOT DOUBLED: the dispatcher, the four kind handlers, the install pipeline, the
+ * package store on disk, the module loader, the canonical rows, the install
+ * journal, the agent template and skill tables. The registry is a real HTTP
+ * server in this process. DOUBLED: the background queue (it needs Redis).
+ *
+ * Run: SUPABASE_DB_URL=<scratch database> pnpm test:extension-tables
+ */
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { Client } from "pg";
+import * as tar from "tar";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Actor, PackageRef } from "@cinatra-ai/extension-types";
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+vi.mock("@/lib/background-jobs", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  enqueueBackgroundJob: vi.fn(async () => undefined),
+}));
+
+const DB_URL = process.env.SUPABASE_DB_URL ?? "";
+const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
+if (process.env.CINATRA_EXTENSION_TABLES_REALDB === "1" && !HAS_DB) {
+  throw new Error("the in-place update suite needs a live Postgres: set SUPABASE_DB_URL");
+}
+const describeDb = HAS_DB ? describe : describe.skip;
+
+const SCHEMA = "cinatra_x7108";
+const T = (table: string) => `"${SCHEMA}"."${table}"`;
+const ORG_A = "org-x7108-a";
+const ORG_B = "org-x7108-b";
+const SCOPE = "@x7108";
+
+type Kind = "skill" | "agent" | "connector" | "artifact";
+const queue = vi.hoisted(() => ({ failMatching: 0 }));
+vi.mock("@/lib/agents-store", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/agents-store")>();
+  return {
+    ...real,
+    matchAgentsToSkills: vi.fn(async () => {
+      if (queue.failMatching-- > 0) throw new Error("the matching table is busy");
+      return real.matchAgentsToSkills();
+    }),
+  };
+});
+
+const KINDS: Kind[] = ["skill", "agent", "connector", "artifact"];
+const WORKSPACE = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null } as const;
+
+/** A platform administrator whose active organization is `orgId`. */
+const adminOf = (orgId: string) =>
+  ({
+    actorType: "human",
+    source: "ui",
+    userId: `admin-${orgId}`,
+    orgId,
+    platformRole: "platform_admin",
+  }) as Actor;
+
+// --- the registry ------------------------------------------------------------
+type Version = { tarball: Buffer; manifest: Record<string, unknown> };
+const published = new Map<string, Map<string, Version>>();
+let server: Server;
+let registryUrl = "";
+let work = "";
+
+function serveRegistry(): Promise<void> {
+  server = createServer((req, res) => {
+    const pathname = decodeURIComponent(new URL(req.url ?? "/", "http://registry").pathname.slice(1));
+    const [name, file] = pathname.split("/-/");
+    const versions = published.get(name!);
+    if (!versions) {
+      res.writeHead(404, { "content-type": "application/json" });
+      return res.end('{"error":"not found"}');
+    }
+    if (file) {
+      const hit = [...versions].find(([v]) => file.endsWith(`-${v}.tgz`));
+      if (!hit) return res.writeHead(404).end();
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      return res.end(hit[1].tarball);
+    }
+    res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+    return res.end(
+      JSON.stringify({
+        name,
+        "dist-tags": { latest: [...versions.keys()].at(-1) },
+        versions: Object.fromEntries(
+          [...versions].map(([v, { tarball, manifest }]) => [
+            v,
+            {
+              ...manifest,
+              dist: {
+                tarball: `${registryUrl}/${name}/-/${name!.split("/")[1]}-${v}.tgz`,
+                integrity: `sha512-${createHash("sha512").update(tarball).digest("base64")}`,
+                shasum: createHash("sha1").update(tarball).digest("hex"),
+              },
+            },
+          ]),
+        ),
+      }),
+    );
+  });
+  return new Promise((resolve) =>
+    server.listen(0, "localhost", () => {
+      registryUrl = `http://localhost:${(server.address() as AddressInfo).port}`;
+      resolve();
+    }),
+  );
+}
+
+const ref = (packageName: string, version: string): PackageRef => ({ registryUrl, packageName, version });
+
+/** Publish `version` of a package of `kind`; its content names the version. */
+async function publish(
+  kind: Kind,
+  packageName: string,
+  version: string,
+  over: { register?: string; brokenFlow?: boolean; declareKind?: Kind; dependencies?: unknown[] } = {},
+): Promise<void> {
+  const root = await mkdtemp(path.join(work, "pack-"));
+  const dir = path.join(root, "package");
+  const slug = packageName.split("/")[1]!;
+  const files: Record<string, string> = {};
+  let cinatra: Record<string, unknown>;
+  if (kind === "skill") {
+    cinatra = { apiVersion: "cinatra.ai/v1", kind, dependencies: [] };
+    files[`skills/${slug}/SKILL.md`] =
+      `---\nname: ${slug}\ndescription: Keeps notes in order.\n---\n\nnotes ${version}\n`;
+  } else if (kind === "connector") {
+    cinatra = {
+      apiVersion: "cinatra.ai/v1",
+      kind,
+      serverEntry: "./register.mjs",
+      requestedHostPorts: [],
+      sdkAbiRange: "^2",
+      dependencies: [],
+    };
+    files["register.mjs"] =
+      over.register ??
+      `export function register() { (globalThis.__x7108 ??= []).push("${packageName}@${version}"); }\n`;
+    files["cinatra/config.json"] = JSON.stringify({
+      formatVersion: 1,
+      access: { scope: { default: "admin" } },
+    });
+  } else if (kind === "artifact") {
+    cinatra = {
+      apiVersion: "cinatra.ai/v1",
+      kind,
+      dependencies: [],
+      artifact: { accepts: { file: { mimeTypes: ["text/plain"] } } },
+    };
+  } else {
+    cinatra = {
+      kind,
+      packageType: "agent",
+      manifestVersion: 1,
+      type: "leaf",
+      dependencies: [],
+      sourceTemplateId: "t",
+      sourceVersionId: "v",
+      sourceVersionNumber: 1,
+      ownerOrgId: null,
+      riskLevel: "low",
+      toolAccess: [],
+      hasApprovalGates: false,
+    };
+    files["cinatra/oas.json"] = JSON.stringify({
+      agentspec_version: "26.1.0",
+      component_type: over.brokenFlow ? "NotAFlow" : "Flow",
+      id: slug,
+      name: `${slug} ${version}`,
+      description: slug,
+      metadata: { cinatra: { type: "flow", packageName } },
+      inputs: [],
+      outputs: [],
+      start_node: { $component_ref: "start" },
+      nodes: [{ $component_ref: "start" }, { $component_ref: "end" }],
+      control_flow_connections: [
+        {
+          component_type: "ControlFlowEdge",
+          id: "edge",
+          name: "edge",
+          from_node: { $component_ref: "start" },
+          to_node: { $component_ref: "end" },
+        },
+      ],
+      data_flow_connections: [],
+      $referenced_components: {
+        start: { component_type: "StartNode", id: "start", name: "start", inputs: [], outputs: [] },
+        end: { component_type: "EndNode", id: "end", name: "end", inputs: [], outputs: [] },
+      },
+    });
+  }
+  if (over.declareKind) cinatra.kind = over.declareKind;
+  if (over.dependencies) cinatra.dependencies = over.dependencies;
+  const manifest = { name: packageName, version, description: slug, license: "Apache-2.0", cinatra };
+  files["package.json"] = JSON.stringify(manifest);
+  for (const [file, text] of Object.entries(files)) {
+    await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+    await writeFile(path.join(dir, file), text);
+  }
+  const out = path.join(root, "p.tgz");
+  await tar.c({ gzip: true, cwd: root, file: out }, ["package"]);
+  const versions = published.get(packageName) ?? new Map<string, Version>();
+  versions.set(version, { tarball: await readFile(out), manifest });
+  published.set(packageName, versions);
+}
+
+// --- what is stored ----------------------------------------------------------
+let db: Client;
+let registry: typeof import("@cinatra-ai/extensions").extensionRegistry;
+
+type Row = Record<string, unknown> & { id: string; status: string; source: { version: string } };
+async function rowsOf(packageName: string): Promise<Row[]> {
+  const res = await db.query(
+    `SELECT * FROM ${T("installed_extension")} WHERE package_name = $1 ORDER BY organization_id NULLS FIRST, id`,
+    [packageName],
+  );
+  return res.rows as Row[];
+}
+const anchorOf = (row: Row) => ({
+  id: row.id,
+  ownerLevel: row.owner_level,
+  ownerId: row.owner_id,
+  organizationId: row.organization_id,
+});
+async function templateOf(packageName: string) {
+  const res = await db.query(
+    `SELECT id, org_id, owner_level, owner_id, package_version FROM ${T("agent_templates")} WHERE package_name = $1`,
+    [packageName],
+  );
+  return res.rows as Array<Record<string, unknown>>;
+}
+async function skillsOf(packageName: string): Promise<string[]> {
+  const res = await db.query(`SELECT payload::text AS payload FROM ${T("skills")} WHERE payload::text LIKE $1`, [
+    `%${packageName}%`,
+  ]);
+  return (res.rows as Array<{ payload: string }>).map((r) => r.payload);
+}
+/** The digest folders the store holds for a package. */
+function digestDirs(packageName: string): string[] {
+  const found: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const at = path.join(dir, entry.name);
+      if (!entry.isDirectory()) continue;
+      if (/^[0-9a-f]{64,128}$/.test(entry.name)) {
+        if (at.includes(packageName.split("/")[1]!)) found.push(at);
+      } else walk(at);
+    }
+  };
+  const root = path.join(work, "store");
+  if (existsSync(root)) walk(root);
+  return found.sort();
+}
+const loads = () => ((globalThis as { __x7108?: string[] }).__x7108 ??= []);
+
+/** The version that serves, read where the kind reads it. */
+async function servedVersion(kind: Kind, packageName: string, orgId: string | null): Promise<string | null> {
+  if (kind === "agent") return ((await templateOf(packageName))[0]?.package_version as string) ?? null;
+  const { resolveFinalizedStorePayload } = await import("@/lib/extension-store-payload");
+  const payload = await resolveFinalizedStorePayload({ packageName, orgId, expectedKind: kind });
+  if (kind === "connector") {
+    const last = loads().filter((l) => l.startsWith(`${packageName}@`)).at(-1);
+    expect(last).toBe(`${packageName}@${payload?.version}`);
+  }
+  return payload?.version ?? null;
+}
+
+let n = 0;
+const nameOf = (kind: Kind) => `${SCOPE}/case${++n}-${kind}`;
+
+beforeAll(async () => {
+  if (!HAS_DB) return;
+  work = await mkdtemp(path.join(tmpdir(), "x7108-"));
+  await serveRegistry();
+  Object.assign(process.env, {
+    SUPABASE_SCHEMA: SCHEMA,
+    CINATRA_EXTENSION_DATA_ROOT: path.join(work, "store"),
+    CINATRA_DEPLOYMENT_REGISTRY_PUBLIC_URL: registryUrl,
+    CINATRA_DEPLOYMENT_REGISTRY_PUBLIC_READ_TOKEN: "read-token",
+    CINATRA_DEPLOYMENT_REGISTRY_ROUTING_MODE: "scope-based",
+    CINATRA_EXTENSION_ALLOW_UNSIGNED_BOOTSTRAP: "true",
+    CINATRA_AGENT_REGISTRY_URL: registryUrl,
+    CINATRA_AGENT_REGISTRY_TOKEN: "read-token",
+  });
+  db = new Client({ connectionString: DB_URL });
+  await db.connect();
+  await db.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
+  await db.query(`CREATE SCHEMA "${SCHEMA}"`);
+  const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+  const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
+  await replayStoreSchema(db, buildCreateStoreSchemaQueries(SCHEMA));
+  (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
+  ({ extensionRegistry: registry } = await import("@/lib/extensions"));
+}, 180_000);
+
+afterAll(async () => {
+  if (!HAS_DB) return;
+  await db.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`).catch(() => undefined);
+  await db.end().catch(() => undefined);
+  server.closeAllConnections();
+  server.close();
+  await rm(work, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  loads().length = 0;
+  queue.failMatching = 0;
+});
+
+const install = (kind: Kind, pkg: string, orgId: string, rowOwnership?: unknown) =>
+  registry.install(kind, ref(pkg, "1.0.0"), adminOf(orgId), (rowOwnership ? { rowOwnership } : undefined) as never);
+const update = (kind: Kind, pkg: string, version: string, orgId: string) =>
+  registry.update(kind, ref(pkg, version), adminOf(orgId));
+
+/** Everything a refused or failed update must leave as it was. */
+async function everythingOf(packageName: string) {
+  const files = await Promise.all(
+    digestDirs(packageName).map(async (dir) => [dir, await readFile(path.join(dir, "package.json"), "utf8")]),
+  );
+  const ops = await db.query(
+    `SELECT * FROM ${T("extension_install_ops")} WHERE package_name = $1 ORDER BY install_op_id`,
+    [packageName],
+  );
+  return {
+    rows: await rowsOf(packageName),
+    ops: ops.rows,
+    template: await templateOf(packageName),
+    skills: await skillsOf(packageName),
+    files,
+  };
+}
+
+describeDb("an update stays on the installation it updates (cinatra#7108)", () => {
+  // red-first-pin: skill: a workspace installation updated from another organization keeps its row and owner
+  // red-first-pin: agent: a workspace installation updated from another organization keeps its row and owner
+  it.each(KINDS)(
+    "%s: a workspace installation updated from another organization keeps its row and owner",
+    async (kind) => {
+      const pkg = nameOf(kind);
+      await publish(kind, pkg, "1.0.0");
+      await install(kind, pkg, ORG_A, WORKSPACE);
+      const [before] = await rowsOf(pkg);
+      const templateBefore = await templateOf(pkg);
+
+      await publish(kind, pkg, "2.0.0");
+      await update(kind, pkg, "2.0.0", ORG_B);
+
+      const after = await rowsOf(pkg);
+      expect(after.map(anchorOf)).toEqual([anchorOf(before!)]);
+      expect(after[0]).toMatchObject({ status: "active", source: { version: "2.0.0" } });
+      expect(await servedVersion(kind, pkg, null)).toBe("2.0.0");
+      if (kind === "skill") expect((await skillsOf(pkg)).join()).toContain("notes 2.0.0");
+      if (kind === "agent") {
+        expect(await templateOf(pkg)).toEqual([{ ...templateBefore[0], package_version: "2.0.0" }]);
+      }
+    },
+  );
+
+  it.each(KINDS)("%s: an organization's installation keeps its owner, the other organization's stays as it is", async (kind) => {
+    const pkg = nameOf(kind);
+    await publish(kind, pkg, "1.0.0");
+    // A connector is installed for an organization or the workspace only.
+    const owner =
+      kind === "connector"
+        ? { ownerLevel: "organization", ownerId: ORG_A, organizationId: ORG_A }
+        : { ownerLevel: "team", ownerId: "team-x7108", organizationId: ORG_A };
+    await install(kind, pkg, ORG_A, owner);
+    // An agent's name belongs to one organization, so only the other kinds have
+    // a second installation.
+    if (kind !== "agent") await install(kind, pkg, ORG_B);
+    const [first, second] = await rowsOf(pkg);
+    const templateBefore = await templateOf(pkg);
+
+    await publish(kind, pkg, "2.0.0");
+    await update(kind, pkg, "2.0.0", ORG_A);
+
+    const [firstAfter, secondAfter] = await rowsOf(pkg);
+    expect(anchorOf(firstAfter!)).toEqual(anchorOf(first!));
+    expect(firstAfter).toMatchObject({ owner_level: owner.ownerLevel, owner_id: owner.ownerId, source: { version: "2.0.0" } });
+    expect(await servedVersion(kind, pkg, ORG_A)).toBe("2.0.0");
+    expect(secondAfter).toEqual(second);
+    if (kind === "agent") {
+      expect(templateBefore[0]).toMatchObject({ owner_level: "team", owner_id: "team-x7108" });
+      expect(await templateOf(pkg)).toEqual([{ ...templateBefore[0], package_version: "2.0.0" }]);
+    } else {
+      expect(second).toMatchObject({ organization_id: ORG_B, source: { version: "1.0.0" } });
+    }
+  });
+
+  it("agent: an update leaves a project as the owner of the agent", async () => {
+    const pkg = nameOf("agent");
+    await publish("agent", pkg, "1.0.0");
+    await install("agent", pkg, ORG_A);
+    // The owner check of the table asks for the project's rows; this case is only
+    // about what the update writes.
+    await db.query("SET session_replication_role = replica");
+    await db.query(
+      `UPDATE ${T("agent_templates")} SET owner_level = 'project', owner_id = 'project-x7108' WHERE package_name = $1`,
+      [pkg],
+    );
+    await db.query("SET session_replication_role = DEFAULT");
+    await publish("agent", pkg, "2.0.0");
+    await update("agent", pkg, "2.0.0", ORG_A);
+    expect(await templateOf(pkg)).toMatchObject([
+      { org_id: ORG_A, owner_level: "project", owner_id: "project-x7108", package_version: "2.0.0" },
+    ]);
+  });
+
+  // red-first-pin: skill: an update of an archived extension is refused and changes nothing, not even its files
+  // red-first-pin: agent: an update of an archived extension is refused and changes nothing, not even its files
+  // red-first-pin: connector: an update of an archived extension is refused and changes nothing, not even its files
+  // red-first-pin: artifact: an update of an archived extension is refused and changes nothing, not even its files
+  it.each(KINDS)(
+    "%s: an update of an archived extension is refused and changes nothing, not even its files",
+    async (kind) => {
+      const pkg = nameOf(kind);
+      await publish(kind, pkg, "1.0.0");
+      await install(kind, pkg, ORG_A, WORKSPACE);
+      await registry.archive(kind, ref(pkg, "1.0.0"), adminOf(ORG_A));
+      await publish(kind, pkg, "2.0.0");
+      const before = await everythingOf(pkg);
+      expect(before.rows).toMatchObject([{ status: "archived" }]);
+      expect(before.files).toHaveLength(1);
+
+      await expect(update(kind, pkg, "2.0.0", ORG_A)).rejects.toThrow(/is archived\. Activate it first/);
+
+      expect(await everythingOf(pkg)).toEqual(before);
+    },
+  );
+
+  it.each(KINDS)("%s: a new version that is refused leaves the installed one active", async (kind) => {
+    const pkg = nameOf(kind);
+    await publish(kind, pkg, "1.0.0");
+    await install(kind, pkg, ORG_A, WORKSPACE);
+    const before = await everythingOf(pkg);
+    await publish(kind, pkg, "2.0.0", { declareKind: kind === "skill" ? "artifact" : "skill" });
+
+    await expect(update(kind, pkg, "2.0.0", ORG_A)).rejects.toThrow();
+
+    expect(await everythingOf(pkg)).toEqual(before);
+    expect(before.rows).toMatchObject([{ status: "active", source: { version: "1.0.0" } }]);
+  });
+
+  // red-first-pin: skill: when the new version cannot be registered, the previous version's skills are back
+  it("skill: when the new version cannot be registered, the previous version's skills are back", async () => {
+    const pkg = nameOf("skill");
+    await publish("skill", pkg, "1.0.0");
+    await install("skill", pkg, ORG_A, WORKSPACE);
+    await publish("skill", pkg, "2.0.0");
+    queue.failMatching = 1;
+
+    await expect(update("skill", pkg, "2.0.0", ORG_A)).rejects.toThrow("the matching table is busy");
+
+    expect(await rowsOf(pkg)).toMatchObject([{ status: "active", source: { version: "1.0.0" } }]);
+    expect(await servedVersion("skill", pkg, null)).toBe("1.0.0");
+    const skills = (await skillsOf(pkg)).join();
+    expect(skills).toContain("notes 1.0.0");
+    expect(skills).not.toContain("notes 2.0.0");
+  });
+
+  it("agent: when the new version does not compile, the previous agent is back", async () => {
+    const pkg = nameOf("agent");
+    await publish("agent", pkg, "1.0.0");
+    await install("agent", pkg, ORG_A, WORKSPACE);
+    const template = await templateOf(pkg);
+    await publish("agent", pkg, "2.0.0", { brokenFlow: true });
+
+    await expect(update("agent", pkg, "2.0.0", ORG_A)).rejects.toThrow();
+
+    expect(await rowsOf(pkg)).toMatchObject([{ status: "active", source: { version: "1.0.0" } }]);
+    expect(await templateOf(pkg)).toEqual(template);
+  });
+
+  /** Registers once (the check before the commit), then throws. */
+  const startsOnlyInTheCheck = (pkg: string, version: string) =>
+    `let calls = 0;\nexport function register() {\n  if (++calls > 1) throw new Error("cannot start");\n` +
+    `  (globalThis.__x7108 ??= []).push("${pkg}@${version}");\n}\n`;
+
+  // red-first-pin: connector: a new version that does not start gives way to the previous one, with its files (kept on disk: false)
+  it.each([true, false])(
+    "connector: a new version that does not start gives way to the previous one, with its files (kept on disk: %s)",
+    async (keptOnDisk) => {
+      const pkg = nameOf("connector");
+      await publish("connector", pkg, "1.0.0");
+      await install("connector", pkg, ORG_A, WORKSPACE);
+      const [before] = await rowsOf(pkg);
+      const [oldDir] = digestDirs(pkg);
+      if (!keptOnDisk) await rm(oldDir!, { recursive: true });
+      await publish("connector", pkg, "2.0.0", { register: startsOnlyInTheCheck(pkg, "2.0.0") });
+
+      await expect(update("connector", pkg, "2.0.0", ORG_B)).rejects.toThrow(/cannot start|register-threw|did NOT take/);
+
+      const after = await rowsOf(pkg);
+      expect(after.map(anchorOf)).toEqual([anchorOf(before!)]);
+      expect(after).toMatchObject([{ status: "active", source: { version: "1.0.0" } }]);
+      expect(existsSync(path.join(oldDir!, "register.mjs"))).toBe(true);
+      // The code that runs is the previous version's, started again after the failure.
+      expect(loads().at(-1)).toBe(`${pkg}@1.0.0`);
+      expect(loads()).toContain(`${pkg}@2.0.0`);
+      expect(await servedVersion("connector", pkg, null)).toBe("1.0.0");
+    },
+  );
+
+  // red-first-pin: connector: an update to the installed version that does not start leaves the installation active
+  it("connector: an update to the installed version that does not start leaves the installation active", async () => {
+    const pkg = nameOf("connector");
+    await publish("connector", pkg, "1.0.0", {
+      register:
+        `export function register() {\n  if (globalThis.__x7108Broken) throw new Error("cannot start");\n` +
+        `  (globalThis.__x7108 ??= []).push("${pkg}@1.0.0");\n  if (globalThis.__x7108BreakNext) globalThis.__x7108Broken = true;\n}\n`,
+    });
+    await install("connector", pkg, ORG_A, WORKSPACE);
+    const [before] = await rowsOf(pkg);
+    const flags = globalThis as { __x7108Broken?: boolean; __x7108BreakNext?: boolean };
+    flags.__x7108BreakNext = true;
+    try {
+      await expect(update("connector", pkg, "1.0.0", ORG_A)).rejects.toThrow(/could not activate/);
+    } finally {
+      delete flags.__x7108Broken;
+      delete flags.__x7108BreakNext;
+    }
+    const after = await rowsOf(pkg);
+    expect(after.map(anchorOf)).toEqual([anchorOf(before!)]);
+    expect(after).toMatchObject([{ status: "active", source: { version: "1.0.0" } }]);
+    expect(existsSync(path.join(digestDirs(pkg)[0]!, "register.mjs"))).toBe(true);
+  });
+
+  // red-first-pin: a workspace installation's dependents are asked, whichever organization the update comes from
+  it("a workspace installation's dependents are asked, whichever organization the update comes from", async () => {
+    const pkg = nameOf("artifact");
+    const dependent = nameOf("artifact");
+    await publish("artifact", pkg, "1.0.0");
+    await install("artifact", pkg, ORG_A, WORKSPACE);
+    await publish("artifact", dependent, "1.0.0", {
+      dependencies: [
+        {
+          packageName: pkg,
+          kind: "artifact",
+          edgeType: "runtime",
+          requirement: "required",
+          versionConstraint: { kind: "semver-range", range: "^1.0.0" },
+        },
+      ],
+    });
+    await install("artifact", dependent, ORG_A, WORKSPACE);
+    await publish("artifact", pkg, "2.0.0");
+    const before = await everythingOf(pkg);
+
+    await expect(update("artifact", pkg, "2.0.0", ORG_B)).rejects.toThrow(/would break 1 installed dependent/);
+
+    expect(await everythingOf(pkg)).toEqual(before);
+  });
+
+  // red-first-pin: skill: the update road reads the installed row's anchor and refuses an archived one before any dependency
+  it("skill: the update road reads the installed row's anchor and refuses an archived one before any dependency", async () => {
+    const pkg = nameOf("skill");
+    await publish("skill", pkg, "1.0.0");
+    await install("skill", pkg, ORG_A, WORKSPACE);
+    await registry.archive("skill", ref(pkg, "1.0.0"), adminOf(ORG_A));
+    const { makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");
+    const deps = await makeDefaultInstallBatchSagaDeps();
+    await expect(deps.resolveUpdateRootAnchor!(pkg, adminOf(ORG_B))).rejects.toThrow(/is archived\. Activate it first/);
+    const live = nameOf("skill");
+    await publish("skill", live, "1.0.0");
+    await install("skill", live, ORG_A, WORKSPACE);
+    expect(await deps.resolveUpdateRootAnchor!(live, adminOf(ORG_B))).toEqual(WORKSPACE);
+  });
+
+  it.each(KINDS)("%s: an update to the installed version replaces changed and missing files", async (kind) => {
+    const pkg = nameOf(kind);
+    await publish(kind, pkg, "1.0.0");
+    await install(kind, pkg, ORG_A, WORKSPACE);
+    const [row] = await rowsOf(pkg);
+    const [dir] = digestDirs(pkg);
+    const original = await readFile(path.join(dir!, "package.json"), "utf8");
+    await writeFile(path.join(dir!, "package.json"), original.replace("Apache-2.0", "changed"));
+
+    await update(kind, pkg, "1.0.0", ORG_B);
+
+    expect(await readFile(path.join(dir!, "package.json"), "utf8")).toBe(original);
+    expect((await rowsOf(pkg)).map(anchorOf)).toEqual([anchorOf(row!)]);
+
+    await rm(dir!, { recursive: true });
+    await update(kind, pkg, "1.0.0", ORG_B);
+    expect(await readFile(path.join(dir!, "package.json"), "utf8")).toBe(original);
+  });
+});

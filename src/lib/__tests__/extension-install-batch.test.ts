@@ -581,6 +581,44 @@ describe("installExtensionWithDependencies — #1039 Option B update-time (rootA
     expect(h.events).not.toContain(`update:${ROOT}`);
   });
 
+  // red-first-pin: an archived root is refused before anything is planned or installed (cinatra#7108)
+  it("an archived root is refused before anything is planned or installed (cinatra#7108)", async () => {
+    const h = makeHarness({
+      preInstalled: [ROOT],
+      plan: [member("@cinatra-ai/new-dep"), member(ROOT, { action: "update" })],
+    });
+    h.deps.resolveUpdateRootAnchor = async () => {
+      throw new Error("archived. Activate it first");
+    };
+    await expect(
+      installExtensionWithDependencies(
+        { packageName: ROOT, version: "1.0.0", actor, rootAction: "update" },
+        h.deps,
+      ),
+    ).rejects.toThrow("Activate it first");
+    expect(h.events).not.toContain("plan");
+    expect(h.events.filter((e) => /^(install|update)/.test(e))).toEqual([]);
+  });
+
+  // red-first-pin: an update is planned at the scope of the installed row, not of the actor (cinatra#7108)
+  it("an update is planned at the scope of the installed row, not of the actor (cinatra#7108)", async () => {
+    const workspace: RowOwnership = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null };
+    const h = makeHarness({ preInstalled: [ROOT], plan: [member(ROOT, { action: "update" })] });
+    const plan = vi.spyOn(h.deps, "plan");
+    h.deps.resolveUpdateRootAnchor = async () => workspace;
+    const pressing: Actor = { ...actor, orgId: "org-b" };
+    await installExtensionWithDependencies(
+      { packageName: ROOT, version: "1.0.0", actor: pressing, rootAction: "update" },
+      h.deps,
+    );
+    expect(plan.mock.calls[0]![0]).toMatchObject({ rowOwnership: workspace });
+    // An install keeps the scope of the one who installs.
+    await installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor: pressing }, h.deps);
+    expect(plan.mock.calls[1]![0]).toMatchObject({
+      rowOwnership: { ownerLevel: "organization", organizationId: "org-b" },
+    });
+  });
+
   it("boot sweeper leaves a committed ROOT update member untouched (preState.present); only fresh deps roll back", async () => {
     const swept: string[] = [];
     const stale: InstallBatch = {

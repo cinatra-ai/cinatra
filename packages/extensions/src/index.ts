@@ -854,7 +854,11 @@ async function readRowsAndAnchorForUpdate(
   packageName: string,
   actor: Actor,
   selector?: LifecycleRowSelector | null,
-): Promise<{ rows: InstalledExtension[] | null; anchor: InstallRowOwnership | null }> {
+): Promise<{
+  rows: InstalledExtension[] | null;
+  anchor: InstallRowOwnership | null;
+  archived: boolean;
+}> {
   try {
     const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
     const { resolveLifecycleScope, lifecycleRowAnchor } = await import(
@@ -866,13 +870,17 @@ async function readRowsAndAnchorForUpdate(
     // holding the per-package install lock and about to read again.
     const rows = await readInstalledExtensionsByPackageName(packageName);
     const resolution = resolveLifecycleScope(rows, actor, selector);
-    return { rows, anchor: resolution.ok ? lifecycleRowAnchor(resolution.row) : null };
+    return {
+      rows,
+      anchor: resolution.ok ? lifecycleRowAnchor(resolution.row) : null,
+      archived: resolution.ok && resolution.row.status === "archived",
+    };
   } catch {
     // The canonical read is the dispatcher's own concern one step later
     // (syncCanonicalManifestInstall re-reads and fails loud for the
     // store-pipeline kinds). Degrading to the actor-derived anchor here keeps
     // this helper from turning a store outage into a NEW failure mode.
-    return { rows: null, anchor: null };
+    return { rows: null, anchor: null, archived: false };
   }
 }
 
@@ -1025,7 +1033,8 @@ async function syncCanonicalManifestInstall(
       const suppliedSource = op === "install" ? suppliedRowSource(ref) : null;
       let takeBack: (() => Promise<void>) | undefined;
       for (const row of existing) {
-        if (row.status === "archived") {
+        // cinatra#7108: an update never brings an archived row back.
+        if (row.status === "archived" && op === "install") {
           if (suppliedSource) {
             const { sourceSwitchExtension } = await import("./lifecycle-primitive");
             await sourceSwitchExtension(row.id, suppliedSource, {
@@ -1084,6 +1093,10 @@ async function syncCanonicalManifestInstall(
       const live = existing.find((r) => r.status === "active" || r.status === "locked");
       if (op === "update" && live) {
         return { needsPipeline: true, rowId: live.id, ownsRollback: false };
+      }
+      if (op === "update") {
+        const { ArchivedUpdateTargetError } = await import("./lifecycle-target-resolver");
+        throw new ArchivedUpdateTargetError(packageName);
       }
       // INSTALL of an already-finalized live row.
       //
@@ -1171,6 +1184,7 @@ async function syncCanonicalManifestInstall(
     );
     return { needsPipeline: true, rowId: id, ownsRollback: true };
   } catch (err) {
+    if ((err as { code?: unknown } | null)?.code === "ARCHIVED_UPDATE_TARGET") throw err;
     // A failure ROW-CREATING / RE-ACTIVATING the canonical row (e.g.
     // installExtensionManifest provenance validation throws, transition throws).
     // For every store-pipeline-routed kind (connector + the cinatra#793
@@ -1371,6 +1385,7 @@ async function compensateHandlerFailureAfterFinalize(input: {
           detail: `re-install of the prior version ${input.capturedPriorVersion} did not finalize (${res.reason ?? "unknown"})`,
         };
       }
+      await input.registerReplaced?.();
       return { ok: true };
     } catch (err) {
       return {
@@ -1467,6 +1482,41 @@ async function compensatePostCommitActivationFailure(
     }
   }
   return notes.length > 0 ? `${notes.join(" ")}.` : "No install row was created.";
+}
+
+/**
+ * An UPDATE committed but its code did not start, and the pipeline had no earlier
+ * files to roll back to (the same version was installed again, or the earlier
+ * files were gone). The row was a working installation, so it is never archived
+ * (cinatra#7108): the version it had is installed again, which fetches missing
+ * files, and the returned sentence says what is in service now. Never throws.
+ */
+async function putPriorVersionBackInService(
+  packageName: string,
+  orgId: string | null,
+  tierAnchor: { ownerLevel: string } | undefined,
+  priorVersion: string | null,
+): Promise<string> {
+  let reason = "the version it had is not recorded";
+  if (priorVersion) {
+    try {
+      const { fireExtensionActivate } = await import("./activate-hook");
+      const res =
+        tierAnchor === undefined
+          ? await fireExtensionActivate(packageName, orgId, priorVersion)
+          : await fireExtensionActivate(packageName, orgId, priorVersion, tierAnchor);
+      if (res.finalized === true && res.activated && res.rolledBack !== true) {
+        return `Version ${priorVersion}, which was installed before, is installed and active again.`;
+      }
+      reason = res.reason ?? "unknown";
+    } catch (err) {
+      reason = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return (
+    `The extension stays installed, but the version it had could not be started again ` +
+    `(${reason}); retry the activation on its settings page.`
+  );
 }
 
 // The kinds that ship a HOT-LOADABLE `register(ctx)` server module, whose
@@ -1726,22 +1776,6 @@ class ExtensionRegistryImpl {
       if (!pin.ok) throw new Error(pin.reason);
     }
 
-    // 0.6 UPDATE GATE (#180 item 6): an UPDATE may not move a package to a
-    //    version that VIOLATES any live dependent's install-blocking edge —
-    //    refused HERE, before the row-ensure/handler/pipeline mutations, so
-    //    the refusal is fully inert on EVERY kind's path. Pure read over the
-    //    canonical snapshot; the error NAMES the dependents + constraints.
-    if ((op === "update" || options?.replaceInstalledRowId) && ref.version) {
-      // (The MCP/action surfaces always dispatch a registry-RESOLVED concrete
-      // version; a versionless ref has nothing to evaluate.)
-      const { listInstalledExtensions } = await import("./canonical-store");
-      const { assertUpdateDoesNotBreakDependents } = await import("./dependency-closure");
-      const allRows = await listInstalledExtensions({});
-      assertUpdateDoesNotBreakDependents(ref.packageName, ref.version, allRows, {
-        organizationId: actor.orgId ?? null,
-      });
-    }
-
     // 0.7 EXPECTED-VERSION CAS (compare-and-set precondition). When the caller
     //    supplies `options.expectedInstalledVersion`, the update applies ONLY if
     //    the live installed version at the actor's scope still equals it RIGHT
@@ -1792,6 +1826,31 @@ class ExtensionRegistryImpl {
       updateTarget?.anchor ??
       resolveInstallRowAnchor(actor.orgId ?? null, options?.rowOwnership);
     const rowOrgId = rowAnchor.organizationId ?? null;
+    // 0.76 ARCHIVED TARGET (cinatra#7108): refused before the first mutation, so
+    //    rows, files and the kind's own data stay as they are.
+    if (updateTarget?.archived) {
+      const { ArchivedUpdateTargetError } = await import("./lifecycle-target-resolver");
+      throw new ArchivedUpdateTargetError(ref.packageName);
+    }
+
+    // 0.6 UPDATE GATE (#180 item 6): an UPDATE may not move a package to a
+    //    version that VIOLATES any live dependent's install-blocking edge —
+    //    refused HERE, before the row-ensure/handler/pipeline mutations, so
+    //    the refusal is fully inert on EVERY kind's path. Pure read over the
+    //    canonical snapshot; the error NAMES the dependents + constraints. Read
+    //    at the ROW's organization (cinatra#7108): the actor's names another row,
+    //    or none, for an app-wide installation.
+    if ((op === "update" || options?.replaceInstalledRowId) && ref.version) {
+      // (The MCP/action surfaces always dispatch a registry-RESOLVED concrete
+      // version; a versionless ref has nothing to evaluate.)
+      const { listInstalledExtensions } = await import("./canonical-store");
+      const { assertUpdateDoesNotBreakDependents } = await import("./dependency-closure");
+      const allRows = await listInstalledExtensions({});
+      assertUpdateDoesNotBreakDependents(ref.packageName, ref.version, allRows, {
+        organizationId: rowOrgId,
+      });
+    }
+
     // The anchor TIER handed to the host activate hook. Forwarded ONLY where it
     // can change WHICH row the host resolves — the org-NULL WORKSPACE anchor,
     // the one scope where two rows (a product-installed workspace row and a
@@ -1869,24 +1928,23 @@ class ExtensionRegistryImpl {
     //    BEFORE anything materializes.
     let pipelineFinalizedBeforeHandler = false;
     let capturedPriorVersion: string | null = null;
-    if (ensure.needsPipeline && KINDS_WITH_STORE_PIPELINE_BEFORE_HANDLER.has(typeId)) {
-      // Capture the HEALTHY prior install's version BEFORE the pipeline rewrites
-      // the row's provenance — the basis of the handler-failure compensation
-      // (forward re-install of OLD). Only meaningful for an update of a healthy
-      // live row (ownsRollback:false); a fresh/retried row has no prior version.
-      if (op === "update" && !ensure.ownsRollback && ensure.rowId) {
-        try {
-          const { readInstalledExtensionById } = await import("./canonical-store");
-          const prior = await readInstalledExtensionById(ensure.rowId);
-          const src = prior?.source as { type?: string; version?: string } | null | undefined;
-          if (src?.type === "verdaccio" && typeof src.version === "string" && src.version) {
-            capturedPriorVersion = src.version;
-          }
-        } catch {
-          /* capture is best-effort — compensation degrades to the loud manual-recovery signal */
+    // Capture the HEALTHY prior install's version BEFORE the pipeline rewrites
+    // the row's provenance — the basis of the handler-failure compensation
+    // (forward re-install of OLD). Only meaningful for an update of a healthy
+    // live row (ownsRollback:false); a fresh/retried row has no prior version.
+    if (ensure.needsPipeline && op === "update" && !ensure.ownsRollback && ensure.rowId) {
+      try {
+        const { readInstalledExtensionById } = await import("./canonical-store");
+        const prior = await readInstalledExtensionById(ensure.rowId);
+        const src = prior?.source as { type?: string; version?: string } | null | undefined;
+        if (src?.type === "verdaccio" && typeof src.version === "string" && src.version) {
+          capturedPriorVersion = src.version;
         }
+      } catch {
+        /* capture is best-effort — compensation degrades to the loud manual-recovery signal */
       }
-
+    }
+    if (ensure.needsPipeline && KINDS_WITH_STORE_PIPELINE_BEFORE_HANDLER.has(typeId)) {
       const { fireExtensionActivate } = await import("./activate-hook");
       // `ref.version` = the REQUESTED install/target version (see step 3's
       // comment — on an UPDATE the row still carries the OLD version).
@@ -1964,7 +2022,10 @@ class ExtensionRegistryImpl {
     //      handler never leaves a live-but-non-anchorable row.
     try {
       if (op === "update") {
-        await handler.update(ref, actor);
+        // cinatra#7108: the handler reads the package and keeps the owner of the
+        // row that is updated.
+        if (updateTarget?.anchor) await handler.update(ref, actor, { rowOwnership: updateTarget.anchor });
+        else await handler.update(ref, actor);
       } else {
         await handler.install(ref, actor, options);
       }
@@ -1990,7 +2051,9 @@ class ExtensionRegistryImpl {
                     actor,
                     options,
                   )
-              : undefined,
+              : typeId === "skill" && op === "update" && capturedPriorVersion
+                ? () => handler.update({ ...ref, version: capturedPriorVersion! }, actor, { rowOwnership: rowAnchor })
+                : undefined,
           actor,
         });
         if (!comp.ok) {
@@ -2168,6 +2231,13 @@ class ExtensionRegistryImpl {
     // the bundled implementation back in service. Then report the failure, naming
     // the exact reason the activation was refused.
     if (!result.activated) {
+      if (op === "update" && !ensure.ownsRollback) {
+        throw new Error(
+          `update of ${ref.packageName} to ${ref.version} could not activate in this process ` +
+            `(${result.reason ?? "unknown"}). ` +
+            (await putPriorVersionBackInService(ref.packageName, rowOrgId, tierAnchor, capturedPriorVersion)),
+        );
+      }
       const compensation = await compensatePostCommitActivationFailure(
         ref.packageName,
         ensure.rowId,

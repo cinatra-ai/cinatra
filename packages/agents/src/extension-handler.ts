@@ -190,7 +190,7 @@ async function restoreRegisteredSkills(
  * PluginDependencyCycleError from installAgentPackageWithDependencies
  * propagates without any rollback — no template was created.
  */
-async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: "draft" | "published" | "active", rowOwnership?: InstallRowOwnership | null): Promise<{ rootTemplateId: string; installedTemplateIds: string[]; wayflowReload?: import("./wayflow-reload-client").ReloadResult }> {
+async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: "draft" | "published" | "active", rowOwnership?: InstallRowOwnership | null, opts?: { keepOwner?: boolean }): Promise<{ rootTemplateId: string; installedTemplateIds: string[]; wayflowReload?: import("./wayflow-reload-client").ReloadResult }> {
   // cinatra#793: the store-payload anchor scope — the SAME org the dispatcher
   // ensured the canonical row at (null = platform scope).
   //
@@ -321,6 +321,17 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
   // still put the previous version back, so a failure leaves that agent.
   const registeredBefore = await readAgentTemplateByPackageName(ref.packageName);
   const skillsBefore = registeredBefore ? await readRegisteredSkills(ref.packageName) : [];
+  // cinatra#7108: an update writes no owner over the agent that is there. For an
+  // app-wide row, which names no organization, the package name is claimed for
+  // the organization that holds the agent, never for the one of the actor.
+  const keepsOwner = opts?.keepOwner === true && registeredBefore !== null;
+  const owner = {
+    ...(!keepsOwner && nativeOwnership.ownerLevel ? { ownerLevel: nativeOwnership.ownerLevel } : {}),
+    ...(!keepsOwner && nativeOwnership.ownerId ? { ownerId: nativeOwnership.ownerId } : {}),
+    ...(keepsOwner && anchorOrgId === null && registeredBefore?.orgId
+      ? { claimantOrgId: registeredBefore.orgId }
+      : {}),
+  };
   let skillsTouched = false;
   const overInstalled = registeredBefore
     ? {
@@ -341,8 +352,7 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
             // cinatra#793: the dispatcher pipeline ran first — REQUIRE its
             // finalized store payload (no registry-extract fallback).
             anchorOrgId,
-            ...(nativeOwnership.ownerLevel ? { ownerLevel: nativeOwnership.ownerLevel } : {}),
-            ...(nativeOwnership.ownerId ? { ownerId: nativeOwnership.ownerId } : {}),
+            ...owner,
             requireStorePayload: true,
             ...(suppliedProvenance ? { suppliedClaimContext: {
               rootAnchor: resolveInstallRowAnchor(actor.orgId ?? null, rowOwnership ?? null),
@@ -370,8 +380,7 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
           // cinatra#793: the ROOT node is dispatcher-routed → require its
           // finalized store payload; transitive deps keep the registry extract.
           anchorOrgId,
-          ...(nativeOwnership.ownerLevel ? { ownerLevel: nativeOwnership.ownerLevel } : {}),
-          ...(nativeOwnership.ownerId ? { ownerId: nativeOwnership.ownerId } : {}),
+          ...owner,
           requireStorePayloadForRoot: true,
           ...overInstalled,
         },
@@ -506,11 +515,13 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
       return result as unknown as void;
     },
 
-    async update(ref: PackageRef, actor: Actor) {
+    async update(ref: PackageRef, actor: Actor, options?: { rowOwnership?: InstallRowOwnership }) {
       // installAgentPackageWithDependencies performs a true upsert — existing
       // template rows are updated in-place (preserving run history and trigger
       // config). Skill registration re-upserts with new-version content.
-      const result = await installAndRegisterSkills(ref, actor);
+      const result = await installAndRegisterSkills(ref, actor, undefined, options?.rowOwnership ?? null, {
+        keepOwner: true,
+      });
       // Re-evaluate the agent against current skills.
       try {
         await enqueueInlineForAgent(ref.packageName);

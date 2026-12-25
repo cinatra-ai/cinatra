@@ -221,6 +221,18 @@ export class AmbiguousLifecycleTargetError extends Error {
   }
 }
 
+/** An update addresses an ARCHIVED row (cinatra#7108). An update never brings an
+ *  extension back: activating it runs the steps that restore what archiving took
+ *  out of service, and an update runs none of them. */
+export class ArchivedUpdateTargetError extends Error {
+  /** Stable discriminant (cinatra#2416) — see NoAddressableRowError. */
+  public readonly code = "ARCHIVED_UPDATE_TARGET";
+  constructor(public readonly packageName: string) {
+    super(`"${packageName}" is archived. Activate it first, then update it. Nothing was changed.`);
+    this.name = "ArchivedUpdateTargetError";
+  }
+}
+
 /** The actor does not hold destructive-write standing over the resolved row —
  *  defense in depth under the resolver (should be impossible for an org actor by
  *  the org-equality resolution; the safety net for a NULL-org row an org actor

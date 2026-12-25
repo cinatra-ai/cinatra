@@ -546,6 +546,12 @@ export type InstallBatchSagaDeps = {
    * absent, every update counts as a fresh install.
    */
   updateFindsRow?: (packageName: string, actor: Actor) => Promise<boolean>;
+  /**
+   * cinatra#7108: the anchor of the row a ROOT update rewrites, or null when no
+   * row resolves for the actor. Throws when that row is archived, so the refusal
+   * comes before any dependency is installed.
+   */
+  resolveUpdateRootAnchor?: (packageName: string, actor: Actor) => Promise<RowOwnership | null>;
   readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string } | null>;
   /** Ledger ops (default: the real batch store). */
   ledger: {
@@ -1150,6 +1156,21 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
         return false;
       }
     },
+    resolveUpdateRootAnchor: async (packageName, actor) => {
+      const { readInstalledExtensionsByPackageName } = await import(
+        "@cinatra-ai/extensions/canonical-store"
+      );
+      const { resolveLifecycleScope, lifecycleRowAnchor, ArchivedUpdateTargetError } = await import(
+        "@cinatra-ai/extensions/lifecycle-target-resolver"
+      );
+      const resolution = resolveLifecycleScope(
+        await readInstalledExtensionsByPackageName(packageName),
+        actor,
+      );
+      if (!resolution.ok) return null;
+      if (resolution.row.status === "archived") throw new ArchivedUpdateTargetError(packageName);
+      return lifecycleRowAnchor(resolution.row);
+    },
     readLiveRowVersion: async (packageName, orgId) => {
       const { readInstalledExtensionsByPackageName } = await import(
         "@cinatra-ai/extensions/canonical-store"
@@ -1399,6 +1420,10 @@ export async function installExtensionWithDependencies(
     //    global lock across full installs would serialize every unrelated
     //    lifecycle op behind the batch).
     const planned = await deps.withGlobalLifecycleLock(async () => {
+      const updateRootAnchor =
+        input.rootAction === "update"
+          ? ((await deps.resolveUpdateRootAnchor?.(input.packageName, input.actor)) ?? null)
+          : null;
       const plan = await deps.plan({
         root: { packageName: input.packageName, version: rootVersion },
         orgId,
@@ -1410,7 +1435,7 @@ export async function installExtensionWithDependencies(
         // (canonical-store's existing default). Forced onto every member (with
         // the #2696 agent-dependency exception); byte-identical to the previous
         // behavior whenever no tuple is threaded.
-        rowOwnership: input.rowOwnership ?? {
+        rowOwnership: input.rowOwnership ?? updateRootAnchor ?? {
           ownerLevel: orgId ? "organization" : "platform",
           ownerId: orgId ?? null,
           organizationId: orgId ?? null,
