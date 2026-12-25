@@ -158,7 +158,7 @@
 //                                   (`resolveWebhook`, src/lib/webhook-registry.server.ts) resolves it
 //                                   and `buildWebhookHandler` builds the made-up handler; for a connector
 //                                   installed at run time the hook is read from the install
-//                                   (cinatra#5459, src/lib/runtime-package-loader.ts); uninstall removes it
+//                                   (cinatra#5459, src/lib/runtime-package-loader.ts); the teardown removes it
 //   Expected failures, the four below until cinatra#5459 (the fields reach core for a package installed at
 //   run time; a stream slug and a role are global names that need an ownership rule across run-time installs,
 //   chat views and field renderer components are client components):
@@ -4395,7 +4395,8 @@ describe("the expected-failure list only shrinks against the base branch", () =>
 
 // ---------------------------------------------------------------------------
 // UNINSTALL REMOVES THE WEBHOOK OF A RUN-TIME INSTALL (cinatra#5459). The teardown
-// every retire path runs (archive, uninstall, purge) takes the made-up hook away.
+// of the platform-wide retire paths (archive, uninstall, purge) takes the made-up
+// hook away; an org admin's org-scoped archive or uninstall does not fire it.
 // Runs last: it tears the made-up connector down.
 // ---------------------------------------------------------------------------
 describe("the webhook of a run-time install: uninstall removes it", () => {

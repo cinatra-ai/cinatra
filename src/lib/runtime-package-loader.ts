@@ -212,9 +212,10 @@ export async function importFileFromPackageDirRealpathBound(
 // record it activated and that is serving: after the anchor, kind and digest
 // binding, the integrity re-verify, the signature and the trust classifier, at
 // install time and at boot alike. No other road writes here. The capability
-// teardown (extension-capability-teardown.ts), which every activation, update and
-// retire path fires, removes a package's hooks; the next activation records them
-// again from the install it activates.
+// teardown (extension-capability-teardown.ts) removes a package's hooks where it
+// fires: before an in-process re-activate or update, and on the platform-wide
+// retire paths. An org admin's org-scoped archive or uninstall does not fire it
+// (cinatra#1277). The next activation records the hooks again from the install.
 //
 // NO CROSS-PACKAGE CLAIM. A hook's scope is `<vendor>/<slug>/<hook>` from the
 // package's OWN name (npm scope and package name), so no other package can hold
@@ -310,7 +311,8 @@ export async function recordRuntimeInstalledWebhooks(input: {
 }): Promise<RecordedRuntimeWebhooks> {
   const { packageName, kind, storeDir } = input;
   const out: RecordedRuntimeWebhooks = { webhooks: [], refused: [] };
-  // Read first, then replace in one tick: no lookup gap while the file is read.
+  // Read first: a failing read keeps the old hooks. The new ones are set only
+  // after the rules are loaded on call, so a short lookup gap remains.
   const parsed = JSON.parse(await readFile(path.join(storeDir, "package.json"), "utf8")) as unknown;
   clearRuntimeInstalledWebhooksForPackage(packageName);
   if (kind !== "connector") return out;
