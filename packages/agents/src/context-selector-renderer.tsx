@@ -147,13 +147,6 @@ function scopeBadgeVariant(
   return "outline";
 }
 
-// Use the replay-safe composite identity (artifactId +
-// representationRevisionId + semanticAssertionId) for selection equality.
-// Keying on artifactId alone would collapse multiple eligible assertions
-// on the same artifact (different extensions) into one row.
-const refKey = (r: ContextSelectorCandidate): string =>
-  `${r.artifactId}|${r.representationRevisionId}|${r.semanticAssertionId}`;
-
 /** Group candidates by source scope, ordered narrow→broad. */
 export function groupCandidatesByScope(
   candidates: ContextSelectorCandidate[],
@@ -186,14 +179,22 @@ export function ContextSelectorRenderer({
   fieldName,
 }: FieldRendererProps) {
   const v = toContextSelectorValue(value);
+  // Use the replay-safe composite identity (artifactId +
+  // representationRevisionId + semanticAssertionId) for selection equality.
+  // Keying on artifactId alone would collapse multiple eligible assertions
+  // on the same artifact (different extensions) into one row.
+  const refKey = (r: ContextSelectorCandidate): string =>
+    `${r.artifactId}|${r.representationRevisionId}|${r.semanticAssertionId}`;
+
   const unusableItems = v.slotMeta?.unusableItems;
   const moreItems = v.slotMeta?.moreItems;
   // One row an item: a flow may hand over an item as a candidate and again
   // among `moreItems`.
-  const grouped = useMemo(() => {
+  const listed = useMemo(() => {
     const rows = [...v.candidates, ...(moreItems ?? []), ...(unusableItems ?? [])];
-    return groupCandidatesByScope([...new Map(rows.map((r) => [refKey(r), r])).values()]);
+    return [...new Map(rows.map((r) => [refKey(r), r])).values()];
   }, [v.candidates, moreItems, unusableItems]);
+  const grouped = useMemo(() => groupCandidatesByScope(listed), [listed]);
 
   // Human-facing card title: humanize the slotId/fieldName the same way
   // #815 humanizes setup/HITL field labels (schema-field-renderer.tsx,
@@ -262,7 +263,7 @@ export function ContextSelectorRenderer({
     emit(nextSelected);
   };
 
-  if (grouped.length === 0) {
+  if (listed.length === 0) {
     // When minItems > 0 the slot is REQUIRED; the parent agent must block
     // advancing in that case (the renderer cannot enforce, but the UI copy
     // reflects the reality). minItems === 0 (optional) is the case where the

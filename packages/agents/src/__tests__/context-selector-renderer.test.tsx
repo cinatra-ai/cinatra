@@ -704,7 +704,7 @@ describe("an item that is offered and not picked to begin with (cinatra#7126)", 
     expect(onChange.mock.calls[0]![0].selectedRefs).toEqual([CANDIDATE_ORG, SECOND]);
   });
 
-  // red-first-pin: an item handed over twice is one row
+  // red-first-pin: is one row where the flow hands it over as a candidate too
   it("is one row where the flow hands it over as a candidate too", () => {
     draw({ candidates: [CANDIDATE_ORG, SECOND], selectedRefs: [], slotMeta });
     expect(screen.getAllByRole("checkbox", { name: "Select Second voice" })).toHaveLength(1);
